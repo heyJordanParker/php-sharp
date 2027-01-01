@@ -1,0 +1,20 @@
+namespace App;
+
+internal class Stack<T>
+{
+    private List<T> items = [];
+
+    internal int count => this.items.count();
+
+    internal void push(T item)
+    {
+        this.items.add(item);
+    }
+
+    internal T? pop() => this.items.isEmpty() ? null : this.items.removeLast();
+
+    internal void clear()
+    {
+        this.items.clear();
+    }
+}

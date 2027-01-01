@@ -130,6 +130,7 @@ impl<'program> Front<'program> {
             text,
             public,
             private,
+            writers: 0,
             declared_by,
             check,
             written,
@@ -216,7 +217,9 @@ impl<'program> Front<'program> {
         if setting {
             let of = [self.classes[class].full, b"::$", held, b"::set"].concat();
             match &hook.parameter_list {
-                Some(list) => self.script_parameters(&of, &mut body, list, &mut statements)?,
+                Some(list) => {
+                    self.script_parameters(&of, &mut body, list, &mut statements)?;
+                }
                 None => {
                     self.store(&mut body, hook, b"$value", (Type::Mixed, None))?;
                 }
@@ -230,7 +233,10 @@ impl<'program> Front<'program> {
         self.hook = outer;
         written?;
 
-        Ok(super::script::scripted(name, parameters, body, statements, null))
+        // The program declares a compiled class's method from the class its function's name starts with.
+        let called = if self.script { name.to_vec() } else { [self.classes[class].full, b"::", name].concat() };
+
+        Ok(super::script::scripted(&called, parameters, body, statements, null))
     }
 
     fn hook_body(

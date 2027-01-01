@@ -9,7 +9,8 @@ use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::expander::StaticClassType;
 use mago_codex::ttype::get_sharp_type;
 use mago_codex::ttype::union::TUnion;
-use mago_names::ENCODED_AS_JSON;
+use mago_names::ENCODED_ARGUMENT;
+use mago_names::ENCODED_TABLE;
 use mago_names::PARSES_TYPE_ARGUMENT;
 use mago_names::PROTECTED_COOKIE;
 use mago_names::STARTS_LISTENER;
@@ -317,7 +318,7 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
             .then(|| display_member(context, *class, metadata.original_name))
     });
 
-    let json_encoder = invocation_targets.iter().filter(|_| context.dialect.is_sharp()).find_map(|target| {
+    let encoder = invocation_targets.iter().filter(|_| context.dialect.is_sharp()).find_map(|target| {
         let InvocationTarget::FunctionLike { identifier: FunctionLikeIdentifier::Method(class, _), metadata, .. } =
             target
         else {
@@ -326,9 +327,10 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
         let position = metadata
             .parameters
             .iter()
-            .position(|parameter| parameter.has_attribute(context.codebase, word(ENCODED_AS_JSON)))?;
+            .position(|parameter| parameter.has_attribute(context.codebase, word(ENCODED_ARGUMENT)))?;
+        let table = metadata.parameters.get(position)?.has_attribute(context.codebase, word(ENCODED_TABLE));
 
-        Some((display_member(context, *class, metadata.original_name), position))
+        Some((display_member(context, *class, metadata.original_name), position, table))
     });
 
     record_external_method_call(context, artifacts, &invocation_targets, call.span);
@@ -414,10 +416,19 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
         check_protected_cookie_type(context, &member, &value, call.span);
     }
 
-    if let Some((encoder, position)) = json_encoder
+    if let Some((encoder, position, table)) = encoder
         && let Some(argument) = call.argument_list.arguments.get(position)
         && let Some(value) = artifacts.get_rc_expression_type(argument.value()).cloned()
     {
+        let is_table = |atomic| matches!(get_sharp_type(atomic), Some(SharpType::Class(..) | SharpType::Map(..)));
+        if table && !value.types.iter().all(is_table) {
+            context.collector.report_with_code(
+                IssueCode::InvalidArgument,
+                Issue::error(format!("`{encoder}` writes a table, so it takes a class, a struct or a `Map`."))
+                    .with_annotation(Annotation::primary(argument.span()).with_message("Encoded here."))
+                    .with_help("Put the value in a class or a struct, under the name its table holds it by."),
+            );
+        }
         record_parse_fields_in(context.codebase, block_context, artifacts, &value, &mut Vec::new());
         report_keys_read_twice(context, &value, argument.span(), &mut Vec::new());
 
@@ -428,7 +439,7 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
                     (
                         IssueCode::InvalidJsonKey,
                         format!(
-                            "`{encoder}` writes each `Map` key as JSON text, and `{class}` is stored as no `int` or `string`."
+                            "`{encoder}` writes each `Map` key as text, and `{class}` is stored as no `int` or `string`."
                         ),
                         format!(
                             "Back `{class}` by `string` or `int`, as `: string` after its name, or encode a `Map` keyed by text."
@@ -437,7 +448,7 @@ pub(crate) fn analyze_static_method_call<'ctx, 'arena>(
                 }
                 UnwritableJson::KeyScalar(scalar) => (
                     IssueCode::InvalidJsonKey,
-                    format!("`{encoder}` writes each `Map` key as JSON text, and a `{scalar}` key has none."),
+                    format!("`{encoder}` writes each `Map` key as text, and a `{scalar}` key has none."),
                     "Encode a `Map` keyed by an `int`, a `string`, a backed enum or a struct backed by `int` or `string`."
                         .to_owned(),
                 ),

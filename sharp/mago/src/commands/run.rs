@@ -16,6 +16,8 @@ use mago_database::process;
 use mago_sharp_bridge::unit;
 
 use crate::commands::build::BuildCommand;
+#[cfg(feature = "native")]
+use crate::commands::native;
 use crate::commands::restore::Install;
 use crate::config::CliOverrides;
 use crate::config::Configuration;
@@ -291,6 +293,10 @@ impl RunCommand {
         app.environment.push(("SHARP_COMMAND".to_owned(), "sharp run".to_owned()));
         // Lets a database server that keeps its times only once switched on be switched on.
         app.environment.push(("SHARP_STARTED".to_owned(), "1".to_owned()));
+        #[cfg(feature = "native")]
+        if let Program::File { file, arguments } = &app.program {
+            return native_run(&app, file, arguments, !self.no_build, configuration, color_choice);
+        }
         if !self.no_build {
             let outcome = BuildCommand::default().execute(configuration, color_choice)?;
             if outcome.exit_code != ExitCode::SUCCESS {
@@ -306,6 +312,52 @@ impl RunCommand {
 
         Ok(ExitCode::FAILURE)
     }
+}
+
+/// Compiles the console program `file` natively, unless `build` is false, and runs that file in the app's folder with
+/// `arguments`, which takes the place of `sharp` as the engine's host does. The project's own `app/Commands.sharp` is its
+/// one executable under `bin/`, and another file is compiled into the project's `.sharp/native` folder.
+#[cfg(feature = "native")]
+fn native_run(
+    app: &App,
+    file: &str,
+    arguments: &[String],
+    build: bool,
+    configuration: Configuration,
+    color_choice: ColorChoice,
+) -> Result<ExitCode, Error> {
+    let project = file == "app/Commands.sharp" && native::is_console_project(&app.root);
+    let stem = Path::new(file).file_stem().map_or_else(|| "program".into(), |stem| stem.to_string_lossy().into_owned());
+    let executable =
+        if project { native::project_executable(&app.root) } else { app.root.join(".sharp").join("native").join(stem) };
+    if build && project {
+        let outcome =
+            BuildCommand { writes_executable: true, ..BuildCommand::default() }.execute(configuration, color_choice)?;
+        if outcome.exit_code != ExitCode::SUCCESS {
+            return Ok(outcome.exit_code);
+        }
+    } else if build {
+        // The build checks the project and keeps its analysis, which the compile below starts from.
+        let mut outcome = BuildCommand { keeps_server: true, ..BuildCommand::default() }
+            .execute(configuration.clone(), color_choice)?;
+        if outcome.exit_code != ExitCode::SUCCESS {
+            return Ok(outcome.exit_code);
+        }
+        let server = outcome.carries.server.take().map(|kept| kept.0);
+        let code =
+            native::compile_into(&app.install, &app.root, &executable, file, server, configuration, color_choice)?;
+        if code != ExitCode::SUCCESS {
+            return Ok(code);
+        }
+    }
+    let mut command = Command::new(&executable);
+    command.args(arguments).current_dir(&app.directory).envs(app.environment.iter().map(|(name, value)| (name, value)));
+    // The program takes the place of `sharp`, so a signal sent to `sharp` reaches it, and its exit status is `sharp`'s.
+    #[allow(clippy::disallowed_methods, reason = "exec starts no second process, so SPAWNING has nothing to hold")]
+    let error = command.exec();
+    eprintln!("error: sharp can't start the program: {error}.");
+
+    Ok(ExitCode::FAILURE)
 }
 
 /// The program `sharp database update` compiles into the app for the one run, in the app's own namespace, so the app's

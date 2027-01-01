@@ -1,6 +1,6 @@
 namespace Sharp.Analysis;
 
-internal class SentReads
+internal synchronized class SentReads
 {
     private int generation = -1;
 

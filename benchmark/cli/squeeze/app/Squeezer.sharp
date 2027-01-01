@@ -1,0 +1,73 @@
+namespace App;
+
+internal class Squeezer
+{
+    private Map<int, int> seen = [:];
+
+    public Squeezer(
+        private List<int> bytes,
+    ) {}
+
+    internal List<Token> tokens()
+    {
+        List<Token> tokens = [];
+        let at = 0;
+        while (at < this.bytes.count()) {
+            const from = this.before(at);
+            const length = from == null ? 0 : this.shared(from, at);
+            if (from != null && length >= 4) {
+                tokens.add(Token.Copy(at - from, length));
+                at += length;
+            } else {
+                tokens.add(Token.Byte(this.bytes[at]));
+                at++;
+            }
+        }
+
+        return tokens;
+    }
+
+    private int? before(int at)
+    {
+        if (at + 3 >= this.bytes.count()) {
+            return null;
+        }
+        const key = this.bytes[at] << 24 | this.bytes[at + 1] << 16 | this.bytes[at + 2] << 8 | this.bytes[at + 3];
+        const from = this.seen[key] ?? null;
+        this.seen[key] = at;
+
+        return from;
+    }
+
+    private int shared(int from, int at)
+    {
+        let length = 0;
+        while (
+            at + length < this.bytes.count()
+            && this.bytes[from + length] == this.bytes[at + length]
+            && length < 255
+        ) {
+            length++;
+        }
+
+        return length;
+    }
+
+    internal static List<int> restored(List<Token> tokens)
+    {
+        List<int> bytes = [];
+        for (const token of tokens) {
+            match (token) {
+                Token.Byte(int value) => bytes.add(value),
+                Token.Copy(int back, int length) => {
+                    const start = bytes.count() - back;
+                    for (let index = 0; index < length; index++) {
+                        bytes.add(bytes[start + index]);
+                    }
+                },
+            }
+        }
+
+        return bytes;
+    }
+}

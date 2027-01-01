@@ -1,0 +1,32 @@
+[package]
+name = "sharp-yaml"
+description = "Reads YAML 1.2 for `Yaml.parse` and `sharp.lock`, and writes `sharp.lock`."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+autotests = false
+
+[[test]]
+name = "sharp-yaml"
+path = "tests/main.rs"
+
+[dependencies]
+mago-hash = { workspace = true }
+saphyr-parser = { workspace = true }
+serde = { workspace = true }
+# A lock's fields keep the order their struct declares.
+serde_json = { workspace = true, features = ["preserve_order"] }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[lib]
+test = false
+
+[lints]
+workspace = true

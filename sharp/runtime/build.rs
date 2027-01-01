@@ -125,12 +125,22 @@ fn main() {
     dates();
     transliterations();
     icu();
+    curl();
+}
+
+/// libcurl's stand-in. The runtime holds no more than a weak function that says there is none, and curl/curl.c, in
+/// an archive of its own, takes its place in a program that names one of PHP's curl functions.
+fn curl() {
+    println!("cargo::rerun-if-changed=src/engine/curl_none.c");
+    cc::Build::new().file("src/engine/curl_none.c").compile("sharp_curl_none");
 }
 
 /// ICU, for the functions PHP answers from it. The runtime holds no more than a weak function that says there is none.
 /// The archive that takes its place is linked into a program that names one of them, and into the tests where the
 /// system has ICU, which `sharp_icu` says.
 fn icu() {
+    println!("cargo::rerun-if-changed=src/engine/parts.c");
+    cc::Build::new().file("src/engine/parts.c").compile("sharp_parts");
     println!("cargo::rerun-if-changed=intl/icu.c");
     println!("cargo::rustc-check-cfg=cfg(sharp_icu)");
     cc::Build::new().file("src/engine/icu_none.c").compile("sharp_icu_none");

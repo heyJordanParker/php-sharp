@@ -11,6 +11,7 @@ use super::Body;
 use super::Concrete;
 use super::Declared;
 use super::Front;
+use super::Instance;
 use super::Specialization;
 use super::Unsupported;
 use super::Use;
@@ -35,6 +36,9 @@ impl<'program> Front<'_, 'program> {
             && self.checked.names().resolve(name).is_some()
         {
             let class = self.checked.names().get(name);
+            let named = Instance { class: class.to_ascii_lowercase(), arguments: Vec::new() };
+            self.used.borrow_mut().insert(Specialization(Use::Named(Concrete::Object(named))));
+
             return Ok(mir::Expression::Text(spelled(&tables.templates, &tables.interfaces, class)));
         }
         // In an object's method, `Self` is the class of the object.
@@ -64,6 +68,9 @@ impl<'program> Front<'_, 'program> {
             Written::Value(Type::Text) if !matches!(type_of.r#type, Hint::String(_)) => None,
             written => written.with(body.arguments),
         });
+        if let Some(found) = &found {
+            self.used.borrow_mut().insert(Specialization(Use::Named(found.clone())));
+        }
         // A generic class that only a `typeof` names is made too, so the program holds its class's record.
         if let Some(Concrete::Object(instance)) = &found
             && !instance.arguments.is_empty()
@@ -147,7 +154,7 @@ fn class_value(written: String) -> Option<Vec<u8>> {
 }
 
 /// The name PHP writes for the class or interface `class`, in its declared case, from any spelling of it.
-fn spelled(templates: &Declarations, interfaces: &Declarations, class: &[u8]) -> Vec<u8> {
+pub(super) fn spelled(templates: &Declarations, interfaces: &Declarations, class: &[u8]) -> Vec<u8> {
     let key = class.to_ascii_lowercase();
     match templates.get(&key).or_else(|| interfaces.get(&key)) {
         // A declaration keeps its name as PHP# writes it, with `.` between its parts.
@@ -175,6 +182,7 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
         Concrete::Value(Type::Bool) => Some(b"bool".to_vec()),
         Concrete::Value(Type::Text) => Some(b"string".to_vec()),
         Concrete::Value(Type::Mixed) => Some(b"Any?".to_vec()),
+        Concrete::Value(Type::Object) => Some(b"Object".to_vec()),
         Concrete::Object(instance) => {
             let name = spelled(templates, interfaces, &instance.class);
             if instance.arguments.is_empty() {
@@ -183,20 +191,37 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
 
             wrapped(&name, &instance.arguments.iter().collect::<Vec<_>>())
         }
+        Concrete::Either(parts) => {
+            let parts = parts.iter().map(text).collect::<Option<Vec<_>>>()?;
+
+            Some(parts.join(&b" | "[..]))
+        }
+        Concrete::Both(parts) => {
+            let parts = parts.iter().map(|part| text(&Concrete::Object(part.clone()))).collect::<Option<Vec<_>>>()?;
+
+            Some(parts.join(&b" & "[..]))
+        }
         Concrete::List(element) => wrapped(b"List", &[element]),
         Concrete::Set(element) => wrapped(b"Set", &[element]),
         Concrete::Map(key, value) => wrapped(b"Map", &[key, value]),
         // `Any?` is nullable already.
         Concrete::Nullable(held) if matches!(**held, Concrete::Value(Type::Mixed)) => text(held),
+        // A type parameter's text ends with its bound, so its own `?` follows parentheses.
+        Concrete::Nullable(held) if matches!(&**held, Concrete::Object(parameter) if parameter.class.contains(&b' ')) => {
+            Some([b"(", text(held)?.as_slice(), b")?"].concat())
+        }
         Concrete::Nullable(held) => Some([text(held)?.as_slice(), b"?"].concat()),
-        Concrete::Function(returns, parameters) => {
+        Concrete::Function(returns, parameters, effects) => {
             let returns = match returns {
                 Some(returns) => text(returns)?,
                 None => b"void".to_vec(),
             };
             let parameters = parameters.iter().map(text).collect::<Option<Vec<_>>>()?;
 
-            Some([b"Function<", returns.as_slice(), b"(", &parameters.join(&b", "[..]), b")>"].concat())
+            let listed = effects.join(&b", "[..]);
+            let uses = if listed.is_empty() { listed } else { [b" uses ".as_slice(), &listed].concat() };
+
+            Some([b"Function<", returns.as_slice(), b"(", &parameters.join(&b", "[..]), b")", &uses, b">"].concat())
         }
         Concrete::Tuple(elements) => {
             let elements = elements.iter().map(text).collect::<Option<Vec<_>>>()?;

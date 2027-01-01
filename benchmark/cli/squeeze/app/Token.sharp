@@ -1,0 +1,7 @@
+namespace App;
+
+internal enum Token
+{
+    case Byte(int value);
+    case Copy(int back, int length);
+}

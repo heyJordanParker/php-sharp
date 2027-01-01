@@ -12,6 +12,12 @@ public static class Int
         if (Int.read(text, radix) is int number) {
             return Result.Ok(number);
         }
+
+        return Result.Err(Int.refusal(text, radix));
+    }
+
+    private static ParseError refusal(string text, int radix)
+    {
         const base = radix == 10 ? "" : ` in base ${radix}`;
         let problem = `Int.parse: "${text}" is not an int${base}`;
         if (Int.digits(text, radix) is string) {
@@ -19,7 +25,7 @@ public static class Int
         } else if (Int.digits(global.trim(text), radix) is string) {
             problem = `Int.parse: "${text}" is not an int${base}: remove its spaces with trim() first`;
         }
-        return Result.Err(new ParseError(["": problem]));
+        return new ParseError(["": problem]);
     }
 
     private static int? read(string text, int radix)
@@ -44,9 +50,12 @@ public static class Int
             throw new ArgumentException(`Int.fromBytes: an int is 8 bytes, and the bytes hold ${bytes.length()}`);
         }
 
-        return global.unpack(order.value, bytes.data) is [int value]
-            ? value
-            : throw new ArgumentException("Int.fromBytes: the bytes write no int");
+        const written = bytes.toList();
+        let value = 0;
+        for (const byte of order == ByteOrder.Big ? written : written.reversed()) {
+            value = value << 8 | byte;
+        }
+        return value;
     }
 
     private static void checkRadix(int radix, string member)

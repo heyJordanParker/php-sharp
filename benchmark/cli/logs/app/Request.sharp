@@ -1,0 +1,37 @@
+namespace App;
+
+import Sharp.Text.Regex;
+import Sharp.Time.Instant;
+
+internal struct Request
+{
+    private static Regex line = Regex.parse(
+        "/^(\\S+) \\[([^\\]]+)\\] \"([A-Z]+) (\\S+) [^\"]*\" (\\d{3}) (\\d+) (\\d+)ms$/",
+    ).unwrap();
+
+    public Request(
+        internal string address { get; },
+        internal Instant time { get; },
+        internal string path { get; },
+        internal int status { get; },
+        internal int size { get; },
+        internal int took { get; },
+    ) {}
+
+    internal static Request? read(string text)
+    {
+        const found = Request.line.match(text);
+        if (found == null) {
+            return null;
+        }
+
+        return new Request(
+            found[1] ?? "",
+            Instant.parse(found[2] ?? "").unwrap(),
+            found[4] ?? "",
+            Int.parse(found[5] ?? "").unwrap(),
+            Int.parse(found[6] ?? "").unwrap(),
+            Int.parse(found[7] ?? "").unwrap(),
+        );
+    }
+}

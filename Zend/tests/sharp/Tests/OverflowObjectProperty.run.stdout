@@ -1,0 +1,7 @@
+int(9223372036854775807)
+Sharp.OverflowException: Integer overflow in Odometer.sharp on line 12
+Sharp.OverflowException: Integer overflow in Odometer.sharp on line 18
+Sharp.OverflowException: Integer overflow in Odometer.sharp on line 24
+Sharp.OverflowException: Integer overflow in Odometer.sharp on line 30
+Sharp.OverflowException: Integer overflow in Odometer.sharp on line 12
+int(9223372036854775807)

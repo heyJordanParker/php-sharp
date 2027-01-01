@@ -1,5 +1,6 @@
 //! ext/spl's `ArrayObject` and `ArrayIterator`, whose objects hold an array, which an object and its iterators share.
 
+use crate::value::no_object_key;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -203,6 +204,7 @@ unsafe extern "C" fn offset_get(_: *const c_void, arguments: *const Words, lengt
             let shown = match &key {
                 Key::Word(word) => word.to_string(),
                 Key::Text(text) => format!("\"{}\"", String::from_utf8_lossy(text)),
+                Key::Object(_) => no_object_key(),
             };
             names::warn(&format!("Undefined array key {shown}"));
 

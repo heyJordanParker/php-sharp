@@ -7,13 +7,19 @@ public static class Float
         if (Float.read(text) is float number) {
             return Result.Ok(number);
         }
+
+        return Result.Err(Float.refusal(text));
+    }
+
+    private static ParseError refusal(string text)
+    {
         let problem = `Float.parse: "${text}" is not a float`;
         if (Float.isNumber(text)) {
             problem = `Float.parse: "${text}" is out of range for a float`;
         } else if (Float.isNumber(global.trim(text))) {
             problem = `Float.parse: "${text}" is not a float: remove its spaces with trim() first`;
         }
-        return Result.Err(new ParseError(["": problem]));
+        return new ParseError(["": problem]);
     }
 
     private static float? read(string text)

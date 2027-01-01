@@ -1,0 +1,119 @@
+namespace Sharp.Data;
+
+import PDOException;
+import Sharp.Internal;
+
+extern Internal.databaseOpen uses any;
+extern Internal.databaseQuery uses any;
+extern Internal.databaseBatch uses any;
+extern Internal.databaseClose uses any;
+extern Internal.databaseAwait uses any;
+extern Internal.databaseFailure uses any;
+extern Internal.databaseOpened uses any;
+extern Internal.databaseAffected uses any;
+extern Internal.databaseRows uses any;
+extern Internal.databaseAnswer uses any;
+extern Internal.databaseFirst uses any;
+extern Internal.databaseScalar uses any;
+extern Internal.databaseHeld uses none;
+extern Internal.databaseHold uses none;
+
+internal class DriverConnection
+{
+    public DriverConnection(
+        private string driver,
+        private string settings,
+        private string? user,
+        private string? password,
+    ) {}
+
+    public void close()
+    {
+        if (Internal.databaseHeld(this.key("opened")) is int id) {
+            Internal.databaseClose(id);
+            Internal.databaseHold(this.key("opened"), null);
+        }
+        Internal.databaseHold(this.key("turn"), null);
+    }
+
+    // Each thread has a connection of its own, so its statements take turns with each other alone.
+    public DatabaseTurn turn()
+    {
+        if (Internal.databaseHeld(this.key("turn")) is DatabaseTurn turn) {
+            return turn;
+        }
+        const turn = new DatabaseTurn();
+        Internal.databaseHold(this.key("turn"), turn);
+
+        return turn;
+    }
+
+    public async List<Map<string, Any?>> query(string sql, List<Any?> parameters) =>
+        Internal.databaseRows(await this.answered(sql, parameters));
+
+    public async Any answer(string sql, List<Any?> parameters) =>
+        Internal.databaseAnswer(await this.answered(sql, parameters));
+
+    public async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters) =>
+        Internal.databaseFirst(await this.answered(sql, parameters));
+
+    public async Any? scalar(string sql, List<Any?> parameters) =>
+        Internal.databaseScalar(await this.answered(sql, parameters));
+
+    public async int execute(string sql, List<Any?> parameters) =>
+        Internal.databaseAffected(await this.answered(sql, parameters));
+
+    public async int upsert(string sql, List<Any?> parameters) =>
+        Internal.databaseAffected(await this.answered(sql, parameters));
+
+    public async void batch(string sql)
+    {
+        const connection = await this.connected();
+        const call = Internal.databaseBatch(connection, sql);
+        Internal.databaseAwait(call);
+        DriverConnection.checked(Internal.databaseFailure(call));
+    }
+
+    public async List<Any?>? wait(int? milliseconds)
+    {
+        throw new InvalidOperationException("Database: a native program does not wait for a notification yet.");
+    }
+
+    private async int answered(string sql, List<Any?> parameters)
+    {
+        const connection = await this.connected();
+        const call = Internal.databaseQuery(connection, sql, parameters);
+        Internal.databaseAwait(call);
+        DriverConnection.checked(Internal.databaseFailure(call));
+
+        return call;
+    }
+
+    private async int connected()
+    {
+        if (Internal.databaseHeld(this.key("opened")) is int id) {
+            return id;
+        }
+        const call = Internal.databaseOpen(this.driver, this.settings, this.user ?? "", this.password ?? "");
+        Internal.databaseAwait(call);
+        try {
+            DriverConnection.checked(Internal.databaseFailure(call));
+        } catch (PDOException failure) {
+            throw new IOException(`Database: cannot connect: ${failure.getMessage()}`, failure);
+        }
+        const id = Internal.databaseOpened(call);
+        Internal.databaseHold(this.key("opened"), id);
+
+        return id;
+    }
+
+    private string key(string what) => `${what}.${global.spl_object_id(this)}`;
+
+    private static void checked(List<Any?> failure)
+    {
+        if (failure.count() == 0) {
+            return;
+        }
+        throw new PDOException(failure[2] as string ?? "");
+    }
+}

@@ -40,7 +40,7 @@ pub use replace::first_process;
 pub use replace::run_replaceable;
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, c_int};
 use std::io::{Read, Write};
@@ -55,11 +55,13 @@ use std::pin::Pin;
 use std::process::ExitCode;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bytes::Bytes;
+use corosensei::stack::DefaultStack;
+use corosensei::{Coroutine, CoroutineResult, Yielder};
 use h2::server::SendResponse;
 use h2::{RecvStream, SendStream};
 use http::StatusCode;
@@ -281,6 +283,12 @@ pub trait App: Send + Sync + 'static {
         true
     }
 
+    /// Builds what every thread of a generation shares, before its threads start. False when it can't be built, which
+    /// stops a server that hasn't listened yet.
+    fn start_app(&self) -> bool {
+        true
+    }
+
     /// Ends the calling worker thread.
     fn stop_worker(&self) {}
 
@@ -310,6 +318,12 @@ pub trait App: Send + Sync + 'static {
     /// Answers `request` on the calling worker, and gives `end` the status, the header lines, each `name: value` and a
     /// line break, and what of the body no [`flush`] sent.
     fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8]));
+
+    /// Whether a request may wait without holding its worker: `handle` then runs on a stack of its own, where it waits
+    /// with [`wait`], and each worker runs its own loop, on which a connection stays.
+    fn waits(&self) -> bool {
+        false
+    }
 
     /// Sends what the app still holds, within `left`, as the server stops.
     fn drain(&self, _left: Duration) {}
@@ -438,12 +452,71 @@ struct Workers {
     timed: bool,
 }
 
+/// The loops a generation's requests run on.
+enum Loops {
+    /// One runtime whose threads share its tasks.
+    Shared(#[expect(dead_code, reason = "held for its drop")] tokio::runtime::Runtime),
+    /// A runtime for each thread, for an app whose requests wait, so a request resumes on the thread it began on.
+    Each(#[expect(dead_code, reason = "held for its drop")] Vec<Looping>),
+}
+
+/// One worker thread and its loop, which stops as this drops.
+struct Looping {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Looping {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Starts a worker thread on a loop of its own, and gives the loop's handle once the thread has run its start.
+fn looping(generation: Weak<Generation>, workers: Workers) -> std::io::Result<(tokio::runtime::Handle, Looping)> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build()?;
+    let handle = runtime.handle().clone();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let thread = std::thread::Builder::new().name("php-http-worker".to_owned()).spawn(move || {
+        start_thread(&generation, workers);
+        let _ = runtime.block_on(stopped);
+        drop(runtime);
+        app().stop_worker();
+    })?;
+
+    Ok((handle, Looping { stop: Some(stop), thread: Some(thread) }))
+}
+
+/// What each worker thread of `generation` runs as it starts.
+fn start_thread(generation: &Weak<Generation>, workers: Workers) {
+    // A start that fails leaves the worker serving: its requests answer as the app does until a start succeeds.
+    let built = app().start_worker(workers.timeout_seconds);
+    let Some(generation) = generation.upgrade() else { return };
+    if !built {
+        generation.failed.fetch_add(1, Ordering::SeqCst);
+    }
+    if workers.timed {
+        // The timer lives as long as its thread, which the heartbeat times only while its generation is in
+        // GENERATIONS, before its runtime stops.
+        let worker = Arc::new(Worker { request_start: Mutex::default(), timer: app().timer() });
+        lock(&generation.workers).push(Arc::clone(&worker));
+        WORKER.set(Some(worker));
+    }
+    generation.started.add_permits(1);
+}
+
 /// One build's workers: a runtime whose threads each run their PHP context on that build for their life, the permits to
 /// run PHP on them, and the requests in flight on them.
 struct Generation {
-    /// The runtime, until the generation retires and none of its requests is in flight.
-    runtime: Mutex<Option<tokio::runtime::Runtime>>,
-    handle: OnceLock<tokio::runtime::Handle>,
+    /// The loops, until the generation retires and none of its requests is in flight.
+    runtime: Mutex<Option<Loops>>,
+    /// Each loop's handle: one for a shared runtime.
+    handles: OnceLock<Vec<tokio::runtime::Handle>>,
+    /// The connections spawned so far, which spreads them over the loops.
+    spawned: AtomicUsize,
     /// The permits to run PHP, one fewer than the runtime's threads, so one thread is always outside PHP.
     php: Semaphore,
     /// How many connections it serves, from their spawn until they end, which a stop and a retirement wait on to reach 0.
@@ -470,7 +543,8 @@ impl Generation {
     fn new(permits: usize, threads: usize) -> Arc<Self> {
         Arc::new(Self {
             runtime: Mutex::new(None),
-            handle: OnceLock::new(),
+            handles: OnceLock::new(),
+            spawned: AtomicUsize::new(0),
             php: Semaphore::new(permits),
             connections: AtomicUsize::new(0),
             idle: Notify::new(),
@@ -486,27 +560,23 @@ impl Generation {
     /// A generation on the build the server took last: its runtime of one thread more than `workers`' permits, each of
     /// which starts its PHP context on that build as it starts.
     fn start(workers: Workers) -> std::io::Result<Arc<Self>> {
+        let built = app().start_app();
+        if app().waits() {
+            let generation = Self::new(workers.permits, workers.permits);
+            generation.failed.fetch_add(usize::from(!built), Ordering::SeqCst);
+            let (handles, loops) = (0..workers.permits)
+                .map(|_| looping(Arc::downgrade(&generation), workers))
+                .collect::<std::io::Result<(Vec<_>, Vec<_>)>>()?;
+            let _ = generation.handles.set(handles);
+            *lock(&generation.runtime) = Some(Loops::Each(loops));
+            return Ok(generation);
+        }
         let generation = Self::new(workers.permits, workers.permits + 1);
+        generation.failed.fetch_add(usize::from(!built), Ordering::SeqCst);
         let starting = Arc::downgrade(&generation);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(generation.threads)
-            .on_thread_start(move || {
-                // A start that fails leaves the worker serving: its requests answer as the app does until a start
-                // succeeds.
-                let built = app().start_worker(workers.timeout_seconds);
-                let Some(generation) = starting.upgrade() else { return };
-                if !built {
-                    generation.failed.fetch_add(1, Ordering::SeqCst);
-                }
-                if workers.timed {
-                    // The timer lives as long as its thread, which the heartbeat times only while its generation is in
-                    // GENERATIONS, before its runtime stops.
-                    let worker = Arc::new(Worker { request_start: Mutex::default(), timer: app().timer() });
-                    lock(&generation.workers).push(Arc::clone(&worker));
-                    WORKER.set(Some(worker));
-                }
-                generation.started.add_permits(1);
-            })
+            .on_thread_start(move || start_thread(&starting, workers))
             .on_thread_stop(|| app().stop_worker())
             .enable_io()
             .enable_time()
@@ -515,9 +585,16 @@ impl Generation {
             .disable_lifo_slot()
             .enable_eager_driver_handoff()
             .build()?;
-        let _ = generation.handle.set(runtime.handle().clone());
-        *lock(&generation.runtime) = Some(runtime);
+        let _ = generation.handles.set(vec![runtime.handle().clone()]);
+        *lock(&generation.runtime) = Some(Loops::Shared(runtime));
         Ok(generation)
+    }
+
+    /// The handle the next connection is spawned through.
+    fn handle(&self) -> Option<&tokio::runtime::Handle> {
+        let handles = self.handles.get()?;
+
+        handles.get(self.spawned.fetch_add(1, Ordering::Relaxed) % handles.len().max(1))
     }
 
     /// Whether its connections end: it retires, or the server stops.
@@ -1470,8 +1547,40 @@ async fn read_by(
     transport: &Transport,
     buffer: &mut Vec<u8>,
     deadline: tokio::time::Instant,
+    timer: &mut Timer,
 ) -> std::io::Result<Option<usize>> {
-    tokio::time::timeout_at(deadline, read_more(transport, buffer)).await.ok().transpose()
+    let mut reading = std::pin::pin!(read_more(transport, buffer));
+
+    std::future::poll_fn(|context| match reading.as_mut().poll(context) {
+        Poll::Ready(read) => Poll::Ready(read.map(Some)),
+        Poll::Pending => timer.poll(deadline, context).map(|()| Ok(None)),
+    })
+    .await
+}
+
+/// A connection's one timer. Most deadlines only move later, so it stays set for an earlier one, and is set again as
+/// that one passes: a request then takes none of the timers' lock.
+struct Timer(Pin<Box<tokio::time::Sleep>>);
+
+impl Timer {
+    fn new(deadline: tokio::time::Instant) -> Self {
+        Self(Box::pin(tokio::time::sleep_until(deadline)))
+    }
+
+    /// Whether `deadline` passed. The task wakes once it does.
+    fn poll(&mut self, deadline: tokio::time::Instant, context: &mut Context<'_>) -> Poll<()> {
+        if self.0.deadline() > deadline {
+            self.0.as_mut().reset(deadline);
+        }
+        while self.0.as_mut().poll(context).is_ready() {
+            if self.0.deadline() >= deadline {
+                return Poll::Ready(());
+            }
+            self.0.as_mut().reset(deadline);
+        }
+
+        Poll::Pending
+    }
 }
 
 /// Writes all of `bytes`, waiting for the socket to take more, at `min-response-data-rate` or faster: a client that
@@ -1653,9 +1762,17 @@ fn file_response(file: &Path, content_type: &str, request: &Head, head_only: boo
 /// close doesn't reset the connection before the peer reads the refusal.
 async fn refuse(transport: &Transport, status: StatusCode) {
     if write_all(transport, &refusal(status)).await.is_ok() {
-        let mut drained = [0; 16 * 1024];
-        while matches!(transport.stream.try_read(&mut drained), Ok(read) if read > 0) {}
+        drain(transport);
     }
+}
+
+/// Reads what the peer already sent. The room for it is on the stack of a refusal alone, as it would be on that of each
+/// request in [`refuse`].
+#[cold]
+#[inline(never)]
+fn drain(transport: &Transport) {
+    let mut drained = [0; 16 * 1024];
+    while matches!(transport.stream.try_read(&mut drained), Ok(read) if read > 0) {}
 }
 
 /// A request ready to run, as the connection that read it holds it.
@@ -1693,8 +1810,9 @@ fn respond<'a>(
         writing.head_sent = false;
         writing.gone = false;
     });
-    FIELDS.with(|cell| {
-        let mut fields = cell.borrow_mut();
+    // Taken, not borrowed: another request of this worker fills its own while this one waits.
+    let mut fields = FIELDS.take();
+    {
         fields.clear();
         let mut host = incoming.authority.unwrap_or(peer.authority.as_bytes());
         let mut content_type: &[u8] = b"";
@@ -1742,7 +1860,103 @@ fn respond<'a>(
             finish(status, headers, rest);
         });
         fields.clear();
-    });
+    }
+    FIELDS.replace(fields);
+}
+
+/// The stack of each request of an app that waits, as large as a thread's by default.
+const STACK: usize = 2 * 1024 * 1024;
+
+/// What a request waits for.
+type Waited = Pin<Box<dyn Future<Output = ()>>>;
+
+thread_local! {
+    /// The running request's way back to its worker's loop.
+    static YIELDER: Cell<*const Yielder<(), Waited>> = const { Cell::new(std::ptr::null()) };
+    /// The stacks of requests that ended, for the next ones.
+    static STACKS: RefCell<Vec<DefaultStack>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Waits for `until` while the worker answers other requests. Only an app that [`App::waits`] calls it, from `handle`;
+/// elsewhere it does nothing.
+pub fn wait(until: impl Future<Output = ()> + 'static) {
+    let yielder = YIELDER.replace(std::ptr::null());
+    // SAFETY: the pointer is the running coroutine's own, which lives while its body runs.
+    let Some(running) = (unsafe { yielder.as_ref() }) else { return };
+    let writing = WRITING.replace(Writing::new(false, false, true));
+    running.suspend(Box::pin(until));
+    WRITING.replace(writing);
+    YIELDER.set(yielder);
+}
+
+/// A future its worker's thread alone polls.
+struct Stays<F>(F);
+
+// SAFETY: it is made only for an app that waits, whose connections each stay on one thread's own runtime.
+unsafe impl<F> Send for Stays<F> {}
+
+impl<F: Future> Future for Stays<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<F::Output> {
+        // SAFETY: the field is pinned with the whole, and nothing moves it out.
+        unsafe { self.map_unchecked_mut(|stays| &mut stays.0) }.poll(context)
+    }
+}
+
+/// Runs `answer` on a stack of its own, and each thing it waits for on the worker's loop.
+async fn waiting<'a>(answer: impl FnOnce() + 'a) {
+    let answer: Box<dyn FnOnce() + 'a> = Box::new(answer);
+    // SAFETY: the coroutine that holds what `answer` borrows lives only in this future, which `'a` outlives, and it is
+    // reset as this future drops.
+    let answer = unsafe { std::mem::transmute::<Box<dyn FnOnce() + 'a>, Box<dyn FnOnce()>>(answer) };
+    let stack = match STACKS.with_borrow_mut(Vec::pop).map_or_else(|| DefaultStack::new(STACK), Ok) {
+        Ok(stack) => stack,
+        Err(error) => {
+            eprintln!("php-http: a request's stack: {error}");
+            return;
+        }
+    };
+    let mut request = Suspendable(Some(Coroutine::with_stack(stack, move |yielder, ()| {
+        YIELDER.set(yielder);
+        answer();
+        YIELDER.set(std::ptr::null());
+    })));
+    let worker = WORKER.with_borrow(Clone::clone);
+    let started = Instant::now();
+    while let Some(coroutine) = &mut request.0 {
+        if let Some(worker) = &worker {
+            worker.start(started);
+        }
+        let resumed = coroutine.resume(());
+        if let Some(worker) = &worker {
+            worker.finish();
+        }
+        match resumed {
+            CoroutineResult::Yield(until) => until.await,
+            CoroutineResult::Return(()) => {
+                if let Some(ended) = request.0.take() {
+                    STACKS.with_borrow_mut(|stacks| stacks.push(ended.into_stack()));
+                }
+            }
+        }
+    }
+}
+
+/// A request's coroutine while it lives. Dropped unfinished, it is left as it stands: its frames are compiled code,
+/// which nothing unwinds.
+struct Suspendable(Option<Coroutine<(), Waited, (), DefaultStack>>);
+
+impl Drop for Suspendable {
+    fn drop(&mut self) {
+        if let Some(coroutine) = &mut self.0
+            && coroutine.started()
+            && !coroutine.done()
+        {
+            // SAFETY: the stack's frames are never run again, and what they hold is leaked.
+            unsafe { coroutine.force_reset() };
+        }
+    }
 }
 
 /// The socket the server accepts connections on, which it binds before any worker starts.
@@ -1796,7 +2010,7 @@ fn accept(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>
         };
         let tls = tls.clone();
         let Some(generation) = current() else { continue };
-        let Some(runtime) = generation.handle.get().cloned() else { continue };
+        let Some(runtime) = generation.handle().cloned() else { continue };
         let connected = Connected::new(generation);
         runtime.spawn(async move {
             let Ok(stream) = TcpStream::from_std(stream) else { return };
@@ -1804,6 +2018,22 @@ fn accept(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>
             drop(connected);
         });
     }
+}
+
+/// A connection's TLS handshake. What it holds is no part of every other connection, and is made on no other's stack.
+#[inline(never)]
+fn handshake(config: Arc<rustls::ServerConfig>, stream: TcpStream) -> Pin<Box<tokio_rustls::Accept<TcpStream>>> {
+    Box::pin(tokio_rustls::TlsAcceptor::from(config).accept(stream))
+}
+
+/// [`http2`], which is no part of every other connection as [`handshake`] is none.
+#[inline(never)]
+fn http2_boxed<'connection>(
+    stream: tokio_rustls::server::TlsStream<TcpStream>,
+    peer: &'connection Peer,
+    generation: &'connection Arc<Generation>,
+) -> Pin<Box<impl Future<Output = std::io::Result<()>> + 'connection>> {
+    Box::pin(http2(stream, peer, generation))
 }
 
 /// Each HTTP/1.1 request of one connection, in order. Each request's body is collected whole before it runs, since the
@@ -1823,13 +2053,13 @@ async fn connection(
 ) -> std::io::Result<()> {
     let transport = match tls {
         Some(config) => {
-            let handshake = tokio_rustls::TlsAcceptor::from(config).accept(stream);
-            let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake).await else {
+            let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake(config, stream)).await
+            else {
                 return Ok(());
             };
             let accepted = accepted?;
             if accepted.get_ref().1.alpn_protocol() == Some(b"h2") {
-                return http2(accepted, peer, generation).await;
+                return http2_boxed(accepted, peer, generation).await;
             }
             let (stream, mut session) = accepted.into_inner();
             // A worker's writes stay in the session as Writing.queued holds them on a plain connection, until the
@@ -1852,23 +2082,29 @@ async fn connection(
     };
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
     let mut answered = false;
+    let mut timer = Timer::new(tokio::time::Instant::now() + settings().keep_alive_timeout);
+    // One wait for the connection's life, since each new one takes the lock that every worker's connections share. A
+    // look at one takes it too, so once it knows the connection's task, it is looked at when the connections close.
+    let mut closing = std::pin::pin!(generation.closing.notified());
+    closing.as_mut().enable();
+    let mut waits = false;
     loop {
         if buffer.is_empty() {
             let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
-            let mut closing = std::pin::pin!(generation.closing.notified());
-            closing.as_mut().enable();
             if STOPPING.load(Ordering::SeqCst) || (answered && generation.closing()) {
                 return Ok(());
             }
-            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle));
+            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle, &mut timer));
             let read = std::future::poll_fn(|context| {
-                while closing.as_mut().poll(context).is_ready() {
+                while (!waits || generation.closing()) && closing.as_mut().poll(context).is_ready() {
                     if answered || STOPPING.load(Ordering::SeqCst) {
                         return std::task::Poll::Ready(None);
                     }
                     closing.set(generation.closing.notified());
                     closing.as_mut().enable();
+                    waits = false;
                 }
+                waits = true;
                 reading.as_mut().poll(context).map(Some)
             })
             .await;
@@ -1897,7 +2133,7 @@ async fn connection(
                     return Ok(());
                 }
             }
-            match read_by(&transport, &mut buffer, head_deadline).await? {
+            match read_by(&transport, &mut buffer, head_deadline, &mut timer).await? {
                 None => {
                     refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                     return Ok(());
@@ -1921,7 +2157,7 @@ async fn connection(
             buffer.clear();
             while left > 0 {
                 let deadline = settings().min_request_body_data_rate.deadline(started, drained);
-                if !matches!(read_by(&transport, &mut buffer, deadline).await?, Some(read) if read > 0) {
+                if !matches!(read_by(&transport, &mut buffer, deadline, &mut timer).await?, Some(read) if read > 0) {
                     return Ok(());
                 }
                 drained += buffer.len();
@@ -1940,7 +2176,7 @@ async fn connection(
                 while buffer.len() < head.length + length {
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline).await? {
+                    match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
@@ -1966,7 +2202,7 @@ async fn connection(
                     }
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline).await? {
+                    match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
@@ -2002,7 +2238,8 @@ async fn connection(
             }
             None => {
                 {
-                    let _permit = generation.php.acquire().await;
+                    // A request that waits leaves its worker free, so no permit bounds how many are in flight.
+                    let _permit = if app().waits() { None } else { generation.php.acquire().await.ok() };
                     let incoming = Incoming {
                         method,
                         target: &buffer[head.target.clone()],
@@ -2015,7 +2252,12 @@ async fn connection(
                     };
                     let received =
                         head.fields.iter().map(|(name, value)| (&buffer[name.clone()], &buffer[value.clone()]));
-                    respond(Output::Http1(&raw const transport), &incoming, peer, received);
+                    let output = Output::Http1(&raw const transport);
+                    if app().waits() {
+                        Stays(waiting(|| respond(output, &incoming, peer, received))).await;
+                    } else {
+                        respond(output, &incoming, peer, received);
+                    }
                 }
                 let (queued, keep_alive) = WRITING.with(|writing| {
                     let mut writing = writing.borrow_mut();
@@ -2329,8 +2571,14 @@ async fn http2_stream(
         .iter()
         .map(|(name, value)| (name.as_str().as_bytes(), value.as_bytes()))
         .chain(authority.map(|authority| (&b"host"[..], authority)));
-    let _permit = generation.php.acquire().await;
-    respond(Output::Http2(Http2Stream { response, body: None }), &incoming, &peer, received);
+    // A request that waits leaves its worker free, so no permit bounds how many are in flight.
+    let _permit = if app().waits() { None } else { generation.php.acquire().await.ok() };
+    let output = Output::Http2(Http2Stream { response, body: None });
+    if app().waits() {
+        Stays(waiting(|| respond(output, &incoming, &peer, received))).await;
+    } else {
+        respond(output, &incoming, &peer, received);
+    }
 }
 
 /// The newest build of a project's `.sharp/generations` folder, `generations`: the highest number among its refs, and
@@ -2442,10 +2690,19 @@ fn finish_in_flight(stop: Instant, shutdown_timeout: Duration) -> i32 {
     }
 }
 
+/// Grows the process's table of descriptors to hold a thousand. The kernel grows it in steps, and each step of a process
+/// with threads waits milliseconds for every processor, which the workers' loops would each start behind.
+fn make_room_for_descriptors() {
+    // SAFETY: a copy of standard error at a number no descriptor has, closed at once. Where the limit is lower or
+    // standard error is closed, it makes none, and close refuses it.
+    unsafe { libc::close(libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 1000)) };
+}
+
 /// Blocks SIGTERM and SIGINT on this thread, so every thread started after it blocks them too, and starts the one
 /// thread that waits for either, which stops the server. A worker stops so too once its first process is gone. The
 /// caller runs it before any other thread starts.
 pub fn stop_on_signal() -> std::io::Result<()> {
+    make_room_for_descriptors();
     let signals = replace::signals();
     // SAFETY: the set is initialized.
     let blocked = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &raw const signals, null_mut()) };

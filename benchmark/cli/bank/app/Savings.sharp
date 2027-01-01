@@ -1,0 +1,13 @@
+namespace App;
+
+internal class Savings : Account
+{
+    public Savings(
+        string owner,
+        private int rate,
+    ) : super(owner) {}
+
+    protected override int available => this.balance;
+
+    internal override int interest(int days) => (this.balance * this.rate * days).floorDiv(3650000);
+}

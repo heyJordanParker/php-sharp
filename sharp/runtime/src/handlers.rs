@@ -7,6 +7,7 @@ use std::io::Write as _;
 
 use crate::console;
 use crate::ending;
+use crate::hook::Hook;
 use crate::ini;
 use crate::mixed;
 use crate::mixed::Mixed;
@@ -40,6 +41,56 @@ thread_local! {
     static HANDLING: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Runs what `register_shutdown_function` was given.
+static AT_SHUTDOWN: Hook<fn()> = Hook::new();
+
+/// Gives the exception no code catches to the handler `set_exception_handler` was given.
+static ON_EXCEPTION: Hook<fn(&dyn Fn() -> Mixed)> = Hook::new();
+
+/// Takes an error's level, message, file and line, and says whether it took it.
+type Handles = fn(i64, &str, &[u8], i64) -> bool;
+
+/// Gives an error to the handler `set_error_handler` was given.
+static ON_ERROR: Hook<Handles> = Hook::new();
+
+/// The handlers and shutdown functions one request has set. The autoloaders are the thread's, which every request
+/// loads by.
+#[derive(Default)]
+pub struct Handlers {
+    errors: Vec<(Mixed, i64)>,
+    exceptions: Vec<Mixed>,
+    shutting: bool,
+    shutdown: VecDeque<(Kept, Vec<Mixed>)>,
+    loading: Vec<Vec<u8>>,
+    last: Option<Reported>,
+    handling: bool,
+}
+
+/// Takes the running request's handlers off the thread.
+#[must_use]
+pub fn take() -> Handlers {
+    Handlers {
+        errors: ERRORS.take(),
+        exceptions: EXCEPTIONS.take(),
+        shutting: SHUTTING.take(),
+        shutdown: SHUTDOWN.take(),
+        loading: LOADING.take(),
+        last: LAST.take(),
+        handling: HANDLING.take(),
+    }
+}
+
+/// Gives the thread the handlers of the request that runs again.
+pub fn put(handlers: Handlers) {
+    ERRORS.set(handlers.errors);
+    EXCEPTIONS.set(handlers.exceptions);
+    SHUTTING.set(handlers.shutting);
+    SHUTDOWN.set(handlers.shutdown);
+    LOADING.set(handlers.loading);
+    LAST.set(handlers.last);
+    HANDLING.set(handlers.handling);
+}
+
 /// An error as PHP keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reported {
@@ -70,6 +121,7 @@ pub fn get_error_handler() -> Mixed {
 #[must_use = "PHP gives the handler it replaces"]
 pub fn set_error_handler(handler: Mixed, levels: i64) -> Mixed {
     let was = get_error_handler();
+    ON_ERROR.set(handle_error);
     ERRORS.with_borrow_mut(|set| set.push((handler, levels)));
 
     was
@@ -92,6 +144,7 @@ pub fn get_exception_handler() -> Mixed {
 #[must_use = "PHP gives the handler it replaces"]
 pub fn set_exception_handler(handler: Mixed) -> Mixed {
     let was = get_exception_handler();
+    ON_EXCEPTION.set(handle);
     EXCEPTIONS.with_borrow_mut(|set| set.push(handler));
 
     was
@@ -106,22 +159,8 @@ pub fn restore_exception_handler() {
 /// Gives an error of `level` to the handler that takes it, and otherwise writes it as PHP does, where
 /// `error_reporting` asks for its level.
 pub fn report(level: i64, message: &str, file: &[u8], line: i64) {
-    if !HANDLING.get() {
-        let handler = ERRORS.with_borrow(|set| {
-            set.last()
-                .filter(|(handler, levels)| !matches!(handler, Mixed::Null) && levels & level != 0)
-                .map(|(handler, _)| handler.clone())
-        });
-        if let Some(handler) = handler {
-            HANDLING.set(true);
-            let given = vec![Mixed::Int(level), Mixed::text(message.as_bytes()), Mixed::text(file), Mixed::Int(line)];
-            let answer = names::call_value(&handler, given);
-            HANDLING.set(false);
-            // Only `false` asks for PHP's own report.
-            if crate::throw::throwing() || !matches!(answer, Some(Mixed::Bool(false))) {
-                return;
-            }
-        }
+    if !HANDLING.get() && ON_ERROR.get().is_some_and(|handle| handle(level, message, file, line)) {
+        return;
     }
     let reported = Reported { level, message: message.as_bytes().to_vec(), file: file.to_vec(), line };
     LAST.set(Some(reported));
@@ -140,9 +179,33 @@ pub fn report(level: i64, message: &str, file: &[u8], line: i64) {
     });
 }
 
+fn handle_error(level: i64, message: &str, file: &[u8], line: i64) -> bool {
+    let handler = ERRORS.with_borrow(|set| {
+        set.last()
+            .filter(|(handler, levels)| !matches!(handler, Mixed::Null) && levels & level != 0)
+            .map(|(handler, _)| handler.clone())
+    });
+    let Some(handler) = handler else {
+        return false;
+    };
+    HANDLING.set(true);
+    let given = vec![Mixed::Int(level), Mixed::text(message.as_bytes()), Mixed::text(file), Mixed::Int(line)];
+    let answer = names::call_value(&handler, given);
+    HANDLING.set(false);
+
+    // Only `false` asks for PHP's own report.
+    crate::throw::throwing() || !matches!(answer, Some(Mixed::Bool(false)))
+}
+
 /// Gives the exception no code catches to the handler set for it, and ends the program as PHP does once the handler
 /// returns. It returns where no handler is set.
-pub(crate) fn uncaught(exception: impl FnOnce() -> Mixed) {
+pub(crate) fn uncaught(exception: &dyn Fn() -> Mixed) {
+    if let Some(handle) = ON_EXCEPTION.get() {
+        handle(exception);
+    }
+}
+
+fn handle(exception: &dyn Fn() -> Mixed) {
     // The handler leaves the list, so an exception it throws is not its to take.
     let handler = EXCEPTIONS.with_borrow_mut(Vec::pop);
     let Some(handler) = handler.filter(|handler| !matches!(handler, Mixed::Null)) else {
@@ -201,6 +264,7 @@ fn same(first: &Mixed, second: &Mixed) -> bool {
 
 /// Asks each loader for the class of the name, until the program declares it or one throws.
 pub fn load_class(name: &[u8]) {
+    names::run_file(name);
     // A program with no loader pays no more than this.
     if LOADERS.with_borrow(Vec::is_empty) || names::knows(name) {
         return;
@@ -250,14 +314,11 @@ pub fn exit(status: &Mixed) {
 
 /// PHP's `register_shutdown_function`.
 pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
+    AT_SHUTDOWN.set(run_shutdown);
     SHUTDOWN.with_borrow_mut(|functions| functions.push_back((Kept::new(function), arguments)));
 }
 
-/// Ends a program as PHP does: it runs the shutdown functions in the order they were registered, those one of them
-/// registers too, and then writes what the output buffers still hold.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_shutdown() {
-    SHUTTING.set(true);
+fn run_shutdown() {
     while let Some((function, arguments)) = SHUTDOWN.with_borrow_mut(VecDeque::pop_front) {
         drop(function.call(arguments));
         // One that throws ends the run of them, as an exception no code catches.
@@ -265,10 +326,24 @@ pub extern "C" fn sharp_shutdown() {
             break;
         }
     }
+}
+
+/// Ends a program as PHP does: it runs the shutdown functions in the order they were registered, those one of them
+/// registers too, and then writes what the output buffers still hold.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_shutdown() {
+    SHUTTING.set(true);
+    if let Some(run) = AT_SHUTDOWN.get() {
+        run();
+    }
+    crate::destructors::end();
     while let Some(held) = console::ob_get_clean() {
         console::write(|output| output.write_all(&held));
     }
-    // With standard output closed, there is nothing to tell it.
-    let _ = std::io::stdout().flush();
+    // A request's output is its response, so only a console program has some there. With standard output closed, there is
+    // nothing to tell it.
+    if !crate::ending::serving() {
+        let _ = std::io::stdout().flush();
+    }
     SHUTTING.set(false);
 }

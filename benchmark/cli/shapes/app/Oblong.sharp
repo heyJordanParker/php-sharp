@@ -1,0 +1,13 @@
+namespace App;
+
+internal class Oblong : Shape
+{
+    public Oblong(
+        private float width,
+        private float height,
+    ) {}
+
+    public float area() => this.width * this.height;
+
+    public int corners() => 4;
+}

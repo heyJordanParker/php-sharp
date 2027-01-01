@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 
 use crate::child::Process;
+use crate::context::Context;
 use crate::mixed::Mixed;
 use crate::stream;
 use crate::stream::Stream;
@@ -28,6 +29,7 @@ enum Holding {
     Stream(Stream),
     /// The program, and the pipes `proc_close` closes before it waits.
     Process(Process, Vec<Resource>),
+    Context(Context),
 }
 
 impl Body for Held {}
@@ -42,6 +44,20 @@ impl Resource {
     #[must_use]
     pub fn process(process: Process, pipes: Vec<Self>) -> Self {
         Self::holding(Holding::Process(process, pipes))
+    }
+
+    /// The resource `stream_context_create` gives.
+    #[must_use]
+    pub fn context(context: Context) -> Self {
+        Self::holding(Holding::Context(context))
+    }
+
+    /// Runs `used` on the context, and gives `None` where it holds none.
+    pub fn with_context<R>(&self, used: impl FnOnce(&mut Context) -> R) -> Option<R> {
+        match self.held().holding.borrow_mut().as_mut() {
+            Some(Holding::Context(context)) => Some(used(context)),
+            _ => None,
+        }
     }
 
     fn holding(holding: Holding) -> Self {
@@ -101,6 +117,7 @@ impl Resource {
         match *self.held().holding.borrow() {
             Some(Holding::Stream(_)) => "stream",
             Some(Holding::Process(..)) => "process",
+            Some(Holding::Context(_)) => "stream-context",
             None => "Unknown",
         }
     }

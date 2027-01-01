@@ -25,6 +25,7 @@ use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
+use crate::network;
 use crate::process;
 use crate::string;
 use crate::value::Key;
@@ -41,21 +42,10 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
     ("array_last(array $array)", |a| Ok(array_of(at(a, 0))?.last().map_or(Mixed::Null, |(_, value)| value))),
     ("is_iterable(mixed $value)", |a| traversed(at(a, 0), "is_iterable")),
     ("is_countable(mixed $value)", |a| traversed(at(a, 0), "is_countable")),
-    ("lcfirst(string $string)", |a| {
-        let mut text = bytes(at(a, 0));
-        if let Some(first) = text.first_mut() {
-            first.make_ascii_lowercase();
-        }
-
-        Ok(written(text))
-    }),
+    ("lcfirst(string $string)", |a| Ok(written(string::lcfirst(&bytes(at(a, 0)))))),
     ("stripcslashes(string $string)", |a| Ok(written(string::stripcslashes(&bytes(at(a, 0)))))),
     ("count_chars(string $string, int $mode=)", count_chars),
-    ("ip2long(string $ip)", |a| {
-        let address = String::from_utf8(bytes(at(a, 0))).ok().and_then(|text| text.parse::<Ipv4Addr>().ok());
-
-        Ok(or_false(address.map(|address| Mixed::Int(i64::from(u32::from(address))))))
-    }),
+    ("ip2long(string $ip)", |a| Ok(or_false(network::ip2long(&bytes(at(a, 0))).map(Mixed::Int)))),
     ("long2ip(int $ip)", |a| {
         let address = Ipv4Addr::from(int(at(a, 0)) as u32);
 

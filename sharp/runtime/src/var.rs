@@ -1,12 +1,15 @@
 //! ext/standard/var.c.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::num::IntErrorKind;
 use std::rc::Rc;
 
 use crate::Warn;
+use crate::classes::date_time;
 use crate::console;
+use crate::handlers;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
@@ -16,9 +19,11 @@ use crate::names::Form;
 use crate::names::Shape;
 use crate::names::Visibility;
 use crate::number::float_text;
+use crate::shared::Shared;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Text;
+use crate::value::no_object_key;
 
 /// PHP's `serialize`. An object with no stored form throws.
 #[must_use]
@@ -116,7 +121,12 @@ fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stor
     // The values of an object whose class the interpreter doesn't run, read all at once. The interpreter's are read
     // where they are.
     let mut read = None;
-    let class = match object.declared().and_then(|declared| stored.class(declared)) {
+    // One that holds nothing in a property is read as compiled ones are, which leaves that property out.
+    let whole = object
+        .declared()
+        .and_then(|declared| stored.class(declared))
+        .filter(|class| (0..class.keys.len()).all(|at| object.field_is_written(at) != Some(false)));
+    let class = match whole {
         Some(class) => Some(class),
         None => names::shape(object).map(|shape| {
             let properties = shape.properties.into_iter();
@@ -149,6 +159,18 @@ fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stor
         None => object.field(at),
     };
     let call = |method: &[u8]| names::invoke_method(method, vec![value.clone()], name);
+    if names::is_enum(name)
+        && let Some(at) = class.form.properties.iter().position(|(property, ..)| property == b"name")
+    {
+        let case = field(at).map(|case| text_of(&case, &mut names::warn)).unwrap_or_default();
+        let held = [name.as_slice(), b":", &case].concat();
+        written.extend_from_slice(b"E:");
+        written.extend_from_slice(itoa::Buffer::new().format(held.len()).as_bytes());
+        written.extend_from_slice(b":\"");
+        written.extend_from_slice(&held);
+        written.extend_from_slice(b"\";");
+        return;
+    }
     if class.form.serializes {
         let Mixed::Array(held) = call(b"__serialize") else {
             let why = format!("{}::__serialize() must return an array", String::from_utf8_lossy(name));
@@ -167,6 +189,17 @@ fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stor
 
             (key, field(at).unwrap_or(Mixed::Null))
         });
+        // A date, a zone and an interval write an object's own properties beside theirs.
+        let dated = data.iter().any(|(key, _)| matches!(&key, Key::Text(name) if name.to_vec() == b"timezone_type" || name.to_vec() == b"from_string"));
+        if dated {
+            for (key, value) in members {
+                data.insert(key, value);
+            }
+            store_header(name, data.len(), written);
+            store_entries(&data, true, stored, written);
+            written.push(b'}');
+            return;
+        }
         let mut array = Array::new();
         for (key, value) in members {
             array.insert(key, value);
@@ -330,6 +363,7 @@ fn store_entries(array: &Array, once: bool, stored: &mut Stored, written: &mut V
             match key {
                 Key::Word(key) => store_int(key, written),
                 Key::Text(key) => store_text(&key, written),
+                Key::Object(_) => no_object_key(),
             }
             let Some(shared) = reference else {
                 store(&value, once && sole(&value, 1), stored, written);
@@ -359,8 +393,32 @@ fn store_entries(array: &Array, once: bool, stored: &mut Stored, written: &mut V
 }
 
 /// The object's class and properties, none for one PHP writes in a form of its own, which this has no more of.
-fn shape(object: &Reference) -> Option<Shape> {
-    names::shape(object).filter(|shape| !has_form_of_its_own(&shape.class))
+pub(crate) fn shape(object: &Reference) -> Option<Shape> {
+    let mut shape = slots(object)?;
+    shape.properties.retain(|property| property.unwritten.is_none());
+
+    Some(shape)
+}
+
+/// As `shape`, with each property that holds nothing yet, which `var_dump` names.
+fn slots(object: &Reference) -> Option<Shape> {
+    let mut shape = names::slots(object).filter(|shape| !has_form_of_its_own(&shape.class))?;
+    // An object of a class that extends a date class keeps the date, whose properties are written as the object's own.
+    let kept = shape.properties.iter().position(|property| property.name == b"sharpHeld");
+    if let Some(at) = kept
+        && let Mixed::Object(held) = &shape.properties[at].value
+        && let Some(held) = names::shape(held)
+        && date_time::properties_of(&held.class)
+    {
+        shape.properties.remove(at);
+        for property in held.properties {
+            if !shape.properties.iter().any(|own| own.name == property.name) {
+                shape.properties.push(property);
+            }
+        }
+    }
+
+    Some(shape)
 }
 
 /// Whether PHP writes objects of the class in a form of its own. A text's closure has a class of its own, named
@@ -421,17 +479,26 @@ fn dump_object(value: &Mixed, object: &Reference, indent: usize, open: &mut Vec<
         written.extend_from_slice(b"*RECURSION*");
         return;
     }
-    let (Some(shape), Some(handle)) = (shape(object), object.handle()) else {
+    let (Some(shape), Some(handle)) = (slots(object), object.handle()) else {
         let _ = names::raise(b"Error", "var_dump() of this object is not answered yet");
         return;
     };
+    if let Some(case) = case_name(value, &shape) {
+        written.extend_from_slice(b"enum(");
+        written.extend_from_slice(&shape.class);
+        written.extend_from_slice(b"::");
+        written.extend_from_slice(&text_of(&case, &mut |_| {}));
+        written.push(b')');
+        return;
+    }
     let debugged = debug_info(value, &shape);
     written.extend_from_slice(b"object(");
     written.extend_from_slice(&shape.class);
     written.extend_from_slice(b")#");
     number(written, handle.into());
     written.extend_from_slice(b" (");
-    number(written, debugged.as_ref().map_or(shape.properties.len(), Array::len) as i64);
+    let held = shape.properties.iter().filter(|property| property.unwritten.is_none()).count();
+    number(written, debugged.as_ref().map_or(held, Array::len) as i64);
     written.extend_from_slice(b") {\n");
     open.push(object.clone());
     if let Some(debugged) = debugged {
@@ -452,12 +519,26 @@ fn dump_object(value: &Mixed, object: &Reference, indent: usize, open: &mut Vec<
                 }
             }
             written.extend_from_slice(b"]=>\n");
+            if let Some(kind) = &property.unwritten {
+                spaces(written, indent + 2);
+                written.extend_from_slice(b"uninitialized(");
+                written.extend_from_slice(kind);
+                written.extend_from_slice(b")\n");
+                continue;
+            }
             dump(&property.value, indent + 2, open, written);
         }
     }
     open.pop();
     spaces(written, indent);
     written.push(b'}');
+}
+
+/// The name of the case the object is, where it is an enum's.
+fn case_name(value: &Mixed, shape: &Shape) -> Option<Mixed> {
+    let name = shape.properties.iter().find(|property| property.name == b"name")?;
+
+    names::is_a(value, b"UnitEnum").then(|| name.value.clone())
 }
 
 /// What the class's `__debugInfo` gives to be written in place of its properties.
@@ -491,6 +572,7 @@ fn dump_entries(array: &Array, indent: usize, open: &mut Vec<Reference>, written
                 written.extend_from_slice(key);
                 written.push(b'"');
             }
+            Key::Object(_) => no_object_key(),
         }
         written.extend_from_slice(b"]=>\n");
         dump(&value, indent + 2, open, written);
@@ -538,6 +620,7 @@ fn print_entries(array: &Array, indent: usize, open: &mut Vec<Reference>, writte
         match &*key {
             Key::Word(key) => written.extend_from_slice(itoa::Buffer::new().format(*key).as_bytes()),
             Key::Text(key) => written.extend_from_slice(key),
+            Key::Object(_) => no_object_key(),
         }
         written.extend_from_slice(b"] => ");
         print(&value, indent + 8, open, written);
@@ -551,7 +634,17 @@ fn print_object(value: &Mixed, object: &Reference, indent: usize, open: &mut Vec
         return;
     };
     written.extend_from_slice(&shape.class);
-    written.extend_from_slice(b" Object\n");
+    if case_name(value, &shape).is_some() {
+        written.extend_from_slice(b" Enum");
+        match shape.properties.iter().find(|property| property.name == b"value").map(|property| &property.value) {
+            Some(Mixed::Int(_)) => written.extend_from_slice(b":int"),
+            Some(_) => written.extend_from_slice(b":string"),
+            None => {}
+        }
+        written.push(b'\n');
+    } else {
+        written.extend_from_slice(b" Object\n");
+    }
     if open.iter().any(|held| held.same(object)) {
         written.extend_from_slice(b" *RECURSION*");
         return;
@@ -648,6 +741,13 @@ fn export_object(object: &Reference, level: usize, open: &mut Vec<Reference>, wr
         written.push(b'\n');
         indent(written, level - 1);
     }
+    if let Some(case) = case_name(&Mixed::Object(object.clone()), &shape) {
+        written.push(b'\\');
+        written.extend_from_slice(&shape.class);
+        written.extend_from_slice(b"::");
+        written.extend_from_slice(&text_of(&case, &mut |_| {}));
+        return;
+    }
     // A `stdClass` is written as the cast that makes it, and any other object as its class's `__set_state`.
     let dynamic = shape.class == b"stdClass";
     if dynamic {
@@ -663,6 +763,7 @@ fn export_object(object: &Reference, level: usize, open: &mut Vec<Reference>, wr
         match key_of(&Text::new(property.name.clone())) {
             Key::Word(key) => written.extend_from_slice(itoa::Buffer::new().format(key).as_bytes()),
             Key::Text(key) => export_text(&key, written),
+            Key::Object(_) => no_object_key(),
         }
         written.extend_from_slice(b" => ");
         export(&property.value, level + 2, open, written);
@@ -699,6 +800,7 @@ fn export_array(array: &Array, level: usize, open: &mut Vec<Reference>, written:
         match key {
             Key::Word(key) => written.extend_from_slice(itoa::Buffer::new().format(key).as_bytes()),
             Key::Text(key) => export_text(&key, written),
+            Key::Object(_) => no_object_key(),
         }
         written.extend_from_slice(b" => ");
         export(&value, level + 2, open, written);
@@ -721,21 +823,28 @@ enum Refused {
     Deep(usize),
     /// An array closes at this byte before it holds as many entries as it says.
     Short(usize),
-    /// It holds an object or a reference, which this can't make.
-    Object,
+    /// It holds what this can't make yet, which these words name.
+    Unanswered(String),
+    /// An object's data says no object of its class, which PHP throws as an `Error` of these words.
+    Invalid(&'static str),
+    /// It holds an object of a class PHP refuses to unserialize, which PHP throws as an `Exception` of these words.
+    Forbidden(String),
 }
 
 /// PHP's `unserialize`: the value `text` holds, or `false` with PHP's warning.
 ///
 /// # Errors
 ///
-/// Returns why for an object or a reference, which are not answered yet.
-pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, &'static str> {
-    let mut reader = Reader { text, at: 0, depth: 0, overflowed: 0 };
+/// Returns why for what it holds that is not answered yet: a reference to a property, or an object of some classes.
+pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, (&'static [u8], String)> {
+    let mut reader = Reader::new(text, false, targets(text));
     let length = text.len();
     let value = reader.value();
     for _ in 0..reader.overflowed {
         warn("unserialize(): Numerical result out of range");
+    }
+    for warning in &reader.warnings {
+        warn(warning);
     }
     match value {
         Ok(value) => {
@@ -745,7 +854,9 @@ pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, &'static s
 
             Ok(value)
         }
-        Err(Refused::Object) => Err("unserialize() of an object or a reference is not answered yet"),
+        Err(Refused::Unanswered(what)) => Err((b"Error", format!("unserialize() of {what} is not answered yet"))),
+        Err(Refused::Invalid(why)) => Err((b"Error", why.to_owned())),
+        Err(Refused::Forbidden(why)) => Err((b"Exception", why)),
         Err(refused) => {
             let at = match refused {
                 Refused::Deep(at) => {
@@ -760,7 +871,7 @@ pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, &'static s
                     at
                 }
                 Refused::At(at) => at,
-                Refused::Object => 0,
+                Refused::Unanswered(_) | Refused::Invalid(_) | Refused::Forbidden(_) => 0,
             };
             warn(&format!("unserialize(): Error at offset {at} of {length} bytes"));
 
@@ -775,9 +886,53 @@ struct Reader<'text> {
     depth: usize,
     /// How many ints past what an int holds were read, each as the int closest to it.
     overflowed: usize,
+    /// What PHP warns as it reads, before it says where it stopped.
+    warnings: Vec<String>,
+    /// How many values were read. PHP numbers each from 1, and no key and no `R:`.
+    count: usize,
+    /// Whether it only looks for the numbers the `R:` entries name, and makes no object.
+    dry: bool,
+    /// The numbers the text's `R:` entries name, whose values are shared from the start.
+    targets: HashSet<usize>,
+    shared: HashMap<usize, Shared>,
+    objects: HashMap<usize, Mixed>,
+}
+
+/// The numbers the `R:` entries of the text name, found by reading it once before anything is made.
+fn targets(text: &[u8]) -> HashSet<usize> {
+    if !text.windows(2).any(|held| held == b"R:") {
+        return HashSet::new();
+    }
+    let mut reader = Reader::new(text, true, HashSet::new());
+    // What this reading refuses, the next one says.
+    drop(reader.value());
+
+    reader.targets
 }
 
 impl<'text> Reader<'text> {
+    fn new(text: &'text [u8], dry: bool, targets: HashSet<usize>) -> Self {
+        Self {
+            text,
+            at: 0,
+            depth: 0,
+            overflowed: 0,
+            warnings: Vec::new(),
+            count: 0,
+            dry,
+            targets,
+            shared: HashMap::new(),
+            objects: HashMap::new(),
+        }
+    }
+
+    /// The number of `R:number;` or `r:number;`, which starts here.
+    fn number(&mut self) -> Option<usize> {
+        self.at += 2;
+
+        self.until(b';').and_then(count)
+    }
+
     /// The bytes before the next `end`, which is read too.
     fn until(&mut self, end: u8) -> Option<&'text [u8]> {
         let rest = self.text.get(self.at..)?;
@@ -796,8 +951,35 @@ impl<'text> Reader<'text> {
         let start = self.at;
         let refused = || Refused::At(start);
         let kind = *self.text.get(start).ok_or_else(refused)?;
-        if matches!(kind, b'O' | b'C' | b'r' | b'R' | b'E') && self.text.get(start + 1) == Some(&b':') {
-            return Err(Refused::Object);
+        if kind == b'O' && self.text.get(start + 1) == Some(&b':') {
+            return self.object(start);
+        }
+        // An `R:` is read where it is an entry of an array, which can hold a reference.
+        if kind == b'R' {
+            return Err(refused());
+        }
+        self.count += 1;
+        if kind == b'r' && self.text.get(start + 1) == Some(&b':') {
+            let number = self.number().ok_or_else(refused)?;
+            if self.dry {
+                return Ok(Mixed::Null);
+            }
+            let object = self.objects.get(&number).cloned();
+            let object = object.or_else(|| self.shared.get(&number).map(Shared::get));
+
+            return match object {
+                Some(object @ Mixed::Object(_)) => Ok(object),
+                _ => Err(refused()),
+            };
+        }
+        if kind == b'C' && self.text.get(start + 1) == Some(&b':') {
+            let class = self.text[start..].split(|&byte| byte == b'"').nth(1).unwrap_or_default();
+            if class == b"Generator" {
+                return Err(forbidden(class));
+            }
+            let class = String::from_utf8_lossy(class);
+
+            return Err(Refused::Unanswered(format!("{class}, a Serializable object,")));
         }
         if kind == b'N' {
             self.expect(b"N;").ok_or_else(refused)?;
@@ -820,9 +1002,87 @@ impl<'text> Reader<'text> {
             }
             b'd' => self.until(b';').and_then(double).map(Mixed::Float).ok_or_else(refused),
             b's' => self.string(start).map(|bytes| Mixed::String(Text::new(bytes.to_vec()))).map_err(Refused::At),
-            b'a' => self.array(start),
+            b'a' => self.array(start, false),
+            b'E' => self.case(start),
             _ => Err(refused()),
         }
+    }
+
+    /// The enum case `E:length:"Class:Case";` that starts at `start` names.
+    fn case(&mut self, start: usize) -> Result<Mixed, Refused> {
+        let number = self.count;
+        let held = self.string(start).map_err(Refused::At)?;
+        if self.dry {
+            return Ok(Mixed::Null);
+        }
+        let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let Some(colon) = held.iter().position(|&byte| byte == b':') else {
+            self.warnings.push(format!("unserialize(): Invalid enum name '{}' (missing colon)", shown(held)));
+
+            return Err(Refused::At(start));
+        };
+        let (class, case) = (&held[..colon], &held[colon + 1..]);
+        handlers::load_class(class);
+        if !names::knows(class) || !names::is_enum(class) {
+            let why = if names::knows(class) { "is not an enum" } else { "not found" };
+            self.warnings.push(format!("unserialize(): Class '{}' {why}", shown(class)));
+
+            return Err(Refused::At(start));
+        }
+        let found = names::class_constant(class, case);
+        match found {
+            Some(found) if found.case => {
+                self.objects.insert(number, found.value.clone());
+
+                Ok(found.value)
+            }
+            found => {
+                let (class, case) = (shown(class), shown(case));
+                self.warnings.push(match found {
+                    Some(_) => format!("unserialize(): {class}::{case} is not an enum case"),
+                    None => format!("unserialize(): Undefined constant {class}::{case}"),
+                });
+
+                Err(Refused::At(self.at))
+            }
+        }
+    }
+
+    /// The object that starts at `start`, of a date class or of one the program compiled.
+    fn object(&mut self, start: usize) -> Result<Mixed, Refused> {
+        self.count += 1;
+        let number = self.count;
+        self.at = start + 2;
+        let length = self.until(b':').and_then(count).ok_or(Refused::At(start))?;
+        self.expect(b"\"").ok_or(Refused::At(start))?;
+        let end = self.at.checked_add(length).filter(|&end| end <= self.text.len()).ok_or(Refused::At(start))?;
+        let class = &self.text[self.at..end];
+        self.at = end;
+        self.expect(b"\":").ok_or(Refused::At(start))?;
+        if class == b"Generator" {
+            return Err(forbidden(class));
+        }
+        if self.dry {
+            return self.array(start, true);
+        }
+        // A compiled class's object is there before its data, which may name it.
+        let dated = date_time::properties_of(class);
+        let bare = if dated { None } else { Some(names::bare_of(class).ok_or_else(|| unmade(class))?) };
+        if let Some(object) = &bare {
+            self.objects.insert(number, object.clone());
+        }
+        let Mixed::Array(data) = self.array(start, true)? else {
+            return Err(Refused::At(start));
+        };
+        if let Some(object) = bare {
+            names::restore(&object, &data);
+
+            return Ok(object);
+        }
+        let object = date_time::restored(class, &data).ok_or_else(|| unmade(class))?.map_err(Refused::Invalid)?;
+        self.objects.insert(number, object.clone());
+
+        Ok(object)
     }
 
     /// The bytes of `length:"bytes";` of the string that starts at `start`, or where PHP refuses them.
@@ -839,7 +1099,8 @@ impl<'text> Reader<'text> {
         Ok(bytes)
     }
 
-    fn array(&mut self, start: usize) -> Result<Mixed, Refused> {
+    /// The array, or the `properties` of an object, which hold no reference.
+    fn array(&mut self, start: usize, properties: bool) -> Result<Mixed, Refused> {
         let held = self.until(b':').and_then(count).ok_or(Refused::At(start))?;
         self.expect(b"{").ok_or(Refused::At(start))?;
         // Each entry takes bytes of its own, so PHP refuses a count of more than half of those left.
@@ -856,19 +1117,49 @@ impl<'text> Reader<'text> {
             if self.text.get(place) == Some(&b'}') {
                 return Err(Refused::Short(place));
             }
-            let key = match self.value()? {
+            let values = self.count;
+            let key = self.value()?;
+            self.count = values;
+            let key = match key {
                 Mixed::Int(int) => Key::Word(int),
                 Mixed::String(text) => key_of(&text),
                 // PHP has read the key, and refuses where it ends.
                 _ => return Err(Refused::At(self.at)),
             };
-            array.insert(key, self.value()?);
+            let reference = self.text.get(self.at..).is_some_and(|rest| rest.starts_with(b"R:"));
+            if properties && !self.dry && (reference || self.targets.contains(&(self.count + 1))) {
+                return Err(Refused::Unanswered("a reference to a property".to_owned()));
+            }
+            if reference {
+                let place = self.at;
+                let number = self.number().ok_or(Refused::At(place))?;
+                if self.dry {
+                    self.targets.insert(number);
+                    continue;
+                }
+                let shared = self.shared.get(&number).ok_or(Refused::At(place))?;
+                array.bind(key, shared.clone());
+            } else if self.targets.contains(&(self.count + 1)) && !self.dry {
+                let shared = array.share(&key);
+                self.shared.insert(self.count + 1, shared.clone());
+                shared.set(self.value()?);
+            } else {
+                array.insert(key, self.value()?);
+            }
         }
         self.depth -= 1;
         self.expect(b"}").ok_or(Refused::At(self.at))?;
 
         Ok(Mixed::Array(array))
     }
+}
+
+fn forbidden(class: &[u8]) -> Refused {
+    Refused::Forbidden(format!("Unserialization of '{}' is not allowed", String::from_utf8_lossy(class)))
+}
+
+fn unmade(class: &[u8]) -> Refused {
+    Refused::Unanswered(format!("an object of {}", String::from_utf8_lossy(class)))
 }
 
 /// The digits of a count or a length.

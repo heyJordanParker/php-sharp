@@ -1,0 +1,23 @@
+namespace Tests;
+
+import Illuminate.Support.Timebox;
+import Sharp.IO.Console;
+
+extern Timebox uses any;
+
+// Plain PHP calls a lambda of PHP# the way PHP calls a closure, and gets what it returns.
+public class PlainCallOfLambda
+{
+    public PlainCallOfLambda(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        this.console.writeLine(
+            `kept ${new Timebox()
+                .returnEarly()
+                .call((Timebox box) => "value", 0)}`,
+        );
+    }
+}

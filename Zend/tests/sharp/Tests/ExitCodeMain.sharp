@@ -1,0 +1,19 @@
+namespace Tests;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+// A `main` that gives an `ExitCode` ends the program with its status, spec section 27.
+public class ExitCodeMain
+{
+    public ExitCodeMain(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        this.console.writeLine("Done.");
+
+        return ExitCode.success;
+    }
+}

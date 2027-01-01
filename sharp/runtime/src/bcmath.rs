@@ -1,10 +1,17 @@
 //! ext/bcmath, whose numbers are decimal texts.
 
+#![allow(
+    clippy::big_endian_bytes,
+    clippy::little_endian_bytes,
+    reason = "eight digits stand in a word with the first in its highest byte, on every processor"
+)]
+
 use std::cmp::Ordering;
 
 use memchr::memchr;
 
 use crate::ValueError;
+use crate::math::RoundingMode;
 
 /// PHP's `bccomp`: -1, 0 or 1 as `first` is less than, equal to or greater than `second`, in `scale` decimals.
 ///
@@ -45,14 +52,48 @@ pub enum Refused {
 /// Returns PHP's `ValueError` or `DivisionByZeroError`.
 pub fn bcdiv(first: &[u8], second: &[u8], scale: i64) -> Result<Vec<u8>, Refused> {
     let (first, second, scale) = operands("bcdiv", first, second, scale)?;
-    let numerator = digits(&first, second.fraction.len() + scale);
-    let divisor = digits(&second, first.fraction.len());
-    if divisor.is_empty() {
+    if second.whole.is_empty() && second.fraction.is_empty() {
         return Err(Refused::ByZero("Division by zero"));
     }
-    let (quotient, _) = long_division(&numerator, &divisor);
+    let negative = first.negative != second.negative;
+    // Both as whole numbers: the numerator with the zeros that give `scale` decimals, in one machine number
+    // where they fit.
+    let whole = |number: &Number<'_>, zeros: usize| {
+        u128::from(number.machine()?).checked_mul(10u128.checked_pow(u32::try_from(zeros).ok()?)?)
+    };
+    if let (Some(numerator), Some(divisor)) =
+        (whole(&first, second.fraction.len().saturating_add(scale)), whole(&second, first.fraction.len()))
+    {
+        let mut held = [0; 39];
+        let digits = written(numerator / divisor, &mut held);
 
-    Ok(printed(&quotient, scale, scale, first.negative != second.negative))
+        return Ok(printed(digits, scale, scale, negative));
+    }
+    let above = first.whole.len() + first.fraction.len() + second.fraction.len() + scale;
+    let under = second.whole.len() + second.fraction.len() + first.fraction.len();
+    // What is left, a zero above the numerator, then the divisor, then the quotient.
+    let mut held = vec![0; 1 + above + under + above];
+    let (left, rest) = held.split_at_mut(1 + above);
+    let (divisor, quotient) = rest.split_at_mut(under);
+    for (number, into) in [(&first, &mut left[1..]), (&second, &mut *divisor)] {
+        // Each part in a copy and a pass of its own, so both run in SIMD.
+        let (whole, fraction) = into.split_at_mut(number.whole.len());
+        for (part, text) in [(whole, number.whole), (&mut fraction[..number.fraction.len()], number.fraction)] {
+            part.copy_from_slice(text);
+            for digit in part {
+                *digit -= b'0';
+            }
+        }
+    }
+    let led = divisor.iter().position(|&digit| digit != 0).unwrap_or(under);
+    let divisor = &divisor[led..];
+    if divisor.len() <= 11 {
+        short_division(&left[1..], divisor, quotient);
+    } else {
+        divided(left, divisor, quotient);
+    }
+
+    Ok(printed(quotient, scale, scale, negative))
 }
 
 /// PHP's `bcmod`: what is left of `first` once `second` is taken from it a whole number of times, cut to `scale`
@@ -160,6 +201,32 @@ impl Exact {
         Self { negative, digits, places: self.places + other.places }
     }
 
+    /// The number to the power of `times`, which is above zero. It works in limbs from the first product to the
+    /// last, or in one machine number where the answer fits one.
+    fn raised(&self, times: u64) -> Self {
+        let negative = self.negative && times % 2 == 1;
+        let places = self.places.saturating_mul(usize::try_from(times).unwrap_or(usize::MAX));
+        let small = (self.digits.len() <= 38)
+            .then(|| self.digits.iter().fold(0u128, |value, &digit| value * 10 + u128::from(digit)))
+            .and_then(|value| value.checked_pow(u32::try_from(times).ok()?));
+        if let Some(left) = small {
+            let mut held = [0; 39];
+            let digits = written(left, &mut held).to_vec();
+
+            return Self { negative, digits, places };
+        }
+        let base = limbs(&self.digits);
+        let mut power = base.clone();
+        for bit in (0..u64::BITS - 1 - times.leading_zeros()).rev() {
+            power = limb_product(&power, &power);
+            if times & (1 << bit) != 0 {
+                power = limb_product(&power, &base);
+            }
+        }
+
+        Self { negative, digits: unlimbed(&power), places }
+    }
+
     /// The quotient cut to `scale` decimals, of a divisor that is not zero.
     fn over(&self, divisor: &Self, scale: usize) -> Self {
         let mut numerator = self.at(self.places);
@@ -191,6 +258,79 @@ impl Exact {
     }
 }
 
+/// The eight digits of `text` at `at`, each as its value, the first in the highest byte.
+fn eight(text: &[u8], at: usize) -> u64 {
+    let mut digits = [0; 8];
+    digits.copy_from_slice(&text[at..at + 8]);
+
+    u64::from_be_bytes(digits) - u64::from_be_bytes([b'0'; 8])
+}
+
+/// The text of `first` plus `second`, or less it where `taken`, cut or filled to `scale` decimals.
+///
+/// It reads the digits where the numbers hold them and works eight at a time: a byte that carries or borrows runs
+/// past the digits, so the carry is the one the machine's own addition and subtraction take to the next byte.
+fn summed(first: &Number<'_>, second: &Number<'_>, taken: bool, scale: usize) -> Vec<u8> {
+    let places = first.fraction.len().max(second.fraction.len());
+    // Room for a carry, in whole runs of eight.
+    let width = (first.whole.len().max(second.whole.len()) + 1 + places).next_multiple_of(8);
+    let point = width - places;
+    let second_negative = second.negative != taken;
+    let adds = first.negative == second_negative;
+    // A difference takes the smaller number from the larger one, whose sign it has.
+    let swapped = !adds && first.size(second) == Ordering::Less;
+    let (top, under) = if swapped { (second, first) } else { (first, second) };
+    let negative = if swapped { second_negative } else { first.negative };
+    // The two numbers, their points one above the other, and then room for the point and the sign.
+    let mut digits = Vec::with_capacity(2 * width + 2);
+    digits.resize(2 * width, b'0');
+    for (number, row) in [(top, 0), (under, width)] {
+        digits[row + point - number.whole.len()..row + point].copy_from_slice(number.whole);
+        digits[row + point..row + point + number.fraction.len()].copy_from_slice(number.fraction);
+    }
+    // What takes a byte past 255 when its two digits and the carry reach ten.
+    let past = u64::from_be_bytes([246; 8]);
+    let mut carried = 0;
+    for at in (0..width).step_by(8).rev() {
+        let (one, two) = (eight(&digits, at), eight(&digits, width + at));
+        let (total, over) = if adds {
+            let (total, over) = (one + past).overflowing_add(two);
+            let (total, more) = total.overflowing_add(carried);
+            (total, over | more)
+        } else {
+            let (total, under) = one.overflowing_sub(two);
+            let (total, more) = total.overflowing_sub(carried);
+            (total, under | more)
+        };
+        carried = u64::from(over);
+        // A byte with its high bit set carried nothing, or borrowed, so it is ten past its digit.
+        let beyond = ((total >> 7) & u64::from_be_bytes([1; 8])) * 246;
+        let total = total - beyond + u64::from_be_bytes([b'0'; 8]);
+        digits[at..at + 8].copy_from_slice(&total.to_be_bytes());
+    }
+    digits.truncate(point + places.min(scale));
+    let led = digits[..point - 1].iter().position(|&digit| digit != b'0').unwrap_or(point - 1);
+    // Zero has no sign.
+    let signed = negative && digits.iter().any(|&digit| digit != b'0');
+    if scale > 0 {
+        digits.insert(point, b'.');
+        digits.resize(point + 1 + scale, b'0');
+    }
+    if signed {
+        // Below the lead there is a zero, since the width holds a carry.
+        if led == 0 {
+            digits.insert(0, b'-');
+        } else {
+            digits[led - 1] = b'-';
+            digits.drain(..led - 1);
+        }
+    } else {
+        digits.drain(..led);
+    }
+
+    digits
+}
+
 fn added(first: &[u8], second: &[u8]) -> Vec<u8> {
     let mut sum = Vec::with_capacity(first.len().max(second.len()) + 1);
     let (mut first, mut second) = (first.iter().rev(), second.iter().rev());
@@ -215,31 +355,60 @@ fn limbs(digits: &[u8]) -> Vec<u64> {
 }
 
 fn multiplied(first: &[u8], second: &[u8]) -> Vec<u8> {
-    const BASE: u64 = 100_000_000;
-    let (first, second) = (limbs(first), limbs(second));
+    unlimbed(&limb_product(&limbs(first), &limbs(second)))
+}
+
+/// What a limb counts to: eight digits.
+const LIMB: u64 = 100_000_000;
+
+/// The product of two numbers in limbs, the lowest first, with no zero above the highest.
+fn limb_product(first: &[u64], second: &[u64]) -> Vec<u64> {
+    // Each product is below 10^16, so a place holds this many before it must carry.
+    const ROWS: usize = 1000;
+    let carry = |product: &mut [u64]| {
+        let mut carried = 0;
+        for place in product {
+            let total = *place + carried;
+            *place = total % LIMB;
+            carried = total / LIMB;
+        }
+    };
     let mut product = vec![0; first.len() + second.len()];
     for (at, &one) in first.iter().enumerate() {
-        let mut carried = 0;
-        for (place, &two) in product[at..].iter_mut().zip(&second) {
-            let total = *place + one * two + carried;
-            *place = total % BASE;
-            carried = total / BASE;
+        for (place, &two) in product[at..].iter_mut().zip(second) {
+            *place += one * two;
         }
-        if let Some(place) = product.get_mut(at + second.len()) {
-            *place += carried;
+        if at % ROWS == ROWS - 1 {
+            carry(&mut product);
         }
     }
-    let mut digits = Vec::with_capacity(product.len() * 8);
-    for &limb in product.iter().rev() {
-        let mut unit = BASE / 10;
-        while unit > 0 {
-            let digit = (limb / unit % 10) as u8;
-            if digit != 0 || !digits.is_empty() {
-                digits.push(digit);
-            }
-            unit /= 10;
-        }
+    carry(&mut product);
+    while product.last() == Some(&0) {
+        product.pop();
     }
+
+    product
+}
+
+/// The eight digits of a limb, which halves it three times with each half in its own lane of one register.
+fn spread(limb: u64) -> [u8; 8] {
+    let fours = (limb / 10_000) | ((limb % 10_000) << 32);
+    // In each lane, `* 10486 >> 20` divides by 100 and `* 103 >> 10` by 10.
+    let high = ((fours * 10_486) >> 20) & 0x0000_007f_0000_007f;
+    let twos = high | ((fours - high * 100) << 16);
+    let high = ((twos * 103) >> 10) & 0x000f_000f_000f_000f;
+
+    (high | ((twos - high * 10) << 8)).to_le_bytes()
+}
+
+/// The digits of the limbs, none that leads with a zero.
+fn unlimbed(limbs: &[u64]) -> Vec<u8> {
+    let mut digits = vec![0; limbs.len() * 8];
+    for (run, &limb) in digits.rchunks_exact_mut(8).zip(limbs) {
+        run.copy_from_slice(&spread(limb));
+    }
+    let led = digits.iter().position(|&digit| digit != 0).unwrap_or(digits.len());
+    digits.drain(..led);
 
     digits
 }
@@ -269,9 +438,34 @@ fn pair(function: &str, first: &[u8], second: &[u8], scale: i64) -> Result<(Exac
 ///
 /// Returns PHP's `ValueError`.
 pub fn bcadd(first: &[u8], second: &[u8], scale: i64) -> Result<Vec<u8>, Refused> {
-    let (first, second, scale) = pair("bcadd", first, second, scale)?;
+    let (first, second, scale) = operands("bcadd", first, second, scale)?;
 
-    Ok(first.sum(&second, false).printed(scale))
+    Ok(summed(&first, &second, false, scale))
+}
+
+/// The text a `BcMath\Number` of `text` holds, which keeps as many decimals as `text` writes.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError`.
+pub fn number(text: &[u8]) -> Result<Vec<u8>, Refused> {
+    let read = Number::read(text, usize::MAX).ok_or_else(|| {
+        Refused::Value("BcMath\\Number::__construct(): Argument #1 ($num) is not well-formed".to_owned())
+    })?;
+    let scale = find(b'.', text).map_or(0, |point| text.len() - point - 1);
+    let mut held = Vec::with_capacity(read.whole.len() + scale + 3);
+    if read.negative {
+        held.push(b'-');
+    }
+    held.extend_from_slice(if read.whole.is_empty() { b"0" } else { read.whole });
+    if scale > 0 {
+        held.push(b'.');
+        let after = held.len() + scale;
+        held.extend_from_slice(read.fraction);
+        held.resize(after, b'0');
+    }
+
+    Ok(held)
 }
 
 /// PHP's `bcsub`.
@@ -280,9 +474,9 @@ pub fn bcadd(first: &[u8], second: &[u8], scale: i64) -> Result<Vec<u8>, Refused
 ///
 /// Returns PHP's `ValueError`.
 pub fn bcsub(first: &[u8], second: &[u8], scale: i64) -> Result<Vec<u8>, Refused> {
-    let (first, second, scale) = pair("bcsub", first, second, scale)?;
+    let (first, second, scale) = operands("bcsub", first, second, scale)?;
 
-    Ok(first.sum(&second, true).printed(scale))
+    Ok(summed(&first, &second, true, scale))
 }
 
 /// PHP's `bcmul`.
@@ -291,6 +485,15 @@ pub fn bcsub(first: &[u8], second: &[u8], scale: i64) -> Result<Vec<u8>, Refused
 ///
 /// Returns PHP's `ValueError`.
 pub fn bcmul(first: &[u8], second: &[u8], scale: i64) -> Result<Vec<u8>, Refused> {
+    let (one, two, decimals) = operands("bcmul", first, second, scale)?;
+    if let (Some(left), Some(right)) = (one.machine(), two.machine()) {
+        let places = one.fraction.len() + two.fraction.len();
+        let product = u128::from(left) * u128::from(right);
+        let mut held = [0; 39];
+        let digits = written(product, &mut held);
+
+        return Ok(printed(digits, places, decimals, one.negative != two.negative));
+    }
     let (first, second, scale) = pair("bcmul", first, second, scale)?;
 
     Ok(first.times(&second).printed(scale))
@@ -335,13 +538,7 @@ pub fn bcpow(base: &[u8], exponent: &[u8], scale: i64) -> Result<Vec<u8>, Refuse
     if base.is_zero() {
         return if inverted { Err(Refused::ByZero("Negative power of zero")) } else { Ok(base.printed(scale)) };
     }
-    let mut power = Exact::one();
-    for bit in (0..u64::BITS - times.leading_zeros()).rev() {
-        power = power.times(&power);
-        if times & (1 << bit) != 0 {
-            power = power.times(&base);
-        }
-    }
+    let power = base.raised(times);
     if inverted {
         return Ok(Exact::one().over(&power, scale).printed(scale));
     }
@@ -461,6 +658,15 @@ pub fn bcfloor_or_ceil(number: &[u8], up: bool) -> Result<Vec<u8>, Refused> {
 ///
 /// Returns PHP's `ValueError`.
 pub fn bcround(number: &[u8], precision: i64) -> Result<Vec<u8>, Refused> {
+    bcround_by(number, precision, RoundingMode::HalfAwayFromZero)
+}
+
+/// PHP's `bcround` of a number to `precision` decimals, by `mode`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError`.
+pub fn bcround_by(number: &[u8], precision: i64, mode: RoundingMode) -> Result<Vec<u8>, Refused> {
     if precision > i64::from(i32::MAX) {
         let why = "bcround(): Argument #2 ($precision) must be between -9223372036854775808 and 2147483647";
 
@@ -473,12 +679,27 @@ pub fn bcround(number: &[u8], precision: i64) -> Result<Vec<u8>, Refused> {
     let Some(dropped) = usize::try_from(dropped).ok().filter(|&dropped| dropped > 0) else {
         return Ok(number.printed(scale));
     };
-    if dropped > number.digits.len() {
-        return Ok(printed(&[], 0, scale, false));
-    }
-    let kept = number.digits.len() - dropped;
+    let kept = number.digits.len().saturating_sub(dropped);
     let mut digits = number.digits[..kept].to_vec();
-    if number.digits[kept] >= 5 {
+    // The first digit dropped is a zero the number leaves out when the precision drops more digits than it has.
+    let (first, rest) = if dropped > number.digits.len() {
+        (0, &*number.digits)
+    } else {
+        (number.digits[kept], &number.digits[kept + 1..])
+    };
+    let inexact = rest.iter().any(|&digit| digit != 0);
+    let odd = digits.last().is_some_and(|digit| digit % 2 == 1);
+    let up = match mode {
+        RoundingMode::HalfAwayFromZero => first >= 5,
+        RoundingMode::HalfTowardsZero => first > 5 || (first == 5 && inexact),
+        RoundingMode::HalfEven => first > 5 || (first == 5 && (inexact || odd)),
+        RoundingMode::HalfOdd => first > 5 || (first == 5 && (inexact || !odd)),
+        RoundingMode::TowardsZero => false,
+        RoundingMode::AwayFromZero => first > 0 || inexact,
+        RoundingMode::NegativeInfinity => number.negative && (first > 0 || inexact),
+        RoundingMode::PositiveInfinity => !number.negative && (first > 0 || inexact),
+    };
+    if up {
         digits = added(&digits, &[1]);
     }
     if precision < 0 && !digits.is_empty() {
@@ -510,7 +731,8 @@ fn operands<'text>(
 
 /// The digits of the number with no point, `zeros` places further left, and none that leads with a zero.
 fn digits(number: &Number<'_>, zeros: usize) -> Vec<u8> {
-    let mut digits: Vec<u8> = number.whole.iter().chain(number.fraction).map(|digit| digit - b'0').collect();
+    let mut digits = Vec::with_capacity(number.whole.len() + number.fraction.len() + zeros);
+    digits.extend(number.whole.iter().chain(number.fraction).map(|digit| digit - b'0'));
     digits.resize(digits.len() + zeros, 0);
     let led = digits.iter().position(|&digit| digit != 0).unwrap_or(digits.len());
     digits.drain(..led);
@@ -520,34 +742,98 @@ fn digits(number: &Number<'_>, zeros: usize) -> Vec<u8> {
 
 /// The quotient and what is left, of whole numbers written as their digits. The divisor leads with no zero.
 fn long_division(numerator: &[u8], divisor: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let mut quotient = Vec::with_capacity(numerator.len());
-    let mut left: Vec<u8> = Vec::with_capacity(divisor.len() + 1);
-    for &digit in numerator {
-        if !left.is_empty() || digit != 0 {
-            left.push(digit);
-        }
-        let mut times = 0;
-        while (left.len(), left.as_slice()) >= (divisor.len(), divisor) {
-            take_away(&mut left, divisor);
-            times += 1;
-        }
-        quotient.push(times);
+    let mut quotient = vec![0; numerator.len()];
+    if divisor.len() <= 11 {
+        let mut held = [0; 39];
+        let left = written(u128::from(short_division(numerator, divisor, &mut quotient)), &mut held).to_vec();
+
+        return (quotient, left);
     }
+    // What is left stands where the numerator's digits were, a zero above the first.
+    let mut left = Vec::with_capacity(numerator.len() + 1);
+    left.push(0);
+    left.extend_from_slice(numerator);
+    divided(&mut left, divisor, &mut quotient);
+    // What is left holds no more digits than the divisor.
+    left.drain(..(left.len() - 1).saturating_sub(divisor.len()));
+    strip(&mut left);
 
     (quotient, left)
 }
 
+/// Long division in place. `left` holds a zero and then the numerator, and keeps what is left at its end. The
+/// divisor leads with no zero, and `quotient` has a zero for each of the numerator's digits.
+fn divided(left: &mut [u8], divisor: &[u8], quotient: &mut [u8]) {
+    let width = divisor.len();
+    for at in width - 1..quotient.len() {
+        let window = &mut left[at + 1 - width..at + 2];
+        while window[0] > 0 || window[1..] >= *divisor {
+            take_away_in_place(window, divisor);
+            quotient[at] += 1;
+        }
+    }
+}
+
+/// [`long_division`] by a divisor below 10^11, so what is left and eight digits more fit a `u64`. It gives what
+/// is left.
+fn short_division(numerator: &[u8], divisor: &[u8], quotient: &mut [u8]) -> u64 {
+    let value = |digits: &[u8]| digits.iter().fold(0u64, |value, &digit| value * 10 + u64::from(digit));
+    let divisor = value(divisor);
+    let mut left = 0;
+    // The first run is the one that leaves whole runs after it.
+    let first = numerator.len() % 8;
+    let mut at = 0;
+    while at < numerator.len() {
+        let size = if at == 0 && first > 0 { first } else { 8 };
+        let run = left * 10u64.pow(size as u32) + value(&numerator[at..at + size]);
+        let mut times = run / divisor;
+        left = run % divisor;
+        for digit in quotient[at..at + size].iter_mut().rev() {
+            *digit = (times % 10) as u8;
+            times /= 10;
+        }
+        at += size;
+    }
+
+    left
+}
+
 /// Takes `less` from `from`, which is no smaller.
 fn take_away(from: &mut Vec<u8>, less: &[u8]) {
+    take_away_in_place(from, less);
+    strip(from);
+}
+
+/// Drops the digits' leading zeros.
+fn strip(digits: &mut Vec<u8>) {
+    let led = digits.iter().position(|&digit| digit != 0).unwrap_or(digits.len());
+    digits.drain(..led);
+}
+
+/// [`take_away`], which keeps every place of `from`. It takes eight digits at a time, as [`summed`] does, and
+/// then one at a time.
+fn take_away_in_place(from: &mut [u8], less: &[u8]) {
+    let (high, low) = from.split_at_mut(from.len() - less.len() / 8 * 8);
+    let (top, runs) = less.split_at(less.len() % 8);
     let mut borrowed = 0;
-    let mut less = less.iter().rev();
-    for digit in from.iter_mut().rev() {
-        let taken = less.next().copied().unwrap_or(0) + borrowed;
+    for (place, run) in low.rchunks_exact_mut(8).zip(runs.rchunks_exact(8)) {
+        let (mut one, mut two) = ([0; 8], [0; 8]);
+        one.copy_from_slice(place);
+        two.copy_from_slice(run);
+        let (total, first) = u64::from_be_bytes(one).overflowing_sub(u64::from_be_bytes(two));
+        let (total, second) = total.overflowing_sub(borrowed);
+        borrowed = u64::from(first | second);
+        // A byte with its high bit set borrowed, so it is ten past its digit.
+        let beyond = ((total >> 7) & u64::from_be_bytes([1; 8])) * 246;
+        place.copy_from_slice(&(total - beyond).to_be_bytes());
+    }
+    let mut borrowed = u8::from(borrowed > 0);
+    let mut under = top.iter().rev();
+    for digit in high.iter_mut().rev() {
+        let taken = under.next().copied().unwrap_or(0) + borrowed;
         borrowed = u8::from(*digit < taken);
         *digit = *digit + 10 * borrowed - taken;
     }
-    let led = from.iter().position(|&digit| digit != 0).unwrap_or(from.len());
-    from.drain(..led);
 }
 
 /// The text of the digits with `places` of them after the point, cut or filled to `scale` decimals.
@@ -616,15 +902,39 @@ impl<'text> Number<'text> {
     }
 }
 
+/// The digits of `value`, none that leads with a zero, at the end of `held`.
+fn written(mut value: u128, held: &mut [u8; 39]) -> &[u8] {
+    let mut at = held.len();
+    while value > 0 {
+        at -= 1;
+        held[at] = (value % 10) as u8;
+        value /= 10;
+    }
+
+    &held[at..]
+}
+
+impl Number<'_> {
+    /// The digits as one machine number, where they fit one.
+    fn machine(&self) -> Option<u64> {
+        (self.whole.len() + self.fraction.len() <= 19).then(|| {
+            let digits = self.whole.iter().chain(self.fraction);
+
+            digits.fold(0, |value, &digit| value * 10 + u64::from(digit - b'0'))
+        })
+    }
+
+    /// The order of the two numbers without their signs.
+    fn size(&self, other: &Self) -> Ordering {
+        (self.whole.len(), self.whole, self.fraction).cmp(&(other.whole.len(), other.whole, other.fraction))
+    }
+}
+
 impl Ord for Number<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
-        let size = |number: &Self, other: &Self| {
-            (number.whole.len(), number.whole, number.fraction).cmp(&(other.whole.len(), other.whole, other.fraction))
-        };
-
         match (self.negative, other.negative) {
-            (false, false) => size(self, other),
-            (true, true) => size(other, self),
+            (false, false) => self.size(other),
+            (true, true) => other.size(self),
             (false, true) => Ordering::Greater,
             (true, false) => Ordering::Less,
         }

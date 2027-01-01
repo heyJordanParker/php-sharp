@@ -1,0 +1,32 @@
+namespace Sharp.Encoding;
+
+import Sharp.Internal;
+import Sharp.Internal.Encoded;
+import Sharp.Internal.ParsesTypeArgument;
+
+extern Internal.yamlEncode uses none;
+extern Internal.yamlDecode uses none;
+extern Internal.yamlPlaced uses none;
+
+public static class Yaml
+{
+    [ParsesTypeArgument]
+    public static Result<T, ParseError> parse<T>(string yaml)
+    {
+        Any? value = null;
+        try {
+            value = Yaml.read(yaml);
+        } catch (FormatException failure) {
+            return Result.Err(new ParseError(["": failure.getMessage()]));
+        }
+        const Result<T, ParseError> parsed = Internal.parseAs(typeof(T), value, false);
+        return match (parsed) {
+            Result.Ok(T read) => parsed,
+            Result.Err(ParseError failure) => Result.Err(new ParseError(Internal.yamlPlaced(yaml, failure.fields))),
+        };
+    }
+
+    public static string encode([Encoded] Any? value) => Internal.yamlEncode(value);
+
+    private static Any? read(string yaml) => Internal.yamlDecode(yaml);
+}

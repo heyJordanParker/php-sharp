@@ -1114,6 +1114,7 @@ const SHARED: &[(&[u8], Constant)] = &[
     (b"INPUT_GET", Int(1)),
     (b"INPUT_POST", Int(0)),
     (b"INPUT_SERVER", Int(5)),
+    (b"INTL_ICU_VERSION", Text(b"76.1")),
     (b"INTL_IDNA_VARIANT_UTS46", Int(1)),
     (b"INTL_MAX_LOCALE_LEN", Int(156)),
     (b"IPPROTO_ICMP", Int(1)),

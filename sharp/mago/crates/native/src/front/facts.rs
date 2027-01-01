@@ -18,10 +18,13 @@ use super::Kind;
 use super::Tables;
 use super::Unsupported;
 use super::Written;
+use super::attributes::answers_to;
 use super::bound;
 use super::closure;
 use super::enum_of;
 use super::inheritance::is_a;
+use super::members::classes;
+use super::members::thrown;
 use super::reflect::by_text;
 use super::type_of::Declarations;
 use super::type_of::type_text;
@@ -30,6 +33,9 @@ use crate::mir::Element;
 use crate::mir::Type;
 
 const ENUM_CASES: &str = "enumCases";
+const TYPE_PARAMETERS: &str = "typeParameters";
+const GENERIC_TYPE: &str = "makeGenericType";
+const TUPLE_ELEMENTS: &str = "tupleElements";
 
 const ABSTRACT: u64 = 1;
 const INTERFACE: u64 = 2;
@@ -98,11 +104,20 @@ impl<'program> Front<'_, 'program> {
         if name == b"constructor" {
             return self.constructor_of(body, object).map(Some);
         }
+        if name == b"tupleElements" {
+            return self.tuple_elements(body, object).map(Some);
+        }
+        if name == b"typeParameters" {
+            return self.type_parameters(body, object).map(Some);
+        }
         // These read the class value's text alone.
         let read = match name {
             b"isNullable" => Some(("sharp_class_is_nullable", Type::Bool)),
             b"nonNullable" => Some(("sharp_class_non_nullable", Type::Text)),
             b"typeArguments" => Some(("sharp_class_arguments", Type::List(Element::Counted))),
+            b"parameterTypes" => Some(("sharp_class_parameter_types", Type::List(Element::Counted))),
+            b"unionMembers" => Some(("sharp_class_union_members", Type::List(Element::Counted))),
+            b"intersectionMembers" => Some(("sharp_class_intersection_members", Type::List(Element::Counted))),
             _ => None,
         };
         if let Some((symbol, returns)) = read {
@@ -116,7 +131,9 @@ impl<'program> Front<'_, 'program> {
             b"isStruct" => ("sharp_class_has", Type::Bool, Some(STRUCT)),
             b"isEnum" => ("sharp_class_has", Type::Bool, Some(ENUM)),
             b"baseType" => ("sharp_class_base", Type::Text.maybe(), None),
-            b"enumBackingType" => ("sharp_class_backing", Type::Text.maybe(), None),
+            b"enumBackingType" => ("sharp_class_backing", Type::Text.maybe(), Some(ENUM)),
+            b"backingType" => ("sharp_class_backing", Type::Text.maybe(), Some(STRUCT)),
+            b"variants" => ("sharp_class_variants", Type::List(Element::Counted), None),
             b"tag" => ("sharp_class_tag", Type::Text.maybe(), None),
             b"genericDefinition" => ("sharp_class_definition", Type::Text.maybe(), None),
             b"interfaces" => ("sharp_class_interfaces", Type::List(Element::Counted), None),
@@ -133,6 +150,102 @@ impl<'program> Front<'_, 'program> {
         Ok(Some(mir::Expression::Runtime(symbol, returns, arguments)))
     }
 
+    /// The type parameters the declaration of the class value `object` holds, each by its name and its bound.
+    fn type_parameters(
+        &self,
+        body: &mut Body<'_>,
+        object: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let value = self.expression(body, object)?;
+        let function = match body.tables.reflection(TYPE_PARAMETERS) {
+            Some(function) => function,
+            None => type_parameters_function(body.tables),
+        };
+        let declaration = mir::Expression::Runtime("sharp_class_declaration", Type::Text, vec![value]);
+
+        Ok(mir::Expression::Call(function, vec![declaration]))
+    }
+
+    /// The `TupleElement`s of the tuple type the class value `object` holds, and none for another type.
+    fn tuple_elements(
+        &self,
+        body: &mut Body<'_>,
+        object: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let value = self.expression(body, object)?;
+        let function = match body.tables.reflection(TUPLE_ELEMENTS) {
+            Some(function) => function,
+            None => self.tuple_elements_function(body.tables, object)?,
+        };
+
+        Ok(mir::Expression::Call(function, vec![value]))
+    }
+
+    fn tuple_elements_function(
+        &self,
+        tables: &Tables,
+        object: &Expression<'program>,
+    ) -> Result<mir::FunctionId, Unsupported> {
+        let element = Instance { class: b"sharp\\tupleelement".to_vec(), arguments: Vec::new() };
+        let class = self.info(tables, &element);
+        let constructor = self.method_of(tables, &element, CONSTRUCTOR, Vec::new());
+        let (Some(class), Some(constructor)) = (class, constructor) else {
+            return self.refuse(object, "`tupleElements()` without the class it gives");
+        };
+        let [value, types, elements, index] = [0, 1, 2, 3].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let parts = mir::Expression::Runtime("sharp_class_parts", Type::List(Element::Counted), vec![*read(value)]);
+        let tuple = mir::Expression::Binary(
+            mir::Binary::Equal,
+            Type::Text,
+            Box::new(mir::Expression::Runtime("sharp_class_kind", Type::Text, vec![*read(value)])),
+            Box::new(mir::Expression::Text(b"Tuple".to_vec())),
+        );
+        let none = mir::Expression::List(Element::Counted, Vec::new());
+        let parts = mir::Expression::Conditional(Box::new(tuple), Box::new(parts), Box::new(none.clone()));
+        let named =
+            mir::Expression::Runtime("sharp_class_tuple_name", Type::Text.maybe(), vec![*read(value), *read(index)]);
+        let kind = mir::Expression::Index(read(types), read(index), Type::Text);
+        let made = mir::Expression::New(class.id, constructor.id, vec![named, kind]);
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let count = Box::new(mir::Expression::Count(read(types)));
+        let body = vec![
+            mir::Statement::Set(types, parts),
+            mir::Statement::Set(elements, none),
+            mir::Statement::Set(index, *int(0)),
+            mir::Statement::Loop {
+                condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+                body: vec![mir::Statement::Append(mir::Place::Local(elements), made)],
+                step: vec![mir::Statement::Set(index, next)],
+                test_first: true,
+            },
+            mir::Statement::Return(Some(*read(elements))),
+        ];
+        let list = Type::List(Element::Counted);
+        let locals = vec![Type::Text, list, list, Type::Int];
+        let function = tables.written(TUPLE_ELEMENTS, 1, locals, list, body);
+        tables.keep_reflection(TUPLE_ELEMENTS.to_owned(), function);
+
+        Ok(function)
+    }
+
+    /// The class value of the generic type `of` holds with the class values `given` holds as its type arguments.
+    pub(super) fn generic_type(
+        &self,
+        body: &mut Body<'_>,
+        of: &Expression<'program>,
+        given: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let arguments = vec![self.expression(body, of)?, self.expression(body, given)?];
+        let function = match body.tables.reflection(GENERIC_TYPE) {
+            Some(function) => function,
+            None => generic_type_function(body.tables),
+        };
+
+        Ok(mir::Expression::Call(function, arguments))
+    }
+
     /// `new (value)(…)`, where `value` is a class value: the object of the class it names, which extends or is the
     /// class the `new` gives. Each takes the parameters of that class's `required` constructor.
     pub(super) fn new_of_value(
@@ -144,7 +257,7 @@ impl<'program> Front<'_, 'program> {
     ) -> Result<mir::Expression, Unsupported> {
         let tables = body.tables;
         let unknown = "A `new` of a class value of this class";
-        let Some(base) = self.class_of(body, expression).filter(|base| base.arguments.is_empty()) else {
+        let Some(base) = self.class_of(body, expression) else {
             return self.refuse(expression, unknown);
         };
         if !tables.templates.contains_key(&base.class) || instantiation.initializer.is_some() {
@@ -176,17 +289,23 @@ impl<'program> Front<'_, 'program> {
         let message = Box::new(message);
         let error = self.at(expression, mir::Expression::Exception(mir::Exception::Error, message));
         let mut found = mir::Expression::Throw(Box::new(error), Type::Object);
-        let mut candidates: Vec<&Declared> = tables
-            .templates
-            .values()
-            .filter(|class| !class.is_abstract && is_a(&tables.templates, &class.key, &base.class))
+        let mut candidates: Vec<&Instance> = tables
+            .classes
+            .keys()
+            .filter(|candidate| {
+                let class = tables.templates.get(&candidate.class);
+                let same = candidate.class == base.class;
+                class.is_some_and(|class| !class.is_abstract)
+                    && is_a(&tables.templates, &candidate.class, &base.class)
+                    && if same { candidate.arguments == base.arguments } else { candidate.arguments.is_empty() }
+            })
             .collect();
-        candidates.sort_by(|left, right| left.key.cmp(&right.key));
+        candidates.sort_by(|left, right| left.class.cmp(&right.class));
         for candidate in candidates {
-            let instance = Instance { class: candidate.key.clone(), arguments: Vec::new() };
+            let instance = candidate.clone();
             let made = constructor(&instance).filter(|(_, made)| made.parameters == taken.parameters);
             let text = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance));
-            let (Some((class, made)), Some(text), true) = (made, text, candidate.type_parameters.is_empty()) else {
+            let (Some((class, made)), Some(text)) = (made, text) else {
                 return self.refuse(expression, "A `new` of a class value whose classes are made differently");
             };
             let same = mir::Expression::Binary(
@@ -302,9 +421,12 @@ pub(super) fn records<'instance>(
     let named = templates.iter().filter(|(_, template)| {
         !template.type_parameters.is_empty() || template.variant.is_some() || template.value.is_some()
     });
+    // A family names its variants in its own record, whether or not a program makes one of it.
+    let families = templates.values().filter_map(|template| Some(&template.variant.as_ref()?.0));
     let declared: Vec<Instance> = interfaces
         .keys()
         .chain(named.map(|(key, _)| key))
+        .chain(families)
         .map(|key| Instance { class: key.clone(), arguments: Vec::new() })
         .collect();
     let mut records = BTreeMap::new();
@@ -355,17 +477,46 @@ pub(super) fn records<'instance>(
             family,
             tag,
             interfaces: listed,
+            variants: Vec::new(),
         };
         records.insert(value, record);
     }
+    list_variants(&mut records);
 
     records.into_values().collect()
 }
 
-/// The type an enum's cases are backed by.
+/// The name each variant of a family goes by, and its class value.
+type Variants = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// Gives the record of each family the variants that name it, and writes one for a family named with type arguments,
+/// as `Shape<Any?>`, from its definition's. A generic class goes by its name alone, not by that of an instance.
+fn list_variants(records: &mut BTreeMap<Vec<u8>, mir::Facts>) {
+    let mut families: BTreeMap<Vec<u8>, Variants> = BTreeMap::new();
+    for record in records.values().filter(|record| !record.value.contains(&b'<')) {
+        if let (Some(family), Some(tag)) = (&record.family, &record.tag) {
+            families.entry(family.clone()).or_default().push((tag.clone(), record.value.clone()));
+        }
+    }
+    for (family, mut variants) in families {
+        variants.sort();
+        if let Some(record) = records.get_mut(&family) {
+            record.variants = variants;
+            continue;
+        }
+        let definition = family.split(|&byte| byte == b'<').next().unwrap_or_default();
+        if let Some(mut record) = records.get(definition).cloned() {
+            record.value.clone_from(&family);
+            record.variants = variants;
+            records.insert(family, record);
+        }
+    }
+}
+
+/// The type an enum's cases, or a struct, are backed by.
 fn backing(template: &Declared) -> Option<Vec<u8>> {
     if template.kind != Kind::Enum {
-        return None;
+        return template.wraps.clone();
     }
     match template.cases.first()?.1.as_ref()? {
         mir::CaseValue::Int(_) => Some(b"int".to_vec()),
@@ -466,7 +617,7 @@ fn gives_each_argument(declared: &Declared) -> bool {
 }
 
 /// Each type parameter of the definition as the type a class value names it: its name, a colon and its bound.
-fn parameters(templates: &Declarations, interfaces: &Declarations, template: &Declared) -> Vec<Concrete> {
+pub(super) fn parameters(templates: &Declarations, interfaces: &Declarations, template: &Declared) -> Vec<Concrete> {
     template
         .type_parameters
         .iter()
@@ -489,4 +640,140 @@ fn add(found: &mut Vec<Listed>, interface: Listed) {
     if !found.iter().any(|(held, _)| *held == interface.0) {
         found.push(interface);
     }
+}
+
+fn type_parameters_function(tables: &Tables) -> mir::FunctionId {
+    let text = |text: Vec<u8>| mir::Expression::Text(text);
+    let list = |parameters: Vec<mir::Expression>| mir::Expression::List(Element::Counted, parameters);
+    let parameter = |name: &[u8], bound: &[u8]| text([name, b" : ", bound].concat());
+    let unread = thrown("`typeParameters` of this type is not compiled yet.", Type::List(Element::Counted));
+    let mut arms = Vec::new();
+    for declared in tables.templates.values().chain(tables.interfaces.values()) {
+        if declared.type_parameters.is_empty() {
+            continue;
+        }
+        let parameters = declared.type_parameters.iter().zip(&declared.bounds).map(|(name, bound)| {
+            let bound = bound.as_ref()?.with(&[])?;
+
+            Some(parameter(name, &type_text(&tables.templates, &tables.interfaces, &bound)?))
+        });
+        let parameters = parameters.collect::<Option<Vec<_>>>().map_or_else(|| unread.clone(), list);
+        let instance = Instance { class: declared.key.clone(), arguments: Vec::new() };
+        if let Some(named) = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance)) {
+            arms.push((named, parameters));
+        }
+    }
+    // Spec sections 12 and 25 name the built-in types' parameters, none of which has a bound.
+    for built_in in [&b"List"[..], b"Set", b"Iterable", b"Class"] {
+        arms.push((built_in.to_vec(), list(vec![parameter(b"T", b"Any?")])));
+    }
+    arms.push((b"Map".to_vec(), list(vec![parameter(b"TKey", b"Any?"), parameter(b"TValue", b"Any?")])));
+    let found = by_text(arms, mir::Local(0), &list(Vec::new()));
+
+    tables.reflecting(TYPE_PARAMETERS, 1, vec![Type::Text], Type::List(Element::Counted), found)
+}
+
+fn generic_type_function(tables: &Tables) -> mir::FunctionId {
+    let [of, given] = [0, 1].map(mir::Local);
+    let local = |held| Box::new(mir::Expression::Local(held));
+    let text = |text: &[u8]| mir::Expression::Text(text.to_vec());
+    let count = || Box::new(mir::Expression::Count(local(given)));
+    let thrown = |message: Vec<mir::Expression>| {
+        let message = Box::new(mir::Expression::Join(message));
+        let error = mir::Expression::Exception(mir::Exception::Argument, message);
+
+        mir::Expression::Throw(Box::new(error), Type::Text)
+    };
+    let written = |value| mir::Expression::Runtime("sharp_class_written", Type::Text, vec![value]);
+    let miscounted = |arity: usize| {
+        let said = format!(" takes {arity} type argument{}, and makeGenericType gave it ", plural(arity));
+
+        let of = written(mir::Expression::Local(of));
+
+        thrown(vec![of, text(said.as_bytes()), mir::Expression::IntToText(count())])
+    };
+    // The type with its arguments, where the program gives each of its `arity` parameters one that fits.
+    let made = |name: &[u8], bounds: &[Option<Vec<Vec<u8>>>]| {
+        let argument = |at: usize| {
+            let at = Box::new(mir::Expression::Int(i64::try_from(at).unwrap_or(i64::MAX)));
+
+            mir::Expression::Index(local(given), at, Type::Text)
+        };
+        let mut parts = vec![text(name), text(b"<")];
+        for at in 0..bounds.len() {
+            if at > 0 {
+                parts.push(text(b", "));
+            }
+            parts.push(argument(at));
+        }
+        parts.push(text(b">"));
+        let joined = mir::Expression::Join(parts.clone());
+        let outside = [b" gives ".as_slice(), name, b" type arguments outside the bounds of its type parameters"];
+        let mut refusal = vec![written(mir::Expression::Join(parts))];
+        refusal.push(text(&outside.concat()));
+        let mut found = joined;
+        for (at, fitting) in bounds.iter().enumerate() {
+            // None for a parameter with no bound, which every argument fits.
+            let Some(fitting) = fitting else {
+                continue;
+            };
+            let is = |fits: &Vec<u8>| {
+                let fits = Box::new(text(fits));
+
+                mir::Expression::Binary(mir::Binary::Equal, Type::Text, Box::new(argument(at)), fits)
+            };
+            let either = |left, right| mir::Expression::Or(Box::new(left), Box::new(right));
+            let fits = fitting.iter().map(is).reduce(either).unwrap_or(mir::Expression::Bool(false));
+            found = mir::Expression::Conditional(Box::new(fits), Box::new(found), Box::new(thrown(refusal.clone())));
+        }
+        let arity = Box::new(mir::Expression::Int(i64::try_from(bounds.len()).unwrap_or(i64::MAX)));
+        let counted = mir::Expression::Binary(mir::Binary::Equal, Type::Int, count(), arity);
+
+        mir::Expression::Conditional(Box::new(counted), Box::new(found), Box::new(miscounted(bounds.len())))
+    };
+    let unread = mir::Expression::Throw(
+        Box::new(mir::Expression::Exception(
+            mir::Exception::Error,
+            Box::new(text(b"`makeGenericType` of this type is not compiled yet.")),
+        )),
+        Type::Text,
+    );
+    // The text of each class of the program that is, extends or implements `bound`.
+    let fitting = |bound: &[u8]| {
+        let fitting = classes(tables).into_iter().filter(|(instance, _)| {
+            instance.arguments.is_empty() && answers_to(tables, &instance.class).iter().any(|answer| answer == bound)
+        });
+
+        fitting.map(|(_, held)| held).collect::<Vec<_>>()
+    };
+    let mut arms = Vec::new();
+    for declared in tables.templates.values().chain(tables.interfaces.values()) {
+        if declared.type_parameters.is_empty() {
+            continue;
+        }
+        let bounds = declared.bounds.iter().map(|bound| match bound.as_ref()?.with(&[])? {
+            bound if type_text(&tables.templates, &tables.interfaces, &bound).as_deref() == Some(b"Any?") => Some(None),
+            bound @ Concrete::Object(_) => {
+                Some(Some(fitting(&type_text(&tables.templates, &tables.interfaces, &bound)?)))
+            }
+            _ => None,
+        });
+        let instance = Instance { class: declared.key.clone(), arguments: Vec::new() };
+        if let Some(named) = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance)) {
+            let found = bounds.collect::<Option<Vec<_>>>();
+            let found = found.map_or_else(|| unread.clone(), |bounds| made(&named, &bounds));
+            arms.push((named, found));
+        }
+    }
+    for (built_in, arity) in [(&b"List"[..], 1), (b"Set", 1), (b"Iterable", 1), (b"Class", 1), (b"Map", 2)] {
+        arms.push((built_in.to_vec(), made(built_in, &vec![None; arity])));
+    }
+    let found = by_text(arms, of, &miscounted(0));
+    let locals = vec![Type::Text, Type::List(Element::Counted)];
+
+    tables.reflecting(GENERIC_TYPE, 2, locals, Type::Text, found)
+}
+
+const fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
 }

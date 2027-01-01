@@ -1,0 +1,48 @@
+namespace App;
+
+import Sharp.Collections.PriorityQueue;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const count = 50000;
+        List<List<Road>> roads = [];
+        let seed = 9;
+        for (let from = 0; from < count; from++) {
+            List<Road> next = [new Road((from + 1) % count, 100)];
+            for (let index = 0; index < 4; index++) {
+                seed = seed * 16807 % 2147483647;
+                next.add(new Road(seed % count, seed % 97 + 1));
+            }
+            roads.add(next);
+        }
+        List<int> best = [];
+        for (let index = 0; index < count; index++) {
+            best.add(1000000000);
+        }
+        best[0] = 0;
+        const queue = new PriorityQueue<int, int>();
+        queue.enqueue(0, 0);
+        while (!queue.isEmpty()) {
+            const at = queue.dequeue();
+            const far = best[at];
+            for (const road of roads[at]) {
+                const there = far + road.length;
+                if (there < best[road.to]) {
+                    best[road.to] = there;
+                    queue.enqueue(road.to, there);
+                }
+            }
+        }
+        this.console.writeLine(`${best.sumOf(far => far)}`);
+
+        return ExitCode.success;
+    }
+}

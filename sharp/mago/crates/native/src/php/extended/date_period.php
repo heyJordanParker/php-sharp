@@ -74,6 +74,38 @@ class DatePeriod implements \IteratorAggregate
         return new static($start, $interval, $end === null ? $recurrences : $end, $options);
     }
 
+    public function __serialize(): array
+    {
+        return (array) $this;
+    }
+
+    public function __unserialize(array $data): void
+    {
+        foreach (['start', 'current', 'end'] as $name) {
+            if (!\array_key_exists($name, $data)
+                || !($data[$name] === null || $data[$name] instanceof \DateTimeInterface)) {
+                throw new \Error('Invalid serialization data for DatePeriod object');
+            }
+        }
+        if (!(($data['interval'] ?? null) instanceof \DateInterval)
+            || !\is_int($data['recurrences'] ?? null) || $data['recurrences'] < 0
+            || !\is_bool($data['include_start_date'] ?? null) || !\is_bool($data['include_end_date'] ?? null)) {
+            throw new \Error('Invalid serialization data for DatePeriod object');
+        }
+        foreach ($data as $name => $value) {
+            // A key of `(array)` names the class of a private property between two zero bytes.
+            $parts = \explode("\0", $name);
+            if (\count($parts) === 1) {
+                $this->$name = $value;
+            } elseif ($parts[1] === '*') {
+                $held = $parts[2];
+                $this->$held = $value;
+            } else {
+                \sharp_write_property($this, $parts[2], $value, $parts[1]);
+            }
+        }
+    }
+
     public function getStartDate()
     {
         return clone $this->start;

@@ -1,0 +1,17 @@
+namespace App;
+
+internal class Sweep : Chooser
+{
+    private bool up = true;
+
+    public int next(Car car, List<List<Rider>> waiting)
+    {
+        if (car.floor == waiting.count() - 1) {
+            this.up = false;
+        } else if (car.floor == 0) {
+            this.up = true;
+        }
+
+        return this.up ? car.floor + 1 : car.floor - 1;
+    }
+}

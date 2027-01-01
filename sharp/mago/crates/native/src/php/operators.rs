@@ -53,16 +53,15 @@ pub(super) fn binary_of(operator: &BinaryOperator<'_>) -> Option<mir::Binary> {
     })
 }
 
-/// What `+=` and its like combine with, or none for `.=`. A text alone divides there. No value for an operator that
-/// combines nothing.
-pub(super) fn compound(operator: &AssignmentOperator, script: bool) -> Option<Option<mir::Binary>> {
+/// What `+=` and its like combine with, or none for `.=`. No value for an operator that combines nothing.
+pub(super) fn compound(operator: &AssignmentOperator) -> Option<Option<mir::Binary>> {
     Some(match operator {
         AssignmentOperator::Addition(_) => Some(mir::Binary::Add),
         AssignmentOperator::Subtraction(_) => Some(mir::Binary::Subtract),
         AssignmentOperator::Multiplication(_) => Some(mir::Binary::Multiply),
         AssignmentOperator::Modulo(_) => Some(mir::Binary::Remainder),
         AssignmentOperator::Concat(_) => None,
-        _ => Some(assigned_of(operator).filter(|operator| script || *operator != mir::Binary::Divide)?),
+        _ => Some(assigned_of(operator)?),
     })
 }
 
@@ -211,9 +210,25 @@ impl Front<'_> {
         body: &mut Body,
         expression: &Expression<'_>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
+        // A quiet read of a variable that may hold nothing takes its local, whose nothing is null.
+        if let Expression::Variable(Variable::Direct(variable)) = expression
+            && self.is_unsettled(variable.name)
+            && let Some(&local) = body.names.get(variable.name)
+        {
+            return Ok(Some(mir::Expression::Local(local)));
+        }
         let (held, property) = match expression {
             Expression::Access(access @ Access::StaticProperty(_)) => {
                 return Ok(Some(self.field_quiet(body, access)?));
+            }
+            // A property that holds a shared value is read through it, and is always there.
+            Expression::Access(held @ Access::Property(access))
+                if matches!(&access.property, ClassLikeMemberSelector::Identifier(name) if self.bound_named(name.value))
+                    && self.property(body, held).is_ok_and(|(.., property)| self.celled(&property)) =>
+            {
+                let (value, kind) = self.value(body, expression)?;
+
+                return Ok(Some(super::boxed(kind, value)));
             }
             Expression::ArrayAccess(access) => (access.array, None),
             Expression::Access(Access::Property(access)) => match &access.property {
@@ -230,7 +245,7 @@ impl Front<'_> {
             (None, Expression::ArrayAccess(access)) => self.value_of(body, access.index, Type::Mixed)?,
             (name, _) => super::boxed(Type::Text, mir::Expression::Text(name.unwrap_or_default().to_vec())),
         };
-        let from = mir::Expression::Text(self.classes[self.class].name.to_vec());
+        let from = mir::Expression::Text(self.classes[self.class].full.to_vec());
         let passed = vec![held, mir::Expression::Bool(property.is_some()), key, from];
 
         Ok(Some(mir::Expression::Runtime("sharp_look_step", Type::Mixed, passed)))

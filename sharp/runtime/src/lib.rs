@@ -4,46 +4,54 @@
 //! A PHP string is bytes, so text goes in and out as `&[u8]`. A function PHP would warn from takes `warn`, which gets
 //! the warning's message, and a function PHP would throw from returns [`ValueError`].
 
-use std::ffi::c_int;
-
 pub mod any;
 pub mod array;
 pub mod base64;
 pub mod bcmath;
-#[cfg(feature = "budget")]
-pub mod budget;
 pub mod builtin;
 pub mod child;
 mod class_constants;
 pub mod class_value;
 pub mod classes;
 pub mod clock;
+pub mod compact;
 pub mod compiled;
 pub mod console;
 pub mod constants;
+pub mod context;
 pub mod csv;
 pub mod ctype;
+mod curl;
 pub mod cycles;
+pub mod database;
 pub mod date;
+mod decimal;
 pub mod defined;
+pub mod destructors;
+pub mod document;
 mod email;
 pub mod ending;
 pub mod file;
+pub mod files;
 pub mod filter;
 pub mod format;
 pub mod functions;
 pub mod grapheme;
 pub mod handlers;
 pub mod hash;
+pub mod heap;
+mod hook;
 pub mod html;
 pub mod iconv;
 pub mod icu;
+mod icu_dates;
 pub mod idn;
 pub mod ini;
 pub mod ini_file;
 pub mod json;
 pub mod layout;
 pub mod library;
+pub mod listed;
 pub mod math;
 pub mod mbstring;
 pub mod memory;
@@ -54,60 +62,49 @@ pub mod network;
 pub mod normalizer;
 pub mod number;
 pub mod offsets;
+mod openssl;
+pub mod owners;
 pub mod pack;
+pub mod parallel;
 pub mod parse;
 pub mod password;
 pub mod pcre;
 pub mod process;
 pub mod random;
 pub mod record;
+pub mod runs;
 /// The attributes a program declares, which reflection reads.
 pub mod reflection {
     pub use crate::classes::reflection_attribute::declare_attribute;
 }
+pub mod ordered;
 pub mod resource;
+pub mod routing;
 pub mod scan;
+pub mod secret;
 pub mod shared;
 pub mod signal;
 pub mod socket;
 pub mod sort;
+pub mod spread;
 pub mod statics;
 pub mod stream;
 pub mod string;
 pub mod syslog;
 pub mod tests;
 pub mod throw;
+pub mod trace;
+pub mod upload;
 pub mod url;
 pub mod value;
 pub mod var;
 pub mod version;
+pub mod waits;
+mod whole;
+mod width;
 
-#[cfg(not(feature = "budget"))]
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-#[cfg(feature = "budget")]
-#[global_allocator]
-static ALLOCATOR: budget::Counted = budget::Counted;
-
-/// mimalloc's `mi_option_arena_eager_commit`.
-const ARENA_EAGER_COMMIT: c_int = 4;
-
-unsafe extern "C" {
-    fn mi_option_set_enabled(option: c_int, enable: bool);
-}
-
-/// Keeps mimalloc from committing its first arena whole, which Linux then backs with a 2 MiB page at the first write,
-/// more than a small program holds. It runs before `main`, ahead of the first allocation.
-extern "C" fn start() {
-    // SAFETY: mimalloc takes an option at any time before it reads it, and this one as its first arena is reserved.
-    unsafe { mi_option_set_enabled(ARENA_EAGER_COMMIT, false) }
-}
-
-#[used]
-#[cfg_attr(target_vendor = "apple", unsafe(link_section = "__DATA,__mod_init_func"))]
-#[cfg_attr(not(target_vendor = "apple"), unsafe(link_section = ".init_array"))]
-static START: extern "C" fn() = start;
+static HEAP: heap::Heap = heap::Heap;
 
 /// PHP's `ValueError`, with its message.
 #[derive(Debug, PartialEq, Eq)]
@@ -122,6 +119,9 @@ pub enum Scalar<'value> {
     Float(f64),
     String(&'value [u8]),
 }
+
+/// What a message given to a `Warn` starts with where PHP raises it as a deprecation.
+pub(crate) const DEPRECATION: char = '\u{1}';
 
 /// Takes a warning PHP's function raises.
 pub type Warn<'sink> = dyn FnMut(&str) + 'sink;

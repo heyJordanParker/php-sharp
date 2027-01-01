@@ -222,8 +222,9 @@ const GC_AUTO: usize = 6700;
 /// objects of `objects/17` and multiplies them by the 256 folders.
 const GC_AUTO_SAMPLE: &str = "17";
 
-/// How many packs a store holds before [`Objects::collect`] packs them into one, as Git's `gc.autoPackLimit` sets it.
-const GC_AUTO_PACK_LIMIT: usize = 50;
+/// How many packs a store holds before [`Objects::collect`] packs them into one. Each run that reads the store opens the
+/// index of every pack, so it is far below the 50 of Git's `gc.autoPackLimit`.
+const GC_AUTO_PACK_LIMIT: usize = 8;
 
 /// A number no other writer of this process marks packs by.
 fn next_freshening() -> u64 {

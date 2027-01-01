@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Refused : Error
+{
+    internal string message => `${this.problems.count()} problems`;
+
+    public Refused(
+        internal List<Problem> problems { get; },
+    ) {}
+}

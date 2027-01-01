@@ -3,12 +3,12 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
+use crate::var::unserialize;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
-use crate::classes::date_time;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::Number;
@@ -62,12 +62,32 @@ pub fn key_value(key: &Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(*word),
         Key::Text(text) => Mixed::String(text.clone()),
+        Key::Object(object) => Mixed::Object(object.clone()),
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_new() -> Array {
     Array::new()
+}
+
+/// The array of literals the compiler stored as `serialize` writes one.
+///
+/// # Safety
+///
+/// `text` points at `length` bytes.
+///
+/// # Panics
+///
+/// Panics where the bytes are no stored array, which the compiler never writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_array_literal(text: *const u8, length: usize) -> Array {
+    // SAFETY: the caller gives `length` bytes.
+    let stored = unsafe { std::slice::from_raw_parts(text, length) };
+    let read = unserialize(stored, &mut |_| {});
+    let Ok(Mixed::Array(array)) = read else { panic!("The compiler stored an array the runtime does not read.") };
+
+    array
 }
 
 #[unsafe(no_mangle)]
@@ -266,16 +286,17 @@ fn object_text(object: &Mixed) -> Text {
 ///
 /// # Panics
 ///
-/// Panics for a text that is no number, an array and an object, as PHP's `TypeError` does.
+/// Panics for a text that starts with no number, an array and an object, as PHP's `TypeError` does.
 fn number(value: &Mixed) -> Number {
     match value {
         Mixed::Null => Number::Int(0),
         Mixed::Bool(value) => Number::Int(i64::from(*value)),
         Mixed::Int(value) => Number::Int(*value),
         Mixed::Float(value) => Number::Float(*value),
-        Mixed::String(text) => {
-            number_of(text).unwrap_or_else(|| panic!("Unsupported operand types: a non-numeric string"))
-        }
+        Mixed::String(text) => number_of(text)
+            // A text that only starts with a number is that number.
+            .or_else(|| number_of(crate::number::numeric_prefix(text)?.0.as_bytes()))
+            .unwrap_or_else(|| panic!("Unsupported operand types: a non-numeric string")),
         Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_) => {
             panic!("Unsupported operand types")
         }
@@ -292,8 +313,8 @@ fn float(number: &Number) -> f64 {
 /// PHP's `+`, `-`, `*`, `/` and `%`, in the order compiled code numbers them.
 /// PHP's `**`, which gives an `int` where both are and the result fits one.
 fn power(one: &Mixed, two: &Mixed) -> Mixed {
-    if refuses(one) || refuses(two) {
-        let why = format!("Unsupported operand types: {} ** {}", names::type_name(one), names::type_name(two));
+    if no_number(one) || no_number(two) {
+        let why = format!("Unsupported operand types: {} ** {}", names::operand_name(one), names::operand_name(two));
         assert!(names::raise(b"TypeError", &why), "{why}");
 
         return Mixed::Null;
@@ -332,9 +353,10 @@ fn bitwise(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
         }
         _ => {}
     }
-    if refuses(one) || refuses(two) {
+    if no_number(one) || no_number(two) {
         let symbol = ["&", "|", "^", "<<", ">>", "~"].get(operator as usize - 13).copied().unwrap_or("?");
-        let why = format!("Unsupported operand types: {} {symbol} {}", names::type_name(one), names::type_name(two));
+        let why =
+            format!("Unsupported operand types: {} {symbol} {}", names::operand_name(one), names::operand_name(two));
         assert!(names::raise(b"TypeError", &why), "{why}");
 
         return Mixed::Null;
@@ -361,6 +383,13 @@ fn bitwise(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     })
 }
 
+/// Throws PHP's `DivisionByZeroError`, and gives what an operator that threw gives.
+fn divided_by_zero(why: &str) -> Mixed {
+    assert!(names::raise(b"DivisionByZeroError", why), "{why}");
+
+    Mixed::Null
+}
+
 fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     if let (0, Mixed::Array(one), Mixed::Array(two)) = (operator, one, two) {
         let mut union = one.clone();
@@ -372,9 +401,10 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
 
         return Mixed::Array(union);
     }
-    if refuses(one) || refuses(two) {
+    if no_number(one) || no_number(two) {
         let symbol = ["+", "-", "*", "/", "%"].get(operator as usize).copied().unwrap_or("?");
-        let why = format!("Unsupported operand types: {} {symbol} {}", names::type_name(one), names::type_name(two));
+        let why =
+            format!("Unsupported operand types: {} {symbol} {}", names::operand_name(one), names::operand_name(two));
         assert!(names::raise(b"TypeError", &why), "{why}");
 
         return Mixed::Null;
@@ -386,11 +416,15 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
             Number::Float(value) => *value as i64,
         };
         let divisor = whole(&two);
-        assert!(divisor != 0, "Modulo by zero");
+        if divisor == 0 {
+            return divided_by_zero("Modulo by zero");
+        }
 
         return Mixed::Int(whole(&one).checked_rem(divisor).unwrap_or(0));
     }
-    assert!(operator != 3 || float(&two) != 0.0, "Division by zero");
+    if operator == 3 && float(&two) == 0.0 {
+        return divided_by_zero("Division by zero");
+    }
     if let (Number::Int(one), Number::Int(two)) = (&one, &two) {
         let exact = match operator {
             0 => one.checked_add(*two),
@@ -416,7 +450,7 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
 ///
 /// # Panics
 ///
-/// Panics for two arrays or two objects, which this does not order yet.
+/// Panics for a `Map`, a `Set`, or an object beside a value of another kind, which this does not order yet.
 pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
     match (one, two) {
         (Mixed::String(one), Mixed::String(two)) => numeric_order(one, two).or_else(|| Some((**one).cmp(&**two))),
@@ -431,7 +465,11 @@ pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
         (Mixed::Int(_) | Mixed::Float(_), Mixed::String(text)) if number_of(text).is_none() => {
             Some(text_of(one, &mut |_| {}).as_slice().cmp(&**text))
         }
-        (Mixed::Object(one), Mixed::Object(two)) if let Some(order) = date_time::compared(one, two) => Some(order),
+        (Mixed::Object(_), Mixed::Object(_)) => crate::mixed::object_order(one, two),
+        (Mixed::Array(one), Mixed::Array(two)) => Some(crate::mixed::compare_arrays(one, two)),
+        // An array is past every value that is no array, but the null and the bool above.
+        (Mixed::Array(_), Mixed::String(_) | Mixed::Int(_) | Mixed::Float(_)) => Some(Ordering::Greater),
+        (Mixed::String(_) | Mixed::Int(_) | Mixed::Float(_), Mixed::Array(_)) => Some(Ordering::Less),
         (Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_), _)
         | (_, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_)) => {
             panic!("These values have no order here yet")
@@ -464,9 +502,20 @@ pub fn refuses(value: &Mixed) -> bool {
     matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_))
 }
 
+/// Whether an operator that reads numbers reads none from the value: one PHP's arithmetic refuses, or a text that
+/// starts with no number.
+#[must_use]
+pub fn no_number(value: &Mixed) -> bool {
+    refuses(value) || matches!(value, Mixed::String(text) if crate::number::numeric_prefix(text).is_none())
+}
+
 /// Whether the operator divides by zero, and whether it is `%`, which PHP words apart.
 #[must_use]
 pub fn divides_by_zero(operator: u64, two: &Mixed) -> Option<bool> {
+    // The operator throws for a value it reads no number from.
+    if no_number(two) {
+        return None;
+    }
     let zero = match operator {
         3 => float(&number(two)) == 0.0,
         4 => match number(two) {
@@ -505,7 +554,7 @@ const FLOAT: u64 = 8;
 const STRING: u64 = 16;
 const ARRAY: u64 = 32;
 const OBJECT: u64 = 64;
-const STRICT: u64 = 128;
+pub(crate) const STRICT: u64 = 128;
 /// An object of `stdClass`, where `OBJECT` takes one of any class.
 const STD_CLASS: u64 = 256;
 
@@ -542,6 +591,23 @@ fn refused(given: &Mixed, told: &[u8]) {
     assert!(crate::names::raise(b"typeerror", &why), "{why}");
 }
 
+/// The type of a value as a message names it, an object as its class with its type arguments in `\\` form.
+fn given_type(given: &Mixed) -> String {
+    let name = crate::names::type_name(given);
+    let Mixed::Object(object) = given else {
+        return name;
+    };
+    let name = name.replace('.', "\\");
+    let Some(value) = object.class_value() else {
+        return name;
+    };
+    let arguments: Vec<String> = crate::class_value::arguments(&value)
+        .iter()
+        .map(|argument| String::from_utf8_lossy(argument).replace('.', "\\"))
+        .collect();
+    if arguments.is_empty() { name } else { format!("{name}<{}>", arguments.join(", ")) }
+}
+
 /// What PHP's `TypeError` says of the value, which goes where `told` holds a zero byte.
 #[must_use]
 pub fn refusal(given: &Mixed, told: &[u8]) -> String {
@@ -549,7 +615,7 @@ pub fn refusal(given: &Mixed, told: &[u8]) -> String {
     let before = parts.next().unwrap_or_default();
 
     match parts.next() {
-        Some(after) => format!("{before}{}{after}", crate::names::type_name(given)),
+        Some(after) => format!("{before}{}{after}", given_type(given)),
         None => before.into_owned(),
     }
 }
@@ -578,7 +644,9 @@ pub unsafe extern "C" fn sharp_instance(
     let tables = unsafe { std::slice::from_raw_parts(tables, count as usize) };
     let held = holds(word, tag, tables);
     let value = Mixed::of_slot(&[word, tag]);
-    if held || crate::names::is_a(&value, &name) {
+    // An exception `Sharp` throws is a `Throwable`, and has no class of PHP's.
+    let thrown = name.eq_ignore_ascii_case(b"Throwable") && crate::names::thrown_by_sharp(&value);
+    if held || thrown || crate::names::is_a(&value, &name) {
         return object;
     }
     refused(&value, &told);
@@ -643,13 +711,15 @@ fn holds(word: u64, tag: u64, tables: &[*const c_void]) -> bool {
     }
 }
 
+/// The mask of `mixed`.
+const ANY: u64 = NULL | BOOL | INT | FLOAT | STRING | ARRAY | OBJECT;
+
 /// The value as a place of the types takes it, or the value back where PHP throws a `TypeError`.
 ///
 /// # Errors
 ///
 /// The mask of a type as PHP's stubs write it.
 pub(crate) fn mask(written: &str) -> u64 {
-    const ANY: u64 = NULL | BOOL | INT | FLOAT | STRING | ARRAY | OBJECT;
     if let Some(rest) = written.strip_prefix('?') {
         return NULL | mask(rest);
     }
@@ -669,14 +739,19 @@ pub(crate) fn mask(written: &str) -> u64 {
     })
 }
 
+/// Whether one of PHP's own functions reads a null as the zero of a scalar it takes, which a user's function doesn't.
+/// PHP deprecates it.
+pub(crate) fn reads_null(mask: u64) -> bool {
+    mask != ANY && mask & NULL == 0 && mask & (STRING | INT | FLOAT | BOOL) != 0
+}
+
 /// The value as a parameter of one of PHP's own functions takes it, or the value back where PHP throws a `TypeError`.
 pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     // A value of any type, a resource among them.
-    if mask == self::mask("mixed") {
+    if mask == ANY {
         return Ok(value);
     }
-    // PHP's own functions read a null as the zero of a scalar they take, which user functions don't.
-    if matches!(value, Mixed::Null) && mask & NULL == 0 {
+    if matches!(value, Mixed::Null) && reads_null(mask) {
         if mask & STRING != 0 {
             return Ok(Mixed::String(Text::new(Vec::new())));
         }
@@ -692,6 +767,12 @@ pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     }
 
     read_as(value, mask)
+}
+
+/// Whether an `int` holds the `float` as it is.
+fn whole(float: f64) -> bool {
+    // 2^63 is the first `float` past `i64::MAX`.
+    float.fract() == 0.0 && (i64::MIN as f64..-(i64::MIN as f64)).contains(&float)
 }
 
 /// The value as a place of the types takes it, or the value back where PHP throws a `TypeError`.
@@ -722,10 +803,10 @@ pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
             Some(Number::Int(int)) if takes(INT) => Some(Mixed::Int(int)),
             Some(Number::Int(int)) => Some(Mixed::Float(int as f64)),
             Some(Number::Float(float)) if takes(FLOAT) => Some(Mixed::Float(float)),
-            Some(Number::Float(float)) if float.fract() == 0.0 => Some(Mixed::Int(float as i64)),
+            Some(Number::Float(float)) if whole(float) => Some(Mixed::Int(float as i64)),
             _ => None,
         },
-        Mixed::Float(float) if weak && takes(INT) && float.fract() == 0.0 => Some(Mixed::Int(*float as i64)),
+        Mixed::Float(float) if weak && takes(INT) && whole(*float) => Some(Mixed::Int(*float as i64)),
         Mixed::Bool(bool) if weak && takes(INT) => Some(Mixed::Int(i64::from(*bool))),
         Mixed::Int(_) | Mixed::Float(_) | Mixed::Bool(_) if weak && takes(STRING) => {
             Some(Mixed::String(Text::new(text_of(&value, &mut |_| {}))))
@@ -735,6 +816,26 @@ pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     };
 
     read.ok_or(value)
+}
+
+/// The types a property's written type names, as `read_as` numbers them, or none where the type names more than numbers,
+/// `bool`, `string` and null.
+pub(crate) fn mask_of(written: &[u8]) -> Option<u64> {
+    let written = std::str::from_utf8(written).ok()?;
+    let (nullable, types) = written.strip_prefix('?').map_or((false, written), |types| (true, types));
+    let mut mask = if nullable { NULL } else { 0 };
+    for named in types.split('|') {
+        mask |= match named.trim().to_ascii_lowercase().as_str() {
+            "int" => INT,
+            "float" => FLOAT,
+            "string" => STRING,
+            "bool" => BOOL,
+            "null" => NULL,
+            _ => return None,
+        };
+    }
+
+    (mask != 0).then_some(mask)
 }
 
 #[unsafe(no_mangle)]
@@ -765,7 +866,9 @@ pub fn float_of(value: &Mixed) -> f64 {
 /// A line break in a name or a value would start a header of its own, and two names that differ only in case are one.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
-    let mut held: Vec<Vec<u8>> = Vec::new();
+    // Two names in lowercase differ in more than their case.
+    let mut held: Vec<Text> = Vec::new();
+    let is_lower = values.strings().all(|(name, _)| !name.iter().any(u8::is_ascii_uppercase));
     let breaks = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
     let refusal = |parts: &[&[u8]]| Text::new(parts.concat());
     for (name, value) in values.strings() {
@@ -775,10 +878,13 @@ pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
         if breaks(&value) {
             return refusal(&[b"HttpRequest: the value of the header \"", &name, b"\" holds a line break"]);
         }
+        if is_lower {
+            continue;
+        }
         if let Some(first) = held.iter().find(|first| first.eq_ignore_ascii_case(&name)) {
             return refusal(&[b"HttpRequest: the headers `", first, b"` and `", &name, b"` differ only in case"]);
         }
-        held.push(name.to_vec());
+        held.push(name);
     }
 
     Text::new(Vec::new())
@@ -789,6 +895,14 @@ pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
 pub struct Words {
     word: u64,
     tag: u64,
+}
+
+impl Words {
+    pub(crate) fn of(value: Mixed) -> Self {
+        let [word, tag] = value.into_slot();
+
+        Self { word, tag }
+    }
 }
 
 thread_local! {
@@ -889,6 +1003,22 @@ pub extern "C" fn sharp_emits_drop(number: i64) -> bool {
     held.is_some()
 }
 
+/// The scopes and holds of one call chain.
+#[derive(Default)]
+pub struct Scopes(Vec<(Vec<u8>, Mixed)>, Vec<Option<Vec<Reference>>>);
+
+/// Takes the running chain's scopes and holds off the thread.
+#[must_use]
+pub fn take_scopes() -> Scopes {
+    Scopes(SCOPES.take(), HELD_EMITS.take())
+}
+
+/// Gives the thread the scopes and holds of the chain that runs again.
+pub fn put_scopes(scopes: Scopes) {
+    SCOPES.set(scopes.0);
+    HELD_EMITS.set(scopes.1);
+}
+
 /// Ends every scope and hold, for a request that ended with no `finally` run.
 pub fn end_scopes() {
     SCOPES.with_borrow_mut(Vec::clear);
@@ -901,16 +1031,36 @@ pub extern "C" fn sharp_object_id(object: *const u8) -> i64 {
     object.addr() as i64
 }
 
-/// The table an `HttpHeaders` holds: each header of `values` under its name in lowercase.
+/// The `Map` an `HttpHeaders` holds, as a value of any type: each header of `values` under its name in lowercase, so
+/// `values` itself where each name is.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_headers(values: ManuallyDrop<Keyed>) -> Words {
-    let mut table = Array::new();
-    for (name, value) in values.strings() {
-        table.insert(Key::Text(Text::new(name.to_ascii_lowercase())), Mixed::String(value));
-    }
-    let [word, tag] = Mixed::Array(table).into_slot();
+    let table = if values.strings().any(|(name, _)| name.iter().any(u8::is_ascii_uppercase)) {
+        let mut table = Keyed::new(true);
+        for (name, value) in values.strings() {
+            table.put(Key::Text(name.in_case(false)), Mixed::String(value).into_slot());
+        }
+
+        table
+    } else {
+        Keyed::clone(&values)
+    };
+    let [word, tag] = Mixed::Map(table).into_slot();
 
     Words { word, tag }
+}
+
+/// The table [`sharp_headers`] made.
+///
+/// # Safety
+///
+/// `table` points at the two words of an `Any`.
+unsafe fn headers(table: *const Slot) -> Option<Keyed> {
+    // SAFETY: the caller's contract above.
+    match Mixed::of_slot(unsafe { &*table }) {
+        Mixed::Map(table) => Some(table),
+        _ => None,
+    }
 }
 
 /// The value of the header `name`, written in any case, or null.
@@ -921,13 +1071,7 @@ pub extern "C" fn sharp_headers(values: ManuallyDrop<Keyed>) -> Words {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_header(table: *const Slot, name: ManuallyDrop<Text>) -> Option<Text> {
     // SAFETY: the caller's contract above.
-    let Mixed::Array(table) = Mixed::of_slot(unsafe { &*table }) else {
-        return None;
-    };
-    match table.get(&Key::Text(Text::new(name.to_ascii_lowercase()))) {
-        Some(Mixed::String(value)) => Some(value),
-        _ => None,
-    }
+    unsafe { headers(table) }?.string(&Key::Text(name.in_case(false)))
 }
 
 /// The name of each header of the table, in its order.
@@ -938,16 +1082,9 @@ pub unsafe extern "C" fn sharp_header(table: *const Slot, name: ManuallyDrop<Tex
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_header_names(table: *const Slot) -> List<Text> {
     // SAFETY: the caller's contract above.
-    let Mixed::Array(table) = Mixed::of_slot(unsafe { &*table }) else {
-        return List::new(Vec::new());
-    };
-    let names = table.iter().map(|(key, _)| match key {
-        Key::Text(name) => name,
-        // PHP keys a name such as `1` by its number.
-        Key::Word(word) => Text::new(word.to_string().into_bytes()),
-    });
+    let table = unsafe { headers(table) };
 
-    List::new(names.collect())
+    List::new(table.iter().flat_map(Keyed::strings).map(|(name, _)| name).collect())
 }
 
 /// The value of each header of the table, in its order.
@@ -958,13 +1095,56 @@ pub unsafe extern "C" fn sharp_header_names(table: *const Slot) -> List<Text> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_header_values(table: *const Slot) -> List<Text> {
     // SAFETY: the caller's contract above.
-    let Mixed::Array(table) = Mixed::of_slot(unsafe { &*table }) else {
-        return List::new(Vec::new());
-    };
-    let values = table.iter().filter_map(|(_, value)| match value {
-        Mixed::String(value) => Some(value),
-        _ => None,
-    });
+    let table = unsafe { headers(table) };
 
-    List::new(values.collect())
+    List::new(table.iter().flat_map(Keyed::strings).map(|(_, value)| value).collect())
+}
+
+/// The hash of a struct that declares none, which takes one part more of its value.
+fn hashed(held: i64, part: u64) -> i64 {
+    held.wrapping_mul(31).wrapping_add(part.cast_signed())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_int(held: i64, value: i64) -> i64 {
+    hashed(held, value.cast_unsigned())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_bool(held: i64, value: bool) -> i64 {
+    hashed(held, u64::from(value))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_float(held: i64, value: f64) -> i64 {
+    // `-0.0 == 0.0`, so the two hash as one.
+    hashed(held, if value == 0.0 { 0 } else { value.to_bits() })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_text(held: i64, value: ManuallyDrop<Text>) -> i64 {
+    hashed(held, value.key_hash())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_hash_object(held: i64, value: *const std::ffi::c_void) -> i64 {
+    hashed(held, value as u64)
+}
+
+/// The hash of a field of any type, which `==` compares where it holds a built-in value: one number is one part,
+/// whether it is held as an `int` or a `float`.
+///
+/// # Safety
+///
+/// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_hash_any(held: i64, value: *const Slot) -> i64 {
+    // SAFETY: the caller's contract above.
+    match Mixed::of_slot(unsafe { &*value }) {
+        Mixed::Bool(value) => sharp_hash_bool(held, value),
+        Mixed::Int(value) => sharp_hash_float(held, value as f64),
+        Mixed::Float(value) => sharp_hash_float(held, value),
+        Mixed::String(text) => hashed(held, text.key_hash()),
+        _ => held,
+    }
 }

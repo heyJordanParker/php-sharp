@@ -1,0 +1,42 @@
+namespace App;
+
+import Sharp.Time.Date;
+
+internal abstract class Account
+{
+    internal int balance {
+        get;
+        private set;
+    } = 0;
+
+    internal List<Entry> entries {
+        get;
+        private set;
+    } = [];
+
+    protected Account(
+        internal string owner { get; },
+    ) {}
+
+    protected abstract int available { get; }
+
+    internal abstract int interest(int days);
+
+    internal void deposit(int amount, Date day)
+    {
+        if (amount <= 0) {
+            throw new ArgumentException(`${amount} is no deposit`);
+        }
+        this.balance += amount;
+        this.entries.add(new Entry(day, amount));
+    }
+
+    internal void withdraw(int amount, Date day)
+    {
+        if (amount > this.available) {
+            throw new InvalidOperationException(`${this.owner} has ${this.available}`);
+        }
+        this.balance -= amount;
+        this.entries.add(new Entry(day, -amount));
+    }
+}

@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Writes into the console project $1 the app that calls the loops of Natives.sharp, one type a file, and $2 more
+# families of 10 variants, which no row reads.
+app=$1/app
+rm "$app"/*.sharp
+
+fields() {
+  for ((i = 0; i < $1; i++)); do
+    echo "    private int field$i { get; set; } = $i;"
+  done
+}
+printf 'namespace App;\n\npublic class Short\n{\n    private int id { get; set; } = 7;\n    private string name { get; set; } = "Mia";\n}\n' > "$app/Short.sharp"
+{ printf 'namespace App;\n\npublic class Long\n{\n'; fields 20; echo '}'; } > "$app/Long.sharp"
+printf 'namespace App;\n\npublic struct Id : int {}\n' > "$app/Id.sharp"
+printf 'namespace App;\n\npublic struct Email : string {}\n' > "$app/Email.sharp"
+
+# A family of $2 variants named $1.
+family() {
+  printf 'namespace App;\n\n[Tag("kind")]\npublic abstract class %s {}\n' "$1" > "$app/$1.sharp"
+  for ((i = 0; i < $2; i++)); do
+    printf 'namespace App;\n\n[Key("kind%s")]\npublic final class %sKind%s : %s {}\n' "$i" "$1" "$i" "$1" > "$app/$1Kind$i.sharp"
+  done
+}
+family Few 2
+family Many 20
+crowd=${2:-0}
+for ((f = 0; f < crowd; f++)); do
+  family "Crowd$f" 10
+done
+
+cat > "$app/Commands.sharp" <<'SHARP'
+namespace App;
+
+import Sharp.Bench.Natives;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        // Each variant is named, or the build refuses a class nothing uses.
+        const variants = [
+            typeof(FewKind0),
+            typeof(FewKind1),
+            typeof(ManyKind0),
+            typeof(ManyKind1),
+            typeof(ManyKind2),
+            typeof(ManyKind3),
+            typeof(ManyKind4),
+            typeof(ManyKind5),
+            typeof(ManyKind6),
+            typeof(ManyKind7),
+            typeof(ManyKind8),
+            typeof(ManyKind9),
+            typeof(ManyKind10),
+            typeof(ManyKind11),
+            typeof(ManyKind12),
+            typeof(ManyKind13),
+            typeof(ManyKind14),
+            typeof(ManyKind15),
+            typeof(ManyKind16),
+            typeof(ManyKind17),
+            typeof(ManyKind18),
+            typeof(ManyKind19),
+        ];
+        if (variants.isEmpty()) {
+            return;
+        }
+        // $crowded
+        this.console.writeLine(
+            Natives.run(
+                new Short(),
+                typeof(Short),
+                new Long(),
+                typeof(Long),
+                [typeof(Id), typeof(Email)],
+                [typeof(Few), typeof(Many)],
+            ),
+        );
+    }
+}
+SHARP
+# Names each variant of the crowd, or the build refuses a class nothing uses, ten families a method, so that no method
+# is deeper than the compiler's stack takes.
+if ((crowd)); then
+  for ((g = 0; g * 10 < crowd; g++)); do
+    {
+      echo 'namespace App;'
+      echo
+      echo "class Named$g {"
+      echo '    public static bool all() {'
+      for ((f = g * 10; f < g * 10 + 10 && f < crowd; f++)); do
+        echo "        const family$f = ["
+        echo "            typeof(Crowd$f),"
+        for ((i = 0; i < 10; i++)); do
+          echo "            typeof(Crowd${f}Kind$i),"
+        done
+        echo '        ];'
+        echo "        if (family$f.isEmpty()) {"
+        echo '            return false;'
+        echo '        }'
+      done
+      echo '        return true;'
+      echo '    }'
+      echo '}'
+    } > "$app/Named$g.sharp"
+    printf '        if (!Named%s.all()) {\n            return;\n        }\n' "$g" >> "$app/crowded"
+  done
+  sed -i -e "/\/\/ \$crowded/r $app/crowded" "$app/Commands.sharp"
+  rm "$app/crowded"
+fi

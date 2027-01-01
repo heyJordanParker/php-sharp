@@ -1,0 +1,7 @@
+namespace App;
+
+internal enum Flag : string
+{
+    case On = "true";
+    case Off = "false";
+}

@@ -73,6 +73,13 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     $hashed = $given + ['hashed' => password_hash($data, PASSWORD_ARGON2ID)];
     run('password_hash', $size, 'password_hash($data, PASSWORD_ARGON2ID)', $given);
     run('password_verify', $size, 'password_verify($data, $hashed)', $hashed, $flag);
+    $cipher = $given + ['key' => str_repeat('k', 32), 'nonce' => str_repeat('n', 24)];
+    $cipher['sealed'] = sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($data, 'App.User.token', $cipher['nonce'],
+        $cipher['key']);
+    run('sodium_crypto_aead_xchacha20poly1305_ietf_encrypt', $size,
+        "sodium_crypto_aead_xchacha20poly1305_ietf_encrypt(\$data, 'App.User.token', \$nonce, \$key)", $cipher, $same);
+    run('sodium_crypto_aead_xchacha20poly1305_ietf_decrypt', $size,
+        "sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(\$sealed, 'App.User.token', \$nonce, \$key)", $cipher, $same);
     run('strlen', $size, 'strlen($data)', $given, $same);
     run('substr', $size, 'substr($data, 7, $length)', $given, $same);
     run('str_starts_with', $size, "str_starts_with(\$data, 'Hello')", $given, $flag);
@@ -119,6 +126,18 @@ foreach (['short' => 65, 'long' => 1089] as $size => $value) {
 }
 foreach (['short' => ['1.50', '2.25'], 'long' => ["$digits.50", "$digits.25"]] as $size => [$one, $two]) {
     run('bccomp', $size, 'bccomp($one, $two, 2)', ['one' => $one, 'two' => $two], $same);
+}
+// What a native program does for each member of a `BcMath\Number`, which `Decimal` and `BigInteger` make from text.
+foreach (['short' => ['1.50', '2.25'], 'long' => ["$digits.50", "$digits.25"]] as $size => [$one, $two]) {
+    $given = ['one' => $one, 'two' => $two];
+    run('numberNew', $size, '(new BcMath\Number($one))->value', $given, $same);
+    run('numberAdd', $size, '(new BcMath\Number($one))->add($two)->value', $given, $same);
+    run('numberSub', $size, '(new BcMath\Number($one))->sub($two)->value', $given, $same);
+    run('numberMul', $size, '(new BcMath\Number($one))->mul($two)->value', $given, $same);
+    run('numberDiv', $size, '(new BcMath\Number($one))->div($two, 10)->value', $given, $same);
+    run('numberMod', $size, '(new BcMath\Number($one))->mod($two, 0)->value', $given, $same);
+    run('numberPow', $size, '(new BcMath\Number($one))->pow(5)->value', $given, $same);
+    run('numberRound', $size, '(new BcMath\Number($one))->round(0, RoundingMode::HalfEven)->value', $given, $same);
 }
 foreach (['short', 'long'] as $size) {
     run('time', $size, 'time()');
@@ -188,6 +207,38 @@ foreach (['short' => $record, 'long' => '[' . implode(',', array_fill(0, 100, $r
     run('json_encode', $size, 'json_encode($value)', $given, $same);
     run('json_decode', $size, 'json_decode($text, true)', $given, static fn (array $value): string => json_encode($value));
     run('json_validate', $size, 'json_validate($text)', $given, $flag);
+    // `Class<T>.encode` gives the stored form as a value, which takes PHP an encode and a decode.
+    run('storedValue', $size, 'json_decode(json_encode($value), true)', $given,
+        static fn (array $value): string => json_encode($value));
+}
+
+// The natives the native compiler writes itself, which `sharp/bin/native-speed` times. `variants` has no function
+// in PHP that does its work, so it has no row here.
+final class Few
+{
+    private int $id = 7;
+
+    private string $name = 'Mia';
+}
+
+eval('final class Many { ' . implode(' ', array_map(static fn (int $at): string => "private int \$field$at = $at;", range(0, 19))) . ' }');
+
+enum Id: int
+{
+    case First = 1;
+}
+
+enum Email: string
+{
+    case First = 'a';
+}
+
+foreach (['short' => [Few::class, 'id', Id::class], 'long' => [Many::class, 'field19', Email::class]] as $size => [$class, $property, $type]) {
+    $given = ['class' => $class, 'property' => $property, 'type' => $type, 'row' => new $class()];
+    run('readProperty', $size, '(new ReflectionProperty($class, $property))->getValue($row)', $given, $same);
+    run('fill', $size, '(new ReflectionProperty($class, $property))->setValue($row, 0)', $given, $same,
+        '(new ReflectionProperty($class, $property))->getValue($row)');
+    run('backingType', $size, '(new ReflectionEnum($type))->getBackingType()->getName()', $given, $same);
 }
 
 foreach (['short' => 'D, d M Y H:i:s \\G\\M\\T', 'long' => str_repeat('D, d M Y H:i:s|', 20)] as $size => $format) {
@@ -240,6 +291,17 @@ run('proc_open', 'short', 'proc_close(proc_open(["true"], [["pipe", "r"], ["pipe
 foreach (['short' => $short, 'long' => $long] as $size => $data) {
     run('str_repeat', $size, 'str_repeat($data, 4)', ['data' => $data], $same);
 }
+foreach (['short' => ['7', 9], 'long' => [$long, strlen($long) + 4096]] as $size => [$data, $length]) {
+    run('str_pad', $size, "str_pad(\$data, \$length, '0')", ['data' => $data, 'length' => $length], $same);
+}
+// What `Sharp.Time.TimeZone` asks of a zone.
+foreach (['short' => 'UTC', 'long' => 'America/Argentina/Buenos_Aires'] as $size => $zone) {
+    run('timezone_offset_get', $size, '(new DateTimeZone($zone))->getOffset(new DateTimeImmutable("@1798113600"))',
+        ['zone' => $zone], $same);
+    run('timezone_transitions_get', $size, 'count((new DateTimeZone($zone))->getTransitions()) > 1',
+        ['zone' => $zone], $flag);
+}
+run('timezone_identifiers_list', 'short', 'timezone_identifiers_list()', [], $joined);
 foreach (['short' => 1, 'long' => 200] as $size => $count) {
     $text = str_repeat('Héllo, PHP# wörld! 世界 ', $count);
     $given = ['text' => $text, 'spaced' => "  \t$text \n ", 'width' => 24 * $count];
@@ -274,7 +336,16 @@ foreach (['short' => 0.5, 'long' => 0.123456789] as $size => $value) {
     run('fpow', $size, 'fpow($value, 3.5)', ['value' => $value]);
     run('hypot', $size, 'hypot($value, 3.5)', ['value' => $value]);
     run('pi', $size, 'pi()');
+    run('atan2', $size, 'atan2($value, 3.5)', ['value' => $value]);
+    run('ceil', $size, 'ceil($value)', ['value' => $value]);
+    run('is_nan', $size, 'is_nan($value)', ['value' => $value], $flag);
 }
+// The same folder by a short and a long name, and a variable of one byte and of 100.
+foreach (['short' => ['/tmp', 'a'], 'long' => ['/tmp' . str_repeat('/../tmp', 30), str_repeat('a', 100)]] as $size => [$folder, $value]) {
+    run('chdir', $size, 'chdir($folder)', ['folder' => $folder], $flag);
+    run('putenv', $size, 'putenv("BENCH_SET=$value")', ['value' => $value], $flag);
+}
+run('gethostname', 'short', 'gethostname()');
 foreach (['short' => 255, 'long' => PHP_INT_MAX] as $size => $value) {
     run('intdiv', $size, 'intdiv($value, 7)', ['value' => $value], $same);
     run('dechex', $size, 'dechex($value)', ['value' => $value], $same);

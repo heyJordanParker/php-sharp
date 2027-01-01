@@ -44,10 +44,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let start = unsupported.offset as usize;
                             let source = sources.iter().find(|(file, _)| *file == unsupported.file);
                             let text = source.map_or(&[][..], |(_, source)| &source[start.min(source.len())..]);
-                            let word = text
-                                .split(|byte| matches!(byte, b'(' | b';' | b'\n' | b'[' | b',' | b')' | b'$' | b'\t'))
-                                .next()
-                                .unwrap_or_default();
+                            // The word ends at the first stop after its first byte, so `$object->method` is whole.
+                            let ends = |byte: &u8| matches!(byte, b'(' | b';' | b'\n' | b'[' | b',' | b')' | b'$' | b'\t');
+                            let word = &text[..text.iter().skip(1).position(ends).map_or(text.len(), |at| at + 1)];
                             format!(
                                 "{}\t{}\t{}",
                                 unsupported.construct,

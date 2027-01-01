@@ -1,0 +1,109 @@
+namespace App;
+
+internal class Words
+{
+    internal int report()
+    {
+        const report = new Report();
+        for (let line = 0; line < 60000; line++) {
+            report.line(`line ${line}: ok`);
+        }
+
+        return report.size();
+    }
+
+    internal int reversed()
+    {
+        let sum = 0;
+        for (let word = 0; word < 20000; word++) {
+            const text = `word number ${word}`;
+            let reversed = "";
+            for (const letter of text.characters()) {
+                reversed = letter + reversed;
+            }
+            sum += reversed == text ? 1 : reversed.length();
+        }
+
+        return sum;
+    }
+
+    internal int titles()
+    {
+        let sum = 0;
+        for (let word = 0; word < 20000; word++) {
+            const title =
+                `the old bridge over river ${word}`
+                    .split(" ")
+                    .map((string part) => part.substring(0, 1).uppercase() + part.substring(1))
+                    .join(" ");
+            sum += title.length();
+        }
+
+        return sum;
+    }
+
+    internal int tree()
+    {
+        const root = new Tree("root", 1);
+        for (let folder = 0; folder < 60; folder++) {
+            const middle = new Tree(`folder ${folder}`, folder);
+            for (let file = 0; file < 100; file++) {
+                middle.add(new Tree(`file ${file}`, file));
+            }
+            root.add(middle);
+        }
+
+        return root.total() + root.paths("").sumOf((string path) => path.length());
+    }
+
+    internal int sorted()
+    {
+        List<[string, int]> people = [];
+        for (let person = 0; person < 20000; person++) {
+            people.add([`name ${person * 7919 % 5000}`, person * 31 % 90]);
+        }
+        const sorted =
+            people.sortedWith(([string, int] one, [string, int] other) => {
+                const names = one[0].compareTo(other[0]);
+
+                return names == 0 ? one[1] - other[1] : names;
+            });
+
+        return sorted[777][1] * 1000 + sorted[7777][1];
+    }
+
+    internal int query()
+    {
+        let sum = 0;
+        for (let request = 0; request < 20000; request++) {
+            Map<string, string> values = [:];
+            let first = "";
+            for (const pair of `page=${request}&sort=name&from=2024-01-01&dir=up`.split("&")) {
+                const parts = pair.split("=");
+                values[parts[0]] = parts[1];
+                first = first.isEmpty() ? parts[0] : first;
+            }
+            const page = values.get(first) ?? "";
+            sum += page.length() + values.count();
+        }
+
+        return sum;
+    }
+
+    internal int palindromes()
+    {
+        let count = 0;
+        for (let number = 0; number < 100000; number++) {
+            const digits = `${number}`;
+            let left = 0;
+            let right = digits.length() - 1;
+            while (left < right && digits.substring(left, left + 1) == digits.substring(right, right + 1)) {
+                left++;
+                right--;
+            }
+            count += left >= right ? 1 : 0;
+        }
+
+        return count;
+    }
+}

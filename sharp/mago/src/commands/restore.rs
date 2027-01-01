@@ -45,6 +45,16 @@ impl Install {
         Ok(install)
     }
 
+    /// The static library a native program links, and the folder of the system's libraries and start files it links with,
+    /// which the install holds in `libexec/sharp/native`.
+    #[cfg(feature = "native")]
+    #[must_use]
+    pub fn native(&self) -> (PathBuf, PathBuf) {
+        let folder = self.php_http.parent().map_or_else(PathBuf::new, |libexec| libexec.join("native"));
+
+        (folder.join("libmago_native.a"), folder.join("system"))
+    }
+
     /// The command that runs a program file on the install's engine host, which the caller gives the file and its arguments.
     pub fn program(&self) -> Command {
         let mut command = Command::new(&self.php_http);

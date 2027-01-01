@@ -71,6 +71,7 @@ fn key_value(key: &Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(*word),
         Key::Text(text) => Mixed::String(text.clone()),
+        Key::Object(object) => Mixed::Object(object.clone()),
     }
 }
 
@@ -194,7 +195,7 @@ fn bytes(one: &[u8], two: &[u8], ignore_case: bool) -> Ordering {
 }
 
 /// The C library's `strcoll`, which reads each text to its first NUL.
-fn locale(one: &[u8], two: &[u8]) -> Ordering {
+pub(crate) fn locale(one: &[u8], two: &[u8]) -> Ordering {
     let ended = |text: &[u8]| {
         let mut ended: Vec<u8> = text.iter().copied().take_while(|&byte| byte != 0).collect();
         ended.push(0);

@@ -1,7 +1,10 @@
 //! A property with a `set` hook, which every write outside that hook calls. Its value is the property's own field, so
 //! a read takes it as it takes any other.
 
+use mago_syntax::cst::Access;
 use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::Expression;
 use mago_syntax::cst::HookedProperty;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Property;
@@ -9,17 +12,30 @@ use mago_syntax::cst::PropertyHook;
 use mago_syntax::cst::PropertyHookBody;
 use mago_syntax::cst::PropertyHookConcreteBody;
 use mago_syntax::cst::PropertyItem;
+use mago_syntax::cst::Statement;
 
 use super::Body;
 use super::Field;
 use super::Front;
 use super::UNTOLD;
 use super::Unsupported;
+use super::boxed;
+use super::is_this;
 use crate::mir;
 use crate::mir::Type;
 
 /// What the name of a hook's function starts with, before the property's name. No method's name has a space.
 pub(super) const SET_HOOK: &[u8] = b"set hook ";
+/// The same for the `get` hook.
+pub(super) const GET_HOOK: &[u8] = b"get hook ";
+
+/// The hook of the declaration with that name.
+fn hook_named<'program>(
+    hooked: &'program HookedProperty<'program>,
+    name: &[u8],
+) -> Option<&'program PropertyHook<'program>> {
+    hooked.hook_list.hooks.iter().find(|hook| hook.name.value.eq_ignore_ascii_case(name))
+}
 
 fn item_name<'program>(item: &PropertyItem<'program>) -> &'program [u8] {
     let name = match item {
@@ -43,14 +59,13 @@ impl<'program> Front<'program> {
         })
     }
 
-    /// Whether the compiler takes the hooks: a `set` with a body, on a property that no class above or below declares
-    /// again.
+    /// Whether the compiler takes the hooks: a `get` or a `set` with a body, on a property that no class above or below
+    /// declares again.
     pub(super) fn takes_hooks(&self, declared: usize, hooked: &HookedProperty<'program>) -> bool {
         let name = item_name(&hooked.item);
         let sets = hooked.hook_list.hooks.iter().all(|hook| {
-            hook.name.value.eq_ignore_ascii_case(b"set")
-                && hook.ampersand.is_none()
-                && matches!(hook.body, PropertyHookBody::Concrete(_))
+            let named = hook.name.value.eq_ignore_ascii_case(b"set") || hook.name.value.eq_ignore_ascii_case(b"get");
+            named && hook.ampersand.is_none() && matches!(hook.body, PropertyHookBody::Concrete(_))
         });
         let holds_one = |held: usize| {
             self.members_of(held).into_iter().any(|(_, member)| match member {
@@ -82,7 +97,55 @@ impl<'program> Front<'program> {
             return None;
         }
 
-        self.declared_hooks(property)?.hook_list.hooks.iter().next()
+        hook_named(self.declared_hooks(property)?, b"set")
+    }
+
+    /// Whether a read of the property calls its `get` hook, which a read inside that hook on `$this` does not.
+    pub(super) fn reads_hook(&self, object: &mir::Expression, property: &Field<'program>) -> bool {
+        let own = matches!(object, mir::Expression::Local(mir::Local(0)));
+        if self.script || own && self.writing_hook == Some(property.name) {
+            return false;
+        }
+
+        self.declared_hooks(property).and_then(|hooked| hook_named(hooked, b"get")).is_some()
+    }
+
+    /// The call of the property's `get` hook on the object, which gives the property's value.
+    pub(super) fn hook_read(&mut self, object: mir::Expression, property: &Field<'program>) -> mir::Expression {
+        let declared = self.classes.iter().position(|held| held.full == property.declared_by);
+        let declared = declared.unwrap_or(self.class);
+        let function = self.function_of(declared, &[GET_HOOK, property.name].concat());
+
+        mir::Expression::Call(function, vec![object])
+    }
+
+    /// Whether the property's `set` hook writes the property on every run: `set => expression`, or a block with the
+    /// write as one of its own statements.
+    pub(super) fn hook_writes(&self, property: &Field<'program>) -> bool {
+        let Some(hook) = self.declared_hooks(property).and_then(|hooked| hook_named(hooked, b"set")) else {
+            return false;
+        };
+        match &hook.body {
+            PropertyHookBody::Concrete(PropertyHookConcreteBody::Expression(_)) => true,
+            PropertyHookBody::Concrete(PropertyHookConcreteBody::Block(block)) => {
+                block.statements.iter().any(|statement| {
+                    let Statement::Expression(statement) = statement else {
+                        return false;
+                    };
+                    let Expression::Assignment(assignment) = statement.expression else {
+                        return false;
+                    };
+                    let Expression::Access(Access::Property(access)) = assignment.lhs else {
+                        return false;
+                    };
+
+                    assignment.operator.is_assign()
+                        && is_this(access.object)
+                        && matches!(&access.property, ClassLikeMemberSelector::Identifier(name) if name.value == property.name)
+                })
+            }
+            PropertyHookBody::Abstract(_) => false,
+        }
     }
 
     /// The statement that writes the property: through its `set` hook, where it has one.
@@ -101,6 +164,12 @@ impl<'program> Front<'program> {
 
                 mir::Statement::Evaluate(mir::Expression::Call(function, vec![object, value]))
             }
+            None if self.celled(property) => {
+                let field = mir::Expression::Field(Box::new(object), id, index);
+                let given = vec![field, boxed(property.kind.0, value)];
+
+                mir::Statement::Evaluate(mir::Expression::Runtime("sharp_shared_set", Type::Bool, given))
+            }
             None => {
                 let value = Box::new(self.stored(property, value));
 
@@ -118,7 +187,7 @@ impl<'program> Front<'program> {
         let Some((index, property)) = found else {
             return Err(self.unsupported("A property the class does not declare"));
         };
-        let hook = self.declared_hooks(&property).and_then(|hooked| hooked.hook_list.hooks.iter().next());
+        let hook = self.declared_hooks(&property).and_then(|hooked| hook_named(hooked, b"set"));
         let Some((hook, PropertyHookBody::Concrete(concrete))) = hook.map(|hook| (hook, &hook.body)) else {
             return Err(self.unsupported("A property with hooks"));
         };
@@ -160,5 +229,45 @@ impl<'program> Front<'program> {
         self.writing_hook = outer;
 
         Ok(self.written(class, name, 2, body, None, statements))
+    }
+
+    /// The function `GET_HOOK` names, which takes the object and gives the property's value.
+    pub(super) fn get_hook_function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
+        let id = self.use_class(class)?;
+        let written = name.strip_prefix(GET_HOOK).unwrap_or(name);
+        let found = self.property_at(id, written);
+        let found = found.map(|index| (index, std::rc::Rc::clone(&self.used[id.0].properties[index])));
+        let Some((_, property)) = found else {
+            return Err(self.unsupported("A property the class does not declare"));
+        };
+        let hook = self.declared_hooks(&property).and_then(|hooked| hook_named(hooked, b"get"));
+        let Some((hook, PropertyHookBody::Concrete(concrete))) = hook.map(|hook| (hook, &hook.body)) else {
+            return Err(self.unsupported("A property with hooks"));
+        };
+        if hook.parameter_list.is_some() {
+            return self.refuse(hook, "A `get` hook with parameters");
+        }
+        let mut body = Body { returns: Some(property.kind), ..Body::default() };
+        let this = body.temporary((Type::Object, Some(class)));
+        body.names.insert(b"$this".to_vec(), this);
+        body.set.insert(b"$this".to_vec());
+        let mut statements = Vec::new();
+
+        let outer = self.writing_hook.replace(property.name);
+        let written = match concrete {
+            PropertyHookConcreteBody::Block(block) => {
+                block.statements.iter().try_for_each(|statement| self.statement(&mut body, statement, &mut statements))
+            }
+            // `get => expression` gives what the expression gives.
+            PropertyHookConcreteBody::Expression(short) => {
+                self.value_as(&mut body, short.expression, property.kind, UNTOLD).map(|value| {
+                    statements.push(mir::Statement::Return(Some(value)));
+                })
+            }
+        };
+        self.writing_hook = outer;
+        written?;
+
+        Ok(self.written(class, name, 1, body, Some(property.kind), statements))
     }
 }

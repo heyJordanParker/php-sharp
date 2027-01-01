@@ -1,5 +1,6 @@
 //! A PHP value of any type and PHP's array, with Zend/zend_operators.c's comparisons.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -9,7 +10,9 @@ use std::sync::atomic::AtomicUsize;
 use crate::Scalar;
 use crate::Warn;
 use crate::classes::date_time;
+use crate::classes::std_class;
 use crate::cycles::Each;
+use crate::names;
 use crate::number;
 use crate::resource::Resource;
 use crate::shared::Shared;
@@ -26,6 +29,7 @@ use crate::value::Slot;
 use crate::value::Tables;
 use crate::value::Text;
 use crate::value::give_up;
+use crate::value::no_object_key;
 
 /// PHP's `mixed`.
 ///
@@ -55,7 +59,7 @@ const NULL: u64 = 0;
 const BOOL: u64 = 1;
 const INT: u64 = 2;
 const FLOAT: u64 = 3;
-const STRING: u64 = COUNTED_TAG;
+pub(crate) const STRING: u64 = COUNTED_TAG;
 const ARRAY: u64 = COUNTED_TAG + 1;
 pub(crate) const OBJECT: u64 = COUNTED_TAG + 2;
 const RESOURCE: u64 = COUNTED_TAG + 3;
@@ -73,6 +77,16 @@ fn word<T>(value: T) -> u64 {
 
     // SAFETY: each counted value is one pointer.
     unsafe { std::mem::transmute_copy::<T, u64>(&value) }
+}
+
+/// The pointer a counted value is, which no holder is taken for.
+fn address<T>(value: &T) -> u64 {
+    const {
+        assert!(size_of::<T>() == size_of::<u64>(), "a slot holds one word");
+    }
+
+    // SAFETY: each counted value is one pointer.
+    unsafe { std::mem::transmute_copy::<T, u64>(value) }
 }
 
 /// Another holder of the counted value a slot's word is.
@@ -147,7 +161,7 @@ pub fn borrowed(slot: &Slot) -> ManuallyDrop<Mixed> {
 impl Mixed {
     #[must_use]
     pub fn text(bytes: &[u8]) -> Self {
-        Mixed::String(Text::new(bytes.to_vec()))
+        Mixed::String(Text::of(bytes))
     }
 
     /// The slot that holds this value, and becomes its holder.
@@ -260,7 +274,7 @@ impl Mixed {
             (Mixed::Float(one), Mixed::Float(two)) => one == two,
             (Mixed::String(one), Mixed::String(two)) => **one == **two,
             (Mixed::Array(one), Mixed::Array(two)) => same_arrays(one, two, true),
-            (Mixed::Object(one), Mixed::Object(two)) => word(one.clone()) == word(two.clone()),
+            (Mixed::Object(one), Mixed::Object(two)) => address(one) == address(two),
             (Mixed::Resource(one), Mixed::Resource(two)) => one.same(two),
             (Mixed::Map(one), Mixed::Map(two)) | (Mixed::Set(one), Mixed::Set(two)) => {
                 one.len() == two.len()
@@ -311,7 +325,7 @@ impl Mixed {
             (Mixed::Null | Mixed::Bool(_), _) | (_, Mixed::Null | Mixed::Bool(_)) => {
                 self.to_bool().cmp(&other.to_bool())
             }
-            (Mixed::Object(one), Mixed::Object(two)) if let Some(order) = date_time::compared(one, two) => order,
+            (Mixed::Object(_), Mixed::Object(_)) => object_order(self, other).unwrap_or(Ordering::Greater),
             (Mixed::Object(_), _) | (_, Mixed::Object(_)) => {
                 assert!(self.identical(other), "comparing an object needs its class");
 
@@ -332,11 +346,14 @@ impl Mixed {
                 one.len() == two.len()
                     && one.iter().zip(two.iter()).all(|(one, two)| one.0 == two.0 && one.1.same_value(&two.1))
             }
-            (Mixed::Map(one), Mixed::Map(two)) | (Mixed::Set(one), Mixed::Set(two)) => {
+            (Mixed::Map(one), Mixed::Map(two)) => {
                 one.len() == two.len()
                     && one.iter().all(|(key, one)| {
                         two.find(&key).is_some_and(|two| Mixed::of_slot(one).same_value(&Mixed::of_slot(two)))
                     })
+            }
+            (Mixed::Set(one), Mixed::Set(two)) => {
+                one.len() == two.len() && one.iter().all(|(key, _)| two.find(&key).is_some())
             }
             _ => self.identical(other),
         }
@@ -381,17 +398,48 @@ impl Mixed {
                 }
             }
             (Mixed::Array(one), Mixed::Array(two)) => same_arrays(one, two, false),
-            (Mixed::Object(one), Mixed::Object(two)) => {
-                if let Some(order) = date_time::compared(one, two) {
-                    return order == Ordering::Equal;
-                }
-                assert!(self.identical(other), "comparing two objects needs their classes' properties");
-
-                true
-            }
+            (Mixed::Object(_), Mixed::Object(_)) => object_order(self, other) == Some(Ordering::Equal),
             _ => false,
         }
     }
+}
+
+/// PHP's order of two objects, or none where they have none. Two dates order by their instants, and two other objects
+/// of one class by their properties, in turn. Objects of two classes, and two closures, have no order.
+pub(crate) fn object_order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
+    if one.identical(two) {
+        return Some(Ordering::Equal);
+    }
+    if let (Mixed::Object(one), Mixed::Object(two)) = (one, two)
+        && let Some(order) = date_time::compared(one, two)
+    {
+        return Some(order);
+    }
+    let class = names::type_name(one);
+    if class != names::type_name(two) || class == "Closure" {
+        return None;
+    }
+    let Mixed::Object(inside) = one else {
+        return None;
+    };
+
+    // Zend marks the object it compares the properties of, and throws where a comparison reaches it again.
+    let inside = address(inside);
+    if COMPARING.with(|comparing| comparing.borrow().contains(&inside)) {
+        let _ = names::raise(b"Error", "Nesting level too deep - recursive dependency?");
+
+        return None;
+    }
+    COMPARING.with(|comparing| comparing.borrow_mut().push(inside));
+    let order = compare_arrays(&std_class::to_array(one), &std_class::to_array(two));
+    COMPARING.with(|comparing| comparing.borrow_mut().pop());
+
+    Some(order)
+}
+
+thread_local! {
+    /// The objects whose properties a comparison of this thread is inside, the nearest last.
+    static COMPARING: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
 /// PHP's `===` of two arrays where `strict`, and else `==`. It keeps the arrays still to compare in a list of its own,
@@ -446,7 +494,7 @@ fn float_to_text(float: f64, text: &[u8]) -> Ordering {
 
 /// zend_compare_symbol_tables: the shorter is less, then each key's values in the first array's order, and an array
 /// whose key the other lacks is greater.
-fn compare_arrays(one: &Array, two: &Array) -> Ordering {
+pub(crate) fn compare_arrays(one: &Array, two: &Array) -> Ordering {
     if one.same(two) {
         return Ordering::Equal;
     }
@@ -664,6 +712,7 @@ impl Array {
             let key = match &*key {
                 Key::Text(text) => key_of(text),
                 Key::Word(word) => Key::Word(*word),
+                Key::Object(_) => no_object_key(),
             };
             array.insert(key, Mixed::of_slot(slot));
         }
@@ -869,7 +918,7 @@ impl Array {
     pub fn get(&self, key: &Key) -> Option<Mixed> {
         match (self.store(), key) {
             (Store::List(values), Key::Word(word)) => values.get(usize::try_from(*word).ok()?).cloned(),
-            (Store::List(_), Key::Text(_)) => None,
+            (Store::List(_), Key::Text(_) | Key::Object(_)) => None,
             (Store::Table(table), _) => table.find(key).map(Mixed::of_slot),
         }
     }
@@ -914,7 +963,7 @@ impl Array {
                 .ok()
                 .and_then(|at| values.get(at))
                 .is_some_and(|value| !matches!(value, Mixed::Null)),
-            (Store::List(_), Key::Text(_)) => false,
+            (Store::List(_), Key::Text(_) | Key::Object(_)) => false,
             (Store::Table(table), _) => table.find(key).is_some_and(|slot| through(*slot)[1] != NULL),
         }
     }
@@ -957,7 +1006,7 @@ impl Array {
     pub(crate) fn holds(&self, key: &Key) -> bool {
         match (self.store(), key) {
             (Store::List(values), Key::Word(word)) => usize::try_from(*word).is_ok_and(|at| at < values.len()),
-            (Store::List(_), Key::Text(_)) => false,
+            (Store::List(_), Key::Text(_) | Key::Object(_)) => false,
             (Store::Table(table), _) => table.find(key).is_some(),
         }
     }
@@ -1103,6 +1152,12 @@ impl Array {
         shared
     }
 
+    /// [`Array::share`] of a new entry with the next key, as `&$array[]` makes.
+    pub fn share_next(&mut self) -> Shared {
+        let next = self.table().next_key();
+        self.share(&Key::Word(next))
+    }
+
     /// Makes the key's entry hold the shared value, as `$array[$key] = &$value` does. The array is a table from now on.
     pub fn bind(&mut self, key: Key, shared: Shared) {
         let table = self.table();
@@ -1113,6 +1168,12 @@ impl Array {
         }
         table.colour();
         self.colour(true);
+    }
+
+    /// Appends an entry that holds the shared value, as `$array[] = &$value` does.
+    pub fn bind_next(&mut self, shared: Shared) {
+        let next = self.table().next_key();
+        self.bind(Key::Word(next), shared);
     }
 
     /// The first entry at or after `position`, and the position after it.
@@ -1146,6 +1207,7 @@ impl Array {
                 *key_out = match &*key {
                     Key::Word(word) => [word.cast_unsigned(), INT],
                     Key::Text(text) => Mixed::String(text.clone()).into_slot(),
+                    Key::Object(object) => Mixed::Object(object.clone()).into_slot(),
                 };
                 let slot = through(*slot);
                 value::hold(slot);

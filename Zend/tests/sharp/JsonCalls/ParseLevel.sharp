@@ -1,0 +1,7 @@
+namespace Demo;
+
+public enum ParseLevel : string
+{
+    case Low = "low";
+    case High = "high";
+}

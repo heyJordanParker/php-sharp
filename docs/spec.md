@@ -887,6 +887,71 @@ $order->title();                     // "Order A-12"
 (new App\Order())->title();          // throws: "App.Order.number is read before its first write."
 ```
 
+<!-- example late-nullable-members -->
+```csharp
+// app/Note.sharp
+namespace App;
+
+public class Note
+{
+    public late string? text { get; set; }
+    public string? label { get; set; } = null;
+
+    public string shown() => this.text ?? "none";
+
+    public string kind() => this.label == null ? "null" : "text";
+}
+```
+
+**A `late` member of a nullable type has a flag for whether it was written,** since a written `null` is a value too. A read before the first write throws, as one of a non-nullable type does:
+
+<!-- example late-nullable-members: statements -->
+```php
+$note = new App\Note();
+$note->text = 'ready';
+$note->shown();                      // "ready"
+$note->text = null;
+$note->shown();                      // "none": a written null is null, and no empty string
+(new App\Note())->shown();            // throws: "App.Note.text is read before its first write."
+$note->label = null;
+$note->kind();                       // "null"
+$note->label = '';
+$note->kind();                       // "text": an empty string is no null
+```
+
+<!-- example late-nullable-union -->
+```csharp
+// app/Slip.sharp
+namespace App;
+
+public class Slip
+{
+    public late (int|string)? code { get; set; }
+    private late Any? extra;
+
+    public string kind() => this.code == null ? "null" : "value";
+
+    public void clear() { this.extra = null; }
+
+    public string more() => this.extra == null ? "null" : "value";
+}
+```
+
+**A `late` member whose union holds `null` has the flag too,** so a written `null` reads as `null` and a member nobody wrote throws:
+
+<!-- example late-nullable-union: statements -->
+```php
+$slip = new App\Slip();
+$slip->code = 7;
+$slip->kind();                       // "value"
+$slip->code = null;
+$slip->kind();                       // "null": a written null is a value
+(new App\Slip())->kind();            // throws: "App.Slip.code is read before its first write."
+$slip->clear();
+$slip->more();                       // "null"
+(new App\Slip())->more();            // throws: "App.Slip.extra is read before its first write."
+```
+
 <!-- example late-test-fields -->
 ```csharp
 // tests/CartTest.sharp
@@ -927,7 +992,9 @@ public class Visits
 
 **A static field or property with storage needs an initial value, whatever its type,** so it holds a value of its type before any code reads it, the static constructor included.
 
-**A static lives as long as the app runs, and its initial value runs once, when the app first uses its class's statics,** so it may be any expression. Under the CLI the app runs for one command. Under php-http each worker's app serves request after request, so each request sees what the last one left, until php-http takes a new compile, which starts a new app in each worker. A host that runs several workers runs one app in each. A get-only static is set only by its initial value and by its class's static constructor. In a class without a static constructor, a throw in an initial value reaches the code that first used the statics and runs nothing again. The static it left unset, and each after it whose initial value runs as code, throws an `Error` when it is read, or written with a compound assignment, `++` or `--`, until a write sets it, in a generic class too.
+**A static lives as long as the app runs, and its initial value runs once, when the app first uses its class's statics,** so it may be any expression. Under the CLI the app runs for one command. Under php-http each worker's app serves request after request, so each request sees what the last one left, until php-http takes a new compile, which starts a new app in each worker. Under the native server one app serves every thread of the process, so every request shares its statics and singletons, and `Web.hits += 1` never loses an increment. A get-only static is set only by its initial value and by its class's static constructor. In a class without a static constructor, a throw in an initial value reaches the code that first used the statics and runs nothing again. The static it left unset, and each after it whose initial value runs as code, throws an `Error` when it is read, or written with a compound assignment, `++` or `--`, until a write sets it, in a generic class too.
+
+**Every thread of an app reads its statics and its singletons,** so a static, a `static lazy`, a static's behavior and a `singleton` outside a test module holds nothing a call could change. A value passes: a scalar, an enum, a struct, a function, and a collection of what passes. So does a `synchronized` object, a value read through `readonly`, as each element of a `Map<string, readonly Rules>`, and an object of a class with no property to write and no method that writes a field. A field typed as an interface is a service, which its own binding answers for. A plain PHP object keeps PHP's rules. Anything else is a compile error that names the class, as `` `Prices.rules` holds a `RuleSet`, which every thread of the app shares, and a `RuleSet` can be changed. ``
 
 **Plain PHP reaches a static with an accessor body, a computed body or an observer only through a method,** because PHP has no hooks on a static property. Reading or writing it directly from plain PHP is PHP's access error.
 
@@ -2058,6 +2125,8 @@ public class Labels
 
 **`typeof(T).encode(value)` gives the stored form as a value, the inverse of `typeof(T).parse(value)` (section 25),** each JSON object `Json.encode` would write a `Map` and each JSON array a `List`, with every field `parse` reads at any visibility, so a storage layer in another namespace keeps a class's `internal` fields, and `typeof(T).parse(typeof(T).encode(x)).unwrap() == x`.
 
+**`Yaml` and `Toml` read and write as `Json` does.** `Yaml.parse<T>(text)` and `Toml.parse<T>(text)` each give a `Result<T, ParseError>`, and `Yaml.encode(value)` and `Toml.encode(value)` write the stored form, which `parse` reads back. Each problem of a `ParseError` stands under its line, its column and its path, as "4:9: severity: expected error or warning, got string 'loud'". YAML is read as YAML 1.2 by its core schema, so `no`, `on` and `yes` are text. A second document, a key that is a list or a map, a key written twice and a tag outside the core schema are each a `ParseError`. A whole-number key reads as an `int` key, as in a `Map<int, T>`. A TOML date or time reads as its RFC 3339 text, so a `DateTime` field parses it as it parses JSON's. `Toml.encode` leaves a null field out, which reads back as null, and takes a class, a struct or a `Map`, so `Toml.encode(5)` is a compile error. Both are in the native build alone.
+
 ### Families of types
 
 Mark a sealed interface, an abstract class or a data enum `[Tag("type")]` to read and write its variants by a tag.
@@ -2724,6 +2793,38 @@ public class Totals
 }
 ```
 
+**A PHP# constructor takes the collection plain PHP passes, and checks it as the method above does:**
+
+<!-- example collection-arguments: statements -->
+```php
+$good = new App\Tally([1, 2, 3]);
+$good->total();                      // 6
+$bad = new App\Tally([1, 'two']);    // throws TypeError
+```
+
+<!-- example collection-arguments -->
+```csharp
+public class Tally
+{
+    public Tally(List<int> counts)
+    {
+        this.counts = counts;
+    }
+
+    private List<int> counts;
+
+    public int total()
+    {
+        int total = 0;
+        for (const count of this.counts) {
+            total += count;
+        }
+
+        return total;
+    }
+}
+```
+
 **Element types are checked where a collection enters PHP# from plain PHP,** not on every write. Plain PHP can change only its own copy, so a wrong element reaches PHP# code only by crossing in:
 
 - a plain PHP caller passes a collection to a PHP# method
@@ -2744,6 +2845,36 @@ $held = &$order->number;
 $held = 5;                           // throws: "Cannot assign int to reference held by property App\\Order::$number of type string"
 $number->setValue($order, 'A-12');
 $order->number;                      // "A-12"
+```
+
+A property of a class, of a nullable class and of a union holds its type the same way:
+
+<!-- example plain-object-property-writes -->
+```csharp
+// app/Parcel.sharp
+namespace App;
+
+public class Parcel
+{
+    public late Parcel inner { get; set; }
+    public late Parcel? next { get; set; }
+    public late int|string reference { get; set; }
+}
+```
+
+<!-- example plain-object-property-writes: statements -->
+```php
+$parcel = new App\Parcel();
+$inner = new ReflectionProperty(App\Parcel::class, 'inner');
+$inner->setValue($parcel, new stdClass());   // throws: "Cannot assign stdClass to property App\\Parcel::$inner of type App\\Parcel"
+$next = new ReflectionProperty(App\Parcel::class, 'next');
+$next->setValue($parcel, new stdClass());    // throws: "Cannot assign stdClass to property App\\Parcel::$next of type ?App\\Parcel"
+$next->setValue($parcel, null);
+$next->setValue($parcel, new App\Parcel());
+$reference = new ReflectionProperty(App\Parcel::class, 'reference');
+$reference->setValue($parcel, 1.5);          // throws: "Cannot assign float to property App\\Parcel::$reference of type string|int"
+$reference->setValue($parcel, 'A-1');
+$reference->setValue($parcel, 7);
 ```
 
 **Plain PHP's write into a PHP# collection is checked too.** A `Map` or a `Set` PHP# code makes carries its type from when it is made, as `new` of a generic class does: a literal takes the type of where it lands, `entries()`, `groupBy()`, `associateBy()` and `toSet()` the type of their result, `filter()` its receiver's, and a PHP array that crosses into a typed place the type of that place. One plain PHP makes, as `new \Sharp\Map()`, takes its type at the first typed place that holds it, a property, a parameter or a return. Each keeps its one type from then on. A property's initial value that makes one whose type names a type parameter, as `Map<string, T> index = [:]`, runs in the constructor, and a static's for each type argument, so it has the object's or the type argument's type. A literal in a generic method whose place names the method's own type parameter, as `Map<string, TItem> made = [:]` in `build<TItem>()`, has the type argument of the call. So does a literal in a lambda written in that method, since the lambda sees its method's type arguments. A parameter's default runs with neither, so a `Map` or a `Set` it makes whose type names a type parameter has no type, and plain PHP's writes into it are not checked. A key and a value plain PHP writes into a `Map`, as `$larder->stock["k"] = "x"`, and an element it adds to a `Set` cross as a PHP array's entry does, and a wrong one throws the `TypeError` at the write. A write into a `List` property, as `$order->counts[] = "z"`, a write into a `Map`'s value, as `$larder->shelves["k"][] = "x"`, an index write, a nested write, a write through a reference, `sort()`, `array_push()` and `foreach` by reference, writes plain PHP's value. The next PHP# read of the property or of the `Map`'s entries, by an index, a loop, a method such as `values()` or `filter()`, `json_encode` or `serialize`, throws the `TypeError` that names its type and the element. So PHP# code never reads an element its type doesn't hold.
@@ -8270,15 +8401,24 @@ Call `properties()` or `fields()` on a class value to read what a class declares
 
 <!-- example declared-types -->
 ```csharp
+// app/Shelf/Stored.sharp
+namespace App.Shelf;
+
+[Attribute]
+public class Stored
+{
+}
+```
+
+<!-- example declared-types -->
+```csharp
 // app/Shelf/Product.sharp
 namespace App.Shelf;
 
-import App.Field;
-
 public class Product
 {
-    [Field] List<string> tags = [];
-    [Field] int? stock = null;
+    [Stored] List<string> tags = [];
+    [Stored] int? stock = null;
     public string name { get; } = "tea";
     public string label => this.name.uppercase();
     public int stocked() => this.tags.count() + (this.stock ?? 0);
@@ -8287,8 +8427,8 @@ public class Product
 
 <!-- example declared-types: statements
 namespace App.Checkout;
-import App.Field;
 import App.Shelf.Product;
+import App.Shelf.Stored;
 -->
 ```csharp
 const properties = typeof(Product).properties();
@@ -8300,7 +8440,7 @@ fields.map(stored => stored.name);                          // ["tags", "stock",
 fields[0].type == typeof(List<string>);                     // true
 fields[0].type.typeArguments() == [typeof(string)];         // true
 fields[1].type == typeof(int?);                             // true
-fields[1].attributes<Field>().count();                      // 1
+fields[1].attributes<Stored>().count();                      // 1
 fields[1].declaringClass == typeof(Product);                // true
 fields[1].visibility == Visibility.Private;                 // true
 typeof(Map<string, int>).typeArguments() == [typeof(string), typeof(int)];   // true
@@ -9088,6 +9228,8 @@ public class Store
     public static string pick(string table = Self.TABLE) => table;   // the TABLE of the class pick was called on
     public static bool holds(string value) => value is Self.TABLE;   // tests the TABLE of the class holds was called on
     public static string key() => Self.KEY;                  // compile error: a subclass has no private KEY: write Store.KEY
+    public string name() => Self.TABLE;                      // the TABLE of the object's own class
+    public static string describe(Store store) => store.name();
 }
 ```
 
@@ -9099,6 +9241,8 @@ namespace App.Tables;
 public class OrderStore : Store
 {
     public const string TABLE = "orders";
+
+    public static string viaSuper() => super.table();        // Self stays OrderStore through super
 }
 ```
 
@@ -9109,6 +9253,8 @@ App\Tables\OrderStore::table();   // "orders": plain PHP called it on the subcla
 App\Tables\Store::$opened;        // 2
 App\Tables\OrderStore::pick();    // "orders"
 App\Tables\OrderStore::holds("orders");   // true
+App\Tables\Store::describe(new App\Tables\OrderStore());   // "orders": a Store reference holds an OrderStore
+App\Tables\OrderStore::viaSuper();       // "orders"
 ```
 
 ### `required` constructors
@@ -9658,7 +9804,7 @@ routes.group("/admin", this.adminsOnly, …)    // adminsOnly(context, next) => 
 if (!await this.authorization.allows(context, this.policies.owns, order)) { return HttpResponse.statusCode(403); }
 ```
 
-A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances. `limits.reset(key)` clears the key's count, so its next request starts a new window with every permit, as an app does once a sign-in the key limits succeeds. `limits.take(key, permits, window, permitCount)` spends `permitCount` permits, 1 by default, as ASP.NET Core's `AttemptAcquire(permitCount)` does: with `permitCount: 0` it spends none, and gives null while the key has a permit left and the wait while it has none, so a form can show "try again in N minutes" before it counts an attempt. A `permitCount` below 0 or above `permits` throws `ArgumentException`.
+A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances. `limits.reset(key)` clears the key's count, so its next request starts a new window with every permit, as an app does once a sign-in the key limits succeeds. `limits.take(key, permits, window, permitCount)` spends `permitCount` permits, 1 by default, as ASP.NET Core's `AttemptAcquire(permitCount)` does: with `permitCount: 0` it spends none, and gives null while the key has a permit left and the wait while it has none, so a form can show "try again in N minutes" before it counts an attempt. A `permitCount` below 0 or above `permits` throws `ArgumentException`.
 
 <!-- example rate-limit-filter: members in Front
 import Sharp.Async;
@@ -9951,7 +10097,7 @@ app/Orders/Order.sharp was compiled for a different PHP# engine. Install the mag
 
 - php-http runs the newest generation in `.sharp/generations/`. For each next one a compile publishes, it starts new workers on it, sends them every new connection once each has started, and lets the old workers finish their connections. A request that loads a file the compile refused gets that file's refusal, as the CLI does. It never compares a running build with its sources.
 - When opcache has no room left until it restarts, as after many saves that each rewrite a large plain PHP file, php-http also moves to a new worker process, once the switch has finished: the new worker starts on the newest generation with an empty opcache, takes the same socket, and the old one finishes its connections. The process php-http started as holds the socket and serves nothing: it starts each worker, passes each stop signal on, and exits with the newest one's code. A worker whose first process is gone stops as at SIGTERM. What the server holds in memory, such as rate limit counts, starts again.
-- Each worker's app builds the singletons its front controller reaches when it starts, before the worker serves a request on it, so a service that fails to build fails the worker's start. php-http prints `Now listening on:` once every worker has run its start.
+- The app builds the singletons its front controller reaches once, before the server takes a request, so a service that fails to build fails its start. Under php-http each worker's app builds its own, and php-http prints `Now listening on:` once every worker has run its start.
 - **An edit that keeps a file's declarations keeps every file that reads it current.** A compiled file names the hash of its file's declarations: each type's and member's name and signature, a method's without its body. A file that reads another `.sharp` file of the project, through its declarations as `typeof(Money)` does or by calling its methods as `money.amount()` does, records that hash beside the other file's stamp. After an edit of a method body, the engine runs it while the other file's compiled file names the hash it recorded, reading that compiled file's header and never the edited source, and the next compile leaves its compiled file as it is, unless a return or an effect it took from the edited body changed. The edited file itself is out of date until it compiles. A file keeps the stamp of each plain PHP file and each file in `vendor/` it reads, of each source its laws reach, and of a `.sharp` file that states an `extern` line or declares an event or a struct, so any change to one makes it out of date.
 - **A deploy runs `sharp publish --container`, which builds the app's container image with no Dockerfile and no Docker, so the server compiles nothing when it runs the platform it was published on:**
 
@@ -11009,6 +11155,45 @@ module
 <!-- run process-start
 public ExampleRun(private Echo echo) { }
 await this.echo.back("one line");   // "one line"
+-->
+
+**`Files.readLines(path)` gives a file's lines without their line endings,** and `null` for a file that does not exist:
+
+<!-- example files-read-lines -->
+```csharp
+// app/Notes.sharp
+namespace App;
+
+import Sharp.IO.Files;
+
+public class Notes
+{
+    public Notes(private Files files) { }
+
+    public async string? joined(string path)
+    {
+        await this.files.write(path, "one\ntwo\nthree");
+        const lines = await this.files.readLines(path);
+        await this.files.delete(path);
+
+        return lines?.join("|");   // compiles: Notes holds a Files, so it has the effect Files
+    }
+}
+```
+
+<!-- example files-read-lines -->
+```csharp
+// app/Module.sharp
+namespace App;
+
+module
+{
+    transient Notes = Notes;   // the standard library's module gives it the app's Files
+}
+```
+<!-- run files-read-lines
+public ExampleRun(private Notes notes) { }
+await this.notes.joined("/tmp/spec-read-lines.txt");   // "one|two|three"
 -->
 
 ### Zip archives

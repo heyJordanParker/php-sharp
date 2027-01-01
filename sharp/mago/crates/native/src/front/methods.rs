@@ -1,6 +1,8 @@
 //! `Class<T>.methods()`, `method(name)` and what a `Method` reads of itself: a method of the class of a class value,
 //! spec section 25.
 
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
+use mago_hash::HashMap;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
@@ -16,6 +18,7 @@ use super::Fallback;
 use super::Front;
 use super::Instance;
 use super::Item;
+use super::SELF;
 use super::Tables;
 use super::Unsupported;
 use super::Written;
@@ -23,8 +26,10 @@ use super::bound;
 use super::inheritance;
 use super::members::classes;
 use super::members::declared_text;
+use super::members::listed as listed_members;
 use super::members::thrown;
 use super::names_of;
+use super::names_self;
 use super::reflect::by_text;
 use super::type_of::type_text;
 use super::variable_name;
@@ -44,11 +49,13 @@ const FACTS: [&str; 4] = ["methodIsStatic", "methodIsVirtual", "methodIsAbstract
 pub(super) struct Method {
     pub(super) name: Vec<u8>,
     /// The name of its case of `Visibility`.
-    visibility: &'static [u8],
+    pub(super) visibility: &'static [u8],
     /// Whether it is static, virtual, abstract and an override, in [`FACTS`]' order.
     facts: [bool; 4],
     returns: Typed,
     pub(super) parameters: Vec<Parameter>,
+    /// The classes of its effects, spec section 29, or none for a method that may have every effect.
+    pub(super) effects: Option<Vec<Vec<u8>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +73,40 @@ enum Typed {
     Named(Vec<u8>),
     /// None for a type that is not compiled.
     Written(Option<Written>),
+}
+
+impl Method {
+    pub(super) fn is_static(&self) -> bool {
+        self.facts[0]
+    }
+
+    /// Whether every class of the app may call it, declared by `class`: a public one, and an `internal` one of a class
+    /// in the root namespace, which every namespace of the app is below.
+    pub(super) fn reached(&self, class: &[u8]) -> bool {
+        let rooted = class.split(|byte| *byte == b'.').count() == 2;
+
+        self.visibility == b"Public" || (self.visibility == b"Internal" && rooted)
+    }
+
+    /// Whether code of the class `caller` may call it, declared by the class `class`, both by their keys.
+    pub(super) fn reached_from(&self, templates: &HashMap<Vec<u8>, Declared>, class: &[u8], caller: &[u8]) -> bool {
+        reaches(templates, self.visibility, class, caller)
+    }
+}
+
+/// Whether the class `caller` reaches a member of `class` of the visibility.
+pub(super) fn reaches(templates: &HashMap<Vec<u8>, Declared>, visibility: &[u8], class: &[u8], caller: &[u8]) -> bool {
+    let namespace = |key: &[u8]| {
+        let end = key.iter().rposition(|byte| *byte == b'\\').unwrap_or_default();
+
+        key[..=end].to_vec()
+    };
+    match visibility {
+        b"Private" => caller == class,
+        b"Protected" => inheritance::is_a(templates, caller, class),
+        b"Internal" => namespace(caller).starts_with(&namespace(class)),
+        _ => true,
+    }
 }
 
 /// The classes a list builds its values of.
@@ -124,12 +165,17 @@ impl<'program> Front<'program, '_> {
                 method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Override(_))),
             ];
 
+            let id = FunctionLikeIdentifier::Method(key, lowered);
+            let solved = self.effects.and_then(|effects| effects.function_effects(self.codebase, &id));
+            let effects = solved.map(|effects| effects.iter().map(|effect| effect.as_bytes().to_vec()).collect());
+
             Some(Method {
                 name: method.name.value.to_vec(),
                 visibility,
                 facts,
                 returns,
                 parameters: parameters.collect(),
+                effects,
             })
         });
 
@@ -137,6 +183,8 @@ impl<'program> Front<'program, '_> {
         // The `parse` the compiler writes follows the methods the class declares, spec section 10.
         if self.codebase.parses(key) && !methods.iter().any(|method| method.name == b"parse") {
             methods.push(Method {
+                // A `parse` builds an object, so it has no effects, spec section 29.
+                effects: Some(Vec::new()),
                 name: b"parse".to_vec(),
                 visibility: b"Public",
                 facts: [true, false, false, false],
@@ -154,6 +202,9 @@ impl<'program> Front<'program, '_> {
     }
 
     fn typed(&self, hint: Option<&Hint<'program>>, scope: &[Vec<u8>]) -> Typed {
+        if let Some(hint) = hint.filter(|hint| names_self(hint)) {
+            return Typed::Written(self.written(hint, &[scope, &[SELF.to_vec()]].concat()).ok());
+        }
         match hint.and_then(|hint| self.hint_text(hint)) {
             Some(text) => Typed::Named(text),
             None => Typed::Written(hint.and_then(|hint| self.written(hint, scope).ok())),
@@ -304,7 +355,8 @@ impl<'program> Front<'program, '_> {
 
         Ok(by_method(tables, PARAMETERS, gives, |instance, declaring, method| {
             let template = tables.templates.get(&instance.class)?;
-            let arguments = bound(&template.type_parameters, &instance.arguments)?;
+            let mut arguments = bound(&template.type_parameters, &instance.arguments)?;
+            arguments.push((SELF.to_vec(), Concrete::Object(instance.clone())));
             let parameters = method.parameters.iter().zip(0..).map(|(parameter, position)| {
                 let kind = class_text(tables, &parameter.kind, &arguments)?;
                 let values = vec![
@@ -351,10 +403,59 @@ impl<'program> Front<'program, '_> {
 fn method_type_function(tables: &Tables) -> mir::FunctionId {
     by_method(tables, METHOD_TYPE, Type::Text, |instance, _, method| {
         let template = tables.templates.get(&instance.class)?;
-        let arguments = bound(&template.type_parameters, &instance.arguments)?;
+        let mut arguments = bound(&template.type_parameters, &instance.arguments)?;
+        arguments.push((SELF.to_vec(), Concrete::Object(instance.clone())));
 
         class_text(tables, &method.returns, &arguments).map(mir::Expression::Text)
     })
+}
+
+/// The `get` and the `set` each property of the class of `instance` runs, as methods that `methods()` does not list: a
+/// property's `Method`s are named `$name::get` and `$name::set`.
+pub(super) fn accessor_methods(tables: &Tables, instance: &Instance) -> Vec<(Vec<u8>, Method)> {
+    let Some((members, _)) = listed_members(tables, instance) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (declaring, member) in members {
+        let Some(runs) = member.accessors.filter(|_| !member.is_field) else {
+            continue;
+        };
+        let owner = Instance { class: declaring.to_vec(), arguments: Vec::new() };
+        let Some(text) = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(owner)) else {
+            continue;
+        };
+        for (set, runs) in runs.into_iter().enumerate() {
+            let (hook, visibility, returns, parameters) = if set == 1 {
+                let value = Parameter {
+                    name: b"value".to_vec(),
+                    kind: Typed::Written(member.written.clone()),
+                    variadic: false,
+                    default: None,
+                };
+
+                (b"set".as_slice(), member.writer, Typed::Named(b"void".to_vec()), vec![value])
+            } else {
+                (b"get".as_slice(), Some(member.visibility), Typed::Written(member.written.clone()), Vec::new())
+            };
+            let Some(visibility) = visibility.filter(|_| runs) else {
+                continue;
+            };
+            found.push((
+                text.clone(),
+                Method {
+                    name: [b"$".as_slice(), &member.name, b"::", hook].concat(),
+                    visibility,
+                    facts: [member.is_static, false, false, false],
+                    returns,
+                    parameters,
+                    effects: Some(Vec::new()),
+                },
+            ));
+        }
+    }
+
+    found
 }
 
 /// The text of the class value of `typed`, with `arguments` for the class's type parameters.
@@ -379,8 +480,10 @@ fn by_method(
         let Some(methods) = listed(tables, &instance) else {
             continue;
         };
-        let values = methods.into_iter().map(|(declaring, method)| {
-            (method.name.clone(), value(&instance, &declaring, method).unwrap_or_else(unread))
+        let accessors = accessor_methods(tables, &instance);
+        let values = methods.into_iter().map(|(declaring, method)| (declaring, method.clone())).chain(accessors);
+        let values = values.map(|(declaring, method)| {
+            (method.name.clone(), value(&instance, &declaring, &method).unwrap_or_else(unread))
         });
         arms.push((text, by_text(values.collect(), name, &unread())));
     }
@@ -391,7 +494,7 @@ fn by_method(
 
 /// The methods of the class of `instance`, its own first and then those it inherits, each with the text of the class
 /// that declares it, or none for a class whose methods are not compiled yet.
-fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Vec<(Vec<u8>, &'tables Method)>> {
+pub(super) fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Vec<(Vec<u8>, &'tables Method)>> {
     let mut class: &Declared = tables.templates.get(&instance.class)?;
     let mut methods: Vec<(Vec<u8>, &Method)> = Vec::new();
     loop {

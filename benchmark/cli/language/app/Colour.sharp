@@ -1,0 +1,10 @@
+namespace App;
+
+internal enum Colour : string
+{
+    case Red = "red";
+    case Green = "green";
+    case Blue = "blue";
+    case White = "white";
+    case Black = "black";
+}

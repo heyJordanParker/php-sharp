@@ -1,0 +1,22 @@
+namespace Arrivals;
+
+import Illuminate.Support.Arr;
+import Illuminate.Support.Collection;
+
+extern Arr uses none;
+extern Collection uses none;
+
+// A static method of plain PHP is called with none of its arguments, one and two, and gives what it gives.
+public class Statics
+{
+    public static List<string> read()
+    {
+        Collection.make();
+
+        return [
+            "made",
+            Arr.query(["a": 1]),
+            Arr.join(["a", "b"], ", "),
+        ];
+    }
+}

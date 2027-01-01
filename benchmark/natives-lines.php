@@ -21,6 +21,12 @@ const LINE = 1.2;
 // The standard normal's two-sided critical value at p = 0.001.
 const PROVEN = 3.2905267;
 
+// The natives the native compiler writes itself. They are timed on a compiled program, by `--compiled`, and the others
+// on the runtime's functions.
+const COMPILED = ['readProperty', 'fill', 'backingType', 'variants'];
+// The sizes PHP has no function for, so only the Rust line judges them: `variants` lists the classes of a family.
+const NO_PHP = ['variants'];
+
 // Functions whose Rust line another task keeps, since it needs the native compiler. A null size is both sizes.
 const MOVED = [
     'pack' => [null, 'th_ue5fw4j7ocna'],
@@ -65,15 +71,24 @@ function median(array $times): float
     return count($times) % 2 === 1 ? $times[$half] : ($times[$half - 1] + $times[$half]) / 2;
 }
 
+/** Whether each side that has the row's function timed it. */
+function timed(array $times, string $row): bool
+{
+    [$name] = explode("\t", $row);
+
+    return isset($times['ours'][$row], $times['theirs'][$row])
+        && (in_array($name, NO_PHP, true) || isset($times['php'][$row]));
+}
+
 /** The lines `$row` is judged by, each the times `$times` holds for it, and nothing for a row a side did not time. */
 function lines(array $times, string $row): array
 {
     [$name, $size] = explode("\t", $row);
-    if (!isset($times['ours'][$row], $times['php'][$row], $times['theirs'][$row])) {
+    if (!timed($times, $row)) {
         return [];
     }
     [$moved] = MOVED[$name] ?? ['none'];
-    $lines = ['PHP' => $times['php'][$row]];
+    $lines = in_array($name, NO_PHP, true) ? [] : ['PHP' => $times['php'][$row]];
     if ($moved !== null && $moved !== $size) {
         $lines['Rust'] = array_map(static fn (float $time): float => LINE * $time, $times['theirs'][$row]);
     }
@@ -86,8 +101,18 @@ function clear(array $ours, array $line): bool
     return min($ours) < CLEAR * min($line);
 }
 
+$compiled = ($argv[1] ?? '') === '--compiled';
+if ($compiled) {
+    array_splice($argv, 1, 1);
+    $argc--;
+    // No side times a row the program doesn't hold.
+    putenv('SPEED_ROWS=' . implode(' ', array_merge(...array_map(
+        static fn (string $name): array => ["$name/short", "$name/long"],
+        COMPILED,
+    ))));
+}
 if ($argc !== 3) {
-    fwrite(STDERR, "usage: php benchmark/natives-lines.php <ours> <theirs>\n");
+    fwrite(STDERR, "usage: php benchmark/natives-lines.php [--compiled] <ours> <theirs>\n");
     exit(2);
 }
 
@@ -95,7 +120,7 @@ preg_match('/^Model name:\s*(.+)$/m', (string) shell_exec('lscpu'), $model);
 printf("processor: %s %s\n", php_uname('m'), $model[1] ?? 'of no name');
 
 $commands = [
-    'ours' => [$argv[1]],
+    'ours' => $compiled ? [PHP_BINARY, __DIR__ . '/natives-compiled.php', $argv[1]] : [$argv[1]],
     'theirs' => [$argv[2]],
     'php' => [PHP_BINARY, '-d', 'opcache.enable_cli=1', '-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=64M',
         __DIR__ . '/natives.php'],
@@ -138,7 +163,14 @@ for ($round = 0; $round < MOST_ROUNDS; $round++) {
             }
         }
         foreach (explode("\n", trim($output)) as $printed) {
+            // A part with no row prints nothing.
+            if ($printed === '') {
+                continue;
+            }
             [$name, $size, $time, $answer] = explode("\t", $printed);
+            if (in_array(explode('~', $name)[0], COMPILED, true) !== $compiled) {
+                continue;
+            }
             // A twin named with a `~` suffix, such as the `regex` crate's, is printed for information and judges nothing.
             if (str_contains($name, '~')) {
                 if (str_ends_with($name, '~read')) {
@@ -160,12 +192,13 @@ $misses = [];
 printf("%-16s %-6s %10s %10s %10s %7s %7s %7s\n", 'name', 'size', 'ours', 'PHP', 'Rust', '/PHP', '/Rust', 'rounds');
 foreach ($times['php'] + $times['ours'] as $row => $unused) {
     [$name, $size] = explode("\t", $row);
-    if (!isset($times['ours'][$row], $times['php'][$row], $times['theirs'][$row])) {
+    if (!timed($times, $row)) {
         $misses[] = "$name $size: a side timed no such row";
         continue;
     }
     $ours = $times['ours'][$row];
-    [$mine, $php, $rust] = [median($ours), median($times['php'][$row]), median($times['theirs'][$row])];
+    $php = isset($times['php'][$row]) ? median($times['php'][$row]) : NAN;
+    [$mine, $rust] = [median($ours), median($times['theirs'][$row])];
     $lines = lines($times, $row);
     printf("%-16s %-6s %10.1f %10.1f %10.1f %7.2f %7.2f %7d%s\n", $name, $size, $mine, $php, $rust, $mine / $php,
         $mine / $rust, count($ours), isset($lines['Rust']) ? '' : '  Rust line in ' . MOVED[$name][1]);
@@ -178,7 +211,7 @@ foreach ($times['php'] + $times['ours'] as $row => $unused) {
             printf("%-23s level with the %s line: %s\n", '', $language, $against);
         }
     }
-    if (($answers[$row]['ours'] ?? null) !== ($answers[$row]['php'] ?? null)) {
+    if (!in_array($name, NO_PHP, true) && ($answers[$row]['ours'] ?? null) !== ($answers[$row]['php'] ?? null)) {
         $misses[] = "$name $size: the answer is not PHP's";
     }
 }

@@ -309,3 +309,46 @@ fn literal(value: &Expression<'_>) -> Option<(Type, Value)> {
         Literal::Null(_) => None,
     }
 }
+
+/// What each default of `optional` that reads a constant of `Self` is, where `Self` is the class `class`: the constant it
+/// has or inherits.
+pub(super) fn late(
+    templates: &mago_hash::HashMap<Vec<u8>, Declared>,
+    class: &[u8],
+    optional: Vec<super::Fallback>,
+) -> Vec<super::Fallback> {
+    let held = |name: &[u8]| {
+        super::inheritance::lineage(templates, class)
+            .into_iter()
+            .find_map(|declared| declared.reflected_constants.iter().find(|constant| constant.name == name))
+    };
+
+    optional
+        .into_iter()
+        .map(|fallback| {
+            let super::Fallback::SelfConstant(name) = &fallback else {
+                return fallback;
+            };
+            match held(name).and_then(|constant| constant.value.as_ref()) {
+                Some((_, Value::Text(text))) => super::Fallback::Text(text.clone()),
+                Some((_, Value::Int(number))) => super::Fallback::Int(*number),
+                Some((_, Value::Float(number))) => super::Fallback::Float(*number),
+                Some((_, Value::Bool(flag))) => super::Fallback::Bool(*flag),
+                _ => fallback,
+            }
+        })
+        .collect()
+}
+
+/// The value of the constant `name` that `Self` has, where `Self` is the class `class`: its own or the nearest one above.
+pub(super) fn late_constant(
+    templates: &mago_hash::HashMap<Vec<u8>, Declared>,
+    class: &[u8],
+    name: &[u8],
+) -> Option<mir::Expression> {
+    let found = super::inheritance::lineage(templates, class)
+        .into_iter()
+        .find_map(|declared| declared.reflected_constants.iter().find(|constant| constant.name == name))?;
+
+    scalar(&found.value.as_ref()?.1)
+}

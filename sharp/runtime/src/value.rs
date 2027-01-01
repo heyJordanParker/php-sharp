@@ -3,41 +3,195 @@
 //! Each is one pointer to a counted object that starts with the header compiled code writes, so a call copies no text and
 //! no list, and counts its holders as compiled code does. A function takes each as a holder of its own, and gives one back.
 
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the reads and writes of one list are safe for one reason")]
+
 use std::any::Any;
 use std::any::TypeId;
 use std::cell::Cell;
-use std::cell::OnceCell;
 use std::ffi::c_void;
-use std::hash::BuildHasher;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::mem::needs_drop;
 use std::mem::offset_of;
 use std::ops::Deref;
 use std::ops::DerefMut;
-use std::ops::Range;
 use std::ptr::NonNull;
-use std::sync::LazyLock;
-use std::sync::atomic::AtomicU64;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
+use std::sync::atomic::fence;
 
 use crate::any::boxed;
 use crate::cycles::Each;
 use crate::cycles::Visit;
 use crate::cycles::sharp_cycle_forget;
 use crate::cycles::sharp_cycle_root;
+use crate::heap::sharp_allocate;
+use crate::heap::sharp_free;
 use crate::json::Described;
 use crate::layout::Layout;
 use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
 use crate::mixed::counted_slot;
+use crate::parallel;
 use crate::shared::SHARED;
+
+pub(crate) use fields::FieldList;
+pub use text::Chars;
+pub use text::STRING;
+pub use text::Text;
+pub(crate) use text::push_int;
+pub use text::sharp_text_append;
+pub use text::sharp_text_compare;
+pub use text::sharp_text_equals;
+pub use text::sharp_text_int;
+pub use text::sharp_text_join;
+pub use text::sharp_text_join_onto;
+pub use text::sharp_text_kinds;
+pub use text::sharp_text_lines;
+
+mod fields;
+mod packed;
+pub(crate) mod places;
+mod text;
+
+/// One holder in an object's first word, which counts those beside the first above what the collector keeps of the
+/// object. So the last one to let go takes one from none, which the processor says itself. Compiled code counts by the
+/// same.
+const HOLDER: i64 = 1 << HOLDERS;
+
+/// Where the count starts in the word.
+const HOLDERS: u32 = 29;
+
+/// The holders from which on an object is never freed: compiled code starts each such object at `1 << 62`.
+const LASTING: i64 = (1 << 61) / HOLDER;
+
+/// The bit of the word that says the collector holds the object as a root, so it is not kept twice.
+const BUFFERED: i64 = 1;
+
+/// The bits that say what a collection found of the object. No object has one while no collection runs.
+const COLORS: i64 = 0b110;
+
+/// The bit of the word that says the object is app state, which the threads of an app share, so no collection looks at
+/// it.
+const APP: i64 = 1 << 3;
+
+/// Where the word says at which place the collector holds the root.
+const PLACE: u32 = 4;
+
+/// How many places the word can say.
+pub(crate) const PLACES: usize = (HOLDER >> PLACE) as usize;
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
 pub struct Header {
-    pub(crate) holders: Cell<i64>,
+    pub(crate) holders: AtomicI64,
     /// An object of [`Tables`] stands on the table that says how the collector sees it now.
     pub(crate) table: Cell<&'static Table>,
+}
+
+/// How many holders an object's first word counts.
+#[inline(always)]
+const fn held_by(word: i64) -> i64 {
+    (word >> HOLDERS) + 1
+}
+
+impl Header {
+    /// The start of an object with one holder.
+    pub(crate) const fn of(table: &'static Table) -> Self {
+        Self { holders: AtomicI64::new(0), table: Cell::new(table) }
+    }
+
+    /// The first word, which a plain read and write change while no other thread holds the object.
+    fn word(&self) -> i64 {
+        self.holders.load(Ordering::Relaxed)
+    }
+
+    fn set_word(&self, word: i64) {
+        self.holders.store(word, Ordering::Relaxed);
+    }
+
+    /// The count of holders. It loads with `Acquire`, so a holder that finds itself the only one sees every read the
+    /// last other holder made before it let go.
+    pub(crate) fn holders(&self) -> i64 {
+        held_by(self.holders.load(Ordering::Acquire))
+    }
+
+    /// Where the collector holds the object as a root, if it does.
+    pub(crate) fn buffered(&self) -> Option<usize> {
+        let word = self.word();
+
+        (word & BUFFERED != 0).then_some(((word & (HOLDER - 1)) >> PLACE) as usize)
+    }
+
+    /// Whether the object is app state.
+    pub(crate) fn app(&self) -> bool {
+        self.word() & APP != 0
+    }
+
+    /// Makes the object app state, and says whether it was not yet. What is never freed stays as it is, since no thread
+    /// writes its count.
+    pub(crate) fn share(&self) -> bool {
+        let held = self.word();
+
+        held < LASTING * HOLDER && held & APP == 0 && self.holders.fetch_or(APP, Ordering::Relaxed) & APP == 0
+    }
+
+    /// Says at which place the collector holds the object as a root, or that it does not.
+    pub(crate) fn buffer(&self, place: Option<usize>) {
+        let held = place.map_or(0, |place| ((place as i64) << PLACE) | BUFFERED);
+        let with = |word: i64| word & !(HOLDER - 1) | word & (COLORS | APP) | held;
+        if parallel::threaded() {
+            // Other threads may count its holders now, so the rest of the word alone changes.
+            let _ = self.holders.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |word| Some(with(word)));
+            return;
+        }
+        self.set_word(with(self.word()));
+    }
+
+    /// What the running collection found of the object, 0 for nothing.
+    pub(crate) fn color(&self) -> i64 {
+        self.word() & COLORS
+    }
+
+    /// Writes what the running collection found, one of the bits of [`COLORS`] or 0.
+    pub(crate) fn set_color(&self, color: i64) {
+        self.set_word(self.word() & !COLORS | color);
+    }
+
+    /// Counts `holders` more, or fewer, and gives how many there are then.
+    pub(crate) fn count(&self, holders: i64) -> i64 {
+        if parallel::threaded() {
+            return self.count_among_threads(holders);
+        }
+        let counted = self.word() + holders * HOLDER;
+        self.set_word(counted);
+
+        held_by(counted)
+    }
+
+    /// [`Self::count`] in a program whose threads may share the object. A text the source writes and a case are never
+    /// freed, so no thread writes their counts, which every thread of a web program would do at once.
+    #[cold]
+    #[inline(never)]
+    fn count_among_threads(&self, holders: i64) -> i64 {
+        let held = held_by(self.word());
+        if held >= LASTING {
+            return held;
+        }
+        if holders > 0 {
+            return held_by(self.holders.fetch_add(holders * HOLDER, Ordering::Relaxed)) + holders;
+        }
+        let left = held_by(self.holders.fetch_add(holders * HOLDER, Ordering::Release)) + holders;
+        if left == 0 {
+            // What frees the object sees every write its other holders made.
+            fence(Ordering::Acquire);
+        }
+
+        left
+    }
 }
 
 /// The first entries of an object's table, which free it and visit what it holds. A class's methods follow.
@@ -50,14 +204,19 @@ pub(crate) struct Table {
     pub(crate) numbered: usize,
     /// What `Json.encode` writes for the object, or none for one it does not write.
     pub(crate) json: Option<&'static Described>,
+    /// How the object is compared as a key, or none for one that is its own key alone.
+    pub(crate) keyed: Option<&'static Keying>,
     /// The address of the `string` that is the object's class value, which compiled code reads for `Class.of`, or 0
     /// for an object of no class of the program.
     pub(crate) value: usize,
+    /// Frees the object while a `parallel()` runs: compiled code's copy that counts atomically.
+    pub(crate) shared: unsafe extern "C" fn(NonNull<Header>),
 }
 
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
-    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None, numbered: 0, json: None, value: 0 };
+    pub(crate) const NOTHING: Self =
+        Self { free: Self::keep, visit: None, numbered: 0, json: None, keyed: None, value: 0, shared: Self::keep };
 
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
@@ -75,7 +234,9 @@ pub const TABLE: Layout = Layout {
         offset_of!(Table, visit),
         offset_of!(Table, numbered),
         offset_of!(Table, json),
+        offset_of!(Table, keyed),
         offset_of!(Table, value),
+        offset_of!(Table, shared),
     ],
     size: Some(size_of::<Table>()),
 };
@@ -97,9 +258,33 @@ impl Tables {
         T: Body,
     {
         Self {
-            green: Table { free: Object::<T>::drop_box, visit: None, numbered: 0, json: None, value: 0 },
-            colored: Table { free: Object::<T>::free, visit: Some(visit), numbered: 0, json: None, value: 0 },
-            buffered: Table { free: Object::<T>::free, visit: None, numbered: 0, json: None, value: 0 },
+            green: Table {
+                free: Object::<T>::drop_box,
+                visit: None,
+                numbered: 0,
+                json: None,
+                keyed: None,
+                value: 0,
+                shared: Object::<T>::drop_box,
+            },
+            colored: Table {
+                free: Object::<T>::free,
+                visit: Some(visit),
+                numbered: 0,
+                json: None,
+                keyed: None,
+                value: 0,
+                shared: Object::<T>::free,
+            },
+            buffered: Table {
+                free: Object::<T>::free,
+                visit: None,
+                numbered: 0,
+                json: None,
+                keyed: None,
+                value: 0,
+                shared: Object::<T>::free,
+            },
         }
     }
 
@@ -138,6 +323,17 @@ pub(crate) unsafe fn counted_as_freed(object: NonNull<Header>) -> bool {
     !(std::ptr::eq(table, &raw const ARRAYS.colored) && unsafe { crate::mixed::stands_over_a_table(object) })
 }
 
+/// Whether an object with the table is one PHP counts in the runs of its own collector: an object it numbers, or one of
+/// its arrays.
+pub(crate) fn is_plain_php(table: &Table) -> bool {
+    let tables = [&ENTRIES, &ARRAYS, &SHARED];
+
+    table.numbered != 0
+        || tables.iter().any(|tables| {
+            std::ptr::eq(table, &raw const tables.green) || std::ptr::eq(table, &raw const tables.colored)
+        })
+}
+
 /// The table it stands on again once the collector looks at it.
 pub(crate) fn unrecorded(table: &Table) -> Option<&'static Table> {
     ENTRIES.take_back(table).or_else(|| ARRAYS.take_back(table)).or_else(|| SHARED.take_back(table))
@@ -148,6 +344,11 @@ pub(crate) trait Body: 'static {
     const VISIT: Option<Visit> = None;
     /// In place of `VISIT`, for a body that starts green.
     const TABLES: Option<&'static Tables> = None;
+
+    /// How many words of room the object has behind it, which [`Reference::with_room`] took.
+    fn behind(&self) -> usize {
+        0
+    }
 }
 
 /// An object Rust makes: the header, then what it holds.
@@ -158,19 +359,30 @@ struct Object<T> {
 }
 
 impl<T: Body> Object<T> {
-    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, value: 0 };
+    const TABLE: &'static Table = &Self::OF;
+    const OF: Table =
+        Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, keyed: None, value: 0, shared: Self::free };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
-            sharp_cycle_forget(object);
+            // SAFETY: the object is not freed yet.
+            unsafe { sharp_cycle_forget(object) };
         }
         // SAFETY: the caller's contract, which is this function's.
         unsafe { Self::drop_box(object) };
     }
 
     unsafe extern "C" fn drop_box(object: NonNull<Header>) {
-        // SAFETY: only `Reference::new` gives an object this table, and its last holder is gone.
-        drop(unsafe { Box::from_raw(object.cast::<Self>().as_ptr()) });
+        let object = object.cast::<Self>();
+        // SAFETY: only `Reference` gives an object this table, and its last holder is gone.
+        unsafe {
+            let words = object.as_ref().body.behind();
+            if words == 0 {
+                return drop(Box::from_raw(object.as_ptr()));
+            }
+            object.drop_in_place();
+            sharp_free(object.as_ptr().cast(), size_of::<Self>() + words * size_of::<u64>());
+        }
     }
 }
 
@@ -204,7 +416,15 @@ impl Table {
     where
         T: 'static,
     {
-        Self { free: Object::<Numbered<T>>::free, visit: None, numbered: 1, json: None, value: 0 }
+        Self {
+            free: Object::<Numbered<T>>::free,
+            visit: None,
+            numbered: 1,
+            json: None,
+            keyed: None,
+            value: 0,
+            shared: Object::<Numbered<T>>::free,
+        }
     }
 }
 
@@ -221,9 +441,17 @@ impl Reference {
     /// `object` is live.
     pub(crate) unsafe fn hold(object: NonNull<Header>) -> Self {
         // SAFETY: the caller's contract above.
-        let holders = unsafe { &object.as_ref().holders };
-        holders.set(holders.get() + 1);
+        unsafe { object.as_ref() }.count(1);
 
+        Self(object)
+    }
+
+    /// The holder of `object` that the caller gives.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live, and nothing else takes the holder.
+    pub(crate) unsafe fn given(object: NonNull<Header>) -> Self {
         Self(object)
     }
 
@@ -231,10 +459,30 @@ impl Reference {
     where
         T: Body,
     {
-        let table = T::TABLES.map_or(Object::<T>::TABLE, |tables| &tables.green);
-        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
+        Self::tabled(T::TABLES.map_or(Object::<T>::TABLE, |tables| &tables.green), body)
+    }
+
+    /// A new object that the table, which frees a `T`, is of.
+    fn tabled<T>(table: &'static Table, body: T) -> Self {
+        let header = Header::of(table);
 
         Self(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast())
+    }
+
+    /// A new object with so many words of room behind it, whose body is made of where that room starts.
+    pub(crate) fn with_room<T>(words: usize, body: impl FnOnce(NonNull<u64>) -> T) -> Self
+    where
+        T: Body,
+    {
+        let object = sharp_allocate(size_of::<Object<T>>() + words * size_of::<u64>()).cast::<Object<T>>();
+        // SAFETY: the memory is new, and large enough for the object and the room.
+        unsafe {
+            let object = NonNull::new_unchecked(object);
+            let body = body(object.add(1).cast());
+            object.write(Object { header: Header::of(Object::<T>::TABLE), body });
+
+            Self(object.cast())
+        }
     }
 
     /// A new object of the built-in class the table is of.
@@ -242,7 +490,7 @@ impl Reference {
     where
         T: 'static,
     {
-        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
+        let header = Header::of(table);
         let object = Object { header, body: Numbered { number: Number::take(), held } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
@@ -267,6 +515,56 @@ impl Reference {
         number.handle.get()
     }
 
+    /// Has [`Reference::disarm`] find the object, and gives its number, where it has one.
+    pub(crate) fn arm(&self) -> Option<u32> {
+        let number = self.numbered().filter(|number| number.handle.get() != 0)?;
+        number.flags.set(number.flags.get() | ARMED);
+
+        Some(number.handle.get())
+    }
+
+    /// The number of the object where [`Reference::arm`] marked it, which it no longer is.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live.
+    pub(crate) unsafe fn disarm(object: NonNull<Header>) -> Option<u32> {
+        let object = std::mem::ManuallyDrop::new(Self(object));
+        let number = object.numbered().filter(|number| number.flags.get() & ARMED != 0)?;
+        number.flags.set(number.flags.get() & !ARMED);
+
+        Some(number.handle.get())
+    }
+
+    /// The reference compiled code holds, which the caller lets go of by no drop.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live.
+    pub(crate) unsafe fn unheld(object: NonNull<Header>) -> Self {
+        Self(object)
+    }
+
+    pub(crate) fn object_pointer(&self) -> NonNull<Header> {
+        self.0
+    }
+
+    /// Lets go of this holder without freeing the object where it was the last, and gives how many are left.
+    pub(crate) fn let_go(self) -> i64 {
+        let left = self.header().count(-1);
+        if left > 0 && self.header().table.get().visit.is_some() {
+            // SAFETY: the object is live, and its table can visit what it holds.
+            unsafe { sharp_cycle_root(self.0) };
+        }
+        std::mem::forget(self);
+
+        left
+    }
+
+    fn armed(&self) -> bool {
+        self.numbered().is_some_and(|number| number.flags.get() & ARMED != 0)
+    }
+
     fn numbered(&self) -> Option<&Number> {
         // SAFETY: an object whose table says it is numbered holds its `Number` after its header.
         (self.header().table.get().numbered == 1).then(|| unsafe { self.body::<Number>() })
@@ -284,7 +582,7 @@ impl Reference {
     /// How many hold the object.
     #[must_use]
     pub fn holders(&self) -> i64 {
-        self.header().holders.get()
+        self.header().holders()
     }
 
     /// The text of the object's class value, or none for an object of no class of the program.
@@ -302,6 +600,28 @@ impl Reference {
     fn header(&self) -> &Header {
         // SAFETY: the object lives while it has a holder, as `self` is.
         unsafe { self.0.as_ref() }
+    }
+
+    /// Whether the two are one key: one object, or two of one class whose `==` says so.
+    fn same_key(&self, other: &Self) -> bool {
+        if self.0 == other.0 {
+            return true;
+        }
+        let (Some(one), Some(two)) = (self.header().table.get().keyed, other.header().table.get().keyed) else {
+            return false;
+        };
+
+        // SAFETY: both live while they have a holder, and the two are of the class whose `==` this is.
+        std::ptr::fn_addr_eq(one.equals, two.equals) && unsafe { (one.equals)(self.0, other.0) != 0 }
+    }
+
+    /// The object's `hash()`, or its address where its class has no `==`.
+    fn key_hash(&self) -> i64 {
+        match self.header().table.get().keyed {
+            // SAFETY: the object lives while it has a holder, and is of the class whose `hash()` this is.
+            Some(keying) => unsafe { (keying.hash)(self.0) },
+            None => self.0.as_ptr() as i64,
+        }
     }
 
     /// What `Json.encode` writes for the object.
@@ -334,6 +654,10 @@ impl Reference {
             let copy = Self::new(unsafe { self.body::<T>() }.clone());
             let table = self.header().table.get();
             copy.header().table.set(unrecorded(table).unwrap_or(table));
+            // A copy that stands where app state stood is app state, so what holds it never holds what is not.
+            if self.header().app() {
+                copy.header().share();
+            }
             // The old holder goes once the copy stands in its place, so the collector reads no freed one.
             drop(std::mem::replace(self, copy));
         }
@@ -364,7 +688,7 @@ impl Reference {
 
 impl Clone for Reference {
     fn clone(&self) -> Self {
-        self.header().holders.set(self.holders() + 1);
+        self.header().count(1);
 
         Self(self.0)
     }
@@ -372,233 +696,82 @@ impl Clone for Reference {
 
 impl Drop for Reference {
     fn drop(&mut self) {
-        let holders = self.holders() - 1;
-        self.header().holders.set(holders);
-        if holders == 0 {
+        let table = self.header().table.get();
+        let left = self.header().count(-1);
+        if left == 0 {
+            let free = if parallel::running() { table.shared } else { table.free };
             // SAFETY: the object's own table frees it, and no holder is left to read it.
-            unsafe { (self.header().table.get().free)(self.0) };
-        } else if self.header().table.get().visit.is_some() {
+            unsafe { free(self.0) };
+        } else if left < LASTING && table.visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
             unsafe { sharp_cycle_root(self.0) };
         }
     }
 }
 
-/// What hashes a `string` key, seeded once for the process.
-static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
-
-const UTF8_VALID: u64 = 1 << 55;
-const UTF8_INVALID: u64 = 1 << 56;
-const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID;
-
-pub trait Chars {
-    fn chars_bytes(&self) -> &[u8];
-
-    fn utf8(&self) -> Option<&str> {
-        std::str::from_utf8(self.chars_bytes()).ok()
-    }
-}
-
-impl Chars for [u8] {
-    fn chars_bytes(&self) -> &[u8] {
-        self
-    }
-}
-
-impl<const N: usize> Chars for [u8; N] {
-    fn chars_bytes(&self) -> &[u8] {
-        self
-    }
-}
-
-impl Chars for Vec<u8> {
-    fn chars_bytes(&self) -> &[u8] {
-        self
-    }
-}
-
-impl Chars for Text {
-    fn chars_bytes(&self) -> &[u8] {
-        self
-    }
-
-    #[inline]
-    fn utf8(&self) -> Option<&str> {
-        let kept = &self.bytes().hash;
-        match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
-            // SAFETY: the mark is set below, on these bytes, which never change.
-            UTF8_VALID => Some(unsafe { std::str::from_utf8_unchecked(self) }),
-            UTF8_INVALID => None,
-            _ => {
-                let checked = std::str::from_utf8(self).ok();
-                kept.fetch_or(if checked.is_some() { UTF8_VALID } else { UTF8_INVALID }, Ordering::Relaxed);
-
-                checked
-            }
-        }
-    }
-}
-
-/// A `string`: bytes in a buffer of its own, or a view into another's.
-#[repr(transparent)]
-#[derive(Clone, Debug)]
-pub struct Text(Reference);
-
-/// What a `string` object holds. Compiled code writes a literal as one that no holder ever frees.
-#[repr(C)]
-struct Bytes {
-    start: NonNull<u8>,
-    length: usize,
-    /// The text whose buffer this one views, and none for a text that owns its buffer.
-    of: Option<Text>,
-    /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it. Two of its bits
-    /// say whether the bytes are UTF-8, once that was asked.
-    hash: AtomicU64,
-}
-
-impl Body for Bytes {}
-
-pub const STRING: Layout = Layout {
-    name: "string",
-    offsets: &[
-        offset_of!(Object<Bytes>, header.holders),
-        offset_of!(Object<Bytes>, header.table),
-        offset_of!(Object<Bytes>, body.start),
-        offset_of!(Object<Bytes>, body.length),
-        offset_of!(Object<Bytes>, body.of),
-        offset_of!(Object<Bytes>, body.hash),
-    ],
-    size: Some(size_of::<Object<Bytes>>()),
-};
-
-impl Drop for Bytes {
-    fn drop(&mut self) {
-        if self.of.is_none() {
-            let buffer = NonNull::slice_from_raw_parts(self.start, self.length);
-            // SAFETY: `Text::new` leaked this box, and each view of it holds this object, so none is left.
-            drop(unsafe { Box::from_raw(buffer.as_ptr()) });
-        }
-    }
-}
-
-impl Text {
-    #[must_use]
-    pub fn new(bytes: Vec<u8>) -> Self {
-        let buffer = Box::leak(bytes.into_boxed_slice());
-        let length = buffer.len();
-
-        Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None, hash: AtomicU64::new(0) }))
-    }
-
-    /// What `wrap` makes of the text of each byte, which each thread makes once and then shares, as PHP interns its
-    /// `ZSTR_CHAR`.
-    pub(crate) fn of_each_byte<T>(bytes: impl Iterator<Item = u8>, wrap: impl Fn(Self) -> T) -> Vec<T> {
-        thread_local! {
-            static MADE: [OnceCell<Text>; 256] = const { [const { OnceCell::new() }; 256] };
-        }
-
-        // The thread's table is found once for them all.
-        MADE.with(|made| {
-            bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::new(vec![byte])).clone())).collect()
-        })
-    }
-
-    /// The bytes of `range`, which share this text's buffer.
-    ///
-    /// # Panics
-    ///
-    /// When `range` is not inside the text.
-    #[must_use]
-    pub fn view(&self, range: Range<usize>) -> Self {
-        let part = &self[range];
-        let of = self.bytes().of.clone().unwrap_or_else(|| self.clone());
-
-        let start = NonNull::from(part).cast();
-
-        Self(Reference::new(Bytes { start, length: part.len(), of: Some(of), hash: AtomicU64::new(0) }))
-    }
-
-    /// The hash of the bytes as a key, worked out once for each text.
-    #[inline]
-    fn key_hash(&self) -> u64 {
-        let kept = &self.bytes().hash;
-        let hash = kept.load(Ordering::Relaxed) & !UTF8_CHECKED;
-        if hash != 0 {
-            return hash;
-        }
-        let hash = TEXT_HASHER.hash_one(&**self) & !UTF8_CHECKED;
-        kept.fetch_or(hash, Ordering::Relaxed);
-
-        hash
-    }
-
-    /// How many hold the text.
-    #[must_use]
-    pub fn holders(&self) -> i64 {
-        self.0.holders()
-    }
-
-    fn bytes(&self) -> &Bytes {
-        // SAFETY: a `Text` refers to an object whose body is `Bytes`.
-        unsafe { self.0.body() }
-    }
-}
-
-impl Deref for Text {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        let bytes = self.bytes();
-        // SAFETY: `start` points at `length` bytes of the buffer the object, or the one it views, keeps unchanged.
-        unsafe { std::slice::from_raw_parts(bytes.start.as_ptr(), bytes.length) }
-    }
-}
-
-/// The `string` that holds each of `count` texts at `parts` one after another.
-///
-/// # Safety
-///
-/// `parts` points at `count` texts, which stay unchanged during the call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_text_join(parts: *const Text, count: usize) -> Text {
-    // SAFETY: the caller's contract above.
-    let parts = unsafe { std::slice::from_raw_parts(parts, count) };
-    let mut joined = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
-    for part in parts {
-        joined.extend_from_slice(part);
-    }
-
-    Text::new(joined)
-}
-
-/// `value` in decimal.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_text_int(value: i64) -> Text {
-    Text::new(value.to_string().into_bytes())
-}
-
-/// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Option<Text>>, right: ManuallyDrop<Option<Text>>) -> bool {
-    left.as_deref() == right.as_deref()
-}
-
-/// The order of two `string`s by their bytes: -1, 0 or 1. The caller stays the holder of each.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDrop<Text>) -> i64 {
-    let (left, right): (&[u8], &[u8]) = (&left, &right);
-
-    left.cmp(right) as i64
-}
-
 /// The parts of a `Vec` at fixed places, which compiled code reads the elements and the length from: what a `List`
 /// object holds, the values of an array that is a list, and the entries of a table.
+///
+/// The first element leaves with no other moving: the start goes on past it, and `around` counts the places before it.
+/// One that comes before the first takes the last of those places.
+///
+/// A few elements stand right behind the parts, in the object itself, until there are more than it has room for.
 #[derive(Debug)]
 #[repr(C)]
 pub(crate) struct Elements<T> {
     start: NonNull<T>,
     length: usize,
-    capacity: usize,
+    /// How many there is room for from the start on.
+    capacity: u32,
+    around: Around,
+}
+
+/// How many places a list skipped before its first element, and how many words of room its object has behind it.
+#[derive(Debug, Clone, Copy)]
+#[repr(transparent)]
+pub(crate) struct Around(u32);
+
+impl Around {
+    const NOTHING: Self = Self::behind(0);
+    /// The most places a list skips. Its elements move back to the start of their room before there are more.
+    pub(crate) const MOST: usize = (1 << 24) - 1;
+
+    /// Around a list that skipped none, with so many words behind it, 255 at most.
+    pub(crate) const fn behind(words: usize) -> Self {
+        Self((words as u32) << 24)
+    }
+
+    pub(crate) const fn words(self) -> usize {
+        (self.0 >> 24) as usize
+    }
+
+    pub(crate) const fn skipped(self) -> usize {
+        self.0 as usize & Self::MOST
+    }
+
+    /// The same object's, once the list skipped so many, [`Self::MOST`] at most.
+    pub(crate) const fn past(self, skipped: usize) -> Self {
+        Self((self.0 & !(Self::MOST as u32)) | skipped as u32)
+    }
+}
+
+/// The number of places as a list holds it.
+pub(crate) fn places(count: usize) -> u32 {
+    let most = u32::MAX;
+
+    u32::try_from(count).unwrap_or_else(|_| panic!("a List has room for {most} elements, and {count} were asked for"))
+}
+
+/// How many more a list of `length` elements asks room for, before an element comes to its start and moves all of them:
+/// none where the `spare` places are enough for the next ones to move nothing.
+pub(crate) fn wanted_ahead(length: usize, spare: usize) -> usize {
+    if spare > length / 4 { 0 } else { (length / 2).max(4) }
+}
+
+/// The room for so many more that a list with `skipped` places before its elements asks for as it grows. Moving them
+/// there again and again would take longer than the elements that left.
+pub(crate) fn wanted(length: usize, skipped: usize, more: usize) -> usize {
+    if skipped > 0 && skipped < length / 2 { more.max(length) } else { more }
 }
 
 pub const LIST: Layout = Layout {
@@ -608,8 +781,10 @@ pub const LIST: Layout = Layout {
         offset_of!(Object<Elements<u64>>, header.table),
         offset_of!(Object<Elements<u64>>, body.start),
         offset_of!(Object<Elements<u64>>, body.length),
+        offset_of!(Object<Elements<u64>>, body.capacity),
+        offset_of!(Object<Elements<u64>>, body.around),
     ],
-    size: None,
+    size: Some(size_of::<Object<Elements<u64>>>()),
 };
 
 impl<T> Elements<T> {
@@ -618,21 +793,201 @@ impl<T> Elements<T> {
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(elements.as_mut_ptr()) };
 
-        Self { start, length: elements.len(), capacity: elements.capacity() }
+        Self { start, length: elements.len(), capacity: places(elements.capacity()), around: Around::NOTHING }
+    }
+
+    /// No elements, with the words from `start` on as their room, which stand behind the object they are of.
+    fn behind(start: NonNull<u64>, words: usize) -> Self {
+        let capacity = places(words * size_of::<u64>() / size_of::<T>());
+
+        Self { start: start.cast(), length: 0, capacity, around: Around::behind(words) }
+    }
+
+    /// Whether the elements stand in the room behind the object.
+    fn is_behind(&self) -> bool {
+        self.around.words() > 0 && std::ptr::eq(self.room().0.cast(), std::ptr::from_ref(self).wrapping_add(1))
+    }
+
+    /// Moves the elements to a room of their own, for as many as `capacity`.
+    fn move_out(&mut self, capacity: usize) {
+        let mut moved = Vec::with_capacity(capacity);
+        // SAFETY: there is room for them, and they are the list's no more where they were.
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.start.as_ptr(), moved.as_mut_ptr(), self.length);
+            moved.set_len(self.length);
+        }
+        self.become_of(moved);
+    }
+
+    /// Has the list hold the elements in place of those it had, which are no longer its own.
+    fn become_of(&mut self, elements: Vec<T>) {
+        let mut held = Self::new(elements);
+        held.around = Around::behind(self.around.words());
+        std::mem::forget(std::mem::replace(self, held));
     }
 
     /// The elements there is room for.
     pub(crate) fn capacity(&self) -> usize {
-        self.capacity
+        self.capacity as usize
+    }
+
+    /// Takes the first element out, which the list has.
+    fn take_first(&mut self) -> T {
+        // SAFETY: the list has an element there, which it does not hold from here on.
+        let first = unsafe { self.start.read() };
+        self.length -= 1;
+        self.skip(1);
+
+        first
+    }
+
+    /// Leaves so many more places before the elements, which start after them.
+    fn skip(&mut self, count: usize) {
+        let skipped = self.around.skipped() + count;
+        if skipped > Around::MOST {
+            let (room, capacity) = self.room();
+            // SAFETY: the elements move to the start of the list's own room.
+            unsafe {
+                std::ptr::copy(self.start.add(count).as_ptr(), room, self.length);
+                self.start = NonNull::new_unchecked(room);
+            }
+            self.capacity = places(capacity);
+            self.around = self.around.past(0);
+            return;
+        }
+        // SAFETY: the list has as many places there.
+        self.start = unsafe { self.start.add(count) };
+        self.capacity -= places(count);
+        self.around = self.around.past(skipped);
+    }
+
+    /// Takes the element at `index` out, which the list has.
+    pub(crate) fn take(&mut self, index: usize) -> T {
+        if index == 0 {
+            return self.take_first();
+        }
+        self.length -= 1;
+        // SAFETY: the list has an element there, and those behind it take its place and the next ones.
+        unsafe {
+            let place = self.start.add(index);
+            let taken = place.read();
+            place.copy_from(place.add(1), self.length - index);
+
+            taken
+        }
+    }
+
+    /// Puts `element` before the first one.
+    fn put_first(&mut self, element: T) {
+        if self.around.skipped() == 0 {
+            let more = wanted_ahead(self.length, self.capacity() - self.length);
+            if more > 0 {
+                self.change(|held| held.reserve(more));
+            }
+            let ahead = (self.capacity() - self.length).div_ceil(2).min(Around::MOST);
+            // SAFETY: there is room for so many more.
+            let start = unsafe { self.start.add(ahead) };
+            // SAFETY: as above, and `T` moves as its bytes do.
+            unsafe { self.start.copy_to(start, self.length) };
+            self.start = start;
+            self.capacity -= places(ahead);
+            self.around = self.around.past(ahead);
+        }
+        // SAFETY: the list has a place before its start, which holds no element.
+        self.start = unsafe { self.start.sub(1) };
+        // SAFETY: as above.
+        unsafe { self.start.write(element) };
+        self.length += 1;
+        self.capacity += 1;
+        self.around = self.around.past(self.around.skipped() - 1);
+    }
+
+    /// Puts `element` before the one at `index`, or at the end.
+    pub(crate) fn insert(&mut self, index: usize, element: T) {
+        if index == 0 {
+            return self.put_first(element);
+        }
+        assert!(index <= self.length, "an element comes into a list or behind its last one");
+        if self.length == self.capacity() {
+            self.grow();
+        }
+        // SAFETY: there is room for one more, and the elements from there on move by one place.
+        unsafe {
+            let place = self.start.add(index);
+            place.copy_to(place.add(1), self.length - index);
+            place.write(element);
+        }
+        self.length += 1;
+    }
+
+    /// Drops each element but the `length` from `start` on, which stay where they are.
+    fn keep(&mut self, start: usize, length: usize) {
+        let end = start + length;
+        for (from, count) in [(0, start), (end, self.length - end)] {
+            // SAFETY: these are elements the list has, and gives up here.
+            unsafe { Self::let_go(self.start.add(from), count) };
+        }
+        self.length = length;
+        self.skip(start);
+    }
+
+    /// Drops every element. Their room stays.
+    fn clear(&mut self) {
+        let count = std::mem::take(&mut self.length);
+        // SAFETY: the list had as many, and has none now.
+        unsafe { Self::let_go(self.start, count) };
+    }
+
+    /// Puts the elements in the order that names the place of each once.
+    fn order(&mut self, order: Vec<usize>) {
+        let mut ordered: Vec<T> = Vec::with_capacity(self.length);
+        // SAFETY: each element moves out once, and then all of them move back.
+        unsafe {
+            ordered.extend(order.into_iter().map(|at| std::ptr::read(&raw const self[at])));
+            std::ptr::copy_nonoverlapping(ordered.as_ptr(), self.start.as_ptr(), self.length);
+            ordered.set_len(0);
+        }
+    }
+
+    /// Drops the `count` elements from `first` on.
+    ///
+    /// # Safety
+    ///
+    /// The caller gives them up.
+    unsafe fn let_go(first: NonNull<T>, count: usize) {
+        // A loop that takes each element out leaves null, which an `Option` of a reference is where it is none.
+        if needs_drop::<T>() && size_of::<Option<T>>() == size_of::<T>() {
+            // SAFETY: an element that takes no more room as an `Option` is one that holds something.
+            unsafe { NonNull::slice_from_raw_parts(first.cast::<Option<T>>(), count).drop_in_place() };
+        } else if needs_drop::<T>() {
+            // SAFETY: the caller's contract above.
+            unsafe { NonNull::slice_from_raw_parts(first, count).drop_in_place() };
+        }
+    }
+
+    /// Where the room of the list starts, and how many elements there is room for from there on.
+    fn room(&self) -> (*mut T, usize) {
+        let skipped = self.around.skipped();
+
+        // SAFETY: the list has so many places before its start.
+        (unsafe { self.start.sub(skipped) }.as_ptr(), self.capacity() + skipped)
     }
 
     /// Changes the elements as a `Vec`'s.
     pub(crate) fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        if self.is_behind() {
+            self.move_out(self.length * 2);
+        }
+        let (room, capacity) = self.room();
+        if self.around.skipped() > 0 {
+            // SAFETY: the elements move to the start of the list's own room.
+            unsafe { std::ptr::copy(self.start.as_ptr(), room, self.length) };
+        }
         // SAFETY: the parts are a `Vec`'s, which go back into `self` once it has changed. `change` unwinds only out of a
         // process that ends, as no runtime function returns from a panic.
-        let mut held = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) };
+        let mut held = unsafe { Vec::from_raw_parts(room, self.length, capacity) };
         let given = change(&mut held);
-        std::mem::forget(std::mem::replace(self, Self::new(held)));
+        self.become_of(held);
 
         given
     }
@@ -640,7 +995,7 @@ impl<T> Elements<T> {
     /// Adds `element` at the end.
     #[inline]
     pub(crate) fn push(&mut self, element: T) {
-        if self.length == self.capacity {
+        if self.length == self.capacity() {
             self.grow();
         }
         // SAFETY: there is room for one more past the `length` elements.
@@ -654,7 +1009,38 @@ impl<T> Elements<T> {
     #[cold]
     #[inline(never)]
     fn grow(&mut self) {
-        self.change(|held| held.reserve(1));
+        self.reserve(1);
+    }
+
+    /// Has the elements stand at the start of their room, where enough were taken out before them to make room for `more`.
+    fn shift(&mut self, more: usize) -> bool {
+        let skipped = self.around.skipped();
+        // As many places are won as elements move, or half as many.
+        if skipped < more || skipped * 2 < self.length {
+            return false;
+        }
+        let (room, capacity) = self.room();
+        // SAFETY: the elements move to the start of the list's own room.
+        unsafe {
+            std::ptr::copy(self.start.as_ptr(), room, self.length);
+            self.start = NonNull::new_unchecked(room);
+        }
+        self.capacity = places(capacity);
+        self.around = self.around.past(0);
+
+        true
+    }
+
+    /// Makes room for as many more elements, and at least for twice as many as there was room for.
+    fn reserve(&mut self, more: usize) {
+        if self.is_behind() {
+            if self.shift(more) {
+                return;
+            }
+            return self.move_out((self.length + more).max(self.length * 2));
+        }
+        let more = wanted(self.length, self.around.skipped(), more);
+        self.change(|held| held.reserve(more));
     }
 
     /// Forgets every element, so a drop frees their room with no step an element. The caller knows none has one to drop.
@@ -688,7 +1074,12 @@ impl<T: Clone> Clone for Elements<T> {
 }
 
 impl<T: 'static> Body for Elements<T> {
-    const VISIT: Option<Visit> = Some(visit_elements::<T>);
+    fn behind(&self) -> usize {
+        self.around.words()
+    }
+
+    // A list of numbers holds no object, so losing a holder never makes it one to look at.
+    const VISIT: Option<Visit> = if needs_drop::<T>() { Some(visit_elements::<T>) } else { None };
 }
 
 /// Visits each element of a list of counted objects. A list of anything else holds no object.
@@ -721,10 +1112,26 @@ where
 
 impl<T> Drop for Elements<T> {
     fn drop(&mut self) {
-        // SAFETY: the parts are those `new` took from a `Vec`, or that a push left in one.
-        drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) });
+        // SAFETY: the list holds each of its elements.
+        unsafe { Self::let_go(self.start, self.length) };
+        if self.is_behind() {
+            return;
+        }
+        let (room, capacity) = self.room();
+        // SAFETY: the parts are those `new` took from a `Vec`, whose elements were dropped.
+        drop(unsafe { Vec::from_raw_parts(room, 0, capacity) });
     }
 }
+
+/// The most words of elements that a list keeps in its own object.
+const BEHIND: usize = 8;
+
+/// The most of them that a list which grows out of its object takes a larger object for. One with more grows on alone.
+const GROWN_BEHIND: usize = 32;
+
+/// The most words of elements that a list keeps in its own object where the source writes them. LLVM knows where the
+/// elements of a list are that has them apart, and one the source writes with more is seldom one of many.
+const WRITTEN: usize = 4;
 
 /// A `List<T>`. A function takes it for the one `T` the compiler knows, so no element is tested while it runs.
 #[repr(transparent)]
@@ -732,6 +1139,13 @@ impl<T> Drop for Elements<T> {
 pub struct List<T>(Reference, PhantomData<T>);
 
 impl<T: 'static> List<T> {
+    /// The most bytes a list takes for what a loop is about to add. Room that is never filled takes no memory, but counts
+    /// as held, and the loop may end long before it added as many.
+    const MOST: usize = 32 * 1024 * 1024;
+
+    /// How many elements a list that starts to grow has room for.
+    const FEW: usize = if size_of::<T>() == 1 { 8 } else { 4 };
+
     #[must_use]
     pub fn new(elements: Vec<T>) -> Self {
         Self(Reference::new(Elements::new(elements)), PhantomData)
@@ -755,16 +1169,192 @@ impl<T: 'static> List<T> {
         self.own()[index] = element;
     }
 
+    /// The elements, to write in their places.
+    pub(crate) fn written(&mut self) -> &mut [T]
+    where
+        T: Clone,
+    {
+        self.own()
+    }
+
     /// What the object holds, once no other holder reads it: a list with other holders becomes a copy first.
     fn own(&mut self) -> &mut Elements<T>
     where
         T: Clone,
     {
         if self.holders() > 1 {
-            drop(std::mem::replace(self, Self::new(self.to_vec())));
+            let copy = Self::with_copies(self, self.len().max(Self::FEW));
+            // As `Reference::own`.
+            if self.0.header().app() {
+                copy.0.header().share();
+            }
+            drop(std::mem::replace(self, copy));
         }
+
+        self.alone()
+    }
+
+    /// What the object holds, of which this is the one holder.
+    #[inline(always)]
+    fn alone(&mut self) -> &mut Elements<T> {
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
+    }
+
+    /// A list of no elements with so many words of room in its own object.
+    fn empty_with(words: usize) -> Self {
+        Self(Reference::with_room(words, |start| Elements::<T>::behind(start, words)), PhantomData)
+    }
+
+    /// The list of copies of the elements, with room for as many as `room`: in its own object where that is enough.
+    fn with_copies(elements: &[T], room: usize) -> Self
+    where
+        T: Clone,
+    {
+        let words = (room * size_of::<T>()).div_ceil(size_of::<u64>());
+        if words == 0 || words > BEHIND {
+            let mut copies = Vec::with_capacity(room);
+            copies.extend_from_slice(elements);
+
+            return Self::new(copies);
+        }
+        let held = |start: NonNull<u64>| {
+            let mut held = Elements::<T>::behind(start, words);
+            for (at, element) in elements.iter().enumerate() {
+                // SAFETY: there is room for `room` elements, of which these are the first.
+                unsafe { held.start.add(at).write(element.clone()) };
+            }
+            held.length = elements.len();
+
+            held
+        };
+
+        Self(Reference::with_room(words, held), PhantomData)
+    }
+
+    /// Makes room for as many elements as the caller is about to add, where nobody else holds the list.
+    fn expect(self, more: i64) -> Self {
+        let more = usize::try_from(more).unwrap_or(0);
+        if more == 0 || more > Self::MOST / size_of::<T>().max(1) || self.holders() > 1 {
+            return self;
+        }
+        let mut list = self;
+        let elements = list.alone();
+        // One that has elements may be added to again and again, so it at least doubles.
+        if elements.capacity() == 0 {
+            elements.change(|held| held.reserve_exact(more));
+            return list;
+        }
+
+        list.roomier(more)
+    }
+
+    /// The list, which nobody else holds, with room for `more` elements: in a larger object where they are few.
+    fn roomier(mut self, more: usize) -> Self {
+        let elements = self.alone();
+        if elements.capacity() - elements.length >= more {
+            return self;
+        }
+        let capacity = (elements.length + more).max(elements.length * 2);
+        let words = (capacity * size_of::<T>()).div_ceil(size_of::<u64>());
+        if words > GROWN_BEHIND || !elements.is_behind() || elements.shift(more) {
+            elements.reserve(more);
+            return self;
+        }
+        let mut larger = Self::empty_with(words);
+        let to = larger.alone();
+        // SAFETY: there is room for the elements, which are the old object's no more.
+        unsafe { std::ptr::copy_nonoverlapping(elements.start.as_ptr(), to.start.as_ptr(), elements.length) };
+        to.length = std::mem::take(&mut elements.length);
+
+        larger
+    }
+
+    /// A list of no elements with room for as many as the caller is about to add, unless they take too much. The room is
+    /// never the object's own, whose address no other place knows then, so LLVM can tell the elements from all others.
+    fn roomy(room: i64) -> Self {
+        let most = Self::MOST / size_of::<T>().max(1);
+        let room = usize::try_from(room).ok().filter(|room| (1..=most).contains(room));
+
+        Self::new(Vec::with_capacity(room.unwrap_or(0)))
+    }
+
+    /// The `length` elements from `start` on: the list itself where nobody else holds it and they are most of it.
+    pub(crate) fn run(mut self, start: usize, length: usize) -> Self
+    where
+        T: Clone,
+    {
+        if self.holders() > 1 || length < self.own().capacity() / 2 {
+            return Self::with_copies(&self[start..start + length], length);
+        }
+        self.own().keep(start, length);
+
+        self
+    }
+
+    /// The list with the elements of `more` after its own: a new one where another holds this one.
+    fn followed(mut self, more: &Self) -> Self
+    where
+        T: Clone,
+    {
+        if self.holders() > 1 {
+            return Self::new([&*self, &**more].concat());
+        }
+        self.change(|held| held.extend_from_slice(more));
+
+        self
+    }
+
+    /// Puts `element` before the one at `index`, or at the end. A list with other holders becomes a copy first.
+    pub(crate) fn insert(&mut self, index: usize, element: T)
+    where
+        T: Clone,
+    {
+        self.own().insert(index, element);
+    }
+
+    /// Takes the element at `index` out, which the list has. A list with other holders becomes a copy first.
+    pub(crate) fn take(&mut self, index: usize) -> T
+    where
+        T: Clone,
+    {
+        self.own().take(index)
+    }
+
+    /// Drops every element.
+    pub(crate) fn clear(&mut self)
+    where
+        T: Clone,
+    {
+        self.own().clear();
+    }
+
+    /// The list with one holder and room for one more element: a copy of one with other holders.
+    fn with_room(self) -> Self
+    where
+        T: Clone,
+    {
+        if self.holders() > 1 {
+            if self.is_empty() {
+                return Self::empty_with((Self::FEW * size_of::<T>()).div_ceil(size_of::<u64>()));
+            }
+            return Self::with_copies(&self, self.len() + self.len().max(Self::FEW));
+        }
+
+        self.roomier(1)
+    }
+
+    /// The elements by `order`, which says where each stood.
+    pub(crate) fn ordered(mut self, order: Vec<usize>) -> Self
+    where
+        T: Clone,
+    {
+        if self.holders() > 1 {
+            return Self::new(order.into_iter().map(|at| self[at].clone()).collect());
+        }
+        self.own().order(order);
+
+        self
     }
 
     /// Adds `element` at the end. A list with other holders becomes a copy first, which they don't see change.
@@ -772,7 +1362,7 @@ impl<T: 'static> List<T> {
     where
         T: Clone,
     {
-        self.change(|held| held.push(element));
+        self.own().push(element);
     }
 
     /// Changes the elements as a `Vec`'s. A list with other holders becomes a copy first, which they don't see change.
@@ -802,6 +1392,37 @@ impl<T: 'static> Deref for List<T> {
     }
 }
 
+impl<T: 'static> List<T> {
+    /// The list of the `count` elements at `values`, copied as one piece of memory: a program that writes a few of them
+    /// takes this in, and knows them and their number then.
+    ///
+    /// # Safety
+    ///
+    /// `values` points at `count` elements, which the caller gives up.
+    unsafe fn copied(values: *const T, count: usize) -> Self {
+        let words = (count * size_of::<T>()).div_ceil(size_of::<u64>());
+        if (1..=WRITTEN).contains(&words) {
+            let held = |start: NonNull<u64>| {
+                let mut held = Elements::<T>::behind(start, words);
+                // SAFETY: there is room for `count` elements, and the caller's contract is above.
+                unsafe { std::ptr::copy_nonoverlapping(values, held.start.as_ptr(), count) };
+                held.length = count;
+
+                held
+            };
+
+            return Self(Reference::with_room(words, held), PhantomData);
+        }
+        let mut elements = Vec::with_capacity(count);
+        // SAFETY: there is room for `count` elements, and the caller's contract is above.
+        unsafe { std::ptr::copy_nonoverlapping(values, elements.as_mut_ptr(), count) };
+        // SAFETY: the elements were just written.
+        unsafe { elements.set_len(count) };
+
+        Self::new(elements)
+    }
+}
+
 /// The `List` of the `count` values at `values`, each an `int` or the bits of a `float`.
 ///
 /// # Safety
@@ -810,7 +1431,7 @@ impl<T: 'static> Deref for List<T> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_list_words(values: *const i64, count: usize) -> List<i64> {
     // SAFETY: the caller's contract above.
-    List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
+    unsafe { List::copied(values, count) }
 }
 
 /// The `List<bool>` of the `count` values at `values`.
@@ -821,7 +1442,29 @@ pub unsafe extern "C" fn sharp_list_words(values: *const i64, count: usize) -> L
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_list_bytes(values: *const bool, count: usize) -> List<bool> {
     // SAFETY: the caller's contract above.
-    List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
+    unsafe { List::copied(values, count) }
+}
+
+/// The `List` of the `count` values at `values`, each an `int` from 0 to 255.
+///
+/// # Safety
+///
+/// `values` points at `count` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_small(values: *const u8, count: usize) -> List<u8> {
+    // SAFETY: the caller's contract above.
+    unsafe { List::copied(values, count) }
+}
+
+/// The `List` of the `count` values at `values`, each an `int` that 32 bits hold.
+///
+/// # Safety
+///
+/// `values` points at `count` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_halves(values: *const i32, count: usize) -> List<i32> {
+    // SAFETY: the caller's contract above.
+    unsafe { List::copied(values, count) }
 }
 
 /// The `List` of the `count` objects at `values`, whose holder it becomes.
@@ -831,10 +1474,8 @@ pub unsafe extern "C" fn sharp_list_bytes(values: *const bool, count: usize) -> 
 /// `values` points at `count` references, which the caller gives up.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: usize) -> List<Reference> {
-    // SAFETY: the caller's contract above.
-    let values = unsafe { std::slice::from_raw_parts(values.cast::<ManuallyDrop<Reference>>(), count) };
     // SAFETY: the caller gives each reference up, so the list alone drops it.
-    List::new(values.iter().map(|value| ManuallyDrop::into_inner(unsafe { std::ptr::read(value) })).collect())
+    unsafe { List::copied(values, count) }
 }
 
 /// A value of any type as a `List` holds it: its two words, and a holder of the object they name.
@@ -856,6 +1497,12 @@ impl Held {
     #[must_use]
     pub fn slot(&self) -> &Slot {
         &self.0
+    }
+}
+
+impl From<Mixed> for Held {
+    fn from(value: Mixed) -> Self {
+        Self(value.into_slot())
     }
 }
 
@@ -887,94 +1534,166 @@ pub unsafe extern "C" fn sharp_list_mixed(values: *const Slot, count: usize) -> 
 /// The `List` of the values of `left`, then of `right`, which holds each one too.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_mixed(left: List<Held>, right: List<Held>) -> List<Held> {
-    List::new([&*left, &*right].concat())
+    left.followed(&right)
 }
 
-/// Adds a value of any type to the list the slot holds, which becomes its holder.
-///
-/// # Safety
-///
-/// `value` points at a value the caller gives up.
+/// Takes every value out of the list the slot holds.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_list_add_mixed(list: &mut List<Held>, value: *const Slot) {
-    // SAFETY: the caller's contract above.
-    list.add(Held(unsafe { value.read() }));
+pub extern "C" fn sharp_list_clear_mixed(list: &mut List<Held>) {
+    list.change(Vec::clear);
 }
 
-/// Replaces a value at an index the list the slot holds has, which becomes the holder of the new one.
-///
-/// # Safety
-///
-/// `value` points at a value the caller gives up.
+/// Adds each value of `more` to the list the slot holds, which holds each one too.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_list_set_mixed(list: &mut List<Held>, index: usize, value: *const Slot) {
-    // SAFETY: the caller's contract above.
-    list.set(index, Held(unsafe { value.read() }));
+pub extern "C" fn sharp_list_extend_mixed(list: &mut List<Held>, more: ManuallyDrop<List<Held>>) {
+    list.change(|values| values.extend_from_slice(&more));
+}
+
+/// A run of the values of a `List` of values of any type, in a new `List`. The compiled code checks the range.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_slice_mixed(values: ManuallyDrop<List<Held>>, start: usize, length: usize) -> List<Held> {
+    List::new(values[start..start + length].to_vec())
+}
+
+/// Takes the value at an index the list the slot holds has out of it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize) -> bool {
+    drop(list.take(index));
+
+    true
+}
+
+/// Puts a null at an index the list the slot holds has, or just past its last.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_insert_null_mixed(list: &mut List<Held>, index: usize) -> bool {
+    list.insert(index, Held([0, 0]));
+
+    true
+}
+
+/// The index of the first value of `list` identical to the one `value` holds, or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_index_of_mixed(list: ManuallyDrop<List<Held>>, value: ManuallyDrop<List<Held>>) -> i64 {
+    // SAFETY: compiled code gives two `List`s of values of any type.
+    let read = |list: &ManuallyDrop<List<Held>>| unsafe { boxed(std::ptr::from_ref(list).cast(), b"La") };
+    let (Mixed::Array(values), Mixed::Array(wanted)) = (read(&list), read(&value)) else {
+        return -1;
+    };
+    let Some((_, wanted)) = wanted.iter().next() else {
+        return -1;
+    };
+    let found = values.iter().position(|(_, held)| held.identical(&wanted));
+
+    found.and_then(|index| i64::try_from(index).ok()).unwrap_or(-1)
 }
 
 /// The `List` of the `int`s, or the bits of the `float`s, of `left`, then of `right`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_words(left: List<i64>, right: List<i64>) -> List<i64> {
-    List::new([&*left, &*right].concat())
+    left.followed(&right)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_bytes(left: List<bool>, right: List<bool>) -> List<bool> {
-    List::new([&*left, &*right].concat())
+    left.followed(&right)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_join_small(left: List<u8>, right: List<u8>) -> List<u8> {
+    left.followed(&right)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_join_halves(left: List<i32>, right: List<i32>) -> List<i32> {
+    left.followed(&right)
 }
 
 /// The `List` of the objects of `left`, then of `right`, which holds each one too.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_references(left: List<Reference>, right: List<Reference>) -> List<Reference> {
-    List::new([&*left, &*right].concat())
+    left.followed(&right)
 }
 
-/// Adds an `int`, or the bits of a `float`, to the list the slot holds.
+/// The functions that make a list one compiled code writes in place: `list` itself with one holder, else a copy, the same
+/// with room for one more element, one that makes room in `list` for what a loop is about to add, and a new list that has
+/// that room.
+macro_rules! changes {
+    ($($element:ty: $own:ident $grow:ident $expect:ident $roomy:ident,)*) => {
+        $(
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $expect(list: Option<List<$element>>, more: i64) -> Option<List<$element>> {
+                list.map(|list| list.expect(more))
+            }
+
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $roomy(room: i64) -> List<$element> {
+                List::roomy(room)
+            }
+
+            #[cold]
+            #[inline(never)]
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $own(mut list: List<$element>) -> List<$element> {
+                list.own();
+
+                list
+            }
+
+            #[cold]
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $grow(list: List<$element>) -> List<$element> {
+                list.with_room()
+            }
+        )*
+    };
+}
+
+changes! {
+    i64: sharp_list_own_words sharp_list_grow_words sharp_list_expect_words sharp_list_roomy_words,
+    bool: sharp_list_own_bytes sharp_list_grow_bytes sharp_list_expect_bytes sharp_list_roomy_bytes,
+    u8: sharp_list_own_small sharp_list_grow_small sharp_list_expect_small sharp_list_roomy_small,
+    i32: sharp_list_own_halves sharp_list_grow_halves sharp_list_expect_halves sharp_list_roomy_halves,
+    Reference: sharp_list_own_references sharp_list_grow_references
+        sharp_list_expect_references sharp_list_roomy_references,
+    Held: sharp_list_own_mixed sharp_list_grow_mixed sharp_list_expect_mixed sharp_list_roomy_mixed,
+}
+
+/// How two objects of a class with `==` are compared as keys: the class's `==` and `hash()`, spec section 19, as
+/// functions the runtime calls.
+pub struct Keying {
+    pub equals: unsafe extern "C" fn(NonNull<Header>, NonNull<Header>) -> u8,
+    pub hash: unsafe extern "C" fn(NonNull<Header>) -> i64,
+}
+
+/// Whether the two objects are equal as values of an interface: one object, or two of one class whose `==` says so.
+/// The `==` leaves what it throws for the code that asked.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_add_word(list: &mut List<i64>, value: i64) {
-    list.add(value);
+pub extern "C" fn sharp_object_equals(one: ManuallyDrop<Reference>, two: ManuallyDrop<Reference>) -> bool {
+    one.same_key(&two)
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_add_byte(list: &mut List<bool>, value: bool) {
-    list.add(value);
+/// What a reader of PHP arrays does with a key that is an object: only a `Map` or a `Set` of a PHP# program holds one,
+/// and the checker gives none of those readers one.
+#[cold]
+pub(crate) fn no_object_key() -> ! {
+    unreachable!("a key that is an object is held by a `Map` or a `Set` of the program alone")
 }
 
-/// Adds an object to the list the slot holds, which becomes its holder.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_add_reference(list: &mut List<Reference>, value: Reference) {
-    list.add(value);
-}
-
-/// Replaces the `int`, or the bits of a `float`, at an index the list the slot holds has.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_set_word(list: &mut List<i64>, index: usize, value: i64) {
-    list.set(index, value);
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_set_byte(list: &mut List<bool>, index: usize, value: bool) {
-    list.set(index, value);
-}
-
-/// Replaces an object at an index the list the slot holds has, which becomes the holder of the new one.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_set_reference(list: &mut List<Reference>, index: usize, value: Reference) {
-    list.set(index, value);
-}
-
-/// A key of a `Map`, or an element of a `Set`: a `string` by its bytes, and any other by its one word.
+/// A key of a `Map`, or an element of a `Set`: a `string` by its bytes, an object of a class with `==` by that and its
+/// `hash()`, and any other by its one word.
 #[derive(Debug, Clone)]
 pub enum Key {
     Word(i64),
     Text(Text),
+    Object(Reference),
 }
 
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Key::Word(left), Key::Word(right)) => left == right,
-            (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0 || **left == **right,
+            (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0 || left.same(right),
+            (Key::Object(left), Key::Object(right)) => left.same_key(right),
             _ => false,
         }
     }
@@ -990,6 +1709,7 @@ impl std::hash::Hash for Key {
         match self {
             Key::Word(word) => word.hash(state),
             Key::Text(text) => (**text).hash(state),
+            Key::Object(object) => object.key_hash().hash(state),
         }
     }
 }
@@ -1022,6 +1742,10 @@ const _: () = assert!(size_of::<Entry>() == 32, "an entry is as large as PHP's")
 
 /// The bit of an entry's mark that says its key is a `string`.
 const TEXT_KEY: u32 = 1 << 31;
+
+/// The bit of an entry's mark that says its key is an object compared by its class's `==`, set where [`TEXT_KEY`] is
+/// not.
+const OBJECT_KEY: u32 = 1 << 30;
 
 /// The `next` of an entry that was removed, whose place stays until the table makes room again.
 const GONE: u32 = u32::MAX - 1;
@@ -1066,9 +1790,20 @@ impl Entry {
 
                 (text.0.0.as_ptr() as u64, mark)
             }
+            Key::Object(object) => {
+                let object = ManuallyDrop::new(object);
+
+                (object.0.as_ptr() as u64, hash as u32)
+            }
         };
 
         Self { value, word, mark, next }
+    }
+
+    /// Whether the entry's key is an object, which the entry holds.
+    #[inline]
+    fn holds_object(&self) -> bool {
+        self.mark != 0 && self.mark & TEXT_KEY == 0
     }
 
     /// The place an entry that was removed leaves.
@@ -1084,7 +1819,8 @@ impl Entry {
     #[inline]
     fn key(&self) -> KeyRef<'_> {
         let key = match NonNull::new(self.word as *mut Header) {
-            Some(object) if self.mark != 0 => Key::Text(Text(Reference(object))),
+            Some(object) if self.mark & TEXT_KEY != 0 => Key::Text(Text(Reference(object))),
+            Some(object) if self.mark != 0 => Key::Object(Reference(object)),
             _ => Key::Word(self.word.cast_signed()),
         };
 
@@ -1096,7 +1832,7 @@ impl Entry {
         (!self.is_gone()).then(|| (self.key(), &self.value))
     }
 
-    /// What picks the entry's chain, whose low bits are those of its key's hash.
+    /// What picks the entry's chain: its key's [`Entries::hash`].
     #[inline]
     fn chained(&self) -> u64 {
         if self.mark == 0 { self.word } else { u64::from(self.mark) }
@@ -1110,7 +1846,10 @@ impl Entry {
             Key::Text(text) => {
                 self.mark == ((hash as u32) | TEXT_KEY)
                     && (self.word == text.0.0.as_ptr() as u64
-                        || matches!(&*self.key(), Key::Text(held) if **held == **text))
+                        || matches!(&*self.key(), Key::Text(held) if held.same(text)))
+            }
+            Key::Object(object) => {
+                self.mark == hash as u32 && matches!(&*self.key(), Key::Object(held) if held.same_key(object))
             }
         }
     }
@@ -1148,8 +1887,8 @@ struct Entries {
     /// How many entries there are, which compiled code reads.
     length: usize,
     listed: Elements<Entry>,
-    /// The place in `listed` of the first entry of each chain of hashes that end the same way, a power of two of them,
-    /// and none until the first entry.
+    /// The place in `listed` of the first entry of each chain, a power of two of them, and none until the first
+    /// entry.
     heads: Vec<u32>,
     /// Whether each value is a counted object, or the null of a `T?` of one.
     counted: bool,
@@ -1167,23 +1906,54 @@ pub const KEYED: Layout = Layout {
         offset_of!(Object<Entries>, header.holders),
         offset_of!(Object<Entries>, header.table),
         offset_of!(Object<Entries>, body.length),
+        offset_of!(Object<Entries>, body.listed.start),
+        offset_of!(Object<Entries>, body.listed.length),
     ],
     size: None,
 };
 
+pub const ENTRY: Layout = Layout {
+    name: "Map's entry",
+    offsets: &[offset_of!(Entry, value), offset_of!(Entry, word), offset_of!(Entry, mark), offset_of!(Entry, next)],
+    size: Some(size_of::<Entry>()),
+};
+
+/// The chain of `chains`, none or a power of two of them past one, that a hash is in: the top bits of its product with
+/// 2^64 divided by the golden ratio, which every bit of the hash reaches. It is Fibonacci hashing, as the Linux kernel's
+/// `hash_64` does it.
+#[inline]
+fn chain_of(hash: u64, chains: usize) -> usize {
+    hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(chains.leading_zeros() + 1) as usize
+}
+
+/// How many chains a table with room for as many entries has. In a large one each chain start is read from far away, so
+/// it has two for each entry, and few chains are longer than one.
+#[inline]
+const fn heads_of(room: usize) -> usize {
+    if room < 64 { room } else { room * 2 }
+}
+
+/// How many entries a table with as many chains has room for.
+#[inline]
+const fn room_of(heads: usize) -> usize {
+    if heads < 128 { heads } else { heads / 2 }
+}
+
 impl Entries {
+    /// What an entry keeps of its key's hash: an int as it is, and a `string`'s as its mark.
     #[inline]
     fn hash(key: &Key) -> u64 {
         match key {
             Key::Word(word) => word.cast_unsigned(),
-            Key::Text(text) => text.key_hash(),
+            Key::Text(text) => u64::from(text.key_hash() as u32 | TEXT_KEY),
+            Key::Object(object) => u64::from(object.key_hash() as u32 & (OBJECT_KEY - 1) | OBJECT_KEY),
         }
     }
 
     /// The chain a hash is in, when the table has any.
     #[inline]
     fn chain(&self, hash: u64) -> usize {
-        hash as usize & self.heads.len().wrapping_sub(1)
+        chain_of(hash, self.heads.len())
     }
 
     #[inline]
@@ -1217,7 +1987,7 @@ impl Entries {
         if let Key::Word(word) = key {
             self.next = self.next.max(word.saturating_add(1));
         }
-        if self.listed.len() == self.heads.len() {
+        if self.listed.len() == room_of(self.heads.len()) {
             self.make_room();
         }
         let chain = self.chain(hash);
@@ -1238,15 +2008,15 @@ impl Entries {
             self.cursor = passed.filter(|entry| !entry.is_gone()).count();
             self.listed.change(|listed| listed.retain(|entry| !entry.is_gone()));
         } else {
-            let room = (self.heads.len() * 2).max(LEAST);
-            self.heads.resize(room, END);
+            let room = (room_of(self.heads.len()) * 2).max(LEAST);
+            self.heads.resize(heads_of(room), END);
             self.listed.change(|listed| listed.reserve_exact(room - listed.len()));
         }
         self.heads.fill(END);
-        let mask = self.heads.len() - 1;
+        let chains = self.heads.len();
         for (place, entry) in self.listed.iter_mut().enumerate() {
             if !entry.is_gone() {
-                let head = &mut self.heads[entry.chained() as usize & mask];
+                let head = &mut self.heads[chain_of(entry.chained(), chains)];
                 entry.next = std::mem::replace(head, place as u32);
             }
         }
@@ -1301,9 +2071,15 @@ unsafe extern "C" fn visit_entries(object: NonNull<Header>, each: Each, context:
     // SAFETY: only a `Map` or a `Set` has this visit in its table, and only the collector reads it now.
     let entries = unsafe { &mut object.cast::<Object<Entries>>().as_mut().body };
     let (counted, mixed) = (entries.counted, entries.mixed);
-    for entry in entries.listed.iter_mut().filter(|entry| !entry.is_gone() && counts(counted, mixed, entry.value)) {
-        // SAFETY: the first word of a counted value's slot is its object or null.
-        unsafe { each(entry.value.as_mut_ptr().cast::<*mut Header>(), context) };
+    for entry in entries.listed.iter_mut().filter(|entry| !entry.is_gone()) {
+        if counts(counted, mixed, entry.value) {
+            // SAFETY: the first word of a counted value's slot is its object or null.
+            unsafe { each(entry.value.as_mut_ptr().cast::<*mut Header>(), context) };
+        }
+        if entry.holds_object() {
+            // SAFETY: the word of an entry keyed by an object is that object.
+            unsafe { each(std::ptr::from_mut(&mut entry.word).cast::<*mut Header>(), context) };
+        }
     }
 }
 
@@ -1373,10 +2149,13 @@ fn release(value: Slot) {
     drop(ManuallyDrop::into_inner(held(value)));
 }
 
+/// The highest number any object of the process has taken, so no two objects that live at once share one.
+#[unsafe(export_name = "sharp_handles_last")]
+static LAST_HANDLE: AtomicU32 = AtomicU32::new(0);
+
 /// This thread's numbers of its objects, as `handles.c` lays them out and compiled code reads them.
 #[repr(C)]
 struct Handles {
-    last: u32,
     count: u32,
     room: u32,
     back: *mut u32,
@@ -1384,22 +2163,76 @@ struct Handles {
 
 pub const HANDLES: Layout = Layout {
     name: "handles",
-    offsets: &[
-        offset_of!(Handles, last),
-        offset_of!(Handles, count),
-        offset_of!(Handles, room),
-        offset_of!(Handles, back),
-    ],
+    offsets: &[offset_of!(Handles, count), offset_of!(Handles, room), offset_of!(Handles, back)],
     size: Some(size_of::<Handles>()),
 };
 
 unsafe extern "C" {
     safe fn sharp_handles_here() -> *mut Handles;
-    safe fn sharp_handles_grow();
+    safe fn sharp_handles_grow_list(list: *mut Handles);
+}
+
+/// This thread's own list of object numbers.
+pub(crate) fn handles_here() -> *mut c_void {
+    sharp_handles_here().cast()
+}
+
+/// Runs `with` on the list this thread takes object numbers from: its own, or the one the threads of a `parallel()`
+/// share, one thread at a time.
+fn with_handles<T>(with: impl FnOnce(*mut Handles) -> T) -> T {
+    static SHARED_LIST: Mutex<()> = Mutex::new(());
+
+    let Some(list) = parallel::numbers() else {
+        return with(sharp_handles_here());
+    };
+    let _one = SHARED_LIST.lock().unwrap_or_else(PoisonError::into_inner);
+
+    with(list.cast())
+}
+
+/// A number for a new object, which compiled code asks for while a `parallel()` runs.
+#[unsafe(export_name = "sharp_number_take")]
+#[must_use]
+pub extern "C" fn take_handle() -> u32 {
+    with_handles(|list| {
+        // SAFETY: no other reference to the list lives.
+        let handles = unsafe { &mut *list };
+        if handles.count == 0 {
+            LAST_HANDLE.fetch_add(1, Ordering::Relaxed) + 1
+        } else {
+            handles.count -= 1;
+            // SAFETY: `back` holds `count` numbers that were given.
+            let slot = unsafe { handles.back.add(handles.count as usize) };
+            // SAFETY: the slot holds the number.
+            unsafe { slot.read() }
+        }
+    })
+}
+
+/// Gives the number of a freed object back, which compiled code asks for while a `parallel()` runs.
+#[unsafe(export_name = "sharp_number_give")]
+pub extern "C" fn give_handle(handle: u32) {
+    with_handles(|list| {
+        // SAFETY: no other reference to the list lives.
+        let handles = unsafe { &*list };
+        if handles.count == handles.room {
+            sharp_handles_grow_list(list);
+        }
+        // SAFETY: as above, and `grow`, which writes the list, has returned.
+        let handles = unsafe { &mut *list };
+        // SAFETY: `back` has room for one more than it holds.
+        let slot = unsafe { handles.back.add(handles.count as usize) };
+        // SAFETY: the slot is inside `back`.
+        unsafe { slot.write(handle) };
+        handles.count += 1;
+    });
 }
 
 /// The flag of a numbered object that a `WeakMap` holds as a key, which compiled code reads as any flag at all.
 const WATCHED: u32 = 1;
+
+/// The flag of a numbered object whose `__destruct` has yet to run.
+const ARMED: u32 = 2;
 
 /// The word of a numbered object, right after its header: PHP's number of it, or 0 before it takes one, then its flags.
 #[repr(C)]
@@ -1410,50 +2243,33 @@ struct Number {
 
 impl Number {
     fn take() -> Self {
-        // SAFETY: the list is this thread's own, and no other reference to it lives.
-        let handles = unsafe { &mut *sharp_handles_here() };
-        let handle = if handles.count == 0 {
-            handles.last += 1;
-
-            handles.last
-        } else {
-            handles.count -= 1;
-            // SAFETY: `back` holds `count` numbers that were given.
-            let slot = unsafe { handles.back.add(handles.count as usize) };
-            // SAFETY: the slot holds the number.
-            unsafe { slot.read() }
-        };
-
-        Self { handle: Cell::new(handle), flags: Cell::new(0) }
+        Self { handle: Cell::new(take_handle()), flags: Cell::new(0) }
     }
 
     const fn none() -> Self {
         Self { handle: Cell::new(0), flags: Cell::new(0) }
     }
 
+    /// Has the maps and the weak references that name the object let go of it, which PHP does before the object drops
+    /// what it holds, so no `__destruct` that drop runs can reach it.
+    fn forget(&self) {
+        let (handle, flags) = (self.handle.get(), self.flags.get());
+        if handle != 0 && flags & WATCHED != 0 {
+            self.flags.set(flags & !WATCHED);
+            crate::classes::weak_map::sharp_weak_freed(handle);
+        }
+    }
+
     /// Gives the number back, once the object dropped what it held, so an object it alone held gives its own first, as
     /// PHP frees one.
     fn give(&self) {
+        self.forget();
         let handle = self.handle.replace(0);
         if handle == 0 {
             return;
         }
-        if self.flags.replace(0) & WATCHED != 0 {
-            crate::classes::weak_map::sharp_weak_freed(handle);
-        }
-        let list = sharp_handles_here();
-        // SAFETY: the list is this thread's own, and no other reference to it lives.
-        let handles = unsafe { &*list };
-        if handles.count == handles.room {
-            sharp_handles_grow();
-        }
-        // SAFETY: as above, and `grow`, which writes the list, has returned.
-        let handles = unsafe { &mut *list };
-        // SAFETY: `back` has room for one more than it holds.
-        let slot = unsafe { handles.back.add(handles.count as usize) };
-        // SAFETY: the slot is inside `back`.
-        unsafe { slot.write(handle) };
-        handles.count += 1;
+        self.flags.set(0);
+        give_handle(handle);
     }
 }
 
@@ -1468,11 +2284,34 @@ struct Fields {
 }
 
 /// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table =
-    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static DYNAMIC: Table = Table {
+    free: free_fields,
+    visit: Some(visit_fields),
+    numbered: 1,
+    json: None,
+    keyed: None,
+    value: 0,
+    shared: free_fields,
+};
 
-static FIELDS: Table =
-    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static FIELDS: Table = Table {
+    free: free_fields,
+    visit: Some(visit_fields),
+    numbered: 1,
+    json: None,
+    keyed: None,
+    value: 0,
+    shared: free_fields,
+};
+
+/// Frees an object of `Fields` that has no holder, unless its `__destruct` gives it one.
+unsafe extern "C" fn free_fields(object: NonNull<Header>) {
+    // SAFETY: the object is live, and this is what frees it.
+    if !unsafe { crate::destructors::destruct(object) } {
+        // SAFETY: only an object of `Fields` has this free in its table.
+        unsafe { Object::<Fields>::free(object) };
+    }
+}
 
 /// Visits each field that holds a counted value.
 unsafe extern "C" fn visit_fields(object: NonNull<Header>, each: Each, context: *mut c_void) {
@@ -1490,6 +2329,7 @@ impl Body for Fields {
 
 impl Drop for Fields {
     fn drop(&mut self) {
+        self.number.forget();
         for value in self.values.iter().map(Cell::get).filter(|value| counts(false, true, *value)) {
             release(value);
         }
@@ -1524,7 +2364,15 @@ impl Drop for Own {
     }
 }
 
-static OWN: Table = Table { free: Object::<Own>::free, visit: Some(visit_own), numbered: 1, json: None, value: 0 };
+static OWN: Table = Table {
+    free: Object::<Own>::free,
+    visit: Some(visit_own),
+    numbered: 1,
+    json: None,
+    keyed: None,
+    value: 0,
+    shared: Object::<Own>::free,
+};
 
 unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mut c_void) {
     // SAFETY: only an object of `Own` has this visit in its table, and only the collector reads it now.
@@ -1545,6 +2393,10 @@ unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mu
 ///
 /// `object` is live, and nothing else reads it now.
 pub(crate) unsafe fn closing(object: NonNull<Header>) -> Option<Reference> {
+    let held = std::mem::ManuallyDrop::new(Reference(object));
+    if held.armed() {
+        return Some(Reference::clone(&held));
+    }
     // SAFETY: the caller's contract above.
     let table = unsafe { &object.as_ref().table };
     if !std::ptr::eq(table.get(), &raw const OWN) {
@@ -1565,7 +2417,7 @@ impl Reference {
     /// A new object that keeps `kept`. `declared` is what the table of names knows its class by.
     #[must_use]
     pub fn keeping(declared: u32, kept: Box<dyn Kept>) -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&OWN) };
+        let header = Header::of(&OWN);
         let body = Own { number: Number::take(), declared, kept: Cell::new(Some(kept)) };
         let object = Object { header, body };
 
@@ -1585,7 +2437,10 @@ impl Reference {
 
     /// Runs what `keeping`'s object has to run before it is freed.
     pub(crate) fn close(&self) {
-        if let Some(cell) = self.kept()
+        if self.armed() {
+            // SAFETY: this holder keeps the object live.
+            unsafe { crate::destructors::destruct(self.0) };
+        } else if let Some(cell) = self.kept()
             && let Some(mut kept) = cell.take()
         {
             kept.close();
@@ -1596,7 +2451,7 @@ impl Reference {
     /// A new object of the class, whose fields are null. `declared` is what the table of names knows the class by.
     #[must_use]
     pub fn instance(class: u32, declared: u32, fields: usize) -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&FIELDS) };
+        let header = Header::of(&FIELDS);
         let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
         // The class no program has, `u32::MAX`, marks an unset variable, which is no object of PHP's.
         let number = if class == u32::MAX { Number::none() } else { Number::take() };
@@ -1607,7 +2462,7 @@ impl Reference {
 
     /// A new object that holds the properties the program gives it.
     pub(crate) fn dynamic() -> Self {
-        let header = Header { holders: Cell::new(1), table: Cell::new(&DYNAMIC) };
+        let header = Header::of(&DYNAMIC);
         let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
         let object = Object { header, body: Fields { number: Number::take(), class: 0, declared: 0, values } };
 
@@ -1689,6 +2544,23 @@ impl Reference {
         Some(Mixed::clone(&crate::mixed::borrowed(&slot)))
     }
 
+    /// Whether the field of an object `instance` made has been written.
+    #[must_use]
+    pub fn field_is_written(&self, at: usize) -> Option<bool> {
+        let held = self.fields()?.values.get(at)?.get();
+
+        Some(crate::names::Words::from_slot(held).is_written())
+    }
+
+    /// Leaves the field holding nothing, which reads as null and no listing of the object's properties gives.
+    #[must_use]
+    pub fn unwrite_field(&self, at: usize) -> Option<()> {
+        self.set_field(at, Mixed::Null)?;
+        self.fields()?.values.get(at)?.set(crate::names::Words::unwritten().into_slot());
+
+        Some(())
+    }
+
     /// Writes the field of an object `instance` made, which every holder of the object reads from now on.
     #[must_use]
     pub fn set_field(&self, at: usize, value: Mixed) -> Option<()> {
@@ -1707,6 +2579,11 @@ impl Reference {
 pub struct Keyed(Reference);
 
 impl Keyed {
+    /// The table as a `List` of counted values holds it.
+    pub(crate) fn into_reference(self) -> Reference {
+        self.0
+    }
+
     #[must_use]
     pub fn new(counted: bool) -> Self {
         Self(Reference::new(Entries {
@@ -1837,7 +2714,16 @@ impl Keyed {
                 ManuallyDrop::into_inner(held(*value)).map(|value| (name.clone(), Text(value)))
             }
             Key::Word(_) => None,
+            Key::Object(_) => None,
         })
+    }
+
+    /// The value of the key in a `Map<string, string>`, held once more.
+    pub(crate) fn string(&self, key: &Key) -> Option<Text> {
+        let value = *self.find(key)?;
+        retain(value);
+
+        ManuallyDrop::into_inner(held(value)).map(Text)
     }
 
     /// The entries, in the order they were added.
@@ -1851,7 +2737,7 @@ impl Keyed {
             let table = self.own();
             debug_assert!(table.listed.is_empty(), "only an empty table has no chain to build again");
             let room = entries.next_power_of_two().max(LEAST);
-            table.heads = vec![END; room];
+            table.heads = vec![END; heads_of(room)];
             table.listed.change(|listed| listed.reserve_exact(room));
         }
     }
@@ -1871,7 +2757,7 @@ impl Keyed {
         let table = self.own();
         debug_assert!(table.listed.is_empty(), "only an empty table is filled");
         let room = entries.len().next_power_of_two().max(LEAST);
-        table.heads = vec![END; room];
+        table.heads = vec![END; heads_of(room)];
         table.listed.change(|listed| listed.reserve_exact(room));
         for (key, value) in entries {
             // Past the tag of a `string` come an array and an object.
@@ -1896,11 +2782,18 @@ impl Keyed {
         self.0.colour_as(&ENTRIES);
     }
 
+    /// Gives up a key and a value the table was to hold, and holds neither.
+    fn discard(&self, key: Key, value: Slot) {
+        let entries = self.entries();
+        let mut gone = if entries.mixed { Self::of_mixed() } else { Self::new(entries.counted) };
+        gone.put(key, value);
+    }
+
     /// Adds or replaces the key's value, and gives whether the key is new.
     pub fn put(&mut self, key: Key, value: Slot) -> bool {
         let entries = self.own();
         // Past the tag of a `string` come an array and an object.
-        let cyclic = entries.mixed && value[1] > COUNTED_TAG;
+        let cyclic = entries.mixed && value[1] > COUNTED_TAG || matches!(key, Key::Object(_));
         let new = entries.put(key, value);
         if cyclic {
             self.0.colour_as(&ENTRIES);
@@ -1926,15 +2819,31 @@ pub(crate) fn name_key(name: &Text) -> ManuallyDrop<Key> {
     ManuallyDrop::new(Key::Text(unsafe { std::ptr::read(name) }))
 }
 
-/// The key compiled code passes as one word, which `text` says is a `string`'s pointer. The caller stays its holder.
-fn borrowed(text: bool, word: i64) -> ManuallyDrop<Key> {
-    ManuallyDrop::new(owned(text, word))
+/// What the word compiled code passes as a key is, where it is no number: a `string`'s pointer, or an object's.
+const TEXT: u8 = 1;
+const OBJECT: u8 = 2;
+
+/// The key compiled code passes as one word, which `kind` says what it is of. The caller stays its holder.
+fn borrowed(kind: u8, word: i64) -> ManuallyDrop<Key> {
+    ManuallyDrop::new(owned(kind, word))
 }
 
 /// The key compiled code passes as one word, whose holder the table becomes.
-fn owned(text: bool, word: i64) -> Key {
+fn owned(kind: u8, word: i64) -> Key {
     match NonNull::new(word as *mut Header) {
-        Some(object) if text => Key::Text(Text(Reference(object))),
+        Some(object) if kind == TEXT => Key::Text(Text(Reference(object))),
+        Some(object) if kind == OBJECT => {
+            let object = Reference(object);
+            // An enum's case is its one object, and so its own word.
+            match object.header().table.get().keyed {
+                Some(_) => Key::Object(object),
+                None => {
+                    std::mem::forget(object);
+
+                    Key::Word(word)
+                }
+            }
+        }
         _ => Key::Word(word),
     }
 }
@@ -1955,6 +2864,22 @@ unsafe fn slot(values: *const Slot, index: usize) -> Slot {
     unsafe { value.read() }
 }
 
+/// The text that stands for a `Set` where it is a key: its elements in order, each with where it ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_set_key(set: ManuallyDrop<Keyed>) -> Text {
+    let mut elements: Vec<Vec<u8>> = set
+        .iter()
+        .map(|(key, _)| match &*key {
+            Key::Word(word) => format!("{word};").into_bytes(),
+            Key::Text(text) => [format!("{}:", text.len()).as_bytes(), &**text].concat(),
+            Key::Object(_) => no_object_key(),
+        })
+        .collect();
+    elements.sort_unstable();
+
+    Text::new(elements.concat())
+}
+
 /// The `Map` or the `Set` of the `count` entries at `keys` and `values`, whose holder it becomes.
 ///
 /// # Safety
@@ -1965,7 +2890,7 @@ pub unsafe extern "C" fn sharp_table_new(
     keys: *const i64,
     values: *const Slot,
     count: usize,
-    text: bool,
+    kind: u8,
     values_are: u8,
 ) -> Keyed {
     // 0 for values with no holder to count, 1 for counted ones, 2 for values of any type.
@@ -1977,7 +2902,34 @@ pub unsafe extern "C" fn sharp_table_new(
         let key = unsafe { key.read() };
         // SAFETY: the caller's contract above.
         let value = unsafe { slot(values, index) };
-        table.put(owned(text, key), value);
+        table.put(owned(kind, key), value);
+    }
+
+    table
+}
+
+/// The `Map` of the `count` entries at `keys` and `values`, whose holder it becomes, each key an `int` or a `string`
+/// held as a value of any type.
+///
+/// # Safety
+///
+/// `keys` points at `count` values of any type, and `values` at `count` slots.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_table_new_any_keyed(
+    keys: *const Slot,
+    values: *const Slot,
+    count: usize,
+    values_are: u8,
+) -> Keyed {
+    let mut table = if values_are == 2 { Keyed::of_mixed() } else { Keyed::new(values_are == 1) };
+    for index in 0..count {
+        // SAFETY: the caller's contract above.
+        let key = unsafe { keys.add(index) };
+        // SAFETY: the key is there to read.
+        let [word, tag] = unsafe { key.read() };
+        // SAFETY: the caller's contract above.
+        let value = unsafe { slot(values, index) };
+        table.put(owned(u8::from(tag == crate::mixed::STRING), word.cast_signed()), value);
     }
 
     table
@@ -1985,26 +2937,63 @@ pub unsafe extern "C" fn sharp_table_new(
 
 /// The slot of the key's value, or null when the table has no such key.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, text: bool) -> *const Slot {
-    table.find(&borrowed(text, key)).map_or(std::ptr::null(), std::ptr::from_ref)
+pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, kind: u8) -> *const Slot {
+    table.find(&borrowed(kind, key)).map_or(std::ptr::null(), std::ptr::from_ref)
 }
 
-/// Adds or replaces a key of the table the slot holds, which takes the key and the value.
-///
-/// # Safety
-///
-/// `value` points at a slot, or is null for a `Set`.
+/// [`sharp_table_find`] of an `int`, in a table that has no other keys.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, text: bool, value: *const Slot) -> bool {
-    // SAFETY: the caller's contract above.
-    let value = unsafe { slot(value, 0) };
+pub extern "C" fn sharp_table_find_int(table: ManuallyDrop<Keyed>, key: i64) -> *const Slot {
+    let entries = table.entries();
+    let mut place = entries.heads.get(entries.chain(key.cast_unsigned())).copied().unwrap_or(END);
+    while let Some(entry) = entries.listed.get(place as usize) {
+        if entry.word == key.cast_unsigned() {
+            return &raw const entry.value;
+        }
+        place = entry.next;
+    }
 
-    table.put(owned(text, key), value)
+    std::ptr::null()
+}
+
+/// [`sharp_table_find`] of a `string`, in a table that has no other keys.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_find_text(table: ManuallyDrop<Keyed>, key: ManuallyDrop<Text>) -> *const Slot {
+    let mark = key.key_hash() as u32 | TEXT_KEY;
+    let entries = table.entries();
+    let mut place = entries.heads.get(entries.chain(u64::from(mark))).copied().unwrap_or(END);
+    while let Some(entry) = entries.listed.get(place as usize) {
+        if entry.mark == mark
+            && (entry.word == key.0.0.as_ptr() as u64 || matches!(&*entry.key(), Key::Text(held) if held.same(&key)))
+        {
+            return &raw const entry.value;
+        }
+        place = entry.next;
+    }
+
+    std::ptr::null()
+}
+
+/// Adds or replaces a key of the table the slot holds, which takes the key and the two words of the value, none of a
+/// `Set`'s.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, kind: u8, first: u64, second: u64) -> bool {
+    let value = [first, second];
+    let key = owned(kind, key);
+    if matches!(key, Key::Object(_)) {
+        let _ = table.find(&key);
+        if crate::throw::pending() {
+            table.discard(key, value);
+
+            return false;
+        }
+    }
+    table.put(key, value)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_remove(table: &mut Keyed, key: i64, text: bool) -> bool {
-    table.remove(&borrowed(text, key))
+pub extern "C" fn sharp_table_remove(table: &mut Keyed, key: i64, kind: u8) -> bool {
+    table.remove(&borrowed(kind, key))
 }
 
 #[unsafe(no_mangle)]
@@ -2014,11 +3003,12 @@ pub extern "C" fn sharp_table_clear(table: &mut Keyed) {
 
 /// The `List` of the keys, in the order they were added.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Reference {
-    if text {
+pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, kind: u8) -> Reference {
+    if kind == TEXT {
         let keys = table.iter().filter_map(|(key, _)| match &*key {
             Key::Text(text) => Some(text.0.clone()),
             Key::Word(_) => None,
+            Key::Object(_) => None,
         });
 
         return List::new(keys.collect::<Vec<_>>()).0;
@@ -2026,8 +3016,24 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
     let keys = table.iter().filter_map(|(key, _)| match &*key {
         Key::Word(word) => Some(*word),
         Key::Text(_) => None,
+        Key::Object(object) => Some(ManuallyDrop::new(object.clone()).0.as_ptr() as i64),
     });
     // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
+    List::new(keys.collect::<Vec<_>>()).0
+}
+
+/// The `List` of the keys of a `Map` whose keys are of both kinds, each as a value of any type, in the order they were
+/// added.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_any_keys(table: ManuallyDrop<Keyed>) -> Reference {
+    let keys = table.iter().map(|(key, _)| {
+        Held(match &*key {
+            Key::Word(word) => Mixed::Int(*word).into_slot(),
+            Key::Text(text) => Mixed::String(text.clone()).into_slot(),
+            Key::Object(object) => Mixed::Object(object.clone()).into_slot(),
+        })
+    });
+
     List::new(keys.collect::<Vec<_>>()).0
 }
 
@@ -2094,6 +3100,7 @@ pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) ->
 }
 
 /// The message of a read or a write of a `List` at an index it does not have.
+#[cold]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_undefined_key(index: i64) -> Text {
     Text::new(format!("Undefined array key {index}").into_bytes())
@@ -2176,5 +3183,137 @@ impl<A: 'static, R: 'static> Closure<A, R> {
 impl<A, R> Clone for Closure<A, R> {
     fn clone(&self) -> Self {
         Self(self.0.clone(), PhantomData)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    use super::END;
+    use super::Elements;
+    use super::Entries;
+    use super::Key;
+    use super::Keyed;
+    use super::List;
+
+    #[test]
+    fn keys_that_end_alike_stand_in_short_chains_in_the_order_they_were_added() {
+        let keys: Vec<i64> = (0..4000).flat_map(|a| (0..40).map(move |b| a * 4096 + b)).collect();
+        let mut table = Keyed::new(false);
+        for &key in &keys {
+            table.put(Key::Word(key), [0; 2]);
+        }
+        let entries = table.entries();
+        let steps: usize = keys
+            .iter()
+            .map(|&key| {
+                let (key, hash) = (Key::Word(key), Entries::hash(&Key::Word(key)));
+                let mut place = entries.heads[entries.chain(hash)];
+                let mut steps = 1;
+                while !entries.listed[place as usize].is(hash, &key) {
+                    place = entries.listed[place as usize].next;
+                    assert_ne!(place, END);
+                    steps += 1;
+                }
+
+                steps
+            })
+            .sum();
+        assert!(steps <= keys.len() * 4, "{steps} steps to read {} keys", keys.len());
+        assert!(table.iter().map(|(key, _)| if let Key::Word(word) = *key { word } else { -1 }).eq(keys));
+    }
+
+    #[test]
+    fn a_list_changes_at_both_ends_as_a_deque_does() {
+        let held: Vec<Rc<usize>> = (0..7).map(Rc::new).collect();
+        for grows in [2, 3, 4] {
+            let (mut list, mut deque) = (Elements::new(Vec::new()), VecDeque::new());
+            let mut seed = 7usize;
+            for _ in 0..20_000 {
+                seed = seed * 16_807 % 0x7FFF_FFFF;
+                let (one, at) = (&held[seed % 7], seed / 64 % (deque.len() + 1));
+                match seed / 8 % 8 {
+                    turn if turn < grows && seed.is_multiple_of(2) => {
+                        list.push(Rc::clone(one));
+                        deque.push_back(one);
+                    }
+                    turn if turn < grows => {
+                        list.insert(0, Rc::clone(one));
+                        deque.push_front(one);
+                    }
+                    4 if at < deque.len() => {
+                        assert_eq!(Some(&list.take(at)), deque.remove(at));
+                    }
+                    5 => {
+                        list.insert(at, Rc::clone(one));
+                        deque.insert(at, one);
+                    }
+                    6 if seed.is_multiple_of(3) => list.change(|elements| elements.shrink_to_fit()),
+                    6 if seed.is_multiple_of(101) => {
+                        let count = (deque.len() - at) / 2;
+                        list.keep(at, count);
+                        deque = deque.range(at..at + count).copied().collect();
+                    }
+                    _ if !deque.is_empty() => assert_eq!(Some(&list.take(0)), deque.pop_front()),
+                    _ => {}
+                }
+                assert!(list.len() == deque.len() && list.capacity() >= list.len());
+            }
+            assert!(list.iter().eq(deque));
+        }
+        assert!(held.iter().all(|one| Rc::strong_count(one) == 1));
+    }
+
+    #[test]
+    fn a_short_list_leaves_its_object_only_as_it_grows() {
+        let held: Vec<Rc<usize>> = (0..7).map(Rc::new).collect();
+        let mut seed = 11usize;
+        for turn in 0..2_000 {
+            let (mut list, mut deque) = (List::with_copies(&held[..turn % 5], turn % 5), VecDeque::new());
+            deque.extend(&held[..turn % 5]);
+            for _ in 0..turn % 40 {
+                seed = seed * 16_807 % 0x7FFF_FFFF;
+                let (one, at) = (&held[seed % 7], seed / 64 % (deque.len() + 1));
+                match seed / 8 % 9 {
+                    0..=2 => {
+                        list.add(Rc::clone(one));
+                        deque.push_back(one);
+                    }
+                    3 => {
+                        list.insert(at, Rc::clone(one));
+                        deque.insert(at, one);
+                    }
+                    4 if at < deque.len() => assert_eq!(Some(&list.take(at)), deque.remove(at)),
+                    5 => {
+                        list = list.ordered((0..deque.len()).rev().collect());
+                        deque = deque.into_iter().rev().collect();
+                    }
+                    6 => {
+                        let count = (deque.len() - at) / 2;
+                        list = list.run(at, count);
+                        deque = deque.range(at..at + count).copied().collect();
+                    }
+                    7 => {
+                        let other = list.clone();
+                        list.add(Rc::clone(one));
+                        assert!(other.iter().eq(deque.iter().copied()));
+                        deque.push_back(one);
+                    }
+                    8 => {
+                        let more = (seed as i64).rem_euclid(9) + 1;
+                        list = if seed.is_multiple_of(2) { list.expect(more) } else { list.with_room() };
+                    }
+                    _ if seed.is_multiple_of(5) => {
+                        list.clear();
+                        deque.clear();
+                    }
+                    _ => {}
+                }
+                assert!(list.iter().eq(deque.iter().copied()));
+            }
+        }
+        assert!(held.iter().all(|one| Rc::strong_count(one) == 1));
     }
 }

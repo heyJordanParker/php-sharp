@@ -1,0 +1,9 @@
+namespace App;
+
+internal enum Colour
+{
+    case White;
+    case Black;
+
+    internal Colour other() => this == Colour.White ? Colour.Black : Colour.White;
+}

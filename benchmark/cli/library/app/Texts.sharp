@@ -1,0 +1,214 @@
+namespace App;
+
+import Sharp.Text.Regex;
+
+internal class Texts
+{
+    private string text(int words)
+    {
+        let text = "";
+        let seed = 1;
+        for (let index = 0; index < words; index++) {
+            seed = seed * 16807 % 2147483647;
+            text += seed % 7 == 0 ? `user${seed % 1000}@example${seed % 10}.com ` : `word${seed % 5000} `;
+        }
+
+        return text;
+    }
+
+    internal int regexMatches()
+    {
+        const pattern = Regex.parse("/^[a-z]+[0-9]+@[a-z0-9]+\\.com$/").unwrap();
+        const words = this.text(20000).split(" ");
+        let found = 0;
+        for (let turn = 0; turn < 10; turn++) {
+            for (const word of words) {
+                if (pattern.matches(word)) {
+                    found++;
+                }
+            }
+        }
+
+        return found;
+    }
+
+    internal int regexAll()
+    {
+        const pattern = Regex.parse("/([a-z]+)([0-9]+)@/").unwrap();
+        const text = this.text(100000);
+        let length = 0;
+        for (const found of pattern.matchAll(text)) {
+            length += (found[2] ?? "").length();
+        }
+
+        return length;
+    }
+
+    internal int regexReplaces()
+    {
+        const pattern = Regex.parse("/[0-9]+/").unwrap();
+
+        return pattern.replace("#", this.text(100000)).length();
+    }
+
+    internal int letters()
+    {
+        let count = 0;
+        const text = this.text(20000);
+        for (const character of text.characters()) {
+            if (character.isLetter()) {
+                count++;
+            } else if (character.isDigit()) {
+                count += 2;
+            } else if (character.isWhitespace()) {
+                count += 3;
+            }
+        }
+
+        return count;
+    }
+
+    internal int splitJoined()
+    {
+        const text = this.text(20000);
+        let length = 0;
+        for (let turn = 0; turn < 20; turn++) {
+            length += text.split(" ").join(", ").length();
+        }
+
+        return length;
+    }
+
+    internal int cases()
+    {
+        const words = this.text(20000).split(" ");
+        let length = 0;
+        for (let turn = 0; turn < 10; turn++) {
+            for (const word of words) {
+                length += word.uppercase().length() + word.uppercase().lowercase().length();
+            }
+        }
+
+        return length;
+    }
+
+    internal int trims()
+    {
+        const words = this.text(20000).split(" ").map((string word) => `  ${word}\n`);
+        let length = 0;
+        for (let turn = 0; turn < 10; turn++) {
+            for (const word of words) {
+                length += word.trim().length();
+            }
+        }
+
+        return length;
+    }
+
+    internal int indexes()
+    {
+        const words = this.text(20000).split(" ");
+        let sum = 0;
+        for (let turn = 0; turn < 10; turn++) {
+            for (const word of words) {
+                sum += word.indexOf("@") ?? 1;
+                if (word.contains("99")) {
+                    sum++;
+                }
+                if (word.startsWith("user") || word.endsWith("7")) {
+                    sum++;
+                }
+            }
+        }
+
+        return sum;
+    }
+
+    internal int substrings()
+    {
+        const words = this.text(20000).split(" ");
+        let length = 0;
+        for (let turn = 0; turn < 10; turn++) {
+            for (const word of words) {
+                if (word.length() > 5) {
+                    length += word.substring(2, 5).length() + word.substring(1).length();
+                }
+            }
+        }
+
+        return length;
+    }
+
+    internal int characters()
+    {
+        const text = this.text(20000);
+        const place = text.indexOf("@") ?? 0;
+        const first = text.substring(0, 1);
+        const at = text.substring(place, place + 1);
+        let count = 0;
+        for (let turn = 0; turn < 10; turn++) {
+            for (const character of text.characters()) {
+                if (character == first || character == at) {
+                    count++;
+                }
+            }
+        }
+
+        return count;
+    }
+
+    internal int replaced()
+    {
+        const text = this.text(20000);
+        let length = 0;
+        for (let turn = 0; turn < 20; turn++) {
+            length += text.replace("word", "w").length();
+        }
+
+        return length;
+    }
+
+    internal int padded()
+    {
+        let length = 0;
+        for (let index = 0; index < 200000; index++) {
+            length += `${index}`.padStart(10, "0").length();
+        }
+
+        return length;
+    }
+
+    internal int csv()
+    {
+        let length = 0;
+        for (let index = 0; index < 50000; index++) {
+            const record = `${index},"a ""quoted"" name",${index * 3},plain,"x, y"`;
+            length += (record.parseCsv().ok() ?? []).count();
+        }
+
+        return length;
+    }
+
+    internal int appended()
+    {
+        let length = 0;
+        for (let turn = 0; turn < 100; turn++) {
+            let text = "";
+            for (let index = 0; index < 10000; index++) {
+                text += "ab";
+                text += "c";
+            }
+            length += text.length();
+        }
+
+        return length;
+    }
+
+    internal int compared()
+    {
+        const words = this.text(50000).split(" ");
+        const sorted = words.sortedBy((string word) => word);
+
+        return sorted[1000].length() + sorted.count();
+    }
+}

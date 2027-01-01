@@ -13,6 +13,10 @@ interface Throwable
     public function getFile(): string;
 
     public function getLine(): int;
+
+    public function getTrace(): array;
+
+    public function getTraceAsString(): string;
 }
 
 class Exception implements Throwable
@@ -22,6 +26,7 @@ class Exception implements Throwable
     protected string $file = '';
     protected int $line = 0;
     private ?Throwable $previous = null;
+    private array $trace = [];
 
     public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null)
     {
@@ -57,6 +62,30 @@ class Exception implements Throwable
     public function getLine(): int
     {
         return $this->line;
+    }
+
+    public function getTrace(): array
+    {
+        return $this->trace;
+    }
+
+    public function getTraceAsString(): string
+    {
+        return __sharpTraceText($this->trace);
+    }
+
+    public function __toString(): string
+    {
+        $text = '';
+        for ($exception = $this; $exception !== null; $exception = $exception->getPrevious()) {
+            $message = $exception->getMessage();
+            $current = get_class($exception) . ($message === '' ? '' : ': ' . $message) . ' in '
+                . $exception->getFile() . ':' . $exception->getLine() . "\nStack trace:\n"
+                . $exception->getTraceAsString();
+            $text = $text === '' ? $current : $current . "\n\nNext " . $text;
+        }
+
+        return $text;
     }
 
     public function __sharpSite(string $file, int $line): void
@@ -126,6 +155,7 @@ class Error implements Throwable
     protected string $file = '';
     protected int $line = 0;
     private ?Throwable $previous = null;
+    private array $trace = [];
 
     public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null)
     {
@@ -163,6 +193,30 @@ class Error implements Throwable
         return $this->line;
     }
 
+    public function getTrace(): array
+    {
+        return $this->trace;
+    }
+
+    public function getTraceAsString(): string
+    {
+        return __sharpTraceText($this->trace);
+    }
+
+    public function __toString(): string
+    {
+        $text = '';
+        for ($exception = $this; $exception !== null; $exception = $exception->getPrevious()) {
+            $message = $exception->getMessage();
+            $current = get_class($exception) . ($message === '' ? '' : ': ' . $message) . ' in '
+                . $exception->getFile() . ':' . $exception->getLine() . "\nStack trace:\n"
+                . $exception->getTraceAsString();
+            $text = $text === '' ? $current : $current . "\n\nNext " . $text;
+        }
+
+        return $text;
+    }
+
     public function __sharpSite(string $file, int $line): void
     {
         $this->file = $file;
@@ -183,6 +237,8 @@ class DivisionByZeroError extends ArithmeticError {}
 class ArgumentCountError extends TypeError {}
 
 class ReflectionException extends Exception {}
+class IntlException extends Exception {}
+class DOMException extends Exception {}
 
 final class FiberError extends Error {}
 
@@ -192,6 +248,15 @@ final class SharpMissing
     public static function of(string $class): void
     {
         throw new Error('Class "' . $class . '" not found');
+    }
+}
+
+// What a call of a method with no body runs.
+final class SharpAbstract
+{
+    public static function of(string $method): void
+    {
+        throw new Error('Cannot call abstract method ' . $method . '()');
     }
 }
 

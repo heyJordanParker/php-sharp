@@ -31,6 +31,15 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
 
         Ok(converted.map_or_else(|failed| refused("iconv", failed, &from, &to), written))
     }),
+    ("iconv_mime_decode(string $string, int $mode=, ?string $encoding=)", |a| {
+        let encoding = iconv_encoding(a, 2);
+        if too_long("iconv_mime_decode", &encoding) {
+            return Ok(Mixed::Bool(false));
+        }
+        let decoded = iconv::iconv_mime_decode(&bytes(at(a, 0)), super::given(a, 1).map_or(0, int), &encoding);
+
+        Ok(decoded.map_or_else(|failed| refused("iconv_mime_decode", failed, b"???", &encoding), written))
+    }),
     ("iconv_strlen(string $string, ?string $encoding=)", |a| {
         let encoding = iconv_encoding(a, 1);
         if too_long("iconv_strlen", &encoding) {
@@ -178,7 +187,7 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
     // A program run from a command line takes no request's input.
     ("mb_http_input(?string $type=)", |a| {
         let Some(kind) = given(a, 0).map(bytes) else {
-            return Ok(Mixed::Bool(false));
+            return Ok(mbstring::mb_http_input().map_or(Mixed::Bool(false), Mixed::text));
         };
         let unlisted = || {
             let why = "mb_http_input(): Argument #1 ($type) must be one of \"G\", \"P\", \"C\", \"S\", \"I\", or \"L\"";
@@ -196,6 +205,21 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
             _ => Err(unlisted()),
         }
     }),
+    (
+        "mb_encode_mimeheader(string $string, ?string $charset=, ?string $transfer_encoding=, string $newline=, \
+         int $indent=)",
+        |a| {
+            let charset = given(a, 1).map(bytes);
+            let transfer = given(a, 2).map_or_else(Vec::new, bytes);
+            let linefeed = a.get(3).map_or_else(|| b"\r\n".to_vec(), bytes);
+            let indent = a.get(4).map_or(0, int);
+            let text = bytes(at(a, 0));
+            let warn = &mut names::warn;
+            let header = mbstring::mb_encode_mimeheader(&text, charset.as_deref(), &transfer, &linefeed, indent, warn);
+
+            header.map(written).map_err(thrown)
+        },
+    ),
     ("mb_decode_mimeheader(string $string)", |a| Ok(written(mbstring::mb_decode_mimeheader(&bytes(at(a, 0)))))),
     ("mb_substitute_character(string|int|null $substitute_character=)", |a| {
         let Some(substitute) = given(a, 0) else {
@@ -335,6 +359,7 @@ fn refused(function: &str, failed: iconv::Failed, from: &[u8], to: &[u8]) -> Mix
         }
         iconv::Failed::Illegal => notice("an illegal character"),
         iconv::Failed::Incomplete => notice("an incomplete multibyte character"),
+        iconv::Failed::Malformed => names::warn(&format!("{function}(): Malformed string")),
     }
 
     Mixed::Bool(false)

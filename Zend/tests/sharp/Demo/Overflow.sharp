@@ -101,60 +101,9 @@ public class Overflow
         return x--;
     }
 
-    public static int incProperty(Cell counter)
-    {
-        counter.value++;
-        return counter.value;
-    }
-
-    public static int decProperty(Cell counter)
-    {
-        return --counter.value;
-    }
-
-    public static int addProperty(Cell counter, int b)
-    {
-        counter.value += b;
-        return counter.value;
-    }
-
     public static int withDefault(int a = Int.MAX + 1)
     {
         return a;
-    }
-
-    public static int incLoose(LooseCounter counter)
-    {
-        counter.value++;
-        return counter.value;
-    }
-
-    public static int addLoose(LooseCounter counter, int b)
-    {
-        counter.value += b;
-        return counter.value;
-    }
-
-    public static int incAfterCall(int a)
-    {
-        let x = a;
-        Probe.touch(x);
-        return ++x;
-    }
-
-    public static int addAfterCall(int a, int b)
-    {
-        let x = a;
-        Probe.touch(x);
-        x += b;
-        return x;
-    }
-
-    public static int sumAfterCall(int a, int b)
-    {
-        let x = a;
-        Probe.touch(x);
-        return x + b;
     }
 
     public static float narrowed(bool small, float half)
@@ -308,27 +257,10 @@ public class Overflow
         return a;
     }
 
-    public static int powProperty(Cell counter, int b)
-    {
-        counter.value **= b;
-        return counter.value;
-    }
-
-    public static int powLoose(LooseCounter counter, int b)
-    {
-        counter.value **= b;
-        return counter.value;
-    }
-
     public static int deadPower(int a, int b)
     {
         let p = a ** b;
         return a;
-    }
-
-    public static int decLoose(LooseCounter counter)
-    {
-        return --counter.value;
     }
 
     public static float floatExponent(int a, float b)

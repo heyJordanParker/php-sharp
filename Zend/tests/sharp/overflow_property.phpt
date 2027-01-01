@@ -39,36 +39,36 @@ function attempt(callable $call): void
 require __DIR__ . '/vendor/autoload.php';
 
 $counter = new Cell(PHP_INT_MAX);
-attempt(fn () => Overflow::incProperty($counter));
+attempt(fn () => CellOverflow::incProperty($counter));
 var_dump($counter->value);
-attempt(fn () => Overflow::decProperty(new Cell(PHP_INT_MIN)));
-attempt(fn () => Overflow::addProperty(new Cell(PHP_INT_MAX), 1));
-attempt(fn () => Overflow::addProperty(new Cell(1), 2));
+attempt(fn () => CellOverflow::decProperty(new Cell(PHP_INT_MIN)));
+attempt(fn () => CellOverflow::addProperty(new Cell(PHP_INT_MAX), 1));
+attempt(fn () => CellOverflow::addProperty(new Cell(1), 2));
 
 $held = new Cell(PHP_INT_MAX);
 $reference = &$held->value;
-attempt(fn () => Overflow::addProperty($held, 1));
-attempt(fn () => Overflow::incProperty($held));
+attempt(fn () => CellOverflow::addProperty($held, 1));
+attempt(fn () => CellOverflow::incProperty($held));
 var_dump($held->value);
 
 $magic = new MagicCounter(PHP_INT_MAX);
-attempt(fn () => Overflow::incProperty($magic));
+attempt(fn () => CellOverflow::incProperty($magic));
 var_dump($magic->value);
-attempt(fn () => Overflow::decProperty(new MagicCounter(PHP_INT_MIN)));
-attempt(fn () => Overflow::addProperty(new MagicCounter(PHP_INT_MAX), 1));
-attempt(fn () => Overflow::addProperty(new MagicCounter(1), 2));
+attempt(fn () => CellOverflow::decProperty(new MagicCounter(PHP_INT_MIN)));
+attempt(fn () => CellOverflow::addProperty(new MagicCounter(PHP_INT_MAX), 1));
+attempt(fn () => CellOverflow::addProperty(new MagicCounter(1), 2));
 ?>
 --EXPECT--
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 106
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 7
 int(9223372036854775807)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 112
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 117
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 13
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 18
 int(3)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 117
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 106
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 18
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 7
 int(9223372036854775807)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 106
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 7
 int(9223372036854775807)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 112
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 117
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 13
+Sharp\OverflowException: Integer overflow in CellOverflow.sharp on line 18
 int(3)

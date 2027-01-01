@@ -1,0 +1,13 @@
+namespace App;
+
+internal abstract class Movement
+{
+    protected Movement(
+        internal string item { get; },
+        internal int amount { get; },
+    ) {}
+
+    internal abstract void apply(Warehouse warehouse);
+
+    internal virtual int worth(int price) => this.amount * price;
+}

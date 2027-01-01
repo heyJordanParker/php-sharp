@@ -37,10 +37,11 @@ pub extern "C" fn sharp_console_begin_line() {
     LINE.set(Some(std::io::stdout().lock()));
 }
 
-/// Writes a newline, and sends the line on.
+/// Writes a newline where the line `breaks`, and sends it on.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_console_end_line() {
-    log(|output| output.write_all(b"\n").and_then(|()| output.flush()));
+pub extern "C" fn sharp_console_end_line(breaks: bool) {
+    let end: &[u8] = if breaks { b"\n" } else { b"" };
+    log(|output| output.write_all(end).and_then(|()| output.flush()));
     LINE.take();
 }
 
@@ -63,6 +64,22 @@ pub fn begin_page() {
 #[must_use]
 pub fn take_page() -> Vec<u8> {
     PAGE.take().unwrap_or_default()
+}
+
+/// What PHP has written for one request: its response and its open output buffers.
+#[derive(Default)]
+pub struct Output(Option<Vec<u8>>, Vec<Vec<u8>>);
+
+/// Takes the running request's output off the thread.
+#[must_use]
+pub fn take_output() -> Output {
+    Output(PAGE.take(), BUFFERS.take())
+}
+
+/// Gives the thread the output of the request that runs again.
+pub fn put_output(output: Output) {
+    PAGE.set(output.0);
+    BUFFERS.set(output.1);
 }
 
 /// Writes what PHP writes: to the innermost output buffer, else to the response of the request this thread answers,

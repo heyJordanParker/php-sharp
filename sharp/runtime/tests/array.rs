@@ -68,6 +68,7 @@ fn shown(array: &Array) -> String {
         let key = match key {
             Key::Word(word) => word.to_string(),
             Key::Text(text) => String::from_utf8_lossy(&text).into_owned(),
+            Key::Object(_) => unreachable!("an array of PHP values has no key that is an object"),
         };
         format!("{key}={}", String::from_utf8_lossy(&implode(b"", &Array::list([value]), &mut |_| {})))
     };

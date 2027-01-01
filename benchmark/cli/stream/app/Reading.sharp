@@ -1,0 +1,10 @@
+namespace App;
+
+internal struct Reading
+{
+    public Reading(
+        internal int sensor { get; },
+        internal int time { get; },
+        internal float value { get; },
+    ) {}
+}

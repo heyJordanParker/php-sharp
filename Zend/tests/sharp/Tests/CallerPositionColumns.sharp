@@ -1,0 +1,25 @@
+namespace Tests;
+
+import Sharp.IO.Console;
+import Sharp.IO.Path;
+
+// A default reads the caller's column or file, as int column = Position.current().column, which a direct call fills
+// with its own and a call through a function value with the declaration's.
+public class CallerPositionColumns
+{
+    public CallerPositionColumns(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const read = CallerPositionColumns.column;
+        this.console.writeLine(`int(${CallerPositionColumns.column()})`);
+        this.console.writeLine(`int(${read()})`);
+        this.console.writeLine(Path.fileName(CallerPositionColumns.file()));
+    }
+
+    private static int column(int column = Position.current().column) => column;
+
+    private static string file(string file = Position.current().file) => file;
+}

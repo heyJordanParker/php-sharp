@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Order
+{
+    public Order(
+        internal int id { get; },
+        internal int cents { get; },
+        internal bool paid { get; },
+    ) {}
+}

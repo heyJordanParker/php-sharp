@@ -32,7 +32,7 @@ struct Ops {
     init: unsafe extern "C" fn(*mut c_void, *mut Table),
     update: unsafe extern "C" fn(*mut c_void, *const u8, usize),
     finish: unsafe extern "C" fn(*mut u8, *mut c_void),
-    copy: *const c_void,
+    copy: unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void) -> i32,
     serialize: *const c_void,
     unserialize: *const c_void,
     serialize_spec: *const c_char,
@@ -42,6 +42,9 @@ struct Ops {
     is_crypto: u32,
     context_align: usize,
 }
+
+// SAFETY: ext/hash never writes a table, and what its pointers reach is as constant as the table.
+unsafe impl Sync for Ops {}
 
 /// src/engine/hash.h's `zend_string`, `zval` and `HashTable`.
 #[repr(C)]
@@ -74,9 +77,113 @@ pub enum Setting<'option> {
     Text(&'option [u8]),
 }
 
+/// A crate's digest which takes its data in parts.
+trait Parts {
+    fn add(&mut self, part: &[u8]);
+    fn finished(&self) -> Vec<u8>;
+    fn copied(&self) -> Box<dyn Parts>;
+}
+
+impl<D> Parts for D
+where
+    D: Digest + Clone + 'static,
+{
+    fn add(&mut self, part: &[u8]) {
+        Digest::update(self, part);
+    }
+
+    fn finished(&self) -> Vec<u8> {
+        self.clone().finalize().to_vec()
+    }
+
+    fn copied(&self) -> Box<dyn Parts> {
+        Box::new(self.clone())
+    }
+}
+
+fn started<D>() -> Box<dyn Parts>
+where
+    D: Digest + Clone + 'static,
+{
+    Box::new(D::new())
+}
+
+// The md-5 crate is of another `digest` release than sha2's.
+struct Md5(md5::Md5);
+
+impl Parts for Md5 {
+    fn add(&mut self, part: &[u8]) {
+        md5::Digest::update(&mut self.0, part);
+    }
+
+    fn finished(&self) -> Vec<u8> {
+        md5::Digest::finalize(self.0.clone()).to_vec()
+    }
+
+    fn copied(&self) -> Box<dyn Parts> {
+        Box::new(Self(self.0.clone()))
+    }
+}
+
+fn started_md5() -> Box<dyn Parts> {
+    Box::new(Md5(<md5::Md5 as md5::Digest>::new()))
+}
+
+/// A digest being made, as PHP's `HashContext` holds one.
+pub struct Running(State);
+
+enum State {
+    Crate(Box<dyn Parts>),
+    Engine(&'static Ops, Vec<Block>),
+}
+
+impl Running {
+    pub fn update(&mut self, part: &[u8]) {
+        match &mut self.0 {
+            State::Crate(parts) => parts.add(part),
+            // SAFETY: the context was started by these operations, and `part` holds its length.
+            State::Engine(ops, context) => unsafe {
+                (ops.update)(context.as_mut_ptr().cast(), part.as_ptr(), part.len());
+            },
+        }
+    }
+
+    /// The digest of what it was given.
+    #[must_use]
+    pub fn finish(self) -> Vec<u8> {
+        match self.0 {
+            State::Crate(parts) => parts.finished(),
+            State::Engine(ops, mut context) => {
+                let mut digest = vec![0; ops.digest_size];
+                // SAFETY: the context was started, and the digest has the size the table writes.
+                unsafe { (ops.finish)(digest.as_mut_ptr(), context.as_mut_ptr().cast()) };
+
+                digest
+            }
+        }
+    }
+
+    /// PHP's `hash_copy` of it, or `None` where the algorithm can't copy it.
+    #[must_use]
+    pub fn copy(&self) -> Option<Self> {
+        match &self.0 {
+            State::Crate(parts) => Some(Self(State::Crate(parts.copied()))),
+            State::Engine(ops, context) => {
+                let mut copy = vec![Block([0; 64]); context.len()];
+                let from = context.as_ptr().cast();
+                let into = copy.as_mut_ptr().cast();
+                // SAFETY: both hold a context of these operations, which PHP copies with them.
+                let copied = unsafe { (ops.copy)(std::ptr::from_ref(*ops).cast(), from, into) };
+
+                (copied == 0).then(|| Self(State::Engine(ops, copy)))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
-    Crate(fn(&[&[u8]]) -> Vec<u8>, usize),
+    Crate(fn(&[&[u8]]) -> Vec<u8>, fn() -> Box<dyn Parts>, usize),
     Engine(&'static Ops),
 }
 
@@ -106,38 +213,48 @@ fn md5_of(parts: &[&[u8]]) -> Vec<u8> {
 }
 
 macro_rules! algorithms {
-    ($($before:literal => $first:ident),*; $($name:literal => $symbol:ident),*) => {
+    (
+        $($before:literal => $first:ident),*;
+        $($name:literal => $symbol:ident),*;
+        $alias:literal = $of:ident;
+        $($later:literal => $last:ident),*
+    ) => {
         unsafe extern "C" {
             $(static $first: Ops;)*
             $(static $symbol: Ops;)*
+            $(static $last: Ops;)*
         }
+
+        const fn of_table(ops: &'static Ops) -> Algorithm {
+            Algorithm(Kind::Engine(ops))
+        }
+
+        const fn crated(of: fn(&[&[u8]]) -> Vec<u8>, start: fn() -> Box<dyn Parts>, block: usize) -> Algorithm {
+            Algorithm(Kind::Crate(of, start, block))
+        }
+
+        // SAFETY: ext/hash defines each table as a constant.
+        static ALGORITHMS: &[(&str, Algorithm)] = unsafe {
+            &[
+                $(($before, of_table(&$first)),)*
+                ("md5", crated(md5_of, started_md5, 64)),
+                ("sha1", of_table(&php_hash_sha1_ops)),
+                ("sha224", crated(digested::<Sha224>, started::<Sha224>, 64)),
+                ("sha256", crated(digested::<Sha256>, started::<Sha256>, 64)),
+                ("sha384", crated(digested::<Sha384>, started::<Sha384>, 128)),
+                ("sha512/224", crated(digested::<Sha512_224>, started::<Sha512_224>, 128)),
+                ("sha512/256", crated(digested::<Sha512_256>, started::<Sha512_256>, 128)),
+                ("sha512", crated(digested::<Sha512>, started::<Sha512>, 128)),
+                $(($name, of_table(&$symbol)),)*
+                ($alias, of_table(&$of)),
+                $(($later, of_table(&$last)),)*
+            ]
+        };
 
         /// The names `hash_algos` answers, in its order.
         #[must_use]
-        pub fn algorithms() -> Vec<(&'static str, Algorithm)> {
-            let engine = |ops: &'static Ops| Algorithm(Kind::Engine(ops));
-            let crated = |of: fn(&[&[u8]]) -> Vec<u8>, block| Algorithm(Kind::Crate(of, block));
-            // SAFETY: ext/hash defines each table as a constant.
-            unsafe {
-                let mut algorithms = vec![
-                    $(($before, engine(&$first)),)*
-                    ("md5", crated(md5_of, 64)),
-                    ("sha1", engine(&php_hash_sha1_ops)),
-                    ("sha224", crated(digested::<Sha224>, 64)),
-                    ("sha256", crated(digested::<Sha256>, 64)),
-                    ("sha384", crated(digested::<Sha384>, 128)),
-                    ("sha512/224", crated(digested::<Sha512_224>, 128)),
-                    ("sha512/256", crated(digested::<Sha512_256>, 128)),
-                    ("sha512", crated(digested::<Sha512>, 128)),
-                    $(($name, engine(&$symbol)),)*
-                ];
-                // PHP lists Snefru under a second name, right after its first.
-                if let Some(at) = algorithms.iter().position(|&(name, _)| name == "snefru") {
-                    algorithms.insert(at + 1, ("snefru256", algorithms[at].1));
-                }
-
-                algorithms
-            }
+        pub fn algorithms() -> &'static [(&'static str, Algorithm)] {
+            ALGORITHMS
         }
     };
 }
@@ -164,7 +281,9 @@ algorithms! {
     "tiger128,4" => php_hash_4tiger128_ops,
     "tiger160,4" => php_hash_4tiger160_ops,
     "tiger192,4" => php_hash_4tiger192_ops,
-    "snefru" => php_hash_snefru_ops,
+    "snefru" => php_hash_snefru_ops;
+    // PHP lists Snefru under a second name, right after its first.
+    "snefru256" = php_hash_snefru_ops;
     "gost" => php_hash_gost_ops,
     "gost-crypto" => php_hash_gost_crypto_ops,
     "adler32" => php_hash_adler32_ops,
@@ -204,7 +323,7 @@ impl Algorithm {
     /// The algorithm of a name, whatever its case.
     #[must_use]
     pub fn named(name: &[u8]) -> Option<Self> {
-        algorithms().into_iter().find(|(known, _)| name.eq_ignore_ascii_case(known.as_bytes())).map(|(_, found)| found)
+        algorithms().iter().find(|(known, _)| name.eq_ignore_ascii_case(known.as_bytes())).map(|&(_, found)| found)
     }
 
     /// Whether `hash_hmac` takes it.
@@ -218,16 +337,34 @@ impl Algorithm {
 
     fn block_size(self) -> usize {
         match self.0 {
-            Kind::Crate(_, block) => block,
+            Kind::Crate(.., block) => block,
             Kind::Engine(ops) => ops.block_size,
         }
+    }
+
+    /// A digest of this algorithm, given nothing yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the algorithm throws over its options.
+    pub fn start(self, seed: Option<Setting<'_>>, secret: Option<Setting<'_>>) -> Result<Running, String> {
+        Ok(match self.0 {
+            Kind::Crate(_, start, _) => Running(State::Crate(start())),
+            Kind::Engine(ops) => Running(State::Engine(ops, engine_start(ops, seed, secret)?)),
+        })
+    }
+
+    /// The bytes PHP's HMAC pads its key to.
+    #[must_use]
+    pub fn block(self) -> usize {
+        self.block_size()
     }
 
     /// The digest of `parts`, one after the other.
     #[must_use]
     pub fn digest(self, parts: &[&[u8]]) -> Vec<u8> {
         match self.0 {
-            Kind::Crate(of, _) => of(parts),
+            Kind::Crate(of, ..) => of(parts),
             Kind::Engine(ops) => engine(ops, parts, None, None).unwrap_or_default(),
         }
     }
@@ -244,7 +381,7 @@ impl Algorithm {
         secret: Option<Setting<'_>>,
     ) -> Result<Vec<u8>, String> {
         match self.0 {
-            Kind::Crate(of, _) => Ok(of(&[data])),
+            Kind::Crate(of, ..) => Ok(of(&[data])),
             Kind::Engine(ops) => engine(ops, &[data], seed, secret),
         }
     }
@@ -315,20 +452,29 @@ impl Algorithm {
     #[must_use]
     pub fn size(self) -> usize {
         match self.0 {
-            Kind::Crate(of, _) => of(&[]).len(),
+            Kind::Crate(of, ..) => of(&[]).len(),
             Kind::Engine(ops) => ops.digest_size,
         }
     }
 }
 
 fn engine(
-    ops: &Ops,
+    ops: &'static Ops,
     parts: &[&[u8]],
     seed: Option<Setting<'_>>,
     secret: Option<Setting<'_>>,
 ) -> Result<Vec<u8>, String> {
-    let mut context = vec![Block([0; 64]); ops.context_size.div_ceil(64).max(1)];
-    let context = context.as_mut_ptr().cast::<c_void>();
+    let mut running = Running(State::Engine(ops, engine_start(ops, seed, secret)?));
+    for part in parts {
+        running.update(part);
+    }
+
+    Ok(running.finish())
+}
+
+fn engine_start(ops: &Ops, seed: Option<Setting<'_>>, secret: Option<Setting<'_>>) -> Result<Vec<Block>, String> {
+    let mut held_context = vec![Block([0; 64]); ops.context_size.div_ceil(64).max(1)];
+    let context = held_context.as_mut_ptr().cast::<c_void>();
     let mut texts = [Zstring { len: 0, val: std::ptr::null() }, Zstring { len: 0, val: std::ptr::null() }];
     let [seed_text, secret_text] = &mut texts;
     let held = |setting: Option<Setting<'_>>, text: &mut Zstring| {
@@ -345,22 +491,12 @@ fn engine(
     let mut table = Table { seed: pointer(&mut seed), secret: pointer(&mut secret) };
     let table = if table.seed.is_null() && table.secret.is_null() { std::ptr::null_mut() } else { &raw mut table };
 
-    let mut digest = vec![0; ops.digest_size];
     // SAFETY: it empties this thread's message.
     unsafe { sharp_hash_clear() };
     // SAFETY: the context is zeroed, of the size and alignment the table asks, and the options outlive the call.
     unsafe { (ops.init)(context, table) };
-    if let Some(thrown) = thrown() {
-        return Err(thrown);
-    }
-    for part in parts {
-        // SAFETY: the context was started, and `part` holds its length.
-        unsafe { (ops.update)(context, part.as_ptr(), part.len()) };
-    }
-    // SAFETY: the digest has the size the table writes.
-    unsafe { (ops.finish)(digest.as_mut_ptr(), context) };
 
-    Ok(digest)
+    thrown().map_or(Ok(held_context), Err)
 }
 
 unsafe extern "C" {
@@ -387,6 +523,18 @@ pub fn hash(algorithm: &[u8], data: &[u8]) -> Result<Vec<u8>, ValueError> {
     Algorithm::named(algorithm)
         .map(|algorithm| bin2hex(&algorithm.digest(&[data])))
         .ok_or(ValueError("hash(): Argument #1 ($algo) must be a valid hashing algorithm"))
+}
+
+/// PHP's `hash` of `sha256`, in hex digits.
+#[must_use]
+pub fn sha256(data: &[u8]) -> Vec<u8> {
+    bin2hex(&digested::<Sha256>(&[data]))
+}
+
+/// PHP's `hash` of `sha512`, in hex digits.
+#[must_use]
+pub fn sha512(data: &[u8]) -> Vec<u8> {
+    bin2hex(&digested::<Sha512>(&[data]))
 }
 
 /// PHP's `md5`: the digest as 32 lowercase hex digits, or its 16 bytes when `binary`.

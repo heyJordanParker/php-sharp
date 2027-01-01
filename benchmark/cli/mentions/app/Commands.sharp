@@ -1,0 +1,65 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Text.Regex;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string posts(int count)
+    {
+        const names = ["ada", "grace.h", "linus", "margaret_h", "ken"];
+        const tags = ["release", "bug-fix", "design", "till"];
+        List<string> posts = [];
+        let seed = 19;
+        for (let index = 0; index < count; index++) {
+            seed = seed * 16807 % 2147483647;
+            posts.add(
+                `[2026-${`${seed % 12 + 1}`.padStart(2, "0")}-${`${seed % 28 + 1}`.padStart(2, "0")}] @${names[seed
+                    % 5]} wrote to `
+                + `${names[seed / 8 % 5]}@example.com about #${tags[seed / 64 % 4]} and #${tags[seed / 512
+     % 4]}: see order ${seed % 9000}.`,
+            );
+        }
+
+        return posts.join("\n");
+    }
+
+    public void main()
+    {
+        const text = this.posts(8000);
+        Map<string, int> tags = [:];
+        for (const found of Regex.parse("/#([a-z]+(?:-[a-z]+)*)/").unwrap().matchAll(text)) {
+            const tag = found[1] ?? "";
+            tags[tag] = (tags[tag] ?? 0) + 1;
+        }
+        for (const [tag, count] of tags) {
+            this.console.writeLine(`${tag} ${count}`);
+        }
+        Map<string, int> months = [:];
+        const day = Regex.parse("/^\\[(?<year>\\d{4})-(?<month>\\d{2})-\\d{2}\\] @(?<name>[\\w.]+)/m").unwrap();
+        for (const found of day.matchAll(text)) {
+            const key = `${found[3] ?? ""} in ${found[2] ?? ""}`;
+            months[key] = (months[key] ?? 0) + 1;
+        }
+        this.console.writeLine(
+            `${months.count()} ${months
+     .keys()
+     .sortedBy((string key) => key)
+     .slice(0, 3)
+     .join(", ")}`,
+        );
+        const hidden = Regex.parse("/([\\w.]+)@([\\w.]+\\w)/").unwrap().replace("<$2>", text);
+        this.console.writeLine(hidden.substring(0, 100));
+        const orders =
+            Regex
+                .parse("/order (\\d+)/")
+                .unwrap()
+                .matchAll(hidden)
+                .sumOf((Map<int|string, string> found) => Int.parse(found[1] ?? "0").unwrap());
+        this.console.writeLine(`${orders} ${Regex.parse("/[\\s,.:]+/").unwrap().split(text).count()}`);
+    }
+}

@@ -1,0 +1,36 @@
+namespace App;
+
+import Sharp.Decimal;
+import Sharp.Time.Date;
+
+internal struct Order
+{
+    public Order(
+        internal int id { get; },
+        internal Date day { get; },
+        internal string customer { get; },
+        internal string product { get; },
+        internal int quantity { get; },
+        internal Decimal price { get; },
+    ) {}
+
+    internal Decimal total => this.price * Decimal.of(this.quantity);
+
+    internal static Result<Order, ParseError> read(string line)
+    {
+        const fields = line.split(",");
+        if (fields.count() != 6) {
+            return Result.Err(new ParseError(["": `${line} has no six fields`]));
+        }
+        if (
+            Int.parse(fields[0]).ok() is not int id
+            || Date.parse(fields[1]).ok() is not Date day
+            || Int.parse(fields[4]).ok() is not int quantity
+            || Decimal.parse(fields[5]).ok() is not Decimal price
+        ) {
+            return Result.Err(new ParseError(["": `${line} is no order`]));
+        }
+
+        return Result.Ok(new Order(id, day, fields[2].trim(), fields[3], quantity, price));
+    }
+}

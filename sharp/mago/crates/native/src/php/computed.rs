@@ -1,7 +1,9 @@
 //! A class a text names by an expression, which the program finds while it runs.
 
+use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::ClassConstantAccess;
 use mago_syntax::cst::ClassLikeConstantSelector;
+use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::StaticMethodCall;
@@ -11,6 +13,7 @@ use super::Front;
 use super::Value;
 use crate::front::Unsupported;
 use crate::mir;
+use crate::mir::Type;
 
 /// Whether the class before a `::` is what a value holds, as in `$class::make()`.
 pub(super) fn held_by_value(class: &Expression<'_>) -> bool {
@@ -43,12 +46,172 @@ impl Front<'_> {
             }
             _ => return self.refuse(expression, "A call of a computed method"),
         };
+        if self.ordered_by_name(call.argument_list.arguments.as_slice()) {
+            let pair = [class, method].map(mir::Item::Next);
+            let pair = super::boxed(mir::Type::Array, mir::Expression::ArrayOf(pair.into()));
+            return self.spread_call(body, pair, call.argument_list.arguments.as_slice());
+        }
+        // A compiled program calls the pair the way it calls any value that names a method.
+        if !self.script {
+            let pair = [class, method].map(mir::Item::Next);
+            let callee = super::boxed(mir::Type::Array, mir::Expression::ArrayOf(pair.into()));
+            let mut passed = vec![callee];
+            for argument in self.arguments(call.argument_list.arguments.as_slice())? {
+                passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
+            }
+            // A class a value names may be any class of the program, so each has its tables.
+            (self.runs_text, self.raises, self.reflects) = (true, true, true);
+
+            return Ok(self.located(expression, mir::Expression::Runtime("sharp_call_value", mir::Type::Mixed, passed)));
+        }
         let mut passed = vec![class, method];
         for argument in self.arguments(call.argument_list.arguments.as_slice())? {
             passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
         }
 
-        Ok(mir::Expression::Runtime("sharp_call_computed", mir::Type::Mixed, passed))
+        Ok(self.located(expression, mir::Expression::Runtime("sharp_call_computed", mir::Type::Mixed, passed)))
+    }
+
+    /// `self::$method()` and `static::{'name'.$part}()` in a static method, which call the class's static method the
+    /// name gives.
+    pub(super) fn computed_self_call(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        class: usize,
+        selector: &ClassLikeMemberSelector<'_>,
+        list: &ArgumentList<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let variable;
+        let named = match selector {
+            ClassLikeMemberSelector::Variable(held) => {
+                variable = Expression::Variable(held.clone());
+                &variable
+            }
+            ClassLikeMemberSelector::Expression(braced) => braced.expression,
+            _ => return self.refuse(expression, "A call of a computed method"),
+        };
+        let arguments = list.arguments.as_slice();
+        if self.script || body.names.contains_key(b"$this".as_slice()) || super::parameters::spreads(arguments) {
+            return self.refuse(expression, "A call of a computed method");
+        }
+        let method = self.value_of(body, named, mir::Type::Mixed)?;
+        let class = self.classes[class].full.to_vec();
+        let class = super::boxed(mir::Type::Text, mir::Expression::Text(class));
+        let pair = [class, method].map(mir::Item::Next);
+        let callee = super::boxed(mir::Type::Array, mir::Expression::ArrayOf(pair.into()));
+        let mut passed = vec![callee];
+        for argument in self.arguments(arguments)? {
+            passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
+        }
+        (self.runs_text, self.raises, self.reflects) = (true, true, true);
+
+        Ok(self.located(expression, mir::Expression::Runtime("sharp_call_value", mir::Type::Mixed, passed)))
+    }
+
+    /// `$class::NAME`, whose class the runtime looks the constant up in by name.
+    pub(super) fn constant_of_value(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        access: &ClassConstantAccess<'_>,
+    ) -> Result<Value, Unsupported> {
+        let ClassLikeConstantSelector::Identifier(name) = &access.constant else {
+            return self.refuse(expression, "A computed constant");
+        };
+        (self.computed, self.raises) = (true, true);
+        self.asked_constants.insert(name.value.to_vec());
+        let class = self.value_of(body, access.class, mir::Type::Mixed)?;
+        let name = super::boxed(mir::Type::Text, mir::Expression::Text(name.value.to_vec()));
+
+        // The class whose code reads, which may reach what is `protected` or `private`.
+        let from = self.classes[self.class].full.to_vec();
+        let from = super::boxed(mir::Type::Text, mir::Expression::Text(from));
+
+        Ok((mir::Expression::Runtime("sharp_constant_of", mir::Type::Mixed, vec![class, name, from]), Type::Mixed))
+    }
+
+    /// Has each class that has a constant a value may name, so a text that names the class finds it.
+    pub(super) fn use_constant_holders(&mut self) -> Result<(), Unsupported> {
+        // `unserialize` finds an enum's case by its name, as `constant` does.
+        if self.unserializes {
+            let cases = (0..self.classes.len()).flat_map(|declared| self.cases_of(declared));
+            let cases: Vec<_> = cases.map(|case| case.item.name().value.to_vec()).collect();
+            self.asked_constants.extend(cases);
+        }
+        if self.asked_constants.is_empty() {
+            return Ok(());
+        }
+        for declared in 0..self.classes.len() {
+            let holds = self.asked_constants.iter().any(|name| self.holder_of(declared, name).is_some());
+            if holds && self.classes[declared].has_objects() && !self.orphaned(declared) {
+                self.use_class(declared)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Which of the class and those above it declares the constant or case, and its shape.
+    fn holder_of(&self, declared: usize, name: &[u8]) -> Option<(usize, u8)> {
+        self.closure(declared).into_iter().find_map(|held| {
+            if self.cases_of(held).iter().any(|case| case.item.name().value == name) {
+                return Some((held, mir::CASE));
+            }
+            self.members_of(held).into_iter().find_map(|(_, member)| {
+                let ClassLikeMember::Constant(constant) = member else {
+                    return None;
+                };
+                constant.items.iter().find(|item| item.name.value == name)?;
+
+                Some((held, super::visibility_of(constant.modifiers.as_slice()).unwrap_or(0)))
+            })
+        })
+    }
+
+    /// Has each constant a value may name written, of the class at `place` of the used ones.
+    pub(super) fn reach_constants(&mut self, place: usize) {
+        let declared = self.used[place].declared;
+        let asked: Vec<_> = self.asked_constants.iter().cloned().collect();
+        for name in asked {
+            let Some((held, shape)) = self.holder_of(declared, &name) else {
+                continue;
+            };
+            let entry = [[mir::CONSTANT, shape].as_slice(), &name].concat();
+            let function = self.function_bound(held, &entry, declared);
+            let inherited = &mut self.used[place].inherited;
+            if held != declared && !inherited.iter().any(|(_, held)| *held == function) {
+                inherited.push((entry, function));
+            }
+        }
+    }
+
+    /// The function that gives the value of the constant or the case `class` declares.
+    pub(super) fn constant_function(&mut self, class: usize, entry: &[u8]) -> Result<mir::Function, Unsupported> {
+        let wanted = &entry[2..];
+        let mut body = Body::default();
+        let case = self.cases_of(class).iter().position(|case| case.item.name().value == wanted);
+        let value = if let Some(case) = case {
+            super::boxed(mir::Type::Object, mir::Expression::Case(self.use_class(class)?, case))
+        } else {
+            let found = self.members_of(class).into_iter().find_map(|(text, member)| {
+                let ClassLikeMember::Constant(constant) = member else {
+                    return None;
+                };
+
+                Some((text, constant.items.iter().find(|item| item.name.value == wanted)?.value))
+            });
+            let Some((text, value)) = found else {
+                return Err(self.unsupported("A constant the class does not declare"));
+            };
+            let outer = self.enter((class, text));
+            let value = self.value_of(&mut body, value, mir::Type::Mixed);
+            self.enter(outer);
+            value?
+        };
+        let returns = Some((Type::Mixed, None));
+
+        Ok(self.written(class, entry, 0, body, returns, vec![mir::Statement::Return(Some(value))]))
     }
 
     pub(super) fn class_of_value(

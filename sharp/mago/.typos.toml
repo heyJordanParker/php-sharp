@@ -28,6 +28,8 @@ extend-ignore-re = [
 
 [default.extend-words]
 "trivias" = "trivias"
+# gimli's trait, as gimli writes it
+"Endianity" = "Endianity"
 "invokable" = "invokable"
 "encrypter" = "encrypter"
 "consts" = "consts"

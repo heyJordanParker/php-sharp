@@ -1,0 +1,154 @@
+namespace App;
+
+internal class Parser
+{
+    private int at = 0;
+
+    public Parser(
+        private List<Token> tokens,
+    ) {}
+
+    internal List<Statement> program()
+    {
+        List<Statement> statements = [];
+        while (this.tokens[this.at] is not Token.End) {
+            statements.add(this.statement());
+        }
+
+        return statements;
+    }
+
+    private Statement statement()
+    {
+        const name = this.name();
+        const keyword = Keyword.tryFrom(name);
+        if (keyword == Keyword.While) {
+            const condition = this.comparison();
+
+            return Statement.While(condition, this.block());
+        }
+        if (keyword == Keyword.If) {
+            const condition = this.comparison();
+            const then = this.block();
+            List<Statement> otherwise = [];
+            if (this.tokens[this.at] is Token.Name(string next) && Keyword.tryFrom(next) == Keyword.Else) {
+                this.at++;
+                otherwise = this.block();
+            }
+
+            return Statement.If(condition, then, otherwise);
+        }
+        if (keyword == Keyword.Print) {
+            const value = this.comparison();
+            this.expect(Sign.Stop);
+
+            return Statement.Print(value);
+        }
+        this.expect(Sign.Is);
+        const value = this.comparison();
+        this.expect(Sign.Stop);
+
+        return Statement.Assign(name, value);
+    }
+
+    private List<Statement> block()
+    {
+        this.expect(Sign.Begin);
+        List<Statement> statements = [];
+        while (!this.accepts(Sign.Finish)) {
+            statements.add(this.statement());
+        }
+
+        return statements;
+    }
+
+    private Expression comparison()
+    {
+        const left = this.sum();
+        for (const sign of [Sign.Less, Sign.Same]) {
+            if (this.accepts(sign)) {
+                return Expression.Binary(sign, left, this.sum());
+            }
+        }
+
+        return left;
+    }
+
+    private Expression sum()
+    {
+        let left = this.product();
+        while (true) {
+            if (this.accepts(Sign.Plus)) {
+                left = Expression.Binary(Sign.Plus, left, this.product());
+            } else if (this.accepts(Sign.Minus)) {
+                left = Expression.Binary(Sign.Minus, left, this.product());
+            } else {
+                return left;
+            }
+        }
+    }
+
+    private Expression product()
+    {
+        let left = this.single();
+        while (true) {
+            if (this.accepts(Sign.Times)) {
+                left = Expression.Binary(Sign.Times, left, this.single());
+            } else if (this.accepts(Sign.Over)) {
+                left = Expression.Binary(Sign.Over, left, this.single());
+            } else if (this.accepts(Sign.Rest)) {
+                left = Expression.Binary(Sign.Rest, left, this.single());
+            } else {
+                return left;
+            }
+        }
+    }
+
+    private Expression single()
+    {
+        if (this.accepts(Sign.Open)) {
+            const inner = this.comparison();
+            this.expect(Sign.Close);
+
+            return inner;
+        }
+        const token = this.tokens[this.at];
+        this.at++;
+
+        return match (token) {
+            Token.Number(int value) => Expression.Number(value),
+            Token.Name(string name) => Expression.Name(name),
+            Token.Sign(Sign sign) => throw new ArgumentException(`\`${sign.value}\` starts no value`),
+            Token.End => throw new ArgumentException("the script ends in a value"),
+        };
+    }
+
+    private bool accepts(Sign sign)
+    {
+        if (this.tokens[this.at] is Token.Sign(Sign found) && found == sign) {
+            this.at++;
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private void expect(Sign sign)
+    {
+        if (!this.accepts(sign)) {
+            throw new ArgumentException(`the script needs \`${sign.value}\``);
+        }
+    }
+
+    private string name()
+    {
+        if (this.tokens[this.at] is Token.Name(string name)) {
+            this.at++;
+
+            return name;
+        }
+
+        throw new ArgumentException("the script needs a name");
+    }
+}

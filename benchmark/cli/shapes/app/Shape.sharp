@@ -1,0 +1,8 @@
+namespace App;
+
+internal interface Shape
+{
+    float area();
+
+    int corners();
+}

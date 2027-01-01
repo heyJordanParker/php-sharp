@@ -6,10 +6,10 @@
 use crate::mir;
 
 /// The file whose class's `main` method answers each request.
-pub(crate) const ENTRY: &str = "app/Web.sharp";
+pub const ENTRY: &str = "app/Web.sharp";
 
-/// The class of the request `main` takes, which the program holds nothing of.
-pub(crate) const CONTEXT: &str = "Sharp\\Net\\HttpContext";
+/// The class whose `context` method makes the `HttpContext` that `main` takes, by its key.
+pub const FEATURE: &str = "sharp\\net\\systemhttpresponsefeature";
 
 /// The class of `context.response`.
 pub(crate) const RESPONSE: &str = "Sharp\\Net\\HttpResponseWriter";

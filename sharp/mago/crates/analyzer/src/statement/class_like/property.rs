@@ -31,6 +31,7 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::HookedProperty;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::PlainProperty;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyBehaviorList;
@@ -55,6 +56,7 @@ use crate::error::AnalysisError;
 use crate::expression::array::check_sharp_literal_kind;
 use crate::expression::array::get_set_literal_type;
 use crate::resolver::class_name::report_missing_class;
+use crate::shared_state;
 use crate::statement::analyze_statements;
 use crate::statement::attributes::AttributeTarget;
 use crate::statement::attributes::analyze_attributes;
@@ -185,6 +187,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Property<'arena> {
         // `Property::initial_value_runs_as_code` decides for the checker and the engine too.
         let runs_as_code = self.initial_value_runs_as_code();
         let target = if is_extern(self) { AttributeTarget::ExternProperty } else { AttributeTarget::Property };
+        check_shared_static(self, context, block_context);
         match self {
             Property::Plain(plain) => {
                 analyze_plain_property(plain, runs_as_code, target, context, block_context, artifacts)
@@ -194,6 +197,76 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Property<'arena> {
             }
             Property::Computed(computed) => computed.analyze(context, block_context, artifacts),
         }
+    }
+}
+
+/// Spec section 34: every thread of the app reads a static, and runs its behaviors, so neither is an object a call
+/// could change.
+fn check_shared_static(property: &Property<'_>, context: &mut Context<'_, '_>, block_context: &BlockContext<'_>) {
+    let modifiers = property.modifiers();
+    let stored = !matches!(property, Property::Computed(_))
+        || modifiers.iter().any(|modifier| matches!(modifier, Modifier::Lazy(_)));
+    if !context.dialect.is_sharp() || !modifiers.contains_static() || !stored {
+        return;
+    }
+    let Some(class) = block_context.scope.get_class_like() else {
+        return;
+    };
+    let mut findings = Vec::new();
+    for variable in property.variables() {
+        let Some(declared) = class.properties.get(&word(php_variable_name(variable.name).as_bytes())) else {
+            continue;
+        };
+        let name = format!(
+            "{}.{}",
+            display_class_like_name(context, class.original_name),
+            String::from_utf8_lossy(variable.name).trim_start_matches('$')
+        );
+        if let Some(held) = declared.type_metadata.as_ref()
+            && let Some(changeable) = shared_state::changeable_type(context.codebase, &held.type_union)
+        {
+            let (message, help) = if changeable.as_str() == Some(shared_state::ANYTHING) {
+                let message = format!(
+                    "`{name}` holds an `Any?` or an `object`, which every thread of the app shares, and what it holds can be changed."
+                );
+
+                (message, "Hold a value of a type that says what it is.".to_owned())
+            } else {
+                let held = display_class_like_name(context, changeable);
+                let message = format!(
+                    "`{name}` holds a `{held}`, which every thread of the app shares, and a `{held}` can be changed."
+                );
+
+                (message, format!("Hold a value, or make `{held}` synchronized."))
+            };
+            findings.push(
+                Issue::error(message)
+                    .with_annotation(Annotation::primary(variable.span).with_message("Shared here."))
+                    .with_help(help),
+            );
+        }
+        let Property::Hooked(hooked) = property else { continue };
+        for behavior in hooked.behaviors.iter().flat_map(|behaviors| behaviors.behaviors.iter()) {
+            let written = match behavior {
+                Hint::Identifier(identifier) => word(context.resolved_names.get(identifier)),
+                Hint::Generic(generic) => word(context.resolved_names.get(&generic.name)),
+                _ => continue,
+            };
+            let Some(changeable) = shared_state::changeable_class(context.codebase, written) else {
+                continue;
+            };
+            let changeable = display_class_like_name(context, changeable);
+            findings.push(
+                Issue::error(format!(
+                    "`{name}` runs through a `{changeable}`, which every thread of the app shares, and a `{changeable}` can be changed."
+                ))
+                .with_annotation(Annotation::primary(behavior.span()).with_message("Shared here."))
+                .with_help(format!("Make `{changeable}` synchronized.")),
+            );
+        }
+    }
+    for issue in findings {
+        context.collector.report_with_code(IssueCode::AsyncSharedState, issue);
     }
 }
 

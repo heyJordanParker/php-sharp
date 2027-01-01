@@ -1,7 +1,7 @@
 namespace Sharp.Encoding;
 
 import Sharp.Internal;
-import Sharp.Internal.EncodedAsJson;
+import Sharp.Internal.Encoded;
 import Sharp.Internal.ParsesTypeArgument;
 import Sharp.JsonSchema;
 
@@ -26,7 +26,7 @@ public static class Json
     public static JsonValue schema<T>() => JsonSchema.of(typeof(T));
 
     public static string encode(
-        [EncodedAsJson]
+        [Encoded]
         Any? value,
         bool escapeSlashes = false,
         bool escapeUnicode = false,

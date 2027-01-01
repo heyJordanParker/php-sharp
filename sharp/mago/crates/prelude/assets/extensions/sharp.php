@@ -319,6 +319,48 @@ function jsonEncode(mixed $value, int $flags, int $indent): string {}
 function jsonDecode(string $json): mixed {}
 
 /**
+ * The value the YAML text `$yaml` holds, as `jsonDecode` gives JSON's. The standard library's `Yaml.parse<T>` reads by it.
+ *
+ * @throws \Sharp\FormatException
+ */
+function yamlDecode(string $yaml): mixed {}
+
+/**
+ * The YAML of the stored form of `$value`. The standard library's `Yaml.encode` writes by it.
+ */
+function yamlEncode(mixed $value): string {}
+
+/**
+ * Each problem of `$fields` under the line and column of the YAML text `$yaml` its path stands at.
+ *
+ * @param \Sharp\Map<string, string> $fields
+ *
+ * @return \Sharp\Map<string, string>
+ */
+function yamlPlaced(string $yaml, \Sharp\Map $fields): \Sharp\Map {}
+
+/**
+ * The value the TOML text `$toml` holds, as `jsonDecode` gives JSON's. The standard library's `Toml.parse<T>` reads by it.
+ *
+ * @throws \Sharp\FormatException
+ */
+function tomlDecode(string $toml): mixed {}
+
+/**
+ * The TOML of the stored form of `$value`. The standard library's `Toml.encode` writes by it.
+ */
+function tomlEncode(mixed $value): string {}
+
+/**
+ * Each problem of `$fields` under the line and column of the TOML text `$toml` its path stands at.
+ *
+ * @param \Sharp\Map<string, string> $fields
+ *
+ * @return \Sharp\Map<string, string>
+ */
+function tomlPlaced(string $toml, \Sharp\Map $fields): \Sharp\Map {}
+
+/**
  * The first part of `$value` JSON can't hold, as its path from `$value` and what it holds, or null when JSON can hold
  * all of it: null, a bool, an int, a finite float, a string, or a List or Map of them, at every depth. The path writes
  * a list's position as `[1]` and a map's key as `["key"]`, and what it holds is `NAN`, `INF`, `-INF` or its type's name
@@ -377,7 +419,7 @@ function withTag(string $family, string $tag): ?string {}
  * The class names of the variants of the family `$family`, in the order of their names, or an empty array for a class
  * that is no family. The standard library's `Class<T>.variants` reads by it.
  *
- * @return list<string>
+ * @return list<class-string>
  */
 function variants(string $family): array {}
 
@@ -581,11 +623,18 @@ final class TakesResultType {}
 final class TakesKeyOrder {}
 
 /**
- * Marks the parameter of a standard library method that writes its argument as JSON text, as `Json.encode`'s, so the
- * checker refuses an argument holding a `Map` key with no JSON text.
+ * Marks the parameter of a standard library method that writes its argument's stored form as text, as `Json.encode`'s,
+ * so the checker refuses an argument holding a `Map` key with no text.
  */
 #[\Attribute(\Attribute::TARGET_PARAMETER)]
-final class EncodedAsJson {}
+final class Encoded {}
+
+/**
+ * Marks the parameter of a standard library method that writes its argument as a table, as `Toml.encode`'s, so the
+ * checker refuses an argument that is no class, struct or `Map`.
+ */
+#[\Attribute(\Attribute::TARGET_PARAMETER)]
+final class EncodedTable {}
 
 /**
  * Marks the standard library class that is the effect of `emit`, as `Events` is. `just regen-sharp-classes` reads the
@@ -1151,6 +1200,22 @@ function write(?object $receiver, string $class, string $property, mixed $value)
 function fill(object $receiver, string $class, string $property, mixed $value): void {}
 
 /**
+ * The mapping of the entity class PHP names `$class`, or null for a class with no `[Table]`. Only the native build's
+ * `Sharp.Data.EntityCode` calls it.
+ */
+function entityMapping(string $class): mixed {}
+
+/**
+ * An object of the entity class PHP names `$class`, from the value of each column, by its place. Only the native
+ * build's `Sharp.Data.EntityCode` calls it.
+ *
+ * @param list<mixed> $values
+ */
+function entityRow(string $class, array $values): mixed {}
+
+function entityRowAt(string $class, string $answer, int $row): mixed {}
+
+/**
  * The value of the instance property `$property` that `$class` declares on `$receiver`, a column of an entity, read as
  * `Property.get` reads it. Only the code of `Sharp.Data` calls it, which declares it with no effects.
  */
@@ -1164,6 +1229,104 @@ function readProperty(object $receiver, string $class, string $property): mixed 
  * @throws \InvalidArgumentException
  */
 function readField(?object $receiver, string $class, string $field): mixed {}
+
+/**
+ * The calls a native web program's `SystemHttpResponseFeature` makes, which only sharp/runtime/web answers.
+ */
+function requestMethod(): string {}
+
+function requestUrl(): string {}
+
+/**
+ * Each header of the request by its name in lower case.
+ *
+ * @return \Sharp\Map<string, string>
+ */
+function requestHeaders(): \Sharp\Map {}
+
+function requestBody(): string {}
+
+function requestRemoteAddress(): string {}
+
+function requestHost(): string {}
+
+/**
+ * The fields of the form a native program's request posted.
+ *
+ * @return \Sharp\Map<int|string, mixed>
+ */
+function requestForm(): \Sharp\Map {}
+
+function requestFileCount(): int {}
+
+function requestFile(int $at, int $part): string {}
+
+function requestFileSize(int $at): int {}
+
+function responseStatus(int $code): void {}
+
+function responseHeader(string $name, string $value): void {}
+
+function responseBytes(string $data): void {}
+
+function responseFlush(): void {}
+
+function responseFinish(): void {}
+
+/**
+ * The database calls a native program's `DriverConnection` makes. Each of `databaseOpen`, `databaseQuery` and
+ * `databaseBatch` starts a call and gives its number, `databaseAwait` pauses until it ends, and the rest read its
+ * answer.
+ */
+function databaseOpen(string $driver, string $settings, string $user, string $password): int {}
+
+/**
+ * What `databaseHold` keeps under `$key` for the calling thread, null when it keeps nothing.
+ */
+function databaseHeld(string $key): mixed {}
+
+/**
+ * Keeps `$value` under `$key` for the calling thread alone, and nothing for null.
+ */
+function databaseHold(string $key, mixed $value): void {}
+
+/**
+ * @param list<mixed> $parameters
+ */
+function databaseQuery(int $connection, string $sql, array $parameters): int {}
+
+function databaseBatch(int $connection, string $sql): int {}
+
+function databaseClose(int $connection): void {}
+
+function databaseAwait(int $call): void {}
+
+/**
+ * @return list<mixed> the SQLSTATE, the driver's code and the message of a failed call, or nothing.
+ */
+function databaseFailure(int $call): array {}
+
+function databaseOpened(int $call): int {}
+
+function databaseAffected(int $call): int {}
+
+/**
+ * @return list<array<string, mixed>>
+ */
+function databaseRows(int $call): array {}
+
+function databaseAnswer(int $call): string {}
+
+function databaseCount(string $answer): int {}
+
+function databaseColumn(string $answer, int $row, int $at): mixed {}
+
+/**
+ * @return ?array<string, mixed>
+ */
+function databaseFirst(int $call): ?array {}
+
+function databaseScalar(int $call): mixed {}
 
 /**
  * Writes `$value` into the storage of the field or auto-property `$field` that `$class` declares on `$receiver`, or
