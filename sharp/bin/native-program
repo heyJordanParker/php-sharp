@@ -10443,6 +10443,31 @@ public class Label
     public string loud { get => `${this.text}!`; }
 }
 SHARP
+# Plain PHP's `new` runs the constructor, also one that takes an `int?` or a function.
+cat > app/Tally.sharp <<'SHARP'
+namespace App;
+
+public class Tally
+{
+    private Map<string, int> seen = [:];
+
+    public Tally(private int? start = null, private float? step = null, private bool? on = null) {}
+
+    public string told() => `${this.start ?? -1} ${this.step ?? 0.5} ${this.on ?? false} ${this.seen.count()}`;
+}
+SHARP
+cat > app/Later.sharp <<'SHARP'
+namespace App;
+
+public class Later
+{
+    private List<string> log = [];
+
+    public Later(private Function<void()>? after = null) {}
+
+    public string told() => `${this.after == null} ${this.log.count()}`;
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -10464,6 +10489,9 @@ public class Commands
         this.globals.include("new.php");
         const ticket = new Ticket();
         ticket.show();
+        this.show(new Tally().told());
+        this.show(new Later().told());
+        this.globals.include("made.php");
         this.globals.set("greeting", "hello");
         this.globals.write(Superglobal.Get, "q", "shoes");
         this.globals.include("globals.php");
@@ -10550,6 +10578,20 @@ echo $label->shout(), " ", $label->text, "\n";
 echo (new App\Label("thrice", 3))->shout(), "\n";
 echo $label->loud, "\n";
 PHP
+cat > made.php <<'PHP'
+<?php
+
+echo (new App\Tally())->told(), "\n";
+echo (new App\Tally(5, 1.5, true))->told(), "\n";
+echo (new App\Tally(null))->told(), "\n";
+echo (new App\Later())->told(), "\n";
+echo (new App\Later(null))->told(), "\n";
+try {
+    new App\Later(fn () => 1);
+} catch (TypeError $error) {
+    echo "refused\n";
+}
+PHP
 # A class of a file that also runs is made by the program and by the file itself.
 cat > app/Ticket.php <<'PHP'
 <?php
@@ -10590,6 +10632,14 @@ thrice x3
 made!
 ran
 App\Ticket
+-1 0.5 false 0
+true 0
+-1 0.5 false 0
+5 1.5 true 0
+-1 0.5 false 0
+true 0
+true 0
+refused
 hello shoes
 hello back
 shoes
@@ -10620,7 +10670,9 @@ use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
 use Sharp\Analysis\Analyzer\Plugin;
 use Sharp\Analysis\Analyzer\PluginDefinition;
 use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Analyzer\TypeComparator;
 use Sharp\Analysis\Extension;
+use Sharp\Analysis\Type;
 use Sharp\Analysis\Worker;
 
 final class Probe implements Plugin, BeforeAnalysisHook
@@ -10643,6 +10695,13 @@ var_dump((new Probe()) instanceof Plugin);
 // The library's constructors take a list of objects, a named argument and any number of extensions.
 $extension = new Extension('app/probe', 'Probe', '1', analyzerPlugins: [new Probe()]);
 echo $extension->identifier, "\n";
+
+// A comparator that plain PHP makes keeps its answers, and asks mago for one it lacks, which sends none here.
+try {
+    new TypeComparator()->equals(Type::int(), Type::bool());
+} catch (\Throwable $failure) {
+    var_dump($failure instanceof \Sharp\Analysis\ProtocolViolationException);
+}
 new Worker($extension)->run();
 PHP
 "$sharp" debug native "$project/host" --host app/Checks/host.php --runtime "$SHARP_EVAL_ARCHIVE" \
@@ -10655,9 +10714,10 @@ Probe
 Probe
 bool(true)
 app/probe
+bool(true)
 registered
 OUTPUT
-diff "$project/sent" <(printf '22\na:1:{i:0;s:5:"ready";}')
+[[ $(< "$project/sent") == *$'22\na:1:{i:0;s:5:"ready";}' ]]
 echo "The native program compiled an extension host, which ran its worker and was ready for requests."
 }
 

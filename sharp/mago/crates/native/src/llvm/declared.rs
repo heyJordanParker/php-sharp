@@ -141,6 +141,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         let converted = |index: usize| parameters.get(index.checked_sub(first)?)?.convert;
         let accepted = taken.iter().enumerate().all(|(index, kind)| {
             casts(*kind)
+                || kind.is_maybe()
                 || converted(index).is_some()
                 || (*kind == Type::Object && (index == 0 || thrown || checked(index).is_some()))
         });
@@ -183,6 +184,17 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
                     Expression::Call(convert, vec![held])
                 } else if matches!(kind, Type::Mixed | Type::Object) {
                     held
+                } else if kind.is_maybe() {
+                    // A `T?` is there with what the value casts to, or null.
+                    let there = match kind {
+                        Type::MaybeInt => Type::Int,
+                        Type::MaybeFloat => Type::Float,
+                        _ => Type::Bool,
+                    };
+                    let there = Expression::Some(Box::new(Expression::Cast(there, Box::new(held.clone()))));
+                    let null = Box::new(Expression::Null(*kind));
+
+                    Expression::Conditional(Box::new(Expression::IsNull(Box::new(held))), null, Box::new(there))
                 } else {
                     Expression::Cast(*kind, Box::new(held))
                 };
