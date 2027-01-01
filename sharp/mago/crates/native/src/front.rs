@@ -1043,6 +1043,9 @@ struct DeclaredMethod {
     /// Each type parameter's bound, as [`Declared::bounds`] holds a class's.
     bounds: Vec<Option<Written>>,
     parameters: Vec<Written>,
+    /// Each parameter's name, as `$name`, which plain PHP may name an argument by. Empty where the program's source
+    /// writes none.
+    named: Vec<Vec<u8>>,
     returns: Option<Written>,
     is_static: bool,
     /// Whether it is `virtual`, `abstract` or `override`.
@@ -5320,6 +5323,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         type_parameters: Vec::new(),
                         bounds: Vec::new(),
                         parameters: Vec::new(),
+                        named: Vec::new(),
                         returns: Some(self.written(hint, &type_parameters)?),
                         is_static: false,
                         is_virtual: false,
@@ -5488,6 +5492,7 @@ impl<'program, 'check> Front<'program, 'check> {
             type_parameters: Vec::new(),
             bounds: Vec::new(),
             parameters: Vec::new(),
+            named: Vec::new(),
             returns: Some(self.written(hint, scope)?),
             is_static: modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
             computed: true,
@@ -5531,6 +5536,7 @@ impl<'program, 'check> Front<'program, 'check> {
             type_parameters,
             bounds: self.bounds_of(method.type_parameters, &scope),
             parameters,
+            named: method.parameter_list.parameters.iter().map(|parameter| parameter.variable.name.to_vec()).collect(),
             returns,
             is_static: is_static(method),
             computed: false,
@@ -5571,6 +5577,7 @@ impl<'program, 'check> Front<'program, 'check> {
             type_parameters: Vec::new(),
             bounds: self.bounds_of(None, scope),
             parameters,
+            named: constructor.parameter_list.parameters.iter().map(|held| held.variable.name.to_vec()).collect(),
             returns: Some(Written::Class(self.key(class), own)),
             is_static: true,
             computed: false,
@@ -5673,6 +5680,7 @@ impl<'program, 'check> Front<'program, 'check> {
             type_parameters: Vec::new(),
             bounds: Vec::new(),
             parameters,
+            named: Vec::new(),
             returns,
             is_static: false,
             is_virtual,
@@ -5758,6 +5766,7 @@ impl<'program, 'check> Front<'program, 'check> {
             bounds: Vec::new(),
             name: name.to_vec(),
             parameters,
+            named: Vec::new(),
             returns: Some(self.written(&operator.return_type_hint.hint, scope)?),
             is_static: true,
             computed: false,
@@ -6285,6 +6294,22 @@ impl<'program, 'check> Front<'program, 'check> {
         class.cases.get(case).map(|index| mir::Expression::Case(class.id, *index))
     }
 
+    /// `cases` of an enum: a `List` of its cases, in the order the enum declares them. None for any other call.
+    fn listed_cases(&self, body: &Body<'_>, object: &Expression<'_>) -> Option<mir::Expression> {
+        let Expression::ConstantAccess(name) = object else {
+            return None;
+        };
+        if !matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) {
+            return None;
+        }
+        let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+        let template = body.tables.templates.get(&class).filter(|template| template.kind == Kind::Enum)?;
+        let info = body.tables.classes.get(&Instance { class, arguments: Vec::new() })?;
+        let cases = (0..template.cases.len()).map(|index| mir::Expression::Case(info.id, index)).collect();
+
+        Some(mir::Expression::List(mir::Element::Counted, cases))
+    }
+
     /// `from` or `tryFrom` of a backed enum: the case whose value the argument is. For any other, `from` throws and
     /// `tryFrom` gives null. None for any other call.
     fn backed_case(
@@ -6614,6 +6639,7 @@ impl<'program, 'check> Front<'program, 'check> {
             bounds: Vec::new(),
             name: CONSTRUCTOR.to_vec(),
             parameters: Vec::new(),
+            named: Vec::new(),
             returns: None,
             is_static: false,
             is_virtual: false,
@@ -6638,6 +6664,7 @@ impl<'program, 'check> Front<'program, 'check> {
             let written = self.parameter(parameter, &type_parameters)?;
             fields.push((variable_name(parameter.variable.name), written.clone()));
             constructor.parameters.push(written);
+            constructor.named.push(parameter.variable.name.to_vec());
             constructs = true;
         }
         for member in class.members {
@@ -6781,6 +6808,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         }
                         constructor.variadic = parameter.ellipsis.is_some();
                         constructor.parameters.push(written);
+                        constructor.named.push(parameter.variable.name.to_vec());
                     }
                 }
                 ClassLikeMember::Extension(extension) => {
@@ -7190,6 +7218,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         type_parameters: Vec::new(),
                         bounds: Vec::new(),
                         parameters,
+                        named: Vec::new(),
                         returns: None,
                         is_static: false,
                         is_virtual: false,
@@ -13510,6 +13539,12 @@ impl<'program, 'check> Front<'program, 'check> {
         {
             return Ok(value);
         }
+        if name.value == b"cases"
+            && let Some(object) = object
+            && let Some(found) = self.listed_cases(body, object)
+        {
+            return Ok(found);
+        }
         if matches!(name.value, b"from" | b"tryFrom")
             && let Some(object) = object
             && let Some(found) = self.backed_case(body, expression, object, name.value, arguments)?
@@ -16527,6 +16562,7 @@ fn declared_accessor(name: Vec<u8>, kind: Written, is_static: bool) -> DeclaredM
         type_parameters: Vec::new(),
         bounds: Vec::new(),
         parameters: vec![kind],
+        named: Vec::new(),
         returns: None,
         is_static,
         is_virtual: false,

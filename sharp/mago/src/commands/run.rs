@@ -17,7 +17,7 @@ use mago_sharp_bridge::unit;
 
 use crate::commands::build::BuildCommand;
 #[cfg(feature = "native")]
-use crate::commands::native::NativeCommand;
+use crate::commands::native;
 use crate::commands::restore::Install;
 use crate::config::CliOverrides;
 use crate::config::Configuration;
@@ -310,8 +310,9 @@ impl RunCommand {
     }
 }
 
-/// Compiles the console program `file` natively into the project's `.sharp/native` folder, unless `build` is false, and
-/// runs that file in the app's folder with `arguments`, which takes the place of `sharp` as the engine's host does.
+/// Compiles the console program `file` natively, unless `build` is false, and runs that file in the app's folder with
+/// `arguments`, which takes the place of `sharp` as the engine's host does. The project's own `app/Commands.sharp` is its
+/// one executable under `bin/`, and another file is compiled into the project's `.sharp/native` folder.
 #[cfg(feature = "native")]
 fn native_run(
     app: &App,
@@ -321,9 +322,17 @@ fn native_run(
     configuration: Configuration,
     color_choice: ColorChoice,
 ) -> Result<ExitCode, Error> {
+    let project = file == "app/Commands.sharp" && native::is_console_project(&app.root);
     let stem = Path::new(file).file_stem().map_or_else(|| "program".into(), |stem| stem.to_string_lossy().into_owned());
-    let executable = app.root.join(".sharp").join("native").join(stem);
-    if build {
+    let executable =
+        if project { native::project_executable(&app.root) } else { app.root.join(".sharp").join("native").join(stem) };
+    if build && project {
+        let outcome =
+            BuildCommand { writes_executable: true, ..BuildCommand::default() }.execute(configuration, color_choice)?;
+        if outcome.exit_code != ExitCode::SUCCESS {
+            return Ok(outcome.exit_code);
+        }
+    } else if build {
         // The build checks the project and keeps its analysis, which the compile below starts from.
         let mut outcome = BuildCommand { keeps_server: true, ..BuildCommand::default() }
             .execute(configuration.clone(), color_choice)?;
@@ -331,32 +340,8 @@ fn native_run(
             return Ok(outcome.exit_code);
         }
         let server = outcome.carries.server.take().map(|kept| kept.0);
-        let (runtime, system) = app.install.native();
-        for held in [&runtime, &system] {
-            if !held.exists() {
-                eprintln!("error: {} is missing, so this install can't build a program.", held.display());
-
-                return Ok(ExitCode::FAILURE);
-            }
-        }
-        if let Some(folder) = executable.parent()
-            && let Err(error) = std::fs::create_dir_all(folder)
-        {
-            eprintln!("error: {} could not be written: {error}.", folder.display());
-
-            return Ok(ExitCode::FAILURE);
-        }
-        let program = Path::new(file).strip_prefix(&app.root).unwrap_or(Path::new(file));
-        let compile = NativeCommand {
-            executable: executable.clone(),
-            runtime,
-            system,
-            records: None,
-            program: Some(program.to_string_lossy().into_owned()),
-            tests: false,
-            host: None,
-        };
-        let code = compile.execute_from(server, configuration, color_choice)?;
+        let code =
+            native::compile_into(&app.install, &app.root, &executable, file, server, configuration, color_choice)?;
         if code != ExitCode::SUCCESS {
             return Ok(code);
         }

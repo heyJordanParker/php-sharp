@@ -4878,6 +4878,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_json_decode_as"
                         | "sharp_spread"
                         | "sharp_call_spread"
+                        | "sharp_new_spread"
                         | "sharp_method_target"
                         | "sharp_debug_backtrace"
                         | "sharp_arguments_at"

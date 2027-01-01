@@ -739,12 +739,17 @@ fn collection_test(
 }
 
 impl Tables {
-    /// The function a wrapper calls to take a value of any type as the `List`, `Map` or `Set` of built-in values
-    /// `found` names, which throws the `TypeError` `told` says where the value does not fit. None for a type no shape
-    /// reads.
+    /// The function a wrapper calls to take a value of any type as the `List`, `Map` or `Set` of built-in values, or
+    /// the `List` of objects, `found` names, which throws the `TypeError` `told` says where the value does not fit.
+    /// None for a type no shape reads.
     pub(super) fn collection_taken(&self, found: &Concrete, told: &[u8]) -> Option<mir::FunctionId> {
+        if let Concrete::Nullable(taken) = found
+            && self.accepted_by(taken).is_some()
+        {
+            return self.nullable_object_taken(taken, told);
+        }
         if !is_built_in(found) {
-            return None;
+            return self.objects_taken(found, told);
         }
         let kind = found.kind();
         let problems = Type::Table { text: true, values: mir::Element::Counted };
@@ -762,6 +767,70 @@ impl Tables {
         }];
 
         Some(self.written("collection", 1, vec![Type::Mixed, kind, problems], kind, body))
+    }
+
+    /// As [`Tables::collection_taken`], for a `T?` of a class: null, or an object checked to be of its class.
+    fn nullable_object_taken(&self, taken: &Concrete, told: &[u8]) -> Option<mir::FunctionId> {
+        let classes = self.accepted_by(taken)?;
+        let shown = type_text(&self.templates, &self.interfaces, taken).unwrap_or_default();
+        let value = Box::new(mir::Expression::Local(mir::Local(0)));
+        let object = mir::Expression::Instance(value.clone(), classes, shown, told.to_vec());
+        let body = vec![
+            mir::Statement::If {
+                condition: mir::Expression::IsNull(value),
+                then: vec![mir::Statement::Return(Some(mir::Expression::Null(Type::Object)))],
+                otherwise: Vec::new(),
+            },
+            mir::Statement::Return(Some(object)),
+        ];
+
+        Some(self.written("nullable", 1, vec![Type::Mixed], Type::Object, body))
+    }
+
+    /// As [`Tables::collection_taken`], for a `List` of objects, each of which is checked to be of its class.
+    fn objects_taken(&self, found: &Concrete, told: &[u8]) -> Option<mir::FunctionId> {
+        let Concrete::List(element) = found else {
+            return None;
+        };
+        let classes = self.accepted_by(element)?;
+        let shown = type_text(&self.templates, &self.interfaces, element).unwrap_or_default();
+        let kind = found.kind();
+        let Type::List(held) = kind else {
+            return None;
+        };
+        let [value, listed, problems, result, index] = [0, 1, 2, 3, 4].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let any = Type::List(mir::Element::Mixed);
+        let test = mir::Expression::Parsed(b"La".to_vec(), read(value), listed, problems);
+        let refused = mir::Expression::Checked(NULL, read(value), told.to_vec(), Vec::new());
+        let entry = mir::Expression::Index(read(listed), read(index), Type::Mixed);
+        let object = mir::Expression::Instance(Box::new(entry), classes, shown, told.to_vec());
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
+        let count = Box::new(mir::Expression::Count(read(listed)));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![mir::Statement::Append(mir::Place::Local(result), object)],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let body = vec![
+            mir::Statement::If {
+                condition: mir::Expression::Unary(mir::Unary::Not, Box::new(test)),
+                then: vec![
+                    mir::Statement::Evaluate(refused),
+                    mir::Statement::Return(Some(mir::Expression::Null(kind))),
+                ],
+                otherwise: Vec::new(),
+            },
+            mir::Statement::Set(index, mir::Expression::Int(0)),
+            mir::Statement::Set(result, mir::Expression::List(held, Vec::new())),
+            each,
+            mir::Statement::Return(Some(*read(result))),
+        ];
+        let problem = Type::Table { text: true, values: mir::Element::Counted };
+        let locals = vec![Type::Mixed, any, problem, kind, Type::Int];
+
+        Some(self.written("objects", 1, locals, kind, body))
     }
 }
 

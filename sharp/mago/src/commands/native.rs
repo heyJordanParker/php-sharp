@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -15,6 +16,7 @@ use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileType;
+use mago_database::project::this_platform;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_names::resolver::ChangingMembers;
@@ -37,6 +39,8 @@ use mago_syntax::cst::Property;
 use mago_syntax::parser::parse_file;
 
 use crate::commands::compile::restored_server;
+use crate::commands::packages::project_name;
+use crate::commands::restore::Install;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
@@ -311,6 +315,91 @@ impl NativeCommand {
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }
+}
+
+/// The folder of `bin/` that holds this machine's executable, as `macos-arm64`.
+fn bin_platform() -> &'static str {
+    match this_platform() {
+        "osx-arm64" => "macos-arm64",
+        other => other,
+    }
+}
+
+/// Whether the project at `root` is a console app: it has `app/Commands.sharp` and no `app/Web.sharp`.
+pub(crate) fn is_console_project(root: &Path) -> bool {
+    root.join("app/Commands.sharp").is_file() && !root.join("app/Web.sharp").is_file()
+}
+
+/// The project's one executable for this machine, `bin/<platform>/<name>` in the project's folder, named after the project.
+pub(crate) fn project_executable(root: &Path) -> PathBuf {
+    let named = project_name(root).unwrap_or_default();
+    let name = named.rsplit('/').next().filter(|name| !name.is_empty()).map(str::to_owned);
+    let name = name
+        .or_else(|| root.file_name().map(|folder| folder.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "app".to_owned());
+
+    root.join("bin").join(bin_platform()).join(name)
+}
+
+/// Compiles the console project at `root` from `server`, the analysis the build that just ran holds, into its one
+/// executable, and says where it is and how big.
+pub(crate) fn write_project_executable(
+    install: &Install,
+    root: &Path,
+    server: Option<Server>,
+    configuration: Configuration,
+    color_choice: ColorChoice,
+) -> Result<ExitCode, Error> {
+    let executable = project_executable(root);
+    let code = compile_into(install, root, &executable, "app/Commands.sharp", server, configuration, color_choice)?;
+    if code == ExitCode::SUCCESS {
+        // The object the linker read is no part of what the project ships.
+        std::fs::remove_file(executable.with_extension("o")).ok();
+        let bytes = std::fs::metadata(&executable).map_or(0, |written| written.len());
+        let shown = executable.strip_prefix(root).unwrap_or(&executable);
+        tracing::info!("Built {}, {:.1} MB.", shown.display(), bytes as f64 / 1_000_000.0);
+    }
+
+    Ok(code)
+}
+
+/// Compiles the program `file` of the project at `root` into `executable`, linking the install's runtime.
+pub(crate) fn compile_into(
+    install: &Install,
+    root: &Path,
+    executable: &Path,
+    file: &str,
+    server: Option<Server>,
+    configuration: Configuration,
+    color_choice: ColorChoice,
+) -> Result<ExitCode, Error> {
+    let (runtime, system) = install.native();
+    for held in [&runtime, &system] {
+        if !held.exists() {
+            eprintln!("error: {} is missing, so this install can't build a program.", held.display());
+
+            return Ok(ExitCode::FAILURE);
+        }
+    }
+    if let Some(folder) = executable.parent()
+        && let Err(error) = std::fs::create_dir_all(folder)
+    {
+        eprintln!("error: {} could not be written: {error}.", folder.display());
+
+        return Ok(ExitCode::FAILURE);
+    }
+    let program = Path::new(file).strip_prefix(root).unwrap_or(Path::new(file));
+    let compile = NativeCommand {
+        executable: executable.to_path_buf(),
+        runtime,
+        system,
+        records: None,
+        program: Some(program.to_string_lossy().into_owned()),
+        tests: false,
+        host: None,
+    };
+
+    compile.execute_from(server, configuration, color_choice)
 }
 
 /// Whether a file of the project or of its packages names one of `functions`, as code or in a string.

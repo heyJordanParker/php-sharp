@@ -1876,10 +1876,15 @@ impl Names {
 
     /// Whether the class is the ancestor or extends it. Both names are folded.
     fn descends(&self, class: &[u8], ancestor: &[u8]) -> bool {
+        // A compiled class names each class above it as PHP writes it, with `\` for each `.` of its declared name.
+        let named = |above: &[u8]| {
+            above.len() == ancestor.len()
+                && above.iter().zip(ancestor).all(|(&found, &byte)| found == byte || found == b'\\' && byte == b'.')
+        };
         let mut at = class;
         while at != ancestor {
             match self.classes.get(at) {
-                Some(held) if held.above.iter().any(|above| above == ancestor) => return true,
+                Some(held) if held.above.iter().any(|above| named(above)) => return true,
                 Some(held) if !held.parent.is_empty() => at = &held.parent,
                 _ => return false,
             }
@@ -2842,6 +2847,9 @@ pub fn rethrow(exception: Mixed) {
 /// The method a compiled class declares to make an object no constructor runs on, which no code can spell.
 pub const BARE: &[u8] = b"bare object";
 
+/// What a compiled program names what makes a class's object with its constructor's arguments.
+const MAKES: &[u8] = b"new object";
+
 /// A new object of PHP's class of the name, where the program has it compiled.
 #[must_use]
 pub fn made(class: &[u8], message: &str) -> Option<Mixed> {
@@ -3684,6 +3692,26 @@ pub unsafe extern "C" fn sharp_call_spread(callee: *const Words, arguments: *con
     Words::new(call_spread(&callee, &arguments, &from))
 }
 
+/// `new` of a class by name, whose arguments the call names or spreads.
+///
+/// # Safety
+///
+/// Both point at a value of any type.
+///
+/// # Panics
+///
+/// Panics where PHP throws and the program has no compiled `Error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_new_spread(class: *const Words, arguments: *const Words) -> Words {
+    // SAFETY: the caller's contract above.
+    let [class, arguments] = [class, arguments].map(|held| unsafe { &*held });
+    let (Mixed::String(class), Mixed::Array(arguments)) = ((*class.lent()).clone(), (*arguments.lent()).clone()) else {
+        return Words::new(Mixed::Null);
+    };
+
+    Words::new(invoke_new_spread(&class, &arguments))
+}
+
 /// Calls the value with the arguments of an array, as `...` passes them.
 ///
 /// # Panics
@@ -3698,6 +3726,33 @@ pub fn call_spread(callee: &Mixed, arguments: &Array, from: &[u8]) -> Mixed {
 
         Mixed::Null
     })
+}
+
+/// `new` of the class with the arguments of an array, in order, and by name for a string key. Gives `null` where PHP
+/// throws for them, which this then has.
+#[must_use]
+pub fn invoke_new_spread(class: &[u8], arguments: &Array) -> Mixed {
+    let passed = if arguments.iter().all(|(key, _)| matches!(key, Key::Word(_))) {
+        arguments.iter().map(|(_, value)| value).collect()
+    } else {
+        // The constructor's signature is kept under the class's declared name, which a file it runs declares.
+        handlers::load_class(class);
+        let declared = NAMES.read().unwrap_or_else(PoisonError::into_inner).named(class);
+        // A compiled class's signature is kept as its maker's, and any other's as its constructor's.
+        let method = if signature_of(&declared, MAKES).is_some() { MAKES } else { b"__construct" };
+        let mut constructor = Array::new();
+        constructor.insert(Key::Word(0), Mixed::String(Text::new(declared)));
+        constructor.insert(Key::Word(1), Mixed::String(Text::new(method.to_vec())));
+        match by_name(&Mixed::Array(constructor), arguments) {
+            Some(passed) => passed,
+            None => return Mixed::Null,
+        }
+    };
+    let made = invoke_new(class, passed);
+    // What calls no wrapper takes none of them.
+    GAPS.set(0);
+
+    made
 }
 
 /// Calls the value with the arguments of an array, in order, and by name for a string key. Gives none where the value

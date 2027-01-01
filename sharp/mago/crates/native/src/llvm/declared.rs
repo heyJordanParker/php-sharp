@@ -228,8 +228,9 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             }
             let ending = if count == taken.len() { String::new() } else { format!("#{count}") };
 
-            let locals =
-                (0..count).map(|index| if checked(index).is_some() { Type::Mixed } else { given(taken[index]) });
+            // What a check or a conversion reads is taken as a value of any type.
+            let read = |index| checked(index).is_some() || converted(index).is_some();
+            let locals = (0..count).map(|index| if read(index) { Type::Mixed } else { given(taken[index]) });
             let locals = locals.chain(gapped(count).then_some(Type::Int));
 
             Function {

@@ -10530,7 +10530,7 @@ echo "The native program included plain PHP files."
 }
 
 hosts() {
-# An extension host's file compiles ahead with the analysis SDK, and runs until its worker asks for mago.
+# An extension host's file compiles ahead with the analysis SDK, and waits for mago's requests.
 cd "$project"
 "$sharp" new console hosts-app
 cd hosts-app
@@ -10554,6 +10554,7 @@ final class Probe implements Plugin, BeforeAnalysisHook
 
     public function register(PluginRegistry $registry): void
     {
+        echo "registered\n";
         $registry->registerBeforeAnalysisHook($this);
     }
 
@@ -10564,20 +10565,25 @@ echo (new Probe())->definition->name, "\n";
 echo get_class(new Probe()), "\n";
 var_dump((new Probe()) instanceof Plugin);
 
-new Worker(new Extension('app/probe', 'Probe', '1', analyzerPlugins: [new Probe()]))->run();
+// The library's constructors take a list of objects, a named argument and any number of extensions.
+$extension = new Extension('app/probe', 'Probe', '1', analyzerPlugins: [new Probe()]);
+echo $extension->identifier, "\n";
+new Worker($extension)->run();
 PHP
 "$sharp" debug native "$project/host" --host app/Checks/host.php --runtime "$SHARP_EVAL_ARCHIVE" \
     --system "$SHARP_SYSTEM_LIBRARIES"
 local output status
-output=$("$project/host" probe app/Checks/host.php 2>&1) && status=0 || status=$?
-[[ $status -ne 0 ]]
-diff <(head -n 3 <<<"$output") - <<'OUTPUT'
+# mago writes its requests to descriptor 3 and reads descriptor 4. With none to read, the host says it is ready and ends.
+output=$("$project/host" probe app/Checks/host.php 3</dev/null 4>"$project/sent")
+diff <(printf '%s\n' "$output") - <<'OUTPUT'
 Probe
 Probe
 bool(true)
+app/probe
+registered
 OUTPUT
-grep -q "ProtocolViolationException: A worker runs inside mago" <<<"$output"
-echo "The native program compiled an extension host and ran it up to its worker."
+diff "$project/sent" <(printf '22\na:1:{i:0;s:5:"ready";}')
+echo "The native program compiled an extension host, which ran its worker and was ready for requests."
 }
 
 getters() {
@@ -14700,7 +14706,7 @@ OUTPUT
 echo "The native program's library functions ran as expected."
 }
 
-# `from` and `tryFrom` of a backed enum, the app's and the library's.
+# `from`, `tryFrom` and `cases` of a backed enum, the app's and the library's.
 enumfrom() {
 cd "$project"
 "$sharp" new console enumfrom-app
@@ -14730,6 +14736,7 @@ public class Commands
         this.console.writeLine(Status.tryFrom("x")?.value ?? "none");
         this.console.writeLine(Status.tryFrom("open")?.name ?? "none");
         this.console.writeLine(`${Month.from(3).name} ${Month.tryFrom(13)?.name ?? "none"}`);
+        this.console.writeLine(`${Status.cases().count()} ${Status.cases()[1].name} ${Month.cases()[1].name}`);
         try {
             this.console.writeLine(Status.from("late").name);
         } catch (Throwable failure) {
@@ -14750,6 +14757,7 @@ true open
 none
 Open
 March none
+2 Paid February
 "late" is not a valid backing value for enum App\Status
 13 is not a valid backing value for enum Sharp\Time\Month
 OUTPUT
