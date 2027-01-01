@@ -668,6 +668,9 @@ pub enum Place {
 pub struct Catch {
     /// The tags of the types it takes, subtypes written out. None of them takes every exception, as `Throwable` does.
     pub types: Vec<u64>,
+    /// The lowercase names of the classes of plain PHP it takes too, whose tags and every subtype's `types` gets once
+    /// the program holds its plain PHP.
+    pub plain: Vec<Vec<u8>>,
     /// The local that holds the exception, when the `catch` names one.
     pub local: Option<Local>,
     pub body: Vec<Statement>,
