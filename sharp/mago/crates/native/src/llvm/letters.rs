@@ -67,7 +67,7 @@ pub(super) const FIRST_POINT: &str = "sharp_text_first_point";
 const SEEKS: [(&str, &str); 2] =
     [("sharp_mb_strpos", "sharp_letter_place"), ("sharp_str_contains", "sharp_letter_is_in")];
 /// The number of the character at a place of a text, or below 0 where it has none.
-const AT: &str = "sharp_letter_at";
+pub(super) const AT: &str = "sharp_letter_at";
 /// The number of the character that a text is.
 const OF_TEXT: &str = "sharp_letter_of";
 
@@ -80,7 +80,7 @@ const SHORT: u64 = 4;
 const LENGTH: u64 = 32;
 
 /// The number of a character of one byte, beside that byte.
-const ONE: i64 = 1 << LENGTH;
+pub(super) const ONE: i64 = 1 << LENGTH;
 
 /// Where a part starts and stops, where the source writes both and the part is some of the first word.
 fn near_start(start: &Expression, end: &Expression) -> Option<(u64, u64)> {

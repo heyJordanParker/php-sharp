@@ -5747,6 +5747,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
                 self.holds_bytes(text, bytes, is_start)?.into()
             }
+            Expression::Runtime(letters::AT, _, arguments) => {
+                let [text, at] = arguments.as_slice() else {
+                    return Err(Failure::new("a character at a place takes a text and the place"));
+                };
+                self.letter_at(text, at)?
+            }
             Expression::Runtime(letters::OF_SHORT, _, arguments) => {
                 let text = arguments.first().ok_or(Failure::new("no text has a number"))?;
 

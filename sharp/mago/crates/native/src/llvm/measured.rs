@@ -3,6 +3,7 @@
 
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
+use inkwell::basic_block::BasicBlock;
 use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
@@ -16,6 +17,7 @@ use super::WHOLE_WORDS;
 use super::Writer;
 use super::borrow::without_site;
 use super::layouts;
+use super::letters;
 use crate::mir::Expression;
 use crate::mir::Type;
 
@@ -52,6 +54,12 @@ pub(super) fn is_plain(arguments: &[Expression]) -> bool {
         if matches!(without_site(encoding), Expression::Text(name) if name == b"UTF-8"))
 }
 
+/// The blocks that code goes on in where a text says that it is ASCII, and where it does not.
+struct Plain<'context> {
+    then: BasicBlock<'context>,
+    otherwise: BasicBlock<'context>,
+}
+
 impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The number of characters of the text, which `call` asks sharp/runtime for where the text does not say it.
     pub(super) fn length_of(
@@ -62,6 +70,68 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let integer = self.context.i64_type();
         let (text, lent) = self.lend(text)?;
         let object = text.into_pointer_value();
+        let after = self.block("after");
+        let (_, length, plain) = self.ascii_text(object)?;
+        self.builder.build_unconditional_branch(after)?;
+
+        self.builder.position_at_end(plain.otherwise);
+        let encoding = self.lend(encoding)?.0;
+        let asked = self.length_asked(object, encoding.into_pointer_value())?;
+        let from = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+
+        self.builder.position_at_end(after);
+        let phi = self.builder.build_phi(integer, "")?;
+        phi.add_incoming(&[(&length, plain.then), (&asked, from)]);
+        self.let_go(text, lent)?;
+
+        Ok(phi.as_basic_value())
+    }
+
+    /// The number of the character at the place of the text, or below 0 where it has none there.
+    pub(super) fn letter_at(
+        &mut self,
+        text: &'body Expression,
+        at: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let (text, lent) = self.lend_beside(text, &[at], false)?;
+        let at = self.value(at)?.into_int_value();
+        let object = text.into_pointer_value();
+        let (reads, after) = (self.block("reads"), self.block("after"));
+        let (start, length, plain) = self.ascii_text(object)?;
+        let is_there = self.builder.build_int_compare(IntPredicate::ULT, at, length, "")?;
+        self.expect(is_there, reads, after)?;
+
+        self.builder.position_at_end(reads);
+        // SAFETY: the text has a byte at the place.
+        let place = unsafe { self.builder.build_in_bounds_gep(self.context.i8_type(), start, &[at], "")? };
+        let byte = self.builder.build_load(self.context.i8_type(), place, "")?.into_int_value();
+        let byte = self.builder.build_int_z_extend(byte, integer, "")?;
+        let read = self.builder.build_or(byte, integer.const_int(letters::ONE.cast_unsigned(), false), "")?;
+        self.builder.build_unconditional_branch(after)?;
+
+        self.builder.position_at_end(plain.otherwise);
+        let function = self.letter_function(letters::AT, &[text, at.into()], Some(Type::Int));
+        let asked = self.called(function, &[text.into(), at.into()])?;
+        let from = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+
+        self.builder.position_at_end(after);
+        let phi = self.builder.build_phi(integer, "")?;
+        phi.add_incoming(&[(&integer.const_all_ones(), plain.then), (&read, reads), (&asked, from)]);
+        self.let_go(text, lent)?;
+
+        Ok(phi.as_basic_value())
+    }
+
+    /// Where the text starts and how many bytes it has, and the blocks that go on where the text says that each of them
+    /// is ASCII, which the next code goes to, and where it does not.
+    fn ascii_text(
+        &mut self,
+        object: PointerValue<'context>,
+    ) -> Result<(PointerValue<'context>, IntValue<'context>, Plain<'context>), Failure> {
+        let integer = self.context.i64_type();
         let [start, length] = self.held_text(object)?;
         let (start, length) = (start.into_pointer_value(), length.into_int_value());
         let table = self.table_of(object)?;
@@ -70,7 +140,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let most = integer.const_int(WHOLE_WORDS as u64, false);
         let is_short = self.builder.build_int_compare(IntPredicate::ULE, length, most, "")?;
         let (reads, keeps) = (self.block("reads"), self.block("keeps"));
-        let (asks, after) = (self.block("asks"), self.block("after"));
+        let plain = Plain { then: self.block("plain"), otherwise: self.block("asks") };
         let is_whole = self.builder.build_and(is_beside, is_short, "")?;
         self.builder.build_conditional_branch(is_whole, reads, keeps)?;
 
@@ -88,7 +158,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let both = self.builder.build_or(first, next, "")?;
         let high = self.builder.build_and(both, integer.const_int(HIGH, false), "")?;
         let is_ascii = self.builder.build_int_compare(IntPredicate::EQ, high, integer.const_zero(), "")?;
-        self.expect(is_ascii, after, asks)?;
+        self.expect(is_ascii, plain.then, plain.otherwise)?;
 
         self.builder.position_at_end(keeps);
         let more = self.builder.build_int_add(length, integer.const_int(7, false), "")?;
@@ -99,20 +169,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let kept = self.builder.build_select(is_beside, beside, own, "")?.into_pointer_value();
         let kept = self.builder.build_load(integer, kept, "")?.into_int_value();
         let is_ascii = self.is_marked(kept)?;
-        self.expect(is_ascii, after, asks)?;
+        self.expect(is_ascii, plain.then, plain.otherwise)?;
+        self.builder.position_at_end(plain.then);
 
-        self.builder.position_at_end(asks);
-        let encoding = self.lend(encoding)?.0;
-        let asked = self.length_asked(object, encoding.into_pointer_value())?;
-        let from = self.current()?;
-        self.builder.build_unconditional_branch(after)?;
-
-        self.builder.position_at_end(after);
-        let phi = self.builder.build_phi(integer, "")?;
-        phi.add_incoming(&[(&length, reads), (&length, keeps), (&asked, from)]);
-        self.let_go(text, lent)?;
-
-        Ok(phi.as_basic_value())
+        Ok((start, length, plain))
     }
 
     fn length_asked(
