@@ -108,7 +108,7 @@ final class Proxy extends \RedisCluster
     }
 }
 ";
-    let cache = r"<?php
+    let cache = "<?php
 namespace Vendor;
 
 final class Cache
@@ -503,6 +503,85 @@ final class Main
                     add(): Argument #1 ($list) must be of type array, string text\n";
 
     assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+#[test]
+fn only_the_part_that_is_not_compiled_yet_throws() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+final class Main
+{
+    private static function told(int $number): string
+    {
+        $name = 'name';
+        $steps = '';
+        foreach ([1, 2] as $step) {
+            if ($number === 3 && $step === 2) {
+                $steps .= (fn () => $GLOBALS[$name])();
+            }
+            $steps .= $step;
+        }
+
+        return $number === 2 ? (fn () => $GLOBALS[$name])() : $steps;
+    }
+
+    public static function run(): int
+    {
+        foreach ([1, 2, 3] as $number) {
+            try {
+                echo self::told($number), "\n";
+            } catch (Error $error) {
+                echo $error->getLine(), ' ', $error->getMessage(), "\n";
+            }
+        }
+
+        return 0;
+    }
+}
+"#;
+    let why = "`$GLOBALS` in an arrow function is not compiled yet, in Main::told.";
+
+    assert_eq!(printed(&[("Main.php", source)])?, format!("12\n15 {why}\n10 {why}\n"));
+
+    Ok(())
+}
+
+#[test]
+fn a_constant_of_a_class_no_file_declares_throws_where_it_is_read() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+use Vendor\Package\Mode;
+
+final class Main
+{
+    private static function told(string $mode): string
+    {
+        return match ($mode) {
+            'name' => Mode::class,
+            'fast' => 'fast',
+            default => Mode::SLOW . ' ' . $mode,
+        };
+    }
+
+    public static function run(): int
+    {
+        foreach (['fast', 'name', 'slow'] as $mode) {
+            try {
+                echo self::told($mode), "\n";
+            } catch (Error $error) {
+                echo $error->getMessage(), "\n";
+            }
+        }
+
+        return 0;
+    }
+}
+"#;
+
+    assert_eq!(
+        printed(&[("Main.php", source)])?,
+        "fast\nVendor\\Package\\Mode\nClass \"Vendor\\Package\\Mode\" not found\n"
+    );
 
     Ok(())
 }

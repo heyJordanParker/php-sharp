@@ -401,6 +401,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         asked: Vec::new(),
         made_by_name: Vec::new(),
         stubs: false,
+        stubbing: None,
         outside,
     };
     front.find_functions_within(statements)?;

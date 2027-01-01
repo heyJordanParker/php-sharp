@@ -36,6 +36,11 @@ use crate::mir::Type;
 const CLOSURE: &[u8] = b"Closure";
 const INVOKE: &[u8] = b"__invoke";
 
+/// Whether the class is one a closure's object has.
+pub(super) fn is_closure_class(class: &Declared<'_>) -> bool {
+    class.full == CLOSURE && class.members.is_empty() && class.class.is_none()
+}
+
 /// What a closure with a parameter by reference is refused as, where a call of its variable doesn't run it. The code
 /// that gets it writes a variable back as the call ends, so one that keeps the reference is refused too.
 pub(super) const BY_REFERENCE_VALUE: &str = "A closure that takes a parameter by reference, used as a value";

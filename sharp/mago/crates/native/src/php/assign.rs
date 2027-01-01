@@ -36,14 +36,12 @@ impl Front<'_> {
         self.kept.clear();
         loop {
             let (called, lambdas) = (self.called.len(), self.lambdas.len());
-            let known = self.widened.len() + self.unsettled.len() + self.kept.len();
+            let known = self.known();
             let written = self.function(class, name);
-            if written.is_ok() || self.widened.len() + self.unsettled.len() + self.kept.len() == known {
+            if written.is_ok() || self.known() == known {
                 return written;
             }
-            self.called.truncate(called);
-            self.lambdas.truncate(lambdas);
-            self.closures.retain(|place, _| *place < called);
+            self.take_back(called, lambdas);
         }
     }
 

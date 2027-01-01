@@ -19,6 +19,7 @@ use crate::mir::Type;
 const ASKING: [&[u8]; 3] = [b"func_num_args", b"func_get_args", b"func_get_arg"];
 
 /// What a function that asks for its arguments holds: what the call gave, and its parameters' locals.
+#[derive(Clone)]
 pub(super) struct Given {
     told: mir::Local,
     parameters: Vec<mir::Local>,

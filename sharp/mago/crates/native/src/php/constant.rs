@@ -99,21 +99,27 @@ pub(super) fn declared(node: Node<'_, '_>, found: &mut Declared) {
 }
 
 /// What starts the name of the function that gives a value kept in a local. Where the value is written follows.
-const STANDING: &[u8] = b"\x06value ";
+pub(super) const STANDING: &[u8] = b"\x06value ";
 
 impl Front<'_> {
     /// The value of an expression that is written outside any function's code, as a default is.
     pub(super) fn standing(&mut self, expression: &Expression<'_>, kind: Kind) -> Result<mir::Expression, Unsupported> {
         let mut body = Body::default();
-        let value = self.value_as(&mut body, expression, kind, UNTOLD)?;
+        // The value stands in more than the function that asks for it, so a part of it that is refused refuses it whole.
+        let stubbing = self.stubbing.take();
+        let value = self.value_as(&mut body, expression, kind, UNTOLD);
+        self.stubbing = stubbing;
 
-        Ok(self.apart(body, expression, value, kind.0))
+        Ok(self.apart(body, expression, value?, kind.0))
     }
 
     /// As `standing`, for a value of whichever type the expression gives, as a class constant's is.
     pub(super) fn standing_value(&mut self, expression: &Expression<'_>) -> Result<Value, Unsupported> {
         let mut body = Body::default();
-        let (value, kind) = self.value(&mut body, expression)?;
+        let stubbing = self.stubbing.take();
+        let value = self.value(&mut body, expression);
+        self.stubbing = stubbing;
+        let (value, kind) = value?;
 
         Ok((self.apart(body, expression, value, kind), kind))
     }

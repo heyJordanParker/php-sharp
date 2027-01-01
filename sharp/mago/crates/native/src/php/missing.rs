@@ -2,6 +2,8 @@
 //! makes or calls it throws PHP's `Error` where it runs.
 
 use mago_syntax::cst::BinaryOperator;
+use mago_syntax::cst::ClassConstantAccess;
+use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Identifier;
 use mago_syntax::cst::Modifier;
@@ -96,6 +98,16 @@ impl<'program> Front<'program> {
             yields: None,
             body: statements,
         })
+    }
+
+    /// As `missing`, for a constant or a case of the class. PHP asks for no class where its name alone is read.
+    pub(super) fn missing_holder(
+        &mut self,
+        access: &ClassConstantAccess<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let named = matches!(&access.constant, ClassLikeConstantSelector::Identifier(name) if name.value.eq_ignore_ascii_case(b"class"));
+
+        if self.script || named { Ok(None) } else { self.missing(access.class) }
     }
 
     /// Throws PHP's `Error` for the class no program loads.

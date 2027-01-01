@@ -103,6 +103,7 @@ mod scope;
 mod script;
 mod set_hook;
 mod settled;
+mod stub;
 mod switch;
 mod traits;
 mod unset;
@@ -387,6 +388,7 @@ fn lower_reached(
         asked: Vec::new(),
         made_by_name: Vec::new(),
         stubs: link.is_some(),
+        stubbing: None,
         outside: outside.clone(),
     };
     // The first function may be asked for by its class's last part, when one class has it.
@@ -867,6 +869,8 @@ struct Front<'program> {
     /// Whether a method that is not compiled yet is written as one that throws where it runs, which a program of PHP#
     /// that calls the package by name needs, since no call may stop the build of the others.
     stubs: bool,
+    /// The name of the function being written with a throw in the place of each part that is not compiled yet.
+    stubbing: Option<Vec<u8>>,
     /// What the classes of the program of PHP# that extend a class here declare again.
     outside: Outside,
 }
@@ -891,7 +895,7 @@ struct Enclosing {
     quiet: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Body {
     /// The locals of a text's function that are read where they may not be set, which start unset.
     starts_unset: Vec<mir::Local>,
@@ -1433,10 +1437,14 @@ impl<'program> Front<'program> {
                         let mut function = match self.retyped(class, &name) {
                             Err(unsupported) if self.stubs => {
                                 // What the refused body reached is no part of the program.
-                                self.called.truncate(before.0);
-                                self.lambdas.truncate(before.1);
-                                self.closures.retain(|at, _| *at < self.called.len());
-                                self.refused_function(class, &name, unsupported)?
+                                self.take_back(before.0, before.1);
+                                match self.stubbed(class, &name) {
+                                    Some(function) => function,
+                                    None => {
+                                        self.take_back(before.0, before.1);
+                                        self.refused_function(class, &name, unsupported)?
+                                    }
+                                }
                             }
                             written => written?,
                         };
@@ -3736,7 +3744,7 @@ impl<'program> Front<'program> {
         Ok(Some(mir::Statement::Record { line, value, shape: b"a".to_vec() }))
     }
 
-    fn statement(
+    fn statement_written(
         &mut self,
         body: &mut Body,
         statement: &Statement<'_>,
@@ -5375,7 +5383,7 @@ impl<'program> Front<'program> {
         }
     }
 
-    fn value(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<Value, Unsupported> {
+    fn value_read(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<Value, Unsupported> {
         let loads = self.loads(expression);
         let (value, kind) = self.value_loaded(body, expression)?;
         let value = loads.into_iter().rfold(value, |then, load| mir::Expression::Then(Box::new(load), Box::new(then)));
@@ -5632,7 +5640,10 @@ impl<'program> Front<'program> {
             }
             Expression::Access(Access::ClassConstant(access)) => match self.scope_class(access) {
                 Some(named) => Ok((named, Type::Mixed)),
-                None => self.class_constant(body, expression, access),
+                None => match self.missing_holder(access)? {
+                    Some(thrown) => Ok((thrown, Type::Mixed)),
+                    None => self.class_constant(body, expression, access),
+                },
             },
             Expression::Access(Access::NullSafeProperty(access)) => self.safe_read(body, access),
             Expression::Access(access) => {
