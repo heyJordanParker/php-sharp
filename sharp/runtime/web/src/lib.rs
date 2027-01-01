@@ -8,6 +8,7 @@
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -131,8 +132,9 @@ fn pause(longest: Option<Duration>) {
     }
 }
 
-/// Serves the program's `handle` until a stop signal, and gives the exit code `main` returns. `--listen <address>`
-/// takes the place of the settings' address.
+/// Serves the program's `handle` until a stop signal, and gives the exit code `main` returns. `--listen <address>`, or
+/// `--urls <url>` as `sharp run` takes it, takes the place of the settings' address. The files it serves as themselves are
+/// those of the project's `public/`.
 ///
 /// # Safety
 ///
@@ -153,13 +155,10 @@ pub unsafe extern "C" fn sharp_serve(
     let arguments: Vec<&CStr> = (0..usize::try_from(count).unwrap_or(0))
         .map(|index| unsafe { CStr::from_ptr(*arguments.add(index)) })
         .collect();
-    let listen = match arguments.get(1..).unwrap_or_default() {
-        [] => None,
-        [flag, address] if flag.to_bytes() == b"--listen" => {
-            Some(std::ffi::OsStr::from_bytes(address.to_bytes()).to_string_lossy().into_owned())
-        }
-        _ => {
-            eprintln!("error: this program takes --listen <address> and nothing else.");
+    let listen = match listen_address(arguments.get(1..).unwrap_or_default()) {
+        Ok(listen) => listen,
+        Err(message) => {
+            eprintln!("error: {message}");
             return 2;
         }
     };
@@ -172,7 +171,8 @@ pub unsafe extern "C" fn sharp_serve(
             return 1;
         }
     };
-    let serving = Serving { listen, public: None, builds: None };
+    let public = std::env::current_exe().ok().as_deref().and_then(project_folder).map(|folder| folder.join("public"));
+    let serving = Serving { listen, public, builds: None };
     let limit = settings.heap_hard_limit.filter(|limit| *limit > 0).unwrap_or_else(heap::share);
     heap::limit_to(limit, exhausted);
     serve();
@@ -181,6 +181,35 @@ pub unsafe extern "C" fn sharp_serve(
         sharp_server::run_replaceable(Box::leak(Box::new(Program { handle, start, stop, limit })), settings, serving)
             != ExitCode::SUCCESS,
     )
+}
+
+/// The address the program's `flags` give in place of the settings', or what is wrong with them.
+fn listen_address(flags: &[&CStr]) -> Result<Option<String>, String> {
+    let text = |value: &CStr| std::ffi::OsStr::from_bytes(value.to_bytes()).to_string_lossy().into_owned();
+    match flags {
+        [] => Ok(None),
+        [flag, address] if flag.to_bytes() == b"--listen" => Ok(Some(text(address))),
+        [flag, url] if flag.to_bytes() == b"--urls" => {
+            let url = text(url);
+            let address = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")).unwrap_or(&url);
+            let address = address.trim_end_matches('/');
+            if address.is_empty() || address.contains([';', ',', '/']) {
+                return Err(format!("--urls takes one URL, as http://127.0.0.1:8080, not {url}."));
+            }
+
+            Ok(Some(address.to_owned()))
+        }
+        _ => Err("this program takes --listen <address> or --urls <url>, and nothing else.".to_owned()),
+    }
+}
+
+/// The folder of the project whose program is `executable`: the one that holds its `bin/`, and else, for a file copied out
+/// of the project, the folder it is in.
+fn project_folder(executable: &Path) -> Option<&Path> {
+    let folder = executable.parent()?;
+    let bin = [Some(folder), folder.parent()].into_iter().flatten().find(|held| held.ends_with("bin"));
+
+    bin.map_or(Some(folder), Path::parent)
 }
 
 /// The compiled program, as the server's app.

@@ -49,6 +49,9 @@ use mago_server::Server;
 /// How many sets of type arguments a program may use before its generics are taken to grow without end.
 const SPECIALIZATIONS: usize = 10_000;
 
+/// The file whose class's `main` method a console app runs.
+const COMMANDS: &str = "app/Commands.sharp";
+
 #[derive(Parser, Debug)]
 pub struct NativeCommand {
     /// The executable to write.
@@ -125,7 +128,7 @@ impl NativeCommand {
             Some(server) => server,
             None => restored_server(&configuration, &orchestrator, None)?.0,
         };
-        compile_library(server.database_mut(), self.tests, self.host.is_some());
+        let replaces = compile_library(server.database_mut(), self.tests, self.host.is_some());
         let database = server.database();
         // A host's file declares the classes its program runs, so they compile ahead though no PHP# code names them,
         // with each method and property hook the file's statements may run by name.
@@ -152,7 +155,13 @@ impl NativeCommand {
             })
             .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file.contents().to_vec()))
             .collect();
-        server.analyze_changed()?;
+        // An analysis the last build left holds the library's own class, which a check of what changed since would keep
+        // beside the program's version of it.
+        if replaces {
+            server.analyze()?;
+        } else {
+            server.analyze_changed()?;
+        }
         let sources =
             |file: &File| is_compiled(file, self.tests) || file.is_standard_library && file.file_type == FileType::Host;
         let mut declared = Vec::new();
@@ -346,7 +355,17 @@ fn bin_platform() -> &'static str {
 
 /// Whether the project at `root` is a console app: it has `app/Commands.sharp` and no `app/Web.sharp`.
 pub(crate) fn is_console_project(root: &Path) -> bool {
-    root.join("app/Commands.sharp").is_file() && !root.join("app/Web.sharp").is_file()
+    root.join(COMMANDS).is_file() && !root.join(mago_native::web::ENTRY).is_file()
+}
+
+/// The program the project's one executable starts: a console app's `app/Commands.sharp`, or else, as it publishes, a web
+/// app's `app/Web.sharp`.
+pub(crate) fn executable_entry(root: &Path, publishing: bool) -> Option<&'static str> {
+    if is_console_project(root) {
+        return Some(COMMANDS);
+    }
+
+    (publishing && root.join(mago_native::web::ENTRY).is_file()).then_some(mago_native::web::ENTRY)
 }
 
 /// The project's one executable for this machine, `bin/<platform>/<name>` in the project's folder, named after the project.
@@ -360,11 +379,12 @@ pub(crate) fn project_executable(root: &Path) -> PathBuf {
     root.join("bin").join(bin_platform()).join(name)
 }
 
-/// Compiles the console project at `root` from `server`, the analysis the build that just ran holds, into its one
-/// executable, and says where it is and how big.
+/// Compiles the program `entry` of the project at `root` from `server`, the analysis the build that just ran holds, into
+/// the project's one executable, and says where it is and how big.
 pub(crate) fn write_project_executable(
     install: &Install,
     root: &Path,
+    entry: &str,
     server: Option<Server>,
     configuration: Configuration,
     color_choice: ColorChoice,
@@ -372,7 +392,7 @@ pub(crate) fn write_project_executable(
     let executable = project_executable(root);
     let publishing = configuration.publishing;
     let with_packages = configuration.source.includes.first().is_some_and(|vendor| root.join(vendor).is_dir());
-    let code = compile_into(install, root, &executable, "app/Commands.sharp", server, configuration, color_choice)?;
+    let code = compile_into(install, root, &executable, entry, server, configuration, color_choice)?;
     if code != ExitCode::SUCCESS {
         return Ok(code);
     }
@@ -470,7 +490,7 @@ pub(crate) fn compile_into(
     configuration: Configuration,
     color_choice: ColorChoice,
 ) -> Result<ExitCode, Error> {
-    let (runtime, system) = install.native();
+    let (runtime, system) = install.native(file == mago_native::web::ENTRY);
     for held in [&runtime, &system] {
         if !held.exists() {
             eprintln!("error: {} is missing, so this install can't build a program.", held.display());
@@ -839,8 +859,8 @@ fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
 }
 
 /// Makes each file of the standard library whose class the program names a source file, so it compiles into the
-/// program as the app's own do.
-fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
+/// program as the app's own do. Returns whether one of them is the program's own version of a library file.
+fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> bool {
     let module = database
         .files()
         .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/sharp/module.sharp"))
@@ -935,10 +955,15 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
         ];
         named.called.extend(extensions.map(<[u8]>::to_vec));
     }
+    let mut replaces = false;
     for mut file in named.files(database).into_iter().chain(module.filter(|_| binds)) {
+        let name = file.name.to_ascii_lowercase();
+        replaces |= replaced.iter().any(|(path, _)| name.ends_with(path));
         file.file_type = FileType::Host;
         database.add(file);
     }
+
+    replaces
 }
 
 /// Each class the host's file declares, as the program makes it, and each method and `get` hook it declares.
