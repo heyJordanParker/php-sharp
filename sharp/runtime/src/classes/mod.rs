@@ -8,6 +8,7 @@ pub(crate) mod directory;
 pub(crate) mod dom;
 pub(crate) mod dual_iterator;
 pub mod fiber;
+pub(crate) mod file_object;
 pub(crate) mod fixed_array;
 pub(crate) mod hash_context;
 pub(crate) mod heap;

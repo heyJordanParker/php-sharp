@@ -26,6 +26,7 @@ use crate::classes::directory;
 use crate::classes::dom;
 use crate::classes::dual_iterator;
 use crate::classes::fiber;
+use crate::classes::file_object;
 use crate::classes::fixed_array;
 use crate::classes::hash_context;
 use crate::classes::heap;
@@ -578,6 +579,20 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
         if place > 0 {
             held.parent = folded(files[place - 1].name);
         }
+    }
+    for (class, above) in
+        [(&file_object::CLASS, &directory::INFO_CLASS), (&file_object::TEMPORARY_CLASS, &file_object::CLASS)]
+    {
+        names.declare_built_in(class);
+        for (name, call) in directory::INFO_METHODS.into_iter().chain(file_object::METHODS) {
+            names.declare_built_in_method(class.name, name, call, true);
+        }
+        let interfaces =
+            [b"Stringable".as_slice(), b"Iterator", b"Traversable", b"RecursiveIterator", b"SeekableIterator"];
+        let interfaces = names.listed(&interfaces.map(<[u8]>::to_vec));
+        let held = names.classes.entry(folded(class.name)).or_default();
+        held.above = interfaces;
+        held.parent = folded(above.name);
     }
     for (name, call) in heap::QUEUE_METHODS {
         names.declare_built_in_method(heap::QUEUE_CLASS.name, name, call, true);

@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files php_globals hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret php_dates regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls processes files php_globals hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret php_dates system_console regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -12024,6 +12024,49 @@ SHARP
 diff - dates.out <<'OUTPUT'
 true 0
 1970-01-02 00:00:01.500000 UTC 86401
+OUTPUT
+}
+
+# The console's writes and reads, which SystemConsole makes through a SplFileObject.
+system_console() {
+mkdir -p "$project/system/app"
+cd "$project/system"
+printf '[workspace]\nname = "app/system"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.write("writ");
+        this.console.write("ten\n");
+        this.console.writeError("an error\n");
+        for (;;) {
+            const line = this.console.readLine();
+            if (line == null) {
+                break;
+            }
+            this.console.writeLine(`read ${line}`);
+        }
+        this.console.writeLine("end");
+    }
+}
+SHARP
+"$sharp" debug native "$project/system-console" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+printf 'first\r\nsecond\n' | "$project/system-console" > console.out 2> console.err
+diff - console.out <<'OUTPUT'
+written
+read first
+read second
+end
+OUTPUT
+diff - console.err <<'OUTPUT'
+an error
 OUTPUT
 }
 

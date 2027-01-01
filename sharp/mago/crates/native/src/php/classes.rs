@@ -103,6 +103,7 @@ pub(crate) fn is_runtime_class(name: &[u8]) -> bool {
         b"SensitiveParameterValue",
         b"SplDoublyLinkedList",
         b"SplFileInfo",
+        b"SplFileObject",
         b"SplFixedArray",
         b"SplHeap",
         b"SplMaxHeap",
@@ -111,6 +112,7 @@ pub(crate) fn is_runtime_class(name: &[u8]) -> bool {
         b"SplPriorityQueue",
         b"SplQueue",
         b"SplStack",
+        b"SplTempFileObject",
         b"WeakMap",
         b"WeakReference",
     ]

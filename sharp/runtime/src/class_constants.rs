@@ -6,6 +6,10 @@ type Held = (&'static [&'static [u8]], &'static [(&'static [u8], i64)]);
 
 pub(crate) const CLASS_CONSTANTS: &[Held] = &[
     (
+        &[b"SplFileObject", b"SplTempFileObject"],
+        &[(b"DROP_NEW_LINE", 1), (b"READ_AHEAD", 2), (b"SKIP_EMPTY", 4), (b"READ_CSV", 8)],
+    ),
+    (
         &[b"IntlCalendar", b"IntlGregorianCalendar"],
         &[
             (b"FIELD_ERA", 0),
