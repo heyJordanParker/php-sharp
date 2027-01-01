@@ -58,8 +58,9 @@ pub(super) fn header(context: &Context) -> StructType<'_> {
 /// The count of an object that is never freed, as sharp/runtime's `HELD_FOR_GOOD` says it.
 pub(super) const HELD_FOR_GOOD: u64 = 1 << 62;
 
-/// The first entries of an object's table: what frees it, what visits what it holds, whether it is numbered,
-/// what `Json.encode` writes, how it is compared as a key, and its class value.
+/// The first entries of an object's table: what frees it, what visits what it holds for the collector, whether it is
+/// numbered, what `Json.encode` writes, how it is compared as a key, its class value, what frees it while its holders are
+/// counted atomically, and what visits what it holds where it takes part in no cycle.
 pub(super) fn table(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
 
@@ -68,6 +69,7 @@ pub(super) fn table(context: &Context) -> StructType<'_> {
             pointer.into(),
             pointer.into(),
             context.i64_type().into(),
+            pointer.into(),
             pointer.into(),
             pointer.into(),
             pointer.into(),

@@ -1441,7 +1441,7 @@ pub fn bindings(
     Ok(bindings)
 }
 
-/// The singletons of a web app: each thread that answers requests keeps its own, in the one object of a class.
+/// The singletons of a web app, which the one object of a class holds for every thread.
 struct Kept {
     class: mir::ClassId,
     fields: Vec<Type>,

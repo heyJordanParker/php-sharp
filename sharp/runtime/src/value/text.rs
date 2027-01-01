@@ -289,7 +289,7 @@ static FEW: Table = table(Object::<Few>::free);
 static NUMERIC: Table = table(Object::<Numeric>::free);
 
 const fn table(free: unsafe extern "C" fn(NonNull<Header>)) -> Table {
-    Table { free, visit: None, numbered: 0, json: None, keyed: None, value: 0, shared: free }
+    Table { free, visit: None, numbered: 0, json: None, keyed: None, value: 0, shared: free, holds: None }
 }
 
 unsafe extern "C" fn free_whole(object: NonNull<Header>) {

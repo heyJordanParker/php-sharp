@@ -645,9 +645,11 @@ fn emit<'context>(
         described.push([drop_entry, layout.visit, numbered, json, pointer.const_null(), value]);
         layout.late.clone_from(&class.late);
         layout.shared = settings.is_some() && class.shared;
+        layout.app = program.worker.as_ref().is_some_and(|worker| worker.kept.0 == index);
         // A case's object lives as long as the program, so its count starts where no release can end it.
         for values in &class.cases {
-            let count = context.i64_type().const_int(layouts::HELD_FOR_GOOD, false);
+            let app = if layout.app { APP } else { 0 };
+            let count = context.i64_type().const_int(layouts::HELD_FOR_GOOD | app, false);
             let mut fields: Vec<BasicValueEnum<'context>> = vec![count.into(), layout.table.into()];
             fields.extend(class.numbered.then(|| BasicValueEnum::from(context.i64_type().const_zero())));
             // A field the case gives no value, as each of a class's statics, starts as zero or null.
@@ -1094,7 +1096,7 @@ fn emit<'context>(
             layout.drop
         };
         let mut entries = described.to_vec();
-        entries.push(drop.as_global_value().as_pointer_value());
+        entries.extend([drop.as_global_value().as_pointer_value(), layout.holds]);
         let method = |values: &dyn Fn(FunctionId) -> Option<PointerValue<'context>>, slot: usize| {
             let method = class.methods.get(slot).copied().flatten().and_then(values);
 
@@ -1281,7 +1283,7 @@ impl<'context> ExceptionLayout<'context> {
         let word = context.i64_type().const_int(numbered.into(), false).const_to_pointer(pointer);
         let drop_entry = drop.as_global_value().as_pointer_value();
         let none = pointer.const_null();
-        let entries = pointer.const_array(&[drop_entry, visit, word, none, none, none, shared_drop]);
+        let entries = pointer.const_array(&[drop_entry, visit, word, none, none, none, shared_drop, none]);
         let table = module.add_global(entries.get_type(), None, "table");
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -1440,7 +1442,7 @@ fn literal_table<'context>(
     let entries = {
         let none = pointer.const_null();
         let drop = drop.as_global_value().as_pointer_value();
-        pointer.const_array(&[drop, none, none, none, none, none, drop])
+        pointer.const_array(&[drop, none, none, none, none, none, drop, none])
     };
     let table = module.add_global(entries.get_type(), None, "table");
     table.set_initializer(&entries);
@@ -1672,16 +1674,23 @@ struct Layout<'context> {
     drop: FunctionValue<'context>,
     /// The function that visits what an object holds, or null for a class that takes part in no cycle.
     visit: PointerValue<'context>,
+    /// The function that visits what an object of such a class holds, where it may become app state, or null.
+    holds: PointerValue<'context>,
     /// Whether each object takes PHP's number.
     numbered: bool,
     /// Whether the threads of an app change the object, a class's statics, so a lock guards its slots.
     shared: bool,
+    /// Whether its one object holds a web app's singletons, which are app state.
+    app: bool,
     table: PointerValue<'context>,
     cases: Vec<PointerValue<'context>>,
 }
 
 /// The bit of an object's count that says it is app state, as sharp/runtime lays the count out.
 const APP: u64 = 1 << 3;
+
+/// The bit of an object's first word that says the collector holds it as a root.
+const BUFFERED: u64 = 1;
 
 /// The object a place's slot is in, and the slot.
 type Placed<'context> = (Option<BasicValueEnum<'context>>, PointerValue<'context>);
@@ -1690,6 +1699,8 @@ type Placed<'context> = (Option<BasicValueEnum<'context>>, PointerValue<'context
 struct Counting<'context, 'module> {
     context: &'context Context,
     module: &'module Module<'context>,
+    /// Whether the threads of a web app share what the program holds for good.
+    threads: bool,
     retain: FunctionValue<'context>,
     release: FunctionValue<'context>,
     /// Releases an object that leads to no other, such as a `string`.
@@ -1791,9 +1802,11 @@ impl<'context, 'module> Counting<'context, 'module> {
                 }
                 let (looks, roots) =
                     (context.append_basic_block(function, "looks"), context.append_basic_block(function, "roots"));
-                // The lowest bit says the collector holds the object already.
-                let bit = builder.build_int_truncate(before, context.bool_type(), "")?;
-                builder.build_conditional_branch(bit, done, looks)?;
+                // The lowest bit says the collector holds the object already. The collector never looks at app state, and
+                // another thread may have freed that by now, so what the count held before says it.
+                let stays = builder.build_and(before, integer.const_int(BUFFERED | APP, false), "")?;
+                let stays = builder.build_int_compare(IntPredicate::NE, stays, integer.const_zero(), "")?;
+                builder.build_conditional_branch(stays, done, looks)?;
                 builder.position_at_end(looks);
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
                 let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
@@ -1819,6 +1832,7 @@ impl<'context, 'module> Counting<'context, 'module> {
             release_plain,
             free: runtime.free,
             forget: runtime.cycle_forget,
+            threads,
             take,
             give,
         })
@@ -1950,6 +1964,13 @@ impl<'context, 'module> Counting<'context, 'module> {
         } else {
             pointer.const_null()
         };
+        // The collector may keep a list as a root that stands in an object of no cycle, so that is marked with its holder.
+        let roots = |kind: &Type| *kind == Type::Mixed || kind.is_counted() && self.releases(*kind) == self.release;
+        let holds = if self.threads && visit.is_null() && fields.iter().any(roots) {
+            self.visit(name, object, before, fields)?
+        } else {
+            pointer.const_null()
+        };
         let own = [(ExceptionLayout::MESSAGE, Type::Text), (ExceptionLayout::PREVIOUS, Type::Object)];
         let own = own.into_iter().filter(|_| exception);
         let mut held_fields = Vec::new();
@@ -1983,8 +2004,10 @@ impl<'context, 'module> Counting<'context, 'module> {
             late: Vec::new(),
             drop,
             visit,
+            holds,
             numbered,
             shared: false,
+            app: false,
             table: pointer.const_null(),
             cases: Vec::new(),
         })
@@ -3709,7 +3732,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Whether the threads of an app share anything in the program.
     fn shares(&self) -> bool {
-        self.classes.iter().any(|class| class.shared)
+        self.classes.iter().any(|class| class.shared || class.app)
     }
 
     /// Makes app state of the objects the value holds, where the object it was written into is app state. No holder

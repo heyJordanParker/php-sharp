@@ -327,7 +327,8 @@ pub unsafe extern "C" fn sharp_app_publish(object: NonNull<Header>) {
             header.table.set(seen);
         }
         if header.share()
-            && let Some(visit) = header.table.get().visit
+            && let table = header.table.get()
+            && let Some(visit) = table.visit.or(table.holds)
         {
             // SAFETY: the table is the object's own.
             unsafe { visit(object, each, std::ptr::from_mut(&mut pending).cast()) };
@@ -714,6 +715,7 @@ mod tests {
     use crate::value::Kept;
     use crate::value::Key;
     use crate::value::Reference;
+    use crate::value::Table;
     use crate::value::Text;
 
     thread_local! {
@@ -857,6 +859,25 @@ mod tests {
         assert!(freed.join().is_ok(), "the other thread frees it");
 
         assert_eq!(super::ROOTS.with_borrow(|roots| roots.count), 0, "a freed object is listed");
+    }
+
+    #[test]
+    fn what_an_object_of_no_cycle_holds_is_app_state_with_it() {
+        sharp_cycles();
+        let holder = Reference::new(Parent { children: Array::list([Mixed::Array(Array::new())]) });
+        // SAFETY: the object is live.
+        let header = unsafe { holder.object_pointer().as_ref() };
+        let own = header.table.get();
+        let table = Table { visit: None, holds: own.visit, ..*own };
+        header.table.set(Box::leak(Box::new(table)));
+        // SAFETY: the object is live.
+        unsafe { super::sharp_app_publish(holder.object_pointer()) };
+        // SAFETY: the object is a `Parent`, which nothing writes now.
+        let children = unsafe { value::body_of::<Parent>(holder.object_pointer()) }.children.clone();
+        // It loses a holder with another left, so the collector would keep it if it were no app state.
+        drop(children);
+
+        assert_eq!(super::ROOTS.with_borrow(|roots| roots.count), 0, "app state is listed");
     }
 
     #[test]

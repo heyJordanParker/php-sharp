@@ -39,8 +39,8 @@ pub struct Facts {
     pub variants: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
-/// A web app's thread: what builds its singletons as it starts, what disposes them as it stops, and the class whose
-/// one object holds them, which each thread has its own of.
+/// A web app: what builds its singletons as it starts, what disposes them as it stops, and the class whose one object
+/// holds them for every thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worker {
     pub start: FunctionId,

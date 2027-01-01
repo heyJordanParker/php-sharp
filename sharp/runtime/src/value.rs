@@ -186,11 +186,41 @@ impl Header {
         }
         let left = held_by(self.holders.fetch_add(holders * HOLDER, Ordering::Release)) + holders;
         if left == 0 {
-            // What frees the object sees every write its other holders made.
+            // As in `release_among_threads`.
             fence(Ordering::Acquire);
         }
 
         left
+    }
+
+    /// Takes one holder away. Gives how many are left, and whether the collector may keep the object as a root. It looks
+    /// at no app state, which another thread may have freed by now, so the word as it was says that.
+    fn release(&self) -> (i64, bool) {
+        if parallel::threaded() {
+            return self.release_among_threads();
+        }
+        let word = self.word() - HOLDER;
+        self.set_word(word);
+
+        (held_by(word), word & BUFFERED == 0)
+    }
+
+    /// [`Self::release`] where threads may share the object, as [`Self::count_among_threads`].
+    #[cold]
+    #[inline(never)]
+    fn release_among_threads(&self) -> (i64, bool) {
+        let held = held_by(self.word());
+        if held >= LASTING {
+            return (held, false);
+        }
+        let before = self.holders.fetch_sub(HOLDER, Ordering::Release);
+        let left = held_by(before) - 1;
+        if left == 0 {
+            // What frees the object sees every write its other holders made.
+            fence(Ordering::Acquire);
+        }
+
+        (left, before & (BUFFERED | APP) == 0)
     }
 }
 
@@ -211,12 +241,22 @@ pub(crate) struct Table {
     pub(crate) value: usize,
     /// Frees the object while a `parallel()` runs: compiled code's copy that counts atomically.
     pub(crate) shared: unsafe extern "C" fn(NonNull<Header>),
+    /// Visits what the object holds, where it takes part in no cycle and may become app state.
+    pub(crate) holds: Option<Visit>,
 }
 
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
-    pub(crate) const NOTHING: Self =
-        Self { free: Self::keep, visit: None, numbered: 0, json: None, keyed: None, value: 0, shared: Self::keep };
+    pub(crate) const NOTHING: Self = Self {
+        free: Self::keep,
+        visit: None,
+        numbered: 0,
+        json: None,
+        keyed: None,
+        value: 0,
+        shared: Self::keep,
+        holds: None,
+    };
 
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
@@ -237,6 +277,7 @@ pub const TABLE: Layout = Layout {
         offset_of!(Table, keyed),
         offset_of!(Table, value),
         offset_of!(Table, shared),
+        offset_of!(Table, holds),
     ],
     size: Some(size_of::<Table>()),
 };
@@ -266,6 +307,7 @@ impl Tables {
                 keyed: None,
                 value: 0,
                 shared: Object::<T>::drop_box,
+                holds: None,
             },
             colored: Table {
                 free: Object::<T>::free,
@@ -275,6 +317,7 @@ impl Tables {
                 keyed: None,
                 value: 0,
                 shared: Object::<T>::free,
+                holds: None,
             },
             buffered: Table {
                 free: Object::<T>::free,
@@ -284,6 +327,7 @@ impl Tables {
                 keyed: None,
                 value: 0,
                 shared: Object::<T>::free,
+                holds: None,
             },
         }
     }
@@ -360,8 +404,16 @@ struct Object<T> {
 
 impl<T: Body> Object<T> {
     const TABLE: &'static Table = &Self::OF;
-    const OF: Table =
-        Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, keyed: None, value: 0, shared: Self::free };
+    const OF: Table = Table {
+        free: Self::free,
+        visit: T::VISIT,
+        numbered: 0,
+        json: None,
+        keyed: None,
+        value: 0,
+        shared: Self::free,
+        holds: None,
+    };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
@@ -424,6 +476,7 @@ impl Table {
             keyed: None,
             value: 0,
             shared: Object::<Numbered<T>>::free,
+            holds: None,
         }
     }
 }
@@ -551,8 +604,8 @@ impl Reference {
 
     /// Lets go of this holder without freeing the object where it was the last, and gives how many are left.
     pub(crate) fn let_go(self) -> i64 {
-        let left = self.header().count(-1);
-        if left > 0 && self.header().table.get().visit.is_some() {
+        let (left, may_root) = self.header().release();
+        if left > 0 && may_root && self.header().table.get().visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
             unsafe { sharp_cycle_root(self.0) };
         }
@@ -697,12 +750,12 @@ impl Clone for Reference {
 impl Drop for Reference {
     fn drop(&mut self) {
         let table = self.header().table.get();
-        let left = self.header().count(-1);
+        let (left, may_root) = self.header().release();
         if left == 0 {
             let free = if parallel::running() { table.shared } else { table.free };
             // SAFETY: the object's own table frees it, and no holder is left to read it.
             unsafe { free(self.0) };
-        } else if left < LASTING && table.visit.is_some() {
+        } else if may_root && left < LASTING && table.visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
             unsafe { sharp_cycle_root(self.0) };
         }
@@ -2292,6 +2345,7 @@ static DYNAMIC: Table = Table {
     keyed: None,
     value: 0,
     shared: free_fields,
+    holds: None,
 };
 
 static FIELDS: Table = Table {
@@ -2302,6 +2356,7 @@ static FIELDS: Table = Table {
     keyed: None,
     value: 0,
     shared: free_fields,
+    holds: None,
 };
 
 /// Frees an object of `Fields` that has no holder, unless its `__destruct` gives it one.
@@ -2372,6 +2427,7 @@ static OWN: Table = Table {
     keyed: None,
     value: 0,
     shared: Object::<Own>::free,
+    holds: None,
 };
 
 unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mut c_void) {
