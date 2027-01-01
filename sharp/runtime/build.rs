@@ -117,6 +117,7 @@ fn main() {
     entity_tables();
     multibyte();
     memory();
+    heap();
     handles();
     fibers();
     globbing();
@@ -361,6 +362,15 @@ fn memory() {
         build.files(["memmove", "memset"].map(|name| format!("bionic/sse2-{name}-slm.S")));
     }
     build.compile("sharp_memory");
+}
+
+/// What gives C code and compiled code's objects their memory in a program that links musl, the runtime's own allocator.
+fn heap() {
+    println!("cargo::rerun-if-changed=src/heap.c");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl") {
+        // The compiler would write a `malloc` that sets its memory to 0 as a call of `calloc`, which is this one.
+        cc::Build::new().file("src/heap.c").flag("-fno-builtin").compile("sharp_heap");
+    }
 }
 
 /// The list of the numbers PHP gives its objects, which compiled code reads as a thread local of C's.

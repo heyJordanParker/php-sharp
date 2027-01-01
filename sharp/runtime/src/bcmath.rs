@@ -443,6 +443,27 @@ pub fn bcadd(first: &[u8], second: &[u8], scale: i64) -> Result<Vec<u8>, Refused
     Ok(summed(&first, &second, false, scale))
 }
 
+/// Whether `text` is the one a `BcMath\Number` of it holds: digits with no zero that leads, and a sign on no zero.
+#[must_use]
+pub fn is_canonical(text: &[u8]) -> bool {
+    let (digits, negative) = text.strip_prefix(b"-").map_or((text, false), |digits| (digits, true));
+    // Each byte is read with no branch, so the compiler reads many at a time.
+    let all = |bytes: &[u8], wanted: fn(u8) -> bool| bytes.iter().fold(true, |all, &byte| all & wanted(byte));
+    let (whole, fraction) = find(b'.', digits).map_or((digits, None), |point| {
+        let (whole, rest) = digits.split_at(point);
+
+        (whole, Some(&rest[1..]))
+    });
+    let fraction_reads =
+        fraction.is_none_or(|fraction| !fraction.is_empty() && all(fraction, |byte| byte.is_ascii_digit()));
+
+    fraction_reads
+        && !whole.is_empty()
+        && all(whole, |byte| byte.is_ascii_digit())
+        && (whole.len() == 1 || whole[0] != b'0')
+        && !(negative && all(digits, |byte| matches!(byte, b'0' | b'.')))
+}
+
 /// The text a `BcMath\Number` of `text` holds, which keeps as many decimals as `text` writes.
 ///
 /// # Errors

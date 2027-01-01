@@ -473,6 +473,9 @@ where
     if encoding.width() != 0 {
         return text.len() / encoding.width();
     }
+    if each_byte_is_one(chars, encoding) {
+        return text.len();
+    }
     if let Some(valid) = valid_utf8(chars, encoding) {
         return valid.chars().count();
     }
@@ -483,6 +486,15 @@ where
     });
 
     length
+}
+
+/// Whether the text is ASCII in UTF-8, so the place of a character is the place of its byte.
+#[inline]
+fn each_byte_is_one<T>(text: &T, encoding: &Encoding) -> bool
+where
+    T: Chars + ?Sized,
+{
+    std::ptr::eq(encoding, utf8()) && text.ascii()
 }
 
 /// The characters of valid UTF-8: the bytes that continue none.
@@ -667,6 +679,20 @@ fn byte_of(text: &[u8], offset: i64) -> Option<usize> {
     Some(at.min(text.len()))
 }
 
+/// `mb_find_strpos` of an ASCII haystack in UTF-8, where the place of a character is the place of its byte.
+fn find_ascii(haystack: &[u8], needle: &[u8], offset: i64) -> Found {
+    let start = if offset < 0 {
+        haystack.len().checked_sub(offset.unsigned_abs() as usize)
+    } else {
+        Some(offset as usize).filter(|&offset| offset <= haystack.len())
+    };
+    let Some(start) = start else {
+        return Found::BadOffset;
+    };
+
+    crate::string::find(&haystack[start..], needle).map_or(Found::Nowhere, |at| Found::At(start + at))
+}
+
 /// `mb_find_strpos`, over both texts as UTF-8.
 fn find(haystack: &[u8], needle: &[u8], encoding: &Encoding, offset: i64, reverse: bool) -> Found {
     let as_search = |text| {
@@ -714,7 +740,7 @@ fn position(found: Found, function: &str) -> Result<Option<i64>, ValueError> {
 }
 
 macro_rules! position_functions {
-    ($($name:ident: $search:ident, $reverse:literal;)+) => {$(
+    ($($name:ident: $search:ident, $reverse:literal, $folded:literal;)+) => {$(
         #[doc = concat!("PHP's `", stringify!($name), "`, `None` where it returns false.")]
         ///
         /// # Errors
@@ -731,18 +757,23 @@ macro_rules! position_functions {
             T: Chars + ?Sized,
         {
             let encoding = encoding_of(encoding, stringify!($name), 4, warn)?;
-            let haystack = haystack.chars_bytes();
+            let bytes = haystack.chars_bytes();
+            let found = if !$reverse && !$folded && each_byte_is_one(haystack, encoding) {
+                find_ascii(bytes, needle, offset)
+            } else {
+                $search(bytes, needle, encoding, offset, $reverse)
+            };
 
-            position($search(haystack, needle, encoding, offset, $reverse), stringify!($name))
+            position(found, stringify!($name))
         }
     )+};
 }
 
 position_functions! {
-    mb_strpos: find, false;
-    mb_strrpos: find, true;
-    mb_stripos: find_folded, false;
-    mb_strripos: find_folded, true;
+    mb_strpos: find, false, false;
+    mb_strrpos: find, true, false;
+    mb_stripos: find_folded, false, true;
+    mb_strripos: find_folded, true, true;
 }
 
 macro_rules! part_functions {
@@ -929,16 +960,8 @@ pub fn mb_str_split(
     Ok(parts)
 }
 
-thread_local! {
-    /// A `string` of each byte, which every part of one byte shares, as PHP interns them.
-    static BYTES: [Text; 256] = std::array::from_fn(|byte| Text::new(vec![byte as u8]));
-}
-
 fn part_of(bytes: &[u8]) -> Mixed {
-    match bytes {
-        &[byte] => Mixed::String(BYTES.with(|held| held[usize::from(byte)].clone())),
-        bytes => Mixed::text(bytes),
-    }
+    Mixed::String(Text::of_part(bytes))
 }
 
 fn push_part(parts: &mut Array, part: Option<Output>) {

@@ -36,6 +36,53 @@ fn texts_join_into_one_of_their_own() {
     drop([joined, same].map(ManuallyDrop::into_inner));
 }
 
+/// The join of the texts, as compiled code asks for it.
+fn joined(parts: &[Text]) -> Text {
+    // SAFETY: the slice holds its texts.
+    unsafe { sharp_text_join(parts.as_ptr(), parts.len()) }
+}
+
+#[test]
+fn a_text_that_grows_part_by_part_keeps_each_text_it_was() {
+    let mut expected = vec![b'x'; 300];
+    let mut text = Text::new(expected.clone());
+    let mut earlier = Vec::new();
+    for part in 0..500 {
+        earlier.push((text.clone(), expected.len()));
+        let part = sharp_text_int(part);
+        expected.extend_from_slice(&part);
+        text = joined(&[text, part]);
+    }
+    assert_eq!(&*text, &*expected);
+    for (text, length) in earlier {
+        assert_eq!(&*text, &expected[..length]);
+    }
+}
+
+#[test]
+fn a_growing_text_is_copied_only_when_its_buffer_is_full() {
+    let mut text = Text::new(vec![b'x'; 300]);
+    let mut buffers = std::collections::BTreeSet::new();
+    for _ in 0..10_000 {
+        text = joined(&[text, Text::new(b"12345678".to_vec())]);
+        buffers.insert(text.as_ptr());
+    }
+    assert_eq!(text.len(), 80_300);
+    assert!(buffers.len() < 20, "the text was copied {} times", buffers.len());
+}
+
+#[test]
+fn two_texts_that_grow_from_one_hold_their_own_ends() {
+    let start = joined(&[Text::new(vec![b'x'; 300]), Text::new(b"-".to_vec())]);
+    let one = joined(&[start.clone(), Text::new(b"one".to_vec())]);
+    let two = joined(&[start.clone(), Text::new(b"two".to_vec())]);
+    let both = joined(&[one.clone(), one.clone()]);
+    drop(start);
+    assert!(one.ends_with(b"x-one") && two.ends_with(b"x-two"));
+    assert_eq!((one.len(), two.len(), both.len()), (304, 304, 608));
+    assert_eq!(&both[304..], &*one);
+}
+
 #[test]
 fn a_list_holds_its_texts_until_its_last_holder_goes() {
     let text = Text::new(b"a".to_vec());

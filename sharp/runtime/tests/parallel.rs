@@ -9,6 +9,8 @@ use sharp_runtime::throw::sharp_raise;
 use sharp_runtime::throw::sharp_thrown;
 use sharp_runtime::value::List;
 use sharp_runtime::value::Text;
+use sharp_runtime::value::sharp_text_int;
+use sharp_runtime::value::sharp_text_join;
 
 const ITEMS: usize = 20_000;
 
@@ -33,6 +35,29 @@ fn every_core_holds_and_lets_go_of_the_objects_a_list_shares() {
 
     assert!(lengths.iter().enumerate().all(|(index, length)| length.load(Ordering::Relaxed) == index % 7 + 6));
     assert_eq!((items.holders(), shared.holders()), (1, 1 + i64::try_from(ITEMS).unwrap_or(0)));
+}
+
+#[test]
+fn every_core_appends_to_one_text_and_gets_a_text_of_its_own() {
+    let joined = |parts: [Text; 2]| {
+        // SAFETY: the array holds its two texts.
+        unsafe { sharp_text_join(parts.as_ptr(), parts.len()) }
+    };
+    let start = joined([Text::new(vec![b'x'; 300]), Text::new(b"-".to_vec())]);
+    let wrong = AtomicUsize::new(0);
+
+    let item = |index: usize| {
+        let end = sharp_text_int(index as i64);
+        let grown = joined([start.clone(), end.clone()]);
+        let longer = joined([grown.clone(), end.clone()]);
+        let right = grown[..301] == start[..] && grown[301..] == end[..];
+        let right = right && longer[..grown.len()] == grown[..] && longer[grown.len()..] == end[..];
+        wrong.fetch_add(usize::from(!right), Ordering::Relaxed);
+    };
+    // SAFETY: each call reads the text they share, and writes only texts of its own.
+    unsafe { parallel::each(ITEMS, cores(), Duration::ZERO, &item) };
+
+    assert_eq!((wrong.load(Ordering::Relaxed), start.holders()), (0, 1));
 }
 
 #[test]

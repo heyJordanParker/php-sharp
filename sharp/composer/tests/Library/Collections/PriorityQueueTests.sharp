@@ -21,4 +21,22 @@ public final class PriorityQueueTests
         Expect.that(queue.peek() == "later");
         Expect.that(queue.count() == 1);
     }
+
+    [Test]
+    public void aComparisonThatThrowsLeavesTheQueueAsItWas()
+    {
+        const queue = new PriorityQueue<string, int>((int a, int b) => a == 0 || b == 0
+                ? throw new ArgumentException("0 has no order")
+                : a <=> b);
+        queue.enqueue("b", 2);
+        queue.enqueue("a", 1);
+        queue.enqueue("c", 3);
+
+        Expect.throws<ArgumentException>(() => {
+            queue.enqueue("none", 0);
+        });
+
+        Expect.that(queue.count() == 3);
+        Expect.that([queue.dequeue(), queue.dequeue(), queue.dequeue()] == ["a", "b", "c"]);
+    }
 }

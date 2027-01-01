@@ -136,6 +136,12 @@ fn write(slot: &mut Slot, value: Mixed) {
     }
 }
 
+/// The `int`s two slots hold, or none when one of them holds another value.
+#[inline]
+pub(crate) fn ints(first: &Slot, second: &Slot) -> Option<(i64, i64)> {
+    (first[1] == INT && second[1] == INT).then(|| (first[0].cast_signed(), second[0].cast_signed()))
+}
+
 /// The value a slot holds, read in place: the slot stays its holder, so the value is never dropped.
 #[must_use]
 pub fn borrowed(slot: &Slot) -> ManuallyDrop<Mixed> {
@@ -258,6 +264,7 @@ impl Mixed {
     }
 
     /// Both values with a `Map` or a `Set` among them as the array PHP holds it as, or none when neither is one.
+    #[inline]
     fn as_arrays(&self, other: &Self) -> Option<(Self, Self)> {
         let collection = |value: &Self| matches!(value, Mixed::Map(_) | Mixed::Set(_));
 

@@ -66,6 +66,27 @@ public final class SortedCollectionTests
     }
 
     [Test]
+    public void setsOfTwoOrdersCombineEachByItsOwnOrder()
+    {
+        const rising = new SortedSet<int>();
+        const falling = new SortedSet<int>((int a, int b) => b <=> a);
+        for (const number of [1, 3, 5, 7, 9]) {
+            rising.add(number);
+        }
+        for (const number of [2, 3, 4, 9, 12]) {
+            falling.add(number);
+        }
+
+        Expect.that(rising.union(falling).toList() == [1, 2, 3, 4, 5, 7, 9, 12]);
+        Expect.that(falling.union(rising).toList() == [12, 9, 7, 5, 4, 3, 2, 1]);
+        Expect.that(rising.intersect(falling).toList() == [3, 9]);
+        Expect.that(falling.intersect(rising).toList() == [9, 3]);
+        Expect.that(rising.subtract(falling).toList() == [1, 5, 7]);
+        Expect.that(rising.isSubsetOf(falling.union(rising)));
+        Expect.that(!rising.isSubsetOf(falling));
+    }
+
+    [Test]
     public void floorAndCeilingGiveAHeldKeyItselfAndNullPastTheEnds()
     {
         const map = new SortedMap<int, int>();

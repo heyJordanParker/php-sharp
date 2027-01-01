@@ -51,7 +51,7 @@ pub extern "C" fn sharp_offset_get(value: &Slot, key_slot: &Slot) -> Words {
         object @ Mixed::Object(_) => call(object, b"offsetGet", &[&at]),
         Mixed::String(text) => match *at {
             Mixed::Int(index) => match string_offset(text.len(), index) {
-                Some(place) => Mixed::String(Text::new(vec![text[place]])),
+                Some(place) => Mixed::String(Text::of_byte(text[place])),
                 None => {
                     names::warn(&format!("Uninitialized string offset {index}"));
                     Mixed::String(Text::new(Vec::new()))

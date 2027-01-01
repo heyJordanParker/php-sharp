@@ -14,13 +14,12 @@ public effect abstract class Random
 
     public string newGuid()
     {
-        List<int> bytes = this.nextBytes(16).toList();
-        bytes[6] = (bytes[6] & 0x0f) | 0x40;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        const hex = global.bin2hex(bytes.toBytes().data);
+        const hex = global.bin2hex(this.nextBytes(16).data);
+        // The version is 4, and the variant is the two bits 10.
+        const variant = global.substr("89ab", global.intval(global.substr(hex, 16, 1), 16) & 3, 1);
 
-        return `${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-`
-        + `${hex.substring(16, 20)}-${hex.substring(20)}`;
+        return `${global.substr(hex, 0, 8)}-${global.substr(hex, 8, 4)}-4${global.substr(hex, 13, 3)}-`
+        + `${variant}${global.substr(hex, 17, 3)}-${global.substr(hex, 20, 12)}`;
     }
 
     public string getString(string choices, int length)
@@ -31,13 +30,12 @@ public effect abstract class Random
         if (length < 0) {
             throw new ArgumentException(`Random.getString: the length ${length} is negative`);
         }
-        const count = choices.length();
-        string text = "";
+        const characters = choices.characters();
+        List<string> drawn = [];
         for (int i = 0; i < length; i++) {
-            const at = this.nextInt(0, count);
-            text = text + choices.substring(at, at + 1);
+            drawn.add(characters[this.nextInt(0, characters.count())]);
         }
 
-        return text;
+        return drawn.join("");
     }
 }

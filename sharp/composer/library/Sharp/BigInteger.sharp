@@ -37,19 +37,19 @@ public struct BigInteger : string
     public static BigInteger of(int value) => BigInteger.from(new Number(value));
 
     public static BigInteger operator +(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).add(b.number.value));
+        BigInteger.from(BigInteger.numberOf(a.digits).add(BigInteger.numberOf(b.digits)));
 
     public static BigInteger operator -(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).sub(b.number.value));
+        BigInteger.from(BigInteger.numberOf(a.digits).sub(BigInteger.numberOf(b.digits)));
 
     public static BigInteger operator *(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).mul(b.number.value));
+        BigInteger.from(BigInteger.numberOf(a.digits).mul(BigInteger.numberOf(b.digits)));
 
     public static BigInteger operator /(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).div(b.number.value, 0));
+        BigInteger.from(BigInteger.numberOf(a.digits).div(BigInteger.numberOf(b.digits), 0));
 
     public static BigInteger operator %(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).mod(b.number.value, 0));
+        BigInteger.from(BigInteger.numberOf(a.digits).mod(BigInteger.numberOf(b.digits), 0));
 
     public static int operator <=>(BigInteger a, BigInteger b) =>
         a.digits == b.digits ? 0 : BigInteger.compared(a.digits, b.digits, 0);
@@ -73,14 +73,41 @@ public struct BigInteger : string
         if (radix == 10) {
             return this.number.value;
         }
-        let rest = this.number.compare(0) < 0 ? new Number(0).sub(this.number) : this.number;
-        let written = "";
-        do {
-            written = global.base_convert(rest.mod(radix).value, 10, radix) + written;
-            rest = rest.div(radix, 0);
-        } while (rest.compare(0) != 0);
+        const negative = global.str_starts_with(this.digits, "-");
+        const digits = negative ? global.substr(this.digits, 1) : this.digits;
+        // The number as its digits nine by nine, the first of them first.
+        List<int> parts = [];
+        let end = global.strlen(digits) % 9;
+        if (end > 0) {
+            parts.add(global.intval(global.substr(digits, 0, end)));
+        }
+        for (; end < global.strlen(digits); end += 9) {
+            parts.add(global.intval(global.substr(digits, end, 9)));
+        }
+        // Each turn divides by a power of the radix, the largest whose rest still fits an `int` nine digits further.
+        let power = radix;
+        let width = 1;
+        while (power <= 8_000_000_000 / radix) {
+            power *= radix;
+            width++;
+        }
+        List<string> written = [];
+        let first = 0;
+        while (first < parts.count()) {
+            let rest = 0;
+            for (let at = first; at < parts.count(); at++) {
+                const held = rest * 1_000_000_000 + parts[at];
+                parts[at] = held / power;
+                rest = held % power;
+            }
+            while (first < parts.count() && parts[first] == 0) {
+                first++;
+            }
+            const text = global.base_convert(`${rest}`, 10, radix);
+            written.insert(0, first < parts.count() ? text.padStart(width, "0") : text);
+        }
 
-        return this.number.compare(0) < 0 ? "-" + written : written;
+        return (negative ? "-" : "") + written.join("");
     }
 
     public int? toIntOrNull() =>
