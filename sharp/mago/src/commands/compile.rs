@@ -2347,7 +2347,7 @@ fn failed_host(failure: Error, outcome: Outcome) -> Result<Outcome, Error> {
 /// # Errors
 ///
 /// Returns the error of loading the project or of reading the library's codex.
-fn project_server(configuration: &Configuration, orchestrator: &Orchestrator<'_>) -> Result<Server, Error> {
+pub(crate) fn project_server(configuration: &Configuration, orchestrator: &Orchestrator<'_>) -> Result<Server, Error> {
     let database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
 
     server_over(database.into_static(), configuration, orchestrator)
