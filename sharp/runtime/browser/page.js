@@ -297,13 +297,119 @@ export async function start(source, root = document, more = {}) {
   memory = page.memory
   bytes = new Uint8Array(memory.buffer)
   fixed = page.__heap_base.value
-  // The page's block goes before this node, and is the whole document where the server sent one.
-  const given = document.getElementById('sharp-page')
-  const end = root === document ? { sent: document.firstChild, parentNode: document } : root.appendChild(document.createTextNode(''))
-  if (root !== document && end.previousSibling) end.sent = root.firstChild
-  nodes.push(end)
-  now = { event: { page: more.page ?? given?.dataset.page, given: given?.textContent }, node: {} }
-  page.main()
-  now = undefined
-  return page
+  const begin = () => {
+    const given = document.getElementById('sharp-page')
+    // The page's block goes before this node, and is the whole document where the server sent one.
+    const end = root === document
+      ? { sent: document.firstChild, parentNode: document }
+      : root.appendChild(document.createTextNode(''))
+    if (root !== document && end.previousSibling) end.sent = root.firstChild
+    nodes[0] = end
+    now = { event: { page: more.page ?? given?.dataset.page, given: given?.textContent }, node: {} }
+    page.main()
+    now = undefined
+  }
+  begin()
+  return { ...page, begin }
+}
+
+// Makes the children of `parent` those of `next`, and keeps each one that is there already, such as a style sheet.
+const take = (parent, next) => {
+  let at = parent.firstChild
+  for (const node of [...next.childNodes]) {
+    let same = at
+    while (same && !same.isEqualNode(node)) same = same.nextSibling
+    if (same) {
+      while (at !== same) {
+        const gone = at
+        at = at.nextSibling
+        gone.remove()
+      }
+      at = at.nextSibling
+    } else {
+      parent.insertBefore(node, at)
+    }
+  }
+  while (at) {
+    const gone = at
+    at = at.nextSibling
+    gone.remove()
+  }
+}
+
+// Shows another page of the app in the place of this one.
+const show = (html) => {
+  const next = new DOMParser().parseFromString(html, 'text/html')
+  const root = document.documentElement
+  for (const node of [...document.childNodes]) if (node.nodeType === 8) node.remove()
+  let before = true
+  for (const node of [...next.childNodes]) {
+    if (node === next.documentElement) before = false
+    else if (node.nodeType === 8) document.insertBefore(node, before ? document.firstChild : null)
+  }
+  for (const { name } of [...root.attributes]) if (!next.documentElement.hasAttribute(name)) root.removeAttribute(name)
+  for (const { name, value } of next.documentElement.attributes) root.setAttribute(name, value)
+  take(document.head, next.head)
+  document.body.replaceWith(next.body)
+}
+
+// Starts the page the server sent. A link to another page of the app opens it in this document, and the app's own
+// state stays.
+export async function open(source) {
+  const app = await start(source)
+  const seen = new Map()
+  const load = (url) => {
+    let found = seen.get(url)
+    if (!found) {
+      seen.set(url, found = fetch(url, { headers: { accept: 'text/html' } }).then(async (answer) => ({
+        url: answer.url,
+        html: /^text\/html/.test(answer.headers.get('content-type')) && await answer.text(),
+      })))
+      // What a pointer on a link asked for is what its click shows, and no later one.
+      setTimeout(() => seen.delete(url), 5000)
+    }
+    return found
+  }
+  let turn = 0
+  const visit = async (url, push, top) => {
+    const mine = ++turn
+    const answer = await load(url.href.split('#')[0]).catch(() => ({}))
+    if (mine !== turn) return
+    if (!answer.html) return location.assign(url)
+    seen.clear()
+    if (push) {
+      history.replaceState({ top: scrollY }, '')
+      history.pushState({ top: 0 }, '', answer.url + url.hash)
+    }
+    show(answer.html)
+    if (document.getElementById('sharp-page')) app.begin()
+    const target = url.hash && document.getElementById(decodeURIComponent(url.hash.slice(1)))
+    if (target) target.scrollIntoView()
+    else scrollTo(0, top)
+    dispatchEvent(new Event('sharp:navigated'))
+  }
+  // The link an event is on, when a click of it would open a page of this app here.
+  const link = (event) => {
+    const found = event.target.closest?.('a[href]')
+    if (!found || found.target || found.hasAttribute('download') || found.origin !== location.origin) return
+    if (found.pathname === location.pathname && found.search === location.search && found.hash) return
+    return found
+  }
+  addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const found = link(event)
+    if (!found) return
+    event.preventDefault()
+    visit(new URL(found.href), true, 0)
+  })
+  for (const sign of ['pointerover', 'focusin']) {
+    addEventListener(sign, (event) => { const found = link(event); if (found) load(found.href.split('#')[0]) })
+  }
+  history.scrollRestoration = 'manual'
+  let here = location.pathname + location.search
+  addEventListener('sharp:navigated', () => { here = location.pathname + location.search })
+  addEventListener('popstate', (event) => {
+    if (location.pathname + location.search !== here) visit(new URL(location), false, event.state?.top ?? 0)
+  })
+  return app
 }

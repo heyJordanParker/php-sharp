@@ -671,7 +671,13 @@ fn resumed(call: &Reference) -> bool {
 /// Draws the page with `draw` now and after each event, into the page the server sent or an empty one.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_run(draw: ManuallyDrop<Reference>) {
-    ROOT.set(Box::into_raw(Box::new(Block::new(0))));
+    let before = ROOT.replace(Box::into_raw(Box::new(Block::new(0))));
+    if !before.is_null() {
+        // SAFETY: the page before this one made it so, and nothing draws it any more.
+        unsafe { Box::from_raw(before) }.close(false);
+    }
+    // What the page before this one waits for changes only that page.
+    drop(TASKS.take());
     DRAW.set(Some(Reference::clone(&draw)));
     redraw();
     sharp_page_place(0);
