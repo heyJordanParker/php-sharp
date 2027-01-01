@@ -1,0 +1,39 @@
+namespace App;
+
+internal class Node
+{
+    internal int value { get; set; }
+    internal Node? next { get; set; } = null;
+    internal List<int> items { get; set; } = [];
+    internal string? label { get; set; } = null;
+
+    internal Node(int value)
+    {
+        this.value = value;
+    }
+
+    internal int add(int by)
+    {
+        this.items.add(by);
+        this.value = this.value + by;
+
+        return this.value;
+    }
+
+    internal string relabel(string to)
+    {
+        const was = this.label ?? "null";
+        this.label = to + "!";
+
+        return was + to;
+    }
+
+    internal int total() => this.items.sumOf(item => item);
+
+    internal Node push(Node node)
+    {
+        node.next = this;
+
+        return node;
+    }
+}

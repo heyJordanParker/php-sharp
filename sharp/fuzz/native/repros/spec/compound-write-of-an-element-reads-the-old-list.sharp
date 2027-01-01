@@ -1,0 +1,25 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private List<int> items = [1, 2, 3];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        this.items[2] += this.swap();
+        this.console.writeLine(this.items.map(one => `${one}`).join(" "));
+    }
+
+    private int swap()
+    {
+        this.items = [70, 80, 90, 95];
+
+        return 5;
+    }
+}

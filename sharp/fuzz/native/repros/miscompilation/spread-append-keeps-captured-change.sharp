@@ -1,0 +1,22 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        List<int> held = [1];
+        const grow = () => {
+            held.add(99);
+
+            return 5;
+        };
+        held = [...held, grow()];
+        this.console.writeLine(held.map(one => `${one}`).join(" "));
+    }
+}

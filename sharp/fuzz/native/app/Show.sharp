@@ -1,0 +1,69 @@
+namespace App;
+
+// The text of a value, which model.php's `text` writes too.
+internal static class Show
+{
+    internal static string listint(List<int> of) => `[${of.map(one => `${one}`).join(" ")}]`;
+
+    internal static string setint(Set<int> of) => Show.listint(of.toList());
+
+    internal static string liststring(List<string> of) => `[${of.join(" ")}]`;
+
+    internal static string listListint(List<List<int>> of) => `[${of.map(one => Show.listint(one)).join(" ")}]`;
+
+    internal static string listPoint(List<Point> of) => `[${of.map(one => Show.point(one)).join(" ")}]`;
+
+    internal static string listNode(List<Node> of) => `[${of.map(one => Show.node(one)).join(" ")}]`;
+
+    internal static string listShape(List<Shape> of) => `[${of.map(one => Show.shape(one)).join(" ")}]`;
+
+    internal static string mapstringint(Map<string, int> map)
+    {
+        List<string> parts = [];
+        for (const [key, one] of map) {
+            parts.add(`${key}=${one}`);
+        }
+
+        return `{${parts.join(" ")}}`;
+    }
+
+    internal static string mapstringListint(Map<string, List<int>> map)
+    {
+        List<string> parts = [];
+        for (const [key, one] of map) {
+            parts.add(`${key}=${Show.listint(one)}`);
+        }
+
+        return `{${parts.join(" ")}}`;
+    }
+
+    internal static string mapintPoint(Map<int, Point> map)
+    {
+        List<string> parts = [];
+        for (const [key, one] of map) {
+            parts.add(`${key}=${Show.point(one)}`);
+        }
+
+        return `{${parts.join(" ")}}`;
+    }
+
+    internal static string point(Point of) => `(${of.x} ${of.y})`;
+
+    internal static string tag(Tag of) => `<${of.name} ${of.n} ${Show.point(of.at)}>`;
+
+    internal static string node(Node of)
+    {
+        const next = of.next;
+
+        return `#${of.value}${Show.listint(of.items)}${of.label ?? "null"}${next == null ? "" : `>${next.value}`}`;
+    }
+
+    internal static string shape(Shape of) => match (of) {
+        Shape.Dot => "Dot",
+        Shape.Circle(int radius) => `Circle ${radius}`,
+        Shape.Rect(int width, int height) => `Rect ${width} ${height}`,
+        Shape.Named(string name) => `Named ${name}`,
+        Shape.Many(List<int> many) => `Many ${Show.listint(many)}`,
+        Shape.At(Point place) => `At ${Show.point(place)}`,
+    };
+}

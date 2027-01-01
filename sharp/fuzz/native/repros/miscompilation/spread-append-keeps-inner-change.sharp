@@ -1,0 +1,25 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private List<int> items = [1];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        this.items = [...this.items, this.bump()];
+        this.console.writeLine(this.items.map(one => `${one}`).join(" "));
+    }
+
+    private int bump()
+    {
+        this.items.add(99);
+
+        return 5;
+    }
+}

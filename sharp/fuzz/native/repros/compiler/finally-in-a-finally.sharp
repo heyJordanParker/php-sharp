@@ -1,0 +1,67 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+// Each level more takes four times as long to compile, so this one ends at the time limit.
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        try {
+            this.say(12);
+        } finally {
+            try {
+                this.say(11);
+            } finally {
+                try {
+                    this.say(10);
+                } finally {
+                    try {
+                        this.say(9);
+                    } finally {
+                        try {
+                            this.say(8);
+                        } finally {
+                            try {
+                                this.say(7);
+                            } finally {
+                                try {
+                                    this.say(6);
+                                } finally {
+                                    try {
+                                        this.say(5);
+                                    } finally {
+                                        try {
+                                            this.say(4);
+                                        } finally {
+                                            try {
+                                                this.say(3);
+                                            } finally {
+                                                try {
+                                                    this.say(2);
+                                                } finally {
+                                                    try {
+                                                        this.say(1);
+                                                    } finally {
+                                                        this.say(0);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private void say(int value)
+    {
+        this.console.writeLine(`${value}`);
+    }
+}

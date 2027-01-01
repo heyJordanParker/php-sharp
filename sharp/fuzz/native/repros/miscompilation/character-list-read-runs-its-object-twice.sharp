@@ -1,0 +1,26 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private List<string> letters = "héy".characters();
+    private int calls = 0;
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const letter = this.self().letters[1];
+        this.console.writeLine(`${letter} ${this.calls}`);
+    }
+
+    private Commands self()
+    {
+        this.calls++;
+
+        return this;
+    }
+}

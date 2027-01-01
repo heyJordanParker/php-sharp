@@ -1,0 +1,10 @@
+namespace App;
+
+internal struct Tag
+{
+    internal Tag(
+        internal string name { get; init; },
+        internal int n { get; init; },
+        internal Point at { get; init; },
+    ) {}
+}

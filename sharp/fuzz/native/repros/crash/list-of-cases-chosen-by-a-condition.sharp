@@ -1,0 +1,20 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.Environment;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+        private Environment environment,
+    ) {}
+
+    public void main()
+    {
+        const List<Shape> shapes = this.environment.arguments().count() > 5 ? [Shape.Dot] : [Shape.Circle(1), Shape.Circle(2)];
+        for (const shape of shapes) {
+            this.console.writeLine(shape is Shape.Circle(int radius) ? `${radius}` : "dot");
+        }
+    }
+}

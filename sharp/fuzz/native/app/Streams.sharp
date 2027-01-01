@@ -1,0 +1,91 @@
+namespace App;
+
+internal static class Streams
+{
+    internal static List<int> seen { get; set; } = [];
+    internal static int last { get; set; } = 0;
+
+    internal static Iterable<int> plain(List<int> from, Node log)
+    {
+        for (const one of from) {
+            yield one;
+            log.items.add(one % 7);
+        }
+    }
+
+    internal static Iterable<int> guarded(List<int> from, Node log)
+    {
+        const held = `held${from.count()}`;
+        try {
+            for (const one of from) {
+                try {
+                    yield one;
+                } finally {
+                    log.items.add(1);
+                }
+            }
+        } finally {
+            log.items.add(held.length());
+        }
+    }
+
+    internal static Iterable<int> nested(List<int> from, Node log)
+    {
+        for (const one of Streams.guarded(from, log)) {
+            if (one == 3) {
+                continue;
+            }
+            yield one;
+            yield ...from;
+        }
+    }
+
+    internal static string escape(string letter)
+    {
+        if (letter == Hide.word("&", 0) || letter == Hide.word("a", 0)) {
+            return "&amp;";
+        }
+        if (letter == Hide.word("<", 0)) {
+            return "&lt;";
+        }
+
+        return letter.isDigit() ? "0" : letter;
+    }
+
+    internal static string pick(int at, int other)
+    {
+        if (at == 0) {
+            return `zero ${other};`;
+        }
+        if (at > 2) {
+            return "many;";
+        }
+
+        return `${at} ${other};`;
+    }
+
+    internal static string pair(string text, int n) => `${text}:${n % 10}:${n > 3 ? "big" : text}`;
+
+    internal static List<int> added(List<int> list, int item)
+    {
+        let held = list;
+        held.add(item);
+
+        return held;
+    }
+
+    internal static List<int> both(List<int> a, List<int> b, List<int> c)
+    {
+        let held = a;
+        held.add(-1);
+
+        return [...held, ...b, ...c];
+    }
+
+    internal static Node touched(Node node)
+    {
+        node.value += 1;
+
+        return node;
+    }
+}

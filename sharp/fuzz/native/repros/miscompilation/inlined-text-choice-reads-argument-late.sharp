@@ -1,0 +1,27 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        let i = 0;
+        let text = "";
+        text += this.pick(i, i++);
+        this.console.writeLine(text);
+    }
+
+    private string pick(int at, int other)
+    {
+        if (at == 0) {
+            return `zero ${other}`;
+        }
+
+        return `${at} ${other}`;
+    }
+}

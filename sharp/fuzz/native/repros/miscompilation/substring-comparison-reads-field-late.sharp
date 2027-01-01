@@ -1,0 +1,25 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private string word = "ab";
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const text = "abcdef";
+        this.console.writeLine(`${this.word == text.substring(0, this.change())} ${this.word}`);
+    }
+
+    private int change()
+    {
+        this.word = "zz";
+
+        return 2;
+    }
+}

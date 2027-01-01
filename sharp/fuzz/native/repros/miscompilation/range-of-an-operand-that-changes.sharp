@@ -1,0 +1,27 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        this.console.writeLine(this.below(0, 2));
+        this.console.writeLine(this.below(5, 40));
+    }
+
+    // In the branch `j - 3` can be below 0, but the compiler divides it as a number that is not.
+    private string below(int from, int j)
+    {
+        let i = from;
+        if (i + ++i < j) {
+            return `${(j - 3) / 2} ${(j - 3) % 7}`;
+        }
+
+        return "not";
+    }
+}

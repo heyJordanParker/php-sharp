@@ -1,0 +1,18 @@
+namespace App;
+
+internal class Cell
+{
+    internal int held { get; set; }
+
+    internal Cell(private Function<int(int, int)> change, int held)
+    {
+        this.held = held;
+    }
+
+    internal int step(int by)
+    {
+        this.held = this.change(this.held, by);
+
+        return this.held;
+    }
+}

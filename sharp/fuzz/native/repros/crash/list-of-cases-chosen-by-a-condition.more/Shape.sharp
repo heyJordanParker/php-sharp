@@ -1,0 +1,7 @@
+namespace App;
+
+internal enum Shape
+{
+    case Dot;
+    case Circle(int radius);
+}

@@ -1,0 +1,794 @@
+#!/usr/bin/env php
+<?php
+// Compares the native compiler with what docs/spec.md says, on random programs. Each program holds many scenarios of
+// sharp/fuzz/native/generator.php, printed as PHP# and as PHP that calls model.php. This machine's php runs the model,
+// `sharp debug native` compiles the PHP#, and each scenario whose output differs is cut down to the statements that
+// still differ.
+//
+//   sharp/bin/fuzz-native --work <folder> [--from <seed>] [--programs <n>] [--scenarios <n>] [--jobs <n>] [--keep] [--front sharp|plain|text|broken|broken-sharp]
+//   sharp/bin/fuzz-native --work <folder> --seed <seed> [--from <seed> --scenarios <n>]
+//                                                              cuts the one scenario of the seed down, and prints it. One
+//                                                              that is right alone is cut down with those of its program
+//   sharp/bin/fuzz-native --work <folder> --repros[=<folder>/<name>]   runs each program of sharp/fuzz/native/repros,
+//                                                              or those the pattern names, and says which still differs from its .out
+//
+// --front plain takes plain.php's scenarios in place of the PHP# ones, and compiles them as a package's class is. With
+// --front text, one native program runs them as text, as it does a file it includes. This machine's php says what they do.
+// --front broken breaks a few tokens of each source of broken.php, and compares whether both take what is left.
+// --front broken-sharp does so with the PHP# of repros/, and reports each that ends the compiler.
+//
+// sharp/bin/native-program --bin and --build build what it runs. SHARP_FUZZ_SHARP, SHARP_FUZZ_RUNTIME,
+// SHARP_FUZZ_SYSTEM and SHARP_FUZZ_ENGINE name another sharp, runtime library, system folder and engine.
+
+declare(strict_types=1);
+
+namespace Fuzz;
+
+$root = dirname(__DIR__, 2);
+foreach (['tree', 'generator', 'idioms', 'plain', 'broken'] as $file) {
+    require "$root/sharp/fuzz/native/$file.php";
+}
+
+$options = getopt('', ['work:', 'from:', 'programs:', 'scenarios:', 'jobs:', 'seed:', 'keep', 'until:', 'front:', 'repros::']);
+if (!isset($options['work'])) {
+    fwrite(STDERR, "usage: sharp/bin/fuzz-native --work <folder> [--from <seed>] [--programs <n>] [--scenarios <n>] [--jobs <n>] [--keep] | --work <folder> --seed <seed>\n");
+    exit(2);
+}
+ini_set('memory_limit', '2G');
+exit((new Runner($root, $options['work'], $options['front'] ?? 'sharp'))->main($options));
+
+/** What a program does: its text for each scenario, the signal that ended it, or why it did not compile. */
+final class Outcome
+{
+    /** @param array<string, string> $of */
+    public function __construct(public array $of = [], public ?string $ended = null, public string $refused = '') {}
+}
+
+final class Runner
+{
+    private string $sharp;
+    private string $runtime;
+    private string $system;
+    private string $engine;
+    private const PROJECT = "[workspace]\nname = \"app/fuzz\"\nversion = \"0.1.0\"\nnamespace = \"App\"\n\n[dependencies]\n";
+    /** Names every support class and its members, since the checker refuses one that nothing uses. */
+    private const USES = <<<'SHARP'
+            private void uses()
+            {
+                const cell = new Cell((a, b) => a + b, 1);
+                const node = new Node(cell.step(2)).push(new Node(cell.held));
+                const point = new Point(1, 2).moved(3, 4) + new Point(5, 6);
+                const tag = new Tag(node.relabel("a"), node.add(1), point);
+                List<Shape> shapes = [Shape.Dot, Shape.Circle(1), Shape.Rect(1, 2), Shape.Named("a"), Shape.Many([1]), Shape.At(point)];
+                List<int> numbers = Streams.nested([1], node).toList();
+                numbers = [...numbers, ...Streams.plain(numbers, node).toList(), ...Streams.guarded(numbers, node).toList()];
+                Map<string, List<int>> lists = ["a": numbers];
+                Map<int, Point> points = [1: point];
+                Streams.last = Streams.touched(node).total() + Hide.number(1) + (Hide.maybe(1) ?? 0);
+                Streams.seen = Hide.numbers(Streams.both(numbers, Streams.added(numbers, 1), [1]));
+                this.out(Hide.word(Streams.escape("a"), 0) + Streams.pick(1, 2) + Streams.pair("a", 1) + Show.listint(Streams.seen));
+                this.out(Show.mapstringListint(lists) + Show.mapintPoint(points) + Show.mapstringint(Hide.entries(["a": Streams.last])));
+                this.out(Show.listShape(shapes) + Show.shape(Hide.shape(shapes[0])) + Show.tag(Hide.tag(tag)) + Show.point(Hide.point(point)));
+                this.out(Show.listNode([node]) + Show.listPoint([point]) + Show.listListint([numbers]) + Show.setint(numbers.toSet()));
+                this.out(Decimal.of(Streams.last).toString());
+                this.out(Show.liststring(Hide.words(["a"])) + `${Hide.real(1.5)} ${Hide.flag(true)}`);
+            }
+
+
+        SHARP;
+    /** A program whose own code runs a text, so it holds the classes that a text throws. */
+    private const RUNS = "namespace App;\n\nimport Acme.Tool;\nimport Sharp.IO.Console;\nextern Tool uses any;\nextern Tool.run uses any;\n\npublic class Commands\n{\n    public Commands(private Console console) {}\n\n    public void main()\n    {\n        this.console.writeLine(`\${Tool.run(\"return 1;\") is string}`);\n    }\n}\n";
+    private const HEAD = "namespace App;\n\nimport Sharp.Decimal;\nimport Sharp.IO.Console;\nimport Sharp.System.Environment;\n\npublic class Commands\n{\n    public Commands(\n        private Console console,\n        private Environment environment,\n    ) {}\n\n";
+
+    /** How many seconds a compile may take. */
+    private int $limit = 280;
+
+    public function __construct(private string $root, private string $work, private string $front)
+    {
+        $build = "$root/sharp/build/" . strtolower(php_uname('s')) . '-' . php_uname('m');
+        $this->sharp = getenv('SHARP_FUZZ_SHARP') ?: "$build/mago-native/debug/sharp";
+        $this->runtime = getenv('SHARP_FUZZ_RUNTIME') ?: "$build/native-libraries/libsharp_runtime.a";
+        $this->system = getenv('SHARP_FUZZ_SYSTEM') ?: trim((string) shell_exec('xcrun --show-sdk-path'));
+        $this->engine = getenv('SHARP_FUZZ_ENGINE') ?: "$build-engine/sapi/cli/php";
+        if (!in_array($front, ['sharp', 'broken-sharp'], true)) {
+            $this->runtime = dirname($this->runtime) . '/libmago_native.a';
+        }
+        @mkdir($work, 0777, true);
+        $this->work = (string) realpath($work);
+    }
+
+    private function scenario(int $seed): Scenario
+    {
+        return ($this->front === 'sharp' ? new Generator($seed) : new Plain($seed, $this->front === 'text'))->scenario("c$seed");
+    }
+
+    public function main(array $options): int
+    {
+        if (isset($options['repros'])) {
+            return $this->repros($options['repros'] ?: '*');
+        }
+        if (isset($options['seed'])) {
+            $seed = (int) $options['seed'];
+            $scenario = $this->scenario($seed);
+            $all = [$scenario];
+            [$kind, $expected, $given] = $this->differs($all) ?? ['same', '', ''];
+            if ($kind === 'same' && isset($options['from'])) {
+                $all = $this->group($scenario, (int) $options['from'], (int) ($options['scenarios'] ?? 30));
+                [$kind, $expected, $given] = $this->differs($all) ?? ['same', '', ''];
+            }
+            if ($kind !== 'same') {
+                $this->reduce($all, $kind);
+                [$kind, $expected, $given] = $this->differs($all);
+            }
+            $this->report($all, $kind, $expected, $given);
+
+            return $kind === 'same' ? 0 : 1;
+        }
+        $from = (int) ($options['from'] ?? 1);
+        $programs = (int) ($options['programs'] ?? 1);
+        $scenarios = (int) ($options['scenarios'] ?? 30);
+        $jobs = (int) ($options['jobs'] ?? 4);
+        $until = isset($options['until']) ? microtime(true) + (float) $options['until'] : INF;
+        if ($this->front === 'broken') {
+            return $this->broken($from, $scenarios);
+        }
+        if ($this->front === 'broken-sharp') {
+            return $this->brokenSharp($from, $scenarios);
+        }
+        if ($this->front === 'text') {
+            // The one program that every group runs, built before they start.
+            $this->textProgram("$this->work/text", (string) file_get_contents("{$this->root}/sharp/fuzz/native/Tool.php"), self::RUNS);
+        }
+        $children = [];
+        $failed = false;
+        for ($program = 0; $program < $programs || $children !== [];) {
+            while ($program < $programs && count($children) < $jobs && microtime(true) < $until) {
+                $child = pcntl_fork();
+                if ($child === 0) {
+                    exit((new self($this->root, "$this->work/p$program", $this->front))->program($from + $program * $scenarios, $scenarios, isset($options['keep'])));
+                }
+                $children[$child] = true;
+                $program++;
+            }
+            if ($children === []) {
+                break;
+            }
+            $ended = pcntl_wait($status);
+            unset($children[$ended]);
+            $failed = $failed || pcntl_wexitstatus($status) !== 0;
+        }
+
+        return $failed ? 1 : 0;
+    }
+
+    private function program(int $from, int $count, bool $keep): int
+    {
+        $scenarios = [];
+        for ($seed = $from; $seed < $from + $count; $seed++) {
+            $scenarios["c$seed"] = $this->scenario($seed);
+        }
+        $expected = $this->model($scenarios);
+        $scenarios = array_intersect_key($scenarios, $expected);
+        $found = [];
+        $refusals = [];
+        while ($scenarios !== []) {
+            $native = $this->native($scenarios);
+            if ($native->refused === '') {
+                break;
+            }
+            $named = $this->named($native->refused, $scenarios);
+            if ($named === []) {
+                // The compiler ended with no line of the source, so half of them at a time finds the scenario.
+                foreach ($scenarios as $name => $scenario) {
+                    $alone = $this->native([$name => $scenario]);
+                    if ($alone->refused !== '') {
+                        $found[$name] = [$scenario, 'compiler', $alone->refused];
+                        unset($scenarios[$name]);
+                    }
+                }
+                if ($found === []) {
+                    $this->log("refused together only: " . substr($native->refused, 0, 300) . " ... " . substr($native->refused, -600));
+
+                    break;
+                }
+                continue;
+            }
+            foreach ($named as $name => $error) {
+                $refusals[$error] = ($refusals[$error] ?? 0) + 1;
+                $this->log("refused $name: $error");
+                unset($scenarios[$name]);
+            }
+        }
+        foreach ($scenarios as $name => $scenario) {
+            if (preg_match('/[^:\n]*(?:is|are) not compiled yet/', $native->of[$name] ?? '', $why)) {
+                $refusals[$why[0]] = ($refusals[$why[0]] ?? 0) + 1;
+                $this->log("refused $name: $why[0]");
+                unset($scenarios[$name]);
+            }
+        }
+        $same = 0;
+        $differ = array_filter($scenarios, static fn (Scenario $scenario): bool => ($native->of[$scenario->name] ?? null) !== $expected[$scenario->name]);
+        $engine = $this->engine($differ);
+        foreach ($scenarios as $name => $scenario) {
+            $given = $native->of[$name] ?? null;
+            if ($given === $expected[$name]) {
+                $same++;
+            } else {
+                $found[$name] = [$scenario, $this->kind($expected[$name], $given, $engine[$name] ?? null), $given ?? ''];
+            }
+        }
+        $this->log("seeds $from to " . ($from + $count - 1) . ": $same same, " . count($found) . ' found, ' . array_sum($refusals) . ' refused');
+        foreach ($found as $name => [$scenario, $kind, $given]) {
+            file_put_contents(dirname($this->work) . '/found.txt', "$kind {$scenario->seed}\n", FILE_APPEND | LOCK_EX);
+            $this->log("$kind {$scenario->seed}");
+        }
+        if (!$keep) {
+            self::remove($this->work);
+        }
+
+        return $found === [] ? 0 : 1;
+    }
+
+    /**
+     * Compiles and runs each program of the repros whose name fits. A `.sharp` is the program's Commands, and a `.php` a
+     * plain class App\\Plain, whose static `run` the program calls.
+     */
+    /** Whether PHP and the interpreter both take each broken source, or both refuse it. */
+    private function broken(int $from, int $count): int
+    {
+        $php = $this->textProgram("$this->work/text", (string) file_get_contents("{$this->root}/sharp/fuzz/native/Tool.php"), self::RUNS);
+        $differ = 0;
+        for ($seed = $from; $seed < $from + $count; $seed++) {
+            $source = Broken::of(Broken::SOURCES[$seed % count(Broken::SOURCES)], $seed);
+            file_put_contents("$this->work/source-$from.txt", $source);
+            file_put_contents("$this->work/source-$from.php", "<?php\n$source\n");
+            file_put_contents("$this->work/reads-$from.php", "<?php\ntry { eval(file_get_contents('$this->work/source-$from.txt')); echo 'taken'; } catch (\\ParseError \$error) { echo 'refused'; } catch (\\Throwable \$error) { echo 'taken'; }\n");
+            [$expected] = $this->run([PHP_BINARY, '-n', '-l', "$this->work/source-$from.php"], 10);
+            [$given, $error, $status] = $this->run([$php, "$this->work/reads-$from.php"], 10);
+            $refuses = str_contains($expected, 'Parse error');
+            // What PHP refuses after its parser, and what the interpreter doesn't take yet, says nothing of the parsers.
+            $unsure = str_contains($expected, 'Fatal error') || str_contains($given, 'not compiled yet') || str_contains($given, 'Fatal error');
+            $ended = $status < 0 || str_contains($error, 'panicked');
+            if ($ended || (!$unsure && $refuses !== str_contains($given, 'refused') && $refuses !== str_contains($given, 'Parse error'))) {
+                $differ++;
+                echo $ended ? 'crash' : 'parser', " $seed: $source\n    php: ", $refuses ? trim(preg_replace('/ in \/.*/s', '', $expected)) : 'takes it', "\n    native: ", trim(substr($given . $error, 0, 300)), "\n";
+            }
+        }
+        echo "$count sources, $differ differ.\n";
+
+        return $differ === 0 ? 0 : 1;
+    }
+
+    /** Whether the compiler says what is wrong with each broken PHP# source, and never ends or emits LLVM that is none. */
+    private function brokenSharp(int $from, int $count): int
+    {
+        $sources = array_values(preg_grep('/finally-in-a-finally/', glob("{$this->root}/sharp/fuzz/native/repros/*/*.sharp"), PREG_GREP_INVERT));
+        $runner = new self($this->root, "$this->work/b$from", 'sharp');
+        $runner->limit = 60;
+        $differ = 0;
+        for ($seed = $from; $seed < $from + $count; $seed++) {
+            $source = Broken::of((string) file_get_contents($sources[$seed % count($sources)]), $seed);
+            $refused = $runner->compiled([], $source)->refused;
+            if (preg_match('/panicked|^status|LLVM|called function|switch case|does not match|Broken module/m', $refused)) {
+                $differ++;
+                echo "crash $seed: $source\n    native: ", trim(substr($refused, -1500)), "\n";
+            }
+        }
+        echo "$count sources, $differ end the compiler.\n";
+
+        return $differ === 0 ? 0 : 1;
+    }
+
+    private function repros(string $name): int
+    {
+        $open = 0;
+        $work = "$this->work/repro";
+        $name = str_contains($name, '/') ? $name : "*/$name";
+        $files = glob("{$this->root}/sharp/fuzz/native/repros/$name.{sharp,php}", GLOB_BRACE);
+        foreach ($files as $file) {
+            $expected = (string) file_get_contents(preg_replace('/(\.text)?\.\w+$/', '.out', $file));
+            if (str_ends_with($file, '.text.php')) {
+                $php = str_contains($file, 'runs-no-text')
+                    ? $this->textProgram("$this->work/no-text", "<?php\nnamespace Acme;\n\nfinal class Tool {}\n", "namespace App;\n\npublic class Commands\n{\n    public void main() {}\n}\n")
+                    : $this->textProgram("$this->work/text", (string) file_get_contents("{$this->root}/sharp/fuzz/native/Tool.php"), self::RUNS);
+                $open += $this->judged($file, $expected, $this->run([$php, $file], 30));
+
+                continue;
+            }
+            $plain = str_ends_with($file, '.php');
+            $runner = new self($this->root, $work, $plain ? 'plain' : 'sharp');
+            $runner->limit = 60;
+            $text = (string) file_get_contents($file);
+            if ($plain) {
+                @mkdir("$work/app", 0777, true);
+                file_put_contents("$work/app/Plain.php", $text);
+                file_put_contents("$work/app/Externs.sharp", "namespace App;\n\nextern Plain uses any;\n");
+                $text = "namespace App;\n\npublic class Commands\n{\n    public void main()\n    {\n        Plain.run();\n    }\n}\n";
+            }
+            // The other types of a program stand in the folder beside it.
+            foreach (glob(preg_replace('/\.\w+$/', '.more', $file) . '/*.sharp') as $other) {
+                @mkdir("$work/app", 0777, true);
+                copy($other, "$work/app/" . basename($other));
+            }
+            $built = $runner->compiled([], $text);
+            $open += $this->judged($file, $expected, $built->refused === '' ? $this->run(["$work/program"], 30) : ['', $built->refused, 1]);
+            self::remove($work);
+        }
+        echo count($files), " repros, $open still open.\n";
+
+        return $open === 0 ? 0 : 1;
+    }
+
+    /** @param array{string, string, int} $ran @return int 1 where the repro still gives another output. */
+    private function judged(string $file, string $expected, array $ran): int
+    {
+        [$given, $error, $status] = $ran;
+        $same = $given === $expected && $status === 0;
+        echo $same ? 'fixed' : 'open ', ' ', basename(dirname($file)), '/', basename($file), $same ? '' : ": exit status $status, gives " . json_encode(substr($given, 0, 200), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . ' ' . substr(trim((string) preg_replace('/^ *(INFO|WARN).*$/m', '', $error)), 0, 300), "\n";
+
+        return $same ? 0 : 1;
+    }
+
+    /**
+     * What the engine does with each scenario of the project that was compiled last.
+     *
+     * @param array<string, Scenario> $scenarios
+     * @return array<string, string>
+     */
+    private function engine(array $scenarios): array
+    {
+        if ($scenarios === [] || $this->front !== 'sharp' || !is_file($this->engine)) {
+            return [];
+        }
+        $this->run([$this->sharp, '--no-version-check', '--colors', 'never', '--workspace', $this->work, 'build'], 280);
+
+        return $this->each([$this->engine, '-n', '-d', 'memory_limit=400M', "{$this->root}/sharp/fuzz/native/engine.php", $this->work], array_keys($scenarios), 60);
+    }
+
+    /**
+     * `crash` where the native program ends, `native` where it alone differs, `spec` where the engine gives the same and
+     * the model another thing, and `all` where no two agree.
+     */
+    private function kind(string $expected, ?string $given, ?string $engine): string
+    {
+        return match (true) {
+            $given === null || str_contains($given, 'ENDED') => 'crash',
+            $engine === null, $engine === $expected => 'native',
+            $engine === $given => 'spec',
+            default => 'all',
+        };
+    }
+
+    private function log(string $line): void
+    {
+        file_put_contents(dirname($this->work) . '/log.txt', "$line\n", FILE_APPEND | LOCK_EX);
+        echo "$line\n";
+    }
+
+    /**
+     * The scenarios the compiler's errors stand in, each with its first error.
+     *
+     * @return array<string, string>
+     */
+    private function named(string $output, array $scenarios): array
+    {
+        $named = [];
+        $text = (string) file_get_contents("$this->work/app/Commands.sharp");
+        $lines = explode("\n", $text);
+        $error = '';
+        $output = preg_replace_callback('/Commands\.sharp at offset (\d+)/', static fn (array $at): string => 'Commands.sharp:' . (substr_count($text, "\n", 0, min((int) $at[1], strlen($text))) + 1), $output);
+        foreach (explode("\n", $output) as $line) {
+            if (preg_match('/^\s*(?:error|Error)(?:\[[\w-]+\])?:? *(.*)/', $line, $found)) {
+                $error = trim($line);
+            }
+            if (preg_match('/Commands\.sharp:(\d+)/', $line, $found)) {
+                for ($at = min((int) $found[1], count($lines)) - 1; $at >= 0; $at--) {
+                    if (preg_match('/^    (?:private|public) .* (c\d+)(?:H\d+)?\(/', $lines[$at], $method)) {
+                        if (isset($scenarios[$method[1]])) {
+                            $named[$method[1]] ??= ($error === '' ? trim($line) : $error) . ' @ ' . trim($lines[(int) $found[1] - 1] ?? '');
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        return $named;
+    }
+
+    /** @param array<string, Scenario> $scenarios @return array<string, string> */
+    private function model(array $scenarios): array
+    {
+        if ($this->front !== 'sharp') {
+            @mkdir("$this->work/app", 0777, true);
+            file_put_contents("$this->work/script.php", $this->script($scenarios) . "(new Plain())->all(array_slice(\$argv, 1));\n");
+
+            return array_filter($this->each([PHP_BINARY, '-n', '-d', 'memory_limit=256M', '-d', 'error_reporting=0', "$this->work/script.php"], array_keys($scenarios), 20), static fn (string $text): bool => !str_contains($text, 'ENDED'));
+        }
+        $text = "<?php\ndeclare(strict_types=1);\nnamespace Model;\nrequire '{$this->root}/sharp/fuzz/native/model.php';\nini_set('memory_limit', '400M'); ini_set('precision', '14'); ini_set('serialize_precision', '-1'); set_error_handler(static fn (int \$level, string \$text, string \$file, int \$line) => throw new \\ErrorException(\$text . ' on ' . \$line));\n"
+            . "final class Commands {\npublic string \$text = '';\nprivate function out(string \$line): void { \$this->text .= \"\$line\\n\"; if (strlen(\$this->text) > 200000) { throw new \\Error('too long'); } }\n";
+        $calls = '';
+        foreach ($scenarios as $name => $scenario) {
+            $text .= $scenario->php();
+            $calls .= "if (\$only === '$name') { \$this->$name({$scenario->phpArguments}); }\n";
+        }
+        $text .= "public function run(string \$only): void {\n\$this->text = '';\n\\Model\\Streams::\$seen = []; \\Model\\Streams::\$last = 0;\ntry {\n$calls} catch (Thrown \$error) { \$this->out('threw ' . called(\$error)); }\n}\n}\n"
+            . "\$commands = new Commands();\nforeach (array_slice(\$argv, 1) as \$name) { \$child = pcntl_fork(); if (\$child === 0) { pcntl_alarm(5); pcntl_signal(SIGALRM, SIG_DFL); try { \$commands->run(\$name); \$text = serialize([true, \$commands->text]); } catch (\\Throwable \$error) { \$text = serialize([false, \$error->getMessage() . ' ' . \$error->getLine() . ' ' . \$error::class]); } file_put_contents(__DIR__ . \"/model-\$name\", \$text); exit(0); } pcntl_waitpid(\$child, \$status); }\n";
+        @mkdir($this->work, 0777, true);
+        file_put_contents("$this->work/model.php", $text);
+        $this->run([PHP_BINARY, "$this->work/model.php", ...array_keys($scenarios)], 120);
+        $expected = [];
+        foreach ($scenarios as $name => $scenario) {
+            $file = "$this->work/model-$name";
+            [$worked, $output] = is_file($file) ? unserialize((string) file_get_contents($file)) : [false, 'ended'];
+            @unlink($file);
+            if ($worked) {
+                $expected[$name] = $output;
+            } elseif (!str_starts_with($output, 'too long') && $output !== 'ended') {
+                $this->log("model $name: $output");
+            }
+        }
+
+        return $expected;
+    }
+
+    /** @param array<string, Scenario> $scenarios */
+    private function native(array $scenarios): Outcome
+    {
+        @mkdir("$this->work/app", 0777, true);
+        foreach ($this->front === 'sharp' ? glob("{$this->root}/sharp/fuzz/native/app/*.sharp") : [] as $file) {
+            copy($file, "$this->work/app/" . basename($file));
+        }
+        if ($this->front === 'text') {
+            return $this->asText($scenarios);
+        }
+        $text = self::HEAD;
+        $calls = '';
+        if ($this->front === 'plain') {
+            file_put_contents("$this->work/app/Plain.php", str_replace('<?php', "<?php\n\nnamespace App;", $this->script($scenarios)));
+            file_put_contents("$this->work/app/Externs.sharp", "namespace App;\n\nextern Plain uses any;\n");
+            $text = "namespace App;\n\nimport Sharp.System.Environment;\n\npublic class Commands\n{\n    public Commands(private Environment environment) {}\n\n    public void main()\n    {\n        new Plain().all(this.environment.arguments());\n    }\n}\n";
+
+            return $this->compiled($scenarios, $text);
+        }
+        foreach ($scenarios as $name => $scenario) {
+            $text .= $scenario->sharp();
+            $calls .= "            this.run(\"$name\", () => this.$name({$scenario->arguments}));\n";
+        }
+        $text .= "    private void out(string line)\n    {\n        this.console.writeLine(line);\n    }\n\n    private bool sure(bool test) => test;\n\n" . self::USES
+            . "    private void run(string name, Function<void()> scenario)\n    {\n        if (this.sure(this.environment.arguments().count() > 900)) {\n            this.uses();\n        }\n        if (this.environment.arguments().count() > 1 && !this.environment.arguments().contains(name)) {\n            return;\n        }\n"
+            . "        this.out(`=== \${name}`);\n        Streams.seen = [];\n        Streams.last = 0;\n        try {\n            scenario();\n        } catch (Throwable error) {\n            this.out(`threw \${Class.of(error).name()}`);\n        }\n        this.out(\"=== end\");\n    }\n\n"
+            . "    public void main()\n    {\n" . str_replace('            this', '        this', $calls) . "    }\n}\n";
+
+        return $this->compiled($scenarios, $text);
+    }
+
+    /** The program of the folder that answers as PHP's own command does, with the class of a package beside it. */
+    private function textProgram(string $folder, string $tool, string $commands): string
+    {
+        if (!is_file("$folder/php")) {
+            $of = new self($this->root, $folder, 'plain');
+            @mkdir("$of->work/vendor/acme", 0777, true);
+            file_put_contents("$of->work/vendor/acme/Tool.php", $tool);
+            $built = $of->compiled([], $commands, ['--answers-php']);
+            if ($built->refused !== '') {
+                throw new \RuntimeException($built->refused);
+            }
+            rename("$of->work/program", "$of->work/php");
+        }
+
+        return realpath("$folder/php");
+    }
+
+    /** Runs the scenarios as the text of a file, which the program named php of the folder above interprets. */
+    private function asText(array $scenarios): Outcome
+    {
+        $php = $this->textProgram(dirname($this->work) . '/text', (string) file_get_contents("{$this->root}/sharp/fuzz/native/Tool.php"), self::RUNS);
+        @mkdir($this->work, 0777, true);
+        // What the interpreter doesn't take yet ends the file it stands in, so each scenario is a file of its own.
+        $of = [];
+        foreach ($scenarios as $name => $scenario) {
+            file_put_contents("$this->work/script.php", $this->script([$name => $scenario]) . "(new Plain())->all(array_slice(\$argv, 1));\n");
+            $of += $this->each([$php, "$this->work/script.php"], [$name], 30);
+            if (!isset($of[$name])) {
+                [$output, $error, $status] = $this->run([$php, "$this->work/script.php", $name], 30);
+                $of[$name] = "{$output}ENDED with status $status: " . substr($error, 0, 2000);
+            }
+        }
+
+        return new Outcome($of);
+    }
+
+    /**
+     * @param array<string, Scenario> $scenarios
+     * @param list<string> $more
+     */
+    private function compiled(array $scenarios, string $text, array $more = []): Outcome
+    {
+        @mkdir("$this->work/app", 0777, true);
+        file_put_contents("$this->work/sharp.toml", self::PROJECT);
+        file_put_contents("$this->work/app/Commands.sharp", $text);
+        @unlink("$this->work/program");
+        [$output, $error, $status] = $this->run([$this->sharp, '--no-version-check', '--colors', 'never', '--workspace', $this->work, 'debug', 'native', "$this->work/program", '--runtime', $this->runtime, '--system', $this->system, ...$more], $this->limit);
+        if ($status !== 0 || !is_file("$this->work/program")) {
+            $refused = "$error$output" . ($status === 1 ? '' : "\nstatus $status");
+            if ($this->front === 'sharp' && !preg_match('/Commands\.sharp(:| at offset )\d/', $refused) && $status === 1) {
+                // The native compiler gives the checker's errors with no place, which a check alone gives.
+                [$output, $error, $status] = $this->run([$this->sharp, '--no-version-check', '--colors', 'never', '--workspace', $this->work, 'build', '--reporting-format', 'emacs', 'app'], 280);
+                $refused = $status === 0 ? $refused : "$output$error";
+            }
+
+            return new Outcome(refused: $refused);
+        }
+
+        return new Outcome($this->each(["$this->work/program"], array_keys($scenarios), 30));
+    }
+
+    /**
+     * What the command gives for each scenario it is given the name of. One that ends the command takes none with it.
+     *
+     * @param list<string> $command
+     * @param list<string> $left
+     * @return array<string, string>
+     */
+    private function each(array $command, array $left, int $seconds): array
+    {
+        $of = [];
+        while ($left !== []) {
+            [$output, $error, $status] = $this->run([...$command, ...$left], $seconds);
+            $last = null;
+            foreach (explode("=== c", "\n$output") as $at => $part) {
+                if ($at === 0 || !preg_match('/^(\d+)\n(.*?)(=== end\n)?$/s', $part, $found)) {
+                    continue;
+                }
+                $last = "c$found[1]";
+                $of[$last] = isset($found[3]) ? $found[2] : $found[2] . "ENDED with status $status: " . substr($error, 0, 2000);
+                $ended = !isset($found[3]);
+            }
+            if ($last === null) {
+                break;
+            }
+            $left = ($ended ?? false) ? array_values(array_slice($left, (int) array_search($last, $left, true) + 1)) : [];
+        }
+
+        return $of;
+    }
+
+    /** @param array<string, Scenario> $scenarios */
+    private function script(array $scenarios): string
+    {
+        $text = "<?php\n\nclass Plain\n{\nprivate function show(string \$name, mixed \$value): void { echo \$name, ' '; var_dump(\$value); }\nprivate function same(mixed \$value): mixed { return \$value; }\n";
+        $calls = '';
+        foreach ($scenarios as $name => $scenario) {
+            $text .= $scenario->php();
+            $calls .= "if (\$only === '$name') { \$this->$name({$scenario->phpArguments}); }\n";
+        }
+
+        return $text . "public function run(string \$only): void\n{\necho '=== ', \$only, \"\\n\";\ntry {\n$calls} catch (\\Throwable \$error) { echo 'threw ', \$error::class, str_contains(\$error->getMessage(), 'not compiled yet') ? ' ' . \$error->getMessage() : '', \"\\n\"; }\necho \"=== end\\n\";\n}\n"
+            . "public function all(array \$names): void { error_reporting(0); foreach (\$names as \$name) { \$this->run(\$name); } }\n}\n\n";
+    }
+
+    /**
+     * The scenario, and the fewest of its program's others that it still differs with.
+     *
+     * @return list<Scenario>
+     */
+    private function group(Scenario $scenario, int $from, int $count): array
+    {
+        $others = [];
+        for ($seed = $from; $seed < $from + $count; $seed++) {
+            if ($seed !== $scenario->seed) {
+                $others["c$seed"] = $this->scenario($seed);
+            }
+        }
+        $others = array_intersect_key($others, $this->model($others));
+        while (($refused = $this->named($this->native($others)->refused, $others)) !== []) {
+            $others = array_diff_key($others, $refused);
+        }
+        $others = array_values($others);
+        for ($size = max(1, intdiv(count($others), 2)); $size >= 1; $size = intdiv($size, 2)) {
+            for ($at = count($others) - $size; $at >= 0; $at -= $size) {
+                $fewer = $others;
+                array_splice($fewer, $at, $size);
+                if ($this->differs([$scenario, ...$fewer], false) !== null) {
+                    $others = $fewer;
+                }
+            }
+        }
+
+        return [$scenario, ...$others];
+    }
+
+    /**
+     * How the first of the scenarios differs in a program of all of them, what the model gives, and what the native
+     * program does. Unless it `asks` the engine, each wrong output is `native`.
+     *
+     * @param list<Scenario> $all
+     * @return array{string, string, string}|null
+     */
+    private function differs(array $all, bool $asks = true): ?array
+    {
+        $scenario = $all[0];
+        $scenarios = array_combine(array_column($all, 'name'), $all);
+        $expected = $this->model([$scenario->name => $scenario])[$scenario->name] ?? null;
+        if ($expected === null) {
+            return null;
+        }
+        $native = $this->native($scenarios);
+        if ($native->refused !== '') {
+            return $this->named($native->refused, $scenarios) === [] || str_contains($native->refused, 'panicked') ? ['compiler', $expected, $native->refused] : null;
+        }
+        $given = $native->of[$scenario->name] ?? 'ENDED';
+
+        if ($given === $expected || str_contains($given, 'not compiled yet')) {
+            return null;
+        }
+        $engine = $asks && !str_contains($given, 'ENDED') ? $this->engine([$scenario->name => $scenario])[$scenario->name] ?? null : null;
+        $kind = $this->kind($expected, $given, $engine);
+
+        return [$kind, $kind === 'all' ? "$expected--- the engine\n$engine" : $expected, $given];
+    }
+
+    /**
+     * Takes out of the scenarios each statement and expression the first still differs without.
+     *
+     * @param list<Scenario> $all
+     */
+    private function reduce(array $all, string $kind): void
+    {
+        $until = microtime(true) + 240;
+        $kind = in_array($kind, ['crash', 'compiler'], true) ? $kind : 'native';
+        $still = fn (): bool => microtime(true) < $until && ($this->differs($all, false)[0] ?? null) === $kind;
+        do {
+            $smaller = false;
+            foreach ($all as $scenario) {
+                foreach ([...$scenario->helpers, $scenario->main] as $method) {
+                    $smaller = $this->cut($method->body, $still) || $smaller;
+                }
+                foreach ($scenario->helpers as $at => $helper) {
+                    $held = $scenario->helpers;
+                    unset($scenario->helpers[$at]);
+                    if ($still()) {
+                        $smaller = true;
+                    } else {
+                        $scenario->helpers = $held;
+                    }
+                }
+            }
+        } while ($smaller && microtime(true) < $until);
+        foreach ($all as $scenario) {
+            foreach ([...$scenario->helpers, $scenario->main] as $method) {
+                $this->simplify($method->body, $still);
+            }
+        }
+    }
+
+    private function cut(Block $block, \Closure $still): bool
+    {
+        $smaller = false;
+        for ($size = max(1, intdiv(count($block->of), 2)); $size >= 1; $size = intdiv($size, 2)) {
+            for ($at = count($block->of) - $size; $at >= 0; $at -= $size) {
+                $held = $block->of;
+                array_splice($block->of, $at, $size);
+                if ($still()) {
+                    $smaller = true;
+                } else {
+                    $block->of = $held;
+                }
+            }
+        }
+        foreach ($block->of as $at => $statement) {
+            foreach ($statement->sharp as $piece) {
+                if (!$piece instanceof Block) {
+                    continue;
+                }
+                $held = $block->of;
+                array_splice($block->of, (int) array_search($statement, $block->of, true), 1, $piece->of);
+                if ($still()) {
+                    return true;
+                }
+                $block->of = $held;
+                $smaller = $this->cut($piece, $still) || $smaller;
+            }
+        }
+
+        return $smaller;
+    }
+
+    private function simplify(Block $block, \Closure $still): void
+    {
+        foreach ($block->of as $statement) {
+            foreach ($statement->sharp as $piece) {
+                if ($piece instanceof Block) {
+                    $this->simplify($piece, $still);
+                } elseif ($piece instanceof Ex) {
+                    $this->simpler($piece, $still);
+                }
+            }
+        }
+    }
+
+    private function simpler(Ex $expression, \Closure $still): void
+    {
+        $held = clone $expression;
+        $literals = ['int' => ['1', '0'], 'bool' => ['true', 'false'], 'string' => ['"a"', '""'], 'float' => ['1.5']][$expression->type] ?? [];
+        if (count($expression->sharp) > 1) {
+            foreach ($literals as $literal) {
+                $expression->become(new Ex($expression->type, 20, [$literal], [$literal]));
+                if ($still()) {
+                    return;
+                }
+                $expression->become($held);
+            }
+        }
+        foreach ($this->below($expression) as $child) {
+            if ($child->type === $expression->type && $child !== $expression) {
+                $expression->become($child);
+                if ($still()) {
+                    $this->simpler($expression, $still);
+
+                    return;
+                }
+                $expression->become($held);
+            }
+        }
+        foreach ($expression->children() as $child) {
+            $this->simpler($child, $still);
+        }
+    }
+
+    /** @return list<Ex> */
+    private function below(Ex $expression): array
+    {
+        $found = [];
+        foreach ($expression->children() as $child) {
+            array_push($found, $child, ...$this->below($child));
+        }
+
+        return $found;
+    }
+
+    /** @param list<Scenario> $all */
+    private function report(array $all, string $kind, string $expected, string $given): void
+    {
+        $text = "$kind {$all[0]->seed}\n";
+        foreach ($all as $scenario) {
+            $text .= ($this->front === 'sharp' ? $scenario->sharp() : $scenario->php()) . "    called with {$scenario->arguments}\n";
+        }
+        $text .= "--- expected\n$expected--- the native program\n" . substr($given, 0, 4000) . "\n\n";
+        file_put_contents("$this->work/report-{$all[0]->seed}.txt", $text);
+        echo $text;
+    }
+
+    /** @return array{string, string, int} What the command wrote, and its exit status or minus its signal. */
+    private function run(array $command, int $seconds): array
+    {
+        $out = tempnam($this->work, 'out');
+        $error = tempnam($this->work, 'err');
+        $process = proc_open($command, [['file', '/dev/null', 'r'], ['file', $out, 'w'], ['file', $error, 'w']], $pipes, $this->work, ['MAGO_THREADS' => '1'] + getenv());
+        $until = microtime(true) + $seconds;
+        while (($status = proc_get_status($process))['running']) {
+            if (microtime(true) > $until || filesize($out) > 50_000_000) {
+                proc_terminate($process, 9);
+            }
+            usleep(5000);
+            clearstatcache();
+        }
+        proc_close($process);
+        $texts = [(string) file_get_contents($out, length: 50_000_000), (string) file_get_contents($error, length: 1_000_000), $status['signaled'] ? -$status['termsig'] : $status['exitcode']];
+        unlink($out);
+        unlink($error);
+
+        return $texts;
+    }
+
+    private static function remove(string $folder): void
+    {
+        foreach (scandir($folder) as $name) {
+            if ($name !== '.' && $name !== '..') {
+                is_dir("$folder/$name") && !is_link("$folder/$name") ? self::remove("$folder/$name") : unlink("$folder/$name");
+            }
+        }
+        rmdir($folder);
+    }
+}

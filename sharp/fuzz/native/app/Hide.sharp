@@ -1,0 +1,19 @@
+namespace App;
+
+/** Gives each value back, so the checker no longer knows which one it is. */
+internal static class Hide
+{
+    internal static int number(int value) => value;
+    internal static int? maybe(int? value) => value;
+    internal static bool flag(bool value) => value;
+    internal static float real(float value) => value;
+    internal static Shape shape(Shape value) => value;
+    internal static Point point(Point value) => value;
+    internal static Tag tag(Tag value) => value;
+    internal static List<int> numbers(List<int> value) => value;
+    internal static List<string> words(List<string> value) => value;
+    internal static Map<string, int> entries(Map<string, int> value) => value;
+
+    /** The checker knows what a static call gives of a literal, but not which part of a list it gives. */
+    internal static string word(string value, int at) => value.split("\u{1}")[at];
+}

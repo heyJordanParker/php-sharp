@@ -1,0 +1,13 @@
+namespace App;
+
+internal struct Point
+{
+    internal Point(
+        internal int x { get; init; },
+        internal int y { get; init; },
+    ) {}
+
+    internal Point moved(int dx, int dy) => this with { x: this.x + dx, y: this.y + dy };
+
+    public static Point operator +(Point a, Point b) => new Point(a.x + b.x, a.y + b.y);
+}

@@ -1,0 +1,11 @@
+namespace App;
+
+internal enum Shape
+{
+    case Dot;
+    case Circle(int radius);
+    case Rect(int width, int height);
+    case Named(string name);
+    case Many(List<int> of);
+    case At(Point place);
+}

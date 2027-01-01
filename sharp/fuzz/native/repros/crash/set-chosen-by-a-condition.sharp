@@ -1,0 +1,19 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.Environment;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+        private Environment environment,
+    ) {}
+
+    public void main()
+    {
+        const many = this.environment.arguments().count() > 5;
+        const Set<int> some = many ? [10, 2] : [11, 7, 8];
+        this.console.writeLine(`${some.count()}`);
+    }
+}
