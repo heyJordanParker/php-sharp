@@ -232,6 +232,11 @@ impl Types {
         }
         members.sort_unstable();
         members.dedup();
+        // Every list is a `List<Any?>`, which a union with one is.
+        let mixed = |one: TypeId| self.shape(one) == Shape::List && self.all[one as usize].arguments[..] == [MIXED];
+        if let Some(every) = members.iter().copied().find(|&one| mixed(one)) {
+            members.retain(|&one| one == every || self.shape(one) != Shape::List);
+        }
         // A type PHP# can't write stays one in a union with a type nothing types.
         if let Some(any) = members.iter().copied().filter(|&one| self.is_any(one)).max() {
             if !members.contains(&NULL) {

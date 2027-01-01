@@ -14,4 +14,15 @@ public class Carried
             box.count(issue.notes); // expect: missing-template-parameter
         }
     }
+
+    private string write(string word) => word;
+
+    public List<string> spread(List<string> words) {
+        const declared = [
+            ...this.gone, // expect: invalid-array-element, non-existent-property
+            ...words,
+        ];
+
+        return declared.map(word => this.write(word)); // expect: mixed-argument
+    }
 }

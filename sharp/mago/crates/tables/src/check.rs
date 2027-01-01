@@ -4383,6 +4383,8 @@ impl Checker<'_> {
             _ => ANY,
         };
         let mut keyed = false;
+        // A spread of what nothing declares leaves the elements `Any?`, whatever else the literal holds.
+        let mut spread_lost = false;
         let mut elements = Vec::new();
         // Each key the code writes, and the place a value without one takes.
         let mut written_keys: Vec<Vec<u8>> = Vec::new();
@@ -4425,6 +4427,7 @@ impl Checker<'_> {
                     let spread = self.value(spread, wanted);
                     // What nothing declares holds no element to spread.
                     let lost = self.types.is_lost(spread);
+                    spread_lost |= lost;
                     if lost || self.scalar(spread) {
                         self.found("invalid-array-element", spread_at);
                     }
@@ -4451,6 +4454,9 @@ impl Checker<'_> {
             }
         }
         // A literal of several types that nothing asks a type of is a tuple of them.
+        if spread_lost {
+            values = MIXED;
+        }
         if !keyed && self.types.is_any(wanted) && self.types.shape(values) == Shape::Union {
             let all: Vec<TypeId> = elements;
 
