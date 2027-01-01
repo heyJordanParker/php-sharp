@@ -1392,15 +1392,6 @@ fn load(globals: &[(usize, Register)], function: usize, values: &mut [Mixed]) {
 
 const TO_TEXT: &[u8] = b"__toString";
 
-/// The byte of a `string` at an offset, which counts from the end where it is below 0, or `""` past either end.
-fn offset_of(text: &[u8], offset: &Mixed) -> Result<Mixed, Fault> {
-    let Mixed::Int(offset) = *offset else { return Err(Fault::Form) };
-    let at = if offset < 0 { text.len().checked_sub(offset.unsigned_abs() as usize) } else { Some(offset as usize) };
-    let byte = at.and_then(|at| text.get(at));
-
-    Ok(Mixed::String(Text::new(byte.map_or_else(Vec::new, |&byte| vec![byte]))))
-}
-
 /// What the runtime's operator of the number gives two `int`s, or nothing where it has more to do, as for a division
 /// or a result no `int` holds.
 #[inline]
@@ -2278,6 +2269,12 @@ fn turns<const WINDOW: usize>(
                     value!(to) = if is_unset(&value!(from)) { Mixed::Null } else { value!(from).clone() };
                 }
                 Instruction::ShareEntry { to, array, key } => {
+                    // A byte of a string is no variable, which a reference could name.
+                    if matches!(value!(array), Mixed::String(_))
+                        && let Some(error) = names::made(b"Error", "Cannot create references to/from string offsets")
+                    {
+                        throw!(error);
+                    }
                     let key = compiled::key(&value!(key));
                     let shared = array_mut(&mut value!(array))?.share(&key);
                     value!(to) = shared.into_value();
@@ -2643,7 +2640,12 @@ fn turns<const WINDOW: usize>(
                         }
                         // A script reads an entry of any value.
                         None => match &value!(array) {
-                            Mixed::String(text) => offset_of(text, &value!(key))?,
+                            Mixed::String(text) => {
+                                let (text, at) = (text.clone(), value!(key).clone());
+                                let (file, line) = line_of(written, code, here!())
+                                    .map_or((&[][..], 0), |(file, line)| (&file[..], i64::from(line)));
+                                called!(names::calling_at(file, line, b"", b"", || offsets::byte_at(&text, &at)))
+                            }
                             Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => Mixed::Null,
                             held => {
                                 let held = array_of(held)?;
@@ -2917,6 +2919,9 @@ fn text(value: &Mixed) -> Result<&[u8], Fault> {
 /// PHP's `isset($array[$key])`.
 #[inline]
 fn isset(array: &Mixed, key: &Mixed) -> Result<bool, Fault> {
+    if let Mixed::String(text) = array {
+        return Ok(offsets::has_byte(text, key));
+    }
     let held = array_of(array)?;
 
     Ok(compiled::with_key(key, |key| held.is_set(key)))
