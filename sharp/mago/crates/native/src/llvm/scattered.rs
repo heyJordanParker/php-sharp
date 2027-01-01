@@ -4,6 +4,8 @@
 //! `left.zip(right).sumOf(pair => pair[0] * pair[1])` makes a tuple in each turn, passes it to the function, which reads
 //! its two places, and frees it. `one * two + three` of fractions makes an object for each step. The functions are
 //! written again for calls that know the values, and for calls that only want the values of what they give.
+//!
+//! A function as a value is an object too, whose fields are what it reads of the code around it.
 
 use mago_hash::HashMap;
 
@@ -11,6 +13,7 @@ use super::borrow::Node;
 use super::borrow::each;
 use super::borrow::each_in;
 use super::borrow::each_named;
+use super::borrow::each_written;
 use super::borrow::without_site;
 use super::fused::in_blocks;
 use super::lanes::literal;
@@ -31,12 +34,28 @@ use crate::walk::Change;
 /// The most fields an object has that is held as its values.
 const MOST: usize = 8;
 
+/// How many times the pass runs: once for each object, and once for those that were in the fields of another.
+const ROUNDS: usize = 2;
+
 pub(super) fn with_scattered(mut program: Program) -> Program {
+    for _ in 0..ROUNDS {
+        let count = program.functions.len();
+        program = scatter(program);
+        if program.functions.len() == count {
+            break;
+        }
+    }
+
+    program
+}
+
+fn scatter(mut program: Program) -> Program {
     let open = program.classes.iter().map(is_open).collect::<Vec<_>>();
     if !open.contains(&true) {
         return program;
     }
     for function in &mut program.functions {
+        name_once(function);
         let locals = &function.locals;
         in_blocks(&mut function.body, &mut |statements| throw_ahead(statements, locals));
     }
@@ -73,6 +92,48 @@ pub(super) fn with_scattered(mut program: Program) -> Program {
     }
 
     program
+}
+
+/// Has the code read a parameter that holds an object by its own name alone, where a local holds the same one.
+fn name_once(function: &mut Function) {
+    let mut names = Vec::new();
+    let mut changes: HashMap<Local, usize> = HashMap::default();
+    each_in(&function.body, &mut |node| {
+        each_written(node, &mut |local| *changes.entry(local).or_default() += 1);
+        if let Node::Statement(Statement::End(local)) = node {
+            *changes.entry(*local).or_default() += 2;
+        }
+        if let Node::Statement(Statement::Set(name, value)) = node
+            && let Expression::Local(of) = without_site(value)
+            && of.0 < function.parameters
+            && name.0 >= function.parameters
+            && is_object(function.locals[of.0])
+            && function.locals[of.0] == function.locals[name.0]
+        {
+            names.push((*name, *of));
+        }
+    });
+    names.retain(|(name, of)| changes.get(name) == Some(&1) && !changes.contains_key(of));
+    if names.is_empty() || !is_plain(function) {
+        return;
+    }
+    in_blocks(&mut function.body, &mut |statements| {
+        statements.retain(
+            |statement| !matches!(statement, Statement::Set(local, _) if names.iter().any(|(name, _)| name == local)),
+        );
+    });
+    walk::statements(&mut function.body, &mut Named(names));
+}
+
+/// Names each of these locals by the other.
+struct Named(Vec<(Local, Local)>);
+
+impl Change for Named {
+    fn local(&mut self, local: &mut Local) {
+        if let Some((_, of)) = self.0.iter().find(|(name, _)| name == local) {
+            *local = *of;
+        }
+    }
 }
 
 /// Has a statement of its own throw where the value of an object's local may throw instead, as `queue.removeFirst()`
@@ -151,7 +212,7 @@ fn is_plain(function: &Function) -> bool {
 }
 
 const fn is_object(kind: Type) -> bool {
-    matches!(kind, Type::Tuple(_) | Type::Object)
+    matches!(kind, Type::Tuple(_) | Type::Object | Type::Function(_))
 }
 
 /// The local the statement sets, and what to.
