@@ -1,0 +1,5 @@
+<div data-slot="accordion" @attributes>@this.content</div>
+
+@code {
+    [Parameter] public Html content { get; init; }
+}

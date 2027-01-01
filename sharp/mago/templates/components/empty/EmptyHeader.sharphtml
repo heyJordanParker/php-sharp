@@ -1,0 +1,8 @@
+<div data-slot="empty-header" class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("flex max-w-sm flex-col items-center gap-2 text-center", this.class);
+}

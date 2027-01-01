@@ -1,0 +1,129 @@
+namespace App.Components;
+
+/// Joins the classes of Tailwind a component has with the ones it is given.
+internal static class Classes
+{
+    /// What a class that is no value of a property sets.
+    private const Map<string, string> WORDS = [
+        "block": "display",
+        "inline": "display",
+        "inline-block": "display",
+        "flex": "display",
+        "inline-flex": "display",
+        "grid": "display",
+        "inline-grid": "display",
+        "hidden": "display",
+        "contents": "display",
+        "static": "position",
+        "fixed": "position",
+        "absolute": "position",
+        "relative": "position",
+        "sticky": "position",
+        "text-xs": "text-size",
+        "text-sm": "text-size",
+        "text-base": "text-size",
+        "text-lg": "text-size",
+        "text-xl": "text-size",
+        "text-2xl": "text-size",
+        "text-3xl": "text-size",
+        "text-4xl": "text-size",
+        "text-left": "text-align",
+        "text-center": "text-align",
+        "text-right": "text-align",
+        "text-start": "text-align",
+        "text-end": "text-align",
+        "font-thin": "font-weight",
+        "font-light": "font-weight",
+        "font-normal": "font-weight",
+        "font-medium": "font-weight",
+        "font-semibold": "font-weight",
+        "font-bold": "font-weight",
+        "flex-row": "flex-direction",
+        "flex-row-reverse": "flex-direction",
+        "flex-col": "flex-direction",
+        "flex-col-reverse": "flex-direction",
+        "border": "border-size",
+        "border-0": "border-size",
+        "border-2": "border-size",
+        "border-4": "border-size",
+        "shadow": "shadow",
+        "rounded": "rounded",
+        "ring": "ring-size",
+        "ring-0": "ring-size",
+        "ring-1": "ring-size",
+        "ring-2": "ring-size",
+        "ring-4": "ring-size",
+    ];
+
+    private const List<string> PROPERTIES = [
+        "p", "px", "py", "pt", "pr", "pb", "pl", "m", "mx", "my", "mt", "mr", "mb", "ml", "w", "h", "size",
+        "min-w", "max-w", "min-h", "max-h", "gap", "gap-x", "gap-y", "inset", "inset-x", "inset-y", "top",
+        "right", "bottom", "left", "z", "bg", "text", "border", "border-t", "border-r", "border-b", "border-l",
+        "rounded", "shadow", "ring", "opacity", "items", "justify", "self", "justify-self", "flex", "order",
+        "leading", "tracking", "duration", "grid-cols", "grid-rows", "col-span", "row-span", "overflow",
+        "overflow-x", "overflow-y",
+    ];
+
+    /// The properties whose class sets a color, or a size where its value is one, as `ring-[3px]`.
+    private const List<string> SIZED = ["border", "ring", "text"];
+
+    /// The properties that a wider one sets too.
+    private const Map<string, string> WIDER = [
+        "p": "px py pt pr pb pl",
+        "px": "pl pr",
+        "py": "pt pb",
+        "m": "mx my mt mr mb ml",
+        "mx": "ml mr",
+        "my": "mt mb",
+        "size": "w h",
+        "gap": "gap-x gap-y",
+        "inset": "inset-x inset-y top right bottom left",
+        "inset-x": "left right",
+        "inset-y": "top bottom",
+        "border-size": "border-t border-r border-b border-l",
+        "overflow": "overflow-x overflow-y",
+    ];
+
+    /// `own` without what `given` sets again, then `given`: `px-6 text-sm` and `p-0` give `text-sm p-0`.
+    internal static string join(string own, string given)
+    {
+        if (given.isEmpty()) {
+            return own;
+        }
+        List<string> set = [];
+        for (const name of given.split(" ")) {
+            const [variants, property] = Classes.read(name);
+            set.add(variants + property);
+            for (const narrower of (Classes.WIDER.get(property) ?? "").split(" ")) {
+                set.add(variants + narrower);
+            }
+        }
+        const kept = own.split(" ").filter(name => {
+            const [variants, property] = Classes.read(name);
+
+            return !set.contains(variants + property);
+        });
+
+        return `${kept.join(" ")} ${given}`;
+    }
+
+    /// When the class holds, as `hover:`, and the property it sets.
+    private static [string, string] read(string name)
+    {
+        const open = name.indexOf("[") ?? name.length();
+        const at = name.substring(0, open).lastIndexOf(":") is int colon ? colon + 1 : 0;
+        const held = name.substring(at);
+        if (Classes.WORDS.get(held) is string word) {
+            return [name.substring(0, at), word];
+        }
+        const parts = held.removePrefix("-").split("-");
+        const two = parts.count() > 2 ? `${parts[0]}-${parts[1]}` : "";
+        const property = Classes.PROPERTIES.contains(two) ? two : parts[0];
+        const value = held.substring(property.length()).removePrefix("-");
+        if (Classes.SIZED.contains(property) && value.startsWith("[") && value.substring(1, 2).isDigit()) {
+            return [name.substring(0, at), `${property}-size`];
+        }
+
+        return [name.substring(0, at), Classes.PROPERTIES.contains(property) ? property : held];
+    }
+}

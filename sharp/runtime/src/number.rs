@@ -1,5 +1,6 @@
 //! ext/standard/type.c's `intval`, on a string, `is_numeric` and `strval`, with the casts of zend_operators.c they run.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
 
 use crate::Scalar;

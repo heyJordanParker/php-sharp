@@ -1,0 +1,9 @@
+<div data-slot="tabs" data-orientation=@this.orientation class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string orientation { get; init; } = "horizontal";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("group/tabs flex gap-2 data-[orientation=horizontal]:flex-col", this.class);
+}

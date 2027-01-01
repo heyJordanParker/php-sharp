@@ -1,0 +1,8 @@
+<div popover role="menu" data-slot="dropdown-menu-content" class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("supports-[position-area:bottom]:inset-auto supports-[position-area:bottom]:m-0 [position-area:bottom_span-right] [position-try-fallbacks:flip-block,flip-inline] supports-[position-area:bottom]:my-1 rounded-md border bg-popover text-popover-foreground shadow-md outline-hidden transition duration-150 starting:scale-95 starting:opacity-0 min-w-[8rem] overflow-x-hidden overflow-y-auto p-1", this.class);
+}

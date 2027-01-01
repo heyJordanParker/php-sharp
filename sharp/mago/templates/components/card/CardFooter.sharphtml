@@ -1,0 +1,8 @@
+<div data-slot="card-footer" class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("flex items-center px-6 [.border-t]:pt-6", this.class);
+}

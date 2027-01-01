@@ -34,6 +34,8 @@ pub enum Printed {
     String,
     Int,
     Bool,
+    /// One of a closed set of values, each stored as a `string` or an `int`.
+    Enum,
     Html,
     /// Any other, such as a `float` or a value of several types.
     Other,
@@ -535,7 +537,7 @@ impl Writer<'_> {
 
         put!(block.html, "<{name}");
         let mut marked = false;
-        for attribute in &element.attributes {
+        for attribute in self.bound_last(element.attributes.iter().collect()) {
             marked |= self.attribute(block, name, attribute, node.unwrap_or(0));
         }
         block.html.push('>');
@@ -723,24 +725,41 @@ impl Writer<'_> {
         )
     }
 
+    /// The attributes with a `@bind` after the value its field stands for.
+    fn bound_last<'attr>(&self, mut attributes: Vec<&'attr Attr>) -> Vec<&'attr Attr> {
+        attributes.sort_by_key(|attribute| self.copied(attribute.name) == "@bind");
+
+        attributes
+    }
+
     /// The name of the property of a field that is tied to a value of the class, what shows the value, and what takes
     /// what the visitor typed.
-    fn tied(&self, range: Range) -> (&'static str, &'static str, String, String) {
+    fn tied(&mut self, range: Range) -> (&'static str, &'static str, String, String) {
         let value = self.copied(range);
         match self.printed(range) {
             Printed::Bool => ("checked", "toggle", value.clone(), format!("{value} = Dom.checked();")),
             Printed::Int => (
-                "value",
+                "bound",
                 "property",
                 format!("`${{{value}}}`"),
                 format!("if (Dom.typedInt() is int typed) {{ {value} = typed; }}"),
             ),
-            _ => ("value", "property", value.clone(), format!("{value} = Dom.typed();")),
+            Printed::Enum => {
+                ("bound", "property", format!("`${{({value}).value}}`"), format!("{value} = Dom.picked({value});"))
+            }
+            Printed::String => ("bound", "property", value.clone(), format!("{value} = Dom.typed();")),
+            Printed::Html | Printed::Other => {
+                let message =
+                    "`@bind` ties a field to a `string`, an `int`, a `bool` or an enum whose cases have values.";
+                self.problems.push((range.0..range.1, message.to_owned()));
+
+                ("bound", "property", value, String::new())
+            }
         }
     }
 
     /// Ties what a field of the page holds to a field of the class.
-    fn bound(&self, block: &mut Block, element: &str, range: Range, node: usize) {
+    fn bound(&mut self, block: &mut Block, element: &str, range: Range, node: usize) {
         let event = if element == "select" { "change" } else { "input" };
         let (property, show, value, read) = self.tied(range);
         // A `<select>` holds no value before its options do, so its own is written once they stand.
@@ -753,7 +772,7 @@ impl Writer<'_> {
     /// The statements that hand the attributes on to the element a component names.
     fn handed(&mut self, attributes: &[&Attr]) -> String {
         let mut code = String::new();
-        for attribute in attributes {
+        for attribute in self.bound_last(attributes.to_vec()) {
             let name = self.copied(attribute.name);
             let kind = elements::attribute_kind_of_any(&name);
             let target = Target::Handed(name.clone());
@@ -944,7 +963,10 @@ impl Writer<'_> {
             }
             let value = match attribute.value {
                 Value::None => "true".to_owned(),
-                Value::Literal((start, end)) => format!("\"{}\"", escape(&self.source[start..end])),
+                Value::Literal(range @ (start, end)) => self
+                    .components
+                    .literal(&element.name, &name, &self.copied(range))
+                    .unwrap_or_else(|| format!("\"{}\"", escape(&self.source[start..end]))),
                 Value::Expression(range) => self.copied(range),
             };
             values.push((name, value));
@@ -1046,7 +1068,7 @@ fn units(text: &str) -> usize {
 }
 
 /// The text of a page that HTML writes as `text`, with each entity as its character.
-fn decoded(text: &[u8]) -> String {
+pub(super) fn decoded(text: &[u8]) -> String {
     let text = String::from_utf8_lossy(text);
     let mut held = String::with_capacity(text.len());
     let mut rest = text.as_ref();

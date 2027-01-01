@@ -1,0 +1,10 @@
+<div role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow=@this.value data-slot="progress" class=@this.look @attributes>
+  <div data-slot="progress-indicator" style=@`width: ${this.value}%` class="h-full bg-primary transition-all"></div>
+</div>
+
+@code {
+    [Parameter] public int value { get; init; } = 0;
+    [Parameter] public string class { get; init; } = "";
+
+    private string look => Classes.join("relative h-2 w-full overflow-hidden rounded-full bg-primary/20", this.class);
+}

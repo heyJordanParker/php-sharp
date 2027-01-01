@@ -1,0 +1,7 @@
+<input type="radio" data-slot="radio-group-item" class=@this.look @attributes>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+
+    private string look => Classes.join("aspect-square size-4 shrink-0 rounded-full border border-input text-primary shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:bg-input/30 dark:aria-invalid:ring-destructive/40 grid appearance-none place-content-center before:size-2 before:scale-0 before:rounded-full before:bg-primary checked:before:scale-100", this.class);
+}

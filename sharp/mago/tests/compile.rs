@@ -8757,6 +8757,24 @@ fn a_method_on_an_index_read_after_a_check_that_throws_compiles() {
     compile_succeeds(&root);
 }
 
+/// `sharp add component` copies these into an app, where each compiles as it is.
+#[test]
+fn every_component_sharp_adds_compiles() {
+    let directory = lawful_project(&[]);
+    let root = directory.path();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/components");
+    let to = root.join("app/Components");
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::copy(source.join("Classes.sharp"), to.join("Classes.sharp")).unwrap();
+    for group in std::fs::read_dir(&source).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.is_dir()) {
+        for view in std::fs::read_dir(group).unwrap().map(|entry| entry.unwrap().path()) {
+            std::fs::copy(&view, to.join(view.file_name().unwrap())).unwrap();
+        }
+    }
+
+    compile_succeeds(root);
+}
+
 /// The engine takes a `Map` as a property's first value in PHP# alone, which a view is.
 #[test]
 fn a_view_s_property_starts_as_a_map() {

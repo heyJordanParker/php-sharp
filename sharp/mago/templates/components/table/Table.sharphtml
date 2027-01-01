@@ -1,0 +1,10 @@
+<div data-slot="table-container" class="relative w-full overflow-x-auto">
+  <table data-slot="table" class=@this.look @attributes>@this.content</table>
+</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("w-full caption-bottom text-sm", this.class);
+}

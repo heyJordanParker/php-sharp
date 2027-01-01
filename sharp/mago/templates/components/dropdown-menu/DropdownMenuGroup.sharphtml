@@ -1,0 +1,5 @@
+<div role="group" data-slot="dropdown-menu-group" @attributes>@this.content</div>
+
+@code {
+    [Parameter] public Html content { get; init; }
+}

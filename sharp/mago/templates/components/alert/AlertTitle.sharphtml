@@ -1,0 +1,8 @@
+<div data-slot="alert-title" class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("col-start-2 line-clamp-1 min-h-4 font-medium tracking-tight", this.class);
+}

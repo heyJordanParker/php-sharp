@@ -1,0 +1,14 @@
+<div role="radiogroup" data-slot="tabs-list" data-variant=@this.variant class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string variant { get; init; } = "default";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join(`group/tabs-list inline-flex w-fit items-center justify-center rounded-lg p-[3px] text-muted-foreground group-data-[orientation=horizontal]/tabs:h-9 group-data-[orientation=vertical]/tabs:h-fit group-data-[orientation=vertical]/tabs:flex-col data-[variant=line]:rounded-none ${TabsList.VARIANTS.get(this.variant) ?? ""}`, this.class);
+
+    private const Map<string, string> VARIANTS = [
+        "default": "bg-muted",
+        "line": "gap-1 bg-transparent",
+    ];
+}

@@ -1,0 +1,8 @@
+<ul data-slot="pagination-content" class=@this.look @attributes>@this.content</ul>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("flex flex-row items-center gap-1", this.class);
+}

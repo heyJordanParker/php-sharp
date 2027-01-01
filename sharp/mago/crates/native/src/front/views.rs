@@ -3,6 +3,7 @@
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::callable::TCallable;
+use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::union::TUnion;
 use mago_database::markup::Facts;
 use mago_database::markup::Form;
@@ -39,7 +40,8 @@ pub fn view_facts(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> 
         _ => None,
     });
     for (name, value) in calls {
-        let found = front.concrete(checked.types().expression_type(value), &[]);
+        let held = checked.types().expression_type(value);
+        let found = front.concrete(held, &[]);
         let place = checked.file().contents_offset(value.span().start.offset, false) as usize;
         match name {
             b"on" | b"onAny" | b"onMouse" | b"onKey" | b"onSubmit" | b"attach" => {
@@ -56,7 +58,10 @@ pub fn view_facts(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> 
                     facts.handlers.insert(place, Handler { takes, waits, gives });
                 }
             }
-            b"text" | b"key" | b"bound" | b"attribute" | b"url" | b"flag" => {
+            b"bound" if is_enum(held) => {
+                facts.printed.insert(place, Printed::Enum);
+            }
+            b"text" | b"key" | b"bound" | b"attribute" | b"valued" | b"url" | b"flag" => {
                 let found = if let Some(Concrete::Nullable(held)) = found {
                     facts.nullable.insert(place);
 
@@ -71,6 +76,10 @@ pub fn view_facts(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> 
     }
 
     facts
+}
+
+fn is_enum(held: &TUnion) -> bool {
+    matches!(held.types.as_ref(), [TAtomic::Object(TObject::Enum(_))])
 }
 
 fn printed(found: Option<&Concrete>) -> Printed {

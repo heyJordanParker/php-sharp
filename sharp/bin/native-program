@@ -6,7 +6,8 @@ set -euo pipefail
 # engine sharp links, as sharp/bin/build-mago takes it.
 #
 # --library runtime|interpreter|web builds that one library a native program links into sharp/build/<os>-<arch>/native-libraries,
-# and nothing else, as each of CI's Linux library jobs does. SHARP_NATIVE_LIBRARIES names a folder that already holds the
+# and nothing else, as each of CI's Linux library jobs does. --library browser builds what a page that runs in the browser
+# links, as its folder browser. SHARP_NATIVE_LIBRARIES names a folder that already holds the
 # three, which the script then links and builds none of.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -27,6 +28,32 @@ if [[ "$(uname -s)" == Linux ]]; then
 fi
 
 cd "$root/sharp/mago"
+
+# Builds what a page that runs in the browser links: sharp/runtime for WebAssembly, as an archive and as the one module of
+# LLVM's bitcode that the compiler optimizes with the page, with what the page loads and what packs npm's packages.
+# A panic stops the page at once, so Rust's own library is compiled here too, without the code that reports one.
+build_browser() {
+  local channel
+  local triple=wasm32-unknown-unknown to="$build/native-libraries/browser"
+  local options="-Zunstable-options -Cpanic=immediate-abort -Ctarget-feature=+bulk-memory,+nontrapping-fptoint,+sign-ext"
+  channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$root/rust-toolchain.toml")"
+  "$root/sharp/bin/network" rustup toolchain install "$channel" --profile minimal --component rust-src --target "$triple"
+  "$root/sharp/bin/record" "cargo build of the browser's runtime" -- env RUSTC_BOOTSTRAP=1 \
+    CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    CARGO_PROFILE_RELEASE_PANIC=abort CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="$options" \
+    cargo rustc --locked --release --manifest-path "$root/sharp/mago/Cargo.toml" -p sharp-runtime --lib \
+    --crate-type staticlib --target "$triple" --target-dir "$1" -Zbuild-std=std,panic_abort -- --emit=link,llvm-bc
+  mkdir -p "$to"
+  cp "$1/$triple/release/libsharp_runtime.a" "$to/"
+  # The newest is this build's, since cargo names the module after what it was built from.
+  # shellcheck disable=SC2012
+  cp "$(ls -t "$1/$triple"/release/deps/sharp_runtime-*.bc | head -1)" "$to/libsharp_runtime.bc"
+  cp "$root"/sharp/runtime/src/browser/{page,bridge}.js "$to/"
+  rm -rf "$to/npm"
+  cp -R "$root/sharp/mago/crates/packages/npm" "$to/npm"
+  rm -rf "$to/components"
+  cp -R "$root/sharp/mago/templates/components" "$to/components"
+}
 
 # Builds one library a native program links into $2: the runtime, the interpreter with the runtime, which a program that
 # evals links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program.
@@ -73,6 +100,10 @@ shard=
 case ${1:-} in
   '') ;;
   --library)
+    if [[ $2 == browser ]]; then
+      build_browser "$build/browser-library"
+      exit
+    fi
     build_library "$2" "$build/native-library"
     exit
     ;;

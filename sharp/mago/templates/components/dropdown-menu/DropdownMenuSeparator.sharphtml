@@ -1,0 +1,7 @@
+<div role="separator" data-slot="dropdown-menu-separator" class=@this.look @attributes></div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+
+    private string look => Classes.join("-mx-1 my-1 h-px bg-border", this.class);
+}

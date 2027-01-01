@@ -1,0 +1,8 @@
+<h2 data-slot="sheet-title" class=@this.look @attributes>@this.content</h2>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("font-semibold text-foreground", this.class);
+}

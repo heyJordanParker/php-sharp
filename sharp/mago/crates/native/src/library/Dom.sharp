@@ -2,6 +2,10 @@ namespace Sharp.Browser;
 
 import Sharp.Async;
 import Sharp.Int;
+import Sharp.Internal;
+import Sharp.Internal.ParsesTypeArgument;
+import Sharp.ParseError;
+import Sharp.Result;
 import Sharp.Text.Component;
 import Sharp.Text.Html;
 
@@ -90,6 +94,15 @@ public static class Dom
     public static extern void attach(int slot, Function<void()> run);
 
     public static extern void leaves(Function<void()> run);
+
+    /// What the visitor picked, or the value of now where the type holds no such one.
+    [ParsesTypeArgument]
+    public static T picked<T : Object>(T now)
+    {
+        Result<T, ParseError> read = Internal.parseAs(typeof(T), Dom.typed(), true);
+
+        return read.ok() ?? now;
+    }
 
     public static Element element() => new Element(Dom.elementNumber());
 

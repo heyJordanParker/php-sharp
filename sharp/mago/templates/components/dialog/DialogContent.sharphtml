@@ -1,0 +1,19 @@
+<div data-slot="dialog-content" class=@this.look @attributes>
+  @this.content
+  @if (this.showCloseButton) {
+    <form method="dialog" class="absolute top-4 right-4">
+      <button class="block rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+        <span class="sr-only">Close</span>
+      </button>
+    </form>
+  }
+</div>
+
+@code {
+    [Parameter] public bool showCloseButton { get; init; } = true;
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("relative grid w-full gap-4 rounded-lg border bg-background p-6 shadow-lg transition duration-200 starting:scale-95 starting:opacity-0 sm:max-w-lg", this.class);
+}

@@ -1,0 +1,17 @@
+@import Sharp.Net.Url;
+@* Closes the menu whose `id` is `for` as it is picked. *@
+@if (this.href is Url link) {
+  <a href=@link role="menuitem" data-slot="dropdown-menu-item" data-variant=@this.variant class=@this.look @attributes>@this.content</a>
+} else {
+  <button type="button" role="menuitem" popovertarget=@this.for popovertargetaction="hide" data-slot="dropdown-menu-item" data-variant=@this.variant class=@this.look @attributes>@this.content</button>
+}
+
+@code {
+    [Parameter] public string for { get; init; } = "";
+    [Parameter] public string variant { get; init; } = "default";
+    [Parameter] public Url? href { get; init; } = null;
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:*:[svg]:text-destructive! w-full hover:bg-accent hover:text-accent-foreground data-[variant=destructive]:hover:bg-destructive/10 data-[variant=destructive]:hover:text-destructive", this.class);
+}

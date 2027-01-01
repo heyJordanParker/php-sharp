@@ -1,0 +1,8 @@
+<summary data-slot="collapsible-trigger" class=@this.look @attributes>@this.content</summary>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("list-none [&::-webkit-details-marker]:hidden", this.class);
+}

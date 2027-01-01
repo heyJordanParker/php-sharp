@@ -1,0 +1,8 @@
+<caption data-slot="table-caption" class=@this.look @attributes>@this.content</caption>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("mt-4 text-sm text-muted-foreground", this.class);
+}

@@ -1186,9 +1186,7 @@ impl Emitter<'_> {
         // A browser takes the first of two attributes of one name, and the caller's goes before the component's own.
         let (given, own): (Vec<&Attr>, Vec<&Attr>) =
             element.attributes.iter().partition(|attribute| self.is_attributes(attribute));
-        for attribute in given.into_iter().chain(own) {
-            self.html_attribute(&name, attribute, builder);
-        }
+        self.html_attributes(&name, given.into_iter().chain(own).collect(), builder);
         self.literal(element.at, b">");
         if !known.is_some_and(|known| known.void) {
             self.nodes(&element.children, builder);
@@ -1196,7 +1194,35 @@ impl Emitter<'_> {
         }
     }
 
-    fn html_attribute(&mut self, element: &str, attribute: &Attr, builder: &str) {
+    /// Prints the attributes, and a `@bind` after the value its field stands for, as a radio button's does.
+    fn html_attributes(&mut self, element: &str, mut attributes: Vec<&Attr>, builder: &str) {
+        attributes.sort_by_key(|attribute| self.is_named(attribute, "@bind"));
+        let stands_for = self.value_of(&attributes, builder);
+        for attribute in attributes {
+            self.html_attribute(element, attribute, &stands_for, builder);
+        }
+    }
+
+    fn is_named(&self, attribute: &Attr, name: &str) -> bool {
+        self.source[attribute.name.0..attribute.name.1] == *name.as_bytes()
+    }
+
+    /// The value that a tag with a `@bind` says its field stands for, or `null`.
+    fn value_of(&self, attributes: &[&Attr], builder: &str) -> String {
+        let value = attributes
+            .iter()
+            .find(|attribute| self.is_named(attribute, "value"))
+            .filter(|_| attributes.iter().any(|attribute| self.is_named(attribute, "@bind")));
+        match value.map(|value| &value.value) {
+            Some(Value::Literal((start, end))) => {
+                format!("\"{}\"", escape(page::decoded(&self.source[*start..*end]).as_bytes()))
+            }
+            Some(Value::Expression(_)) => format!("{builder}.lastValue"),
+            Some(Value::None) | None => "null".to_owned(),
+        }
+    }
+
+    fn html_attribute(&mut self, element: &str, attribute: &Attr, stands_for: &str, builder: &str) {
         let name = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
         let at = attribute.name.0;
 
@@ -1206,7 +1232,7 @@ impl Emitter<'_> {
             return;
         }
         if name.starts_with('@') {
-            self.directive(&name, attribute, builder);
+            self.directive(&name, attribute, stands_for, builder);
             return;
         }
 
@@ -1256,7 +1282,11 @@ impl Emitter<'_> {
                     Attribute::Url => "url",
                     Attribute::Text => "attribute",
                 };
-                self.scaffold(at, &format!("        {builder}.{method}(Html.raw(\"{name}\"), "));
+                if name == "value" && stands_for.ends_with("lastValue") {
+                    self.scaffold(at, &format!("        {builder}.valued("));
+                } else {
+                    self.scaffold(at, &format!("        {builder}.{method}(Html.raw(\"{name}\"), "));
+                }
                 self.copy(*start, *end);
                 self.scaffold(*end, ");\n");
             }
@@ -1265,7 +1295,7 @@ impl Emitter<'_> {
 
     /// An attribute that starts with `@`, which says what the page does with the element in the browser. The server
     /// checks what it holds and prints none of it, but for the value a field is bound to.
-    fn directive(&mut self, name: &str, attribute: &Attr, builder: &str) {
+    fn directive(&mut self, name: &str, attribute: &Attr, stands_for: &str, builder: &str) {
         let at = attribute.name.0;
         let Value::Expression((start, end)) = attribute.value else {
             self.error(at, format!("`{name}` takes an expression: write `{name}=@this.…`."));
@@ -1277,7 +1307,7 @@ impl Emitter<'_> {
             "@props" => "props",
             "@bind" => {
                 self.flush(builder);
-                self.scaffold(at, &format!("        {builder}.bound("));
+                self.scaffold(at, &format!("        {builder}.bound({stands_for}, "));
                 self.copy(start, end);
                 self.scaffold(end, ");\n");
 
@@ -1347,7 +1377,7 @@ impl Emitter<'_> {
         for attribute in &element.attributes {
             let written = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
             if written == "@key" {
-                self.directive(&written, attribute, builder);
+                self.directive(&written, attribute, "null", builder);
             } else if written == "@attach" {
                 self.error(
                     attribute.name.0,
@@ -1368,7 +1398,7 @@ impl Emitter<'_> {
                 );
                 self.error(attribute.name.0, message);
             } else if written.starts_with('@') {
-                self.directive(&written, attribute, builder);
+                self.directive(&written, attribute, "null", builder);
             }
         }
 
@@ -1387,9 +1417,7 @@ impl Emitter<'_> {
             self.builders += 1;
             let child = format!("child{}", self.builders);
             self.scaffold(element.at, &format!("        const {child} = new Markup();\n"));
-            for attribute in &handed {
-                self.html_attribute("", attribute, &child);
-            }
+            self.html_attributes("", handed, &child);
             self.flush(&child);
             contents.push(("attributes", child));
         }
@@ -1409,8 +1437,10 @@ impl Emitter<'_> {
             match &attribute.value {
                 Value::None => self.scaffold(attribute.name.1, "true"),
                 Value::Literal((start, end)) => {
-                    let text = escape(&self.source[*start..*end]);
-                    self.scaffold(*start, &format!("\"{text}\""));
+                    let written = &self.source[*start..*end];
+                    let held = self.components.literal(name, &argument, &String::from_utf8_lossy(written));
+                    let held = held.unwrap_or_else(|| format!("\"{}\"", escape(written)));
+                    self.scaffold(*start, &held);
                 }
                 Value::Expression((start, end)) => self.copy(*start, *end),
             }

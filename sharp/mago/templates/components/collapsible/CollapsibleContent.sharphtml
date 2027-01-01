@@ -1,0 +1,5 @@
+<div data-slot="collapsible-content" @attributes>@this.content</div>
+
+@code {
+    [Parameter] public Html content { get; init; }
+}

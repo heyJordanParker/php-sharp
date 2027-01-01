@@ -1,0 +1,12 @@
+@* A radio button, so the arrow keys move between the tabs of one `name`: `<TabsTrigger name="span" value="week" @bind=@this.span>`. *@
+<label data-slot="tabs-trigger" class=@this.look>
+  <input type="radio" class="sr-only" @attributes>
+  @this.content
+</label>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-sm font-medium whitespace-nowrap text-foreground/60 transition-all group-data-[orientation=vertical]/tabs:w-full group-data-[orientation=vertical]/tabs:justify-start hover:text-foreground has-focus-visible:border-ring has-focus-visible:ring-[3px] has-focus-visible:ring-ring/50 has-focus-visible:outline-1 has-focus-visible:outline-ring has-disabled:pointer-events-none has-disabled:opacity-50 group-data-[variant=default]/tabs-list:has-checked:shadow-sm group-data-[variant=line]/tabs-list:has-checked:shadow-none dark:text-muted-foreground dark:hover:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 group-data-[variant=line]/tabs-list:bg-transparent group-data-[variant=line]/tabs-list:has-checked:bg-transparent dark:group-data-[variant=line]/tabs-list:has-checked:border-transparent dark:group-data-[variant=line]/tabs-list:has-checked:bg-transparent has-checked:bg-background has-checked:text-foreground dark:has-checked:border-input dark:has-checked:bg-input/30 dark:has-checked:text-foreground after:absolute after:bg-foreground after:opacity-0 after:transition-opacity group-data-[orientation=horizontal]/tabs:after:inset-x-0 group-data-[orientation=horizontal]/tabs:after:bottom-[-5px] group-data-[orientation=horizontal]/tabs:after:h-0.5 group-data-[orientation=vertical]/tabs:after:inset-y-0 group-data-[orientation=vertical]/tabs:after:-right-1 group-data-[orientation=vertical]/tabs:after:w-0.5 group-data-[variant=line]/tabs-list:has-checked:after:opacity-100", this.class);
+}

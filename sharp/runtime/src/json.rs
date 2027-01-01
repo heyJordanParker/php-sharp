@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::mem::ManuallyDrop;
 
 use crate::any::boxed;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::classes::date_time;
 use crate::classes::std_class;
 use crate::mixed::Array;

@@ -1,0 +1,8 @@
+<h2 data-slot="alert-dialog-title" class=@this.look @attributes>@this.content</h2>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("text-lg font-semibold sm:group-data-[size=default]/alert-dialog-content:group-has-data-[slot=alert-dialog-media]/alert-dialog-content:col-start-2", this.class);
+}

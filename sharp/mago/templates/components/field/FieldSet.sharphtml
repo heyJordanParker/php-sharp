@@ -1,0 +1,8 @@
+<fieldset data-slot="field-set" class=@this.look @attributes>@this.content</fieldset>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("flex flex-col gap-6 has-[>[data-slot=checkbox-group]]:gap-3 has-[>[data-slot=radio-group]]:gap-3", this.class);
+}

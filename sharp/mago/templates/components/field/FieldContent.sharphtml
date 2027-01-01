@@ -1,0 +1,8 @@
+<div data-slot="field-content" class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("group/field-content flex flex-1 flex-col gap-1.5 leading-snug", this.class);
+}

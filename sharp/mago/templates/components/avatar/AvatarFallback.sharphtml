@@ -1,0 +1,8 @@
+<span data-slot="avatar-fallback" class=@this.look @attributes>@this.content</span>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("flex size-full items-center justify-center rounded-full bg-muted text-sm text-muted-foreground group-data-[size=sm]/avatar:text-xs", this.class);
+}

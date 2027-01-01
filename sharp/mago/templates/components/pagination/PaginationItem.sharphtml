@@ -1,0 +1,5 @@
+<li data-slot="pagination-item" @attributes>@this.content</li>
+
+@code {
+    [Parameter] public Html content { get; init; }
+}

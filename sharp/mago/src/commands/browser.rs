@@ -56,7 +56,7 @@ pub(crate) fn declare(root: &Path) -> Result<(), String> {
         return Ok(());
     }
 
-    npm(&["declare".as_ref(), root.as_os_str()])
+    npm(&["declare".as_ref(), root.as_os_str()]).map(drop)
 }
 
 /// Writes what the browser loads for the project's pages from `server`, the analysis the build that just ran holds, and
@@ -158,7 +158,7 @@ pub(crate) fn mark_build(root: &Path, build: u32) {
 }
 
 /// The install's folder of what the browser needs.
-fn install() -> Result<PathBuf, String> {
+pub(crate) fn install() -> Result<PathBuf, String> {
     let install = Install::find()?;
     let folder = install.php_http.parent().map_or_else(PathBuf::new, |libexec| libexec.join("browser"));
     if folder.join("page.js").is_file() {
@@ -169,19 +169,37 @@ fn install() -> Result<PathBuf, String> {
 }
 
 fn pack(root: &Path) -> Result<(), String> {
-    npm(&["pack".as_ref(), root.as_os_str(), install()?.as_os_str()])
+    npm(&["pack".as_ref(), root.as_os_str(), install()?.as_os_str()]).map(drop)
 }
 
-/// Runs the program that handles the packages from npm, which Bun runs on the machine that builds and nowhere else.
-fn npm(arguments: &[&OsStr]) -> Result<(), String> {
+/// The name and the newest version of the package from npm, as `zod` or `zod@^3` names it, and of what draws its
+/// components in a page, where it has some and the project lists nothing that does.
+pub(crate) fn find(root: &Path, package: &str) -> Result<Vec<(String, String)>, String> {
+    let printed = npm(&["find".as_ref(), root.as_os_str(), package.as_ref()])?;
+
+    Ok(printed
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(name, version)| (name.to_owned(), version.to_owned()))
+        .collect())
+}
+
+/// The view of Lucide's icon of the name.
+pub(crate) fn icon(root: &Path, name: &str) -> Result<String, String> {
+    npm(&["icon".as_ref(), root.as_os_str(), name.as_ref()])
+}
+
+/// Runs the program that handles the packages from npm, which Bun runs on the machine that builds and nowhere else, and
+/// gives what it prints.
+fn npm(arguments: &[&OsStr]) -> Result<String, String> {
     let script = install()?.join(NPM);
     let bun = std::env::var_os("SHARP_BUN").unwrap_or_else(|| "bun".into());
     let output = mago_database::process::output(Command::new(&bun).arg(script).args(arguments));
     match output {
-        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) if output.status.success() => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
         Ok(output) => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(
-            "the project lists packages from npm, which Bun installs and packs, and no `bun` is on the PATH. Install it from https://bun.sh.".to_owned(),
+            "Bun installs and packs the packages from npm, and no `bun` is on the PATH. Install it from https://bun.sh.".to_owned(),
         ),
         Err(error) => Err(format!("sharp can't run {}: {error}.", bun.display())),
     }

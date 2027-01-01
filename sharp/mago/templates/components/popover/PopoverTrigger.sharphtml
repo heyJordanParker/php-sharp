@@ -1,0 +1,10 @@
+@* Opens the `PopoverContent` whose `id` is `for`. *@
+<Button variant=@this.variant size=@this.size class=@this.class popovertarget=@this.for data-slot="popover-trigger" @attributes>@this.content</Button>
+
+@code {
+    [Parameter] public string for { get; init; }
+    [Parameter] public string variant { get; init; } = "outline";
+    [Parameter] public string size { get; init; } = "default";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

@@ -1,0 +1,7 @@
+<div data-slot="skeleton" class=@this.look @attributes></div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+
+    private string look => Classes.join("animate-pulse rounded-md bg-accent", this.class);
+}

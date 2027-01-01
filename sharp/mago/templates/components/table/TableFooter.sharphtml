@@ -1,0 +1,8 @@
+<tfoot data-slot="table-footer" class=@this.look @attributes>@this.content</tfoot>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("border-t bg-muted/50 font-medium [&>tr]:last:border-b-0", this.class);
+}

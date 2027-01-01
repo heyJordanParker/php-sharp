@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# sharp/bin/native-install <folder> <php-http>: lays out an install of this checkout's sharp with its native compiler in
+# the folder, to try apps whose pages run in the browser. No release links that compiler. It lays out what
+# sharp/bin/native-program built, so these run before it:
+#
+#   sharp/bin/native-program --bin
+#   sharp/bin/native-program --library interpreter
+#   sharp/bin/native-program --library web
+#   sharp/bin/native-program --library browser
+#
+# <php-http> is the one of an installed release, libexec/sharp/php-http, which restores packages and runs an app's tests.
+#
+# The build of an app with packages from npm runs Bun, from PATH or from SHARP_BUN.
+if (($# != 2)) || [[ -e $1 ]]; then
+  echo "usage: sharp/bin/native-install <folder> <php-http>, where no folder of that name is there" >&2
+  exit 2
+fi
+folder=$1 host=$2
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+libraries="$root/sharp/build/$platform/native-libraries"
+support="$folder/libexec/sharp"
+SHARP="$root/sharp/build/$platform/mago-native/debug/sharp" PHP_HTTP="$host" FOLDER="$folder" \
+  "$root/.github/actions/archive/lay-out"
+mkdir -p "$support/native"
+cp "$libraries/libmago_native.a" "$libraries/libsharp_web.a" "$support/native/"
+for name in intl curl; do
+  if [[ -d $libraries/$name ]]; then
+    cp -R "$libraries/$name" "$support/native/"
+  fi
+done
+cp -R "$libraries/browser" "$support/browser"
+if [[ "$(uname -s)" == Darwin ]]; then
+  ln -s "$(xcrun --show-sdk-path)" "$support/native/system"
+else
+  toolchains="$root/sharp/build/rustup/toolchains"
+  cp -R "$toolchains"/*/lib/rustlib/"$(uname -m)-unknown-linux-musl"/lib/self-contained "$support/native/system"
+fi

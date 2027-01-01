@@ -14,6 +14,9 @@ export type Source = { file: string; text: string; imports: Import[] };
 
 export class Mistake extends Error {}
 
+/** The frameworks whose components a page shows, each by its package, which Astro has an integration for. */
+export const DRAWN = ["react", "svelte", "vue", "solid-js", "preact"];
+
 const pascal = (name: string) =>
   name.replace(/(?:^|[^A-Za-z0-9]+)([A-Za-z0-9])/g, (_, first: string) => first.toUpperCase());
 
@@ -107,8 +110,7 @@ export class Project {
     const peers = one.peers.includes("solid-js") ? [...one.peers, "solid-js"] : one.peers;
     const found = written ?? listed.find((framework) => peers.includes(framework));
     if (found && listed.includes(found)) return found;
-    const known = ["react", "svelte", "vue", "solid-js", "preact"];
-    const needs = written ?? known.find((framework) => peers.includes(framework)) ?? "react";
+    const needs = written ?? DRAWN.find((framework) => peers.includes(framework)) ?? "react";
     throw new Mistake(
       `No package in sharp.toml draws the components of \`${one.name}\`. Run \`sharp add npm:@astrojs/${needs}\`.`,
     );
@@ -281,7 +283,9 @@ export function tags(source: Source): Tag[] {
   return found;
 }
 
-export function run(command: string[], folder: string) {
+/** What the command prints. */
+export function run(command: string[], folder: string): string {
   const ran = Bun.spawnSync(command, { cwd: folder, stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1" } });
   if (ran.exitCode !== 0) throw new Mistake(`${command.slice(0, 2).join(" ")} failed:\n${ran.stdout}${ran.stderr}`);
+  return `${ran.stdout}`;
 }

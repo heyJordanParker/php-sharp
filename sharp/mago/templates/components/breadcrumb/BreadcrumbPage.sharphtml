@@ -1,0 +1,8 @@
+<span role="link" aria-disabled="true" aria-current="page" data-slot="breadcrumb-page" class=@this.look @attributes>@this.content</span>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("font-normal text-foreground", this.class);
+}

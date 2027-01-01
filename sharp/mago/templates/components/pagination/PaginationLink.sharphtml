@@ -1,0 +1,10 @@
+<a data-slot="pagination-link" aria-current=@(this.isActive ? "page" : null) class=@this.look @attributes>@this.content</a>
+
+@code {
+    [Parameter] public bool isActive { get; init; } = false;
+    [Parameter] public string size { get; init; } = "icon";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join(Button.looks(this.isActive ? "outline" : "ghost", this.size), this.class);
+}

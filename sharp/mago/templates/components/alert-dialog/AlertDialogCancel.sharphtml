@@ -1,0 +1,10 @@
+<form method="dialog" class="contents">
+  <Button type="submit" variant=@this.variant size=@this.size class=@this.class @attributes>@this.content</Button>
+</form>
+
+@code {
+    [Parameter] public string variant { get; init; } = "outline";
+    [Parameter] public string size { get; init; } = "default";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+}

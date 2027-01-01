@@ -2,8 +2,8 @@
 //! parameters, and whether it hands the others on to an element of its own.
 
 use mago_hash::HashMap;
-use mago_hash::HashSet;
 
+use super::escape;
 use super::find;
 use super::is_name_part;
 use super::member_end;
@@ -15,7 +15,8 @@ pub struct Components(HashMap<String, Taken>);
 
 #[derive(Debug, Clone)]
 struct Taken {
-    parameters: HashSet<String>,
+    /// The type of each parameter, by its name.
+    parameters: HashMap<String, String>,
     /// An element of the component has `@attributes`.
     hands_on: bool,
     /// It is a component of a package from npm, which hears events as its own props say.
@@ -75,9 +76,25 @@ impl Components {
             return false;
         };
 
-        let is_own = taken.parameters.contains(attribute);
+        let is_own = taken.parameters.contains_key(attribute);
 
         !is_own && (!taken.is_package || !attribute.starts_with('@'))
+    }
+
+    /// The value of PHP# that the text written for a parameter is: a number or a link, where the parameter takes one.
+    pub(super) fn literal(&self, tag: &str, attribute: &str, text: &str) -> Option<String> {
+        let kind = self.0.get(tag)?.parameters.get(attribute)?;
+        match kind.trim_end_matches('?') {
+            "int" => text.parse::<i64>().is_ok().then(|| text.to_owned()),
+            "float" => {
+                let plain = text.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'-'));
+
+                (plain && text.parse::<f64>().is_ok())
+                    .then(|| if text.contains('.') { text.to_owned() } else { format!("{text}.0") })
+            }
+            "Url" => link(text),
+            _ => None,
+        }
     }
 
     /// Whether the component is one of a package from npm.
@@ -125,9 +142,39 @@ pub(super) fn takes_attributes(source: &[u8]) -> bool {
     false
 }
 
-/// The names of the view's `[Parameter]` properties.
-fn parameters(source: &[u8]) -> HashSet<String> {
-    let mut names = HashSet::default();
+/// The `Url` of PHP# for an address on this site, as `/orders?page=2`, or a whole one, as `https://example.com/help`.
+fn link(text: &str) -> Option<String> {
+    let (rest, fragment) = text.split_once('#').map_or((text, None), |(rest, fragment)| (rest, Some(fragment)));
+    let (rest, query) = rest.split_once('?').map_or((rest, None), |(rest, query)| (rest, Some(query)));
+    let (scheme, host, path) = match rest.split_once("://") {
+        Some((scheme @ ("http" | "https"), rest)) => {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+
+            (scheme, host, path)
+        }
+        _ if !rest.contains(':') => ("", "", rest),
+        _ => return None,
+    };
+    if host.contains([':', '@']) {
+        return None;
+    }
+    let written = |text: &str| format!("\"{}\"", escape(text.as_bytes()));
+    let part =
+        |name: &str, held: Option<&str>| held.map_or(String::new(), |held| format!(", {name}: {}", written(held)));
+
+    Some(format!(
+        "new Url({}, {}, path: {}{}{})",
+        written(scheme),
+        written(host),
+        written(path),
+        part("query", query),
+        part("fragment", fragment)
+    ))
+}
+
+/// The type of each of the view's `[Parameter]` properties, by its name.
+fn parameters(source: &[u8]) -> HashMap<String, String> {
+    let mut names = HashMap::default();
     let mut from = 0;
     while let Some(at) = find(source, from, b"[Parameter]") {
         let start = at + b"[Parameter]".len();
@@ -137,7 +184,11 @@ fn parameters(source: &[u8]) -> HashSet<String> {
         let declared = declared.iter().rposition(|byte| *byte == b'{').map_or(declared, |open| &declared[..open]);
         let declared = declared.trim_ascii_end();
         let begin = declared.iter().rposition(|byte| !is_name_part(*byte)).map_or(0, |before| before + 1);
-        names.insert(String::from_utf8_lossy(&declared[begin..]).into_owned());
+        let before = declared[..begin].trim_ascii_end();
+        let before = before.strip_suffix(b"@").unwrap_or(before).trim_ascii_end();
+        let kind = before.iter().rposition(u8::is_ascii_whitespace).map_or(before, |space| &before[space + 1..]);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        names.insert(text(&declared[begin..]), text(kind));
     }
 
     names

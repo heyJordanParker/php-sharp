@@ -15,6 +15,7 @@ public final class Markup
     private List<LoadingHtml> loading = [];
     private List<string> answers = [];
     private bool browser = false;
+    private string? value = null;
 
     public void text(string|int|float|Html value)
     {
@@ -77,12 +78,29 @@ public final class Markup
 
     public void key(string|int value) {}
 
-    public void bound(string|int|bool value)
+    public void valued((string|int)? value)
+    {
+        this.value = value is null ? null : `${value}`;
+        this.attribute(Html.raw("value"), value);
+    }
+
+    public string? lastValue => this.value;
+
+    /// Prints what a field tied to the value starts with. `own` is the value the field stands for, as a radio button's is,
+    /// which is checked where that is the value.
+    public void bound(string? own, [Encoded] Any? value)
     {
         if (value is bool checked) {
             this.flag(Html.raw("checked"), checked);
+
+            return;
+        }
+        const json = Json.encode(value);
+        const text = value is string held ? held : json.startsWith("\"") ? json.substring(1, json.length() - 1) : json;
+        if (own is string choice) {
+            this.flag(Html.raw("checked"), choice.equals(text));
         } else {
-            this.attribute(Html.raw("value"), value is string text ? text : `${value}`);
+            this.attribute(Html.raw("value"), text);
         }
     }
 

@@ -1,0 +1,7 @@
+<img data-slot="avatar-image" class=@this.look @attributes>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+
+    private string look => Classes.join("absolute inset-0 aspect-square size-full", this.class);
+}

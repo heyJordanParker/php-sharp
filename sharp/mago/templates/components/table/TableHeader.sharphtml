@@ -1,0 +1,8 @@
+<thead data-slot="table-header" class=@this.look @attributes>@this.content</thead>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("[&_tr]:border-b", this.class);
+}

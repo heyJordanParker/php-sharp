@@ -155,6 +155,7 @@ export const start = async (module, root = document, extend = undefined) => {
     const words = new Int32Array(memory.buffer, at, count);
     const text = length ? read(from, length) : '';
     let said = 0;
+    const selects = new Map();
     const say = (units) => text.slice(said, (said += units));
     for (let i = 0; i < count; ) {
       switch (words[i]) {
@@ -188,8 +189,14 @@ export const start = async (module, root = document, extend = undefined) => {
           break;
         case 8: {
           const node = nodes[words[i + 1]];
-          const name = names[words[i + 2]];
-          const value = say(words[i + 3]);
+          let name = names[words[i + 2]];
+          let value = say(words[i + 3]);
+          // A field is tied to the value: a radio button stands for one, and any other field holds it.
+          if (name === 'bound') {
+            name = node.type === 'radio' ? 'checked' : 'value';
+            if (node.type === 'radio') value = node.value === value;
+            if (node.localName === 'select') selects.set(node, value);
+          }
           // Writing the value a field holds already would move the cursor in it.
           if (node[name] !== value) node[name] = value;
           i += 4;
@@ -248,11 +255,15 @@ export const start = async (module, root = document, extend = undefined) => {
           i += 2;
       }
     }
+    // A select takes its value once it has its options.
+    for (const [node, value] of selects) node.value = value;
     extended?.changed();
   };
 
   const adopt = (at, count) => {
     const all = take(at, count);
+    // HTML has no way for a select to say what it holds, so the server's page says it in an attribute.
+    for (const select of root.querySelectorAll('select[value]')) select.value = select.getAttribute('value');
     extended?.ready();
     return all;
   };
@@ -326,23 +337,22 @@ export const start = async (module, root = document, extend = undefined) => {
 
   const listen = (name) => {
     const type = names[name];
-    const probe = { focus: 1, blur: 1, scroll: 1, mouseenter: 1, mouseleave: 1, load: 1, error: 1, toggle: 1 };
-    document.addEventListener(
-      type,
-      (event) => {
-        const reached = [name];
-        for (let node = event.target; node; node = probe[type] ? null : node.parentNode) {
-          if (node.$sharp) reached.push(node.$sharp);
-        }
-        if (reached.length === 1) return;
-        if (type === 'submit') event.preventDefault();
-        current = event;
-        give(new Uint8Array(new Uint32Array(reached).buffer));
-        program.sharp_event();
-        current = undefined;
-      },
-      !!probe[type],
-    );
+    const hear = (event) => {
+      // One that doesn't rise through the page, as a dialog's `close`, is heard on its way down.
+      if (event.bubbles === (event.eventPhase === 1)) return;
+      const reached = [name];
+      for (let node = event.target; node; node = event.bubbles ? node.parentNode : null) {
+        if (node.$sharp) reached.push(node.$sharp);
+      }
+      if (reached.length === 1) return;
+      if (type === 'submit') event.preventDefault();
+      current = event;
+      give(new Uint8Array(new Uint32Array(reached).buffer));
+      program.sharp_event();
+      current = undefined;
+    };
+    document.addEventListener(type, hear);
+    document.addEventListener(type, hear, true);
   };
 
   // The path and the query of the page that is shown.
@@ -653,6 +663,19 @@ export const start = async (module, root = document, extend = undefined) => {
     },
     leave: () => {
       leave();
+    },
+    // An element in an app with no package from npm: `v 12.focus` calls its method, and `g 12.value` reads it.
+    element: (node) => node,
+    ask: (at, length) => {
+      const [, kind, node, name] = /^(\w) (\d+)\.(\w+)/.exec(read(at, length)) ?? [];
+      let answer;
+      try {
+        const element = nodes[node];
+        answer = JSON.stringify((kind === 'v' ? void element[name]() : element[name]) ?? null);
+      } catch (error) {
+        answer = `!${error.message}`;
+      }
+      return give(encoder.encode(answer));
     },
     request: async (number, at, length) => {
       const text = read(at, length);

@@ -1,0 +1,8 @@
+@* What is wrong with a field, by the field's `aria-describedby`: a form writes the message here. *@
+<p role="alert" data-slot="field-error" data-field-error class=@this.look @attributes></p>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+
+    private string look => Classes.join("text-sm font-normal text-destructive empty:hidden", this.class);
+}

@@ -1,0 +1,14 @@
+<div data-slot="empty-icon" data-variant=@this.variant class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string variant { get; init; } = "default";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join(`mb-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 ${EmptyMedia.VARIANTS.get(this.variant) ?? ""}`, this.class);
+
+    private const Map<string, string> VARIANTS = [
+        "default": "justify-center items-center shrink-0 flex bg-transparent",
+        "icon": "flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground [&_svg:not([class*='size-'])]:size-6",
+    ];
+}

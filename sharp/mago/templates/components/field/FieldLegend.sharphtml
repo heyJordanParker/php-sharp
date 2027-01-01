@@ -1,0 +1,9 @@
+<legend data-slot="field-legend" data-variant=@this.variant class=@this.look @attributes>@this.content</legend>
+
+@code {
+    [Parameter] public string variant { get; init; } = "legend";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("mb-3 font-medium data-[variant=legend]:text-base data-[variant=label]:text-sm", this.class);
+}

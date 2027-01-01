@@ -1,0 +1,9 @@
+<div data-slot="alert-dialog-content" data-size=@this.size class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string size { get; init; } = "default";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("group/alert-dialog-content relative grid w-full gap-4 rounded-lg border bg-background p-6 shadow-lg transition duration-200 starting:scale-95 starting:opacity-0 data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-lg", this.class);
+}

@@ -1,0 +1,8 @@
+<p data-slot="sheet-description" class=@this.look @attributes>@this.content</p>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("text-sm text-muted-foreground", this.class);
+}

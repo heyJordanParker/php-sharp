@@ -1,0 +1,8 @@
+<tbody data-slot="table-body" class=@this.look @attributes>@this.content</tbody>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("[&_tr:last-child]:border-0", this.class);
+}

@@ -1,0 +1,8 @@
+<div role="radiogroup" data-slot="radio-group" class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("grid gap-3", this.class);
+}

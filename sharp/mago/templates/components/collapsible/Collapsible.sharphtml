@@ -1,0 +1,8 @@
+<details data-slot="collapsible" class=@this.look @attributes>@this.content</details>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("group/collapsible", this.class);
+}

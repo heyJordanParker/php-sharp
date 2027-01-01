@@ -1,0 +1,8 @@
+<nav role="navigation" aria-label="pagination" data-slot="pagination" class=@this.look @attributes>@this.content</nav>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("mx-auto flex w-full justify-center", this.class);
+}

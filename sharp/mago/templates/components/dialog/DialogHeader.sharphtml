@@ -1,0 +1,8 @@
+<div data-slot="dialog-header" class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("flex flex-col gap-2 text-center sm:text-left", this.class);
+}

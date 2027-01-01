@@ -1,0 +1,8 @@
+<tr data-slot="table-row" class=@this.look @attributes>@this.content</tr>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted", this.class);
+}

@@ -1,0 +1,19 @@
+@import Sharp.Browser.Element;
+@* The browser's own dialog: it holds the focus, closes with Escape, and stands over everything. *@
+@if (this.open) {
+  <dialog data-slot="sheet" class=@this.look @attach=@((Element dialog) => { dialog.showModal(); }) @onclose=@(() => { this.onOpenChange(false); }) @attributes>
+    @this.content
+    <form method="dialog" class="absolute inset-0 -z-10">
+      <button tabindex="-1" aria-label="Close" class="size-full cursor-default outline-none"></button>
+    </form>
+  </dialog>
+}
+
+@code {
+    [Parameter] public bool open { get; init; }
+    [Parameter] public Function<void(bool)> onOpenChange { get; init; }
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("fixed inset-0 m-0 size-full max-h-none max-w-none overflow-y-auto bg-transparent text-foreground outline-none backdrop:bg-black/50 backdrop:transition-opacity starting:backdrop:opacity-0", this.class);
+}

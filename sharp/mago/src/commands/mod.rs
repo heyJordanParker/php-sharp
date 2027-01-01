@@ -14,6 +14,8 @@ mod browser;
 pub mod build;
 mod changes;
 pub mod compile;
+#[cfg(feature = "native")]
+pub mod components;
 pub mod convert;
 pub mod cst;
 mod edit;

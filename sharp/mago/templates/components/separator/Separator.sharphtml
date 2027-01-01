@@ -1,0 +1,8 @@
+<div role="none" data-slot="separator" data-orientation=@this.orientation class=@this.look @attributes></div>
+
+@code {
+    [Parameter] public string orientation { get; init; } = "horizontal";
+    [Parameter] public string class { get; init; } = "";
+
+    private string look => Classes.join("shrink-0 bg-border data-[orientation=horizontal]:h-px data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full data-[orientation=vertical]:w-px", this.class);
+}

@@ -272,6 +272,83 @@ pub fn add(
     Ok(())
 }
 
+/// The package from npm that the arguments name, as `npm:zod`.
+fn named_of_npm<'named>(verb: &str, named: &'named [String]) -> Result<&'named str, String> {
+    match named {
+        [name] => name.strip_prefix("npm:").filter(|name| !name.is_empty()),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        let named = named.join(" ");
+
+        format!(
+            "`sharp {verb} {named}` names nothing to {verb}. Write `sharp {verb} package {named}`, or `sharp {verb} npm:{named}` for a package from npm."
+        )
+    })
+}
+
+/// Lists the package from npm in `sharp.toml` at its newest version, with what draws its components in a page where the
+/// project lists nothing that does, and installs both.
+///
+/// # Errors
+///
+/// With what `sharp` prints when npm has no such package, or it can't be installed.
+pub fn add_from_npm(workspace: &Path, named: &[String]) -> Result<(), String> {
+    let name = named_of_npm("add", named)?;
+    refuse_at_the_root(workspace)?;
+    // A name can start with the `@` of its owner.
+    let range = name.char_indices().skip(1).find(|(_, sign)| *sign == '@').map(|(at, _)| &name[at + 1..]);
+    for (at, (name, version)) in found_on_npm(workspace, name)?.into_iter().enumerate() {
+        let range = range.filter(|_| at == 0).map_or_else(|| caret(&version), str::to_owned);
+        let file = edit(workspace, &table_path(None, None), |table| {
+            let mut from = toml_edit::InlineTable::new();
+            from.insert("npm", range.as_str().into());
+            table.insert(&name, toml_edit::value(from));
+        })?;
+        println!("Added {name} {range} to {file}{}.", if at == 0 { "" } else { ", which draws its components" });
+    }
+
+    declare(workspace)
+}
+
+/// Takes the package from npm out of `sharp.toml` and out of the project.
+///
+/// # Errors
+///
+/// With what `sharp` prints when the file lists no such package.
+pub fn remove_from_npm(workspace: &Path, named: &[String]) -> Result<(), String> {
+    let name = named_of_npm("remove", named)?;
+    refuse_at_the_root(workspace)?;
+    let mut found = false;
+    let file = edit(workspace, &table_path(None, None), |table| {
+        found = table.get(name).is_some_and(|held| held.get("npm").is_some());
+        if found {
+            table.remove(name);
+        }
+    })?;
+    if !found {
+        return Err(format!("{file} has no package \"{name}\" from npm."));
+    }
+    println!("Removed {name} from {file}.");
+
+    declare(workspace)
+}
+
+#[cfg(feature = "native")]
+use crate::commands::browser::declare;
+#[cfg(feature = "native")]
+use crate::commands::browser::find as found_on_npm;
+
+#[cfg(not(feature = "native"))]
+fn declare(_: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(feature = "native"))]
+fn found_on_npm(_: &Path, _: &str) -> Result<Vec<(String, String)>, String> {
+    Err("this build of sharp has no native compiler, which a page that uses a package from npm needs.".to_owned())
+}
+
 /// Takes the package `name` out of `sharp.toml`, from the table of `feature` and of `platform` when they are named,
 /// and out of the project.
 ///

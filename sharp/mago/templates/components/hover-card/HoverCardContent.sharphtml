@@ -1,0 +1,8 @@
+<div data-slot="hover-card-content" class=@this.look @attributes>@this.content</div>
+
+@code {
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look => Classes.join("invisible absolute top-full left-1/2 z-50 mt-1 w-64 -translate-x-1/2 scale-95 rounded-md border bg-popover p-4 text-popover-foreground opacity-0 shadow-md outline-hidden transition group-focus-within/hover-card:visible group-focus-within/hover-card:scale-100 group-focus-within/hover-card:opacity-100 group-hover/hover-card:visible group-hover/hover-card:scale-100 group-hover/hover-card:opacity-100 group-hover/hover-card:delay-300", this.class);
+}
