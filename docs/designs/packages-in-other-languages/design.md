@@ -1,4 +1,4 @@
-# Foreign packages: one C ABI core with Rust FFI and sharp bindgen (Revision 17)
+# Foreign packages: one C ABI core with Rust FFI and sharp bindgen (Revision 18)
 
 ## Request
 
@@ -18,11 +18,11 @@ One universal C ABI boundary for C, C++ `extern "C"`, Rust `staticlib`/`cdylib`,
 
 ## Problem
 
-PHP# apps lack native interop with C, C++ `extern "C"`, Rust, and Go libraries (PHP's FFI takes ~82 ns/call and requires the deleted PHP engine). Revision 15's Zig `@cImport` shape (`libclang` inside `sharp build` + `pkg-config`) collides with `sharp/llvm/build` (`lld` only, no `libclang`), breaks `salsa` caching, misses C macros (`deflateInit`, `SQLITE_TRANSIENT`), omits C struct/callback/scalar primitives, and clashes with `link.rs`'s Linux `-static` musl linking.
+PHP# lacks native interop with C, C++ `extern "C"`, Rust, and Go libraries (PHP's FFI takes ~82 ns/call and requires the deleted PHP engine). Revision 15's Zig `@cImport` shape (`libclang` in `sharp build` + `pkg-config`) broke `salsa` caching, missed C macros (`deflateInit`, `SQLITE_TRANSIENT`), omitted C scalar/struct/callback types, and clashed with Linux `-static` musl linking.
 
 ## Why
 
-Developers call established C, C++ `extern "C"`, Rust, and Go libraries at direct native speed with zero runtime borrow-checker, zero `conda-forge`, zero `libclang` in `sharp build`, and clean containment inside PHP#'s `uses` effects and `Disposable` wrappers.
+Developers call C, C++ `extern "C"`, Rust, and Go libraries at native speed with zero borrow-checker, zero `conda-forge`, zero `libclang` in `sharp build`, and containment inside PHP#'s `uses` effects and `Disposable` wrappers.
 
 ## Goal
 
@@ -43,7 +43,7 @@ One mechanism for every native foreign language: **Rust FFI precedent (`extern "
 1. **Explicit C ABI + `sharp bindgen`:** Body-less `public static extern "C"` methods inside a class carry exact C ABI widths via `Sharp.Interop` parameter/return types (no stringly-typed signature DSL). Optional `[Native(symbol:, library:, variadic:)]` handles symbol aliasing, library pinning, and variadic C functions (calling a variadic C function without `variadic: true` is a compile error). `sharp bindgen <header.h>` loads system `libclang` via `dlopen` (clear install error when absent) and generates editable `.sharp` bindings once.
 2. **`Sharp.Interop` primitives and safety boundary:**
    - `Pointer<T>`, `Pointer<T>?`, opaque marker types (`Pointer<Sqlite3>`), `allocate`, `allocateZeroed`, `free`, `offset`/`[i]`, `fromAddress`, `cast<U>`.
-   - Fixed-width C scalars (`Int8`..`UInt64`, `Float32`, `Float64`, `USize`, `ISize`), `[CStruct]` field access through `Pointer<CStruct>` + `sizeof<T>()`/`alignof<T>()` (keeping PHP# `struct`s immutable), non-capturing `CFunction<...>` callbacks, `Bytes.withPointer(...)`, `text(len)`/`bytes(len)`/`cString()`/`CString`, and `#define` constants.
+   - Fixed-width C scalars (`Int8`..`UInt64`, `Float32`, `Float64`, `USize`, `ISize`) and `CString` are library `struct`s in `Sharp.Interop` wrapping `value` (`int`/`float`/`string`), not new checker primitives: PHP# `int`/`float`/`string` pass to them without a cast (throwing `ArgumentOutOfRangeException` if out of range), and C results arrive as their struct with `.value`. `[CStruct]` field access goes through `Pointer<CStruct>` + `sizeof<T>()`/`alignof<T>()` (keeping PHP# `struct`s immutable), plus non-capturing `CFunction<...>` callbacks, `Bytes.withPointer(...)`, `text(len)`/`bytes(len)`/`cString()`, and `#define` constants.
    - Imported C functions default to `uses any` (narrowable via `extern`) so C calls never enter pure functions or Z3 laws; thin wrappers expose `Disposable`.
 3. **Sound linking in `link.rs`:**
    - Vendored C `sources` compile with system `clang --target=<arch>-linux-musl --sysroot=<bundled-musl-sysroot> -c` using bundled musl 1.2.5 `include/` headers (~300 KB beside `musl/libc.a`, staying static) on Linux and system SDK on macOS; `pkg-config` system libs on Linux switch that binary to dynamic host libc.
@@ -280,6 +280,6 @@ On macOS and Linux CI runners, all three verification checks pass with native ca
 
 ## Revisions
 
-- 17: Settled `public static extern "C"` class-method syntax, `[Native(symbol:, library:, variadic:)]` (compile error on undeclared variadics), system `libclang`/`clang` `dlopen`, and bundled musl 1.2.5 `include/` headers.
-- 16: Switched to Rust FFI + `sharp bindgen`, `Sharp.Interop` primitives, effect containment, and Linux/Rust/Go link contracts.
-- 11 to 15: Reset from Rev 10 to single C ABI core.
+- 18: Clarified C scalars and `CString` as `Sharp.Interop` library `struct`s (`.value`, implicit pass with range check).
+- 17: Settled `public static extern "C"`, `[Native(symbol:, library:, variadic:)]`, system `libclang`/`clang`, and bundled musl 1.2.5 headers.
+- 11 to 16: Reset from Rev 10 to Rust FFI + `sharp bindgen` C ABI core.
