@@ -1,5 +1,5 @@
 --TEST--
-A DbSet filter lambda that calls a method the database can not run is a compile error that says to compute the value before the query
+A query filter lambda that calls a method the database can not run is a compile error that says to compute the value before the query
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
@@ -9,12 +9,14 @@ try {
     compile_project('query-call', CONTAINER_APP + query_files(<<<'SHARP'
         namespace App.Data;
 
+        import Sharp.Data.Database;
+
         public class Queries
         {
-            public Queries(private AppData data) {}
+            public Queries(private Database database) {}
 
             public async int shout(string email) =>
-                await this.data.users.filter(user => user.email.trim() == email).count();
+                await this.database.from<User>().filter(user => user.email.trim() == email).count();
         }
         SHARP) + install_library('vendor') + [
     ]);

@@ -1,5 +1,5 @@
 --TEST--
-A DbSet filter that reads relations, a related column, a Property from a list, a Regex, a JSON column and a field inside it gives the rows the same condition gives in memory, on 200 orders with a null in every nullable column, on each database
+A query filter that reads relations, a related column, a Property from a list, a Regex, a JSON column and a field inside it gives the rows the same condition gives in memory, on 200 orders with a null in every nullable column, on each database
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -12,21 +12,22 @@ require __DIR__ . '/shop_project.inc';
 $root = container_project('query-lambdas', shop_files(<<<'SHARP'
     namespace App.Data;
 
-    import Sharp.Data.DbSet;
+    import Sharp.Data.Database;
+    import Sharp.Data.TableQuery;
     import Sharp.Text.Regex;
 
     public class Queries
     {
-        public Queries(private ShopData data) {}
+        public Queries(private Database database) {}
 
         private async List<Order> withLines() =>
-            await this.data.orders.include(order => order.lines).include(order => order.customer).toList();
+            await this.database.from<Order>().include(order => order.lines).include(order => order.customer).toList();
 
         private List<int> ids(List<Order> orders) => orders.map(order => order.id).sortedBy(id => id);
 
         public async List<List<List<int>>> run(string domain, string gift)
         {
-            const orders = this.data.orders;
+            const orders = this.database.from<Order>();
             const loaded = await this.withLines();
             const some = [1, 2, 3];
             List<List<List<int>>> found = [];
@@ -81,7 +82,7 @@ $root = container_project('query-lambdas', shop_files(<<<'SHARP'
         public List<T> search<T : Object>(List<T> rows, List<Property> columns, Regex pattern) =>
             rows.filter(row => columns.any(column => pattern.matches(column.get(row) as string ?? "")));
 
-        public DbSet<T> searched<T : Object>(DbSet<T> rows, List<Property> columns, Regex pattern, Property sort) =>
+        public TableQuery<T> searched<T : Object>(TableQuery<T> rows, List<Property> columns, Regex pattern, Property sort) =>
             rows
                 .filter(row => columns.any(column => pattern.matches(column.get(row) as string ?? "")))
                 .sortedBy(row => sort.get(row));
@@ -99,25 +100,25 @@ $root = container_project('query-lambdas', shop_files(<<<'SHARP'
             const lines = typeof(Order).property("lines") ?? throw new ArgumentException("lines");
             const title = typeof(OrderLine).property("title") ?? throw new ArgumentException("title");
             const loaded = await this.withLines();
-            const customers = await this.data.customers.sortedBy(row => row.id).toList();
+            const customers = await this.database.from<Customer>().sortedBy(row => row.id).toList();
             List<List<List<int>>> found = [];
             found.add([
-                (await this.searched(this.data.customers, [name, email], pattern, id).toList()).map(row => row.id),
+                (await this.searched(this.database.from<Customer>(), [name, email], pattern, id).toList()).map(row => row.id),
                 this.search(customers, [name, email], pattern).map(row => row.id),
             ]);
             found.add([
-                this.ids(await this.searched(this.data.orders, [note], pattern, typeof(Order).property("id") ?? note).toList()),
+                this.ids(await this.searched(this.database.from<Order>(), [note], pattern, typeof(Order).property("id") ?? note).toList()),
                 this.ids(this.search(loaded, [note], pattern)),
             ]);
             found.add([
-                this.ids(await this.data.orders
+                this.ids(await this.database.from<Order>()
                     .filter(row => customer.get(row) is Object related && pattern.matches(name.get(related) as string ?? ""))
                     .toList()),
                 this.ids(loaded
                     .filter(row => customer.get(row) is Object related && pattern.matches(name.get(related) as string ?? ""))),
             ]);
             found.add([
-                this.ids(await this.data.orders
+                this.ids(await this.database.from<Order>()
                     .filter(row => (lines.get(row) as List<Object>)
                         ?.any(value => pattern.matches(title.get(value) as string ?? "")) ?? false)
                     .toList()),
@@ -134,14 +135,13 @@ $root = container_project('query-lambdas', shop_files(<<<'SHARP'
 use Sharp\Testing\BlockOn;
 
 $reports = [];
-foreach (query_connections() as $driver => $connect) {
+foreach (query_connections(new App\Data\ShopModel(new App\Data\Tenant())) as $driver => $connect) {
     $database = $connect();
     shop_tables($database, $driver);
-    $data = new App\Data\ShopData($database, new App\Data\Tenant());
+    $rows = new App\Data\Rows($database);
     $customers = [];
     foreach ([['Anna', 'anna@x.com', 'vip'], ['bruno', 'bruno@y.com', null], ['Chiara', 'chiara@x.com', ''], ['Dan', 'dan@z.com', null]] as [$name, $email, $note]) {
-        $customers[] = $customer = new App\Data\Customer($name, $email, $note);
-        $data->customers->add($customer);
+        $customers[] = BlockOn::run($rows->customer(new App\Data\Customer($name, $email, $note)));
     }
     $titles = [null, 'Lamp', 'shade', 'Bulb', ''];
     for ($i = 0; $i < 200; $i++) {
@@ -149,16 +149,15 @@ foreach (query_connections() as $driver => $connect) {
         $details = new App\Data\OrderDetails($i % 7, [null, 'web', 'shop'][$i % 3]);
         $order = new App\Data\Order(1, $labels, $details, [null, 'Lamp for Anna', 'call first'][$i % 3]);
         $order->customer = $customers[$i % 4];
-        $data->orders->add($order);
+        $order = BlockOn::run($rows->order($order));
         for ($line = 0; $line < $i % 3; $line++) {
             $row = new App\Data\OrderLine(($i + $line) % 2 === 0, $titles[($i + $line) % 5]);
             $row->order = $order;
-            $data->lines->add($row);
+            BlockOn::run($rows->line($row));
         }
     }
-    BlockOn::run($data->saveChanges());
 
-    $queries = new App\Data\Queries(new App\Data\ShopData($database, new App\Data\Tenant()));
+    $queries = new App\Data\Queries($database);
     $lines = [];
     $names = [
         "a paid line",

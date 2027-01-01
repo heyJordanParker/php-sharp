@@ -1,0 +1,9 @@
+namespace Sharp.Data;
+
+public enum ChangeKind
+{
+    case Insert;
+    case Update;
+    case Delete;
+    case Upsert;
+}
