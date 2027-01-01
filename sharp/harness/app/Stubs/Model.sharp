@@ -1,6 +1,0 @@
-namespace App.Stubs;
-
-import Illuminate.Database.Eloquent.Model;
-
-[DynamicallyAccessed]
-extern Model uses any;
