@@ -80,9 +80,6 @@ public static class Drawing
 
     public static string event(string name) => Internal.pageEvent(name);
 
-    // Whether the page that starts is the one of the name.
-    public static bool starts(string page) => Internal.pageEvent("page") == page;
-
     // The parameter the server drew the page that starts with, by its place in their order.
     public static T given<T>(int place)
     {

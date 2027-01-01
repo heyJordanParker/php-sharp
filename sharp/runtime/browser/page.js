@@ -359,9 +359,10 @@ export async function start(source, root = document, more = {}) {
       : root.appendChild(document.createTextNode(''))
     if (root !== document && end.previousSibling) end.sent = root.firstChild
     nodes[0] = end
-    if (!given && !more.page) return
-    now = { event: { page: more.page ?? given?.dataset.page, given: given?.textContent }, node: {} }
-    page.main()
+    const number = more.page ?? given?.dataset.page
+    if (number === undefined) return
+    now = { event: { given: given?.textContent }, node: {} }
+    shared[`page.${number}`]()
     now = undefined
     extra?.flush()
   }

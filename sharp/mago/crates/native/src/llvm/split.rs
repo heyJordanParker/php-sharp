@@ -24,7 +24,6 @@ use inkwell::llvm_sys::prelude::LLVMValueRef;
 use inkwell::module::Module;
 use inkwell::values::AsValueRef;
 use inkwell::values::FunctionValue;
-use inkwell::values::GlobalValue;
 use inkwell::values::UnnamedAddress;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -147,25 +146,23 @@ fn reached(roots: impl Iterator<Item = LLVMValueRef>, held: &HashSet<LLVMValueRe
 }
 
 /// Finds which pages alone reach each function and each global of the optimized `module`, and names the data of each
-/// set. `starts` are the globals that hold the start of each page, which alone name it, and `exports` what JavaScript
-/// calls.
+/// set. JavaScript calls `exports` in every page, and each of `starts` in its own.
 pub fn sets<'context>(
     module: &Module<'context>,
     exports: &[FunctionValue<'context>],
-    starts: &[GlobalValue<'context>],
+    starts: &[FunctionValue<'context>],
 ) -> Sets {
     if starts.len() < 2 {
         return Sets::default();
     }
-    let holders = HashSet::from_iter(starts.iter().map(AsValueRef::as_value_ref));
-    let mut shared = reached(exports.iter().map(AsValueRef::as_value_ref), &holders);
-    shared.extend(&holders);
+    let shared = reached(exports.iter().map(AsValueRef::as_value_ref), &HashSet::default());
     let mut by: HashMap<LLVMValueRef, Vec<usize>> = HashMap::default();
     for (page, start) in starts.iter().enumerate() {
-        for value in reached(named_by(start.as_value_ref()).into_iter(), &shared) {
+        for value in reached(std::iter::once(start.as_value_ref()), &shared) {
             by.entry(value).or_default().push(page);
         }
     }
+    by.retain(|_, pages| pages.len() < starts.len());
     let mut sets = Sets::default();
     let mut numbers: BTreeMap<&Vec<usize>, usize> = BTreeMap::new();
     for pages in by.values() {
@@ -543,15 +540,6 @@ fn write(
             let kind = numbers.global_type(global.ty).map_err(told)?;
             globals.global(kind, &numbers.const_expr(global.init_expr.clone()).map_err(told)?);
         }
-        for export in &linked.exports {
-            let (kind, index) = match export.kind {
-                wasmparser::ExternalKind::Func => (ExportKind::Func, numbers.functions[&export.index]),
-                wasmparser::ExternalKind::Global => (ExportKind::Global, export.index),
-                wasmparser::ExternalKind::Memory => (ExportKind::Memory, export.index),
-                _ => continue,
-            };
-            exports.export(export.name, kind, index);
-        }
         if homes.iter().chain(data_homes).any(|home| *home != 0) {
             exports.export(TABLE, ExportKind::Table, 0);
             for (number, _) in linked.globals.iter().enumerate().filter(|(_, global)| global.ty.mutable) {
@@ -568,6 +556,18 @@ fn write(
     }
     for &function in wanted.iter().filter(|one| homes[(**one - given) as usize] == home) {
         exports.export(&shared_name('f', function), ExportKind::Func, numbers.functions[&function]);
+    }
+
+    for export in &linked.exports {
+        let (kind, index) = match export.kind {
+            wasmparser::ExternalKind::Func if homes[(export.index - given) as usize] == home => {
+                (ExportKind::Func, numbers.functions[&export.index])
+            }
+            wasmparser::ExternalKind::Global if home == 0 => (ExportKind::Global, export.index),
+            wasmparser::ExternalKind::Memory if home == 0 => (ExportKind::Memory, export.index),
+            _ => continue,
+        };
+        exports.export(export.name, kind, index);
     }
 
     let mut elements = ElementSection::new();

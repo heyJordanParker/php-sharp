@@ -7,7 +7,6 @@ use std::ffi::c_char;
 use std::ffi::c_int;
 use std::path::Path;
 
-use inkwell::AddressSpace;
 use inkwell::OptimizationLevel;
 use inkwell::attributes::Attribute;
 use inkwell::attributes::AttributeLoc;
@@ -42,8 +41,7 @@ use crate::mir::Program;
 const FEATURES: &str = "+bulk-memory,+mutable-globals,+nontrapping-fptoint,+sign-ext";
 
 /// What the page's JavaScript calls.
-const EXPORTS: [&str; 7] = [
-    "main",
+const EXPORTS: [&str; 6] = [
     "sharp_page_answered",
     "sharp_page_call",
     "sharp_page_event",
@@ -99,7 +97,6 @@ fn write(program: &Program, pages: usize, runtime: &[u8], builtins: &Path, file:
     super::emit(&context, &module, program, None).map_err(|failure| failure.0)?;
     // The names and lines an exception says are in the code, and no debugger reads this one.
     module.strip_debug_info();
-    apart(&context, &module, pages).map_err(|failure| failure.0)?;
 
     let buffer = MemoryBuffer::create_from_memory_range(runtime, "runtime");
     let library = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|message| message.to_string())?;
@@ -120,18 +117,20 @@ fn write(program: &Program, pages: usize, runtime: &[u8], builtins: &Path, file:
     }
 
     // A page has one thread, so its counts need no atomic steps, which no pass may take away.
-    let kept = EXPORTS.map(|name| format!("preserve-gv={name}")).join(";");
+    let starts: Vec<String> = (0..pages).map(start_of).collect();
+    let named = || EXPORTS.into_iter().chain(starts.iter().map(String::as_str));
+    let kept = named().map(|name| format!("preserve-gv={name}")).collect::<Vec<_>>().join(";");
     let passes = format!("internalize<{kept}>,function(lower-atomic),globaldce,default<O2>,globaldce");
     module.run_passes(&passes, &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
     if let Some((name, from)) = outside(&module) {
         return Err(format!("`{from}` runs in the browser, which has no {name}: call a method of the server for it."));
     }
-    let exports: Vec<_> = EXPORTS.iter().filter_map(|name| module.get_function(name)).collect();
-    let starts: Vec<_> = (0..pages).filter_map(|page| module.get_global(&holder_of(page))).collect();
-    let sets = split::sets(&module, &exports, &starts);
+    let functions = |names: &[&str]| -> Vec<_> { names.iter().filter_map(|name| module.get_function(name)).collect() };
+    let pages: Vec<&str> = starts.iter().map(String::as_str).collect();
+    let sets = split::sets(&module, &functions(&EXPORTS), &functions(&pages));
     let object = file.with_extension("o");
     machine.write_to_file(&module, FileType::Object, &object).map_err(|message| message.to_string())?;
-    let linked = link(&object, builtins, file);
+    let linked = link(&object, named(), builtins, file);
     std::fs::remove_file(&object).ok();
     linked?;
     let module = std::fs::read(file).map_err(|error| format!("{} could not be read: {error}.", file.display()))?;
@@ -149,43 +148,6 @@ fn instruction(value: AnyValueEnum<'_>) -> Option<InstructionValue<'_>> {
         AnyValueEnum::FloatValue(value) => value.as_instruction(),
         _ => None,
     }
-}
-
-/// The static method of the page's program that starts the page at a place of its list.
-fn start_of(page: usize) -> String {
-    format!("PageProgram::page{page}")
-}
-
-/// The global that holds the start of the page.
-fn holder_of(page: usize) -> String {
-    format!("page.{page}")
-}
-
-/// Has the program start each page through a global, so that nothing else names a page's code.
-fn apart<'context>(context: &'context Context, module: &Module<'context>, pages: usize) -> Result<(), Failure> {
-    let pointer = context.ptr_type(AddressSpace::default());
-    let builder = context.create_builder();
-    for page in 0..pages {
-        let start = module.get_function(&start_of(page)).ok_or(Failure::new("a page has no start"))?;
-        let holder = module.add_global(pointer, None, &holder_of(page));
-        holder.set_linkage(Linkage::Internal);
-        let mut used = start.as_global_value().as_pointer_value().get_first_use();
-        while let Some(one) = used {
-            used = one.get_next_use();
-            let Some(call) = instruction(one.get_user()) else { continue };
-            builder.position_before(&call);
-            let held = builder.build_load(pointer, holder.as_pointer_value(), "page")?;
-            // What it loads is known, and LLVM would call it by name again.
-            held.as_instruction_value()
-                .ok_or(Failure::new("a load is no instruction"))?
-                .set_volatile(true)
-                .map_err(|message| Failure(message.to_string()))?;
-            call.set_operand(call.get_num_operands() - 1, held);
-        }
-        holder.set_initializer(&start.as_global_value().as_pointer_value());
-    }
-
-    Ok(())
 }
 
 /// What the code still calls that no browser answers, in words, and the function of the program that reaches it.
@@ -324,35 +286,49 @@ fn quiet<'context>(context: &'context Context, module: &Module<'context>) -> Res
     Ok(())
 }
 
-/// The `main` the page's JavaScript calls once, which runs the program's and reports what it throws.
-pub(super) fn main<'context>(
+/// The function the page's JavaScript calls to start the page at a place of the program's list.
+fn start_of(page: usize) -> String {
+    format!("page.{page}")
+}
+
+/// Writes the function that starts each page, which runs the static method of the pages' program for it and reports what
+/// it throws. No code but JavaScript's calls one, so each page's code is its own.
+pub(super) fn starts<'context>(
     context: &'context Context,
     module: &Module<'context>,
-    program: FunctionValue<'context>,
     uncaught: FunctionValue<'context>,
 ) -> Result<(), Failure> {
-    let main = module.add_function("main", context.void_type().fn_type(&[], false), None);
-    let builder = context.create_builder();
-    builder.position_at_end(context.append_basic_block(main, "entry"));
-    let result = builder.build_call(program, &[], "")?.try_as_basic_value().basic();
-    let thrown = match result.ok_or(Failure::new("a function gives no result"))? {
-        BasicValueEnum::StructValue(pair) => builder.build_extract_value(pair, 1, "")?.into_pointer_value(),
-        thrown => thrown.into_pointer_value(),
-    };
-    let (throws, returns) = (context.append_basic_block(main, "throws"), context.append_basic_block(main, "returns"));
-    let fine = builder.build_is_null(thrown, "")?;
-    builder.build_conditional_branch(fine, returns, throws)?;
-    builder.position_at_end(throws);
-    builder.build_call(uncaught, &[thrown.into()], "")?;
-    builder.build_unreachable()?;
-    builder.position_at_end(returns);
-    builder.build_return(None)?;
+    let pages = (0..).map_while(|page| Some((page, module.get_function(&format!("PageProgram::page{page}"))?)));
+    for (page, program) in pages {
+        let start = module.add_function(&start_of(page), context.void_type().fn_type(&[], false), None);
+        let builder = context.create_builder();
+        builder.position_at_end(context.append_basic_block(start, "entry"));
+        let result = builder.build_call(program, &[], "")?.try_as_basic_value().basic();
+        let thrown = match result.ok_or(Failure::new("a function gives no result"))? {
+            BasicValueEnum::StructValue(pair) => builder.build_extract_value(pair, 1, "")?.into_pointer_value(),
+            thrown => thrown.into_pointer_value(),
+        };
+        let throws = context.append_basic_block(start, "throws");
+        let returns = context.append_basic_block(start, "returns");
+        let fine = builder.build_is_null(thrown, "")?;
+        builder.build_conditional_branch(fine, returns, throws)?;
+        builder.position_at_end(throws);
+        builder.build_call(uncaught, &[thrown.into()], "")?;
+        builder.build_unreachable()?;
+        builder.position_at_end(returns);
+        builder.build_return(None)?;
+    }
 
     Ok(())
 }
 
 /// Links the page's object with what LLVM calls by itself, such as `memcmp`.
-fn link(object: &Path, builtins: &Path, file: &Path) -> Result<(), String> {
+fn link<'name>(
+    object: &Path,
+    exports: impl Iterator<Item = &'name str>,
+    builtins: &Path,
+    file: &Path,
+) -> Result<(), String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let mut arguments = vec![
         "wasm-ld".to_owned(),
@@ -365,7 +341,7 @@ fn link(object: &Path, builtins: &Path, file: &Path) -> Result<(), String> {
     ];
     arguments.extend(["-O2", "-z", "stack-size=262144", "--export=__heap_base", "-o"].map(str::to_owned));
     arguments.push(text(file));
-    arguments.extend(EXPORTS.map(|name| format!("--export-if-defined={name}")));
+    arguments.extend(exports.map(|name| format!("--export-if-defined={name}")));
     arguments.extend([text(object), text(builtins)]);
     let arguments = arguments
         .into_iter()

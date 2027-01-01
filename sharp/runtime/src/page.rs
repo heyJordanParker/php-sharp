@@ -23,17 +23,19 @@ const MARK: u8 = 1;
 /// The flags of an escape: `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`.
 const ESCAPES: i64 = 11;
 
-/// What the build wrote for each page, by its name: the modules it runs alone, and the tags of the components of
-/// JavaScript's it shows.
-fn loads() -> &'static HashMap<&'static [u8], (&'static str, &'static str)> {
-    static LOADS: OnceLock<HashMap<&'static [u8], (&'static str, &'static str)>> = OnceLock::new();
+/// What the build wrote for each page, by its name: its number, the modules it runs alone, and the tags of the
+/// components of JavaScript's it shows.
+fn loads() -> &'static HashMap<&'static [u8], (usize, &'static str, &'static str)> {
+    static LOADS: OnceLock<HashMap<&'static [u8], (usize, &'static str, &'static str)>> = OnceLock::new();
 
     LOADS.get_or_init(|| {
         let text: &'static str = std::fs::read_to_string("public/_app/.loads").unwrap_or_default().leak();
-        let pages = text.lines().filter_map(|line| {
+        let pages = text.lines().enumerate().filter_map(|(number, line)| {
             let (page, rest) = line.split_once('\t')?;
 
-            Some((page.as_bytes(), rest.split_once('\t')?))
+            let (parts, links) = rest.split_once('\t')?;
+
+            Some((page.as_bytes(), (number, parts, links)))
         });
 
         pages.collect()
@@ -389,7 +391,7 @@ pub extern "C" fn sharp_page_starts(
     let body = memchr::memmem::rfind(&markup, b"</body>").unwrap_or(markup.len());
     let (before, after) = markup.split_at(body);
     let program = files().split_once("data-program=\"").and_then(|(_, rest)| rest.split_once('"'));
-    let (parts, links) = loads().get(&**name).copied().unwrap_or_default();
+    let (number, parts, links) = loads().get(&**name).copied().unwrap_or_default();
     let mut script = Vec::new();
     // The browser asks for each file the page starts with at once, where the page's script would ask for it later.
     for file in program.map(|(program, _)| program).into_iter().chain(parts.split_terminator(' ')) {
@@ -399,7 +401,7 @@ pub extern "C" fn sharp_page_starts(
     }
     script.extend_from_slice(links.as_bytes());
     script.extend_from_slice(b"<script type=\"application/json\" id=\"sharp-page\" data-page=\"");
-    script.extend_from_slice(&name);
+    script.extend_from_slice(itoa::Buffer::new().format(number).as_bytes());
     script.extend_from_slice(b"\" data-parts=\"");
     script.extend_from_slice(parts.as_bytes());
     script.extend_from_slice(b"\">");

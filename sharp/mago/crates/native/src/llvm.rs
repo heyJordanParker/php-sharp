@@ -932,7 +932,7 @@ fn emit<'context>(
     }
 
     if layouts::is_browser() {
-        browser::main(context, module, functions[program.main.0], runtime.uncaught)?;
+        browser::starts(context, module, runtime.uncaught)?;
 
         return Ok(traces);
     }

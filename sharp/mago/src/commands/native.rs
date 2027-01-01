@@ -412,7 +412,10 @@ pub(crate) fn write_project_executable(
     let publishing = configuration.publishing;
     let (code, pages) = if has_pages(root) {
         std::thread::scope(|threads| {
-            let pages = threads.spawn(|| compile_the_pages(install, root, configuration.clone(), color_choice));
+            let pages = std::thread::Builder::new()
+                .stack_size(configuration.stack_size)
+                .spawn_scoped(threads, || compile_the_pages(install, root, configuration.clone(), color_choice))
+                .unwrap_or_else(|error| panic!("the thread that compiles the pages could not start: {error}"));
             let code = compile_into(install, root, &executable, None, server, configuration.clone(), color_choice);
 
             (code, pages.join().unwrap_or(Ok(ExitCode::FAILURE)))
@@ -1017,18 +1020,17 @@ fn compile_pages(database: &mut Database<'_>, scripts: &Scripts) -> Result<(BTre
         );
     }
     pages.sort_unstable();
+    // JavaScript calls each page's own method, and `main` names them all, so that each is compiled.
     let (mut imports, mut starts, mut each) = (String::new(), String::new(), String::new());
     for (place, page) in pages.iter().enumerate() {
         imports.push_str(&format!("import {page} as Page{place};\n"));
-        starts.push_str(&format!(
-            "        if (Drawing.starts(\"{page}\")) {{\n            PageProgram.page{place}();\n        }}\n"
-        ));
+        starts.push_str(&format!("        PageProgram.page{place}();\n"));
         each.push_str(&format!(
             "\n    private static void page{place}()\n    {{\n        Page{place}.sharpStart();\n    }}\n"
         ));
     }
     let source = format!(
-        "namespace SharpPages;\n\n{imports}import Sharp.Web.Drawing;\n\npublic class PageProgram\n{{\n    public void main()\n    {{\n{starts}    }}\n{each}}}\n",
+        "namespace SharpPages;\n\n{imports}\npublic class PageProgram\n{{\n    public void main()\n    {{\n{starts}    }}\n{each}}}\n",
     );
     let program =
         File::new(Cow::Borrowed(PAGE_PROGRAM.as_bytes()), FileType::Host, None, Cow::Owned(source.into_bytes()));
