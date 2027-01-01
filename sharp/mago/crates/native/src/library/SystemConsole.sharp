@@ -91,10 +91,9 @@ public effect class SystemConsole : Console
         } finally {
             Internal.consoleRaw(false);
         }
-        const chosen = answer ?? defaultValue;
-        this.answered(question, chosen ? "yes" : "no");
+        this.answered(question, answer ? "yes" : "no");
 
-        return chosen;
+        return answer;
     }
 
     public override async string input(string question, string? defaultValue = null)
