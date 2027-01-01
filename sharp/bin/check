@@ -1232,6 +1232,33 @@ network_retries() {
     return 1
   fi
 }
+# The engine's vendored crates build from a copy under /tmp that sharp/bin/build-mago writes with every file at the
+# year 2000, which macOS's cleaner counts as old, and a build takes any folder that exists as a good copy, so an engine
+# build on the test host fails when the cleaner has taken the copy's Cargo.toml files and left its folders. A copy that
+# lost a file is written again.
+vendor_copy_is_written_again_when_it_lost_a_file() {
+  local folder="$TMPDIR/vendor-copy" copy again source="$root/sharp/bin/build-mago"
+  rm -rf "$folder"
+  mkdir -p "$folder/crate/vendor/package"
+  git -C "$folder" init -q
+  echo 'name = "package"' > "$folder/crate/vendor/package/Cargo.toml"
+  git -C "$folder" add .
+  (
+    # shellcheck disable=SC2034 # crates_vendor reads them.
+    root="$folder" temporaries=()
+    source <(sed -n '/^crates_vendor() {/,/^}/p' "$source")
+    copy="$(crates_vendor "$folder/crate")"
+    rm "$copy/package/Cargo.toml"
+    again="$(crates_vendor "$folder/crate")"
+    if [[ ! -f $again/package/Cargo.toml ]]; then
+      echo "crates_vendor took the copy at $again for a good one after its Cargo.toml was removed." >&2
+      exit 1
+    fi
+  )
+  local status=$?
+  rm -rf /tmp/sharp-vendor/crate-*
+  return "$status"
+}
 # Every network read CI runs goes through sharp/bin/network, so one HTTP 502, timeout or reset connection never fails a
 # job: COMPLETES' bare gh api read of the pull request's commits failed run 47772417208 on "gh: Server Error (HTTP
 # 502)", the fourth job a bare read failed after #1111, #1476 and #1635 (#2063). A read is gh api with no --method or
@@ -2227,6 +2254,7 @@ gate_workflows() {
   step image_leaves_sharp_as_given
   step versions_follow_history
   step network_retries
+  step vendor_copy_is_written_again_when_it_lost_a_file
   step artifact_uploads_retry
   step publish_package_makes_no_draft
   step network_reads
