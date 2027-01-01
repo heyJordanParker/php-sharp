@@ -208,6 +208,13 @@ Sees: "Downstream:" names each class with its file, as `Payments (app/Shop/Payme
 Sees: "Related tests:" names the test files that use the declaration, or an event or a listener under "Events:". "Nearest test:" names the one test file in the folder nearest to the declaration's, with its test modules and the signature of its first `[Test]` method under it.
 Goes to: the shell.
 
+
+## Read everything a method runs
+Sees: `sharp trace Checkout.pay` prints each method of the namespace that runs when it is called, once, under `=== app/Shop/Checkout.sharp` and its class, with the fields and constants they read, and exits 0. A line number stands before each member, a level of indentation is one space, and no blank line stands inside a member.
+Sees: " -> StripePayments" under a method names the classes whose own method runs there, and "=== Outside App.Shop" names what runs in other namespaces by its signature.
+Sees: `sharp trace Checkout.pay Mailer.send` prints what runs in the namespaces of both.
+Goes to: the shell.
+
 ## Draw a machine
 Sees: `sharp debug machine App.New.Door` prints a Mermaid state diagram, and exits 0.
 Goes to: the shell.

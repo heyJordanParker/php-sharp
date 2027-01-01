@@ -347,7 +347,7 @@ fn like(server: &Server, declaration: &Declaration) -> String {
 }
 
 /// The built-in type `name` is, or is a member of.
-fn built_in(name: &str) -> Option<&'static str> {
+pub(crate) fn built_in(name: &str) -> Option<&'static str> {
     let first = name.split('.').next()?;
 
     BUILT_IN_TYPES.into_iter().find(|built_in| *built_in == first)
@@ -690,12 +690,12 @@ fn stub_signature(server: &Server, span: Span) -> Option<String> {
 
 /// The line of `file` that `offset` stands on, where `offset` is a place in the PHP# the parser reads, which for a
 /// `.sharphtml` view is the class it compiles to.
-fn line_of(file: &File, offset: u32) -> u32 {
+pub(crate) fn line_of(file: &File, offset: u32) -> u32 {
     file.line_number(file.contents_offset(offset, false))
 }
 
 /// The file that holds `span`.
-fn file_of(server: &Server, span: Span) -> Result<std::sync::Arc<File>, Error> {
+pub(crate) fn file_of(server: &Server, span: Span) -> Result<std::sync::Arc<File>, Error> {
     Ok(server.database().get(&span.file_id)?)
 }
 

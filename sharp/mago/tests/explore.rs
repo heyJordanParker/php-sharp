@@ -379,3 +379,106 @@ fn search_appends_only_the_sharp_files_and_lists_every_match() {
     assert!(shown.contains("=== app/Commands.sharp ("), "{shown}");
     assert!(!shown.contains("=== docs/"), "{shown}");
 }
+
+#[test]
+fn trace_prints_everything_a_method_runs_once_under_its_class() {
+    let project = shop();
+    compile(project.path());
+
+    let output = sharp(project.path(), &["trace", "Commands.main"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(
+        stdout(&output),
+        "
+=== app/Commands.sharp
+public class Commands
+7 public Commands(private Checkout checkout) {}
+9 public async void main()
+{
+ await this.checkout.pay();
+}
+
+=== app/Shop/Checkout.sharp
+public class Checkout
+5 public Checkout(private Payments payments) {}
+7 public async void pay()
+{
+ this.payments.charge(3);
+ await emit new OrderPaid(3);
+}
+
+=== app/Shop/Payments.sharp
+public interface Payments
+5 void charge(int amount);
+ -> StripePayments
+
+=== app/Shop/StripePayments.sharp
+public class StripePayments : Payments
+5 public void charge(int amount) {}
+
+=== app/Shop/Receipts.sharp
+internal class Receipts
+5 private void send(OrderPaid paid) on OrderPaid {}
+"
+    );
+}
+
+#[test]
+fn trace_names_what_runs_outside_the_methods_namespace_by_its_signature() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Mail/Mailer.sharp",
+        "namespace App.Mail;
+
+public class Mailer
+{
+    public void send(string to)
+    {
+        this.deliver(to);
+    }
+
+    private void deliver(string to) {}
+}
+",
+    );
+    write(
+        project.path(),
+        "app/Shop/Refund.sharp",
+        "namespace App.Shop;
+
+import App.Mail.Mailer;
+
+public class Refund
+{
+    public Refund(private Mailer mailer) {}
+
+    public void pay()
+    {
+        this.mailer.send(`a@b.c
+
+        and more`);
+    }
+}
+",
+    );
+    compile(project.path());
+
+    let near = stdout(&sharp(project.path(), &["trace", "Refund.pay"]));
+    let both = stdout(&sharp(project.path(), &["trace", "Refund.pay", "Mailer.send"]));
+
+    assert!(
+        near.ends_with(
+            "
+=== Outside App.Shop
+App.Mail.Mailer app/Mail/Mailer.sharp
+ public void send(string to)
+"
+        ),
+        "{near}"
+    );
+    assert!(near.contains(" this.mailer.send(`a@b.c\n\n        and more`);\n}\n"), "{near}");
+    assert!(!both.contains("=== Outside"), "{both}");
+    assert!(both.contains("10 private void deliver(string to) {}\n"), "{both}");
+}

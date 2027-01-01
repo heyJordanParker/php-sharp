@@ -208,11 +208,13 @@ impl Graph {
     }
 }
 
-/// Whether `class` is the project's own, and not one of a package or of the standard library.
-fn is_own(server: &Server, class: &ClassLikeMetadata) -> bool {
-    server.database().get(&class.span.file_id).is_ok_and(|file| {
-        file.file_type == FileType::Host && !file.is_standard_library && !file.name.starts_with(b"vendor/")
-    })
+/// Whether `class` is the project's own, and not one of a package or of the standard library, whose files are the
+/// project's own only in the library itself.
+pub(crate) fn is_own(server: &Server, class: &ClassLikeMetadata) -> bool {
+    server
+        .database()
+        .get(&class.span.file_id)
+        .is_ok_and(|file| file.file_type == FileType::Host && !file.name.starts_with(b"vendor/"))
 }
 
 /// The classes `file` names or calls a method of.
@@ -229,7 +231,7 @@ fn names(server: &Server, file: FileId) -> Vec<Word> {
 }
 
 /// The classes the modules build the service `service` from.
-fn bound(server: &Server, service: Word) -> Vec<Word> {
+pub(crate) fn bound(server: &Server, service: Word) -> Vec<Word> {
     let codebase = server.codebase();
     let named = |name: Word| codebase.get_class_like(name).map(|class| class.name);
     let mut bound = Vec::new();
@@ -262,7 +264,7 @@ fn bound(server: &Server, service: Word) -> Vec<Word> {
 
 /// Each event with a method of the project that hears it: one an `on` clause names, and one marked `[Listen]`, whose
 /// first parameter is the event.
-fn heard_by(server: &Server) -> Vec<(String, Word, String)> {
+pub(crate) fn heard_by(server: &Server) -> Vec<(String, Word, String)> {
     let codebase = server.codebase();
     let mut heard: Vec<(String, Word, String)> = server
         .listeners()
