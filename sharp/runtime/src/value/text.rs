@@ -1874,6 +1874,36 @@ pub extern "C" fn sharp_text_until(text: ManuallyDrop<Text>, delimiter: Manually
     end as i64
 }
 
+/// Where the piece of `text` ends that comes after the one that ends at `before`, or past the end of the text where there is
+/// none, as after a piece that is none itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_piece_end(text: ManuallyDrop<Text>, delimiter: ManuallyDrop<Text>, before: i64) -> i64 {
+    if before as usize >= text.len() {
+        return text.len() as i64 + 1;
+    }
+    let start = before + delimiter.len() as i64;
+
+    sharp_text_until(text, delimiter, start)
+}
+
+/// Whether the text has a piece that ends at `end`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_has_piece(text: ManuallyDrop<Text>, end: i64) -> bool {
+    end as usize <= text.len()
+}
+
+/// How many pieces the delimiters cut the text into.
+#[unsafe(no_mangle)]
+#[expect(clippy::naive_bytecount, reason = "a text is short, and the compiler counts many bytes at a time")]
+pub extern "C" fn sharp_text_pieces(text: ManuallyDrop<Text>, delimiter: ManuallyDrop<Text>) -> i64 {
+    let cuts = match &**delimiter {
+        &[byte] => text.iter().filter(|&&held| held == byte).count(),
+        delimiter => memmem::find_iter(&text, delimiter).count(),
+    };
+
+    cuts as i64 + 1
+}
+
 /// Where the next part starts after one that ends at `end`, before a delimiter of `length` bytes, or -1 after the last.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_after(text: ManuallyDrop<Text>, end: i64, length: i64) -> i64 {
@@ -2215,5 +2245,5 @@ fn part_of(text: ManuallyDrop<Text>, start: i64, end: i64) -> Text {
     const FEW: usize = 64;
     let part = start as usize..end as usize;
 
-    if part.len() <= FEW { Text::of(&text[part]) } else { text.view(part) }
+    if part.len() <= FEW { Text::of(&text[part]).plain_as(text.bytes().known()) } else { text.view(part) }
 }

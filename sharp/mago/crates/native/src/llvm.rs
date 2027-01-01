@@ -50,6 +50,7 @@ use mago_hash::HashMap;
 
 use self::entries::Key;
 use crate::asked;
+use crate::cells;
 use crate::characters;
 use crate::choices;
 use crate::chosen;
@@ -293,6 +294,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     encoded::encode(&mut program);
     rows::lay(&mut program);
     slices::slice(&mut program);
+    cells::read(&mut program);
     asked::branch(&mut program);
     points::read(&mut program);
     characters::hold(&mut program);

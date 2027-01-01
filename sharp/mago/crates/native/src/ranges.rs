@@ -1520,7 +1520,9 @@ impl<'program> Finder<'program> {
             "sharp_lesser_int" => Value::of(range(0).least(range(1))),
             "sharp_max" | "sharp_min" => self.element(list, Type::Int),
             "sharp_strlen" | "sharp_mb_strlen" | "sharp_text_letters_count" | "sharp_text_until" => Value::of(MOST),
-            "sharp_text_character_end" | "sharp_text_line_end" => Value::of(MOST),
+            "sharp_text_character_end" | "sharp_text_line_end" | "sharp_text_piece_end" | "sharp_text_pieces" => {
+                Value::of(MOST)
+            }
             "sharp_text_after" | "sharp_text_line_after" | "sharp_text_kinds" => Value::of(Range { least: -1, ..MOST }),
             "sharp_text_character_at" | "sharp_text_character_of" => {
                 Value::of(Range { least: 0, most: i64::from(u32::MAX) })

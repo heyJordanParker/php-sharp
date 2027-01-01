@@ -13,14 +13,14 @@ const TEXT: Expression = Expression::Local(Local(0));
 
 /// Where the pieces of a text end.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) enum End {
+pub(crate) enum End {
     Delimiter(Vec<u8>),
     Line,
     Character,
 }
 
 /// Where the pieces end that the function cuts its first argument into, where it does nothing else.
-pub(super) fn cut(function: &Function, arguments: &[Expression]) -> Option<End> {
+pub(crate) fn cut(function: &Function, arguments: &[Expression]) -> Option<End> {
     let returned = |statement: &Statement| match statement {
         Statement::Return(Some(value)) => match bare(value) {
             Expression::Runtime(symbol, _, taken) => Some((*symbol, taken.clone())),

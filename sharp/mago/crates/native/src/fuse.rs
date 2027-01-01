@@ -10,7 +10,7 @@
 
 mod groups;
 mod matches;
-mod pieces;
+pub(crate) mod pieces;
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;

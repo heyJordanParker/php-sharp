@@ -7,6 +7,8 @@
 mod asked;
 mod builtins;
 #[cfg(feature = "llvm")]
+mod cells;
+#[cfg(feature = "llvm")]
 mod characters;
 #[cfg(feature = "llvm")]
 mod choices;

@@ -255,7 +255,7 @@ fn added(statements: &[Statement], add: &mut dyn FnMut(&Expression) -> Vec<State
 fn is_default(condition: &Expression) -> bool {
     match condition {
         Expression::At(_, condition) => is_default(condition),
-        Expression::IsNull(_) | Expression::Runtime("sharp_text_has_range", ..) => true,
+        Expression::IsNull(_) | Expression::Runtime("sharp_text_has_range" | "sharp_text_has_piece", ..) => true,
         _ => false,
     }
 }

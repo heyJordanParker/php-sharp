@@ -189,7 +189,7 @@ pub(crate) fn view_of(expression: &Expression) -> Option<(&Expression, &Expressi
         Expression::At(_, inner) => view_of(inner),
         Expression::Conditional(condition, part, called)
             if matches!(**part, Expression::Runtime("sharp_text_part", ..))
-                && matches!(**condition, Expression::Runtime("sharp_text_has_range", ..)) =>
+                && matches!(**condition, Expression::Runtime("sharp_text_has_range" | "sharp_text_has_piece", ..)) =>
         {
             Some((condition, part, called))
         }

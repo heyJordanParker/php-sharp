@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts searches_by_halves sorts_that_subtract texts_of_two_words what_main_holds_last collections_in_constants rows_of_a_table sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts pieces_of_a_text searches_by_halves sorts_that_subtract texts_of_two_words what_main_holds_last collections_in_constants rows_of_a_table sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10803,6 +10803,122 @@ diff - searches-by-halves.out <<'OUTPUT'
 1000 255516
 OUTPUT
 echo "A search by halves finds each place."
+}
+
+pieces_of_a_text() {
+# The pieces of a split text that are read by a written number are read where they stand.
+cd "$project"
+"$sharp" new console pieces-of-a-text-app
+cd pieces-of-a-text-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string told(string given)
+    {
+        let line = given;
+        const cells = line.split(",");
+        if (cells.count() < 2) {
+            return `one: ${cells[0]}`;
+        }
+        line = "changed";
+        const last = cells.count() > 3 ? cells[3] : "none";
+
+        return `${cells.count()}: ${cells[1].uppercase()} ${last} ${cells[0] == cells[1]} ${line}`;
+    }
+
+    private string second(string line) => line.split(" and ")[1];
+
+    private string kept(string line)
+    {
+        const cells = line.split(",");
+        let all = cells[0];
+        for (const cell of cells) {
+            all += `<${cell}>`;
+        }
+
+        return all;
+    }
+
+    private int numbered(string line)
+    {
+        const parts = line.split(";");
+        let sum = 0;
+        for (let i = 0; i < 3; i++) {
+            sum += Int.parse(parts[2]).ok() ?? i;
+        }
+
+        return sum * 10 + parts.count();
+    }
+
+    public ExitCode main()
+    {
+        for (const line of ["", ",", "a", "a,b", "a,a,,", "é,ö,ü,ß,x", "some longer first cell,and a second one,3,a fourth cell"]) {
+            this.console.writeLine(this.told(line));
+            this.console.writeLine(this.kept(line));
+        }
+        for (const line of ["one and two", "and", " and ", "one and  and two", "one"]) {
+            try {
+                this.console.writeLine(`[${this.second(line)}]`);
+            } catch (Throwable thrown) {
+                this.console.writeLine(`${line}: ${thrown.getMessage()}`);
+            }
+        }
+        for (const line of ["1;2;3", "1;2;x", "1;2;30;4"]) {
+            this.console.writeLine(`${this.numbered(line)}`);
+        }
+        try {
+            this.console.writeLine(`${this.numbered("1;2")}`);
+        } catch (Throwable thrown) {
+            this.console.writeLine(thrown.getMessage());
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/pieces-of-a-text" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/pieces-of-a-text" > pieces-of-a-text.out
+diff - pieces-of-a-text.out <<'OUTPUT'
+one: 
+<>
+2:  none true changed
+<><>
+one: a
+a<a>
+2: B none false changed
+a<a><b>
+4: A  true changed
+a<a><a><><>
+5: Ö ß false changed
+é<é><ö><ü><ß><x>
+4: AND A SECOND ONE a fourth cell false changed
+some longer first cell<some longer first cell><and a second one><3><a fourth cell>
+[two]
+and: Undefined array key 1
+[]
+[]
+one: Undefined array key 1
+93
+33
+904
+Undefined array key 2
+OUTPUT
+echo "A piece of a split text is the same one wherever it is read."
 }
 
 cut_texts() {
