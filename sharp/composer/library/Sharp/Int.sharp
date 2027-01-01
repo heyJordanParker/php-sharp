@@ -67,10 +67,14 @@ public static class Int
 
     private static string? digits(string text, int radix)
     {
-        const allowed = radix <= 10 ? `0-${radix - 1}` : `0-9a-${global.chr(86 + radix)}A-${global.chr(54 + radix)}`;
-        let found = 0;
-        const digits = global.preg_replace(`/\\A([+-]?)0*([${allowed}]+)\\z/`, "$1$2", text, 1, found);
-        return found == 1 ? digits : null;
+        const allowed = global.substr("0123456789abcdefghijklmnopqrstuvwxyz", 0, radix);
+        const signed = global.str_starts_with(text, "-") || global.str_starts_with(text, "+");
+        const number = signed ? global.substr(text, 1) : text;
+        if (number == "" || global.ltrim(number, `${allowed}${global.strtoupper(allowed)}`) != "") {
+            return null;
+        }
+        const digits = global.ltrim(number, "0");
+        return `${signed ? global.substr(text, 0, 1) : ""}${digits == "" ? "0" : digits}`;
     }
 
     extension(int value)
