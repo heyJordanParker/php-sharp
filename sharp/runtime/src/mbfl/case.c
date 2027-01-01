@@ -94,3 +94,21 @@ size_t sharp_mb_case_utf8(int mode, const unsigned char *in, size_t length, unsi
 	}
 	return out - start;
 }
+
+/* Both of the above for one mode, which take no tables of the others along. */
+#define SHARP_MB_CASE(name, mode) \
+	__attribute__((flatten)) zend_string *sharp_mb_##name(int given, const char *in, size_t length, \
+		const mbfl_encoding *from, const mbfl_encoding *to, int illegal_mode, uint32_t substitute) \
+	{ \
+		(void)given; \
+		return php_unicode_convert_case(mode, in, length, from, to, illegal_mode, substitute); \
+	} \
+	__attribute__((flatten)) size_t sharp_mb_##name##_utf8( \
+		int given, const unsigned char *in, size_t length, unsigned char *out) \
+	{ \
+		(void)given; \
+		return sharp_mb_case_utf8(mode, in, length, out); \
+	}
+
+SHARP_MB_CASE(upper, PHP_UNICODE_CASE_UPPER)
+SHARP_MB_CASE(lower, PHP_UNICODE_CASE_LOWER)
