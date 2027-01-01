@@ -15452,3 +15452,33 @@ class Made
 
     Ok(())
 }
+
+#[test]
+fn a_text_s_loop_works_out_ints_in_any_variable_and_leaves_them_past_the_range()
+-> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+function loops(int $n, $held): string {
+    $i = 5;
+    $w = 2;
+    $turns = 0;
+    while ($i * $i <= $n) {
+        if ($n % $i == 0) { break; }
+        $i += $w;
+        $w = 6 - $w;
+        $turns++;
+    }
+    $big = 1;
+    for ($k = 0; $k < 70; $k++) { $big = $big * 2; }
+    for ($k = 0; $k < 3; $k++) { $held = $held + 1; }
+    return $turns . ' ' . $i . ' ' . var_export($big, true) . ' ' . var_export($held, true);
+}
+echo loops(10007, 9223372036854775806);
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "32 101 1.1805916207174113E+21 9.223372036854776E+18");
+
+    Ok(())
+}

@@ -1,6 +1,7 @@
-//! The loop over the instructions that read and write words alone. It calls nothing of the runtime, and so holds the
-//! next instruction and the register window in registers. What each of those instructions does is written here once,
-//! and inlined into this loop and into the loop over every instruction.
+//! The loop over the instructions that read and write words, and those that answer two `int`s held by values of any
+//! type. It calls nothing of the runtime, and so holds the next instruction and the register window in registers. What
+//! each of those instructions does is written here once, and inlined into this loop and into the loop over every
+//! instruction.
 
 use super::Binary;
 use super::Fault;
@@ -11,16 +12,19 @@ use super::bits;
 use super::float;
 use super::floats;
 use super::integers;
+use super::of_ints;
 use super::unary;
 use sharp_runtime::ending;
+use sharp_runtime::mixed::Mixed;
 
-/// Runs from `next` to the first instruction that is not on words alone, and gives where that one is. A fault gives
-/// where the run goes on after the instruction that made it.
+/// Runs from `next` to the first instruction this loop doesn't run, and gives where that one is. A fault gives where
+/// the run goes on after the instruction that made it.
 #[inline(never)]
 pub(super) fn run<const WINDOW: usize>(
     instructions: &[Instruction],
     mut next: *const Instruction,
     w: &mut [i64; WINDOW],
+    v: &mut [Mixed],
 ) -> (*const Instruction, Result<(), Fault>) {
     loop {
         // SAFETY: `check_targets` proved that no jump leaves the function and that its last instruction returns, and no
@@ -68,7 +72,53 @@ pub(super) fn run<const WINDOW: usize>(
                 }
             }};
         }
+        // Goes on past the instructions that answer what is no two `int`s.
+        macro_rules! answered {
+            ($operator:expr, $to:expr, $one:expr, $two:expr, $done:expr) => {{
+                let (one, two) = ($one, $two);
+                if answer(v, $operator, $to, one, two) {
+                    go!($done as usize);
+                }
+            }};
+        }
+        macro_rules! jump_ints {
+            ($operator:expr, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
+                if let Some(holds) = holds($operator, $one, $two) {
+                    let target = if holds { $yes } else { $no } as usize;
+                    // Only a loop jumps back.
+                    if target < here!() && ending::asked() {
+                        return (next, Err(Fault::Ended));
+                    }
+                    go!(target);
+                }
+            }};
+        }
         match *instruction {
+            Instruction::Box { to, from } if plain(v, to) => v[usize::from(to)] = Mixed::Int(*at(w, from)),
+            Instruction::Ints { operator, to, left, right, done } if plain(v, to) => {
+                answered!(operator, to, int_in(v, left), int_in(v, right), done);
+            }
+            Instruction::IntsImmediate { operator, to, left, right, done } if plain(v, to) => {
+                answered!(operator, to, int_in(v, left), Some(i64::from(right)), done);
+            }
+            Instruction::IntsWord { operator, to, left, right, done } if plain(v, to) => {
+                answered!(operator, to, int_in(v, left), Some(*at(w, right)), done);
+            }
+            Instruction::WordInts { operator, to, left, right, done } if plain(v, to) => {
+                answered!(operator, to, Some(*at(w, left)), int_in(v, right), done);
+            }
+            Instruction::IntsFrom { operator, to, left, right, done } if plain(v, to) => {
+                answered!(operator, to, Some(i64::from(left)), int_in(v, right), done);
+            }
+            Instruction::JumpIntsWord { operator, left, right, yes, to } => {
+                jump_ints!(operator, int_in(v, left), Some(*at(w, right)), yes, to);
+            }
+            Instruction::JumpInts { operator, left, right, yes, to } => {
+                jump_ints!(operator, int_in(v, left), int_in(v, right), yes, to);
+            }
+            Instruction::JumpIntsImmediate { operator, left, right, yes, to } => {
+                jump_ints!(operator, int_in(v, left), Some(i64::from(right)), yes, to);
+            }
             Instruction::Constant { to, word } => constant(w, to, word),
             Instruction::Copy { to, from } => copy(w, to, from),
             Instruction::Add { to, left, right } => divided!(add(w, to, left, right)),
@@ -128,6 +178,41 @@ pub(super) fn run<const WINDOW: usize>(
             _ => return (next.wrapping_sub(1), Ok(())),
         }
     }
+}
+
+/// The `int` a value of any type holds.
+#[inline(always)]
+pub(super) fn int_in(v: &[Mixed], register: Register) -> Option<i64> {
+    match v[usize::from(register)] {
+        Mixed::Int(held) => Some(held),
+        _ => None,
+    }
+}
+
+/// Writes what the operator gives two `int`s, and says whether it did.
+#[inline(always)]
+pub(super) fn answer(v: &mut [Mixed], operator: u8, to: Register, one: Option<i64>, two: Option<i64>) -> bool {
+    let (Some(one), Some(two)) = (one, two) else {
+        return false;
+    };
+    let Some(result) = of_ints(operator, one, two) else {
+        return false;
+    };
+    v[usize::from(to)] = result;
+
+    true
+}
+
+/// Whether the comparison holds of two `int`s, where both are.
+#[inline(always)]
+pub(super) fn holds(operator: u8, one: Option<i64>, two: Option<i64>) -> Option<bool> {
+    Some(matches!(of_ints(operator, one?, two?), Some(Mixed::Bool(true))))
+}
+
+/// Whether writing over the value runs nothing of the program, as dropping an object may.
+#[inline(always)]
+fn plain(v: &[Mixed], register: Register) -> bool {
+    matches!(v[usize::from(register)], Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_))
 }
 
 /// The word of a register, which the window holds.
