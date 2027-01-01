@@ -550,7 +550,11 @@ public enum State
 #[test]
 fn trace_prints_a_view_as_it_is_written_and_names_the_classes_the_code_mentions() {
     let project = shop();
-    write(project.path(), "app/Shop/Cart.sharp", "namespace App.Shop;\n\npublic class Cart {}\n");
+    write(
+        project.path(),
+        "app/Shop/Cart.sharp",
+        "namespace App.Shop;\n\npublic class Cart\n{\n    public int count() => 1;\n}\n",
+    );
     write(
         project.path(),
         "app/Pages/CartPage.sharphtml",
@@ -856,4 +860,92 @@ public class Fees
         shown.ends_with("App.Shop.Payments app/Shop/Payments.sharp\n void charge(int amount) -> StripePayments\n"),
         "{shown}"
     );
+}
+
+#[test]
+fn trace_prints_the_data_the_code_names_with_the_cases_of_an_enum() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Desk.sharp",
+        "namespace App.Shop;
+
+public class Desk
+{
+    public string serve(Order order, State state) => `${order.total} ${state.name}`;
+}
+",
+    );
+    write(
+        project.path(),
+        "app/Shop/Order.sharp",
+        "namespace App.Shop;
+
+public struct Order
+{
+    public Order(public int total { get; }, public string note { get; }) {}
+}
+",
+    );
+    write(
+        project.path(),
+        "app/Shop/State.sharp",
+        "namespace App.Shop;
+
+public enum State
+{
+    case Open;
+    case Paid;
+
+    public bool isOpen() => this == State.Open;
+}
+",
+    );
+    compile(project.path());
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Desk.serve"]));
+
+    assert!(shown.contains("5 public Order(public int total { get; }, public string note { get; }) {}\n"), "{shown}");
+    assert!(shown.ends_with("public enum State\n5 case Open;\n6 case Paid;\n"), "{shown}");
+}
+
+#[test]
+fn trace_prints_a_static_constructor_and_the_dispose_of_a_kept_service() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/StripePayments.sharp",
+        "namespace App.Shop;
+
+import Sharp.Disposable;
+
+public class StripePayments : Payments, Disposable
+{
+    private static int rate { get; set; } = 1;
+
+    static StripePayments()
+    {
+        StripePayments.rate = StripePayments.read();
+    }
+
+    public void charge(int amount) {}
+
+    public void dispose()
+    {
+        StripePayments.close();
+    }
+
+    private static int read() => 2;
+
+    private static void close() {}
+}
+",
+    );
+    compile(project.path());
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Checkout.pay"]));
+
+    assert!(shown.contains("9 static StripePayments()\n"), "{shown}");
+    assert!(shown.contains("21 private static int read() => 2;\n"), "{shown}");
+    assert!(shown.contains("23 private static void close() {}\n"), "{shown}");
 }

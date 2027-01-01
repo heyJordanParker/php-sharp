@@ -13,6 +13,7 @@ use mago_analyzer::artifacts::CallTarget;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::metadata::module::Lifetime;
 use mago_codex::metadata::module::ModuleKind;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
@@ -125,6 +126,8 @@ impl TraceCommand {
                 What::Member { class, member } => trace.member(class, member),
                 What::Callee(_) => {}
             }
+            trace.follow();
+            trace.data();
             trace.follow();
         }
         print!("{}", trace.written()?);
@@ -314,7 +317,8 @@ impl<'s> Trace<'s> {
         signatures.insert(start, named);
     }
 
-    /// Prints the line that declares `class` over its members, with its bindings, whose code runs when it is built.
+    /// Prints the line that declares `class` over its members, with its bindings, whose code runs when it is built, the
+    /// `dispose` that runs when a service a module keeps ends, and the constructor of its statics.
     fn head(&mut self, class: Word) {
         if !self.members.contains_key(&class) {
             self.classes.push(class);
@@ -322,7 +326,59 @@ impl<'s> Trace<'s> {
             for binding in bindings(self.server, class, |kind| kind != ModuleKind::Test) {
                 let (file, start, end) = (binding.span.file_id, binding.span.start.offset, binding.span.end.offset);
                 self.next.push_back(Piece { file, start, end });
+                if binding.lifetime != Lifetime::Transient {
+                    self.end(class);
+                }
             }
+            self.reach(class, word("#statics"));
+        }
+    }
+
+    /// Reaches the `dispose` of each class a module builds the service `service` from.
+    fn end(&mut self, service: Word) {
+        let codebase = self.server.codebase();
+        let dispose = word("dispose");
+        for class in bound(self.server, service, |kind| kind != ModuleKind::Test) {
+            if codebase.class_implements(class, word("Sharp\\Disposable"))
+                && let Some(owner) = codebase.get_declaring_method_class(class, dispose)
+            {
+                self.reach(owner, dispose);
+            }
+        }
+    }
+
+    /// Prints what the printed code only names and that holds data: the cases of an enum, and a class with no method
+    /// but its constructor.
+    fn data(&mut self) {
+        let mut named: Vec<&ClassLikeMetadata> =
+            self.mentioned
+                .iter()
+                .filter(|name| !self.members.contains_key(*name))
+                .filter_map(|name| self.class(*name))
+                .filter(|class| self.inside(class) && !self.is_view(class.span.file_id))
+                .filter(|class| !class.kind.is_interface() && !class.kind.is_trait())
+                .filter(|class| {
+                    class.kind.is_enum()
+                        || class.methods.iter().all(|method| {
+                            method.as_bytes() == b"__construct" || self.method(class.name, *method).is_none()
+                        })
+                })
+                .collect();
+        named.sort_unstable_by(|a, b| a.original_name.as_bytes().cmp(b.original_name.as_bytes()));
+        for class in named {
+            self.head(class.name);
+            self.reach(class.name, word("__construct"));
+            self.values(class);
+        }
+    }
+
+    /// Prints every property, constant and case `class` declares.
+    fn values(&mut self, class: &ClassLikeMetadata) {
+        for member in class.properties.keys().chain(class.constants.keys()) {
+            self.member(class.name, *member);
+        }
+        for case in class.enum_cases.values() {
+            self.print(class.name, case.span.start.offset, case.span.end.offset);
         }
     }
 
@@ -335,12 +391,7 @@ impl<'s> Trace<'s> {
         for method in &class.methods {
             self.reach(class.name, *method);
         }
-        for member in class.properties.keys().chain(class.constants.keys()) {
-            self.member(class.name, *member);
-        }
-        for case in class.enum_cases.values() {
-            self.print(class.name, case.span.start.offset, case.span.end.offset);
-        }
+        self.values(class);
     }
 
     /// Prints the piece of `class` at `start..end`. Gives whether it is new.
