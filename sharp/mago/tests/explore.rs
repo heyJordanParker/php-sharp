@@ -663,9 +663,23 @@ fn trace_takes_a_name_two_classes_have_from_the_namespace_of_the_other_names() {
 
     let beside = sharp(project.path(), &["trace", "Shelf.count", "Checkout.pay"]);
     let alone = sharp(project.path(), &["trace", "Shelf.count"]);
+    write(
+        project.path(),
+        "app/Depot/Crate.sharp",
+        "namespace App.Depot;\n\npublic class Crate\n{\n    public int count() => 2;\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Yard/Crate.sharp",
+        "namespace App.Yard;\n\npublic class Crate\n{\n    public int count() => 3;\n}\n",
+    );
+    let both = sharp(project.path(), &["trace", "Shelf", "Crate"]);
 
     assert!(beside.status.success(), "{}", printed(&beside));
     assert!(stdout(&beside).contains("=== app/Shop/Shelf.sharp ===\n"), "{}", printed(&beside));
     assert!(!stdout(&beside).contains("=== app/Depot/Shelf.sharp ===\n"), "{}", printed(&beside));
     assert!(String::from_utf8_lossy(&alone.stderr).contains("2 declarations end in"), "{}", printed(&alone));
+    assert!(!String::from_utf8_lossy(&alone.stderr).contains("The project starts at"), "{}", printed(&alone));
+    assert!(stdout(&both).contains("=== app/Depot/Shelf.sharp ===\n"), "{}", printed(&both));
+    assert!(stdout(&both).contains("=== app/Depot/Crate.sharp ===\n"), "{}", printed(&both));
 }
