@@ -202,6 +202,14 @@ pub(super) fn leave_out<'context>(
         builder.position_at_end(context.append_basic_block(given, "entry"));
         builder.build_return(Some(&pointer.const_null()))?;
     }
+    // No object of such a program is a key of a `WeakMap`, so none it frees tells one, and the runtime's own function
+    // that does has no caller.
+    if let Some(freed) = module.get_function("sharp_weak_freed").filter(|freed| freed.count_basic_blocks() == 0) {
+        freed.set_linkage(Linkage::Internal);
+        let builder = context.create_builder();
+        builder.position_at_end(context.append_basic_block(freed, "entry"));
+        builder.build_return(None)?;
+    }
     let [walked, kept] = ["uwtable", "disable-tail-calls"];
     for function in module.get_functions() {
         function.remove_enum_attribute(AttributeLoc::Function, Attribute::get_named_enum_kind_id(walked));
