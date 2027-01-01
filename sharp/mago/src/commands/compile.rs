@@ -225,6 +225,9 @@ const LAST_CLEAN: &str = "last-clean";
 /// The folder in `.sharp/` that the packages from npm are installed in.
 const NPM: &str = "npm";
 
+/// The folder in `.sharp/` that holds the programs compiled from the project.
+pub(crate) const NATIVE: &str = "native";
+
 /// How long a store keeps its place after a command last used it, as Cargo's `gc.auto` keeps what it can recreate
 /// locally for `max-src-age`, a month.
 const KEPT_UNUSED: Duration = Duration::from_hours(30 * 24);
@@ -3405,6 +3408,7 @@ fn compiled_unless_overtaken(
                     compiled_folder.join(WRITE_LOCK),
                     compiled_folder.join(SOURCES),
                     compiled_folder.join(NPM),
+                    compiled_folder.join(NATIVE),
                     compiled_folder.join(unit::GENERATIONS),
                     compiled_folder.join(sharp::OBJECTS),
                     compiled_folder.join(task::RECORDS),

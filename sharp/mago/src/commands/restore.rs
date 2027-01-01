@@ -55,6 +55,13 @@ impl Install {
         (folder.join("libmago_native.a"), folder.join("system"))
     }
 
+    /// The static library a native web program links.
+    #[cfg(feature = "native")]
+    #[must_use]
+    pub fn web_library(&self) -> PathBuf {
+        self.native().0.with_file_name("libsharp_web.a")
+    }
+
     /// The command that runs a program file on the install's engine host, which the caller gives the file and its arguments.
     pub fn program(&self) -> Command {
         let mut command = Command::new(&self.php_http);

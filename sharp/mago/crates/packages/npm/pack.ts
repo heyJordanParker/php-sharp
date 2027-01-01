@@ -123,6 +123,7 @@ export async function pack(project: Project, tags: Tag[], called: Called, runtim
       rolldownOptions: {
         input: { app: "sharp:app", ...(styles === undefined ? {} : { styles: sheet }) },
         output: {
+          hashCharacters: "base36",
           entryFileNames: "[name].js",
           chunkFileNames: ({ name }: { name: string }) => `${name.replace(/^_sharp_kit-/, "")}-[hash].js`,
           assetFileNames: (asset: { names: string[] }) => (asset.names.some((one) => /^styles\b.*\.css$/.test(one)) ? "app.css" : "[name]-[hash][extname]"),

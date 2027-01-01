@@ -59,7 +59,8 @@ pub struct BuildCommand {
     #[arg(skip)]
     pub keeps_server: bool,
 
-    /// Writes the project's one executable under `bin/` when the project is a console app.
+    /// Writes the project's one executable under `bin/` when the project has one: a console app, and a web app
+    /// with a page that runs in the browser.
     #[arg(skip = true)]
     pub writes_executable: bool,
 }
@@ -82,7 +83,11 @@ impl Default for BuildCommand {
 }
 
 impl BuildCommand {
-    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+    pub fn execute(
+        self,
+        #[cfg_attr(not(feature = "native"), allow(unused_mut))] mut configuration: Configuration,
+        color_choice: ColorChoice,
+    ) -> Result<CommandOutcome, Error> {
         if self.watch {
             return watch(&configuration, |_| {}, without_watch());
         }
@@ -94,16 +99,35 @@ impl BuildCommand {
         #[cfg(feature = "native")]
         let writes = self.writes_executable
             && whole_project
-            && crate::commands::native::is_console_project(&configuration.source.workspace);
+            && crate::commands::native::project_program(&configuration.source.workspace).is_some();
         #[cfg(not(feature = "native"))]
         let writes = false;
+        #[cfg(feature = "native")]
+        let pages = whole_project
+            && !self.hashes_tests
+            && crate::commands::browser::has_pages(&configuration.source.workspace);
+        #[cfg(feature = "native")]
+        if whole_project && let Err(message) = crate::commands::browser::declare(&configuration.source.workspace) {
+            eprintln!("error: {message}");
+
+            return Ok(ExitCode::FAILURE.into());
+        }
+        // The settings were read before the packages had a folder.
+        #[cfg(feature = "native")]
+        if !configuration.source.includes.iter().any(|folder| folder == "vendor")
+            && configuration.source.workspace.join("vendor/npm").is_dir()
+        {
+            configuration.source.includes.insert(0, "vendor".to_owned());
+        }
+        #[cfg(not(feature = "native"))]
+        let pages = false;
         let analyze = AnalyzeCommand {
             path: path.clone(),
             staged: self.staged,
             stdin_input,
             keeps_hosts_run: true,
             hashes_tests: self.hashes_tests,
-            keeps_server: self.keeps_server || writes,
+            keeps_server: self.keeps_server || writes || pages,
             reporting: reporting.clone(),
             ..AnalyzeCommand::default()
         };
@@ -136,6 +160,19 @@ impl BuildCommand {
             GuardCommand { path, stdin_input, reporting, ends_without_rules: true, files, ..GuardCommand::default() };
         let mut outcome = guard.execute(configuration.clone(), color_choice)?;
         outcome.carries.tests = tests;
+        #[cfg(feature = "native")]
+        if outcome.exit_code == ExitCode::SUCCESS && pages {
+            // This machine serves each file as it is, which saves the time it takes to pack it.
+            let packs = configuration.publishing;
+            let server = server.map(|kept| kept.0);
+            outcome.exit_code =
+                crate::commands::browser::write(server, packs, configuration.clone(), color_choice)?;
+            if outcome.exit_code == ExitCode::SUCCESS && writes {
+                outcome.exit_code = write_executable(None, configuration, color_choice)?;
+            }
+
+            return Ok(outcome);
+        }
         if outcome.exit_code == ExitCode::SUCCESS && !writes {
             outcome.carries.server = server;
         } else if outcome.exit_code == ExitCode::SUCCESS {
@@ -175,7 +212,7 @@ pub(crate) fn without_watch() -> Vec<OsString> {
     std::env::args_os().skip(1).filter(|argument| argument != "--watch").collect()
 }
 
-/// Compiles the console project into its one executable, from the analysis this build holds.
+/// Compiles the project into its one executable, from the analysis this build holds.
 #[cfg(feature = "native")]
 fn write_executable(
     server: Option<mago_server::Server>,

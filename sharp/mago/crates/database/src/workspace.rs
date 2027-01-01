@@ -44,6 +44,8 @@ pub struct Settings {
     pub files: Vec<PathBuf>,
     /// The names of the packages that run in the browser: those from npm, and the folders that hold a `package.json`.
     pub npm: Vec<String>,
+    /// The folders among them, as the `sharp.toml` writes each.
+    pub npm_folders: Vec<String>,
 }
 
 impl Settings {
@@ -157,17 +159,17 @@ pub fn settings(folder: &Path) -> Result<Option<Settings>, String> {
         files.push(path);
     }
 
-    let npm = take_npm(folder, &mut table)?;
+    let (npm, npm_folders) = take_npm(folder, &mut table)?;
 
-    Ok(Some(Settings { table, files, npm }))
+    Ok(Some(Settings { table, files, npm, npm_folders }))
 }
 
-/// Takes the packages that run in the browser out of the dependencies, and gives their names.
-fn take_npm(folder: &Path, table: &mut Table) -> Result<Vec<String>, String> {
+/// Takes the packages that run in the browser out of the dependencies, and gives their names and the folders among them.
+fn take_npm(folder: &Path, table: &mut Table) -> Result<(Vec<String>, Vec<String>), String> {
     let Some(Value::Table(dependencies)) = table.get_mut("dependencies") else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
-    let mut names = Vec::new();
+    let (mut names, mut folders) = (Vec::new(), Vec::new());
     for (name, entry) in &*dependencies {
         let Some(entry) = entry.as_table() else {
             continue;
@@ -182,12 +184,13 @@ fn take_npm(folder: &Path, table: &mut Table) -> Result<Vec<String>, String> {
             let holds = |file: &str| own.join(file).is_file();
             if holds("package.json") && !holds(FILE) && !holds("composer.json") {
                 names.push(name.clone());
+                folders.push(path.to_owned());
             }
         }
     }
     dependencies.retain(|name, _| !names.iter().any(|taken| taken == name));
 
-    Ok(names)
+    Ok((names, folders))
 }
 
 /// The keys a file sets, each by its path: one per entry of a table, as `tasks.seed` or

@@ -31,6 +31,8 @@ pub mod machine;
 pub mod members;
 pub mod r#move;
 #[cfg(feature = "native")]
+mod browser;
+#[cfg(feature = "native")]
 pub mod native;
 mod outcome;
 pub mod outline;

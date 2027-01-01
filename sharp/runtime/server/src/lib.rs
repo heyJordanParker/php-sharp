@@ -1649,23 +1649,83 @@ fn content_type(file: &Path) -> Option<&'static str> {
     })
 }
 
-/// A file's header lines, its type and modified time, and its bytes. None when the file can't be read, which the front
-/// controller then answers.
-fn file_parts(file: &Path, content_type: &str) -> Option<(String, Vec<u8>)> {
-    let mut handle = std::fs::File::open(file).ok()?;
-    let modified = handle.metadata().and_then(|metadata| metadata.modified()).ok()?;
-    let mut bytes = Vec::new();
-    handle.read_to_end(&mut bytes).ok()?;
-    let modified = modified.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    Some((format!("content-type: {content_type}\nlast-modified: {}", http_date(modified)), bytes))
+/// What a request says of the file it asks for.
+#[derive(Default)]
+struct Asked {
+    /// It takes the file as Brotli packs it.
+    packed: bool,
+    /// When the file it holds was modified, as the response with that file said.
+    since: Option<String>,
 }
 
-/// A file's HTTP/1.1 response: 200 with its type, length and modified time, and its bytes unless `request` is a HEAD.
-/// None when the file can't be read, which the front controller then answers.
-fn file_response(file: &Path, content_type: &str, request: &Head, head_only: bool) -> Option<Vec<u8>> {
-    let (headers, bytes) = file_parts(file, content_type)?;
+impl Asked {
+    fn of<'field>(fields: impl Iterator<Item = (&'field [u8], &'field [u8])>) -> Self {
+        let mut asked = Self::default();
+        for (name, value) in fields {
+            if name.eq_ignore_ascii_case(b"accept-encoding") {
+                asked.packed |= has_token(value, b"br");
+            } else if name.eq_ignore_ascii_case(b"if-modified-since") {
+                asked.since = std::str::from_utf8(value).ok().map(str::to_owned);
+            }
+        }
+        asked
+    }
+}
+
+/// How long a browser keeps a file of the folder the build writes for it, `public/_sharp/`: for good where its name
+/// holds a hash of its contents, and otherwise until it asks again. None for a file of the app's own.
+fn kept(file: &Path) -> Option<&'static str> {
+    let name = file.file_stem()?.to_str()?;
+    file.parent()?.ends_with("_sharp").then_some(match name.rsplit_once('-') {
+        Some((_, hash)) if hash.len() == 8 => "public, max-age=31536000, immutable",
+        _ => "no-cache",
+    })
+}
+
+/// The answer to a request for the file: its status, its header lines and its bytes, which are none where the browser
+/// has the file already. None when the file can't be read, which the front controller then answers.
+fn file_parts(file: &Path, content_type: &str, asked: &Asked) -> Option<(StatusCode, String, Vec<u8>)> {
+    let mut packed = file.as_os_str().to_owned();
+    packed.push(".br");
+    let packed = std::fs::File::open(packed).ok();
+    let varies = packed.is_some();
+    let (mut handle, packed) = match packed {
+        Some(packed) if asked.packed => (packed, true),
+        _ => (std::fs::File::open(file).ok()?, false),
+    };
+    let modified = handle.metadata().and_then(|metadata| metadata.modified()).ok()?;
+    let modified = http_date(modified.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs()));
+    let mut headers = format!("content-type: {content_type}\nlast-modified: {modified}");
+    if let Some(kept) = kept(file) {
+        headers = format!("{headers}\ncache-control: {kept}");
+    }
+    if varies {
+        headers.push_str("\nvary: accept-encoding");
+    }
+    if asked.since.as_ref() == Some(&modified) {
+        return Some((StatusCode::NOT_MODIFIED, headers, Vec::new()));
+    }
+    if packed {
+        headers.push_str("\ncontent-encoding: br");
+    }
+    let mut bytes = Vec::new();
+    handle.read_to_end(&mut bytes).ok()?;
+    Some((StatusCode::OK, headers, bytes))
+}
+
+/// A file's HTTP/1.1 response, with its bytes unless `request` is a HEAD. None when the file can't be read, which the
+/// front controller then answers.
+fn file_response(
+    file: &Path,
+    content_type: &str,
+    asked: &Asked,
+    request: &Head,
+    head_only: bool,
+) -> Option<Vec<u8>> {
+    let (status, headers, bytes) = file_parts(file, content_type, asked)?;
     let mut writing = Writing::new(request.old, head_only, request.keep_alive);
-    head(&mut writing, StatusCode::OK, headers.as_bytes(), Framing::Length(bytes.len()));
+    let framing = if bodiless(status) { Framing::None } else { Framing::Length(bytes.len()) };
+    head(&mut writing, status, headers.as_bytes(), framing);
     if !head_only {
         writing.out.extend_from_slice(&bytes);
     }
@@ -2112,8 +2172,11 @@ async fn connection(
         }
         let file =
             if method == b"GET" || method == b"HEAD" { file_of(origin(&buffer[head.target.clone()])) } else { None };
-        let response =
-            file.and_then(|(file, content_type)| file_response(&file, content_type, &head, method == b"HEAD"));
+        let response = file.and_then(|(file, content_type)| {
+            let fields = head.fields.iter().map(|(name, value)| (&buffer[name.clone()], &buffer[value.clone()]));
+
+            file_response(&file, content_type, &Asked::of(fields), &head, method == b"HEAD")
+        });
         let keep_alive = match response {
             Some(response) => {
                 write_all(&transport, &response).await?;
@@ -2431,9 +2494,12 @@ async fn http2_stream(
     let authority = parts.uri.authority().map(|authority| authority.as_str().as_bytes());
     let head_only = method == b"HEAD";
     let file = if method == b"GET" || head_only { file_of(origin(target)) } else { None };
-    if let Some((headers, contents)) = file.and_then(|(file, content_type)| file_parts(&file, content_type)) {
-        let head = http2_head(StatusCode::OK, headers.as_bytes(), Some(contents.len()));
-        if let (Ok(mut stream), false) = (response.send_response(head, head_only), head_only) {
+    let asked = || Asked::of(parts.headers.iter().map(|(name, value)| (name.as_str().as_bytes(), value.as_bytes())));
+    let answer = file.and_then(|(file, content_type)| file_parts(&file, content_type, &asked()));
+    if let Some((status, headers, contents)) = answer {
+        let ends = head_only || bodiless(status);
+        let head = http2_head(status, headers.as_bytes(), (!bodiless(status)).then_some(contents.len()));
+        if let (Ok(mut stream), false) = (response.send_response(head, ends), ends) {
             let _ = stream.send_data(Bytes::from(contents), true);
         }
         return;

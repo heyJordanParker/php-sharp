@@ -85,6 +85,15 @@ export class Project {
     }
   }
 
+  /** What every step here rests on: the packages with their versions, and the files of the app's own folders. */
+  state(): string[] {
+    const files = ["sharp.toml", "bun.lock"].map((name) => path.join(this.folder, name));
+    return [
+      ...files.map((file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "")),
+      ...this.packages.filter((one) => one.own).flatMap((one) => stamps(one.folder)),
+    ];
+  }
+
   /** The app's own stylesheet. */
   styles(): string | undefined {
     const file = path.join(this.folder, "app/Web.css");
@@ -161,6 +170,16 @@ export class Project {
     if (!index) throw new Mistake(`\`${full}\` is in no file of ${path.relative(this.folder, one.folder)}/.`);
     return { full, short, from: path.join(one.folder, index), exported: rest[0], package: one };
   }
+}
+
+/** Each file under the folder with its size and when it was written. */
+export function stamps(folder: string): string[] {
+  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(folder, entry.name);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : stamps(file);
+    const { size, mtimeMs } = fs.statSync(file);
+    return [`${file} ${size} ${mtimeMs}`];
+  });
 }
 
 /** The text of a file that `open` at `at` starts, with the matching end, which strings don't hide. */

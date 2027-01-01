@@ -67,11 +67,17 @@ fn watch(
     Ok(start_watcher(handler, paths, move |path: &Path, folder: bool| !folder || walked(&excluded, path))?)
 }
 
-/// Whether the watch reads the folder at `path`: every one but the compiled folder, `.git`, and those the project's
-/// sources leave out.
+/// The folders a build writes or an install fills, by how their paths end, so a change there starts no build.
+const WRITTEN: [&str; 5] = [unit::COMPILED_FOLDER, ".git", "public/_sharp", "vendor/npm", "node_modules"];
+
+/// Whether the watch reads the folder at `path`: every one but those a build writes and those the project's sources
+/// leave out.
 fn walked(excluded: &ExcludedFolders, path: &Path) -> bool {
-    !(path.ends_with(unit::COMPILED_FOLDER) || path.ends_with(".git") || excluded.contains(path))
+    !(WRITTEN.iter().any(|written| path.ends_with(written)) || excluded.contains(path))
 }
+
+/// The environment variable of a build that a watch started, which has the page load again after the next one.
+pub(crate) const WATCH: &str = "SHARP_WATCH";
 
 /// What starts the next build: a change to a path the last build read, or a new source file.
 pub(crate) struct Changes {
@@ -119,7 +125,7 @@ impl Changes {
         configuration: &Configuration,
         set_up: fn(&mut Configuration),
         command: Vec<OsString>,
-        also: &[&str],
+        also: &[String],
     ) -> Result<Self, Error> {
         let mut configuration = configuration.clone();
         set_up(&mut configuration);
@@ -194,7 +200,7 @@ impl Changes {
         let sharp = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sharp"));
         let run = |error| DatabaseError::io(IOAction::ReadFile, &sharp, error);
         let mut command = Command::new(&sharp);
-        command.args(&self.command);
+        command.args(&self.command).env(WATCH, "1");
         let status = ForegroundProcess::spawn(&mut command).map_err(run)?.wait();
 
         Ok(status.map_err(run)?.success())
@@ -397,6 +403,9 @@ impl Changes {
             .iter()
             .find(|path| {
                 !path.starts_with(&compiled)
+                    && !path.strip_prefix(&self.root).is_ok_and(|inside| {
+                        inside.ancestors().any(|folder| WRITTEN.iter().any(|written| folder.ends_with(written)))
+                    })
                     && !self.copies.iter().any(|copy| path.starts_with(copy))
                     && (self.read.contains(*path)
                         || self.also.iter().any(|folder| path.starts_with(folder))

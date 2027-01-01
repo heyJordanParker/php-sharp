@@ -26,7 +26,7 @@ use crate::error::Error;
 mod routes;
 
 /// The first line of a page that runs in the browser.
-const RENDER_MODE: &[u8] = b"@rendermode InteractiveWebAssembly";
+pub(crate) const RENDER_MODE: &[u8] = b"@rendermode InteractiveWebAssembly";
 
 /// The file of the class whose `main` starts the program of the pages.
 const PROGRAM: &str = "app/PageProgram.sharp";

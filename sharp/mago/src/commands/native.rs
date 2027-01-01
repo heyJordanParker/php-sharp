@@ -39,6 +39,11 @@ use mago_syntax::cst::Node;
 use mago_syntax::cst::Property;
 use mago_syntax::parser::parse_file;
 
+use sha2::Digest;
+use sha2::Sha256;
+
+use crate::commands::browser::has_pages;
+use crate::commands::compile::NATIVE;
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
 use crate::commands::page::draw_views;
@@ -91,6 +96,10 @@ pub struct NativeCommand {
     /// Writes the program of the extension host whose file this is, which takes the host's name and file.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["program", "tests"])]
     pub host: Option<String>,
+
+    /// Where the hash of all the executable was written from stands, which leaves it as it is where that is the same.
+    #[arg(skip)]
+    pub record: Option<PathBuf>,
 }
 
 impl NativeCommand {
@@ -118,6 +127,16 @@ impl NativeCommand {
         };
         if self.browser {
             self.program = Some(draw_views(&mut server, self.sources.as_deref())?);
+        }
+        let record = self.record.take().map(|record| (record, inputs(server.database(), &self.runtime, &configuration)));
+        if let Some((record, inputs)) = &record {
+            if self.executable.is_file() && std::fs::read(record).is_ok_and(|held| held == *inputs) {
+                server.leak();
+
+                return Ok(ExitCode::SUCCESS);
+            }
+            // A compile that fails leaves no record, so the next one runs.
+            std::fs::remove_file(record).ok();
         }
         compile_library(server.database_mut(), self.tests, self.host.is_some(), self.browser);
         let database = server.database();
@@ -308,7 +327,16 @@ impl NativeCommand {
         let linked = written
             .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));
 
-        Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
+        if let Err(message) = linked {
+            return Ok(refuse(&message));
+        }
+        if let Some((record, inputs)) = record {
+            // With no record the next build compiles again, which costs time alone.
+            let folder = record.parent().map_or(Ok(()), std::fs::create_dir_all);
+            folder.and_then(|()| std::fs::write(&record, inputs)).ok();
+        }
+
+        Ok(ExitCode::SUCCESS)
     }
 }
 
@@ -325,6 +353,19 @@ pub(crate) fn is_console_project(root: &Path) -> bool {
     root.join("app/Commands.sharp").is_file() && !root.join("app/Web.sharp").is_file()
 }
 
+/// The file whose class the project's one executable runs, or none for a project that has none: a console app's
+/// `app/Commands.sharp`, and the `app/Web.sharp` of a web app with a page that runs in the browser.
+pub(crate) fn project_program(root: &Path) -> Option<&'static str> {
+    if is_console_project(root) {
+        return Some("app/Commands.sharp");
+    }
+
+    (root.join(WEB).is_file() && has_pages(root)).then_some(WEB)
+}
+
+/// The file of the class that answers each request of a web app.
+const WEB: &str = "app/Web.sharp";
+
 /// The project's one executable for this machine, `bin/<platform>/<name>` in the project's folder, named after the project.
 pub(crate) fn project_executable(root: &Path) -> PathBuf {
     let named = project_name(root).unwrap_or_default();
@@ -336,7 +377,7 @@ pub(crate) fn project_executable(root: &Path) -> PathBuf {
     root.join("bin").join(bin_platform()).join(name)
 }
 
-/// Compiles the console project at `root` from `server`, the analysis the build that just ran holds, into its one
+/// Compiles the project at `root` from `server`, the analysis the build that just ran holds, into its one
 /// executable, and says where it is and how big.
 pub(crate) fn write_project_executable(
     install: &Install,
@@ -347,7 +388,8 @@ pub(crate) fn write_project_executable(
 ) -> Result<ExitCode, Error> {
     let executable = project_executable(root);
     let publishing = configuration.publishing;
-    let code = compile_into(install, root, &executable, "app/Commands.sharp", server, configuration, color_choice)?;
+    let program = project_program(root).unwrap_or("app/Commands.sharp");
+    let code = compile_into(install, root, &executable, program, server, configuration, color_choice)?;
     if code != ExitCode::SUCCESS {
         return Ok(code);
     }
@@ -412,6 +454,7 @@ pub(crate) fn compile_into(
     color_choice: ColorChoice,
 ) -> Result<ExitCode, Error> {
     let (runtime, system) = install.native();
+    let runtime = if file == WEB { install.web_library() } else { runtime };
     for held in [&runtime, &system] {
         if !held.exists() {
             eprintln!("error: {} is missing, so this install can't build a program.", held.display());
@@ -438,9 +481,41 @@ pub(crate) fn compile_into(
         program: Some(program.to_string_lossy().into_owned()),
         tests: false,
         host: None,
+        record: Some(record(root, executable)),
     };
 
     compile.execute_from(server, configuration, color_choice)
+}
+
+/// The file that holds the hash of what the executable of the project at `root` was written from.
+pub(crate) fn record(root: &Path, executable: &Path) -> PathBuf {
+    let mut name = executable.file_name().unwrap_or_default().to_owned();
+    name.push(".inputs");
+
+    root.join(".sharp").join(NATIVE).join(name)
+}
+
+/// The hash of all that a program is written from: each file of the database, the server's settings, the runtime it
+/// links, and this `sharp`.
+fn inputs(database: &Database<'_>, runtime: &Path, configuration: &Configuration) -> Vec<u8> {
+    let mut files: Vec<_> = database.files().collect();
+    files.sort_by(|left, right| left.name.cmp(&right.name));
+    let mut hasher = Sha256::new();
+    for file in &files {
+        hasher.update(&file.name);
+        hasher.update([0]);
+        hasher.update(file.contents().len().to_le_bytes());
+        hasher.update(file.contents());
+    }
+    hasher.update(serde_json::to_vec(&configuration.server).unwrap_or_default());
+    let sharp = std::env::current_exe().unwrap_or_default();
+    for path in [runtime, sharp.as_path()] {
+        let modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
+        let since = modified.and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok());
+        hasher.update(since.unwrap_or_default().as_nanos().to_le_bytes());
+    }
+
+    hasher.finalize().to_vec()
 }
 
 /// Whether a file of the project or of its packages names one of `functions`, as code or in a string.

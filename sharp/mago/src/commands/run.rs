@@ -97,12 +97,28 @@ impl App {
         }
     }
 
+    /// The executable that is the web app, where a page of it runs in the browser, and none for any other app.
+    fn executable(&self) -> Option<PathBuf> {
+        #[cfg(feature = "native")]
+        if matches!(self.program, Program::Web) && native::project_program(&self.root).is_some() {
+            return Some(native::project_executable(&self.root));
+        }
+
+        None
+    }
+
     /// The command that starts the app, in the project's folder.
     pub fn command(&self) -> Command {
         let mut command = match &self.program {
             Program::Web => {
-                let mut command = Command::new(&self.install.php_http);
-                command.arg(self.root.join("app/Web.sharp"));
+                let mut command = match self.executable() {
+                    Some(executable) => Command::new(executable),
+                    None => {
+                        let mut command = Command::new(&self.install.php_http);
+                        command.arg(self.root.join("app/Web.sharp"));
+                        command
+                    }
+                };
                 if let Some(listen) = &self.listen {
                     command.args(["--listen", listen]);
                 }
@@ -294,7 +310,8 @@ impl RunCommand {
             return native_run(&app, file, arguments, !self.no_build, configuration, color_choice);
         }
         if !self.no_build {
-            let outcome = BuildCommand::default().execute(configuration, color_choice)?;
+            let writes_executable = app.executable().is_some();
+            let outcome = BuildCommand { writes_executable, ..BuildCommand::default() }.execute(configuration, color_choice)?;
             if outcome.exit_code != ExitCode::SUCCESS {
                 return Ok(outcome.exit_code);
             }
