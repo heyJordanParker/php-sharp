@@ -5,14 +5,16 @@ use std::ffi::c_void;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
-use super::reflection_class::passed;
-use super::reflection_class::taken;
-use super::reflection_class::text;
+use super::described;
+use super::reflection::passed;
+use super::reflection::taken;
+use super::reflection::text;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
+use crate::throw::throwing;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Table;
@@ -37,13 +39,27 @@ const TARGETS: [(&[u8], i64, &str); 7] = [
     (b"global", 64, "constant"),
 ];
 
-/// The arguments the declared function of the name builds.
-fn built(function: &[u8]) -> Array {
-    // SAFETY: the function gives one holder.
-    match unsafe { names::call_function(function, &[]).take() } {
+/// What gives an attribute's arguments.
+#[derive(Clone)]
+enum Arguments {
+    /// A declared function of the name builds them.
+    Built(Vec<u8>),
+    /// The words a description of the attribute holds.
+    Told(Vec<u8>),
+}
+
+/// The arguments of the attribute, or none where PHP throws for one, which this then has.
+fn built(arguments: &Arguments) -> Option<Array> {
+    let built = match arguments {
+        // SAFETY: the function gives one holder.
+        Arguments::Built(function) => unsafe { names::call_function(function, &[]).take() },
+        Arguments::Told(words) => described::value(words)?,
+    };
+
+    Some(match built {
         Mixed::Array(array) => array,
         _ => Array::list([]),
-    }
+    })
 }
 
 /// One attribute, as one declaration writes it.
@@ -81,19 +97,29 @@ pub fn declare_attribute(class: &[u8], kind: &[u8], member: &[u8], index: i64, a
     ROWS.write().unwrap_or_else(PoisonError::into_inner).push(row);
 }
 
-/// The attributes written on the place, each with the function that builds its arguments.
-fn written(place: &Place) -> Vec<(Vec<u8>, Vec<u8>)> {
+/// The attributes written on the place, each with what gives its arguments: those a text declares, or else `told`, which
+/// a description holds.
+fn written(place: &Place, told: &[described::Attribute]) -> Vec<(Vec<u8>, Arguments)> {
     let rows = ROWS.read().unwrap_or_else(PoisonError::into_inner);
     let found = rows.iter().filter(|row| row.place == *place);
+    let found: Vec<_> = found.map(|row| (row.attribute.clone(), Arguments::Built(row.arguments.clone()))).collect();
+    if !found.is_empty() {
+        return found;
+    }
 
-    found.map(|row| (row.attribute.clone(), row.arguments.clone())).collect()
+    told.iter().map(|held| (held.name.clone(), Arguments::Told(held.arguments.clone()))).collect()
+}
+
+/// Whether one of the attributes is PHP's `Deprecated`.
+pub(super) fn deprecates(attributes: &[described::Attribute]) -> bool {
+    attributes.iter().any(|held| held.name.eq_ignore_ascii_case(b"Deprecated"))
 }
 
 struct Described {
     name: Vec<u8>,
     target: usize,
     repeated: bool,
-    arguments: Vec<u8>,
+    arguments: Arguments,
 }
 
 static TABLE: Table = Table::built_in::<Described>();
@@ -112,8 +138,13 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
     statics: &[],
 };
 
-/// What `getAttributes` answers for a declaration, with the name and the flags the call passes.
-pub(super) fn listed(class: &[u8], kind: &[u8], member: &[u8], values: &[Mixed]) -> Words {
+/// What `getAttributes` answers for a declaration, with the name and the flags the call passes. The place is its class,
+/// its kind, its name, and its position where it is a parameter.
+pub(super) fn listed(
+    (class, kind, member, index): (&[u8], &[u8], &[u8], i64),
+    told: &[described::Attribute],
+    values: &[Mixed],
+) -> Words {
     let wanted = match values.first() {
         None | Some(Mixed::Null) => None,
         Some(name) => Some(crate::mixed::text_of(name, &mut |_| {}).to_vec()),
@@ -136,7 +167,7 @@ pub(super) fn listed(class: &[u8], kind: &[u8], member: &[u8], values: &[Mixed])
     };
 
     let target = TARGETS.iter().position(|(held, ..)| *held == kind).unwrap_or(0);
-    let all = written(&Place::new(class, kind, member, 0));
+    let all = written(&Place::new(class, kind, member, index), told);
     let kept = all.iter().filter(|(name, _)| match (&above, &wanted) {
         (Some(above), _) => name.eq_ignore_ascii_case(above) || names::is_below(name, above),
         (None, Some(wanted)) => name.eq_ignore_ascii_case(wanted),
@@ -183,7 +214,9 @@ unsafe extern "C" fn get_name(_: *const c_void, arguments: *const Words, count: 
 
 unsafe extern "C" fn get_arguments(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
-    method(unsafe { passed(arguments, count) }, |held| Words::new(Mixed::Array(built(&held.arguments))))
+    method(unsafe { passed(arguments, count) }, |held| {
+        built(&held.arguments).map_or_else(Words::default, |built| Words::new(Mixed::Array(built)))
+    })
 }
 
 unsafe extern "C" fn get_target(_: *const c_void, arguments: *const Words, count: usize) -> Words {
@@ -198,9 +231,11 @@ unsafe extern "C" fn is_repeated(_: *const c_void, arguments: *const Words, coun
 
 /// The flags the attribute class's own `#[Attribute]` takes, or none where it has none.
 fn flags_of(class: &[u8]) -> Option<i64> {
-    let all = written(&Place::new(class, b"class", b"", 0));
+    let described = described::of(class);
+    let told = described.as_ref().map_or(&[][..], |held| &held.attributes);
+    let all = written(&Place::new(class, b"class", b"", 0), told);
     let (_, arguments) = all.iter().find(|(name, _)| name.eq_ignore_ascii_case(b"Attribute"))?;
-    let built = built(arguments);
+    let built = built(arguments)?;
     let first = built.get(&Key::Word(0)).or_else(|| built.get(&Key::Text(Text::new(b"flags".to_vec()))));
 
     Some(match first {
@@ -224,6 +259,9 @@ unsafe extern "C" fn new_instance(_: *const c_void, arguments: *const Words, cou
             return refused(b"error", &format!("Attribute class \"{name}\" not found"));
         };
         let Some(flags) = flags_of(&class) else {
+            if throwing() {
+                return Words::default();
+            }
             return refused(b"error", &format!("Attempting to use non-attribute class \"{name}\" as attribute"));
         };
         let (_, flag, word) = TARGETS[held.target];
@@ -236,12 +274,10 @@ unsafe extern "C" fn new_instance(_: *const c_void, arguments: *const Words, cou
         if held.repeated && flags & IS_REPEATABLE == 0 {
             return refused(b"error", &format!("Attribute \"{name}\" must not be repeated"));
         }
-        let built = built(&held.arguments);
-        if built.iter().any(|(key, _)| matches!(key, Key::Text(_))) {
-            return refused(b"error", "A named argument of an attribute is not read yet");
-        }
-        let passed: Vec<Words> = built.iter().map(|(_, value)| Words::new(value)).collect();
+        let Some(built) = built(&held.arguments) else {
+            return Words::default();
+        };
 
-        names::new(&class, &passed)
+        Words::new(names::invoke_new_spread(&class, &built))
     })
 }

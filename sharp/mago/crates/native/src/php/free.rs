@@ -29,9 +29,9 @@ use crate::mir;
 /// A function a file declares, and the class that stands for its file's top, whose text it reads names in.
 #[derive(Clone, Copy)]
 pub(super) struct Free<'program> {
-    full: &'program [u8],
-    class: usize,
-    function: &'program Function<'program>,
+    pub(super) full: &'program [u8],
+    pub(super) class: usize,
+    pub(super) function: &'program Function<'program>,
 }
 
 /// Adds the functions the statements declare, those a condition guards too, and the class that stands for the file.
@@ -63,6 +63,8 @@ pub(super) fn find_functions<'program>(
         parent: None,
         enumeration: None,
         traits: Vec::new(),
+        written: None,
+        attributes: &[],
     });
     found.extend(declared.into_iter().map(|function| {
         let full = unit.names.resolve(&function.name).unwrap_or(function.name.value);
@@ -385,6 +387,7 @@ impl<'program> Front<'program> {
             restricted: Vec::new(),
             signatures,
             uses: Vec::new(),
+            described: Vec::new(),
         }))
     }
 }

@@ -42,9 +42,12 @@ use crate::classes::overloaded;
 use crate::classes::recursive_iterator;
 use crate::classes::reflection_attribute;
 use crate::classes::reflection_class;
+use crate::classes::reflection_constant;
 use crate::classes::reflection_function;
 use crate::classes::reflection_method;
+use crate::classes::reflection_parameter;
 use crate::classes::reflection_property;
+use crate::classes::reflection_type;
 use crate::classes::sensitive_parameter_value;
 use crate::classes::std_class;
 use crate::classes::weak_map;
@@ -630,12 +633,26 @@ fn declare_built_ins(names: &mut Names) {
     names.declare_built_in(&reflection_attribute::CLASS);
     names.declare_built_in(&reflection_class::CLASS);
     names.declare_built_in(&reflection_class::OBJECT_CLASS);
-    names.classes.entry(folded(reflection_class::OBJECT_CLASS.name)).or_default().parent =
-        folded(reflection_class::CLASS.name);
+    names.declare_built_in(&reflection_class::ENUM_CLASS);
+    names.inherit(reflection_class::OBJECT_CLASS.name, reflection_class::CLASS.name);
+    names.inherit(reflection_class::ENUM_CLASS.name, reflection_class::CLASS.name);
+    names.declare_built_in(&reflection_constant::CLASS);
+    names.declare_built_in(&reflection_constant::UNIT_CLASS);
+    names.declare_built_in(&reflection_constant::BACKED_CLASS);
+    names.inherit(reflection_constant::UNIT_CLASS.name, reflection_constant::CLASS.name);
+    names.inherit(reflection_constant::BACKED_CLASS.name, reflection_constant::UNIT_CLASS.name);
+    names.declare_built_in(&reflection_parameter::CLASS);
+    names.classes.entry(folded(b"ReflectionType")).or_default().name = b"ReflectionType".to_vec();
+    for class in [&reflection_type::CLASS, &reflection_type::UNION_CLASS, &reflection_type::INTERSECTION_CLASS] {
+        names.declare_built_in(class);
+        names.inherit(class.name, b"ReflectionType");
+    }
+    names.declare_built_in(&reflection_function::ABSTRACT_CLASS);
     names.declare_built_in(&sensitive_parameter_value::CLASS);
     names.declare_built_in(&hash_context::CLASS);
     names.declare_built_in(&curl::CLASS);
     names.declare_built_in(&reflection_function::CLASS);
+    names.inherit(reflection_function::CLASS.name, reflection_function::ABSTRACT_CLASS.name);
     names.declare_built_in(&reflection_property::CLASS);
     let walked: [(&BuiltIn, &[u8]); 2] =
         [(&array_object::OBJECT_CLASS, b"IteratorAggregate"), (&array_object::ITERATOR_CLASS, b"Iterator")];
@@ -750,6 +767,7 @@ fn declare_built_ins(names: &mut Names) {
         names.declare_built_in_method(linked_list::QUEUE_CLASS.name, name, call, true);
     }
     names.declare_built_in(&reflection_method::CLASS);
+    names.inherit(reflection_method::CLASS.name, reflection_function::ABSTRACT_CLASS.name);
     names.declare_built_in(&fiber::CLASS);
     names.declare_built_in(&weak_map::CLASS);
     names.declare_built_in(&weak_reference::CLASS);
@@ -1353,6 +1371,9 @@ pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
     let class = names.classes.get(names.tables.get(&table(object))?)?;
     // A parent's private property of the name stands before the class's own.
     let Some(field) = class.fields.iter().rev().find(|field| field.name == name) else {
+        if let Some(value) = crate::classes::reflection::property(reference, name) {
+            return Some(value);
+        }
         let (hook, held) = (class.hook(name, "get")?, class.name.clone());
         let object = Mixed::Object(reference.clone());
         drop(names);
@@ -1376,6 +1397,45 @@ pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
     }
 
     Some(read(field.read, object))
+}
+
+/// The value the object holds for the property, which no hook of it changes.
+pub(crate) fn raw_value(object: &Reference, name: &[u8]) -> Option<Mixed> {
+    let names = known();
+    if let Some((_, class)) = names.interpreted_class(object) {
+        return object.field(class.slots.iter().rposition(|slot| slot.name == name)?);
+    }
+    let found = names.tables.get(&table(object.object())).and_then(|class| names.classes.get(class));
+    let read = found.and_then(|class| class.fields.iter().rev().find(|field| field.name == name)).map(|held| held.read);
+    drop(names);
+
+    match read {
+        Some(read) => Some(self::read(read, object.object())),
+        None => property_value(object, name),
+    }
+}
+
+/// PHP's constant of a class of its own that no program's names hold, as `Attribute`.
+pub(crate) fn built_in_constant(class: &[u8], name: &[u8]) -> Option<i64> {
+    let mut held =
+        CLASS_CONSTANTS.iter().filter(|(classes, _)| classes.iter().any(|held| held.eq_ignore_ascii_case(class)));
+
+    held.find_map(|(_, constants)| constants.iter().find(|(held, _)| *held == name).map(|(_, value)| *value))
+}
+
+/// The names of the constants the table holds for the class, its own and those it has from above it.
+pub(crate) fn constants_of(class: &[u8]) -> Vec<Vec<u8>> {
+    let names = known();
+    let mut found: Vec<Vec<u8>> = Vec::new();
+    let mut at = names.named(class);
+    while let Some(held) = names.classes.get(&at) {
+        let mut own: Vec<_> = held.constants.keys().filter(|name| !found.contains(name)).cloned().collect();
+        own.sort_unstable();
+        found.extend(own);
+        at.clone_from(&held.parent);
+    }
+
+    found
 }
 
 /// Writes the property of a compiled class through its `set` hook, or throws where only its `get` hook reaches it. Gives
@@ -1884,6 +1944,27 @@ impl Names {
         let methods = class.methods.iter().map(|method| (method, true));
         for (&(name, call), instance) in methods.chain(class.statics.iter().map(|method| (method, false))) {
             self.declare_built_in_method(class.name, name, call, instance);
+        }
+    }
+
+    /// Puts one built-in class below another, whose methods it has beside its own.
+    fn inherit(&mut self, class: &[u8], parent: &[u8]) {
+        let methods: Vec<_> = self
+            .classes
+            .get(&folded(parent))
+            .iter()
+            .flat_map(|held| &held.methods)
+            .map(|(name, held)| {
+                let (callable, declared_by) = (held.callable, held.declared_by.clone());
+                let method = Method { name: held.name.clone(), declared_by, callable, ..*held };
+
+                (name.clone(), method)
+            })
+            .collect();
+        let held = self.classes.entry(folded(class)).or_default();
+        held.parent = folded(parent);
+        for (name, method) in methods {
+            held.methods.entry(name).or_insert(method);
         }
     }
 
@@ -2507,38 +2588,11 @@ pub fn any_destructor() -> bool {
 /// What stands before the name of a parameter by reference in a signature.
 const REFERENCE: char = '&';
 
-/// How many parameters a function declares, as reflection counts them.
-pub(crate) struct Parameters {
-    pub(crate) count: usize,
-    pub(crate) required: usize,
-    pub(crate) variadic: bool,
-}
-
-/// The name and the parameters a compiled signature writes.
-fn signed(signature: &[u8]) -> (Vec<u8>, Parameters) {
-    let mut lines = signature.split(|&byte| byte == b'\n');
-    let name = lines.next().unwrap_or_default().to_vec();
-    let optional: Vec<bool> = lines.map(|line| line.ends_with(b"\t1")).collect();
-    let required = optional.iter().rposition(|&optional| !optional).map_or(0, |last| last + 1);
-
-    (name, Parameters { count: optional.len(), required, variadic: false })
-}
-
-fn signature_of(class: &[u8], method: &[u8]) -> Option<(Vec<u8>, Parameters)> {
+/// What the class's method of the name, or the function of no class, takes of a call by name.
+pub(crate) fn signature(class: &[u8], method: &[u8]) -> Option<Vec<u8>> {
     let key = [folded(class), folded(method)].join(b"::".as_slice());
-    let names = known();
 
-    names.signatures.get(&key).map(|signature| signed(signature))
-}
-
-/// The declared name and the parameters of the compiled function of the name.
-pub(crate) fn function_parameters(name: &[u8]) -> Option<(Vec<u8>, Parameters)> {
-    signature_of(b"", name)
-}
-
-/// The parameters of the class's compiled method of the name.
-pub(crate) fn method_parameters(class: &[u8], method: &[u8]) -> Option<Parameters> {
-    signature_of(class, method).map(|(_, parameters)| parameters)
+    known().signatures.get(&key).cloned()
 }
 
 /// Keeps what a compiled function or method takes, for reflection.
@@ -3895,7 +3949,7 @@ pub fn invoke_new_spread(class: &[u8], arguments: &Array) -> Mixed {
         handlers::load_class(class);
         let declared = known().named(class);
         // A compiled class's signature is kept as its maker's, and any other's as its constructor's.
-        let method = if signature_of(&declared, MAKES).is_some() { MAKES } else { b"__construct" };
+        let method = if signature(&declared, MAKES).is_some() { MAKES } else { b"__construct" };
         let mut constructor = Array::new();
         constructor.insert(Key::Word(0), Mixed::String(Text::new(declared)));
         constructor.insert(Key::Word(1), Mixed::String(Text::new(method.to_vec())));
@@ -3981,7 +4035,7 @@ fn what_it_calls(object: &Reference) -> Option<Mixed> {
 }
 
 /// The class and the method a value calls, with no class for a function.
-fn named_by(callee: &Mixed) -> Option<(Vec<u8>, Vec<u8>)> {
+pub(crate) fn named_by(callee: &Mixed) -> Option<(Vec<u8>, Vec<u8>)> {
     let text = |value: &Mixed| text_of(value, &mut |_| {}).to_vec();
 
     Some(match callee {

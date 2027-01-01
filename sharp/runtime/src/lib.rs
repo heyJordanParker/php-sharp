@@ -73,8 +73,9 @@ pub mod process;
 pub mod random;
 pub mod record;
 pub mod runs;
-/// The attributes a program declares, which reflection reads.
+/// What a program says of its declarations, which reflection reads.
 pub mod reflection {
+    pub use crate::classes::described::describe;
     pub use crate::classes::reflection_attribute::declare_attribute;
 }
 pub mod ordered;

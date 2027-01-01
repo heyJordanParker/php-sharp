@@ -90,7 +90,6 @@ use crate::mixed::key_of;
 use crate::mixed::text_of;
 use crate::mt;
 use crate::names;
-use crate::names::Parameters;
 use crate::names::Words;
 use crate::number;
 use crate::pack;
@@ -1590,15 +1589,6 @@ pub fn row_table() -> String {
     rows().filter(linked_always).map(line).collect()
 }
 
-/// The name and the parameters of PHP's function of the name.
-pub(crate) fn parameters(name: &[u8]) -> Option<(Vec<u8>, Parameters)> {
-    let row = rows().find(|row| row.name.as_bytes().eq_ignore_ascii_case(name))?;
-    let variadic = row.most == usize::MAX;
-    let count = row.parameters.len();
-
-    Some((row.name.as_bytes().to_vec(), Parameters { count, required: row.required, variadic }))
-}
-
 /// What the function of the name takes of a call by name, as the signature of a compiled function writes it.
 pub(crate) fn signature(name: &[u8]) -> Option<Vec<u8>> {
     let row = rows().find(|row| row.name.as_bytes().eq_ignore_ascii_case(name))?;
@@ -1608,7 +1598,8 @@ pub(crate) fn signature(name: &[u8]) -> Option<Vec<u8>> {
         let gathers = if at == last && row.most == usize::MAX { "..." } else { "" };
         let name = parameter.name.trim_start_matches(['.', '&', '$']);
         let optional = u8::from(at >= row.required);
-        signature.extend_from_slice(format!("\n{gathers}${name}\t{optional}").as_bytes());
+        let written = parameter.written;
+        signature.extend_from_slice(format!("\n{gathers}${name}\t{written}\t\t{optional}").as_bytes());
     }
 
     Some(signature)

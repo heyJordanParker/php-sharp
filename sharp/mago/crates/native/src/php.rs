@@ -21,6 +21,7 @@ use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::AssignmentOperator;
+use mago_syntax::cst::AttributeList;
 use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
@@ -76,6 +77,7 @@ mod cloning;
 mod closures;
 mod computed;
 mod constant;
+mod described;
 mod expressions;
 mod extended;
 mod free;
@@ -319,6 +321,7 @@ fn lower_reached(
             bound_in.entry(name).or_default().insert(declared.full.to_vec());
         }
     }
+    let says = |word: &[u8]| sources.iter().any(|(_, text)| text.windows(word.len()).any(|held| held == word));
     let mut front = Front {
         file: "",
         class: 0,
@@ -359,6 +362,10 @@ fn lower_reached(
         computed: false,
         clones_any: false,
         reflects: false,
+        makes_bare: says(b"newInstanceWithoutConstructor"),
+        mirrors: says(b"Reflection"),
+        tells_docs: says(b"getDocComment"),
+        described: Vec::new(),
         computed_names: false,
         asked_constants: BTreeSet::new(),
         evals: outside.includes,
@@ -490,6 +497,10 @@ struct Declared<'program> {
     traits: Vec<&'program [u8]>,
     /// Whether it is a trait, which has no node either.
     is_trait: bool,
+    /// Where the whole declaration is written, and where its name is. None for one no file writes.
+    written: Option<(Span, Span)>,
+    /// The attributes of an interface or a trait, which has no node.
+    attributes: &'program [AttributeList<'program>],
 }
 
 impl Declared<'_> {
@@ -560,6 +571,12 @@ fn find<'program>(
         found.push(Declared {
             traits,
             is_trait: matches!(statement, Statement::Trait(_)),
+            written: Some((statement.span(), name.span)),
+            attributes: match statement {
+                Statement::Interface(node) => node.attribute_lists.as_slice(),
+                Statement::Trait(node) => node.attribute_lists.as_slice(),
+                _ => &[],
+            },
             file: unit.file,
             strict: unit.strict,
             unit: unit.place,
@@ -806,6 +823,14 @@ struct Front<'program> {
     clones_any: bool,
     /// Whether the program describes classes by name, so every class it declares can be named and made.
     reflects: bool,
+    /// Whether the program makes objects no constructor runs on, whose typed properties hold nothing until a write.
+    makes_bare: bool,
+    /// Whether the program names a class of PHP's reflection, so it keeps what its files say of each declaration.
+    mirrors: bool,
+    /// Whether it also keeps their doc comments.
+    tells_docs: bool,
+    /// What reflection tells of each closure written so far, by the class of its object.
+    described: Vec<(Vec<u8>, Vec<u8>)>,
     /// Whether a property is named by a value that is worked out while the program runs.
     computed_names: bool,
     /// Each constant a program reads of a class a value names.
@@ -1470,6 +1495,7 @@ impl<'program> Front<'program> {
                 break (tables, signatures);
             }
         };
+        let told = if self.script || !(self.reflects && self.mirrors) { Vec::new() } else { self.described() };
         let mut classes: Vec<mir::Class> = self
             .used
             .iter()
@@ -1507,6 +1533,7 @@ impl<'program> Front<'program> {
                         restricted,
                         signatures: Vec::new(),
                         uses: Vec::new(),
+                        described: Vec::new(),
                     };
                 }
                 // A property that holds an object, or an array of any, may reach the object that has it.
@@ -1591,6 +1618,7 @@ impl<'program> Front<'program> {
                     restricted,
                     signatures: signatures.remove(&used.declared).unwrap_or_default(),
                     uses: self.uses_of(used.declared),
+                    described: Vec::new(),
                 }
             })
             .collect();
@@ -1609,6 +1637,12 @@ impl<'program> Front<'program> {
         }
         if self.runs_text {
             classes.extend(self.interfaces());
+            if self.reflects
+                && self.mirrors
+                && let Some(first) = classes.first_mut()
+            {
+                first.described = told;
+            }
         }
         classes.extend(self.functions_taken()?);
         functions.extend(self.copiers());
@@ -2239,6 +2273,7 @@ impl<'program> Front<'program> {
             restricted: Vec::new(),
             signatures: Vec::new(),
             uses: Vec::new(),
+            described: Vec::new(),
         })
     }
 

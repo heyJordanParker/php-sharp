@@ -148,6 +148,9 @@ pub use bitcode::split;
 pub use layouts::Measured;
 pub use layouts::measured;
 
+/// What takes the text that reflection reads a declaration from.
+const DESCRIBE: &str = "sharp_describe";
+
 /// Why a program can't be written: what LLVM refuses, or what the front end should not have written.
 struct Failure(String);
 
@@ -845,6 +848,13 @@ fn emit<'context>(
         let declare_uses = module.add_function("sharp_declare_uses", nothing.fn_type(&two, false), None);
         for (index, (class, layout)) in program.classes.iter().zip(&classes).enumerate() {
             let name = names.literal(&class.name);
+            for (described, text) in &class.described {
+                let describe = module
+                    .get_function(DESCRIBE)
+                    .unwrap_or_else(|| module.add_function(DESCRIBE, nothing.fn_type(&two, false), None));
+                let arguments = [names.literal(described).into(), names.literal(text).into()];
+                declaring.call(context, module, describe, &arguments)?;
+            }
             if class.interface {
                 let above = names.literal(&class.above.join(&b'|'));
                 declaring.call(context, module, declare_interfaces, &[name.into(), above.into()])?;

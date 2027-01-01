@@ -882,3 +882,218 @@ final class Main
 
     Ok(())
 }
+
+#[test]
+fn reflection_tells_what_the_program_s_files_declare() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+#[Attribute(Attribute::TARGET_ALL | Attribute::IS_REPEATABLE)]
+final class Tag
+{
+    public function __construct(public string $name, public array $more = [], public ?Suit $suit = null)
+    {
+    }
+}
+enum Suit: string
+{
+    #[Tag('red')]
+    case Hearts = 'h';
+    case Spades = 's';
+    const Wild = self::Spades;
+}
+interface Shape
+{
+    const SIDES = 2 + 1;
+
+    public function area(int $scale): float;
+}
+trait Named
+{
+    /** What it is called. */
+    protected ?string $label = 'none';
+
+    public function label(): ?string
+    {
+        return $this->label;
+    }
+}
+/** The base of every figure. */
+#[Tag('base', more: ['a' => 1, Suit::Hearts->value], suit: Suit::Spades)]
+abstract class Figure implements Shape
+{
+    const KIND = 'figure';
+    private const HIDDEN = 1;
+    protected static int $count = 4;
+    private int $secret = 1;
+
+    abstract protected function draw(Shape|string|null $on, self ...$rest): static;
+
+    private function hidden(): void
+    {
+    }
+}
+final class Square extends Figure implements Countable
+{
+    use Named;
+
+    protected const int DEEP = self::SIDES * 2;
+    public readonly int $size;
+
+    public function __construct(private ?Suit $suit = null, protected int|string $by = self::DEEP, array $no = ['k' => PHP_INT_SIZE], &$out = null)
+    {
+        $this->size = 3;
+    }
+
+    public function area(int $scale = 1, string $unit = 'cm' . '2'): float
+    {
+        return $this->size * $scale;
+    }
+
+    protected function draw(Shape|string|null $on, Figure ...$rest): static
+    {
+        return $this;
+    }
+
+    public static function make(#[Tag('in')] int $size, string $mark = '-'): string
+    {
+        return $mark . $size;
+    }
+
+    public function count(): int
+    {
+        return 1;
+    }
+
+    private function parts(): Generator
+    {
+        yield 1;
+    }
+}
+/** Adds. */
+function added(int $one, float $two = 1.5): int|float
+{
+    return $one + $two;
+}
+final class Main
+{
+    /** @param ReflectionParameter[] $parameters */
+    private static function parameters(array $parameters): void
+    {
+        foreach ($parameters as $at => $parameter) {
+            echo '  ', $parameter->getPosition() === $at ? '' : '!', $parameter->getType() ?? 'untyped', ' $', $parameter->name;
+            echo $parameter->isOptional() ? ' optional' : '', $parameter->isPassedByReference() ? ' by reference' : '';
+            echo $parameter->isVariadic() ? ' variadic' : '', $parameter->isPromoted() ? ' promoted' : '';
+            echo $parameter->allowsNull() ? ' nullable' : '';
+            if ($parameter->isDefaultValueAvailable()) {
+                echo ' = ', json_encode($parameter->getDefaultValue());
+                echo $parameter->isDefaultValueConstant() ? ' ' . $parameter->getDefaultValueConstantName() : '';
+            }
+            echo "\n";
+        }
+    }
+
+    private static function named(array $members): string
+    {
+        return implode(' ', array_map(fn ($member) => $member->class . '.' . $member->name, $members));
+    }
+
+    public static function run(): int
+    {
+        $square = new ReflectionClass('Square');
+        $figure = new ReflectionClass(Figure::class);
+        foreach ([$square, $figure, new ReflectionClass('Shape'), new ReflectionClass('Named'), new ReflectionEnum('Suit')] as $class) {
+            echo $class->name, ' ', $class->getModifiers(), ' ';
+            foreach (['isFinal', 'isAbstract', 'isInterface', 'isTrait', 'isEnum', 'isInstantiable', 'isCloneable', 'isIterable', 'isInternal'] as $asks) {
+                echo $class->$asks() ? $asks . ' ' : '';
+            }
+            echo json_encode($class->getInterfaceNames()), json_encode($class->getTraitNames()), "\n";
+            echo ' ', self::named($class->getProperties()), "\n ", json_encode($class->getConstants()), "\n";
+        }
+        echo self::named($square->getMethods()), "\n", self::named($square->getMethods(ReflectionMethod::IS_STATIC)), "\n";
+        echo self::named($figure->getMethods()), "\n", self::named($square->getReflectionConstants()), "\n";
+        echo $figure->getDocComment(), $square->getProperty('label')->getDocComment(), $square->getStartLine(), ' ', $square->getEndLine(), "\n";
+        echo json_encode([$square->getDefaultProperties(), $figure->getStaticPropertyValue('count'), $square->getConstant('DEEP'), $square->hasConstant('NO')]), "\n";
+        echo $square->getParentClass()->getShortName(), ' ', $square->implementsInterface('Shape') ? 'shape' : '', ' ', $square->isSubclassOf('Figure') ? 'figure' : '', "\n";
+        self::parameters($square->getConstructor()->getParameters());
+        foreach (['area', 'draw', 'parts', 'make'] as $name) {
+            $method = $square->getMethod($name);
+            echo $name, ' ', $method->getModifiers(), ' ', $method->getReturnType(), ' ', $method->getNumberOfParameters(), $method->getNumberOfRequiredParameters();
+            echo $method->isGenerator() ? ' generator' : '', $method->hasPrototype() ? ' of ' . $method->getPrototype()->class : '', "\n";
+            self::parameters($method->getParameters());
+        }
+        echo $square->getMethod('make')->invokeArgs(null, ['mark' => '+', 'size' => 2]), ' ', $square->newInstanceArgs(['by' => 7])->area(2), "\n";
+        $type = (new ReflectionProperty('Square', 'by'))->getType();
+        echo get_class($type), ' ', implode(',', array_map(fn (ReflectionNamedType $one) => $one->getName() . (int) $one->isBuiltin(), $type->getTypes())), "\n";
+        foreach ([$figure->getAttributes()[0], (new ReflectionEnumBackedCase('Suit', 'Hearts'))->getAttributes()[0], (new ReflectionParameter(['Square', 'make'], 'size'))->getAttributes()[0]] as $attribute) {
+            echo $attribute->getName(), ' ', json_encode($attribute->getArguments()), ' ', json_encode($attribute->newInstance()), "\n";
+        }
+        $suit = new ReflectionEnum(Suit::class);
+        echo $suit->getBackingType(), ' ', $suit->getCase('Spades')->getBackingValue(), ' ', count($suit->getCases()), ' ', $suit->getCase('Hearts')->getValue()->name, "\n";
+        $added = new ReflectionFunction('added');
+        echo $added->getDocComment(), ' ', $added->getReturnType(), ' ', $added->invoke(1), "\n";
+        self::parameters($added->getParameters());
+        $closure = new ReflectionFunction(static fn (Shape&Countable $both, ?int $many = null): ?Shape => $both);
+        echo $closure->getReturnType(), ' ', $closure->isStatic() ? 'static' : '', ' ', $closure->getClosureScopeClass()->name, "\n";
+        self::parameters($closure->getParameters());
+        $object = $square->newInstanceWithoutConstructor();
+        $size = $square->getProperty('size');
+        echo $size->isReadOnly() ? 'readonly' : '', $size->isInitialized($object) ? ' set' : ' unset', "\n";
+
+        return 0;
+    }
+}
+"#;
+    let expected = r#"Square 32 isFinal isInstantiable isCloneable ["Shape","Countable"]["Named"]
+ Square.size Square.suit Square.by Square.label Figure.count
+ {"DEEP":6,"KIND":"figure","SIDES":3}
+Figure 64 isAbstract ["Shape"][]
+ Figure.count Figure.secret
+ {"KIND":"figure","HIDDEN":1,"SIDES":3}
+Shape 0 isAbstract isInterface [][]
+ 
+ {"SIDES":3}
+Named 0 isTrait [][]
+ Named.label
+ []
+Suit 32 isFinal isEnum ["UnitEnum","BackedEnum"][]
+ Suit.name Suit.value
+ {"Hearts":"h","Spades":"s","Wild":"s"}
+Square.__construct Square.area Square.draw Square.make Square.count Square.parts Square.label
+Square.make
+Figure.draw Figure.hidden Shape.area
+Square.DEEP Figure.KIND Shape.SIDES
+/** The base of every figure. *//** What it is called. */47 83
+[{"count":4,"label":"none"},4,6,false]
+Figure shape figure
+  ?Suit $suit optional promoted nullable = null
+  string|int $by optional promoted = 6 self::DEEP
+  array $no optional = {"k":8}
+  untyped $out optional by reference nullable = null
+area 1 float 20 of Shape
+  int $scale optional = 1
+  string $unit optional = "cm2"
+draw 2 static 21 of Figure
+  Shape|string|null $on nullable
+  Figure $rest optional variadic
+parts 4 Generator 00 generator
+make 17 string 21
+  int $size
+  string $mark optional = "-"
++2 6
+ReflectionUnionType string1,int1
+Tag {"0":"base","more":{"a":1,"0":"h"},"suit":"s"} {"name":"base","more":{"a":1,"0":"h"},"suit":"s"}
+Tag ["red"] {"name":"red","more":[],"suit":null}
+Tag ["in"] {"name":"in","more":[],"suit":null}
+string s 2 Hearts
+/** Adds. */ int|float 2.5
+  int $one
+  float $two optional = 1.5
+?Shape static Main
+  Shape&Countable $both
+  ?int $many optional nullable = null
+readonly unset
+"#;
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}

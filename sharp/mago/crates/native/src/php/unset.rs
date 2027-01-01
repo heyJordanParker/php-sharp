@@ -79,6 +79,9 @@ impl<'program> Front<'program> {
         if field.default.is_some() {
             return false;
         }
+        if self.makes_bare {
+            return true;
+        }
         let Some(class) = self.class_named(field.declared_by) else {
             return false;
         };

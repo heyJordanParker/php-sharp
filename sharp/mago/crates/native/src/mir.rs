@@ -209,6 +209,8 @@ pub struct Class {
     pub signatures: Vec<(FunctionId, Vec<Taken>)>,
     /// The traits `class_uses` finds for the class, and for each trait it uses: the name and the traits it uses.
     pub uses: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    /// What reflection tells of each declaration of the program's PHP, by its name. One class holds them all.
+    pub described: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Class {

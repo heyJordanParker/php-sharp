@@ -2047,6 +2047,7 @@ impl Tables {
                 restricted: Vec::new(),
                 signatures: Vec::new(),
                 uses: Vec::new(),
+                described: Vec::new(),
             };
             // Plain PHP asks what a class is by name: each class above it and each interface it implements.
             let mut above: Vec<Vec<u8>> = Vec::new();
@@ -2356,6 +2357,7 @@ impl Tables {
                     restricted: Vec::new(),
                     signatures: Vec::new(),
                     uses: Vec::new(),
+                    described: Vec::new(),
                 });
                 let mut reads = Vec::new();
                 let mut simple: Vec<_> = fields.iter().collect();
@@ -2673,6 +2675,7 @@ impl Tables {
                 restricted: Vec::new(),
                 signatures: Vec::new(),
                 uses: Vec::new(),
+                described: Vec::new(),
             };
 
             (class, building, ending)
@@ -2748,6 +2751,7 @@ impl Tables {
                 restricted: Vec::new(),
                 signatures: Vec::new(),
                 uses: Vec::new(),
+                described: Vec::new(),
             };
             let mut reads = Vec::new();
             let mut held = mir::Class { above, interface: true, ..blank(spelled.clone()) };
@@ -3252,6 +3256,7 @@ impl Tables {
                 restricted: Vec::new(),
                 signatures: Vec::new(),
                 uses: Vec::new(),
+                described: Vec::new(),
                 json: None,
                 writes: None,
                 keyed: None,

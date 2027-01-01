@@ -192,6 +192,7 @@ fn whole_of(classes: &[Class], cases: &[usize], places: &mut HashMap<(usize, usi
         restricted: Vec::new(),
         signatures: Vec::new(),
         uses: Vec::new(),
+        described: Vec::new(),
         ..one.clone()
     }
 }

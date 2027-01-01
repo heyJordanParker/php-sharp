@@ -146,6 +146,8 @@ pub struct Script {
     pub caught: Vec<Vec<u8>>,
     /// The attributes it writes, which reflection reads.
     pub attributes: Vec<Attribute>,
+    /// What reflection tells of each class and function it declares, by name.
+    pub described: Vec<(Vec<u8>, Vec<u8>)>,
     /// The classes written inside a block or a function, each declared as its statement runs.
     pub later: Vec<mir::ClassId>,
     /// The functions written there, by name, each declared the same way. Their numbers follow the classes'.
@@ -313,6 +315,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         enumeration: None,
         traits: Vec::new(),
         is_trait: false,
+        written: None,
+        attributes: &[],
     });
 
     let built_in = classes.iter().enumerate().filter(|(_, held)| held.file == BUILT_IN && (compiled.class)(held.full));
@@ -334,7 +338,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         by_name: super::named::Named::default(),
         names,
         newlines,
-        texts: Vec::new(),
+        texts: read.iter().map(|(_, text)| *text).collect(),
         used: Vec::new(),
         called: Vec::new(),
         bound: top,
@@ -369,6 +373,10 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         computed: false,
         clones_any: false,
         reflects: false,
+        makes_bare: false,
+        mirrors: true,
+        tells_docs: true,
+        described: Vec::new(),
         computed_names: false,
         asked_constants: std::collections::BTreeSet::new(),
         evals: false,
@@ -483,6 +491,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     script.body.splice(0..0, std::mem::take(&mut front.static_starts));
     functions.insert(0, script);
 
+    let described = front.described();
     let interfaces = front.interfaces().filter(|held| !held.name.is_empty());
     let interfaces = interfaces.map(|held| (held.name, held.above)).collect();
     Ok(Script {
@@ -499,6 +508,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         shared,
         caught,
         attributes,
+        described,
         later,
         later_functions,
     })

@@ -216,6 +216,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         shared,
         caught,
         attributes,
+        described,
         later,
         later_functions,
     } = script;
@@ -259,6 +260,9 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         let kind = held.kind.as_bytes();
         let (class, member, arguments) = (&held.class, &held.member, &held.arguments);
         reflection::declare_attribute(class, kind, member, held.index, &held.attribute, arguments);
+    }
+    for (name, text) in &described {
+        reflection::describe(name, text);
     }
     declare(&prepared, declared);
     declare_classes(&prepared, &program, made, methods);

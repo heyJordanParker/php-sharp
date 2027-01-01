@@ -57,7 +57,7 @@ fn reaches(node: Node<'_, '_>, name: &[u8]) -> bool {
 }
 
 /// Whether the property holds a value: a hook reaches it, as `set =>` always does.
-fn backed(property: &HookedProperty<'_>) -> bool {
+pub(super) fn backed(property: &HookedProperty<'_>) -> bool {
     let (name, _) = named(property);
 
     property.hook_list.hooks.iter().any(|hook| match &hook.body {

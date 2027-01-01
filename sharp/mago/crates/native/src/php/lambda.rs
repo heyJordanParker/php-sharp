@@ -240,6 +240,8 @@ impl Front<'_> {
             enumeration: None,
             traits: Vec::new(),
             is_trait: false,
+            written: None,
+            attributes: &[],
         });
         let fields = kinds.iter().map(|kind| {
             Rc::new(Field {
@@ -313,6 +315,7 @@ impl Front<'_> {
             self.function_of(place, &hidden)
         });
         let text = self.function_text(parameters, hint.as_ref());
+        self.describe_closure(&name, expression);
         self.lambdas.push(Lambda { class, invoke, body, name: name.clone(), taken: defaults, text });
         if !self.script {
             (self.runs_text, self.raises) = (true, true);

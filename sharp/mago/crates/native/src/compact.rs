@@ -126,6 +126,7 @@ pub(crate) fn hold(program: &mut Program) {
         restricted: Vec::new(),
         signatures: Vec::new(),
         uses: Vec::new(),
+        described: Vec::new(),
         ..one.clone()
     };
     for &class in &finder.classes {

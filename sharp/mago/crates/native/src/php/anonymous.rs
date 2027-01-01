@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use mago_allocator::Arena;
 use mago_allocator::LocalArena;
 use mago_hash::HashSet;
+use mago_span::HasSpan;
 use mago_syntax::cst::AnonymousClass;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ClassLikeMember;
@@ -64,6 +65,8 @@ pub(super) fn find_anonymous<'program>(
             anonymous: Some(class),
             enumeration: None,
             parent,
+            written: Some((class.span(), class.class.span)),
+            attributes: &[],
         });
     }
     visit_code(node, &mut |child| find_anonymous(child, unit, arena, found));
