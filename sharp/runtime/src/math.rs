@@ -521,31 +521,35 @@ pub fn min(values: &[i64]) -> Result<i64, ValueError> {
 fn furthest(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
     // A few go one by one, which groups of them only delay.
     if values.len() < 16 {
-        let (first, rest) = values.split_first()?;
-        // SAFETY: each is a value of the slice. A read that no other one joins keeps the compiler from making groups.
-        return Some(rest.iter().fold(*first, |kept, value| pick(kept, unsafe { std::ptr::read_volatile(value) })));
+        return values.iter().reduce(|kept, value| if pick(*kept, *value) == *kept { kept } else { value }).copied();
     }
+
+    furthest_of_many(values, pick)
+}
+
+/// As [`furthest`], of sixteen values or more.
+#[inline(never)]
+fn furthest_of_many(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the processor has what the function is written for.
         return unsafe { furthest_wide(values, pick) };
     }
 
-    furthest_of(values, pick)
+    furthest_side_by_side(values, pick)
 }
 
-/// As [`furthest_of`], on a processor that compares four numbers at once.
+/// As [`furthest_side_by_side`], on a processor that compares four numbers at once.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline(never)]
 fn furthest_wide(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
-    furthest_of(values, pick)
+    furthest_side_by_side(values, pick)
 }
 
-/// As [`furthest`], of sixteen values or more. It keeps sixteen answers side by side, so no comparison waits on the one
-/// before it.
+/// Keeps sixteen answers side by side, so no comparison waits on the one before it.
 #[inline(always)]
-fn furthest_of(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
+fn furthest_side_by_side(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
     let (rows, rest) = values.as_chunks::<16>();
     let (first, rows) = rows.split_first()?;
     let mut kept = *first;
