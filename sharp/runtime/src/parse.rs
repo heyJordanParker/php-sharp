@@ -397,7 +397,7 @@ fn field(value: *const Slot, name: &Text) -> Option<Mixed> {
     match &*borrowed(unsafe { &*value }) {
         Mixed::Array(array) => {
             let number = std::str::from_utf8(name).ok().and_then(|name| name.parse::<i64>().ok());
-            let number = number.filter(|number| number.to_string().as_bytes() == &name[..]);
+            let number = number.filter(|number| number.to_string().as_bytes() == &**name);
 
             array.get(&number.map_or_else(|| Key::Text(name.clone()), Key::Word))
         }

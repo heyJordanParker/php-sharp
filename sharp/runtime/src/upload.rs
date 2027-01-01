@@ -61,7 +61,10 @@ pub fn put(posted: Option<Posted>) {
 }
 
 /// What `read` gives of what the request posted, or nothing where it posted no form.
-fn posted<T: Default>(read: impl FnOnce(&Posted) -> T) -> T {
+fn posted<T>(read: impl FnOnce(&Posted) -> T) -> T
+where
+    T: Default,
+{
     POSTED.with_borrow(|posted| posted.as_ref().map(read)).unwrap_or_default()
 }
 

@@ -25,8 +25,6 @@ pub(super) struct Sql {
     pub given: std::sync::Arc<[u8]>,
     /// The text, with each `?` placeholder written as PostgreSQL's `$n`.
     pub text: String,
-    /// How many placeholders it has.
-    pub parameters: u16,
     /// Whether it only reads rows, and locks none.
     pub reads: bool,
     /// Whether nothing of it stays on its connection but what it wrote to tables.
@@ -38,19 +36,10 @@ pub(super) struct Sql {
 impl Sql {
     fn new(id: u32, given: &[u8]) -> Self {
         let sql = &String::from_utf8_lossy(given);
-        let (text, parameters) = numbered(sql);
+        let text = numbered(sql);
         let Effects { reads, leaves_nothing } = effects(sql);
 
-        Self {
-            id,
-            given: given.into(),
-            text,
-            parameters,
-            reads,
-            leaves_nothing,
-            quick: Cell::new(false),
-            used: Cell::new(0),
-        }
+        Self { id, given: given.into(), text, reads, leaves_nothing, quick: Cell::new(false), used: Cell::new(0) }
     }
 
     /// Whether others may wait behind it on one connection.
@@ -117,9 +106,8 @@ pub(super) fn of(sql: &[u8]) -> Rc<Sql> {
     })
 }
 
-/// The statement with each `?` placeholder PDO reads written as PostgreSQL's `$n`, outside quotes and comments, and how
-/// many there are.
-fn numbered(sql: &str) -> (String, u16) {
+/// The statement with each `?` placeholder PDO reads written as PostgreSQL's `$n`, outside quotes and comments.
+fn numbered(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len() + 8);
     let mut count = 0;
     let mut characters = sql.chars().peekable();
@@ -155,7 +143,7 @@ fn numbered(sql: &str) -> (String, u16) {
         }
     }
 
-    (out, count)
+    out
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -414,10 +402,9 @@ mod tests {
 
     #[test]
     fn a_placeholder_becomes_its_number_outside_quotes_and_comments() {
-        let (text, count) = numbered("SELECT '?', \"?\", ?? FROM t -- ?\nWHERE a = ? AND b = ?");
+        let text = numbered("SELECT '?', \"?\", ?? FROM t -- ?\nWHERE a = ? AND b = ?");
 
         assert_eq!(text, "SELECT '?', \"?\", ? FROM t -- ?\nWHERE a = $1 AND b = $2");
-        assert_eq!(count, 2);
     }
 
     #[test]

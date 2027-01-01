@@ -4,6 +4,7 @@
 //! its own, so one that fails takes none of the others with it. What the loop's other tasks ask for before this one runs
 //! again leaves in one packet.
 
+#![expect(clippy::future_not_send, reason = "a connection stays on the thread that opened it")]
 #![expect(clippy::big_endian_bytes, reason = "PostgreSQL's numbers are big-endian")]
 
 use std::cell::Cell;
@@ -387,7 +388,7 @@ impl Connection {
             }
         }
         if config.get_load_balance_hosts() == LoadBalanceHosts::Random {
-            rand::seq::SliceRandom::shuffle(&mut servers[..], &mut rand::rng());
+            rand::seq::SliceRandom::shuffle(&mut *servers, &mut rand::rng());
         }
         let mut failure = lost(&"the settings name no host");
         for (server, _) in servers {
@@ -474,7 +475,7 @@ impl Connection {
             match kind {
                 b'E' => return Err(refusal(&content)),
                 b'S' => {
-                    let mut rest = &content[..];
+                    let mut rest = &*content;
                     let (key, value) = (line(&mut rest), line(&mut rest));
                     if matches!(key, b"default_transaction_read_only" | b"in_hot_standby") && value == b"on" {
                         reads_only = Some(true);

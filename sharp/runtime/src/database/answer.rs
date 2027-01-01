@@ -4,6 +4,9 @@
 //! that are no `int`. The twelve are the value's kind, and either its `int`, or where its bytes start among those and how
 //! many they are.
 
+#![expect(clippy::host_endian_bytes, reason = "an answer is read by the program that wrote it")]
+#![expect(clippy::big_endian_bytes, reason = "a float is kept in PostgreSQL's binary format")]
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the writes of one answer are safe for one reason")]
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -111,7 +114,7 @@ impl Writer {
         let start = u32::try_from(self.bytes.len()).unwrap_or(u32::MAX);
         let length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         self.bytes.extend_from_slice(bytes);
-        self.put(kind, (u64::from(length) << 32 | u64::from(start)).to_ne_bytes());
+        self.put(kind, ((u64::from(length) << 32) | u64::from(start)).to_ne_bytes());
     }
 
     pub fn text(&mut self, bytes: &[u8]) {
@@ -137,14 +140,15 @@ impl Writer {
         HEAD + self.cells.len() + self.bytes.len()
     }
 
-    fn finish_apart(&self, (rows, columns): (usize, usize)) -> Vec<u8> {
-        let [rows, columns] = [rows, columns].map(|count| u32::try_from(count).unwrap_or(u32::MAX).to_ne_bytes());
+    fn finish_apart(&self, counted: (usize, usize)) -> Vec<u8> {
+        let [rows, columns] =
+            <[usize; 2]>::from(counted).map(|count| u32::try_from(count).unwrap_or(u32::MAX).to_ne_bytes());
 
-        [&rows, &columns, &self.cells[..], &self.bytes].concat()
+        [&rows, &columns, &*self.cells, &self.bytes].concat()
     }
 
-    fn finish(&self, (rows, columns): (usize, usize)) -> Text {
-        let head = [rows, columns].map(|count| u32::try_from(count).unwrap_or(u32::MAX));
+    fn finish(&self, counted: (usize, usize)) -> Text {
+        let head = <[usize; 2]>::from(counted).map(|count| u32::try_from(count).unwrap_or(u32::MAX));
         let write = |room: *mut u8| {
             // SAFETY: the room is as long as the three parts, which are apart from it.
             unsafe {
@@ -298,7 +302,7 @@ mod tests {
 
     #[test]
     fn an_answer_gives_back_each_value() {
-        let answer = written(|writer| {
+        let Ok::<_, ()>(answer) = written(|writer| {
             writer.raw(kind_of(Type::INT4.oid()), &[0xFF, 0xFF, 0xFF, 0xFE]);
             writer.raw(kind_of(Type::TEXT.oid()), b"a text of more than a few bytes, which a view reads");
             writer.null();
@@ -306,15 +310,16 @@ mod tests {
             writer.raw(kind_of(Type::BOOL.oid()), &[1]);
             writer.float(1.5);
 
-            Ok::<_, ()>((2, 3))
-        })
-        .expect("an answer");
+            Ok((2, 3))
+        }) else {
+            panic!("an answer is written");
+        };
 
         assert_eq!(count(&answer), 2);
         assert!(is_int(&answer, 0, 0));
         assert_eq!(int(&answer, 0, 0), -2);
         assert!(is_text(&answer, 0, 1));
-        assert_eq!(&text(&answer, 0, 1)[..], b"a text of more than a few bytes, which a view reads");
+        assert_eq!(&*text(&answer, 0, 1), b"a text of more than a few bytes, which a view reads");
         assert!(matches!(column(&answer, 0, 2), Mixed::Null));
         assert!(matches!(column(&answer, 1, 0), Mixed::Int(i64::MIN)));
         assert!(matches!(column(&answer, 1, 1), Mixed::Bool(true)));

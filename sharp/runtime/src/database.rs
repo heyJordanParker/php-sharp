@@ -61,8 +61,11 @@ enum Here {
     Refused(Rc<str>),
 }
 
-/// Each source of the process, by the driver, the settings, the user and the password.
-static SOURCES: Mutex<Vec<([Vec<u8>; 4], Arc<Source>)>> = Mutex::new(Vec::new());
+/// A source, by the driver, the settings, the user and the password.
+type Known = ([Vec<u8>; 4], Arc<Source>);
+
+/// Each source of the process.
+static SOURCES: Mutex<Vec<Known>> = Mutex::new(Vec::new());
 
 /// How many settings a thread knows the source of with no look at their bytes.
 const ASKED_MOST: usize = 8;
@@ -115,7 +118,6 @@ fn spawn(work: impl Future<Output = ()> + 'static) {
 }
 
 /// A wait until a call of this thread ends that the running code asked about, or `longest` passes.
-#[must_use]
 pub fn waited(longest: Option<Duration>) -> impl Future<Output = ()> + use<> {
     calls::Waiting::new(longest)
 }
@@ -186,7 +188,7 @@ pub extern "C" fn sharp_database_source(
     if let Some(source) = known {
         return source;
     }
-    let source = source_of(asked.map(|asked| &asked[..]));
+    let source = source_of(asked.map(|asked| &**asked));
     ASKED.with_borrow_mut(|known| {
         if known.len() == ASKED_MOST {
             known.remove(0);
@@ -244,6 +246,7 @@ fn refused(owner: i64, message: &str) -> i64 {
 
 /// The parameters in text, as PDO's pgsql driver sends them, so the server reads each as its column's type: how many
 /// there are, then each one's length and bytes.
+#[expect(clippy::big_endian_bytes, reason = "PostgreSQL's numbers are big-endian")]
 fn encoded(parameters: &[Held]) -> Vec<u8> {
     let mut out = Vec::with_capacity(2 + 16 * parameters.len());
     out.extend_from_slice(&u16::try_from(parameters.len()).unwrap_or(u16::MAX).to_be_bytes());

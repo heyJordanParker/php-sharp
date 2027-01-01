@@ -5,6 +5,7 @@
 //! statement goes to whichever connection is free, and a quick read may wait behind others of its kind, so the reads of
 //! many requests leave in one packet.
 
+#![expect(clippy::future_not_send, reason = "a connection stays on the thread that opened it")]
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -30,7 +31,7 @@ use super::wire::Job;
 /// long one that nobody uses stays open: Npgsql's `Maximum Pool Size`, `Timeout` and `Connection Idle Lifetime`.
 const MOST: usize = 100;
 const WAIT: Duration = Duration::from_secs(15);
-const IDLE: Duration = Duration::from_secs(300);
+const IDLE: Duration = Duration::from_mins(5);
 
 /// How many quick reads may leave in one packet, and how many may wait for one connection.
 const BATCH: usize = 16;

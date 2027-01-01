@@ -389,6 +389,7 @@ struct Entity {
 /// What stands for each byte.
 static ENTITIES: [Entity; 256] = {
     const fn of(text: &[u8]) -> Entity {
+        assert!(text.len() >= 4, "an entity has four bytes at least");
         let length = text.len();
 
         Entity {
@@ -415,6 +416,7 @@ impl Entity {
     ///
     /// It is one, and there is room for it.
     #[inline(always)]
+    #[expect(clippy::multiple_unsafe_ops_per_block, reason = "the writes of one entity are safe for one reason")]
     unsafe fn write(self, to: *mut u8) -> *mut u8 {
         // SAFETY: the caller's contract above.
         unsafe {
@@ -445,6 +447,8 @@ const fn named_in(word: u64) -> u64 {
 /// # Safety
 ///
 /// There is room for as many bytes as [`escaped_length`] gives from `to`, and none of them is `text`'s.
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "the writes of one text are safe for one reason")]
+#[expect(clippy::little_endian_bytes, reason = "the first byte is the lowest, whose bit is found first")]
 pub(crate) unsafe fn write_escaped(text: &[u8], to: *mut u8) -> usize {
     if !text.is_ascii() && std::str::from_utf8(text).is_err() {
         let escaped = escaped_anew(text);

@@ -4,6 +4,8 @@
 //! Each thread opens connections of its own to a file. What writes waits in line for a gate the whole process has, as
 //! SQLite lets one connection write at a time. A database in memory is one connection, which its `Database` has.
 
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the calls about one statement are safe for one reason")]
+#![expect(clippy::future_not_send, reason = "a connection stays on the thread that opened it")]
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -256,7 +258,7 @@ unsafe extern "C" fn regexp(context: *mut ffi::sqlite3_context, count: c_int, va
             std::str::from_utf8(std::slice::from_raw_parts(start, length)).ok()
         };
         let Some(text) = read(text) else { return ffi::sqlite3_result_null(context) };
-        let mut kept = ffi::sqlite3_get_auxdata(context, 0).cast::<regex::Regex>();
+        let kept = ffi::sqlite3_get_auxdata(context, 0).cast::<regex::Regex>();
         if kept.is_null() {
             let made = match regex::Regex::new(read(pattern).unwrap_or_default()) {
                 Ok(made) => made,
@@ -272,7 +274,6 @@ unsafe extern "C" fn regexp(context: *mut ffi::sqlite3_context, count: c_int, va
 
             return ffi::sqlite3_result_int(context, c_int::from(matches));
         }
-        kept = kept.cast_const().cast_mut();
         ffi::sqlite3_result_int(context, c_int::from((*kept).is_match(text)));
     }
 }
@@ -553,14 +554,16 @@ struct Session {
     is_busy: bool,
 }
 
+/// The names of the columns a text gives, and the same as the program's values.
+type Named = (Arc<[Vec<u8>]>, Names);
+
 /// The connections of one file on one thread.
 pub(super) struct Files {
     file: Arc<File>,
     gate: Rc<Gate>,
     idle: RefCell<Vec<Connection>>,
     sessions: RefCell<Vec<Session>>,
-    /// The names of the columns each text gives, as the program's values.
-    names: RefCell<HashMap<u32, (Arc<[Vec<u8>]>, Names), foldhash::fast::RandomState>>,
+    names: RefCell<HashMap<u32, Named, foldhash::fast::RandomState>>,
     /// Whether the last commit was quick.
     commits_quickly: Cell<bool>,
 }
@@ -889,10 +892,13 @@ impl Files {
         let files = Rc::clone(self);
         spawn(async move {
             let turn = waits.await;
-            if let Some(session) = files.sessions.borrow_mut().iter_mut().find(|session| session.owner == owner) {
+            let mut sessions = files.sessions.borrow_mut();
+            let waiting = sessions.iter_mut().find(|session| session.owner == owner);
+            if let Some(session) = waiting {
                 session.turn = turn;
                 session.is_busy = false;
             }
+            drop(sessions);
             files.go_on(owner);
         });
     }

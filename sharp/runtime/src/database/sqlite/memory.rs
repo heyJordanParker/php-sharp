@@ -1,6 +1,8 @@
 //! The memory of SQLite, which is the program's own: each thread keeps free pieces of every size, so a page and a
 //! table that one statement makes and drops cost no call of the kernel, and it counts for the program's limit.
 
+#![expect(clippy::multiple_unsafe_ops_per_block, reason = "the reads and writes of one piece are safe for one reason")]
+#![expect(clippy::cast_ptr_alignment, reason = "a piece is aligned to its header")]
 use std::alloc::Layout;
 use std::alloc::alloc;
 use std::alloc::dealloc;

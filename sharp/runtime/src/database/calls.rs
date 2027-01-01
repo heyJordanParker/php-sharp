@@ -138,6 +138,8 @@ pub(super) fn forget(owner: i64) {
             return Vec::new();
         }
         let of_owner = |held: &Call| held.owner == owner && !matches!(held.state, State::Free);
+        // The calls are freed after they are found, as that changes them.
+        #[expect(clippy::needless_collect, reason = "the calls are borrowed while they are looked at")]
         let theirs: Vec<i64> = (0u32..)
             .zip(&calls.all)
             .filter(|(_, held)| of_owner(held))

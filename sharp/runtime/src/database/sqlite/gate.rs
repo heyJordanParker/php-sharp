@@ -4,6 +4,7 @@
 //! a lock cohort. That thread then wakes no other, and writes through one connection, whose pages stay those of the
 //! file. Each time another connection wrote, SQLite reads its pages again.
 
+#![expect(clippy::future_not_send, reason = "a connection stays on the thread that opened it")]
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -45,8 +46,8 @@ impl Gate {
 
     /// The turn, once the requests before this one had it.
     pub fn take(self: &Rc<Self>) -> impl Future<Output = Option<Turn>> + use<> {
-        let (gives, given) = oneshot::channel();
-        self.waiting.borrow_mut().push_back(gives);
+        let (sender, given) = oneshot::channel();
+        self.waiting.borrow_mut().push_back(sender);
         self.ask();
 
         async move { given.await.ok() }
