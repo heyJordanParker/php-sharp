@@ -1,0 +1,36 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<int> values = [];
+        List<List<int>> rows = [];
+        let x = 71;
+        for (let i = 0; i < 4000; i++) {
+            x = x * 48271 % 2147483647;
+            values.add(x % 2000);
+            if (i % 4 == 0) {
+                rows.add([x % 50, x % 7, x % 11]);
+            }
+        }
+        let sum = 0;
+        for (let turn = 1; turn <= 50; turn++) {
+            const by = turn;
+            sum += values.map((value) => value * by + 1).filter((value) => value % 3 == 0).count();
+            sum += values.filter((value) => value / by % 2 == 0).map((value) => value * value).sumOf((value) => value % 1000);
+            sum += rows.filter((row) => row[1] + row[2] > by % 13).count();
+            sum += rows.map((row) => row[0] * 3 + row[1]).filter((one) => one > by).sumOf((one) => one);
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}
