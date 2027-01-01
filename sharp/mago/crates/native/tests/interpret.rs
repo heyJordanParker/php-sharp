@@ -10,6 +10,10 @@ use mago_native::mir::Program;
 use mago_native::mir::Statement;
 use mago_native::mir::Type;
 
+// What libraries from Packagist need of a compiled package.
+#[cfg(feature = "llvm")]
+mod packages;
+
 /// Interprets the static method of the PHP files, called with `argument`, and gives what `main` prints of its `int`.
 fn interpreted(
     sources: &[(&str, &[u8])],

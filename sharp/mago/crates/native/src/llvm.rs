@@ -3016,8 +3016,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 takes_every = true;
                 self.builder.build_unconditional_branch(takes)?;
             } else {
+                // A `catch` may name a class and one that extends it, which share tags.
+                let types: BTreeSet<u64> = catch.types.iter().copied().collect();
                 let cases: Vec<_> =
-                    catch.types.iter().map(|taken| (self.context.i64_type().const_int(*taken, false), takes)).collect();
+                    types.iter().map(|taken| (self.context.i64_type().const_int(*taken, false), takes)).collect();
                 self.builder.build_switch(kind, next, &cases)?;
             }
             self.builder.position_at_end(takes);
