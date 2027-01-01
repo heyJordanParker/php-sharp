@@ -327,16 +327,59 @@ pub(crate) fn write_project_executable(
     color_choice: ColorChoice,
 ) -> Result<ExitCode, Error> {
     let executable = project_executable(root);
+    let publishing = configuration.publishing;
     let code = compile_into(install, root, &executable, "app/Commands.sharp", server, configuration, color_choice)?;
-    if code == ExitCode::SUCCESS {
-        // The object the linker read is no part of what the project ships.
-        std::fs::remove_file(executable.with_extension("o")).ok();
-        let bytes = std::fs::metadata(&executable).map_or(0, |written| written.len());
-        let shown = executable.strip_prefix(root).unwrap_or(&executable);
-        tracing::info!("Built {}, {:.1} MB.", shown.display(), bytes as f64 / 1_000_000.0);
+    if code != ExitCode::SUCCESS {
+        return Ok(code);
     }
+    // The object the linker read is no part of what the project ships.
+    std::fs::remove_file(executable.with_extension("o")).ok();
+    let bytes = std::fs::metadata(&executable).map_or(0, |written| written.len());
+    let megabytes = bytes as f64 / 1_000_000.0;
+    if !publishing {
+        let shown = executable.strip_prefix(root).unwrap_or(&executable);
+        tracing::info!("Built {}, {megabytes:.1} MB.", shown.display());
 
-    Ok(code)
+        return Ok(ExitCode::SUCCESS);
+    }
+    match link_published(root, &executable) {
+        Ok(link) => {
+            let shown = link.strip_prefix(root).unwrap_or(&link);
+            tracing::info!("Published {}, {megabytes:.1} MB.", shown.display());
+
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// Links the published app by its own name, `bin/<name>`, to the executable of this machine's platform, and gives the
+/// link. A file of the project's own at that name stays, and refuses the publish.
+fn link_published(root: &Path, executable: &Path) -> Result<PathBuf, String> {
+    let name = executable.file_name().unwrap_or_default();
+    let link = root.join("bin").join(name);
+    match std::fs::symlink_metadata(&link) {
+        Ok(found) if found.file_type().is_symlink() => {
+            std::fs::remove_file(&link)
+                .map_err(|error| format!("{} could not be replaced: {error}.", link.display()))?;
+        }
+        Ok(_) => {
+            return Err(format!(
+                "{} is the project's own file, so sharp publish can't link the app there. Move it away.",
+                link.display()
+            ));
+        }
+        Err(_) => {}
+    }
+    let target = Path::new(bin_platform()).join(name);
+    std::os::unix::fs::symlink(&target, &link)
+        .map_err(|error| format!("{} could not be linked to {}: {error}.", link.display(), target.display()))?;
+
+    Ok(link)
 }
 
 /// Compiles the program `file` of the project at `root` into `executable`, linking the install's runtime.

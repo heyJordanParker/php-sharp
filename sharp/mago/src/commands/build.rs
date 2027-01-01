@@ -146,7 +146,7 @@ impl BuildCommand {
         } else {
             server.into_iter().for_each(|kept| kept.0.leak());
         }
-        if let Some(summary) = summary.filter(|_| outcome.exit_code == ExitCode::SUCCESS) {
+        if let Some(summary) = summary.filter(|_| outcome.exit_code == ExitCode::SUCCESS && !writes) {
             tracing::info!("{summary}");
         }
 
