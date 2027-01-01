@@ -96,7 +96,8 @@ fn folder() -> PathBuf {
 
 /// The app of the pages: their own files, `/echo`, which says what it was asked, and `/redirect`, which leads there.
 fn answer(said: &Value, body: &[u8]) -> (u16, Value, Vec<u8>) {
-    let url = said["url"].as_str().unwrap_or_default().trim_start_matches("http://localhost");
+    let url = said["url"].as_str().unwrap_or_default();
+    let url = url.trim_start_matches("http://localhost").trim_start_matches("http://pay.localhost");
     let header = |wanted: &str| {
         let all = said["headers"].as_array().into_iter().flatten();
         all.filter(|one| one[0] == wanted).filter_map(|one| one[1].as_str()).next().unwrap_or_default().to_owned()
@@ -140,7 +141,14 @@ fn said(browser: &Browser, name: &str) -> Result<String, String> {
     visitor.ask("open", json!({ "url": format!("/{name}.html") }))?;
     for step in steps(&page) {
         let given = |at: usize| step.get(at).cloned().unwrap_or_default();
-        let at = json!([{ "by": "css", "selector": given(1) }]);
+        // `#frame >> #button` is the button in the frame's page.
+        let mut at = Vec::new();
+        for part in given(1).split(" >> ") {
+            if !at.is_empty() {
+                at.push(json!({ "by": "frame" }));
+            }
+            at.push(json!({ "by": "css", "selector": part }));
+        }
         let click = |count: u32| json!({ "at": at, "button": 0, "count": count, "held": [], "force": false });
         match step[0].as_str() {
             "click" => visitor.ask("click", click(1))?,

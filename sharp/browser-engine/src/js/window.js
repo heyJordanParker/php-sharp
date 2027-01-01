@@ -20,7 +20,7 @@ class Document extends Node {
   get documentURI() { return location.href; }
   get domain() { return location.hostname; }
   set domain(_) {}
-  get baseURI() { const base = this._base ??= live(() => all(native.query(0, "base[href]", true))); const given = base[0]?.getAttribute("href"); return given ? native.url(given, location.href)?.[0] ?? location.href : location.href; }
+  get baseURI() { const base = this._base ??= live(() => all(native.query(0, "base[href]", true))); const given = base[0]?.getAttribute("href"); const own = world.base ?? location.href; return given ? native.url(given, own)?.[0] ?? own : own; }
   get referrer() { return native.referrer(); }
   get lastModified() { return new Date().toLocaleString("en-US"); }
   get readyState() { return this._ready ?? "complete"; }
@@ -71,8 +71,8 @@ class Document extends Node {
   createRange() { return new Range(); }
   createTreeWalker(root, show = -1, filter = null) { return new TreeWalker(root, show, filter); }
   createNodeIterator(root, show = -1, filter = null) { return new NodeIterator(root, show, filter); }
-  importNode(node, deep) { return node.cloneNode(deep); }
-  adoptNode(node) { remove(node); return node; }
+  importNode(node, deep) { const copy = node.cloneNode(deep); if (copy._world !== world) adopt(copy); return copy; }
+  adoptNode(node) { if (node._world !== world) adopt(node); else remove(node); return node; }
   elementFromPoint(x, y) { return at(native.hit(x, y)[0] ?? -1); }
   elementsFromPoint(x, y) { return all(native.hit(x, y)); }
   getSelection() { return selection; }
@@ -438,10 +438,22 @@ for (const part of PARTS) {
   });
 }
 let location;
-function leave(where) { leaving = true; native.leave(JSON.stringify(where)); }
-function navigate(href, { target, body, replace, download } = {}) {
+function leave(where) {
+  if (!world.holder) { world.leaving = true; native.leave(JSON.stringify(where)); } else if (where.kind !== "travel") { world.leaving = true; world.holder.go(where); }
+}
+// The page a link or a form names with its `target`, or null for a new window.
+function named(target) {
+  const own = target.toLowerCase();
+  if (own === "" || own === "_self") return world;
+  if (own === "_parent") return world.parent ?? world;
+  if (own === "_top") return loop.worlds[0];
+  return loop.worlds.find((one) => one.name === target && !one.isWorker) ?? null;
+}
+function navigate(href, { target, body, replace, download, from = location.href } = {}) {
   if (download !== undefined) { native.download(href, download); return; }
-  if (target && !["_self", "_top", "_parent"].includes(target)) { native.popup(href, body?.type ?? null, body ? body.bytes.slice().buffer : null); return; }
+  const to = named(target ?? "");
+  if (!to) { native.popup(href, body?.type ?? null, body ? body.bytes.slice().buffer : null); return; }
+  if (to !== world) { to.navigate(href, { body, replace, from: location.href }); return; }
   const next = new URL(href), here = location._url;
   if (!body && next.hash && next.href.split("#")[0] === here.href.split("#")[0]) {
     const old = here.href;
@@ -455,7 +467,7 @@ function navigate(href, { target, body, replace, download } = {}) {
   task(() => {
     const event = trusted("BeforeUnloadEvent", "beforeunload", { cancelable: true });
     dispatch(window, event);
-    leave({ kind: "go", url: next.href, replace: !!replace, type: body?.type, body: body ? btoa(Array.from(body.bytes, (one) => String.fromCharCode(one)).join("")) : undefined });
+    leave({ kind: "go", url: next.href, from, replace: !!replace, type: body?.type, body: body ? btoa(Array.from(body.bytes, (one) => String.fromCharCode(one)).join("")) : undefined });
   });
 }
 function toFragment() {
@@ -572,14 +584,14 @@ const navigator = {
 const document = Object.create(HTMLDocument.prototype);
 
 const members = {
-  window, self: window, top: window, parent: window, frames: window, length: 0, name: "", closed: false, opener: null, frameElement: null, origin: "", isSecureContext: true, crossOriginIsolated: false, event: undefined,
+  window, self: window, top: window, parent: window, frames: window, name: "", closed: false, opener: null, frameElement: null, origin: "", isSecureContext: true, crossOriginIsolated: false, event: undefined,
   document, navigator, history, customElements, crypto, CSS, NodeFilter, performance: new Performance(), localStorage: storage("local"), sessionStorage: storage("session"), clientInformation: navigator, Intl,
   Date: PageDateCall, Image, Option, Audio, DOMException, EventTarget, ...events, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Attr, NamedNodeMap, DOMTokenList, NodeList, HTMLCollection, HTMLOptionsCollection, HTMLFormControlsCollection, RadioNodeList, FileList,
   ...interfaces, SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGPathElement, SVGSVGElement, MathMLElement: class MathMLElement extends Element {}, Document, HTMLDocument, XMLDocument: class XMLDocument extends Document {}, Window,
   MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, MediaQueryList,
   CSSStyleDeclaration, CSSStyleSheet, StyleSheet, StyleSheetList, CSSRule, CSSStyleRule, CSSRuleList, FontFace, DOMRect, DOMRectReadOnly, DOMParser, XMLSerializer, Range, Selection, TreeWalker, NodeIterator, Animation, KeyframeEffect,
   URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal, Blob, File, FileReader, FormData, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestUpload, XMLHttpRequestEventTarget, EventSource, MessageChannel, MessagePort, BroadcastChannel, Storage, History, Location,
-  WebSocket, Worker, SharedWorker: missing("SharedWorker"), RTCPeerConnection: missing("RTCPeerConnection"), Notification: Object.assign(missing("Notification"), { permission: "default", requestPermission: async () => "denied" }), DataTransfer: class DataTransfer { constructor() { this._data = new Map(); this._files = []; this.dropEffect = "none"; this.effectAllowed = "all"; const files = this._files; this.items = { get length() { return files.length; }, add(file) { files.push(file); } }; } get files() { return fileList(this._files); } get types() { return [...this._data.keys(), ...this._files.length ? ["Files"] : []]; } setData(kind, text) { this._data.set(kind, String(text)); } getData(kind) { return this._data.get(kind === "text" ? "text/plain" : kind) ?? ""; } clearData(kind) { kind === undefined ? this._data.clear() : this._data.delete(kind); } setDragImage() {} },
+  WebSocket, SharedWorker: missing("SharedWorker"), RTCPeerConnection: missing("RTCPeerConnection"), Notification: Object.assign(missing("Notification"), { permission: "default", requestPermission: async () => "denied" }), DataTransfer: class DataTransfer { constructor() { this._data = new Map(); this._files = []; this.dropEffect = "none"; this.effectAllowed = "all"; const files = this._files; this.items = { get length() { return files.length; }, add(file) { files.push(file); } }; } get files() { return fileList(this._files); } get types() { return [...this._data.keys(), ...this._files.length ? ["Files"] : []]; } setData(kind, text) { this._data.set(kind, String(text)); } getData(kind) { return this._data.get(kind === "text" ? "text/plain" : kind) ?? ""; } clearData(kind) { kind === undefined ? this._data.clear() : this._data.delete(kind); } setDragImage() {} },
   ClipboardItem: class ClipboardItem { constructor(items) { this._items = items; this.types = Object.keys(items); } async getType(kind) { const one = await this._items[kind]; return typeof one === "string" ? new Blob([one], { type: kind }) : one; } },
   SVGAnimatedString: class SVGAnimatedString {}, 
   devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
@@ -587,9 +599,9 @@ const members = {
   setTimeout: (run, wait, ...given) => setTimer(run, wait, false, given), clearTimeout: clearTimer, setInterval: (run, wait, ...given) => setTimer(run, wait, true, given), clearInterval: clearTimer,
   requestAnimationFrame: requestFrame, cancelAnimationFrame: cancelFrame,
   requestIdleCallback: (run) => setTimer(() => run({ didTimeout: false, timeRemaining: () => 50 }), 1, false, NONE), cancelIdleCallback: clearTimer,
-  getComputedStyle: (element, pseudo) => computedStyle(element, pseudo || null), matchMedia: (query) => new MediaQueryList(query),
+  getComputedStyle: (element, pseudo) => element._world === world ? computedStyle(element, pseudo || null) : element._world.window.getComputedStyle(element, pseudo), matchMedia: (query) => new MediaQueryList(query),
   scrollTo: (x, y) => typeof x === "object" ? scrollTo(null, x?.left ?? window.scrollX, x?.top ?? window.scrollY) : scrollTo(null, x, y), scrollBy: (x, y) => typeof x === "object" ? scrollTo(null, window.scrollX + (x?.left ?? 0), window.scrollY + (x?.top ?? 0)) : scrollTo(null, window.scrollX + x, window.scrollY + y),
-  postMessage: (data) => { const copy = structuredClone(data); task(() => dispatch(window, trusted("MessageEvent", "message", { data: copy, origin: location.origin, source: window }))); },
+  postMessage: (data, target, ports) => sendTo(world.place, data, target, ports),
   alert: (text) => { ask("alert", text); }, confirm: (text) => ask("confirm", text) !== null, prompt: (text, value = "") => ask("prompt", text, value), print: () => { native.note("the page asked to print"); },
   open: (url, target) => { if (url) navigate(address(String(url)), { target: target || "_blank" }); return null; }, close() {}, stop() {}, focus() {}, blur() {}, moveTo() {}, resizeTo() {},
   console: {
@@ -611,6 +623,8 @@ Object.defineProperties(window, {
 // An element with an id is a variable of that name, unless the page has its own.
 function globalNamed(key) {
   if (typeof key !== "string" || key[0] === "_" || document._i === undefined) return null;
+  const frame = framed ? frameAt(key) : null;
+  if (frame) return frame.contentWindow;
   const id = native.byId(key);
   return at(id < 0 && /^[\w-]+$/.test(key) ? native.query(0, `form[name="${key}"],img[name="${key}"]`, false)[0] ?? -1 : id);
 }
@@ -624,13 +638,15 @@ handlers(window, [...HANDLED, "hashchange", "popstate", "message", "messageerror
 // ---- How a page starts and loads. src/page.rs calls these.
 
 const page = {
-  start(href, now, origin, given, state) {
+  start(href, now, origin, given, state, link) {
     steadyWebAssembly();
-    clock.now = now;
+    if (!link) loop.now = now;
     clock.origin = origin;
     seed = given | 0;
     location = new Location(href);
     window.origin = location.origin;
+    world.base = link?.base;
+    join(link);
     history._state = state === null ? null : JSON.parse(state);
     document._i = 0;
     nodes[0] = document;
@@ -639,9 +655,11 @@ const page = {
     parsing = true;
   },
   script(id) { changes += 1; loads(); runScript(at(id), true); checkpoint(); },
+  // Reads the page, and runs each script where it stands.
+  read() { for (let id = native.nextScript(); id >= 0 && !world.leaving; id = native.nextScript()) this.script(id); },
   // The parser read the whole page.
   parsed() {
-    drain();
+    if (!world.holder) drain();
     changes += 1;
     parsing = false;
     loads();
@@ -654,13 +672,19 @@ const page = {
     const first = document.querySelector("[autofocus]");
     if (first) requestFrame(() => { if (!focus) focusOn(first); });
   },
+  // An empty page is there at once.
+  blank() {
+    parsing = false;
+    document._ready = "complete";
+    task(() => { dispatch(window, trusted("Event", "load")); world.holder.loaded(); });
+  },
   settle, advance, scrolled,
   // Moves to the next thing that happens by itself, no later than `until`, and says whether there was one.
   step(until) {
     drain();
-    if (leaving) return true;
+    if (isLeaving()) return true;
     const timer = nextTimer(until, true);
-    const next = Math.min(timer?.at ?? Infinity, frames.length ? clock.now + 16 : nextTurn(native.moving()));
+    const next = Math.min(timer?.at ?? Infinity, loop.frames.length ? clock.now + 16 : nextTurn(moving()));
     if (next > until) return false;
     setNow(next);
     if (next !== timer?.at) callFrames();
@@ -671,7 +695,7 @@ const page = {
   },
   go(by) { history.go(by); },
   // The page stays after all: what it asked for was a file, or nothing.
-  stay() { leaving = false; },
+  stay() { world.leaving = false; },
   reject(promise, reason) { task(() => { const event = trusted("PromiseRejectionEvent", "unhandledrejection", { promise, reason, cancelable: true }); if (dispatch(window, event)) native.report(reason instanceof Error ? `Uncaught (in promise) ${reason.stack ?? reason}` : `Uncaught (in promise) ${describe(reason)}`); }); },
   validity: showValidity,
   evaluate(code) { return calling(() => { const value = (0, eval)(code); return typeof value === "function" ? value() : value; }); },
@@ -684,4 +708,5 @@ function loadedAll() {
   dispatch(window, trusted("Event", "load"));
   dispatch(window, trusted("PageTransitionEvent", "pageshow", { persisted: false }));
   if (location.hash) toFragment();
+  world.holder?.loaded();
 }

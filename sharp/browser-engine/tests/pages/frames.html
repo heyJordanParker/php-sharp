@@ -1,0 +1,74 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Frames</title>
+<script src="/page.js"></script>
+<style>body { margin: 8px } iframe { width: 400px; height: 120px } #small { width: 200px; height: 60px; border: 0; padding: 5px }</style>
+<h1>Checkout</h1>
+<script>window.seen = [];</script>
+<input id="name">
+<iframe id="own" name="own" src="/frame-own.html?1" onload="log('onload own')"></iframe>
+<iframe id="far" name="far" src="http://pay.localhost/frame-far.html"></iframe>
+<iframe id="text" srcdoc="<!doctype html><p id=p>Hi</p><script>parent.seen.push(['srcdoc', location.href, document.baseURI, origin, parent === top, frameElement.id].join())</script>"></iframe>
+<iframe id="small" sandbox="allow-scripts" src="/frame-box.html"></iframe>
+<iframe id="quiet" sandbox srcdoc="<script>parent.log('a sandbox ran')</script>quiet"></iframe>
+<script>
+  log("frames", frames.length, window.length);
+  addEventListener("message", ({ data, origin, source, ports }) => {
+    const from = [...document.querySelectorAll("iframe")].find((one) => one.contentWindow === source)?.id;
+    seen.push(`message ${JSON.stringify(data)} ${origin} ${from} ${ports.length}`);
+    if (data.ask) source.postMessage({ answer: data.ask * 2 }, origin === "null" ? "*" : origin);
+    if (ports[0]) { ports[0].onmessage = ({ data }) => seen.push(`port ${JSON.stringify(data)}`); ports[0].postMessage("to the frame"); }
+  });
+  addEventListener("blur", () => log("window blur", document.activeElement.id));
+  addEventListener("focus", () => log("window focus"));
+  addEventListener("storage", ({ key, oldValue, newValue, url }) => seen.push(["storage", key, oldValue, newValue, url].join()));
+  addEventListener("load", () => {
+    const own = document.querySelector("#own"), far = document.querySelector("#far");
+    log("load", frames.length);
+    log("own", own.contentDocument.title, own.contentWindow.document === own.contentDocument, own.contentWindow.location.href, own.contentWindow.shared.value);
+    log("named", window.own === own.contentWindow, frames[0] === own.contentWindow, frames["far"] === far.contentWindow);
+    log("size", own.contentWindow.innerWidth, own.contentWindow.innerHeight, own.contentDocument.querySelector("p").getBoundingClientRect().width);
+    log("computed", getComputedStyle(own.contentDocument.querySelector("p")).color);
+    log("array", own.contentWindow.shared.list instanceof Array, Array.isArray(own.contentWindow.shared.list));
+    log("far document", far.contentDocument);
+    try { far.contentWindow.document; } catch (error) { log("far", error.name); }
+    try { far.contentWindow.location.href; } catch (error) { log("far location", error.name); }
+    log("far parent", far.contentWindow.parent === window, far.contentWindow.closed, far.contentWindow.length);
+    own.contentWindow.say("from the page");
+    own.contentWindow.parentValue = 7;
+    log("set", own.contentWindow.parentValue, own.contentWindow.eval("parentValue"));
+
+    const made = document.createElement("iframe");
+    log("apart", made.contentWindow, made.contentDocument);
+    made.id = "made";
+    document.body.append(made);
+    log("blank", made.contentWindow.location.href, made.contentDocument.readyState, made.contentDocument.body.innerHTML);
+    made.contentDocument.body.innerHTML = "<p>written</p>";
+    log("frames now", frames.length, made.contentDocument.querySelector("p").textContent);
+    const moved = document.createElement("b");
+    moved.textContent = "moved";
+    moved.addEventListener("click", () => log("moved was clicked"));
+    made.contentDocument.body.append(moved);
+    log("moved", moved.ownerDocument === made.contentDocument, made.contentDocument.body.lastChild === moved, moved.parentNode.nodeName);
+    moved.click();
+    made.remove();
+    log("gone", frames.length, made.contentWindow);
+  });
+</script>
+<button id="later" onclick="log(...seen.sort()); seen.length = 0">Say</button>
+<button id="go" onclick="document.querySelector('#own').src = '/frame-own.html?2'">Go</button>
+<button id="grow" onclick="document.querySelector('#own').style.width = '300px'">Grow</button>
+<button id="post" onclick="document.querySelector('#far').contentWindow.postMessage('hello', 'http://pay.localhost'); frames.far.postMessage('lost', 'http://localhost')">Post</button>
+<form action="/frame-own.html" target="own"><input name="q" value="form"><button id="send">Send</button></form>
+<script type="application/steps">[
+  ["click", "#later"],
+  ["click", "#own >> #in"], ["type", "#own >> #in", "ab"], ["log", "document.activeElement.id"],
+  ["click", "#name"], ["type", "#name", "x"],
+  ["click", "#far >> #pay"], ["fill", "#far >> #card", "4242"],
+  ["click", "#far >> #inner >> #deep"],
+  ["click", "#later"],
+  ["click", "#grow"], ["click", "#go"], ["click", "#post"], ["click", "#send"], ["click", "#own >> #link"],
+  ["click", "#name"], ["click", "#far >> #top"],
+  ["click", "#later"],
+  ["log", "document.querySelector('#own').contentWindow.location.href"]
+]</script>

@@ -1528,7 +1528,11 @@ impl<'doc> DocumentMutator<'doc> {
         self.doc.fetch_image(src, target_id, ImageType::Image);
     }
 
-    fn load_iframe(&mut self, target_id: NodeId) {
+    /// The browser opens an iframe's page itself, as its scripts need a world of their own.
+    fn load_iframe(&mut self, _: NodeId) {}
+
+    #[expect(dead_code, reason = "how Blitz opens an iframe with no scripts")]
+    fn load_plain_iframe(&mut self, target_id: NodeId) {
         if self.doc.subdocument_depth >= crate::iframe::MAX_SUBDOCUMENT_DEPTH {
             #[cfg(feature = "tracing")]
             tracing::warn!(

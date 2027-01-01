@@ -1,0 +1,56 @@
+frames 5 5
+own runs ?1 own http://localhost/frames.html own true true
+own load
+onload own
+load 5
+own Own true http://localhost/frame-own.html?1 3
+named true true true
+size 400 120 384
+computed rgb(1, 2, 3)
+array false true
+far document null
+far SecurityError
+far location SecurityError
+far parent true false 1
+say from the page true Own
+set 7 7
+apart null null
+blank about:blank complete 
+frames now 6 written
+moved true true BODY
+moved was clicked
+gone 5 null
+message "a port" http://pay.localhost far 1 message {"ask":21} http://pay.localhost far 0 message {"got":{"answer":42},"origin":"http://localhost","isParent":true} http://pay.localhost far 0 message {"origin":"null","stored":"SecurityError","width":200,"height":60} null small 0 message {"why":"SecurityError","element":null,"name":"far","referrer":"http://localhost/"} http://pay.localhost far 0 port "got to the frame" srcdoc,about:srcdoc,http://localhost/frames.html,http://localhost,true,text storage,from,,own?1,http://localhost/frame-own.html?1
+window blur own
+own focus
+click in own in true true
+typed a 400
+typed ab 400
+own
+own blur
+window focus
+window blur far
+window focus
+message {"card":"4242"} http://pay.localhost far 0 message {"deep":1,"far":true} http://pay.localhost undefined 0 message {"paid":true,"isTrusted":true} http://pay.localhost far 0
+own resize 300 rgb(255, 0, 0)
+own hides ?1
+own runs ?2 own http://localhost/frames.html own true true
+own load
+onload own
+own hides ?2
+own runs ?q=form own http://localhost/frames.html own true true
+own load
+onload own
+window blur own
+own focus
+click in own link true true
+own hides ?q=form
+own runs ?linked own http://localhost/frame-own.html?q=form own true true
+own load
+onload own
+own blur
+window focus
+window blur far
+window focus
+message {"got":"hello","origin":"http://localhost","isParent":true} http://pay.localhost far 0 message {"top":true,"count":5} http://pay.localhost far 0 storage,from,own?1,own?2,http://localhost/frame-own.html?2 storage,from,own?2,own?q=form,http://localhost/frame-own.html?q=form storage,from,own?q=form,own?linked,http://localhost/frame-own.html?linked
+http://localhost/frame-own.html?linked

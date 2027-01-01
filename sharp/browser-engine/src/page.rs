@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
-use blitz_dom::{BaseDocument, DocumentConfig, FontContext, NodeId, UserAgentStylesheet};
+use blitz_dom::{BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, FontContext, NodeId, UserAgentStylesheet};
 use blitz_html::HtmlProvider;
 use blitz_traits::net::{Body, Bytes, NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
@@ -15,6 +15,7 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::locate::Finder;
+use crate::natives;
 use crate::parse::Parser;
 use crate::visitor::Visitor;
 use crate::watch::Watched;
@@ -43,6 +44,14 @@ impl Fetched {
     }
 }
 
+/// A page with its world of scripts.
+pub struct Open {
+    pub page: Box<Page>,
+    pub context: v8::Global<v8::Context>,
+    /// What the browser calls of the page's side.
+    pub object: v8::Global<v8::Object>,
+}
+
 /// What the browser knows of the test, for every page of its visitor.
 pub struct App {
     pub wire: Wire,
@@ -62,6 +71,11 @@ pub struct App {
     pub watched: Watched,
     /// What the test said over the socket when it broke.
     pub broken: Option<std::io::Error>,
+    pub fonts: FontContext,
+    /// The pages in the iframes of the open page, and its workers.
+    pub frames: Vec<Open>,
+    /// Frames that are gone from the page, until none of their scripts runs any more.
+    pub closed: Vec<Open>,
 }
 
 /// A file of the app's public folder, read once for each time it changes.
@@ -150,7 +164,7 @@ impl App {
                 }
             };
             let accept = match kind {
-                "document" => "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                "document" | "iframe" => "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
                 "style" => "text/css,*/*;q=0.1",
                 "image" => "image/avif,image/webp,image/svg+xml,image/*,*/*;q=0.8",
                 _ => "*/*",
@@ -159,13 +173,21 @@ impl App {
             add("accept-language", "en-US,en;q=0.9");
             add("user-agent", AGENT);
             if from.starts_with("http") {
-                add("referer", from.split('#').next().unwrap_or_default());
+                // Another server learns only where the page stands, and nothing of its path.
+                let whole = from.split('#').next().unwrap_or_default();
+                let origin = Url::parse(from).ok().map(|from| from.origin()).filter(|origin| *origin != url.origin());
+                add("referer", &origin.map_or_else(|| whole.to_owned(), |origin| format!("{}/", origin.ascii_serialization())));
                 if method != "GET" && method != "HEAD" {
-                    add("origin", &self.origin);
+                    add("origin", &Url::parse(from).map_or_else(|_| self.origin.clone(), |from| from.origin().ascii_serialization()));
                 }
             }
-            add("sec-fetch-site", if from.is_empty() { "none" } else { "same-origin" });
-            add("sec-fetch-mode", if kind == "document" { "navigate" } else { "cors" });
+            let site = match Url::parse(from) {
+                Err(_) => "none",
+                Ok(from) if from.scheme().starts_with("http") && from.origin() != url.origin() => "cross-site",
+                Ok(_) => "same-origin",
+            };
+            add("sec-fetch-site", site);
+            add("sec-fetch-mode", if matches!(kind, "document" | "iframe") { "navigate" } else { "cors" });
             add("sec-fetch-dest", if matches!(kind, "fetch" | "xhr" | "eventsource") { "empty" } else { kind });
             let answer = match self.ask(&method, url.as_str(), &sent, &body, kind) {
                 Ok((answer, bytes)) => {
@@ -259,14 +281,54 @@ pub fn from_base64(text: &[u8]) -> Option<Vec<u8>> {
 thread_local! {
     /// The page whose script or document runs on this thread.
     static PAGE: Cell<*mut Page> = const { Cell::new(std::ptr::null_mut()) };
+    /// Whether a page of this thread ever had a frame, so that a script's page has to be looked up.
+    static FRAMED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Where a context of scripts keeps its page.
+const SLOT: i32 = 2;
+
+/// Gives the scripts of `context` their page.
+pub fn bind(context: v8::Local<v8::Context>, page: &mut Page) {
+    // SAFETY: the page is boxed, and the browser keeps it until no script of the context runs any more.
+    unsafe { context.set_aligned_pointer_in_embedder_data(SLOT, std::ptr::from_mut(page).cast()) };
+}
+
+/// The page that runs until this is dropped, when the one before it goes on.
+pub struct Turn(*mut Page);
+
+impl Turn {
+    pub fn of(page: *mut Page) -> Self {
+        Self(PAGE.replace(page))
+    }
+
+    /// The page whose script called the browser.
+    pub fn called_by(scope: &v8::PinScope) -> Self {
+        if !FRAMED.get() {
+            return Self(PAGE.get());
+        }
+        let page = scope.get_current_context().get_aligned_pointer_from_embedder_data(SLOT).cast::<Page>();
+        Self::of(if page.is_null() { PAGE.get() } else { page })
+    }
+}
+
+/// Makes a page the one that runs while no other has its turn.
+pub fn enter(page: &mut Page) {
+    PAGE.set(page);
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        PAGE.set(self.0);
+    }
 }
 
 /// The page that runs on this thread.
 ///
 /// A script, a style sheet and an image reach the browser through callbacks that carry no state of their own. Each
-/// visitor has a thread, and its one page stands here while anything of it runs.
+/// visitor has a thread, and the page that something runs for stands here, which is the open one or a frame in it.
 pub fn current<'a>() -> Option<&'a mut Page> {
-    // SAFETY: `Page::enter` sets the pointer to a boxed page that lives until `Page::drop` clears it, on the same
+    // SAFETY: `Page::new` and `Turn` set the pointer to a boxed page that lives until `Page::drop` clears it, on the same
     // thread. No caller holds the reference across a call into a script.
     unsafe { PAGE.get().as_mut() }
 }
@@ -295,8 +357,35 @@ impl NetProvider for Net {
     }
 }
 
+/// What an iframe shows: a page that stands on its own.
+struct Shown(*mut Page);
+
+impl Document for Shown {
+    fn inner(&self) -> DocGuard<'_> {
+        // SAFETY: the page lives until `Page::close` took this out of the iframe.
+        DocGuard::Ref(unsafe { &(*self.0).document })
+    }
+
+    fn inner_mut(&mut self) -> DocGuardMut<'_> {
+        // SAFETY: as above.
+        DocGuardMut::Ref(unsafe { &mut (*self.0).document })
+    }
+}
+
+/// The page that another one is in, and its iframe. A worker has none.
+#[derive(Clone, Copy)]
+pub struct Holder {
+    page: *mut Page,
+    pub node: Option<NodeId>,
+}
+
 pub struct Page {
     app: *mut App,
+    /// Names the page among those of its visitor.
+    pub number: i32,
+    pub holder: Option<Holder>,
+    /// Whose cookies and storage it uses. A page with no address of its own has those of the page it is in.
+    pub home: Url,
     pub document: Box<BaseDocument>,
     /// Each node a script may name, by its number.
     ids: Vec<NodeId>,
@@ -346,18 +435,21 @@ static OWN_SHEET: LazyLock<UserAgentStylesheet> =
     LazyLock::new(|| UserAgentStylesheet::parse(include_str!("browser.css")));
 
 impl Page {
-    pub fn new(app: &mut App, url: Url, referrer: String, fonts: FontContext) -> Box<Self> {
+    pub fn new(app: &mut App, url: Url, home: Url, referrer: String) -> Box<Self> {
         let config = DocumentConfig {
             viewport: Some(Viewport::new(app.size.0, app.size.1, 1.0, ColorScheme::Light)),
-            base_url: Some(url.to_string()),
+            base_url: Some(home.to_string()),
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet(), OWN_SHEET.clone()],
             net_provider: Some(Arc::new(Net)),
             html_parser_provider: Some(Arc::new(HtmlProvider)),
-            font_ctx: Some(fonts),
+            font_ctx: Some(app.fonts.clone()),
             ..Default::default()
         };
         let document_number = app.visitor.next_document();
         let mut page = Box::new(Self {
+            number: i32::try_from(document_number).unwrap_or(i32::MAX),
+            holder: None,
+            home,
             app,
             document: Box::new(BaseDocument::new(config)),
             ids: Vec::new(),
@@ -393,8 +485,74 @@ impl Page {
         // A script names the document by 0.
         let root = page.document.root_node().id;
         page.ids.push(root);
-        PAGE.set(&raw mut *page);
         page
+    }
+
+    /// Shows the page in an iframe of `holder`.
+    pub fn show_in(&mut self, holder: &mut Self, node: NodeId) {
+        FRAMED.set(true);
+        self.holder = Some(Holder { page: holder, node: Some(node) });
+        holder.document.hold_document(node, Some(Box::new(Shown(self))));
+        holder.version += 1;
+        self.fit();
+    }
+
+    /// Starts a page that nobody sees, as a worker of `holder` has.
+    pub fn work_for(&mut self, holder: &mut Self) {
+        FRAMED.set(true);
+        self.holder = Some(Holder { page: holder, node: None });
+    }
+
+    /// Takes the page out of its iframe.
+    pub fn close(&mut self) {
+        if let Some((holder, node)) = self.frame() {
+            holder.document.hold_document(node, None);
+            holder.version += 1;
+        }
+    }
+
+    pub fn held_by<'a>(&self) -> Option<&'a mut Self> {
+        // SAFETY: a page closes its frames before it goes, and they stand on the same thread.
+        self.holder.map(|holder| unsafe { &mut *holder.page })
+    }
+
+    /// The iframe the page is in.
+    pub fn frame<'a>(&self) -> Option<(&'a mut Self, NodeId)> {
+        Some((self.held_by()?, self.holder?.node?))
+    }
+
+    /// The page the test opened, which this one is or stands in.
+    pub fn outermost<'a>(&mut self) -> &'a mut Self {
+        let mut at: *mut Self = self;
+        // SAFETY: as in `held_by`.
+        while let Some(up) = unsafe { &*at }.held_by() {
+            at = up;
+        }
+        // SAFETY: as in `held_by`.
+        unsafe { &mut *at }
+    }
+
+    /// Where an iframe shows its page: its left and top in the window, its width and its height.
+    pub fn frame_box(&mut self, node: NodeId) -> [f64; 4] {
+        let _turn = Turn::of(self);
+        self.fresh();
+        let Some(rect) = self.document.get_client_bounding_rect(node) else { return [0.0; 4] };
+        let Some(layout) = self.document.get_node(node).map(|node| *node.unrounded_layout()) else { return [0.0; 4] };
+        let (border, padding) = (layout.border, layout.padding);
+        let (left, top) = (f64::from(border.left + padding.left), f64::from(border.top + padding.top));
+        let wide = rect.width - left - f64::from(border.right + padding.right);
+        let high = rect.height - top - f64::from(border.bottom + padding.bottom);
+        [rect.x + left, rect.y + top, wide.max(0.0), high.max(0.0)]
+    }
+
+    /// Takes the size of the iframe the page is in.
+    pub fn fit(&mut self) {
+        let Some((holder, node)) = self.frame() else { return };
+        let [_, _, width, height] = holder.frame_box(node);
+        let size = (width.round() as u32, height.round() as u32);
+        if self.document.viewport().window_size != size {
+            self.resize(size.0, size.1);
+        }
     }
 
     pub fn app(&mut self) -> &mut App {
@@ -425,6 +583,8 @@ impl Page {
 
     /// Works out the styles and the boxes of the page as it is now.
     pub fn fresh(&mut self) {
+        self.fit();
+        let _turn = Turn::of(self);
         let now = self.now();
         if std::mem::take(&mut self.loads) {
             self.resolved = None;
@@ -464,6 +624,36 @@ impl Page {
             self.scrolled.push(root);
         }
         self.resolved = Some((self.version, now));
+    }
+
+    /// Starts to read an answer of the app as the page's HTML.
+    pub fn read(&mut self, kind: &str, bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes);
+        let html = if kind.contains("html") || kind.contains("xml") && !kind.contains("svg") {
+            text
+        } else {
+            let text = text.replace('&', "&amp;").replace('<', "&lt;");
+            format!("<html><head></head><body><pre>{text}</pre></body></html>").into()
+        };
+        let document: *mut _ = &raw mut *self.document;
+        // SAFETY: the document stands in a box of the page, which drops its parser before it. The parser writes only in
+        // `next_script`, while nothing else of the page runs.
+        self.parser = Some(unsafe { Parser::new(document, &html) });
+    }
+
+    /// Reads on to the next script, or to the end of the page.
+    pub fn next_script(&mut self) -> Option<NodeId> {
+        let parser = self.parser.as_ref()?;
+        let script = parser.next_script();
+        self.quirky = parser.is_quirky();
+        self.version += 1;
+        for id in parser.take_marked() {
+            natives::mark(self, id);
+        }
+        if script.is_none() {
+            self.parser = None;
+        }
+        script
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {

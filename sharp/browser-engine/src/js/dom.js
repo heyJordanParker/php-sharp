@@ -125,7 +125,8 @@ const SCRIPT = 1, CUSTOM = 2, LOADS = 4;
 const started = new WeakSet();
 
 function insert(parent, child, before) {
-  if (!(child instanceof Node)) throw new TypeError("The child is no Node");
+  if (child?._i === undefined) throw new TypeError("The child is no Node");
+  if (child._world !== world) adopt(child);
   if (child === before) before = child.nextSibling;
   if (child.nodeType === 9) throw new DOMException("A document can't be a child.", "HierarchyRequestError");
   if (before && before.parentNode !== parent) throw new DOMException("The node before which the new node is to be inserted is not a child of this node.", "NotFoundError");
@@ -137,7 +138,8 @@ function insert(parent, child, before) {
   for (const node of added) {
     const from = child.nodeType === 11 ? null : node.parentNode;
     const previous = observers.size ? node.previousSibling : null, next = observers.size ? node.nextSibling : null;
-    const wasConnected = registry.size > 0 && node.isConnected;
+    const wasConnected = (registry.size > 0 || places.size > 0) && node.isConnected;
+    if (wasConnected && places.size) for (const [element, place] of places) if (node.contains(element)) { closeFrame(place); place.from = undefined; }
     const holds = native.insert(parent._i, node._i, before ? before._i : -1);
     changes += 1;
     if (from && observers.size) record("childList", from, { removedNodes: fixed([node]), previousSibling: previous, nextSibling: next });
@@ -169,6 +171,7 @@ function remove(node) {
   native.remove(node._i);
   changes += 1;
   if (focused) focus = null;
+  closeLost();
   if (observers.size) record("childList", parent, { removedNodes: fixed([node]), previousSibling: previous, nextSibling: next });
   for (const element of custom) left(element);
 }
@@ -203,7 +206,7 @@ function upgrade(element) {
   for (const name of made.watched) if (element.hasAttribute(name)) react(element, "attributeChangedCallback", name, null, element.getAttribute(name), null);
 }
 
-const asNode = (item) => item instanceof Node ? item : document.createTextNode(String(item));
+const asNode = (item) => item?._i !== undefined ? item : document.createTextNode(String(item));
 function together(items) {
   if (items.length === 1) return asNode(items[0]);
   const fragment = document.createDocumentFragment();
@@ -218,6 +221,7 @@ function parseInto(target, context, html) {
   const holds = native.setHtml(target._i, context._i, String(html));
   changes += 1;
   if (focused) focus = null;
+  closeLost();
   for (const element of custom) left(element);
   if (holds & SCRIPT) for (const script of within(target, "script")) started.add(script);
   if (observers.size) record("childList", target, { addedNodes: target.childNodes, removedNodes: fixed(removed) });
@@ -512,7 +516,7 @@ class Element extends Node {
     changes += 1;
     if (watched) this._attributeChanged(name.toLowerCase(), old, value);
     if (name === "src" && this.localName === "script" && this.isConnected) runScript(this);
-    else if (name === "src" || name === "href" || name === "srcset" || name === "rel") loads();
+    else if (name === "src" || name === "href" || name === "srcset" || name === "rel" || name === "srcdoc") { if (this.localName === "iframe") placeOf(this).from = undefined; loads(); }
   }
   setAttributeNS(_space, name, value) { this.setAttribute(name, value); }
   removeAttribute(name) {

@@ -3,13 +3,12 @@
 
 use std::os::unix::net::UnixStream;
 
-use blitz_dom::{FontContext, NodeId};
+use blitz_dom::NodeId;
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::locate::{Step, described};
-use crate::page::{App, Fetched, Leave, Page, from_base64};
-use crate::parse::Parser;
+use crate::page::{self, App, Fetched, Leave, Open, Page, Turn, from_base64};
 use crate::visitor::{Entry, Visitor};
 use crate::wire::{Call, Command, Reply, Wire};
 use crate::{fonts, natives, picture, scripts, watch};
@@ -20,25 +19,44 @@ const ACTING: f64 = 5_000.0;
 /// How long a call waits for an element on the page's own time.
 const WAITING: f64 = 30_000.0;
 
-/// The page that is open, and its world of scripts.
-struct Open {
-    page: Box<Page>,
-    context: v8::Global<v8::Context>,
-    object: v8::Global<v8::Object>,
-}
-
 /// Why an element can't be used: not yet, or whatever happens.
 enum Not {
     Yet(String),
     Ever(String),
 }
 
+/// An element where a person's pointer meets it: in the page it is in, and in the window.
+#[derive(Clone, Copy)]
+struct Met {
+    id: NodeId,
+    x: f64,
+    y: f64,
+    window_x: f64,
+    window_y: f64,
+}
+
+/// Brings a point of a frame's page into view in every page around it, and gives where the window shows it. Where
+/// something lies over the frame, it says what.
+fn meet_frames(page: &mut Page, x: f64, y: f64, place: &str, force: bool) -> Result<(f64, f64), Option<String>> {
+    let Some((holder, node)) = page.frame() else { return Ok((x, y)) };
+    let _turn = Turn::of(holder);
+    natives::bring_into_view(node, place, "nearest");
+    let [left, top, ..] = holder.frame_box(node);
+    let (x, y) = (left + x, top + y);
+    let hit = natives::at_point(x, y);
+    if !force && !hit.first().is_some_and(|first| *first == node) {
+        return Err(hit.first().map(|first| holder.finder().described(*first)));
+    }
+    meet_frames(holder, x, y, place, force)
+}
+
 pub struct Session {
     // The page goes before the isolate it lives in.
     open: Option<Open>,
+    /// The frame the call found its element in, or `None` for the open page itself.
+    within: Option<i32>,
     isolate: v8::OwnedIsolate,
     app: Box<App>,
-    fonts: FontContext,
     watched: watch::Watched,
 }
 
@@ -69,8 +87,11 @@ impl Session {
             dialog_text: None,
             broken: None,
             watched: watched.clone(),
+            fonts: fonts::all(),
+            frames: Vec::new(),
+            closed: Vec::new(),
         };
-        Self { open: None, isolate, app: Box::new(app), fonts: fonts::all(), watched }
+        Self { open: None, within: None, isolate, app: Box::new(app), watched }
     }
 
     /// Answers the test until it is gone.
@@ -81,7 +102,7 @@ impl Session {
             let result = crate::broken::caught(|| self.answer(call, message.bytes));
             if result.as_ref().is_err_and(|why| why.starts_with("PHP#'s browser broke")) {
                 // What broke may be half done, so the page goes.
-                let _ = crate::broken::caught(|| Ok(self.open = None));
+                let _ = crate::broken::caught(|| Ok(self.shut()));
             }
             self.watched.stop();
             if let Some(broken) = self.app.broken.take() {
@@ -97,7 +118,17 @@ impl Session {
         Ok(())
     }
 
+    /// Takes the page off the screen, with the frames in it.
+    fn shut(&mut self) {
+        self.within = None;
+        self.app.frames.clear();
+        self.app.closed.clear();
+        self.open = None;
+    }
+
     fn answer(&mut self, call: Call, bytes: Vec<u8>) -> Result<(Value, Vec<u8>), String> {
+        self.within = None;
+        self.app.closed.clear();
         let reads = matches!(
             call.command,
             Command::Read { .. } | Command::All { .. } | Command::Page { .. } | Command::Wait { .. } | Command::WaitUrl { .. }
@@ -107,7 +138,7 @@ impl Session {
             _ => Vec::new(),
         };
         if matches!(call.command, Command::Visit { .. }) {
-            self.open = None;
+            self.shut();
         }
         let done = self.caught_up(call.now).and_then(|()| self.run(call.command, bytes, call.now));
         let refused = self.app.refused.take();
@@ -178,7 +209,7 @@ impl Session {
                 })?
             }
             Command::Click { at, button, count, held, force } => {
-                let (_, x, y) = self.reach(&at, force)?;
+                let Met { window_x: x, window_y: y, .. } = self.reach(&at, force)?;
                 self.and_rest(|this| {
                     for key in &held {
                         this.call("input.keyDown", &[Given::Text(key)])?;
@@ -196,24 +227,24 @@ impl Session {
                 })?
             }
             Command::Hover { at } => {
-                let (_, x, y) = self.reach(&at, false)?;
+                let Met { window_x: x, window_y: y, .. } = self.reach(&at, false)?;
                 self.and_rest(|this| this.call("input.move", &[Given::Number(x), Given::Number(y)]).map(drop))?
             }
             Command::Fill { at, text } => {
                 let id = self.field(&at)?;
-                self.and_rest(|this| this.call("input.fill", &[Given::Node(id), Given::Text(&text)]).map(drop))?
+                self.and_rest(|this| this.call_here("input.fill", &[Given::Node(id), Given::Text(&text)]).map(drop))?
             }
             Command::Type { at, text } => {
                 let id = self.usable(&at, "focused")?;
                 self.and_rest(|this| {
-                    this.call("input.focus", &[Given::Node(id)])?;
-                    this.call("input.type", &[Given::Text(&text)]).map(drop)
+                    this.call_here("input.focus", &[Given::Node(id)])?;
+                    this.call_here("input.type", &[Given::Text(&text)]).map(drop)
                 })?
             }
             Command::Press { at, key } => {
                 if let Some(at) = at {
                     let id = self.usable(&at, "focused")?;
-                    self.call("input.focus", &[Given::Node(id)])?;
+                    self.call_here("input.focus", &[Given::Node(id)])?;
                 }
                 self.and_rest(|this| this.call("input.key", &[Given::Text(&key)]).map(drop))?
             }
@@ -221,7 +252,7 @@ impl Session {
             Command::Select { at, values } => {
                 let id = self.usable(&at, "chosen from")?;
                 let told = self.wait_for(WAITING, |this| {
-                    let told = this.call("input.select", &[Given::Node(id), Given::Texts(&values)]).map_err(Not::Ever)?;
+                    let told = this.call_here("input.select", &[Given::Node(id), Given::Texts(&values)]).map_err(Not::Ever)?;
                     told.as_str().map_or(Ok(()), |why| Err(Not::Yet(format!("{} has {why}.", described(&at)))))
                 });
                 told?;
@@ -239,32 +270,36 @@ impl Session {
                 }
                 self.and_rest(|this| {
                     let what = [Given::Node(id), Given::Texts(&names), Given::Texts(&types), Given::Files(files)];
-                    this.call("input.files", &what).map(drop)
+                    this.call_here("input.files", &what).map(drop)
                 })?
             }
             Command::Drag { at, to } => {
-                let (from, x, y) = self.reach(&at, false)?;
-                let (target, to_x, to_y) = self.reach(&to, false)?;
+                let from = self.reach(&at, false)?;
+                let frame = self.within;
+                let target = self.reach(&to, false)?;
+                if self.within != frame {
+                    return Err("nothing can be dragged from one frame to another.".to_owned());
+                }
                 let what = [
-                    Given::Node(from),
-                    Given::Node(target),
-                    Given::Number(x),
-                    Given::Number(y),
-                    Given::Number(to_x),
-                    Given::Number(to_y),
+                    Given::Node(from.id),
+                    Given::Node(target.id),
+                    Given::Number(from.x),
+                    Given::Number(from.y),
+                    Given::Number(target.x),
+                    Given::Number(target.y),
                 ];
-                self.and_rest(|this| this.call("input.drag", &what).map(drop))?
+                self.and_rest(|this| this.call_here("input.drag", &what).map(drop))?
             }
             Command::Scroll { at, x, y } => {
                 if let Some(at) = at {
-                    let (_, over_x, over_y) = self.reach(&at, true)?;
-                    self.call("input.move", &[Given::Number(over_x), Given::Number(over_y)])?;
+                    let over = self.reach(&at, true)?;
+                    self.call("input.move", &[Given::Number(over.window_x), Given::Number(over.window_y)])?;
                 }
                 self.and_rest(|this| this.call("input.wheel", &[Given::Number(x), Given::Number(y)]).map(drop))?
             }
             Command::Focus { at } => {
                 let id = self.one(&at)?;
-                self.and_rest(|this| this.call("input.focus", &[Given::Node(id)]).map(drop))?
+                self.and_rest(|this| this.call_here("input.focus", &[Given::Node(id)]).map(drop))?
             }
             Command::Read { at, what, name } => match what.as_str() {
                 "visible" | "hidden" => {
@@ -313,8 +348,14 @@ impl Session {
             }
             Command::Screenshot { at, full } => {
                 let id = at.map(|at| self.one(&at)).transpose()?;
-                let page = self.page()?;
+                let page: *mut Page = self.page()?;
+                // SAFETY: the page is boxed, and drawing opens and closes none.
+                let page = unsafe { &mut *page };
                 page.fresh();
+                for frame in &mut self.app.frames {
+                    frame.page.fresh();
+                    frame.page.document.hold_labels();
+                }
                 out = picture::of(page, id, full)?;
                 Value::Null
             }
@@ -323,7 +364,40 @@ impl Session {
     }
 
     fn page(&mut self) -> Result<&mut Page, String> {
+        let open = match self.within {
+            Some(number) => self.app.frames.iter_mut().find(|frame| frame.page.number == number),
+            None => self.open.as_mut(),
+        };
+        open.map(|open| &mut *open.page).ok_or_else(|| match self.within {
+            Some(_) => "the frame is gone from the page.".to_owned(),
+            None => "no page is open yet. Open one first.".to_owned(),
+        })
+    }
+
+    /// The page the test opened, whatever frame the call works in.
+    fn outer(&mut self) -> Result<&mut Page, String> {
         self.open.as_mut().map(|open| &mut *open.page).ok_or_else(|| "no page is open yet. Open one first.".to_owned())
+    }
+
+    /// Goes into each frame the steps name, and gives the steps that are left within the last one.
+    fn enter<'a>(&mut self, steps: &'a [Step]) -> Result<Option<&'a [Step]>, String> {
+        self.within = None;
+        let mut rest = steps;
+        while let Some(at) = rest.iter().position(|step| matches!(step, Step::Frame)) {
+            let page = self.page()?;
+            page.fresh();
+            let found = page.finder().find(&rest[..at])?;
+            let holder: *const Page = page;
+            let Some(&first) = found.first() else { return Ok(None) };
+            if found.len() > 1 {
+                return Err(format!("{} elements fit {}. Name the one whose page it is.", found.len(), described(&rest[..at])));
+            }
+            let inside = |open: &&Open| open.page.frame().is_some_and(|(page, node)| std::ptr::eq(page, holder) && node == first);
+            let Some(frame) = self.app.frames.iter().find(inside) else { return Ok(None) };
+            self.within = Some(frame.page.number);
+            rest = &rest[at + 1..];
+        }
+        Ok(Some(rest))
     }
 
     fn and_rest(&mut self, run: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<Value, String> {
@@ -335,15 +409,39 @@ impl Session {
 
     // ---- The page's own functions
 
-    /// Calls a function of the page's side of the browser.
+    /// Calls a function of the open page's side of the browser, which all its frames take their turns in.
     fn call(&mut self, name: &str, given: &[Given]) -> Result<Value, String> {
         let Self { open, isolate, .. } = self;
-        let open = open.as_mut().ok_or("no page is open yet. Open one first.")?;
+        Self::call_in(open.as_mut().ok_or("no page is open yet. Open one first.")?, isolate, name, given)
+    }
+
+    /// Calls a function of the page the element is in.
+    fn call_here(&mut self, name: &str, given: &[Given]) -> Result<Value, String> {
+        let Some(number) = self.within else { return self.call(name, given) };
+        let frame = self.app.frames.iter_mut().find(|frame| frame.page.number == number);
+        Self::call_in(frame.ok_or("the frame is gone from the page.")?, &mut self.isolate, name, given)
+    }
+
+    /// The frame may leave the list of them while this runs, as its scripts can close it.
+    fn call_in(open: &mut Open, isolate: &mut v8::OwnedIsolate, name: &str, given: &[Given]) -> Result<Value, String> {
+        let (context, object) = (open.context.clone(), open.object.clone());
+        Self::call_page(&raw mut *open.page, &context, &object, isolate, name, given)
+    }
+
+    fn call_page(
+        page: *mut Page,
+        context: &v8::Global<v8::Context>,
+        object: &v8::Global<v8::Object>,
+        isolate: &mut v8::OwnedIsolate,
+        name: &str,
+        given: &[Given],
+    ) -> Result<Value, String> {
+        let _turn = Turn::of(page);
         v8::scope!(let handles, &mut **isolate);
-        let context = v8::Local::new(handles, &open.context);
+        let context = v8::Local::new(handles, context);
         let scope = &mut v8::ContextScope::new(handles, context);
         v8::tc_scope!(let scope, scope);
-        let mut holder = v8::Local::new(scope, &open.object);
+        let mut holder = v8::Local::new(scope, object);
         let mut last = name;
         if let Some((first, rest)) = name.split_once('.') {
             let key = scripts::text(scope, first);
@@ -359,7 +457,8 @@ impl Session {
             .iter()
             .map(|one| match one {
                 Given::Number(number) => v8::Number::new(scope, *number).into(),
-                Given::Node(id) => v8::Integer::new(scope, open.page.number(*id)).into(),
+                // SAFETY: the page is boxed, and is dropped only between two calls.
+                Given::Node(id) => v8::Integer::new(scope, unsafe { &mut *page }.number(*id)).into(),
                 Given::Text(text) | Given::Maybe(Some(text)) => scripts::text(scope, text).into(),
                 Given::Maybe(None) => v8::null(scope).into(),
                 Given::Texts(texts) => {
@@ -390,7 +489,7 @@ impl Session {
         if let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) {
             // What a test evaluates may take the page's time.
             let settle = scripts::text(scope, "settle");
-            let page = v8::Local::new(scope, &open.object);
+            let page = v8::Local::new(scope, object);
             if let Some(settle) = page.get(scope, settle.into()).and_then(|one| v8::Local::<v8::Function>::try_from(one).ok()) {
                 let limit = v8::Number::new(scope, WAITING).into();
                 settle.call(scope, page.into(), &[limit]);
@@ -435,12 +534,12 @@ impl Session {
         let is_file = answer.header("content-disposition").is_some_and(|how| how.trim_start().starts_with("attachment"));
         if (answer.status == 204 || is_file) && self.open.is_some() {
             if is_file {
-                self.page()?.downloads.push(at.into());
+                self.outer()?.downloads.push(at.into());
             }
             return self.call("stay", &[]).map(drop);
         }
         self.show(at.clone(), &answer, referrer, None)?;
-        let document = self.page()?.document_number;
+        let document = self.outer()?.document_number;
         self.app.visitor.push(Entry { url: at.into(), state: None, document }, replace);
         Ok(())
     }
@@ -461,10 +560,10 @@ impl Session {
                 self.app.visitor.at = to;
                 let entry = self.app.visitor.entries[to].clone();
                 let old = entry.document;
-                self.page()?.url = Url::parse(&entry.url).map_err(|error| error.to_string())?;
+                self.outer()?.url = Url::parse(&entry.url).map_err(|error| error.to_string())?;
                 self.again(entry.state)?;
                 // Its other entries are this document's now.
-                let document = self.page()?.document_number;
+                let document = self.outer()?.document_number;
                 for entry in &mut self.app.visitor.entries {
                     if entry.document == old {
                         entry.document = document;
@@ -477,12 +576,12 @@ impl Session {
 
     /// Loads the page's address anew.
     fn again(&mut self, state: Option<String>) -> Result<(), String> {
-        let url = self.page()?.url.clone();
-        let referrer = self.page()?.referrer.clone();
+        let url = self.outer()?.url.clone();
+        let referrer = self.outer()?.referrer.clone();
         let answer = self.ask(&url, None)?;
-        let old = self.page()?.document_number;
+        let old = self.outer()?.document_number;
         self.show(url, &answer, referrer, state)?;
-        let document = self.page()?.document_number;
+        let document = self.outer()?.document_number;
         for entry in &mut self.app.visitor.entries {
             if entry.document == old {
                 entry.document = document;
@@ -496,24 +595,18 @@ impl Session {
         if self.open.is_some() {
             self.call("hide", &[])?;
         }
-        self.open = None;
+        self.shut();
         let kind = answer.header("content-type").unwrap_or("text/html").to_ascii_lowercase();
-        let text = String::from_utf8_lossy(&answer.bytes);
-        let html = if kind.contains("html") || kind.contains("xml") && !kind.contains("svg") {
-            text
-        } else {
-            let text = text.replace('&', "&amp;").replace('<', "&lt;");
-            format!("<html><head></head><body><pre>{text}</pre></body></html>").into()
-        };
-        let mut page = Page::new(&mut self.app, url.clone(), referrer, self.fonts.clone());
+        let mut page = Page::new(&mut self.app, url.clone(), url.clone(), referrer);
+        page::enter(&mut page);
         if answer.status >= 400 {
             page.notes.push(format!("the app answered {} to {}", answer.status, url.path()));
         }
-        let document: *mut _ = &raw mut *page.document;
-        // SAFETY: the document stands in a box of the page, which drops its parser before it. The parser writes only in
-        // `next_script`, while nothing else of the page runs.
-        page.parser = Some(unsafe { Parser::new(document, &html) });
-        let (context, object) = scripts::new_world(&mut self.isolate);
+        page.read(&kind, &answer.bytes);
+        let (context, object) = {
+            v8::scope!(let handles, &mut *self.isolate);
+            scripts::new_world(handles, &mut page)
+        };
         self.open = Some(Open { page, context, object });
         let (now, seed) = (self.app.now, self.app.seed);
         let start = [
@@ -524,23 +617,9 @@ impl Session {
             Given::Maybe(state.as_deref()),
         ];
         self.call("start", &start)?;
-        loop {
-            let page = self.page()?;
-            let Some(parser) = &page.parser else { break };
-            let script = parser.next_script();
-            page.quirky = parser.is_quirky();
-            page.version += 1;
-            for id in parser.take_marked() {
-                natives::mark(page, id);
-            }
-            let Some(script) = script else { break };
-            self.call("script", &[Given::Node(script)])?;
-            if self.page()?.leave.is_some() {
-                break;
-            }
-        }
-        self.page()?.parser = None;
-        if self.page()?.leave.is_none() {
+        self.call("read", &[])?;
+        self.outer()?.parser = None;
+        if self.outer()?.leave.is_none() {
             self.call("parsed", &[])?;
         }
         Ok(())
@@ -553,10 +632,10 @@ impl Session {
                 return Ok(());
             }
             self.call("settle", &[Given::Number(limit)])?;
-            match self.page()?.leave.take() {
+            match self.outer()?.leave.take() {
                 Some(leave) => self.follow(leave)?,
                 None => {
-                    if self.page()?.document.asks_for_validity() {
+                    if self.outer()?.document.asks_for_validity() {
                         self.call("validity", &[])?;
                     }
                     return Ok(());
@@ -580,13 +659,14 @@ impl Session {
             if self.app.refused.is_some() || self.call("step", &[Given::Number(until)])? != json!(true) {
                 return Err(why);
             }
-            if self.page()?.leave.is_some() {
+            if self.outer()?.leave.is_some() {
                 self.rest(ACTING)?;
             }
         }
     }
 
     fn find(&mut self, steps: &[Step]) -> Result<Vec<NodeId>, String> {
+        let Some(steps) = self.enter(steps)? else { return Ok(Vec::new()) };
         let page = self.page()?;
         page.fresh();
         page.finder().find(steps)
@@ -607,6 +687,10 @@ impl Session {
         if let Some(id) = self.maybe_one(steps).map_err(Not::Ever)? {
             return Ok(id);
         }
+        let Some(steps) = self.enter(steps).map_err(Not::Ever)? else {
+            let frames = steps.iter().rposition(|step| matches!(step, Step::Frame)).unwrap_or_default();
+            return Err(Not::Yet(format!("no frame {}.", described(&steps[..frames]))));
+        };
         let more = self.page().map_err(Not::Ever)?.finder().instead_of(steps);
         Err(Not::Yet(format!("no {}.{more}", described(steps))))
     }
@@ -621,7 +705,7 @@ impl Session {
         if !self.page().map_err(Not::Ever)?.finder().is_visible(id) {
             return Err(Not::Yet(format!("the {} is there, but nobody can see it.", described(steps))));
         }
-        if self.call("input.disabled", &[Given::Node(id)]).map_err(Not::Ever)? == json!(true) {
+        if self.call_here("input.disabled", &[Given::Node(id)]).map_err(Not::Ever)? == json!(true) {
             return Err(Not::Yet(format!("the {} is disabled.", described(steps))));
         }
         Ok(id)
@@ -635,7 +719,7 @@ impl Session {
     fn field(&mut self, steps: &[Step]) -> Result<NodeId, String> {
         self.wait_for(WAITING, |this| {
             let id = this.ready(steps)?;
-            if this.call("input.editable", &[Given::Node(id)]).map_err(Not::Ever)? != json!(true) {
+            if this.call_here("input.editable", &[Given::Node(id)]).map_err(Not::Ever)? != json!(true) {
                 let told = this.page().map_err(Not::Ever)?.finder().described(id);
                 return Err(Not::Yet(format!("the {} takes no text: {told}", described(steps))));
             }
@@ -644,36 +728,44 @@ impl Session {
     }
 
     /// Where a person's pointer meets the element, once nothing else lies there.
-    fn reach(&mut self, steps: &[Step], force: bool) -> Result<(NodeId, f64, f64), String> {
+    fn reach(&mut self, steps: &[Step], force: bool) -> Result<Met, String> {
         let reached = self.wait_for(WAITING, |this| {
             let id = if force { this.found(steps)? } else { this.ready(steps)? };
+            let page = this.page().map_err(Not::Ever)?;
             let mut over = None;
             for place in ["nearest", "center", "end", "start"] {
+                let _turn = Turn::of(page);
                 natives::bring_into_view(id, place, "nearest");
-                let Some((x, y)) = this.page().map_err(Not::Ever)?.middle(id) else {
+                let Some((x, y)) = page.middle(id) else {
                     return Err(Not::Yet(format!("the {} takes no room on the page.", described(steps))));
                 };
                 let hit = natives::at_point(x, y);
-                if force || this.page().map_err(Not::Ever)?.is_met(id, &hit) {
-                    return Ok((id, x, y));
+                if !force && !page.is_met(id, &hit) {
+                    over = over.or_else(|| hit.first().map(|first| page.finder().described(*first)));
+                    continue;
                 }
-                over = over.or(hit.first().copied());
+                match meet_frames(page, x, y, place, force) {
+                    Ok((window_x, window_y)) => return Ok(Met { id, x, y, window_x, window_y }),
+                    Err(what) => over = over.or(what),
+                }
             }
-            let finder = this.page().map_err(Not::Ever)?.finder();
-            let what = over.map_or_else(|| "nothing of the page".to_owned(), |over| finder.described(over));
+            let what = over.unwrap_or_else(|| "nothing of the page".to_owned());
             Err(Not::Yet(format!("the {} is covered: a person would hit {what}", described(steps))))
         })?;
         self.call("scrolled", &[])?;
+        if self.within.is_some() {
+            self.call_here("scrolled", &[])?;
+        }
         Ok(reached)
     }
 
     fn check(&mut self, steps: &[Step], on: bool) -> Result<Value, String> {
         let id = self.one(steps)?;
-        let is = |this: &mut Self| this.call("input.checked", &[Given::Node(id)]).map(|is| is == json!(true));
+        let is = |this: &mut Self| this.call_here("input.checked", &[Given::Node(id)]).map(|is| is == json!(true));
         if is(self)? == on {
             return Ok(Value::Null);
         }
-        let (_, x, y) = self.reach(steps, false)?;
+        let Met { window_x: x, window_y: y, .. } = self.reach(steps, false)?;
         self.and_rest(|this| {
             this.call("input.move", &[Given::Number(x), Given::Number(y)])?;
             let what = [Given::Number(0.0), Given::Number(1.0)];
@@ -700,9 +792,9 @@ impl Session {
         let holds = match state {
             "visible" => self.page().map_err(Not::Ever)?.finder().is_visible(id),
             "attached" => true,
-            "enabled" => self.call("input.disabled", &[Given::Node(id)]).map_err(Not::Ever)? == json!(false),
+            "enabled" => self.call_here("input.disabled", &[Given::Node(id)]).map_err(Not::Ever)? == json!(false),
             "disabled" | "checked" | "editable" => {
-                self.call(&format!("input.{state}"), &[Given::Node(id)]).map_err(Not::Ever)? == json!(true)
+                self.call_here(&format!("input.{state}"), &[Given::Node(id)]).map_err(Not::Ever)? == json!(true)
             }
             _ => return Err(Not::Ever(format!("an element is never `{state}`"))),
         };
@@ -730,12 +822,20 @@ impl Session {
             "role" => json!(page.finder().role(id)),
             "name" => json!(page.finder().name(id)),
             "focused" => json!(page.document.held_focus() == Some(id)),
-            "box" => json!(page.document.get_client_bounding_rect(id).map(|rect| [rect.x, rect.y, rect.width, rect.height])),
+            "box" => {
+                let (mut left, mut top, mut at) = (0.0, 0.0, page.frame());
+                while let Some((holder, node)) = at {
+                    let [x, y, ..] = holder.frame_box(node);
+                    (left, top, at) = (left + x, top + y, holder.frame());
+                }
+                let rect = page.document.get_client_bounding_rect(id);
+                json!(rect.map(|rect| [left + rect.x, top + rect.y, rect.width, rect.height]))
+            }
             "value" | "values" | "checked" | "disabled" | "editable" => {
-                self.call(&format!("input.{what}"), &[Given::Node(id)])?
+                self.call_here(&format!("input.{what}"), &[Given::Node(id)])?
             }
             "evaluate" => {
-                let value = self.call("input.run", &[Given::Node(id), Given::Text(name.unwrap_or_default())])?;
+                let value = self.call_here("input.run", &[Given::Node(id), Given::Text(name.unwrap_or_default())])?;
                 self.rest(ACTING)?;
                 value
             }
@@ -744,7 +844,7 @@ impl Session {
     }
 
     fn about(&mut self, what: &str) -> Result<Value, String> {
-        let page = self.page()?;
+        let page = self.outer()?;
         Ok(match what {
             "title" => {
                 let title = page.document.find_title_node().map(|title| title.text_content()).unwrap_or_default();

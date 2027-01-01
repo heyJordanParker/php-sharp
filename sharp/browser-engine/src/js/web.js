@@ -459,17 +459,33 @@ handlers(EventSource, ["open", "message", "error"]);
 // ---- Messages, copies and storage
 
 class MessagePort extends EventTarget {
-  postMessage(data) { const copy = structuredClone(data), other = this._other; if (other) task(() => { if (!other._closed) dispatch(other, trusted("MessageEvent", "message", { data: copy })); }); }
-  start() {}
+  constructor() { super(); this._waiting = []; this._started = false; }
+  get _isPort() { return true; }
+  postMessage(data, options) {
+    const other = this._other;
+    if (!other || this._closed) return;
+    other._waiting.push([structuredClone(data), portsOf(Array.isArray(options) ? options : options?.transfer)]);
+    if (other._started) other._next();
+  }
+  _next() { task(() => { const one = this._waiting.shift(); if (one && !this._closed) dispatch(this, trusted("MessageEvent", "message", { data: one[0], ports: one[1] })); }); }
+  // What came before somebody listens waits for it.
+  start() { if (this._started) return; this._started = true; for (const _ of this._waiting) this._next(); }
   close() { this._closed = true; }
 }
 handlers(MessagePort, ["message", "messageerror"]);
+{
+  const { get, set } = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage");
+  Object.defineProperty(MessagePort.prototype, "onmessage", { get, set(value) { set.call(this, value); this.start(); }, enumerable: true, configurable: true });
+}
 class MessageChannel { constructor() { this.port1 = new MessagePort(); this.port2 = new MessagePort(); this.port1._other = this.port2; this.port2._other = this.port1; } }
-const channels = new Set();
 class BroadcastChannel extends EventTarget {
-  constructor(name) { super(); this.name = String(name); channels.add(this); }
-  postMessage(data) { const copy = structuredClone(data); for (const other of channels) if (other !== this && other.name === this.name) task(() => dispatch(other, trusted("MessageEvent", "message", { data: copy, origin: location.origin }))); }
-  close() { channels.delete(this); }
+  constructor(name) { super(); this.name = String(name); this._of = world; loop.channels.add(this); }
+  postMessage(data) {
+    const copy = structuredClone(data), origin = world.origin;
+    for (const other of loop.channels) if (other !== this && other.name === this.name && other._of.origin === origin) loop.tasks.push({ world: other._of, order: loop.order += 1, run: () => other._hear(copy, origin) });
+  }
+  _hear(data, origin) { if (loop.channels.has(this)) dispatch(this, trusted("MessageEvent", "message", { data: structuredClone(data), origin })); }
+  close() { loop.channels.delete(this); }
 }
 handlers(BroadcastChannel, ["message", "messageerror"]);
 
@@ -478,15 +494,19 @@ function structuredClone(value, _options, seen = new Map()) {
   if (typeof value !== "object" || value === null) return value;
   if (seen.has(value)) return seen.get(value);
   const keep = (copy) => { seen.set(value, copy); return copy; };
-  if (value instanceof Date) return keep(new Date(value.getTime()));
-  if (value instanceof RegExp) return keep(new RegExp(value.source, value.flags));
-  if (value instanceof ArrayBuffer) return keep(value.slice(0));
-  if (ArrayBuffer.isView(value)) { const copy = value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength); return keep(value instanceof DataView ? new DataView(copy) : new value.constructor(copy)); }
-  if (value instanceof Map) { const copy = keep(new Map()); for (const [key, one] of value) copy.set(structuredClone(key, null, seen), structuredClone(one, null, seen)); return copy; }
-  if (value instanceof Set) { const copy = keep(new Set()); for (const one of value) copy.add(structuredClone(one, null, seen)); return copy; }
-  if (value instanceof Error) { const copy = keep(Object.create(({ EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[value.name] ?? Error).prototype)); for (const key of ["message", "stack", "cause"]) if (Object.hasOwn(value, key)) Object.defineProperty(copy, key, { value: value[key], writable: true, configurable: true }); return copy; }
-  if (value instanceof Blob || value instanceof MessagePort) return keep(value);
-  if (value instanceof Node || value instanceof EventTarget || value instanceof Event || value instanceof WeakMap || value instanceof Promise) throw new DOMException(`${value.constructor.name} object could not be cloned.`, "DataCloneError");
+  // What another frame made has other classes, so a value is known by its kind.
+  const kind = Object.prototype.toString.call(value).slice(8, -1);
+  if (kind === "Date") return keep(new Date(value.getTime()));
+  if (kind === "RegExp") return keep(new RegExp(value.source, value.flags));
+  if (kind === "ArrayBuffer") { const copy = new Uint8Array(value.byteLength); copy.set(new Uint8Array(value)); return keep(copy.buffer); }
+  if (ArrayBuffer.isView(value)) { const copy = structuredClone(value.buffer, null, seen); return keep(kind === "DataView" ? new DataView(copy, value.byteOffset, value.byteLength) : new globalThis[kind](copy, value.byteOffset, value.length)); }
+  if (kind === "Map") { const copy = keep(new Map()); for (const [key, one] of value) copy.set(structuredClone(key, null, seen), structuredClone(one, null, seen)); return copy; }
+  if (kind === "Set") { const copy = keep(new Set()); for (const one of value) copy.add(structuredClone(one, null, seen)); return copy; }
+  if (kind === "Error" || value instanceof Error) { const copy = keep(Object.create(({ EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[value.name] ?? Error).prototype)); for (const key of ["message", "stack", "cause"]) if (Object.hasOwn(value, key)) Object.defineProperty(copy, key, { value: value[key], writable: true, configurable: true }); return copy; }
+  if (value instanceof File) return keep(Object.assign(new File([], value.name, { type: value.type, lastModified: value.lastModified }), { _bytes: value._bytes }));
+  if (value._bytes !== undefined && (kind === "Blob" || kind === "File")) return keep(value);
+  if (value._isPort) return keep(value);
+  if (value._i !== undefined || value instanceof EventTarget || value instanceof Event || kind === "WeakMap" || kind === "Promise" || kind === "Window") throw new DOMException(`${value.constructor.name} object could not be cloned.`, "DataCloneError");
   const copy = keep(Array.isArray(value) ? new Array(value.length) : {});
   for (const key of Object.keys(value)) copy[key] = structuredClone(value[key], null, seen);
   return copy;
@@ -496,9 +516,9 @@ class Storage {
   get length() { return native.storage(this._kind, "keys").length; }
   key(index) { return native.storage(this._kind, "keys")[index] ?? null; }
   getItem(key) { return native.storage(this._kind, "get", String(key)); }
-  setItem(key, value) { native.storage(this._kind, "set", String(key), String(value)); }
-  removeItem(key) { native.storage(this._kind, "remove", String(key)); }
-  clear() { native.storage(this._kind, "clear"); }
+  setItem(key, value) { const old = this.getItem(key); native.storage(this._kind, "set", String(key), String(value)); tellStored(this._kind, String(key), old, String(value)); }
+  removeItem(key) { const old = this.getItem(key); native.storage(this._kind, "remove", String(key)); tellStored(this._kind, String(key), old, null); }
+  clear() { const some = this.length > 0; native.storage(this._kind, "clear"); if (some) tellStored(this._kind, null, undefined, null); }
 }
 // A page may also write `localStorage.theme = "dark"`.
 const storage = (kind) => new Proxy(Object.create(Storage.prototype, { _kind: { value: kind, configurable: true } }), {
@@ -564,16 +584,6 @@ class WebSocket extends EventTarget {
 }
 Object.assign(WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
 handlers(WebSocket, ["open", "message", "error", "close"]);
-class Worker extends EventTarget {
-  constructor(url) {
-    super();
-    native.gap(`The page starts the worker ${url}, which PHP#'s browser doesn't run.`);
-    task(() => dispatch(this, trusted("ErrorEvent", "error", { message: "The worker doesn't start." })));
-  }
-  postMessage() {}
-  terminate() {}
-}
-handlers(Worker, ["message", "messageerror", "error"]);
 
 // Compiles on the page's own thread, so a module is there at the same moment in every run.
 function steadyWebAssembly() {

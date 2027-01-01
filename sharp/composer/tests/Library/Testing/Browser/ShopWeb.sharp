@@ -21,6 +21,7 @@ public class ShopWeb
         </form>
         <button id='map'>Map</button>
         <button id='ask'>Ask</button>
+        <button id='pay'>Pay</button>
         <script>
           const lamps = ['Desk lamp', 'Floor lamp'];
           const draw = () => document.querySelector('#lamps').replaceChildren(...lamps
@@ -36,6 +37,13 @@ public class ShopWeb
           search.oninput = () => { clearTimeout(typing); typing = setTimeout(draw, 300); };
           map.onclick = async () => { map.textContent = await (await fetch('https://maps.example.com/')).text(); };
           ask.onclick = () => { ask.textContent = confirm('Sure?') ? 'Yes' : 'No'; };
+          pay.onclick = () => {
+            const card = document.createElement('iframe');
+            card.title = 'Your card';
+            card.src = 'https://pay.example.com/card';
+            addEventListener('message', ({ data, origin }) => { card.replaceWith(data + ' by ' + origin); });
+            pay.after(card);
+          };
           setTimeout(draw, 5000);
         </script>
         ";

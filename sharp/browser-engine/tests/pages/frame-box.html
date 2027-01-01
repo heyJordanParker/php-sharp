@@ -1,0 +1,6 @@
+<!doctype html>
+<script>
+  let stored;
+  try { stored = localStorage.length; } catch (error) { stored = error.name; }
+  parent.postMessage({ origin, stored, width: innerWidth, height: innerHeight }, "*");
+</script>

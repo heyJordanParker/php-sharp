@@ -23,6 +23,8 @@ pub enum Step {
     HasNotText { text: String },
     Has { steps: Vec<Step> },
     Nth { index: i64 },
+    /// The page in the iframe that was found.
+    Frame,
 }
 
 fn attribute<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
@@ -157,7 +159,8 @@ impl<'doc> Finder<'doc> {
                 self.smallest_with(scope, &squeezed(text), *exact, &mut found);
                 found
             }
-            Step::HasText { .. } | Step::HasNotText { .. } | Step::Has { .. } | Step::Nth { .. } => Vec::new(),
+            // The session goes into the frame before it looks for what follows.
+            Step::HasText { .. } | Step::HasNotText { .. } | Step::Has { .. } | Step::Nth { .. } | Step::Frame => Vec::new(),
         })
     }
 
@@ -570,6 +573,7 @@ pub fn described(steps: &[Step]) -> String {
                 text.push_str(&format!(" with {}", described(steps)));
                 continue;
             }
+            Step::Frame => "page".to_owned(),
             Step::Nth { index } => {
                 text.push_str(&match index {
                     0 => " (the first)".to_owned(),

@@ -32,6 +32,9 @@ public final class Locator
 
     public Locator getByTestId(string id) => this.step(["by": "testId", "id": id]);
 
+    /// The page an iframe shows, in which the calls that follow find their elements.
+    public Locator contentFrame() => this.step(["by": "frame"]);
+
     public Locator filter(string? hasText = null, string? hasNotText = null, Locator? has = null)
     {
         List<Map<string, Any?>> kept = [];

@@ -189,7 +189,16 @@ function canvasContext(canvas) {
     has: () => true,
   });
 }
-define("HTMLIFrameElement", { get contentWindow() { return null; }, get contentDocument() { return null; }, get sandbox() { return this._sandbox ??= new DOMTokenList(this, "sandbox"); } });
+define("HTMLIFrameElement", {
+  get contentWindow() {
+    if (!this.isConnected) return null;
+    const place = placeOf(this);
+    // Until its own page comes, an empty one stands there.
+    if (!place.world) { openFrame(this, { url: "about:blank" }); if (this.getAttribute("src") || this.hasAttribute("srcdoc")) place.from = undefined; }
+    return windowOf(place);
+  },
+  get contentDocument() { const shown = this.contentWindow; return shown && isNear(placeOf(this).world) ? shown.document : null; },
+  get sandbox() { return this._sandbox ??= new DOMTokenList(this, "sandbox"); } });
 
 // ---- Forms
 
@@ -718,7 +727,9 @@ function focusOn(element, scroll = true) {
   if (old) {
     focus = null;
     native.focus(-1, false);
-    if (old.isConnected) {
+    const inner = inFrame(old);
+    if (inner) { inner.lost(); if (!inFrame(element)) gained(); }
+    if (old.isConnected && !inner) {
       committed(old);
       dispatch(old, trusted("FocusEvent", "blur", { relatedTarget: element, view: window, composed: true }));
       dispatch(old, trusted("FocusEvent", "focusout", { relatedTarget: element, view: window, composed: true, bubbles: true }));
@@ -726,10 +737,14 @@ function focusOn(element, scroll = true) {
     if (focus) return;
   }
   if (!element?.isConnected) return;
+  // The pages around a frame have the focus in it.
+  world.holder?.focus();
   focus = element;
   element._before = isText(element) ? element.value : undefined;
   native.focus(element._i, byKeyboard || isText(element) || element.isContentEditable);
   if (scroll) { native.scrollIntoView(element._i, "nearest", "nearest"); scrolled(); }
+  const inner = inFrame(element);
+  if (inner) { dispatch(window, trusted("FocusEvent", "blur")); inner.gained(); return; }
   dispatch(element, trusted("FocusEvent", "focus", { relatedTarget: old, view: window, composed: true }));
   if (focus === element) dispatch(element, trusted("FocusEvent", "focusin", { relatedTarget: old, view: window, composed: true, bubbles: true }));
 }
@@ -761,7 +776,7 @@ interfaces.HTMLScriptElement.supports = (kind) => ["classic", "module", "importm
 
 // Starts a script once: one of the parser where it stands, one a script made when it comes into the document.
 function runScript(script, byParser) {
-  if (started.has(script) || !script.isConnected) return;
+  if (started.has(script) || !script.isConnected || world.lacksScripts) return;
   const type = (script.getAttribute("type") ?? (script.hasAttribute("language") ? "text/" + script.getAttribute("language") : "")).trim().toLowerCase();
   const source = script.getAttribute("src");
   if (source === null && !script.firstChild) return;
@@ -805,11 +820,13 @@ function execute(script, kind, source) {
 function loads() {
   if (!native.loading()) return;
   loading += 1;
+  framed ||= native.query(0, "iframe", false).length > 0;
   task(() => {
     loading -= 1;
     for (const [target, kind, type, init] of native.loaded()) {
       const node = at(target);
       if (!node) continue;
+      if (type === "frame") { const place = placeOf(node); if (node.isConnected && (!place.world || place.from !== sourceOf(node))) openFrame(node); continue; }
       if (type === "error") node._failed = true;
       else if (type === "load") node._failed = false;
       dispatch(node, trusted(kind, type, init));

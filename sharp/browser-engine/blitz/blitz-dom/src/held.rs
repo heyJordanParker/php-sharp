@@ -14,7 +14,7 @@ use style::animation::{AnimationState, KeyframesIterationState};
 use selectors::matching::ElementSelectorFlags;
 use style_dom::ElementState;
 
-use crate::BaseDocument;
+use crate::{BaseDocument, Document};
 use crate::layout::{LayoutPassState, controls, resolve_calc_value};
 use crate::node::{Node, NodeFlags, TextBrush};
 
@@ -214,6 +214,15 @@ impl BaseDocument {
     }
 
     /// The value a script or a visitor gave a control that holds no text of its own.
+    /// Shows another document in an iframe, or none. The browser lays that one out itself.
+    pub fn hold_document(&mut self, node_id: NodeId, shown: Option<Box<dyn Document>>) {
+        let Some(element) = self.nodes.get_mut(node_id).and_then(Node::element_data_mut) else { return };
+        match shown {
+            Some(shown) => element.set_sub_document(shown),
+            None => element.remove_sub_document(),
+        }
+    }
+
     pub fn held_text(&self, node_id: NodeId) -> Option<&str> {
         self.held.texts.get(&node_id).map(String::as_str)
     }

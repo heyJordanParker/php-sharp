@@ -84,6 +84,25 @@ public final class TestBrowserTests
     }
 
     [Test]
+    public async void aCardIsTypedIntoThePaymentCompanysFrame()
+    {
+        using page = await new TestBrowser<ShopWeb>().open("/");
+        page.route("https://pay.example.com/card", (HttpRequest request) => new HttpResponse(
+            200,
+            ["content-type" : ["text/html; charset=utf-8"]],
+            "<label>Card <input id='card'></label>
+             <button onclick='parent.postMessage(`Paid with ${card.value}`, `http://localhost`)'>Pay now</button>".toBytes(),
+        ));
+
+        await page.getByRole(Role.Button, "Pay").click();
+        const card = page.getByTitle("Your card").contentFrame();
+        await card.getByLabel("Card").fill("4242");
+        await card.getByRole(Role.Button, "Pay now").click();
+
+        await page.getByText("Paid with 4242 by https://pay.example.com").waitFor();
+    }
+
+    [Test]
     public async void theTestAnswersADialog()
     {
         using page = await new TestBrowser<ShopWeb>().open("/");

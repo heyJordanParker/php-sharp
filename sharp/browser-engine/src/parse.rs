@@ -88,7 +88,7 @@ impl TreeSink for Sink {
         if &*name.local == "script" {
             self.script_line.set(self.line.get());
         }
-        let marked = matches!(&*name.local, "img" | "link" | "style" | "input" | "textarea")
+        let marked = matches!(&*name.local, "img" | "link" | "style" | "iframe" | "input" | "textarea")
             || given.iter().any(|one| &*one.name.local == "contenteditable");
         let id = self.with(|mutator| mutator.create_element(name, attributes(given)));
         if marked {

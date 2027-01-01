@@ -1,0 +1,13 @@
+["blob",["undefined",true,"blob:"]]
+["broken","error",null]
+["message",["start","undefined","undefined","undefined",true,"DedicatedWorkerGlobalScope","http://localhost/worker.js?first","?first",5],"",null,0]
+["message",{"total":6,"date":true,"map":1,"bytes":true,"length":2},"",null,0]
+["module",[4.5,"function","http://localhost/worker-module.js"]]
+["news","from sums"]
+["port","the worker heard: through the port"]
+
+["error","Uncaught Error: the worker fails","http://localhost/worker.js?first"]
+["message","waited 300","",null,0]
+["message",{"method":"GET","url":"/echo?worker","type":"","test":"","body":""},"",null,0]
+
+

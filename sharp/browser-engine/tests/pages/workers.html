@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Workers</title>
+<script src="/page.js"></script>
+<button id="ask">Ask</button><button id="end">End</button>
+<script>
+  const worker = new Worker("/worker.js?first", { name: "sums" });
+  const seen = [];
+  worker.onmessage = ({ data, origin, source, ports }) => { seen.push(["message", data, origin, source, ports.length]); };
+  worker.addEventListener("error", (event) => { event.preventDefault(); seen.push(["error", event.message, event.filename]); });
+  worker.postMessage({ sum: [1, 2, 3], when: new Date(0), map: new Map([["a", 1]]), bytes: new Uint8Array([1, 2]) });
+  const { port1, port2 } = new MessageChannel();
+  worker.postMessage({ port: port2 }, [port2]);
+  port1.onmessage = ({ data }) => seen.push(["port", data]);
+  port1.postMessage("through the port");
+  const made = new Worker(URL.createObjectURL(new Blob(["postMessage([typeof window, self === globalThis, location.protocol])"])));
+  made.onmessage = ({ data }) => seen.push(["blob", data]);
+  const module = new Worker("/worker-module.js", { type: "module" });
+  module.onmessage = ({ data }) => seen.push(["module", data]);
+  const broken = new Worker("/nothing.js");
+  broken.onerror = ({ type, message }) => seen.push(["broken", type, message ?? null]);
+  const channel = new BroadcastChannel("news");
+  channel.onmessage = ({ data }) => seen.push(["news", data]);
+  const say = () => { for (const line of seen.splice(0).map((one) => JSON.stringify(one)).sort()) log(line); };
+  document.querySelector("#ask").onclick = () => { worker.postMessage({ fail: true }); worker.postMessage({ wait: 300 }); worker.postMessage({ get: "/echo?worker" }); };
+  document.querySelector("#end").onclick = () => { worker.postMessage({ wait: 10 }); worker.terminate(); };
+</script>
+<script type="application/steps">[
+  ["log", "say() ?? ''"], ["click", "#ask"], ["hover", "#end"], ["hover", "#ask"], ["hover", "#end"], ["hover", "#ask"], ["hover", "#end"], ["hover", "#ask"], ["log", "say() ?? ''"], ["click", "#end"], ["log", "say() ?? ''"]
+]</script>

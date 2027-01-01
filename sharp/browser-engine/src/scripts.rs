@@ -11,16 +11,17 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use url::Url;
 
 use crate::natives;
-use crate::page::current;
+use crate::page::{Page, Turn, bind, current};
 
 /// The page's side of the browser, in the order its parts need each other.
-const SOURCES: [&str; 7] = [
+const SOURCES: [&str; 8] = [
     include_str!("js/events.js"),
     include_str!("js/standards.js"),
     include_str!("js/dom.js"),
     include_str!("js/web.js"),
     include_str!("js/html.js"),
     include_str!("js/window.js"),
+    include_str!("js/frames.js"),
     include_str!("js/input.js"),
 ];
 
@@ -69,7 +70,8 @@ fn snapshot() -> Vec<u8> {
             let whole = format!("(function (native) {{\n\"use strict\";\n{}\n}})", SOURCES.join("\n"));
             v8::tc_scope!(let caught, scope);
             let source = text(caught, &whole);
-            let made = v8::Script::compile(caught, source, None).and_then(|script| script.run(caught));
+            let origin = origin(caught, OWN, 1, false);
+            let made = v8::Script::compile(caught, source, Some(&origin)).and_then(|script| script.run(caught));
             let ran = made
                 .and_then(|made| v8::Local::<v8::Function>::try_from(made).ok())
                 .and_then(|made| {
@@ -139,13 +141,21 @@ pub fn text<'s>(scope: &v8::PinScope<'s, '_>, text: &str) -> v8::Local<'s, v8::S
     v8::String::new(scope, text).unwrap_or_else(|| v8::String::empty(scope))
 }
 
+/// What V8 calls the page's side of the browser, whose lines say nothing to who wrote the page.
+const OWN: &str = "browser-engine";
+
+/// A failure without the browser's own lines.
+pub fn without_own(told: &str) -> String {
+    told.lines().filter(|line| !(line.trim_start().starts_with("at ") && line.contains(OWN))).collect::<Vec<_>>().join("\n")
+}
+
 /// What a failed script says, with the lines it came through.
 pub fn told(scope: &v8::PinScope, error: v8::Local<v8::Value>) -> String {
     let stack = v8::Local::<v8::Object>::try_from(error).ok().and_then(|object| {
         let name = text(scope, "stack");
         object.get(scope, name.into()).filter(|stack| stack.is_string())
     });
-    stack.unwrap_or(error).to_rust_string_lossy(scope)
+    without_own(&stack.unwrap_or(error).to_rust_string_lossy(scope))
 }
 
 fn origin<'s>(scope: &v8::PinScope<'s, '_>, url: &str, line: i32, is_module: bool) -> v8::ScriptOrigin<'s> {
@@ -336,6 +346,7 @@ fn on_resolve<'s>(
     from: v8::Local<'s, v8::Module>,
 ) -> Option<v8::Local<'s, v8::Module>> {
     v8::callback_scope!(unsafe scope, context);
+    let _turn = Turn::called_by(scope);
     let specifier = specifier.to_rust_string_lossy(scope);
     let page = current()?;
     let from = page.module_urls.get(&from.get_identity_hash().get())?;
@@ -385,6 +396,7 @@ fn on_import<'s>(
     specifier: v8::Local<'s, v8::String>,
     _: v8::Local<'s, v8::FixedArray>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
+    let _turn = Turn::called_by(scope);
     let specifier = specifier.to_rust_string_lossy(scope);
     let from = from.to_rust_string_lossy(scope);
     promised(scope, |scope| {
@@ -408,6 +420,7 @@ unsafe extern "C" fn on_meta(
     meta: v8::Local<v8::Object>,
 ) {
     v8::callback_scope!(unsafe scope, context);
+    let _turn = Turn::called_by(scope);
     let url = current().and_then(|page| page.module_urls.get(&module.get_identity_hash().get()).cloned());
     let (name, url) = (text(scope, "url"), text(scope, &url.unwrap_or_default()));
     meta.set(scope, name.into(), url.into());
@@ -450,10 +463,11 @@ pub fn microtasks(scope: &mut v8::PinScope, native: v8::Local<v8::Object>) {
 }
 
 /// Opens a world of scripts for a new page, and gives it with the object the browser calls.
-pub fn new_world(isolate: &mut v8::Isolate) -> (v8::Global<v8::Context>, v8::Global<v8::Object>) {
-    REJECTED.take();
-    v8::scope!(let handles, isolate);
+pub fn new_world(handles: &mut v8::PinScope<'_, '_, ()>, page: &mut Page) -> (v8::Global<v8::Context>, v8::Global<v8::Object>) {
     let context = v8::Context::new(handles, v8::ContextOptions::default());
+    // What one page may do with another is decided in src/js/frames.js, by their addresses.
+    context.set_security_token(v8::undefined(handles).into());
+    bind(context, page);
     let scope = &mut v8::ContextScope::new(handles, context);
     let global = context.global(scope);
     let name = text(scope, "__page");
@@ -461,4 +475,3 @@ pub fn new_world(isolate: &mut v8::Isolate) -> (v8::Global<v8::Context>, v8::Glo
     global.delete(scope, name.into());
     (v8::Global::new(scope, context), v8::Global::new(scope, page))
 }
-

@@ -1,12 +1,12 @@
 // Events, and the one queue every task of a page runs in. `native` holds the functions src/natives.rs gives.
 
 // Promises go on as soon as no script runs any more, as after each listener of a click.
-let busy = 0;
-const checkpoint = () => { if (!busy) native.microtasks(); };
-function calling(run) { busy += 1; try { return run(); } finally { busy -= 1; checkpoint(); } }
+const checkpoint = () => { if (!loop.busy) native.microtasks(); };
+function calling(run) { loop.busy += 1; try { return run(); } finally { loop.busy -= 1; checkpoint(); } }
 
-const LISTENERS = Symbol("listeners");
-const HANDLERS = Symbol("handlers");
+// An element moves from one document to another with its listeners.
+const LISTENERS = Symbol.for("listeners");
+const HANDLERS = Symbol.for("handlers");
 
 class DOMException extends Error {
   #name;
@@ -58,7 +58,7 @@ class EventTarget {
     list.splice(at, 1);
   }
   dispatchEvent(event) {
-    if (!(event instanceof Event)) throw new TypeError("dispatchEvent takes an Event");
+    if (event?._type === undefined) throw new TypeError("dispatchEvent takes an Event");
     if (event._on) throw new DOMException("The event is already being dispatched.", "InvalidStateError");
     event._trusted = false;
     return dispatch(this ?? window, event);
@@ -280,6 +280,7 @@ const ATTRIBUTE = Symbol("attribute");
 function readHandlers(target, type) {
   for (const id of native.handlers(target._i, "on" + type)) {
     const element = at(id);
+    if (world.lacksScripts) continue;
     const text = native.attribute(id, "on" + type);
     const read = element[ATTRIBUTE] ??= new Map();
     if (read.get(type) === text) continue;
@@ -299,17 +300,21 @@ function readHandlers(target, type) {
 
 // ---- Time and tasks
 
-const clock = { now: 0, origin: 0 };
-const tasks = [];
-const timers = new Map();
-let timerIds = 0, timerOrder = 0, running = null;
-let frames = [], frameIds = 0;
-let leaving = false;
+// What a page shares with every frame and worker in it, which all take their turns in one order. `worlds` holds each of
+// them, the page first.
+let loop = { now: 0, busy: 0, ids: 0, order: 0, running: null, tasks: [], timers: new Map(), frames: [], worlds: [], channels: new Set() };
+const clock = { get now() { return loop.now; }, origin: 0 };
+// This document as the others know it. src/js/frames.js adds to it.
+const world = { attempt, leaving: false, gone: false, loads: true, stale: () => native.version() !== drew, moving: () => native.moving(), draw: drawOne };
+const isLeaving = () => loop.worlds[0].leaving;
 
 function report(error) {
   const text = error instanceof Error || error?.stack ? String(error.stack ?? error) : `Uncaught ${describe(error)}`;
   const event = trusted("ErrorEvent", "error", { message: `Uncaught ${describe(error)}`, filename: location.href, error, cancelable: true });
-  if (dispatch(window, event)) native.report(text);
+  if (!dispatch(window, event)) return;
+  // A worker's failure is its page's to handle.
+  if (world.fail && !world.fail(event.message)) return;
+  native.report(text);
 }
 function describe(value) {
   if (value instanceof Error) return String(value);
@@ -318,7 +323,7 @@ function describe(value) {
 }
 
 const queueMicrotask = (run) => { Promise.resolve().then(() => { try { run(); } catch (error) { report(error); } }); };
-const task = (run) => { run.order = timerOrder += 1; tasks.push(run); };
+const task = (run) => { loop.tasks.push({ run, order: loop.order += 1, world }); };
 
 function attempt(run) {
   try { run(); } catch (error) { report(error); }
@@ -330,27 +335,28 @@ function drain() {
   checkpoint();
   let ran = 0;
   for (;;) {
-    if (leaving) return ran;
+    if (isLeaving()) return ran;
     // A timer that is due and a task run in the order they were started.
-    const due = timers.size ? nextTimer(clock.now, true) : null;
-    if (!due && !tasks.length) return ran;
-    attempt(due && !(tasks.length && tasks[0].order < due.order) ? () => fire(due) : tasks.shift());
+    const due = loop.timers.size ? nextTimer(loop.now, true) : null;
+    if (!due && !loop.tasks.length) return ran;
+    if (due && !(loop.tasks.length && loop.tasks[0].order < due.order)) due.world.attempt(() => fire(due));
+    else { const next = loop.tasks.shift(); if (!next.world.gone && !next.world.leaving) next.world.attempt(next.run); }
     if ((ran += 1) > 100_000) throw new DOMException("The page never stops starting new tasks.", "TimeoutError");
   }
 }
 
 function fire(timer) {
-  if (timer.every === null) timers.delete(timer.id);
-  else { timer.at = clock.now + Math.max(timer.every, 1); timer.order = timerOrder += 1; }
-  const before = running;
-  running = timer;
-  try { calling(timer.run); } finally { running = before; }
+  if (timer.every === null) loop.timers.delete(timer.id);
+  else { timer.at = loop.now + Math.max(timer.every, 1); timer.order = loop.order += 1; }
+  const before = loop.running;
+  loop.running = timer;
+  try { calling(timer.run); } finally { loop.running = before; }
 }
 
 // The timer that is next, no later than `until`. Without `all`, one that only comes back is left out.
 function nextTimer(until, all) {
   let next = null;
-  for (const timer of timers.values()) {
+  for (const timer of loop.timers.values()) {
     if (timer.at > until || (!all && (timer.every !== null || timer.returns > 2))) continue;
     if (!next || timer.at < next.at || (timer.at === next.at && timer.order < next.order)) next = timer;
   }
@@ -360,35 +366,45 @@ function nextTimer(until, all) {
 function setTimer(run, wait, every, given) {
   if (typeof run !== "function") { const text = String(run); run = () => (0, eval)(text); }
   wait = Math.max(0, Number(wait) || 0);
-  const id = timerIds += 1;
+  const id = loop.ids += 1, running = loop.running;
   // A callback that starts the same one again with the same wait comes back, as a countdown does.
   const source = run;
   const same = running && running.wait === wait && wait > 0 && (running.source === source || String(running.source) === String(source));
-  timers.set(id, {
-    id, at: clock.now + wait, order: timerOrder += 1, wait, every: every ? wait : null, source,
+  loop.timers.set(id, {
+    id, world, at: loop.now + wait, order: loop.order += 1, wait, every: every ? wait : null, source,
     returns: same ? running.returns + 1 : 0, run: () => run.apply(window, given),
   });
   return id;
 }
-const clearTimer = (id) => { timers.delete(Number(id)); };
+const clearTimer = (id) => { loop.timers.delete(Number(id)); };
 
 function requestFrame(run) {
-  const id = frameIds += 1;
-  frames.push({ id, run });
+  const id = loop.ids += 1;
+  loop.frames.push({ id, world, run: () => calling(() => run(clock.now - clock.origin)) });
   return id;
 }
-const cancelFrame = (id) => { frames = frames.filter((frame) => frame.id !== id); };
+const cancelFrame = (id) => { loop.frames = loop.frames.filter((frame) => frame.id !== id); };
 
 // What the page looked like when it was last drawn, and how long a drawing loop may change nothing before it is left alone.
 let drew = -1, patience = 60;
 
 function setNow(now) {
-  clock.now = Math.max(clock.now, now);
-  native.now(clock.now);
+  loop.now = Math.max(loop.now, now);
+  native.now(loop.now);
 }
 
-// Draws one frame as a browser does: styles and boxes, the events these cause, then what observes them.
-function draw() {
+// Draws one frame as a browser does: styles and boxes, the events these cause, then what observes them. A document comes
+// before the frames in it, whose size it says.
+function draw() { for (const one of [...loop.worlds]) if (!one.gone) one.draw(); }
+const stale = () => { for (const one of loop.worlds) if (one.stale()) return true; return false; };
+// When the next transition or animation turns, or 0.
+function moving() {
+  let first = 0;
+  for (const one of loop.worlds) { const at = one.moving(); if (at && (!first || at < first)) first = at; }
+  return first;
+}
+function drawOne() {
+  if (world.holder) resized();
   for (let round = 0; round < 16; round += 1) {
     drew = native.version();
     const found = native.draw();
@@ -403,9 +419,9 @@ function draw() {
 }
 
 function callFrames() {
-  const ready = frames;
-  frames = [];
-  for (const one of ready) attempt(() => calling(() => one.run(clock.now - clock.origin)));
+  const ready = loop.frames;
+  loop.frames = [];
+  for (const one of ready) if (!one.world.gone) one.world.attempt(one.run);
 }
 
 // When a transition or an animation that `moving` is the next turn of has turned. With no script that draws frames, nobody
@@ -419,8 +435,8 @@ function settle(limit) {
   let changed = start, drawn = 0, still = 0;
   for (;;) {
     drain();
-    if (leaving) return;
-    if (native.version() !== drew && drawn < 32) {
+    if (isLeaving()) return;
+    if (stale() && drawn < 32) {
       drawn += 1;
       changed = clock.now;
       draw();
@@ -428,11 +444,11 @@ function settle(limit) {
     }
     if (clock.now - changed >= 1000 || clock.now - start >= limit) return;
     const timer = nextTimer(clock.now + 999, false);
-    const drawing = frames.length > 0 && still < patience;
-    const moving = native.moving();
-    if (!timer && !drawing && !moving) return;
+    const drawing = loop.frames.length > 0 && still < patience;
+    const turning = moving();
+    if (!timer && !drawing && !turning) return;
     drawn = 0;
-    const next = drawing ? clock.now + (clock.now - start > 1000 ? 100 : 16) : nextTurn(moving);
+    const next = drawing ? clock.now + (clock.now - start > 1000 ? 100 : 16) : nextTurn(turning);
     if (timer && timer.at <= next) {
       // What only comes back still has its turns on the way.
       setNow(Math.min(timer.at, nextTimer(timer.at, true).at));
@@ -440,11 +456,11 @@ function settle(limit) {
     }
     setNow(next);
     callFrames();
-    if (moving) {
+    if (turning) {
       changed = clock.now;
       draw();
     }
-    if (native.version() !== drew || moving) still = 0;
+    if (stale() || turning) still = 0;
     else if ((still += 1) === 60) patience = 4;
   }
 }
@@ -453,9 +469,9 @@ function settle(limit) {
 function advance(until) {
   for (;;) {
     drain();
-    if (leaving) return;
+    if (isLeaving()) return;
     const timer = nextTimer(until, true);
-    const next = Math.min(timer?.at ?? Infinity, frames.length ? clock.now + 16 : nextTurn(native.moving()));
+    const next = Math.min(timer?.at ?? Infinity, loop.frames.length ? clock.now + 16 : nextTurn(moving()));
     if (next > until) break;
     setNow(next);
     if (next !== timer?.at) { callFrames(); draw(); }

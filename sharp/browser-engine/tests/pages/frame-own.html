@@ -1,0 +1,20 @@
+<!doctype html>
+<title>Own</title>
+<style>p { color: rgb(1, 2, 3) } @media (max-width: 350px) { p { color: red } }</style>
+<p>Inside</p>
+<input id="in">
+<a id="link" href="/frame-own.html?linked">Go on</a>
+<script>
+  const log = parent.log;
+  window.shared = { value: 3, list: [1] };
+  window.say = (text) => log("say", text, this === window, document.title);
+  log("own runs", location.search, name, document.referrer, frameElement.id, self !== top, parent === top);
+  document.querySelector("#in").addEventListener("input", ({ target }) => log("typed", target.value, innerWidth));
+  document.addEventListener("click", ({ clientX, clientY, target }) => log("click in own", target.id, clientX > 0 && clientX < 400, clientY < 120));
+  addEventListener("focus", () => log("own focus"));
+  addEventListener("blur", () => log("own blur"));
+  addEventListener("resize", () => log("own resize", innerWidth, getComputedStyle(document.querySelector("p")).color));
+  addEventListener("load", () => log("own load"));
+  addEventListener("pagehide", () => log("own hides", location.search));
+  localStorage.setItem("from", "own" + location.search);
+</script>

@@ -12,8 +12,14 @@ function both(target, name, { count = 0, ...more } = {}, cancelable = true) {
 }
 const ancestors = (node) => { const path = []; while (node && isElement(node)) { path.push(node); node = node.parentNode; } return path; };
 
+// A frame's page under the pointer, and where its corner is. What a person does there is done in that page.
+const under = (x, y) => { const target = at(native.hit(x, y)[0] ?? -1), inner = target && inFrame(target); return inner ? { inner, box: native.frameBox(target._i) } : null; };
+let entered = null;
 const input = {
   move(x, y) {
+    const frame = captured ? null : under(x, y);
+    if (entered && entered !== frame?.inner && !entered.gone) entered.page.input.exit();
+    entered = frame?.inner ?? null;
     const from = pointer.over?.isConnected ? pointer.over : null;
     const by = { movementX: x - pointer.x, movementY: y - pointer.y };
     pointer.x = x;
@@ -28,10 +34,24 @@ const input = {
       for (const one of now.reverse()) if (!old.includes(one)) { dispatch(one, trusted("PointerEvent", "pointerenter", where({ relatedTarget: from, ...pointerMembers }))); dispatch(one, trusted("MouseEvent", "mouseenter", where({ relatedTarget: from }))); }
       pointer.over = to;
     }
+    if (frame) { frame.inner.page.input.move(x - frame.box[0], y - frame.box[1]); return; }
     both(to, "move", { button: -1, ...by }).mouse();
     checkpoint();
   },
+  // The pointer went to another page.
+  exit() {
+    const from = pointer.over?.isConnected ? pointer.over : null;
+    pointer.over = null;
+    if (entered && !entered.gone) entered.page.input.exit();
+    entered = null;
+    native.hover(-1, -1);
+    if (!from) return;
+    both(from, "out").mouse();
+    for (const one of ancestors(from)) { dispatch(one, trusted("PointerEvent", "pointerleave", where(pointerMembers))); dispatch(one, trusted("MouseEvent", "mouseleave", where())); }
+    checkpoint();
+  },
   down(button, count) {
+    if (entered && !captured) { focusOn(pointer.over, false); entered.page.input.down(button, count); return; }
     const target = captured ?? at(native.hit(pointer.x, pointer.y)[0] ?? -1) ?? document.documentElement;
     pointer.buttons |= button === 0 ? 1 : button === 2 ? 2 : 4;
     pointer.down = target;
@@ -49,6 +69,7 @@ const input = {
     checkpoint();
   },
   up(button, count) {
+    if (entered && !captured) { entered.page.input.up(button, count); return; }
     const target = captured ?? at(native.hit(pointer.x, pointer.y)[0] ?? -1) ?? document.documentElement;
     pointer.buttons &= ~(button === 0 ? 1 : button === 2 ? 2 : 4);
     both(target, "up", { button, count }).mouse();
@@ -66,6 +87,7 @@ const input = {
     if (button === 0 && count === 2) { dispatch(common, trusted("MouseEvent", "dblclick", where({ bubbles: true, cancelable: true, detail: 2 }))); checkpoint(); }
   },
   wheel(dx, dy) {
+    if (entered) { entered.page.input.wheel(dx, dy); return; }
     const target = at(native.hit(pointer.x, pointer.y)[0] ?? -1) ?? document.documentElement;
     if (!dispatch(target, trusted("WheelEvent", "wheel", where({ bubbles: true, cancelable: true, deltaX: dx, deltaY: dy })))) return;
     native.scrollBy(target._i, dx, dy);
@@ -90,7 +112,7 @@ const input = {
     element._end = element.value.length;
     type(element, text, text === "" ? "deleteContentBackward" : "insertText");
   },
-  type(text) { for (const letter of text) { if (letter === "\n" || letter === "\r") this.key("Enter"); else this.key(letter); } },
+  type(text) { const inner = inFrame(focus); if (inner) { inner.page.input.type(text); return; } for (const letter of text) { if (letter === "\n" || letter === "\r") this.key("Enter"); else this.key(letter); } },
   key(name) {
     const parts = name.length > 1 && name.includes("+") ? name.split(/\+(?=.)/) : [name], last = parts.pop();
     for (const one of parts) this.keyDown(one === "ControlOrMeta" ? "Control" : one);
@@ -99,6 +121,8 @@ const input = {
     for (const one of parts.reverse()) this.keyUp(one === "ControlOrMeta" ? "Control" : one);
   },
   keyDown(name) {
+    const inner = inFrame(focus);
+    if (inner) { inner.page.input.keyDown(name); return; }
     const key = keyOf(name), target = focus ?? document.body ?? document.documentElement;
     if (name in pressed) pressed[name] = true;
     const go = dispatch(target, trusted("KeyboardEvent", "keydown", { ...key, ...keysHeld(), bubbles: true, cancelable: true, composed: true, view: window }));
@@ -107,6 +131,8 @@ const input = {
     checkpoint();
   },
   keyUp(name) {
+    const inner = inFrame(focus);
+    if (inner) { inner.page.input.keyUp(name); return; }
     const key = keyOf(name), target = focus ?? document.body ?? document.documentElement;
     if (name in pressed) pressed[name] = false;
     const go = dispatch(target, trusted("KeyboardEvent", "keyup", { ...key, ...keysHeld(), bubbles: true, cancelable: true, composed: true, view: window }));

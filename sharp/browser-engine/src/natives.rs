@@ -11,7 +11,7 @@ use style_dom::ElementState;
 use url::{Url, quirks};
 use v8::MapFnTo;
 
-use crate::page::{Page, current};
+use crate::page::{Open, Page, Turn, current, from_base64};
 use crate::visitor::Entry;
 use crate::{inner_text, parse, scripts};
 
@@ -26,6 +26,7 @@ macro_rules! natives {
             vec![$(($name, {
                 fn called(scope: Scope, args: Args, give: Give) {
                     let isolate = scope.thread_safe_handle();
+                    let _turn = Turn::called_by(scope);
                     crate::broken::called(isolate, || $function(scope, args, give));
                 }
                 called.map_fn_to()
@@ -55,7 +56,8 @@ natives! {
     "referrer" => referrer, "clipboard" => clipboard, "dialog" => dialog, "view" => view, "quirks" => quirky, "line" => line,
     "write" => write, "run" => run, "module" => module, "importMap" => import_map, "log" => log, "report" => report,
     "note" => note, "lack" => lack, "gap" => gap, "microtasks" => microtasks, "version" => version, "draw" => draw, "moving" => moving,
-    "now" => now, "touch" => touch,
+    "now" => now, "touch" => touch, "nextScript" => next_script, "frame" => frame, "closeFrame" => close_frame,
+    "frameBox" => frame_box, "worker" => worker, "adopt" => adopt,
 }
 
 // ---- Values in and out
@@ -330,7 +332,7 @@ fn attributes(scope: Scope, args: Args, mut give: Give) {
     }));
 }
 
-const MARKING: [&str; 7] = ["type", "placeholder", "readonly", "disabled", "contenteditable", "src", "href"];
+const MARKING: [&str; 8] = ["type", "placeholder", "readonly", "disabled", "contenteditable", "src", "srcdoc", "href"];
 
 fn set_attribute(scope: Scope, args: Args, _: Give) {
     let id = node(scope, &args, 0);
@@ -374,6 +376,10 @@ pub fn mark(page: &mut Page, id: NodeId) {
     let has = |name: &str| element.attrs().iter().any(|one| &*one.name.local == name);
     let value = |name: &str| element.attrs().iter().find(|one| &*one.name.local == name).map(|one| &*one.value);
     let is_field = match &*element.name.local {
+        "iframe" => {
+            page.awaited.push(id);
+            return;
+        }
         "img" | "link" | "style" => {
             let apart = !page.document.get_node(id).is_some_and(|node| node.flags.contains(NodeFlags::IS_IN_DOCUMENT));
             if &*element.name.local == "img" && apart && value("src").is_some_and(|src| !src.is_empty()) {
@@ -485,7 +491,7 @@ fn holds(root: NodeId) -> i32 {
         let Some(element) = node.element_data() else { continue };
         match element.name.local {
             local_name!("script") => found |= SCRIPT,
-            local_name!("img") | local_name!("link") | local_name!("style") => {
+            local_name!("img") | local_name!("link") | local_name!("style") | local_name!("iframe") => {
                 found |= LOADS;
                 mark(page, id);
             }
@@ -1103,6 +1109,10 @@ fn loaded(scope: Scope, _: Args, mut give: Give) {
         }
         let value = |name: &str| element.attrs().iter().find(|one| &*one.name.local == name).map(|one| &*one.value);
         let came = match &*element.name.local {
+            "iframe" => {
+                told.push(event(scope, id, "Event", "frame", &[]));
+                continue;
+            }
             "img" if value("src").is_none_or(str::is_empty) => continue,
             "img" => page.document.picture_size(id).is_some(),
             "style" => true,
@@ -1173,6 +1183,7 @@ fn supports(scope: Scope, args: Args, mut give: Give) {
 }
 
 fn media(scope: Scope, args: Args, mut give: Give) {
+    page().fit();
     give.set_bool(document().matches_media(&string(scope, &args, 0)));
 }
 
@@ -1310,7 +1321,7 @@ fn request(scope: Scope, args: Args, mut give: Give) {
     let body = bytes(&args, 3).unwrap_or_default();
     let kind = string(scope, &args, 4);
     let page = page();
-    let from = page.url.to_string();
+    let from = page.home.to_string();
     let Some(answer) = page.app().request(&method, &url, &headers, &body, &kind, &from) else { return give.set_null() };
     let now = page.now();
     let headers = array(scope, answer.headers.iter().filter(|(name, _)| !name.eq_ignore_ascii_case("set-cookie")).flat_map(
@@ -1351,19 +1362,19 @@ fn reason(status: u16) -> &'static str {
 
 fn cookies(scope: Scope, _: Args, mut give: Give) {
     let page = page();
-    let (url, now) = (page.url.clone(), page.now());
+    let (url, now) = (page.home.clone(), page.now());
     give_text(scope, &mut give, &page.app().visitor.cookies(&url, now, true));
 }
 
 fn set_cookie(scope: Scope, args: Args, _: Give) {
     let page = page();
-    let (url, now) = (page.url.clone(), page.now());
+    let (url, now) = (page.home.clone(), page.now());
     page.app().visitor.take_cookie(&string(scope, &args, 0), &url, now, true);
 }
 
 fn storage(scope: Scope, args: Args, mut give: Give) {
     let page = page();
-    let origin = page.url.origin().ascii_serialization();
+    let origin = page.home.origin().ascii_serialization();
     let visitor = &mut page.app().visitor;
     let all = if string(scope, &args, 0) == "local" { &mut visitor.local } else { &mut visitor.session };
     let stored = all.entry(origin).or_default();
@@ -1381,7 +1392,12 @@ fn history(scope: Scope, args: Args, _: Give) {
     let page = page();
     let url = string(scope, &args, 1);
     if let Ok(url) = Url::parse(&url) {
-        page.url = url;
+        page.url = url.clone();
+        page.home = url;
+    }
+    // The visitor goes back and forth among whole pages.
+    if page.holder.is_some() {
+        return;
     }
     let entry = Entry { url, state: maybe(scope, &args, 2), document: page.document_number };
     page.app().visitor.push(entry, string(scope, &args, 0) == "replace");
@@ -1393,6 +1409,9 @@ fn history_length(_: Scope, _: Args, mut give: Give) {
 
 fn travel(scope: Scope, args: Args, mut give: Give) {
     let page = page();
+    if page.holder.is_some() {
+        return give.set_null();
+    }
     let number = page.document_number;
     let visitor = &mut page.app().visitor;
     let Some(to) = visitor.step(whole(scope, &args, 0)) else { return give.set_null() };
@@ -1414,11 +1433,11 @@ fn leave(scope: Scope, args: Args, _: Give) {
 }
 
 fn popup(scope: Scope, args: Args, _: Give) {
-    page().popups.push(string(scope, &args, 0));
+    page().outermost().popups.push(string(scope, &args, 0));
 }
 
 fn download(scope: Scope, args: Args, _: Give) {
-    page().downloads.push(string(scope, &args, 0));
+    page().outermost().downloads.push(string(scope, &args, 0));
 }
 
 fn referrer(scope: Scope, _: Args, mut give: Give) {
@@ -1436,8 +1455,8 @@ fn clipboard(scope: Scope, args: Args, mut give: Give) {
 fn dialog(scope: Scope, args: Args, mut give: Give) {
     let (kind, text) = (string(scope, &args, 0), string(scope, &args, 1));
     let page = page();
-    page.notes.push(format!("the page's {kind} said {text:?}"));
-    page.dialogs.push(text);
+    page.outermost().notes.push(format!("the page's {kind} said {text:?}"));
+    page.outermost().dialogs.push(text);
     if !page.app().accepts_dialogs {
         return give.set_null();
     }
@@ -1446,6 +1465,7 @@ fn dialog(scope: Scope, args: Args, mut give: Give) {
 }
 
 fn view(scope: Scope, args: Args, mut give: Give) {
+    page().fit();
     let document = document();
     let (width, height) = window(document);
     let scroll = document.viewport_scroll();
@@ -1497,24 +1517,24 @@ fn import_map(scope: Scope, args: Args, _: Give) {
 }
 
 fn log(scope: Scope, args: Args, _: Give) {
-    page().printed.push((string(scope, &args, 0), string(scope, &args, 1)));
+    page().outermost().printed.push((string(scope, &args, 0), string(scope, &args, 1)));
 }
 
 fn report(scope: Scope, args: Args, _: Give) {
-    page().errors.push(string(scope, &args, 0));
+    page().outermost().errors.push(scripts::without_own(&string(scope, &args, 0)));
 }
 
 fn note(scope: Scope, args: Args, _: Give) {
-    page().notes.push(string(scope, &args, 0));
+    page().outermost().notes.push(string(scope, &args, 0));
 }
 
 fn lack(scope: Scope, args: Args, _: Give) {
-    page().lacks.push(string(scope, &args, 0));
+    page().outermost().lacks.push(string(scope, &args, 0));
 }
 
 fn gap(scope: Scope, args: Args, _: Give) {
     let gap = string(scope, &args, 0);
-    let gaps = &mut page().gaps;
+    let gaps = &mut page().outermost().gaps;
     if !gaps.contains(&gap) {
         gaps.push(gap);
     }
@@ -1576,4 +1596,146 @@ fn now(scope: Scope, args: Args, _: Give) {
 
 fn touch(_: Scope, _: Args, _: Give) {
     page().version += 1;
+}
+
+// ---- Pages in the page
+
+fn next_script(_: Scope, _: Args, mut give: Give) {
+    let script = page().next_script();
+    give_node(&mut give, script);
+}
+
+/// Gives the page a script made its world of scripts, and the script that page's side of the browser.
+fn open<'s>(scope: &mut v8::PinScope<'s, '_>, mut made: Box<Page>) -> v8::Local<'s, v8::Object> {
+    let (context, object) = scripts::new_world(scope, &mut made);
+    let side = v8::Local::new(scope, &object);
+    page().app().frames.push(Open { page: made, context, object });
+    side
+}
+
+/// Opens an address, or a given text, in an iframe. Gives the page's side of the browser with its address, or null when
+/// nothing answered.
+fn frame(scope: Scope, args: Args, mut give: Give) {
+    let holder = page();
+    let id = node(scope, &args, 0);
+    let (address, srcdoc) = (string(scope, &args, 1), maybe(scope, &args, 2));
+    let form = maybe(scope, &args, 3).map(|kind| (kind, from_base64(string(scope, &args, 4).as_bytes()).unwrap_or_default()));
+    let Ok(url) = Url::parse(&address) else { return give.set_null() };
+    let from = string(scope, &args, 5);
+    let (at, kind, bytes) = if srcdoc.is_some() || url.scheme() == "about" {
+        (url, "text/html".to_owned(), srcdoc.unwrap_or_default().into_bytes())
+    } else {
+        let (method, headers, body) = match form {
+            Some((kind, body)) => ("POST", vec![("content-type".to_owned(), kind)], body),
+            None => ("GET", Vec::new(), Vec::new()),
+        };
+        let Some(answer) = holder.app().request(method, &address, &headers, &body, "iframe", &from) else { return give.set_null() };
+        if answer.status >= 400 {
+            holder.outermost().notes.push(format!("the app answered {} to {}", answer.status, url.path()));
+        }
+        let mut at = Url::parse(&answer.url).unwrap_or_else(|_| url.clone());
+        if at.fragment().is_none() {
+            at.set_fragment(url.fragment());
+        }
+        if answer.header("content-disposition").is_some_and(|how| how.trim_start().starts_with("attachment")) {
+            holder.outermost().downloads.push(at.into());
+            return give.set_null();
+        }
+        if let Some(why) = refuses_frames(&answer, &at, &holder.home) {
+            holder.outermost().notes.push(format!("the frame stays empty, as {} says {why}", at.path()));
+            return give.set_null();
+        }
+        (at, answer.header("content-type").unwrap_or("text/html").to_ascii_lowercase(), answer.bytes.to_vec())
+    };
+    // A page with no address of its own belongs to the page it is in.
+    let home = if at.scheme() == "about" || at.scheme() == "blob" { holder.home.clone() } else { at.clone() };
+    let referrer = match Url::parse(&from) {
+        Ok(from) if from.origin() != home.origin() => format!("{}/", from.origin().ascii_serialization()),
+        _ => from,
+    };
+    let mut made = Page::new(holder.app(), at.clone(), home, referrer);
+    made.show_in(holder, id);
+    made.read(&kind, &bytes);
+    let number = v8::Integer::new(scope, made.number);
+    let side = open(scope, made);
+    let at = scripts::text(scope, at.as_str());
+    give.set(array(scope, [side.into(), at.into(), number.into()]).into());
+}
+
+/// What keeps an answer out of a frame, as a browser keeps it out.
+fn refuses_frames(answer: &crate::page::Fetched, at: &Url, home: &Url) -> Option<String> {
+    let own = at.origin() == home.origin();
+    if let Some(policy) = answer.header("content-security-policy") {
+        let named = policy.split(';').find_map(|part| part.trim().strip_prefix("frame-ancestors"));
+        if let Some(named) = named {
+            let origin = home.origin().ascii_serialization();
+            let allows = |one: &str| one == "*" || one == "'self'" && own || one.trim_end_matches('/') == origin || home.scheme() == one.trim_end_matches(':');
+            return (!named.split_whitespace().any(allows)).then(|| format!("`frame-ancestors{named}`"));
+        }
+    }
+    let option = answer.header("x-frame-options")?.trim().to_ascii_lowercase();
+    (option == "deny" || option == "sameorigin" && !own).then(|| format!("`x-frame-options: {option}`"))
+}
+
+/// Takes a page out of its iframe, or ends a worker. Its scripts may still run, so it goes with the next call.
+fn close_frame(scope: Scope, args: Args, _: Give) {
+    let number = whole(scope, &args, 0);
+    let app = page().app();
+    if let Some(at) = app.frames.iter().position(|frame| frame.page.number == number) {
+        let mut frame = app.frames.remove(at);
+        frame.page.close();
+        app.closed.push(frame);
+    }
+}
+
+fn frame_box(scope: Scope, args: Args, mut give: Give) {
+    let id = node(scope, &args, 0);
+    give_numbers(scope, &mut give, &page().frame_box(id));
+}
+
+/// Starts a world of scripts with no page to see.
+fn worker(scope: Scope, args: Args, mut give: Give) {
+    let holder = page();
+    let Ok(url) = Url::parse(&string(scope, &args, 0)) else { return give.set_null() };
+    let home = if matches!(url.scheme(), "http" | "https") { url.clone() } else { holder.home.clone() };
+    let mut made = Page::new(holder.app(), url, home, String::new());
+    made.work_for(holder);
+    let number = v8::Integer::new(scope, made.number);
+    let side = open(scope, made);
+    give.set(array(scope, [side.into(), number.into()]).into());
+}
+
+/// Copies a node of another page into this one, and gives the numbers of all of it in the order of the tree.
+fn adopt(scope: Scope, args: Args, mut give: Give) {
+    let page = page();
+    let (number, id) = (whole(scope, &args, 0), whole(scope, &args, 1));
+    let from: *mut Page = match page.app().frames.iter_mut().find(|frame| frame.page.number == number) {
+        Some(frame) => &raw mut *frame.page,
+        None => page.outermost(),
+    };
+    // SAFETY: both pages are boxed, and they are two.
+    let from = unsafe { &mut *from };
+    let Some(root) = from.node(id).filter(|_| !std::ptr::eq(from, page)) else { return give.set_null() };
+    let mut made = Vec::new();
+    copy_over(&from.document, root, &mut page.document, None, &mut made);
+    give_nodes(scope, &mut give, made);
+}
+
+fn copy_over(from: &BaseDocument, id: NodeId, to: &mut BaseDocument, parent: Option<NodeId>, made: &mut Vec<NodeId>) {
+    let Some(node) = from.get_node(id) else { return };
+    let new = match &node.data {
+        NodeData::Text(text) => to.mutate().create_text_node(&text.content),
+        NodeData::Comment { contents } => to.mutate().create_comment_node(contents),
+        _ => match node.element_data() {
+            Some(element) => to.mutate().create_element(element.name.clone(), element.attrs().to_vec()),
+            None => return,
+        },
+    };
+    made.push(new);
+    if let Some(parent) = parent {
+        to.mutate().append_children(parent, &[new]);
+    }
+    for child in &node.children {
+        copy_over(from, *child, to, Some(new), made);
+    }
 }
