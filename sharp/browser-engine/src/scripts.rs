@@ -2,10 +2,11 @@
 //! page starts with all of it there. A compiled script is kept too, for each thread and for the whole process.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use url::Url;
 
@@ -23,7 +24,8 @@ const SOURCES: [&str; 7] = [
     include_str!("js/input.js"),
 ];
 
-static SNAPSHOT: LazyLock<Vec<u8>> = LazyLock::new(snapshot);
+/// The page's side of the browser as V8 keeps it, which the first process makes and each page's process reads.
+static SNAPSHOT: OnceLock<Vec<u8>> = OnceLock::new();
 
 /// Scripts as V8 compiled them, by the text they came from.
 static COMPILED: LazyLock<Mutex<HashMap<u64, Arc<[u8]>>>> = LazyLock::new(Mutex::default);
@@ -37,12 +39,13 @@ thread_local! {
 /// Below this size a script compiles faster than its kept form is found.
 const WORTH_KEEPING: usize = 1024;
 
-pub fn start_engine() {
+/// Starts V8 and gives the page's side of the browser, made now when `made` holds none.
+pub fn start_engine(made: Option<Vec<u8>>) -> &'static [u8] {
     v8::V8::set_flags_from_string("--single-threaded-gc --no-flush-bytecode --max-lazy --wasm-lazy-compilation --no-wasm-tier-up --stack-size=3900");
     let platform = v8::new_unprotected_default_platform(1, false).make_shared();
     v8::V8::initialize_platform(platform);
     v8::V8::initialize();
-    LazyLock::force(&SNAPSHOT);
+    SNAPSHOT.get_or_init(|| made.unwrap_or_else(snapshot))
 }
 
 fn references() -> Cow<'static, [v8::ExternalReference]> {
@@ -85,13 +88,39 @@ fn snapshot() -> Vec<u8> {
     isolate.create_blob(v8::FunctionCodeHandling::Keep).expect("V8 writes the snapshot").to_vec()
 }
 
+/// How much memory the scripts of a page can take.
+const MEMORY: usize = 1 << 30;
+
+thread_local! {
+    static HANDLE: RefCell<Option<v8::IsolateHandle>> = const { RefCell::new(None) };
+    static FULL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Ends the script that takes more than that, with room for V8 to end it in, where V8 would end the process.
+unsafe extern "C" fn on_full(_: *mut c_void, now: usize, _: usize) -> usize {
+    FULL.set(true);
+    HANDLE.with_borrow(|handle| handle.as_ref().is_some_and(v8::IsolateHandle::terminate_execution));
+    now + (MEMORY >> 2)
+}
+
+/// Why V8 ended a script.
+pub fn ended() -> String {
+    if FULL.take() {
+        "a script of the page took more than a gigabyte of memory.".to_owned()
+    } else {
+        "a script of the page ran for 20 seconds and never stopped.".to_owned()
+    }
+}
+
 pub fn new_isolate() -> v8::OwnedIsolate {
-    let blob: &'static [u8] = &SNAPSHOT;
+    let blob: &'static [u8] = SNAPSHOT.get().expect("V8 started");
     let params = v8::CreateParams::default()
         .snapshot_blob(blob.into())
         .external_references(references())
-        .heap_limits(0, 1 << 30);
+        .heap_limits(0, MEMORY);
     let mut isolate = v8::Isolate::new(params);
+    isolate.add_near_heap_limit_callback(on_full, std::ptr::null_mut());
+    HANDLE.set(Some(isolate.thread_safe_handle()));
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.set_promise_reject_callback(on_reject);
     isolate.set_host_import_module_dynamically_callback(on_import);

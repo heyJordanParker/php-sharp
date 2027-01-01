@@ -382,7 +382,7 @@ impl Session {
         let Some(mut value) = value else {
             if scope.has_terminated() {
                 scope.cancel_terminate_execution();
-                return Err("a script of the page ran for 20 seconds and never stopped.".to_owned());
+                return Err(scripts::ended());
             }
             let error = scope.exception().map(|error| scripts::told(scope, error));
             return Err(error.unwrap_or_else(|| "a script of the page failed".to_owned()));

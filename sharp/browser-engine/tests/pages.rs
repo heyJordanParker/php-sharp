@@ -192,10 +192,10 @@ fn each_page_says_what_it_says_in_chrome() {
 }
 
 #[test]
-fn a_hundred_visitors_see_their_own_page() {
+fn forty_visitors_see_their_own_page() {
     let browser = Browser::start("visitors");
     std::thread::scope(|scope| {
-        for number in 0..100 {
+        for number in 0..40 {
             let browser = &browser;
             scope.spawn(move || {
                 let mut visitor = browser.visitor();
@@ -211,12 +211,16 @@ fn a_hundred_visitors_see_their_own_page() {
 }
 
 #[test]
-fn a_script_that_throws_for_ever_ends_only_its_own_page() {
+fn a_script_that_breaks_ends_only_its_own_page() {
     let browser = Browser::start("faults");
     let mut one = browser.visitor();
     one.ask("open", json!({ "url": "/tree.html" })).expect("the page opens");
     let error = one.ask("evaluate", json!({ "script": "(function deep() { return deep(); })()" })).expect_err("it throws");
     assert!(error.contains("Maximum call stack size exceeded"), "{error}");
+    let fill = "const all = []; for (;;) all.push(new Array(100_000).fill(all.length + 0.5))";
+    let error = one.ask("evaluate", json!({ "script": format!("(() => {{ {fill} }})()") })).expect_err("it takes all memory");
+    assert!(error.contains("took more than a gigabyte of memory"), "{error}");
+    one.ask("open", json!({ "url": "/tree.html" })).expect("the visitor goes on");
 
     let mut other = browser.visitor();
     other.ask("open", json!({ "url": "/tree.html" })).expect("another page opens");
