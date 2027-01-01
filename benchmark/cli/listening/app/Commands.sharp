@@ -1,0 +1,31 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const hub = new Hub();
+        const total = new Total();
+        const longest = new Longest();
+        hub.on("paid", total);
+        hub.on("paid", longest);
+        hub.on("sent", longest);
+        const kinds = ["paid", "sent", "lost"];
+        let x = 11;
+        let heard = 0;
+        for (let i = 0; i < 120000; i++) {
+            x = x * 48271 % 2147483647;
+            heard += hub.tell(kinds[x % 3], x % 500);
+        }
+        this.console.writeLine(`${total.sum} ${longest.most} ${heard}`);
+
+        return ExitCode.success;
+    }
+}

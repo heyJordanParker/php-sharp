@@ -1,0 +1,27 @@
+namespace App;
+
+internal class Hub
+{
+    private Map<string, List<Listener>> listeners = [:];
+
+    internal Hub() {}
+
+    internal void on(string kind, Listener listener)
+    {
+        const held = this.listeners[kind] ?? [];
+        this.listeners[kind] = [...held, listener];
+    }
+
+    internal int tell(string kind, int amount)
+    {
+        const held = this.listeners[kind] ?? null;
+        if (held == null) {
+            return 0;
+        }
+        for (const listener of held) {
+            listener.hear(amount);
+        }
+
+        return held.count();
+    }
+}

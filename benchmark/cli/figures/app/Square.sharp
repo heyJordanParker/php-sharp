@@ -1,0 +1,14 @@
+namespace App;
+
+internal class Square : Figure
+{
+    internal Square(
+        private float side,
+    ) : super() {}
+
+    internal override float area() => this.side * this.side;
+
+    internal override float width() => this.side;
+
+    internal override string name() => "square";
+}

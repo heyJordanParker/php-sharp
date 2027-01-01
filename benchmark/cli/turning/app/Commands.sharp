@@ -1,0 +1,82 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<List<int>> turned(List<List<int>> grid)
+    {
+        const size = grid.count();
+        List<List<int>> made = [];
+        for (let row = 0; row < size; row++) {
+            List<int> line = [];
+            for (let column = 0; column < size; column++) {
+                line.add(grid[size - 1 - column][row]);
+            }
+            made.add(line);
+        }
+
+        return made;
+    }
+
+    private static List<int> spiral(List<List<int>> grid)
+    {
+        List<int> found = [];
+        let top = 0;
+        let left = 0;
+        let bottom = grid.count() - 1;
+        let right = grid[0].count() - 1;
+        while (top <= bottom && left <= right) {
+            for (let at = left; at <= right; at++) {
+                found.add(grid[top][at]);
+            }
+            top++;
+            for (let at = top; at <= bottom; at++) {
+                found.add(grid[at][right]);
+            }
+            right--;
+            if (top <= bottom) {
+                for (let at = right; at >= left; at--) {
+                    found.add(grid[bottom][at]);
+                }
+                bottom--;
+            }
+            if (left <= right) {
+                for (let at = bottom; at >= top; at--) {
+                    found.add(grid[at][left]);
+                }
+                left++;
+            }
+        }
+
+        return found;
+    }
+
+    public ExitCode main()
+    {
+        List<List<int>> grid = [];
+        for (let row = 0; row < 32; row++) {
+            List<int> line = [];
+            for (let column = 0; column < 32; column++) {
+                line.add(row * 32 + column);
+            }
+            grid.add(line);
+        }
+        let sum = 0;
+        for (let turn = 0; turn < 300; turn++) {
+            grid = Commands.turned(grid);
+            const walk = Commands.spiral(grid);
+            for (let i = 0; i < walk.count(); i += 7) {
+                sum = (sum * 3 + walk[i]) % 1000003;
+            }
+        }
+        this.console.writeLine(`${sum} ${grid[3][4]}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,36 @@
+namespace App;
+
+internal class Graph
+{
+    private Map<string, List<string>> needs = [:];
+    private Set<string> met = [];
+    private List<string> order = [];
+
+    internal Graph() {}
+
+    internal void add(string name, List<string> needs)
+    {
+        this.needs[name] = needs;
+    }
+
+    private void visit(string name)
+    {
+        if (this.met.contains(name)) {
+            return;
+        }
+        this.met.add(name);
+        for (const other of this.needs[name] ?? []) {
+            this.visit(other);
+        }
+        this.order.add(name);
+    }
+
+    internal List<string> ordered()
+    {
+        for (const [name, others] of this.needs) {
+            this.visit(name);
+        }
+
+        return this.order;
+    }
+}

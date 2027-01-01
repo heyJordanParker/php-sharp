@@ -1,0 +1,11 @@
+namespace App;
+
+internal class Worker
+{
+    internal Worker(
+        internal string name { get; },
+        internal string team { get; },
+        internal int age { get; },
+        internal int pay { get; },
+    ) {}
+}

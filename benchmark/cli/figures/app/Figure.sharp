@@ -1,0 +1,14 @@
+namespace App;
+
+internal abstract class Figure
+{
+    internal Figure() {}
+
+    internal abstract float area();
+
+    internal abstract float width();
+
+    internal abstract string name();
+
+    internal bool fits(float width) => this.width() <= width;
+}

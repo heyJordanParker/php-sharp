@@ -1,0 +1,14 @@
+namespace App;
+
+internal class Circle : Figure
+{
+    internal Circle(
+        private float radius,
+    ) : super() {}
+
+    internal override float area() => 3.14159 * this.radius * this.radius;
+
+    internal override float width() => this.radius * 2.0;
+
+    internal override string name() => "circle";
+}

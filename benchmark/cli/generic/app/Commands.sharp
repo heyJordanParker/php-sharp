@@ -1,0 +1,36 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const numbers = new Stack<int>();
+        const names = new Stack<string>();
+        let x = 3;
+        let sum = 0;
+        for (let i = 0; i < 200000; i++) {
+            x = x * 48271 % 2147483647;
+            if (x % 3 != 0 || numbers.size() == 0) {
+                numbers.push(x % 1000);
+                if (i % 8 == 0) {
+                    names.push(`n${x % 100}`);
+                }
+            } else {
+                sum = (sum + numbers.pop() * 7) % 1000003;
+                if (names.size() > 3) {
+                    sum += names.pop().length();
+                }
+            }
+        }
+        this.console.writeLine(`${sum} ${numbers.size()} ${names.size()} ${names.pop()}`);
+
+        return ExitCode.success;
+    }
+}

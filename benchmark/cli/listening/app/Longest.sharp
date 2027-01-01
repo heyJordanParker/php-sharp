@@ -1,0 +1,13 @@
+namespace App;
+
+internal class Longest : Listener
+{
+    internal int most { get; private set; } = 0;
+
+    internal Longest() {}
+
+    public void hear(int amount)
+    {
+        this.most = amount > this.most ? amount : this.most;
+    }
+}

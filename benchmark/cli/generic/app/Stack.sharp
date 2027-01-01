@@ -1,0 +1,26 @@
+namespace App;
+
+import Sharp.InvalidOperationException;
+
+internal class Stack<T>
+{
+    private List<T> held = [];
+
+    internal Stack() {}
+
+    internal void push(T value)
+    {
+        this.held.add(value);
+    }
+
+    internal T pop()
+    {
+        if (this.held.isEmpty()) {
+            throw new InvalidOperationException("nothing is held");
+        }
+
+        return this.held.removeLast();
+    }
+
+    internal int size() => this.held.count();
+}

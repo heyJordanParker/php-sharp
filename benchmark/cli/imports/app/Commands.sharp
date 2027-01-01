@@ -1,0 +1,45 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> lines = ["id;name;amount;city"];
+        const cities = ["Oslo", "Lima", "Rome", "Bern"];
+        let x = 31;
+        for (let i = 0; i < 1500; i++) {
+            x = x * 48271 % 2147483647;
+            lines.add(`${i};item ${x % 77};${x % 9000 - 3000};${cities[x % 4]}`);
+        }
+        const text = lines.join("\n");
+        let told = 0;
+        for (let turn = 0; turn < 12; turn++) {
+            Map<string, int> sums = [:];
+            let isFirst = true;
+            for (const line of text.split("\n")) {
+                if (isFirst) {
+                    isFirst = false;
+                    continue;
+                }
+                const parts = line.split(";");
+                const amount = Int.parse(parts[2]).unwrap();
+                if (amount > 0 && parts[1].endsWith("7")) {
+                    sums[parts[3]] = (sums[parts[3]] ?? 0) + amount;
+                }
+            }
+            for (const [city, sum] of sums) {
+                told = (told * 31 + sum + city.length()) % 1000003;
+            }
+        }
+        this.console.writeLine(`${told} ${text.length()}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,15 @@
+namespace App;
+
+internal class Box : Figure
+{
+    internal Box(
+        private float wide,
+        private float high,
+    ) : super() {}
+
+    internal override float area() => this.wide * this.high;
+
+    internal override float width() => this.wide;
+
+    internal override string name() => "box";
+}
