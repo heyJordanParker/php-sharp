@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7702,6 +7702,87 @@ diff - walkedpoints.out <<'OUTPUT'
 306604
 OUTPUT
 echo "The native program's code points of a text ran as expected."
+}
+
+# A character that is passed to functions, which ask what it is or hand it on.
+passed_letters() {
+cd "$project"
+"$sharp" new console passedletters-app
+cd passedletters-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int valueOf(string sign, List<string> signs)
+    {
+        const at = signs.indexOf(sign);
+
+        return at == null ? -1 : at * 10;
+    }
+
+    private static string kind(string letter, string mark)
+    {
+        if (letter == mark) {
+            return "mark";
+        }
+
+        return letter.isDigit() ? "digit" : letter.isLetter() ? `letter ${letter}` : "other";
+    }
+
+    private static int depth(string letter, string other, int left)
+    {
+        if (left == 0 || letter == other) {
+            return left;
+        }
+
+        return letter.isLetter() ? Commands.depth(other, letter, left - 1) : 100 + left;
+    }
+
+    private static string either(string letter, bool first) => first ? letter : letter + letter;
+
+    public ExitCode main()
+    {
+        const signs = ["I", "V", "é", "漢", "long"];
+        for (const letter of "VIé漢x 7😀".characters()) {
+            const value = Commands.valueOf(letter, signs);
+            const found = Commands.kind(letter, "x");
+            this.console.writeLine(`${value} ${found} ${Commands.depth(letter, "I", 3)} ${Commands.either(letter, value > 5)}`);
+        }
+        this.console.writeLine(`${Commands.valueOf("long", signs)} ${Commands.kind("two", "two")} ${Commands.kind("", "x")}`);
+        const letters = "a-b".characters();
+        for (let i = 0; i < letters.count(); i++) {
+            this.console.writeLine(Commands.kind(letters[i], letters[letters.count() - 1]));
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/passedletters" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/passedletters" > passedletters.out
+diff - passedletters.out <<'OUTPUT'
+10 letter V 0 V
+0 letter I 3 II
+20 letter é 0 é
+30 letter 漢 0 漢
+-1 mark 0 xx
+-1 other 103   
+-1 digit 103 77
+-1 other 103 😀😀
+40 mark other
+letter a
+other
+mark
+OUTPUT
+echo "The native program's characters passed to functions ran as expected."
 }
 
 # A character that moves between locals, is asked what it is, is made from its number or repeated reads as its text does.

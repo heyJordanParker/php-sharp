@@ -27,6 +27,7 @@ use super::borrow::without_site;
 use super::layouts;
 use super::lettered;
 use super::loops::Turns;
+use super::signs;
 use super::value_type;
 use crate::mir::Binary;
 use crate::mir::Expression;
@@ -103,17 +104,80 @@ fn number(text: &[u8]) -> Option<i64> {
 pub(super) fn with_letters(mut program: Program) -> Program {
     let known = Known::of(&program);
     lettered::with_lettered(&mut program, &known);
+    let takes = Takes::of(&mut program, &known);
+    let sources = program.functions.iter().enumerate().filter(|(id, _)| takes.0[*id].contains(&true));
+    let sources = sources.map(|(id, function)| (id, function.clone())).collect();
     for function in &mut program.functions {
-        let mut locals = std::mem::take(&mut function.locals);
-        walk::statements(&mut function.body, &mut Characters { known: &known, locals: &mut locals });
-        function.locals = locals;
-        hold(function, &known);
-        let mut locals = std::mem::take(&mut function.locals);
-        walk::statements(&mut function.body, &mut Classes { known: &known, locals: &mut locals });
-        function.locals = locals;
+        read_characters(function, &known, &takes);
     }
+    signs::with_signs(&mut program.functions, &sources, &known, &takes);
 
     program
+}
+
+fn read_characters(function: &mut Function, known: &Known, takes: &Takes) {
+    let mut locals = std::mem::take(&mut function.locals);
+    walk::statements(&mut function.body, &mut Characters { known, locals: &mut locals });
+    function.locals = locals;
+    hold(function, known, takes);
+    let mut locals = std::mem::take(&mut function.locals);
+    walk::statements(&mut function.body, &mut Classes { known, locals: &mut locals });
+    function.locals = locals;
+}
+
+/// Has the function read each of these parameters, which hold characters, as numbers.
+pub(super) fn read_numbers(function: &mut Function, parameters: &[usize], known: &Known, takes: &Takes) {
+    let letters = parameters.iter().map(|parameter| (Local(*parameter), Uses::default())).collect();
+    let mut locals = std::mem::take(&mut function.locals);
+    let mut numbers = Numbers { letters: &letters, places: Vec::new(), known, locals: &mut locals };
+    walk::statements(&mut function.body, &mut numbers);
+    function.locals = locals;
+    read_characters(function, known, takes);
+}
+
+/// Which parameters of each function hold a `string` that it mostly asks which character it is.
+pub(super) struct Takes(Vec<Vec<bool>>);
+
+impl Takes {
+    fn of(program: &mut Program, known: &Known) -> Self {
+        let texts = |function: &Function| {
+            let runs = !function.asynchronous && function.yields.is_none();
+
+            function.locals[..function.parameters].iter().map(|kind| runs && *kind == Type::Text).collect()
+        };
+        let mut takes = Self(program.functions.iter().map(texts).collect());
+        loop {
+            let mut changed = false;
+            for (id, function) in program.functions.iter_mut().enumerate() {
+                let held = takes.0[id].iter().enumerate().filter(|(_, takes)| **takes);
+                let mut letters: Letters = held.map(|(local, _)| (Local(local), Uses::default())).collect();
+                if letters.is_empty() {
+                    continue;
+                }
+                walk::statements(&mut function.body, &mut Count { letters: &mut letters, known, takes: &takes });
+                each_set(&mut function.body, &mut |_, value| {
+                    if let Expression::Local(from) = without_site(value)
+                        && let Some(uses) = letters.get_mut(from)
+                    {
+                        uses.others -= 1;
+                    }
+                });
+                for (local, uses) in letters {
+                    if uses.cheap == 0 || uses.cheap < uses.others {
+                        takes.0[id][local.0] = false;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                return takes;
+            }
+        }
+    }
+
+    pub(super) fn has(&self, function: usize, parameter: Local) -> bool {
+        self.0.get(function).is_some_and(|takes| takes.get(parameter.0) == Some(&true))
+    }
 }
 
 /// The functions of the library that ask what a character is, or make one.
@@ -393,7 +457,7 @@ fn as_number(value: &mut Expression) {
     }
 }
 
-fn hold(function: &mut Function, known: &Known) {
+fn hold(function: &mut Function, known: &Known, takes: &Takes) {
     let mut writes = vec![0usize; function.locals.len()];
     each_in(&function.body, &mut |node| each_written(node, &mut |local| writes[local.0] += 1));
     let mut sets = vec![0usize; function.locals.len()];
@@ -420,7 +484,7 @@ fn hold(function: &mut Function, known: &Known) {
         for uses in letters.values_mut() {
             *uses = Uses::default();
         }
-        walk::statements(&mut function.body, &mut Count(&mut letters, known));
+        walk::statements(&mut function.body, &mut Count { letters: &mut letters, known, takes });
         let mut given = Vec::new();
         each_set(&mut function.body, &mut |local, value| {
             if letters.contains_key(&local) {
@@ -576,11 +640,15 @@ fn number_of(found: &Expression, letters: &Letters) -> Option<Local> {
     }
 }
 
-struct Count<'letters>(&'letters mut Letters, &'letters Known);
+struct Count<'letters> {
+    letters: &'letters mut Letters,
+    known: &'letters Known,
+    takes: &'letters Takes,
+}
 
 impl Count<'_> {
     fn cheap(&mut self, letter: Local) {
-        if let Some(uses) = self.0.get_mut(&letter) {
+        if let Some(uses) = self.letters.get_mut(&letter) {
             uses.cheap += 1;
         }
     }
@@ -588,11 +656,11 @@ impl Count<'_> {
 
 impl Change for Count<'_> {
     fn replaces(&mut self, found: &mut Expression) -> bool {
-        if let Some(local) = point_of(found, self.0).or_else(|| number_of(found, self.0)) {
+        if let Some(local) = point_of(found, self.letters).or_else(|| number_of(found, self.letters)) {
             self.cheap(local);
             return true;
         }
-        if let Some(sides) = compared(found, self.0) {
+        if let Some(sides) = compared(found, self.letters) {
             for side in sides {
                 if let Expression::Local(local) = side {
                     self.cheap(local);
@@ -600,7 +668,7 @@ impl Change for Count<'_> {
             }
             return true;
         }
-        if let Some(asked) = asked(found, self.0, self.1) {
+        if let Some(asked) = asked(found, self.letters, self.known) {
             let (Asked::Is(local, _) | Asked::Digit(local) | Asked::Repeat(local)) = asked;
             self.cheap(local);
             if let Expression::Call(_, values) = found {
@@ -613,7 +681,7 @@ impl Change for Count<'_> {
         match found {
             Expression::Join(parts) => {
                 for part in parts {
-                    match letter(part, self.0) {
+                    match letter(part, self.letters) {
                         Some(local) => self.cheap(local),
                         None => walk::expression(part, self),
                     }
@@ -623,15 +691,25 @@ impl Change for Count<'_> {
             }
             Expression::Lookup(table, key, Type::Text, _) | Expression::Has(table, key, Type::Text) => {
                 walk::expression(table, self);
-                match letter(key, self.0) {
+                match letter(key, self.letters) {
                     Some(local) => self.cheap(local),
                     None => walk::expression(key, self),
                 }
 
                 true
             }
+            Expression::Call(called, values) => {
+                for (place, value) in values.iter_mut().enumerate() {
+                    match letter(value, self.letters) {
+                        Some(local) if self.takes.has(called.0, Local(place)) => self.cheap(local),
+                        _ => walk::expression(value, self),
+                    }
+                }
+
+                true
+            }
             Expression::Local(local) => {
-                if let Some(uses) = self.0.get_mut(local) {
+                if let Some(uses) = self.letters.get_mut(local) {
                     uses.others += 1;
                 }
 

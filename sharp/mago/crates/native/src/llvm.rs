@@ -122,6 +122,7 @@ mod rooms;
 mod rows;
 mod scattered;
 mod settled;
+mod signs;
 mod single;
 mod sliced;
 mod sources;
