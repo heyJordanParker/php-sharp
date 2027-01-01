@@ -1048,7 +1048,7 @@ pub fn range(start: &Mixed, end: &Mixed, step: Option<&Mixed>, warn: &mut Warn<'
                     if from > to { from - by } else { from + by }
                 });
 
-                return Ok(Array::of_plain(Text::of_each_byte(characters, Mixed::String)));
+                return Ok(Array::of_plain(characters.map(|byte| Mixed::String(Text::of_byte(byte))).collect()));
             }
             (None, _) => {
                 if !matches!(high, End::Digit(..)) {

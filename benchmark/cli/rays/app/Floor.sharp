@@ -1,0 +1,24 @@
+namespace App;
+
+internal class Floor : Shape
+{
+    public Floor(
+        private float height,
+    ) {}
+
+    public Hit? hit(Ray ray)
+    {
+        if (ray.direction.y > -0.0001) {
+            return null;
+        }
+        const distance = (this.height - ray.origin.y) / ray.direction.y;
+        if (distance < 0.0001) {
+            return null;
+        }
+        const point = ray.at(distance);
+        const dark = ((int) point.x.floor() + (int) point.z.floor()) % 2 == 0;
+        const color = dark ? new Vector(0.2, 0.2, 0.2) : new Vector(0.9, 0.9, 0.9);
+
+        return new Hit(distance, point, new Vector(0.0, 1.0, 0.0), color, 0.1);
+    }
+}

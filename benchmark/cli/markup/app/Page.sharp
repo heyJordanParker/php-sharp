@@ -1,0 +1,9 @@
+namespace App;
+
+internal struct Page
+{
+    public Page(
+        internal string html { get; },
+        internal int links { get; },
+    ) {}
+}

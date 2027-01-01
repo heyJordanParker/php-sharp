@@ -30336,3 +30336,11 @@ fn a_case_pattern_s_bindings_on_the_right_of_or_are_no_redundant_test() {
 
     assert_eq!(issues(("app/Coin.sharp", coin), &[]), Vec::<String>::new());
 }
+
+/// A local that a test narrows and both branches write keeps its type, where the second branch may leave it as it was.
+#[test]
+fn a_bool_that_each_branch_of_its_own_test_writes_stays_a_bool() {
+    let reader = "namespace App;\n\npublic class Reader\n{\n    public int quotes(List<string> signs, string quote)\n    {\n        let isQuoted = false;\n        let quotes = 0;\n        for (const sign of signs) {\n            if (isQuoted) {\n                isQuoted = false;\n            } else if (sign == quote) {\n                isQuoted = true;\n                quotes++;\n            }\n        }\n\n        return isQuoted ? -1 : quotes;\n    }\n}\n";
+
+    assert_eq!(issues(("app/Reader.sharp", reader), &[]), Vec::<String>::new());
+}

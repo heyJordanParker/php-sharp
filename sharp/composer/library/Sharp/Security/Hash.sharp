@@ -2,9 +2,9 @@ namespace Sharp.Security;
 
 public static class Hash
 {
-    public static string sha256(Bytes data) => global.hash("sha256", data);
+    public static string sha256(Bytes data) => global.hash("sha256", data.data);
 
-    public static string sha512(Bytes data) => global.hash("sha512", data);
+    public static string sha512(Bytes data) => global.hash("sha512", data.data);
 
     public static bool equals(string known, string given) => global.hash_equals(known, given);
 }

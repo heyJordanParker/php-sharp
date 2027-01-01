@@ -1,0 +1,36 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string text(int words)
+    {
+        const known = ["order", "ship", "till", "the", "of", "receipt", "counted", "returned", "and", "customer"];
+        let text = "";
+        let seed = 9;
+        for (let word = 0; word < words; word++) {
+            seed = seed * 16807 % 2147483647;
+            text += `${known[seed % 10]} `;
+            if (seed % 17 == 0) {
+                text += `${seed % 1000}\n`;
+            }
+        }
+
+        return text;
+    }
+
+    public void main()
+    {
+        const bytes = this.text(60000).toBytes().toList();
+        const tokens = new Squeezer(bytes).tokens();
+        const copies = tokens.filter((Token token) => token is Token.Copy(int back, int length)).count();
+        const back = Squeezer.restored(tokens);
+        this.console.writeLine(`${bytes.count()} bytes, ${tokens.count()} tokens, ${copies} copies`);
+        this.console.writeLine(`${back.count()} ${back.toBytes() == bytes.toBytes()}`);
+    }
+}

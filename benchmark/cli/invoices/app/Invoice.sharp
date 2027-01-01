@@ -1,0 +1,39 @@
+namespace App;
+
+internal class Invoice
+{
+    internal List<Line> lines {
+        get;
+        private set;
+    } = [];
+
+    internal Invoice(
+        internal int number { get; },
+        internal string customer { get; },
+    ) {}
+
+    internal void add(Line line)
+    {
+        this.lines.add(line);
+    }
+
+    internal Decimal net()
+    {
+        let net = Decimal.of(0);
+        for (const line of this.lines) {
+            net = net + line.net;
+        }
+
+        return net;
+    }
+
+    internal Decimal total()
+    {
+        let total = this.net();
+        for (const line of this.lines) {
+            total = total + line.tax;
+        }
+
+        return total;
+    }
+}

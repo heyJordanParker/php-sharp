@@ -25,6 +25,7 @@ mod ini_file;
 mod intl;
 mod json;
 mod layout;
+mod letters;
 mod math;
 mod mbstring;
 mod memory;

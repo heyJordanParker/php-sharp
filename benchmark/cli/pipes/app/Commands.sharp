@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Order> orders = [];
+        for (let id = 0; id < 200000; id++) {
+            orders.add(new Order(id, id * 37 % 10000, id % 3 != 0));
+        }
+        let total = 0;
+        for (let turn = 1; turn <= 50; turn++) {
+            const least = turn * 100;
+            total += orders
+                .filter(order => order.paid)
+                .map(order => order.cents * 2)
+                .filter(cents => cents > least)
+                .sumOf(cents => cents);
+            total += orders.any(order => order.cents == -turn) ? 1 : 0;
+        }
+        this.console.writeLine(`${total}`);
+
+        return ExitCode.success;
+    }
+}

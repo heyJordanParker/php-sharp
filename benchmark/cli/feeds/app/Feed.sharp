@@ -1,0 +1,58 @@
+namespace App;
+
+internal class Feed
+{
+    private int seed = 3;
+
+    public Feed(
+        private int count,
+    ) {}
+
+    private int drawn(int most)
+    {
+        this.seed = this.seed * 16807 % 2147483647;
+
+        return this.seed / 16 % most;
+    }
+
+    internal Iterable<Entry> entries()
+    {
+        const words = ["Release", "Notes", "Weekly", "Garden", "Rust", "Tea", "Till", "Order", "Night"];
+        for (let number = 1; number <= this.count; number++) {
+            List<string> tags = [];
+            for (let tag = this.drawn(4); tag > 0; tag--) {
+                tags.add(words[this.drawn(9)].lowercase());
+            }
+            yield new Entry(
+                number,
+                `${words[this.drawn(9)]} & ${words[this.drawn(9)]} <${number}>`,
+                tags,
+                this.drawn(3) == 0,
+            );
+        }
+    }
+
+    internal static Iterable<Entry> unread(Iterable<Entry> entries)
+    {
+        for (const entry of entries) {
+            if (!entry.read) {
+                yield entry;
+            }
+        }
+    }
+
+    internal static Iterable<List<Entry>> pages(Iterable<Entry> entries, int size)
+    {
+        List<Entry> page = [];
+        for (const entry of entries) {
+            page.add(entry);
+            if (page.count() == size) {
+                yield page;
+                page = [];
+            }
+        }
+        if (page.isNotEmpty()) {
+            yield page;
+        }
+    }
+}

@@ -102,7 +102,7 @@ fn declared() -> u32 {
     static DECLARE: Once = Once::new();
     static DECLARED: AtomicU32 = AtomicU32::new(0);
     DECLARE.call_once(|| {
-        names::declare_interpreted(b"Iterator", b"Traversable", &[]);
+        let _ = names::declare_interpreted(b"Iterator", b"Traversable", &[]);
         let declared = names::declare_interpreted(b"Generator", b"Iterator", &[]);
         DECLARED.store(declared, Ordering::Release);
         // What the step threw stands for the loop to take.
@@ -378,7 +378,12 @@ impl Generator {
             }
             b"throw" => {
                 if !names::is_a(&argument, b"Throwable") {
-                    return Err(refused(b"Error", "Cannot throw objects that do not implement Throwable"));
+                    let given = names::type_name(&argument);
+                    let why = format!(
+                        "Generator::throw(): Argument #1 ($exception) must be of type Throwable, {given} given"
+                    );
+
+                    return Err(refused(b"TypeError", &why));
                 }
                 self.advance(Mixed::Null, Some(argument))?;
                 self.current.clone()

@@ -79,6 +79,24 @@ pub struct NativeCommand {
     pub host: Option<String>,
 }
 
+/// `sharp debug native-runtime`, which a build of the runtime runs once.
+#[derive(Parser, Debug)]
+pub struct NativeRuntimeCommand {
+    /// The runtime's bitcode, as rustc writes it.
+    pub bitcode: PathBuf,
+
+    /// The folder to write into: the runtime's objects, those for the programs a panic ends where it stands, and the
+    /// bitcode of what programs inline.
+    pub folder: PathBuf,
+}
+
+impl NativeRuntimeCommand {
+    pub fn execute(self) -> ExitCode {
+        mago_native::llvm::split(&self.bitcode, &self.folder)
+            .map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS)
+    }
+}
+
 impl NativeCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         self.execute_from(None, configuration, color_choice)
@@ -205,7 +223,7 @@ impl NativeCommand {
                     let children = tables.plain_children();
                     let interfaces = tables.plain_interfaces();
                     let made = tables.plain_made();
-                    break (tables.program(functions), plain, children, interfaces, made);
+                    break (tables.program(functions, plain.is_empty()), plain, children, interfaces, made);
                 }
                 if found.len() > SPECIALIZATIONS {
                     return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
@@ -280,14 +298,20 @@ impl NativeCommand {
         };
         let object = self.executable.with_extension("o");
         let written = if mago_native::web::serves(&program) {
-            mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &object)
+            mago_native::llvm::write_web_object(
+                &program,
+                &serde_json::to_vec(&configuration.server)?,
+                &self.runtime,
+                &object,
+            )
         } else {
-            mago_native::llvm::write_object(&program, &object)
+            mago_native::llvm::write_object(&program, &self.runtime, &object)
         };
         // The program exits or becomes another next, so the analysis is not freed piece by piece.
         server.leak();
-        let linked = written
-            .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));
+        let linked = written.and_then(|ending| {
+            mago_native::link::link(&object, &self.runtime, ending, &libraries, &system, &self.executable)
+        });
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }

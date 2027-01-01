@@ -1,0 +1,26 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Item> items = [];
+        for (let id = 0; id < 20000; id++) {
+            items.add(new Item(id, `Tea & "cup" ${id}`, (float) id / 4.0, ["new", `<${id % 7}>`, "sale"]));
+        }
+        let size = 0;
+        for (let turn = 0; turn < 20; turn++) {
+            size += new Page().of(items).length();
+        }
+        this.console.writeLine(`${size}`);
+
+        return ExitCode.success;
+    }
+}

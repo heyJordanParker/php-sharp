@@ -192,7 +192,7 @@ fn visibility_of(number: u8) -> Visibility {
 }
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
-    library::declare();
+    names::declare_library();
     let Script {
         classes,
         functions,
@@ -210,7 +210,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         later,
         later_functions,
     } = script;
-    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables, shared)?;
     prepared.catches(caught);
@@ -562,7 +562,7 @@ pub unsafe extern "C" fn sharp_include(
 /// What a function named by `(...)` in compiled PHP gives.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_callable(name: ManuallyDrop<Text>) -> Words {
-    library::declare();
+    names::declare_library();
 
     Words::new(callable::made(vec![Mixed::String((*name).clone())], b""))
 }
@@ -582,7 +582,7 @@ pub extern "C" fn sharp_callable_method(
 /// What `$value(...)` in compiled PHP gives, which calls the value as the code of the class `from` may.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_callable_value(value: &sharp_runtime::value::Slot, from: ManuallyDrop<Text>) -> Words {
-    library::declare();
+    names::declare_library();
 
     Words::new(callable::made(vec![(*borrowed(value)).clone()], &from))
 }

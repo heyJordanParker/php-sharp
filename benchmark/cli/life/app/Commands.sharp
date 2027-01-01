@@ -1,0 +1,55 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const size = 512;
+        List<List<bool>> cells = [];
+        let seed = 3;
+        for (let row = 0; row < size; row++) {
+            List<bool> line = [];
+            for (let column = 0; column < size; column++) {
+                seed = seed * 16807 % 2147483647;
+                line.add(seed % 3 == 0);
+            }
+            cells.add(line);
+        }
+        for (let turn = 0; turn < 60; turn++) {
+            List<List<bool>> next = [];
+            for (let row = 0; row < size; row++) {
+                const above = cells[(row + size - 1) % size];
+                const here = cells[row];
+                const below = cells[(row + 1) % size];
+                List<bool> line = [];
+                for (let column = 0; column < size; column++) {
+                    const left = column == 0 ? size - 1 : column - 1;
+                    const right = column == size - 1 ? 0 : column + 1;
+                    let around = 0;
+                    around += above[left] ? 1 : 0;
+                    around += above[column] ? 1 : 0;
+                    around += above[right] ? 1 : 0;
+                    around += here[left] ? 1 : 0;
+                    around += here[right] ? 1 : 0;
+                    around += below[left] ? 1 : 0;
+                    around += below[column] ? 1 : 0;
+                    around += below[right] ? 1 : 0;
+                    line.add(around == 3 || around == 2 && here[column]);
+                }
+                next.add(line);
+            }
+            cells = next;
+        }
+        const alive = cells.sumOf(line => line.filter(cell => cell).count());
+        this.console.writeLine(`${alive}`);
+
+        return ExitCode.success;
+    }
+}

@@ -49,6 +49,6 @@ fn a_table_holds_an_entry_of_32_bytes_for_each_key() {
     assert_eq!((word(start, 32), word(start, 40)), (80, u64::from(INT)));
     assert_ne!(word(start, 56) & (1 << 31), 0, "a `string` key");
     let text = word(start, 48);
-    assert_eq!(word(text, 24), 4, "the length of the key's text");
+    assert_eq!(word(text, 16) & 0xFFFF_FFFF, 4, "the length of the key's text");
     assert_eq!((word(start, 64), word(start, 80), word(start, 88) & 0xFFFF_FFFF), (90, 9, 0));
 }

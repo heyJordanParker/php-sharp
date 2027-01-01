@@ -1,0 +1,14 @@
+namespace App;
+
+internal enum Rank
+{
+    case HighCard;
+    case Pair;
+    case TwoPairs;
+    case Three;
+    case Straight;
+    case Flush;
+    case FullHouse;
+    case Four;
+    case StraightFlush;
+}

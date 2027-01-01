@@ -4,6 +4,7 @@
 use mago_names::binding::Binding;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::CompositeString;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::StringPart;
@@ -233,16 +234,19 @@ impl Front<'_, '_> {
             }
         }
 
-        // `files\n…`, the request of `SystemFiles`, whose fields its code joins to the first lines. The disk answers it
-        // at once.
+        // `files\n{operation}\n`, the request of `SystemFiles`, to which its code joins what it makes of each field with
+        // `fields.map(…).join("")`. The disk answers it at once, and takes the fields as they are.
         if let Expression::Binary(joined) = request.unparenthesized()
             && let Expression::CompositeString(CompositeString::Interpolated(string)) = joined.lhs.unparenthesized()
-            && let [StringPart::Literal(kind), ..] = string.parts.as_slice()
-            && kind.value.is_some_and(|kind| kind.starts_with(b"files\n"))
+            && let [StringPart::Literal(kind), operation, ..] = string.parts.as_slice()
+            && kind.value == Some(b"files\n".as_slice())
+            && let Some(operation) = value(operation)
+            && let Expression::Call(Call::Method(join)) = joined.rhs.unparenthesized()
+            && let Expression::Call(Call::Method(map)) = join.object.unparenthesized()
         {
-            let request = self.expression(body, request)?;
+            let asked = vec![self.expression(body, operation)?, self.expression(body, map.object)?];
 
-            return Ok(mir::Expression::Runtime("sharp_files_call", Type::Text, vec![request]));
+            return Ok(mir::Expression::Runtime("sharp_files_call", Type::Text, asked));
         }
 
         // `process\n…`, the request of `Process.run`, whose fields its code joins to the first line.

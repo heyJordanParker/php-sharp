@@ -70,6 +70,23 @@ fn substr_cuts_a_range_to_the_text() {
 }
 
 #[test]
+fn strpos_finds_each_needle_at_each_place() {
+    for length in 1..90 {
+        for at in 0..length {
+            let mut text = vec![b'-'; length];
+            text[at..].fill(b'x');
+            assert_eq!(strpos(&text, b"x", 0), Ok(Some(at as i64)), "{length}");
+            text[at] = b'y';
+            assert_eq!(strpos(&text, b"y", 0), Ok(Some(at as i64)), "{length}");
+            assert_eq!(strpos(&text, b"y", at as i64 + 1), Ok(None), "{length}");
+            let pair = (at + 1 < length).then_some(at as i64);
+            assert_eq!(strpos(&text, b"yx", 0), Ok(pair), "{length}");
+            assert_eq!(strpos(&text, b"yxz", 0), Ok(None), "{length}");
+        }
+    }
+}
+
+#[test]
 fn strrpos_finds_the_last_needle_within_its_offset() {
     let text = b"hello mellow";
     assert_eq!(strrpos(text, b"ello", 0), Ok(Some(7)));

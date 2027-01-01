@@ -1,0 +1,27 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        List<Item> items = [];
+        let seed = 12;
+        for (let index = 0; index < 200; index++) {
+            seed = seed * 16807 % 2147483647;
+            items.add(new Item(`item ${index}`, seed % 90 + 10, seed / 128 % 500 + 1));
+        }
+        const packer = new Packer(items);
+        const packed = packer.best(5000);
+        const weight = packed.sumOf((Item item) => item.weight);
+        const value = packed.sumOf((Item item) => item.value);
+        this.console.writeLine(`${packed.count()} items weigh ${weight} and are worth ${value}`);
+        this.console.writeLine(packed.slice(0, 5).map((Item item) => item.name).join(", "));
+        this.console.writeLine(`${packer.orders(8, 120)} orders`);
+    }
+}

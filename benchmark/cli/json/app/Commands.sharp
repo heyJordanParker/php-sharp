@@ -1,0 +1,36 @@
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Order> orders = [];
+        for (let id = 0; id < 200000; id++) {
+            orders.add(new Order(id, `customer ${id % 5000}`, (float) id / 4.0, id % 3 == 0, [id, id + 1, id + 2]));
+        }
+        let text = Json.encode(orders);
+        let size = 0;
+        let paid = 0.0;
+        for (let turn = 0; turn < 5; turn++) {
+            const read = Json.parse<List<Order>>(text).unwrap();
+            for (const order of read) {
+                if (order.paid) {
+                    paid += order.total;
+                }
+            }
+            text = Json.encode(read);
+            size += text.length();
+        }
+        this.console.writeLine(`${size} ${(int) paid}`);
+
+        return ExitCode.success;
+    }
+}

@@ -142,13 +142,13 @@ fn preg_replace_writes_each_group_the_replacement_names() {
         let mut ignore = |_: &str| {};
         let replaced = preg_replace(pattern.as_bytes(), replacement.as_bytes(), subject.as_bytes(), limit, &mut ignore);
 
-        assert_eq!(replaced, Ok((expected.as_bytes().to_vec(), count)), "{pattern} {replacement}");
+        assert_eq!(replaced, Ok((expected.as_bytes().into(), count)), "{pattern} {replacement}");
     }
 }
 
 /// Each set `preg_match_all` answers, its groups joined by `,` and its mark after a `:`.
 fn all(pattern: &[u8], subject: &[u8]) -> Result<Vec<String>, PregError> {
-    let sets = preg_match_all(pattern, subject, &mut |_| {})?;
+    let sets = preg_match_all(pattern, subject, &mut |_| {}, |found| found)?;
 
     Ok(sets
         .into_iter()

@@ -1,0 +1,39 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const market = new Market();
+        const turnover = new Turnover();
+        const volumes = new Volumes();
+        market.listen(turnover);
+        market.listen(volumes);
+        let seed = 3;
+        for (let id = 1; id <= 200000; id++) {
+            seed = seed * 16807 % 2147483647;
+            const side = seed % 2 == 0 ? Side.Buy : Side.Sell;
+            const price = 1000 + seed % 97 - (side == Side.Buy ? 10 : 0);
+            market.place(new Order(id, side, price, seed % 40 + 1));
+        }
+        const largest =
+            volumes
+                .all
+                .toList()
+                .sortedByDescending(([int, int] entry) => entry[1])
+                .slice(0, 5);
+        this.console.writeLine(`${turnover.sum} ${market.waiting} ${volumes.all.count()}`);
+        for (const [price, volume] of largest) {
+            this.console.writeLine(`${price} ${volume}`);
+        }
+
+        return ExitCode.success;
+    }
+}

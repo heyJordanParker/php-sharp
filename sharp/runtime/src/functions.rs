@@ -40,7 +40,7 @@ fn words(value: Mixed) -> Words {
 }
 
 fn text(bytes: &[u8]) -> Text {
-    Text::copied(bytes)
+    Text::of(bytes)
 }
 
 /// The bytes of each value, as `(string)` reads it.

@@ -1,0 +1,28 @@
+namespace App;
+
+internal class Scope
+{
+    private Map<string, Value> values = [:];
+
+    internal Scope(
+        private Scope? outer { get; },
+    ) {}
+
+    internal void define(string name, Value value)
+    {
+        this.values[name] = value;
+    }
+
+    internal Value read(string name)
+    {
+        Scope? scope = this;
+        while (scope != null) {
+            if (scope.values[name] is Value value) {
+                return value;
+            }
+            scope = scope.outer;
+        }
+
+        throw new ArgumentException(`${name} is not defined`);
+    }
+}

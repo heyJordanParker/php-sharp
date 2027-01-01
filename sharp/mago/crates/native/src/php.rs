@@ -1482,6 +1482,7 @@ impl<'program> Front<'program> {
                         parent,
                         above,
                         interface: false,
+                        case_of: None,
                         restricted,
                         signatures: Vec::new(),
                         uses: Vec::new(),
@@ -1565,6 +1566,7 @@ impl<'program> Front<'program> {
                     parent,
                     above: self.above(used.declared),
                     interface: false,
+                    case_of: None,
                     restricted,
                     signatures: signatures.remove(&used.declared).unwrap_or_default(),
                     uses: self.uses_of(used.declared),
@@ -2180,6 +2182,7 @@ impl<'program> Front<'program> {
             above: self.above(at),
             destructs: false,
             interface: true,
+            case_of: None,
             fields: Vec::new(),
             late: Vec::new(),
             methods: Vec::new(),
@@ -6548,6 +6551,10 @@ impl<'program> Front<'program> {
                 Ok(mir::Expression::Cast(Type::Text, Box::new(boxed(kind, value))))
             }
             (value, Type::Object) => Ok(self.text_of_object(value)),
+            // PHP reads an array in a text as "Array".
+            (value, Type::Array) if self.script => {
+                Ok(mir::Expression::Cast(Type::Text, Box::new(boxed(Type::Array, value))))
+            }
             _ => self.refuse(node, "A value of this type as text"),
         }
     }

@@ -1,0 +1,8 @@
+namespace App;
+
+internal enum Edit
+{
+    case Typed(int at, string text);
+    case Cut(int at, string text);
+    case Moved(int from, int to);
+}

@@ -1,5 +1,6 @@
 //! ext/pcre/php_pcre.c's `preg_match`, `preg_match_all`, `preg_replace`, `preg_split` and `preg_grep`, on PCRE2.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -168,7 +169,9 @@ pub fn preg_match_all_from<'subject>(
         return noted(Err(PregError::Internal));
     }
 
-    noted(MATCHER.with(|matcher| regex.all(regex.search_from(matcher, subject, offset), subject.chars_bytes(), offset)))
+    noted(MATCHER.with(|matcher| {
+        regex.all(regex.search_from(matcher, subject, offset), subject.chars_bytes(), offset, |found| found)
+    }))
 }
 
 /// The name of each group of a pattern that compiles, the whole match among them, by its number.
@@ -200,19 +203,45 @@ pub fn preg_test(pattern: &[u8], subject: &[u8], warn: &mut Warn<'_>) -> Result<
     }))
 }
 
-/// PHP's `preg_match_all` with `PREG_SET_ORDER`: each match of `pattern` in `subject`, with its groups.
+/// PHP's `preg_match_all` with `PREG_SET_ORDER`: what `made` makes of each match of `pattern` in `subject`, with its
+/// groups.
 ///
 /// # Errors
 ///
 /// Returns the error where PHP returns false, as [`preg_match`] does.
-pub fn preg_match_all<'subject>(
+pub fn preg_match_all<'subject, Made>(
     pattern: &[u8],
     subject: &'subject [u8],
     warn: &mut Warn<'_>,
-) -> Result<Vec<Matches<'subject>>, PregError> {
+    made: impl FnMut(Matches<'subject>) -> Made,
+) -> Result<Vec<Made>, PregError> {
     let regex = noted(cached("preg_match_all", pattern, warn))?;
 
-    noted(MATCHER.with(|matcher| regex.all(regex.search(matcher, subject), subject, 0)))
+    noted(MATCHER.with(|matcher| regex.all(regex.search(matcher, subject), subject, 0, made)))
+}
+
+/// [`preg_match_all`] that gives `visit` where each match and its groups stand, with the name of its last `(*MARK)`. A
+/// group that didn't match stands nowhere in the subject.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns false, as [`preg_match`] does.
+pub fn preg_match_places(
+    pattern: &[u8],
+    subject: &[u8],
+    warn: &mut Warn<'_>,
+    mut visit: impl FnMut(&[usize], Option<Vec<u8>>),
+) -> Result<(), PregError> {
+    let regex = noted(cached("preg_match_all", pattern, warn))?;
+
+    noted(MATCHER.with(|matcher| {
+        regex.each_match(regex.search(matcher, subject), (0, -1), |offsets, data| {
+            // SAFETY: the data holds the match `offsets` came from.
+            visit(offsets, unsafe { mark_of(data) });
+
+            true
+        })
+    }))
 }
 
 /// What [`preg_grep`] answers: the subjects that matched, and the error that stopped it early.
@@ -247,11 +276,28 @@ pub fn preg_split<'subject>(
     subject: &'subject [u8],
     warn: &mut Warn<'_>,
 ) -> Result<Vec<&'subject [u8]>, PregError> {
-    let regex = noted(cached("preg_split", pattern, warn))?;
     let mut pieces = Vec::new();
-    noted(MATCHER.with(|matcher| regex.split(matcher, subject, (-1, 0), |piece| pieces.extend(piece))))?;
+    preg_split_each(pattern, subject, warn, |piece| pieces.push(piece))?;
 
     Ok(pieces)
+}
+
+/// [`preg_split`] that gives `visit` each piece.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns false, as [`preg_match`] does.
+pub fn preg_split_each<'subject>(
+    pattern: &[u8],
+    subject: &'subject [u8],
+    warn: &mut Warn<'_>,
+    mut visit: impl FnMut(&'subject [u8]),
+) -> Result<(), PregError> {
+    let regex = noted(cached("preg_split", pattern, warn))?;
+
+    noted(
+        MATCHER.with(|matcher| regex.split(matcher, subject, (-1, 0), |piece| piece.into_iter().for_each(&mut visit))),
+    )
 }
 
 /// [`preg_split`] with PHP's `$limit` and `$flags`. A piece is `None` where it is a group that matched nothing.
@@ -281,13 +327,13 @@ pub fn preg_split_pieces<'subject>(
 /// # Errors
 ///
 /// Returns the error where PHP returns null, as [`preg_match`] does where it returns false.
-pub fn preg_replace(
+pub fn preg_replace<'subject>(
     pattern: &[u8],
     replacement: &[u8],
-    subject: &[u8],
+    subject: &'subject [u8],
     limit: i64,
     warn: &mut Warn<'_>,
-) -> Result<(Vec<u8>, i64), PregError> {
+) -> Result<(Cow<'subject, [u8]>, i64), PregError> {
     let regex = noted(cached("preg_replace", pattern, warn))?;
 
     noted(MATCHER.with(|matcher| regex.replace(matcher, replacement, subject, limit)))
@@ -350,8 +396,15 @@ thread_local! {
     static MATCHER: Matcher = Matcher::new();
 }
 
+/// How many of the patterns last asked for the cache finds by where they are in memory.
+const RECENT: usize = 32;
+
+type Compiled = (Rc<[u8]>, Rc<Regex>);
+
 #[derive(Default)]
 struct Cache {
+    /// A pattern the program holds stays where it is, so each is at the place its address gives.
+    recent: [Option<Compiled>; RECENT],
     compiled: HashMap<Rc<[u8]>, Rc<Regex>, RandomState>,
     /// The patterns in the order they were compiled, so a full cache drops the oldest eighth, as PHP's does.
     oldest: VecDeque<Rc<[u8]>>,
@@ -359,7 +412,17 @@ struct Cache {
 
 /// The compiled `pattern`, whose warnings name `function`, the PHP function that reads it.
 fn cached(function: &str, pattern: &[u8], warn: &mut Warn<'_>) -> Result<Rc<Regex>, PregError> {
-    if let Some(regex) = CACHE.with_borrow(|cache| cache.compiled.get(pattern).cloned()) {
+    let place = pattern.as_ptr().addr() / size_of::<u64>() % RECENT;
+    let known = CACHE.with_borrow_mut(|cache| {
+        let recent = &mut cache.recent[place];
+        if recent.as_ref().is_none_or(|(held, _)| **held != *pattern) {
+            let (held, regex) = cache.compiled.get_key_value(pattern)?;
+            *recent = Some((Rc::clone(held), Rc::clone(regex)));
+        }
+
+        recent.as_ref().map(|(_, regex)| Rc::clone(regex))
+    });
+    if let Some(regex) = known {
         return Ok(regex);
     }
     let regex = Rc::new(
@@ -570,17 +633,18 @@ impl Regex {
         unsafe { self.found(search.data, count, subject, warn) }
     }
 
-    fn all<'subject>(
+    fn all<'subject, Made>(
         &self,
         search: Search<'_>,
         subject: &'subject [u8],
         start: usize,
-    ) -> Result<Vec<Matches<'subject>>, PregError> {
+        mut made: impl FnMut(Matches<'subject>) -> Made,
+    ) -> Result<Vec<Made>, PregError> {
         let mut sets = Vec::new();
         self.each_match(search, (start, -1), |offsets, data| {
             // SAFETY: the data holds the match `offsets` came from.
             let mark = unsafe { mark_of(data) };
-            sets.push(Matches { groups: self.groups_of(offsets, subject), mark });
+            sets.push(made(Matches { groups: self.groups_of(offsets, subject), mark }));
             true
         })?;
 
@@ -709,18 +773,19 @@ impl Regex {
     }
 
     /// php_pcre_replace_impl.
-    fn replace(
+    fn replace<'subject>(
         &self,
         matcher: &Matcher,
         replacement: &[u8],
-        subject: &[u8],
+        subject: &'subject [u8],
         limit: i64,
-    ) -> Result<(Vec<u8>, i64), PregError> {
-        let mut replaced = Vec::with_capacity(subject.len());
+    ) -> Result<(Cow<'subject, [u8]>, i64), PregError> {
+        let mut replaced = Vec::new();
         let mut start = 0;
         let mut count = 0;
         self.each_match(self.search(matcher, subject), (0, limit), |offsets, _| {
             if let &[from, to, ..] = offsets {
+                replaced.reserve(subject.len() - start);
                 replaced.extend_from_slice(&subject[start..from]);
                 expand(replacement, subject, offsets, &mut replaced);
                 start = to;
@@ -728,9 +793,12 @@ impl Regex {
             }
             true
         })?;
+        if count == 0 {
+            return Ok((Cow::Borrowed(subject), 0));
+        }
         replaced.extend_from_slice(&subject[start..]);
 
-        Ok((replaced, count))
+        Ok((Cow::Owned(replaced), count))
     }
 
     /// Gives `visit` the offsets of each match and its groups in turn, `limit` matches at most where it is 0 or more.

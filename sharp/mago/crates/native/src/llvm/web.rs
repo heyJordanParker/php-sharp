@@ -92,6 +92,7 @@ pub(super) fn main<'context>(
     thread: Option<(FunctionValue<'context>, FunctionValue<'context>)>,
     settings: &[u8],
     ends: Option<(FunctionValue<'context>, FunctionValue<'context>)>,
+    collects: bool,
 ) -> Result<(), Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let (status, length) = (context.i32_type(), context.i64_type());
@@ -143,8 +144,12 @@ pub(super) fn main<'context>(
     let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
     builder.position_at_end(context.append_basic_block(main, "entry"));
     super::keep_arguments(context, module, &builder, main)?;
+    super::trace::hand(context, module, &builder, main)?;
     if let Some(declare) = names {
-        builder.build_call(declare, &[], "")?;
+        super::declared::names(context, module, &builder, declare)?;
+    }
+    if collects {
+        super::turn_cycles_on(context, module, &builder)?;
     }
     let arguments = [
         main.get_nth_param(0).ok_or(Failure::new("main takes no count"))?.into(),

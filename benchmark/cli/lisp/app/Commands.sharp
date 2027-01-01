@@ -1,0 +1,29 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const source =
+            "(define fib (lambda (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))))"
+                + "(define factorial (lambda (n) (if (< n 1) 1 (* n (factorial (- n 1))))))"
+                + "(define adder (lambda (by) (lambda (n) (+ n by))))"
+                + "(define twice (lambda (f n) (f (f n))))"
+                + "(fib 23) (factorial 500) (twice (adder 21) 0)";
+        const parser = new Parser(source);
+        const machine = new Machine();
+        const scope = new Scope(null);
+        while (!parser.isDone) {
+            if (machine.run(parser.next(), scope) is Value.Number(int value)) {
+                this.console.writeLine(`${value}`);
+            }
+        }
+        this.console.writeLine(`${machine.calls} calls`);
+    }
+}

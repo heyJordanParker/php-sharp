@@ -1,0 +1,6 @@
+namespace App;
+
+internal interface Chooser
+{
+    int next(Car car, List<List<Rider>> waiting);
+}

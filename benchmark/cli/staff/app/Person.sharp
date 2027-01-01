@@ -1,0 +1,15 @@
+namespace App;
+
+internal struct Person
+{
+    public Person(
+        internal int id { get; },
+        internal string name { get; },
+        internal string team { get; init; },
+        internal int age { get; },
+        internal float salary { get; init; },
+        internal List<string> skills { get; },
+    ) {}
+
+    internal Person raised(float percent) => this with { salary: this.salary * (1.0 + percent / 100.0) };
+}

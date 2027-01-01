@@ -1,0 +1,14 @@
+namespace App;
+
+internal class Volumes : Listener
+{
+    internal Map<int, int> all {
+        get;
+        private set;
+    } = [:];
+
+    public void traded(Trade trade)
+    {
+        this.all[trade.price] = (this.all[trade.price] ?? 0) + trade.quantity;
+    }
+}

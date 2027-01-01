@@ -1,0 +1,14 @@
+namespace App;
+
+internal class Node
+{
+    public Node(
+        private Node? left,
+        private Node? right,
+    ) {}
+
+    internal static Node ofDepth(int depth) =>
+        depth == 0 ? new Node(null, null) : new Node(Node.ofDepth(depth - 1), Node.ofDepth(depth - 1));
+
+    internal int count() => 1 + (this.left?.count() ?? 0) + (this.right?.count() ?? 0);
+}

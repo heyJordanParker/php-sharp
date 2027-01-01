@@ -118,7 +118,7 @@ public static class ListMembers
             }
             List<List<T>> windows = [];
             for (let start = 0; start + size <= items.count(); start++) {
-                windows.add(items.slice(start, start + size));
+                windows.add(global.array_slice(items, start, size));
             }
             return windows;
         }
@@ -187,10 +187,18 @@ public static class ListMembers
             return global.array_slice(items, start, stop - start);
         }
 
-        public List<List<T>> chunked(int size) =>
-            size < 1
-                ? throw new ArgumentException("`chunked` takes a size of 1 or more, and it is smaller.")
-                : global.array_chunk(items, size);
+        public List<List<T>> chunked(int size)
+        {
+            if (size < 1) {
+                throw new ArgumentException("`chunked` takes a size of 1 or more, and it is smaller.");
+            }
+            List<List<T>> chunks = [];
+            const count = items.count();
+            for (let start = 0; start < count; start += size) {
+                chunks.add(global.array_slice(items, start, start + size > count ? count - start : size));
+            }
+            return chunks;
+        }
 
         public bool all(Function<bool(T)> predicate) => !items.any((T item) => !predicate(item));
 

@@ -1,0 +1,62 @@
+namespace App;
+
+internal class Form
+{
+    private List<Problem> problems = [];
+
+    public Form(
+        private Map<Field, string> fields,
+    ) {}
+
+    private string text(Field field, int most)
+    {
+        const given = (this.fields[field] ?? "").trim();
+        if (given.isEmpty()) {
+            this.problems.add(Problem.Missing(field));
+        } else if (given.length() > most) {
+            this.problems.add(Problem.TooLong(field, most));
+        }
+
+        return given;
+    }
+
+    private int number(Field field, int least, int most)
+    {
+        const given = this.fields[field] ?? null;
+        if (given == null) {
+            this.problems.add(Problem.Missing(field));
+
+            return least;
+        }
+        const number = Int.parse(given).ok();
+        if (number == null) {
+            this.problems.add(Problem.NoNumber(field, given));
+
+            return least;
+        }
+
+        return this.inRange(field, number, least, most);
+    }
+
+    private int inRange(Field field, int number, int least, int most)
+    {
+        if (number < least || number > most) {
+            this.problems.add(Problem.OutOfRange(field, least, most));
+        }
+
+        return number;
+    }
+
+    internal Result<Signup, Refused> signup()
+    {
+        const signup =
+            new Signup(
+                this.text(Field.Name, 20),
+                this.number(Field.Age, 18, 120),
+                this.number(Field.Seats, 1, 8),
+                this.fields[Field.Note] ?? null,
+            );
+
+        return this.problems.isEmpty() ? Result.Ok(signup) : Result.Err(new Refused(this.problems));
+    }
+}

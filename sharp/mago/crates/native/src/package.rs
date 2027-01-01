@@ -175,6 +175,7 @@ fn statement(found: &mut Statement, offsets: Offsets<'_>) {
         Statement::Reframe(value) => expression(value, offsets),
         Statement::Instance
         | Statement::Shown(_)
+        | Statement::Inline(_)
         | Statement::Start(_)
         | Statement::Resume(_)
         | Statement::Label(_)
@@ -184,7 +185,7 @@ fn statement(found: &mut Statement, offsets: Offsets<'_>) {
         | Statement::Break(_)
         | Statement::Continue(_) => {}
         Statement::ForEach { body, .. } => statements(body, offsets),
-        Statement::WriteLine(list) | Statement::Respond(list) => parts(list, offsets),
+        Statement::Write(list) | Statement::WriteLine(list) | Statement::Respond(list) => parts(list, offsets),
         Statement::If { condition, then, otherwise } => {
             expression(condition, offsets);
             statements(then, offsets);
@@ -204,7 +205,7 @@ fn statement(found: &mut Statement, offsets: Offsets<'_>) {
             expression(line, offsets);
             expression(value, offsets);
         }
-        Statement::Clear(held) => place(held, offsets),
+        Statement::Clear(held, _) => place(held, offsets),
         Statement::Append(held, value) | Statement::ArrayPush(held, value) | Statement::ArrayIncrement(held, value) => {
             place(held, offsets);
             expression(value, offsets);
@@ -323,6 +324,20 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
             *slot += offsets.slots;
             each(values, offsets);
         }
+        Expression::Value(flat, function, values) => {
+            flat.class += offsets.classes;
+            offsets.function(function);
+            each(values, offsets);
+        }
+        Expression::Fields(flat, from, values) => {
+            flat.class += offsets.classes;
+            if let Some(from) = from {
+                expression(from, offsets);
+            }
+            for (_, value) in values {
+                expression(value, offsets);
+            }
+        }
         Expression::New(class, function, values) => {
             offsets.class(class);
             offsets.function(function);
@@ -331,6 +346,11 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
         Expression::Call(function, values) => {
             offsets.function(function);
             each(values, offsets);
+        }
+        Expression::Sorted(function, _, list, by) => {
+            function.0 += offsets.functions;
+            expression(list, offsets);
+            expression(by, offsets);
         }
         Expression::Parallel(function, values, count) => {
             offsets.function(function);
@@ -386,14 +406,18 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
         | Expression::Boxed(_, value)
         | Expression::Some(value)
         | Expression::Unwrap(value)
+        | Expression::Part(value, _)
+        | Expression::Small(_, value)
+        | Expression::Whole(_, value)
         | Expression::IsNull(value)
         | Expression::Collected(_, value)
         | Expression::Parsed(_, value, ..)
         | Expression::IsKind(_, value)
         | Expression::Unboxed(_, value)
         | Expression::Size(value)
-        | Expression::Keys(value, _)
-        | Expression::Values(value, _)
+        | Expression::Places(value)
+        | Expression::Keys(value, ..)
+        | Expression::Values(value, ..)
         | Expression::Count(value)
         | Expression::At(_, value)
         | Expression::Called(_, value)
@@ -414,6 +438,9 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
         | Expression::ListJoin(_, one, two)
         | Expression::Index(one, two, _)
         | Expression::Find(one, two, _)
+        | Expression::IsGone(one, two, _)
+        | Expression::EntryKey(one, two, ..)
+        | Expression::EntryValue(one, two, ..)
         | Expression::Lookup(one, two, ..)
         | Expression::Has(one, two, _)
         | Expression::ArrayGet(one, two)
@@ -422,7 +449,7 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
             expression(one, offsets);
             expression(two, offsets);
         }
-        Expression::Conditional(one, two, three) => {
+        Expression::Conditional(one, two, three) | Expression::Within(one, two, three) => {
             expression(one, offsets);
             expression(two, offsets);
             expression(three, offsets);
@@ -461,7 +488,7 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
                 expression(value, offsets);
             }
         }
-        Expression::Remove(held, key, _) => {
+        Expression::Remove(held, key, _) | Expression::Take(held, key, ..) => {
             place(held, offsets);
             expression(key, offsets);
         }
@@ -560,6 +587,11 @@ pub fn join(
         links: None,
     };
     shift(&mut classes, &mut functions, base);
+    // The package's code writes fields of the program's objects by rules of its own.
+    program.acyclic = false;
+    for class in &mut program.classes {
+        class.cyclic |= class.fields.iter().copied().any(Type::may_hold_objects);
+    }
     let signed: std::collections::BTreeMap<usize, &Vec<Taken>> =
         classes.iter().flat_map(|class| class.signatures.iter().map(|(function, taken)| (function.0, taken))).collect();
     let links: Vec<Linked> = functions

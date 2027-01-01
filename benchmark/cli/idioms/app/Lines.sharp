@@ -1,0 +1,99 @@
+namespace App;
+
+internal class Lines
+{
+    private string source(int lines)
+    {
+        List<string> source = [];
+        for (let line = 0; line < lines; line++) {
+            source.add(match (line % 5) {
+                0 => `[section ${line}]`,
+                1 => `; note ${line}`,
+                2 => `  name = value ${line}  `,
+                3 => "",
+                default => `size=${line}`,
+            });
+        }
+
+        return source.join("\n");
+    }
+
+    internal int settings()
+    {
+        const source = this.source(20000);
+        Map<string, Map<string, string>> sections = [:];
+        let section = "";
+        for (const written of source.lines()) {
+            const line = written.trim();
+            if (line.isEmpty() || line.startsWith(";")) {
+                continue;
+            }
+            if (line.startsWith("[") && line.endsWith("]")) {
+                section = line.substring(1, line.length() - 1);
+                sections[section] = [:];
+                continue;
+            }
+            const equals = line.indexOf("=") ?? 0;
+            let values = sections[section] ?? [:];
+            values[line.substring(0, equals).trim()] = line.substring(equals + 1).trim();
+            sections[section] = values;
+        }
+
+        return sections.sumOf((Map<string, string> values) => values.sumOf((string value) => value.length()));
+    }
+
+    internal int longest()
+    {
+        const words = this.source(20000).split(" ");
+        const sorted = words.sortedByDescending((string word) => word.length());
+        const unique = words.distinct().sortedBy((string word) => word);
+
+        return sorted[0].length() * 100000 + unique.count();
+    }
+
+    internal int wrapped()
+    {
+        const words = this.source(20000).split(" ");
+        List<string> lines = [];
+        let line = "";
+        for (const word of words) {
+            if (line.length() + word.length() + 1 > 60) {
+                lines.add(line);
+                line = word;
+            } else {
+                line = line.isEmpty() ? word : `${line} ${word}`;
+            }
+        }
+        lines.add(line);
+
+        return lines.count();
+    }
+
+    internal int columns()
+    {
+        let sum = 0;
+        for (let row = 0; row < 20000; row++) {
+            const cells = [`${row}`, `item ${row % 100}`, ((float) row / 7.0).format(2)];
+            sum += `${cells[0].padStart(6)} | ${cells[1].padEnd(12)} | ${cells[2].padStart(10)}`.length();
+        }
+
+        return sum;
+    }
+
+    internal int caesar()
+    {
+        let sum = 0;
+        for (let turn = 0; turn < 3000; turn++) {
+            const text = `attack at dawn ${turn}`;
+            const shifted =
+                text
+                    .codePoints()
+                    .map((int code) => code >= 97 && code <= 122 ? (code - 97 + 3) % 26 + 97 : code)
+                    .map((int code) => code.toCharacter())
+                    .join("");
+            sum += shifted.length() + (shifted.indexOf("d") ?? 0);
+        }
+
+        return sum;
+    }
+}

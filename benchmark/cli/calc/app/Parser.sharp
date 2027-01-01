@@ -1,0 +1,65 @@
+namespace App;
+
+internal class Parser
+{
+    private int at = 0;
+
+    public Parser(
+        private List<int> signs,
+    ) {}
+
+    internal Node whole()
+    {
+        let left = this.product();
+        while (this.at < this.signs.count() && (this.signs[this.at] == 43 || this.signs[this.at] == 45)) {
+            const sign = this.signs[this.at];
+            this.next();
+            left = new Operation(sign, left, this.product());
+        }
+
+        return left;
+    }
+
+    private Node product()
+    {
+        let left = this.single();
+        while (this.at < this.signs.count() && this.signs[this.at] == 42) {
+            this.next();
+            left = new Operation(42, left, this.single());
+        }
+
+        return left;
+    }
+
+    private Node single()
+    {
+        if (this.signs[this.at] == 40) {
+            this.next();
+            const inner = this.whole();
+            this.next();
+
+            return inner;
+        }
+        let number = 0;
+        while (this.at < this.signs.count() && this.signs[this.at] >= 48 && this.signs[this.at] <= 57) {
+            number = number * 10 + this.signs[this.at] - 48;
+            this.at++;
+        }
+        this.skip();
+
+        return new Number(number);
+    }
+
+    private void next()
+    {
+        this.at++;
+        this.skip();
+    }
+
+    private void skip()
+    {
+        while (this.at < this.signs.count() && this.signs[this.at] == 32) {
+            this.at++;
+        }
+    }
+}
