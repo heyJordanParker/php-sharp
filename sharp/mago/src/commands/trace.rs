@@ -14,6 +14,8 @@ use mago_analyzer::artifacts::CallTarget;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::metadata::module::BindingMetadata;
+use mago_codex::metadata::module::Lifetime;
 use mago_codex::metadata::module::ModuleKind;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
@@ -42,6 +44,12 @@ use crate::commands::show::uses;
 use crate::commands::show::words;
 use crate::config::Configuration;
 use crate::error::Error;
+
+/// The interface of a value its owner disposes, spec section 2.
+const DISPOSABLE: &str = "Sharp\\Disposable";
+
+/// The methods that run when a class is made, and when its statics are first used.
+const CONSTRUCTORS: [&[u8]; 2] = [b"__construct", b"#statics"];
 
 /// The most callers an answer names.
 const CALLERS: usize = 8;
@@ -274,7 +282,7 @@ fn inherited(server: &Server, symbol: &str) -> Option<Declaration> {
 enum Part {
     /// The method of the class, or the function when the class is empty.
     Method(Word, Word),
-    /// What a class writes outside its methods, as its fields, and its constructor.
+    /// What a class writes outside its methods, as its fields, and its constructors.
     Class(Word),
 }
 
@@ -431,6 +439,8 @@ impl<'s> Trace<'s> {
     /// Prints the code every call runs, then the data that code names, when all of the code fits.
     fn follow(&mut self, limit: usize) {
         self.follow_calls(limit);
+        self.end_scope();
+        self.follow_calls(limit);
         if self.left.is_empty() {
             self.print_data(limit);
             self.follow_calls(limit);
@@ -458,9 +468,51 @@ impl<'s> Trace<'s> {
         }
     }
 
+    /// Reaches the `dispose` the container runs on each service it keeps for the printed code, when the scope or the
+    /// app that holds it ends.
+    fn end_scope(&mut self) {
+        let codebase = self.server.codebase();
+        let dispose = word("dispose");
+        for (_, binding) in self.bindings() {
+            let Some(service) = binding.service.type_union.get_single_named_object() else {
+                continue;
+            };
+            let Some(service) = codebase.get_class_like(service.name) else {
+                continue;
+            };
+            if binding.lifetime == Lifetime::Transient {
+                continue;
+            }
+            for class in bound(self.server, service.name, |module| module.kind != ModuleKind::Test) {
+                if codebase.class_implements(class, word(DISPOSABLE)) {
+                    self.call(codebase.get_declaring_method_class(class, dispose).unwrap_or(class), dispose);
+                }
+            }
+        }
+    }
+
     /// Prints the line of each module that says how a class the printed code is or names is built, and how long it is
     /// kept, while they fit.
     fn print_bindings(&mut self, limit: usize) {
+        for (file, binding) in self.bindings() {
+            let Ok(read) = self.server.database().get(&file) else {
+                continue;
+            };
+            let header = if self.printed.contains_key(&file) { 0 } else { read.name.len() + 9 };
+            let size = binding.span.length() as usize + 6 + header;
+            if self.size + size > limit {
+                return;
+            }
+            self.size += size;
+            if header > 0 {
+                self.order.push(file);
+            }
+            self.printed.entry(file).or_default().push(binding.span);
+        }
+    }
+
+    /// Each binding of the project's modules that builds a class the printed code is or names, with its file.
+    fn bindings(&self) -> Vec<(FileId, &'s BindingMetadata)> {
         let codebase = self.server.codebase();
         let key = |name: Word| codebase.get_class_like(name).map(|class| class.name);
         let met: HashSet<Word> = self
@@ -471,31 +523,23 @@ impl<'s> Trace<'s> {
                 Part::Method(class, _) | Part::Class(class) => *class,
             }))
             .collect();
-        for module in codebase.modules.iter().filter(|module| module.kind != ModuleKind::Test) {
-            let file = module.span.file_id;
-            let Ok(read) = self.server.database().get(&file) else {
-                continue;
-            };
-            if !is_own(self.server, module.span) || is_test(&String::from_utf8_lossy(&read.name)) {
-                continue;
-            }
-            for binding in &module.bindings {
+
+        codebase
+            .modules
+            .iter()
+            .filter(|module| module.kind != ModuleKind::Test && is_own(self.server, module.span))
+            .filter(|module| {
+                let file = self.server.database().get(&module.span.file_id);
+
+                file.is_ok_and(|file| !is_test(&String::from_utf8_lossy(&file.name)))
+            })
+            .flat_map(|module| module.bindings.iter().map(|binding| (module.span.file_id, binding)))
+            .filter(|(_, binding)| {
                 let service = binding.service.type_union.get_single_named_object().and_then(|named| key(named.name));
-                if !service.is_some_and(|service| met.contains(&service)) {
-                    continue;
-                }
-                let header = if self.printed.contains_key(&file) { 0 } else { read.name.len() + 9 };
-                let size = binding.span.length() as usize + 6 + header;
-                if self.size + size > limit {
-                    return;
-                }
-                self.size += size;
-                if header > 0 {
-                    self.order.push(file);
-                }
-                self.printed.entry(file).or_default().push(binding.span);
-            }
-        }
+
+                service.is_some_and(|service| met.contains(&service))
+            })
+            .collect()
     }
 
     /// Follows every call, the nearest first. Once a part doesn't fit in the answer, none that is further away is printed.
@@ -612,13 +656,13 @@ impl<'s> Trace<'s> {
         }
     }
 
-    /// Each method `class` writes but its constructor, with its place, in the order of the file.
+    /// Each method `class` writes but its constructors, with its place, in the order of the file.
     fn methods(&self, class: &ClassLikeMetadata) -> Vec<(Word, Span)> {
         let codebase = self.server.codebase();
         let mut methods: Vec<(Word, Span)> = class
             .methods
             .iter()
-            .filter(|method| !method.as_bytes().eq_ignore_ascii_case(b"__construct"))
+            .filter(|method| !CONSTRUCTORS.iter().any(|name| method.as_bytes().eq_ignore_ascii_case(name)))
             .filter_map(|method| codebase.get_method(class.name, *method))
             .filter(|method| is_written(class, method) && method.span.file_id == class.span.file_id)
             .map(|method| (method.original_name, self.with_comment(method.span)))

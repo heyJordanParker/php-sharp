@@ -683,3 +683,51 @@ fn trace_takes_a_name_two_classes_have_from_the_namespace_of_the_other_names() {
     assert!(stdout(&both).contains("=== app/Depot/Shelf.sharp ===\n"), "{}", printed(&both));
     assert!(stdout(&both).contains("=== app/Depot/Crate.sharp ===\n"), "{}", printed(&both));
 }
+
+#[test]
+fn trace_prints_the_dispose_the_container_runs_on_a_service_it_keeps() {
+    let project = shop();
+    for (name, body) in [("Visit", "1"), ("Ticket", "2"), ("Receipt", "3")] {
+        write(
+            project.path(),
+            &format!("app/Desk/{name}.sharp"),
+            &format!(
+                "namespace App.Desk;\n\nimport Sharp.Disposable;\n\npublic class {name} : Disposable\n{{\n    public void dispose()\n    {{\n        {name}.end();\n    }}\n\n    private static int end() => {body};\n}}\n"
+            ),
+        );
+    }
+    write(
+        project.path(),
+        "app/Desk/Desk.sharp",
+        "namespace App.Desk;\n\nimport Sharp.Disposable;\n\npublic class Desk : Disposable\n{\n    public Desk(private Visit visit, private Ticket ticket) {}\n\n    public int serve() => 4;\n\n    public void dispose()\n    {\n        this.ticket.dispose();\n    }\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Desk/Module.sharp",
+        "namespace App.Desk;\n\nmodule\n{\n    scoped Visit = Visit;\n    transient Ticket = Ticket;\n    scoped Receipt = Receipt;\n}\n",
+    );
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Desk.serve"]));
+
+    assert!(shown.contains("12\t    private static int end() => 1;\n"), "{shown}");
+    assert!(shown.contains("5\t    scoped Visit = Visit;\n"), "{shown}");
+    assert!(!shown.contains("private static int end() => 2;"), "{shown}");
+    assert!(!shown.contains("private static int end() => 3;"), "{shown}");
+    assert!(shown.contains("Complete:"), "{shown}");
+}
+
+#[test]
+fn trace_prints_a_static_constructor_with_its_class() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Rates.sharp",
+        "namespace App.Shop;\n\npublic class Rates\n{\n    public static int base { get; } = 1;\n\n    static Rates()\n    {\n        Rates.base = Rates.read();\n    }\n\n    public static int of(int cents) => cents * Rates.base;\n\n    private static int read() => 2;\n}\n",
+    );
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Rates.of"]));
+
+    assert!(shown.contains("7\t    static Rates()\n"), "{shown}");
+    assert!(shown.contains("14\t    private static int read() => 2;\n"), "{shown}");
+    assert!(!shown.contains("not run:"), "{shown}");
+}

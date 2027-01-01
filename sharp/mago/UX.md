@@ -210,7 +210,7 @@ Sees: "Related tests:" names the test files that use the declaration, or an even
 Goes to: the shell.
 
 ## Read the code a call runs
-Sees: `sharp trace Checkout.pay` prints "# App.Shop.Checkout.pay, called by Commands.main (app/Commands.sharp:11)", then each file the call reaches under `=== app/Shop/Checkout.sharp ===`, with the methods that run, the fields and the constructor of their class, and their line numbers, then "Complete: every method of the project the code above calls is printed.", and exits 0.
+Sees: `sharp trace Checkout.pay` prints "# App.Shop.Checkout.pay, called by Commands.main (app/Commands.sharp:11)", then each file the call reaches under `=== app/Shop/Checkout.sharp ===`, with the methods that run, a `dispose` the container runs among them, the fields and the constructors of their class, and their line numbers, then "Complete: every method of the project the code above calls is printed.", and exits 0.
 Sees: in each class, "not run: refund, close" names the methods left out, or "not printed:" when the answer is not complete.
 Sees: past 28,000 characters, or the `--limit` given, "Called too, and past the limit, so `sharp trace` prints them by name:" names the other methods with their places, and "Complete:" is not there. A method the whole project calls is named after "Called too, and helpers of the whole project:".
 Sees: `sharp trace Checkout.pay StripePayments.charge`, where several classes are `Payments`, prints the code of `StripePayments` alone among them.
