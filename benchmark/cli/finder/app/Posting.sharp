@@ -1,9 +1,0 @@
-namespace App;
-
-internal struct Posting
-{
-    internal Posting(
-        internal int page { get; },
-        internal int times { get; },
-    ) {}
-}
