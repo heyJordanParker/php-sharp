@@ -19,7 +19,6 @@ use super::letters;
 use super::spans::called_from_elsewhere;
 use super::spans::root;
 use super::unused::finds_by_name;
-use crate::mir::Binary;
 use crate::mir::ClassId;
 use crate::mir::Element;
 use crate::mir::Expression;
@@ -386,7 +385,7 @@ impl Reads<'_> {
                     return None;
                 }
             }
-            Expression::Binary(Binary::Equal | Binary::NotEqual, Type::Text, left, right) => {
+            Expression::Binary(operator, Type::Text, left, right) if letters::is_comparison(*operator) => {
                 let is_first = self.is_read(left);
                 // The other side is worked out first, so nothing in between may change it.
                 if !is_first && !is_before(left, right) {

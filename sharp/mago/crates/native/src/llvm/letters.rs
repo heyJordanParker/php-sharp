@@ -49,6 +49,8 @@ pub(super) const NEXT_POINT: &str = "sharp_text_next_point";
 const NEXT_BYTE: &str = "sharp_text_next_byte";
 pub(super) const POINT: &str = "sharp_letter_point";
 pub(super) const TEXT: &str = "sharp_letter_text";
+/// The number that a character has in the order of the characters' bytes.
+pub(super) const ORDER: &str = "sharp_letter_order";
 const APPEND: &str = "sharp_letter_append";
 const REPEAT: &str = "sharp_letter_repeat";
 const APPEND_TIMES: &str = "sharp_letter_append_times";
@@ -293,6 +295,35 @@ fn compare(operator: Binary, one: &Expression, other: i64) -> Expression {
     Expression::Binary(operator, Type::Int, Box::new(one.clone()), Box::new(Expression::Int(other)))
 }
 
+/// Whether the operator gives a `bool` for two characters.
+pub(super) const fn is_comparison(operator: Binary) -> bool {
+    matches!(
+        operator,
+        Binary::Equal
+            | Binary::NotEqual
+            | Binary::Less
+            | Binary::LessOrEqual
+            | Binary::Greater
+            | Binary::GreaterOrEqual
+    )
+}
+
+/// The comparison of two characters, each given as its number.
+fn by_number(operator: Binary, sides: [Expression; 2]) -> Expression {
+    // No other character starts with a byte that is ASCII, and no character at all comes before each of them.
+    let is_short = |side: &Expression| matches!(side, Expression::Int(number) if (1..0x80).contains(&(number ^ ONE)));
+    let first =
+        |side| Expression::Binary(Binary::BitwiseAnd, Type::Int, Box::new(side), Box::new(Expression::Int(0xFF)));
+    let order = |side| Expression::Runtime(ORDER, Type::Int, vec![side]);
+    let [one, two] = match operator {
+        Binary::Equal | Binary::NotEqual => sides,
+        _ if sides.iter().any(is_short) => sides.map(first),
+        _ => sides.map(order),
+    };
+
+    Expression::Binary(operator, Type::Int, Box::new(one), Box::new(two))
+}
+
 fn between(value: &Expression, first: u8, last: u8) -> Expression {
     let from = compare(Binary::GreaterOrEqual, value, i64::from(first));
 
@@ -350,15 +381,17 @@ impl Characters<'_> {
 
 impl Change for Characters<'_> {
     fn replaces(&mut self, found: &mut Expression) -> bool {
-        if let Expression::Binary(Binary::Equal | Binary::NotEqual, kind @ Type::Text, one, two) = found {
+        if let Expression::Binary(operator, Type::Text, one, two) = found
+            && is_comparison(*operator)
+        {
             walk::expression(one, self);
             walk::expression(two, self);
             let is_one =
                 |text: &Expression| matches!(without_site(text), Expression::Text(text) if number(text).is_some());
             if (is_at(one) && (is_at(two) || is_one(two))) || (is_at(two) && is_one(one)) {
-                as_number(one);
-                as_number(two);
-                *kind = Type::Int;
+                let mut sides = [one, two].map(|side| std::mem::replace(&mut **side, Expression::Bool(false)));
+                sides.iter_mut().for_each(as_number);
+                *found = by_number(*operator, sides);
             }
 
             return true;
@@ -711,9 +744,13 @@ fn point_of(found: &Expression, letters: &Letters) -> Option<Local> {
 /// The numbers of the two sides of a comparison, when one is a letter and the other a letter, a text the source writes, or
 /// one that can be read where it stands.
 fn compared(found: &Expression, letters: &Letters) -> Option<[Expression; 2]> {
-    let Expression::Binary(Binary::Equal | Binary::NotEqual, Type::Text, left, right) = found else {
+    let Expression::Binary(operator, Type::Text, left, right) = found else {
         return None;
     };
+    if !is_comparison(*operator) {
+        return None;
+    }
+    let is_equality = matches!(operator, Binary::Equal | Binary::NotEqual);
     let side = |value: &Expression| match without_site(value) {
         Expression::Text(text) => number(text).map(Expression::Int),
         value if let Some(letter) = letter(value, letters) => Some(Expression::Local(letter)),
@@ -725,7 +762,10 @@ fn compared(found: &Expression, letters: &Letters) -> Option<[Expression; 2]> {
             Some(number)
         }
         value if let Some(number) = part(value) => is_quiet(number).then(|| number.clone()),
-        value => reads_again(value).then(|| Expression::Runtime(OF_SHORT, Type::Int, vec![value.clone()])),
+        // A longer text has no number, so nothing says where it stands in the order.
+        value => {
+            (is_equality && reads_again(value)).then(|| Expression::Runtime(OF_SHORT, Type::Int, vec![value.clone()]))
+        }
     };
     letter(left, letters).or_else(|| letter(right, letters))?;
 
@@ -925,10 +965,10 @@ impl Change for Numbers<'_> {
 
             return true;
         }
-        if let Some([left, right]) = compared(found, self.letters)
+        if let Some(sides) = compared(found, self.letters)
             && let Expression::Binary(operator, ..) = found
         {
-            *found = Expression::Binary(*operator, Type::Int, Box::new(left), Box::new(right));
+            *found = by_number(*operator, sides);
 
             return true;
         }
@@ -1329,6 +1369,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.let_go(text, lent)?;
 
         Ok(number.as_basic_value())
+    }
+
+    /// What the number of a character is in the order of the bytes: the first of them highest, and then how many.
+    pub(super) fn letter_order(&mut self, letter: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let (integer, bytes) = (self.context.i64_type(), self.context.i32_type());
+        let letter = self.value(letter)?.into_int_value();
+        let length = self.builder.build_right_shift(letter, integer.const_int(LENGTH, false), false, "")?;
+        let first = self.builder.build_int_truncate(letter, bytes, "")?;
+        let swapped = self.intrinsic("llvm.bswap", &[first.into()])?.into_int_value();
+        let swapped = self.builder.build_int_z_extend(swapped, integer, "")?;
+        let above = self.builder.build_left_shift(swapped, integer.const_int(8, false), "")?;
+
+        Ok(self.builder.build_or(above, length, "")?.into())
     }
 
     /// The code point of the character that is one number, or below 0 for one that is not UTF-8.

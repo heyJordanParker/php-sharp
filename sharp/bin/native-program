@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield passed_functions parsed_parts matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield ordered_letters passed_functions parsed_parts matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6044,6 +6044,101 @@ teajam
 xy
 OUTPUT
 echo "The native program's yields ran as expected."
+}
+
+# The order of characters, which the program holds as numbers.
+ordered_letters() {
+cd "$project"
+"$sharp" new console orderedletters-app
+cd orderedletters-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string kinds(string text)
+    {
+        let kinds = "";
+        for (const letter of text.characters()) {
+            if (letter >= "a" && letter <= "z") {
+                kinds += "l";
+            } else if ("A" <= letter && "Z" >= letter) {
+                kinds += "U";
+            } else if (letter < "\u{1}") {
+                kinds += "0";
+            } else if (letter > "\u{7F}") {
+                kinds += letter >= "漢" ? "W" : letter < "é" ? "b" : "w";
+            } else {
+                kinds += "?";
+            }
+        }
+
+        return kinds;
+    }
+
+    private static int falls(string text)
+    {
+        let falls = 0;
+        let last = "";
+        for (const letter of text.characters()) {
+            if (letter < last) {
+                falls++;
+            }
+            last = letter;
+        }
+
+        return falls;
+    }
+
+    private static string largest(List<string> letters)
+    {
+        let largest = "";
+        for (let at = 0; at < letters.count(); at++) {
+            if (letters[at] > largest) {
+                largest = letters[at];
+            }
+        }
+
+        return largest;
+    }
+
+    private static bool isBefore(string text, int one, int two) =>
+        text.substring(one, one + 1) < text.substring(two, two + 1);
+
+    private static bool isLong(string letter) => letter.substring(0, 1) > "ab";
+
+    public ExitCode main()
+    {
+        for (const text of ["azAZ09 `{@[", "é\u{80}\u{7F}漢字😀ÿ", "", "\u{0}a\u{0}", "zyxa", "aé漢😀漢éa"]) {
+            this.console.writeLine(`${Commands.kinds(text)} ${Commands.falls(text)} ${Commands.largest(text.characters())}`);
+        }
+        this.console.writeLine(`${Commands.isBefore("abé", 0, 1)} ${Commands.isBefore("abé", 2, 1)} ${Commands.isBefore("漢é", 1, 0)}`);
+        this.console.writeLine(`${Commands.isLong("abc")} ${Commands.isLong("b")} ${Commands.isLong("é")}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/orderedletters" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/orderedletters" > orderedletters.out
+diff - orderedletters.out <<'OUTPUT'
+llUU??????? 4 {
+wb?WwWw 4 😀
+ 0 
+0l0 1 a
+llll 3 z
+lwWWWwl 3 😀
+true false true
+false true true
+OUTPUT
+echo "The native program's ordered characters ran as expected."
 }
 
 # The functions that a program passes on, with what each reads of the code around it.
