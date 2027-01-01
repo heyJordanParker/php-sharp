@@ -17,6 +17,7 @@ use mago_orchestrator::Orchestrator;
 use mago_orchestrator::OrchestratorError;
 use mago_server::Server;
 
+use crate::commands::compile::Built;
 use crate::error::Error;
 
 #[derive(Debug)]
@@ -36,6 +37,12 @@ pub(crate) struct Carries {
     pub(crate) files: Option<Arc<[Arc<File>]>>,
     /// Each test with the hash of what it can reach, for a `sharp test`.
     pub(crate) tests: Option<Vec<TestHash>>,
+    /// The line the run printed when it found no issue at all, or none when it found one.
+    pub(crate) found_none: Option<String>,
+    /// The hash of the record the compile of the run keeps, which names everything the run read.
+    pub(crate) record: Option<[u8; 16]>,
+    /// The last whole build of the project, when everything it read is as it was, which the run then stands for.
+    pub(crate) built: Option<Built>,
     /// The analysis the run left, for the compile that follows it to start from instead of restoring it again.
     pub(crate) server: Option<KeptServer>,
 }

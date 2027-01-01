@@ -62,6 +62,7 @@ use crate::metadata::function_like::FunctionLikeMetadata;
 use crate::metadata::function_like::MethodMetadata;
 use crate::metadata::parameter::FunctionLikeParameterMetadata;
 use crate::metadata::property::PropertyMetadata;
+use crate::metadata::shared::Shared;
 use crate::metadata::ttype::TypeMetadata;
 use crate::misc::GenericParent;
 use crate::scanner::Context;
@@ -480,7 +481,7 @@ pub fn scan_function<'arena>(
     context: &Context<'_, 'arena>,
     scope: &mut NamespaceScope,
     type_resolution_context: TypeResolutionContext,
-    constants: Option<&WordMap<ConstantMetadata>>,
+    constants: Option<&WordMap<Shared<ConstantMetadata>>>,
 ) -> Option<FunctionLikeMetadata> {
     let verdict = evaluate_version_attributes(&function.attribute_lists, context, context.php_version);
 

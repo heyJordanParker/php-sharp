@@ -93,12 +93,31 @@ impl<T> Shared<T> {
         Arc::ptr_eq(&a.0, &b.0)
     }
 
+    /// Decodes the entry's value now, when nothing read it yet.
+    pub(crate) fn decode(&self) {
+        self.0.value();
+    }
+
     /// Whether the entry holds its value: one made from a value always does, and a deserialized one once it is first
     /// read.
     #[inline]
     #[must_use]
     pub fn is_decoded(&self) -> bool {
         self.0.value.get().is_some()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<T: serde::de::DeserializeOwned> Shared<T> {
+    /// The entry whose value `part` holds, as [`encode_part`](super::encode_part) encodes it, decoded on its first
+    /// read.
+    #[must_use]
+    pub fn from_part(part: Vec<u8>) -> Self {
+        Self::stored(Stored { bytes: part.into_boxed_slice(), table: None, decode: decode_stored_part::<T> })
+    }
+
+    fn stored(stored: Stored<T>) -> Self {
+        Self(Arc::new(Entry { value: OnceLock::new(), stored: Mutex::new(Some(Box::new(stored))) }))
     }
 }
 
@@ -151,6 +170,31 @@ impl<T: PartialEq> PartialEq for Shared<T> {
 }
 
 impl<T: Eq> Eq for Shared<T> {}
+
+#[allow(clippy::into_iter_without_iter, reason = "the value's own `iter` is reached through `Deref`")]
+impl<'entry, T> IntoIterator for &'entry Shared<T>
+where
+    &'entry T: IntoIterator,
+{
+    type Item = <&'entry T as IntoIterator>::Item;
+    type IntoIter = <&'entry T as IntoIterator>::IntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        (**self).into_iter()
+    }
+}
+
+impl<T> IntoIterator for Shared<T>
+where
+    T: Clone + IntoIterator,
+{
+    type Item = T::Item;
+    type IntoIter = T::IntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_inner().into_iter()
+    }
+}
 
 impl<T> Deref for Shared<T> {
     type Target = T;
@@ -221,7 +265,7 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Shared<T> 
         let stored =
             Stored { bytes: bytes.into_boxed_slice(), table: Word::current_table(), decode: decode_stored::<T> };
 
-        Ok(Self(Arc::new(Entry { value: OnceLock::new(), stored: Mutex::new(Some(Box::new(stored))) })))
+        Ok(Self::stored(stored))
     }
 }
 
@@ -239,4 +283,14 @@ where
     };
 
     decoded.expect("a stored entry decodes").0
+}
+
+/// The value the part `bytes` encode.
+#[cfg(feature = "serde")]
+#[allow(clippy::expect_used, reason = "the bytes were encoded by `encode_part`")]
+fn decode_stored_part<T>(bytes: &[u8], _: Option<Arc<[Word]>>) -> T
+where
+    T: serde::de::DeserializeOwned,
+{
+    super::decode_part(bytes).expect("a stored part decodes")
 }

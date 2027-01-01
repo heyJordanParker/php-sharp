@@ -79,6 +79,9 @@ use crate::externs::Externs;
 use crate::externs::psr4_roots;
 use crate::utils;
 
+/// What a run that reports no issue prints.
+pub const NO_ISSUES: &str = "No issues found.";
+
 /// The issues, each without its edits when one of them is in a view. An edit counts in the text the parser reads, which
 /// for a view is the PHP# class it lowers to and not the file, and applying the other edits alone would leave the fix
 /// half done.
@@ -368,7 +371,7 @@ impl IssueProcessor {
             if self.fixable_only {
                 tracing::info!("No fixable issues found.");
             } else {
-                tracing::info!("No issues found.");
+                tracing::info!("{NO_ISSUES}");
             }
         }
 

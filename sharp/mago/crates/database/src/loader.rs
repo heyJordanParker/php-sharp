@@ -1070,8 +1070,14 @@ fn bump_spec(slot: &mut Option<usize>, s: usize) {
 /// The package name in the standard library's `composer.json`.
 pub const STANDARD_LIBRARY_PACKAGE: &str = "heyjordanparker/php-sharp-composer";
 
-/// The nearest `composer.json` of each directory already looked up, so each one is read once.
-pub type Manifests = HashMap<PathBuf, Option<Arc<Manifest>>>;
+/// What each directory already looked up gives the files in it, so each one is worked out once.
+#[derive(Debug, Default)]
+pub struct Manifests {
+    /// The nearest `composer.json` of each directory.
+    nearest: HashMap<PathBuf, Option<Arc<Manifest>>>,
+    /// What the nearest `composer.json` of each directory says about the namespace of the files in it.
+    namespaces: HashMap<PathBuf, Option<FolderNamespace>>,
+}
 
 /// What a file's nearest `composer.json` says about it.
 #[derive(Debug, Default)]
@@ -1191,22 +1197,16 @@ pub(crate) fn mark_package(file: &mut File, workspace: &Path, manifests: &mut Ma
     if file.is_standard_library {
         file.id = FileId::new(&File::logical_name(&manifest.directory, &path));
     }
-    file.folder_namespace = manifest
-        .folders
-        .iter()
-        .filter_map(|folder| Some((folder, path.parent()?.strip_prefix(&folder.directory).ok()?)))
-        .min_by_key(|(_, relative)| relative.components().count())
-        .map(|(folder, relative)| {
-            if folder.is_test {
-                return FolderNamespace::Test;
-            }
+    file.folder_namespace = path.parent().and_then(|directory| {
+        if let Some(namespace) = manifests.namespaces.get(directory) {
+            return namespace.clone();
+        }
 
-            let parts = std::iter::once(folder.namespace.clone())
-                .filter(|namespace| !namespace.is_empty())
-                .chain(relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()));
+        let namespace = folder_namespace(&manifest, directory);
+        manifests.namespaces.insert(directory.to_path_buf(), namespace.clone());
 
-            FolderNamespace::Namespace(parts.collect::<Vec<_>>().join(".").into_boxed_str())
-        });
+        namespace
+    });
     if file.file_type == FileType::Vendored || file.folder_namespace == Some(FolderNamespace::Test) {
         return;
     }
@@ -1231,6 +1231,26 @@ pub(crate) fn mark_package(file: &mut File, workspace: &Path, manifests: &mut Ma
     file.dev_packages = Arc::clone(dev_packages);
 }
 
+/// What the PSR-4 folder of `manifest` that holds `directory` most closely says about the namespace of its files.
+fn folder_namespace(manifest: &Manifest, directory: &Path) -> Option<FolderNamespace> {
+    manifest
+        .folders
+        .iter()
+        .filter_map(|folder| Some((folder, directory.strip_prefix(&folder.directory).ok()?)))
+        .min_by_key(|(_, relative)| relative.components().count())
+        .map(|(folder, relative)| {
+            if folder.is_test {
+                return FolderNamespace::Test;
+            }
+
+            let parts = std::iter::once(folder.namespace.clone())
+                .filter(|namespace| !namespace.is_empty())
+                .chain(relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()));
+
+            FolderNamespace::Namespace(parts.collect::<Vec<_>>().join(".").into_boxed_str())
+        })
+}
+
 /// The name of `folder`, a folder below the workspace, as a file's name starts with it: its parts, each followed by
 /// `/`, as `vendor/phpunit/phpunit/`.
 fn folder_name(folder: &Path) -> Box<[u8]> {
@@ -1248,7 +1268,7 @@ fn folder_name(folder: &Path) -> Box<[u8]> {
 /// The facts of the nearest `composer.json` at or above `directory`, each directory's looked up once in `manifests`.
 /// `None` when no folder above it holds one.
 pub fn nearest_manifest(directory: &Path, manifests: &mut Manifests) -> Option<Arc<Manifest>> {
-    if let Some(manifest) = manifests.get(directory) {
+    if let Some(manifest) = manifests.nearest.get(directory) {
         return manifest.clone();
     }
 
@@ -1262,7 +1282,7 @@ pub fn nearest_manifest(directory: &Path, manifests: &mut Manifests) -> Option<A
     });
     if let Some(package) = sharp_toml {
         let manifest = Some(Arc::new(read_manifest(directory, &package)));
-        manifests.insert(directory.to_path_buf(), manifest.clone());
+        manifests.nearest.insert(directory.to_path_buf(), manifest.clone());
 
         return manifest;
     }
@@ -1293,7 +1313,7 @@ pub fn nearest_manifest(directory: &Path, manifests: &mut Manifests) -> Option<A
         }
     };
 
-    manifests.insert(directory.to_path_buf(), manifest.clone());
+    manifests.nearest.insert(directory.to_path_buf(), manifest.clone());
 
     manifest
 }

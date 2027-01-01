@@ -241,10 +241,10 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     }
 
     let rayon_init_start = trace_enabled.then(Instant::now);
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(configuration.threads)
-        .stack_size(configuration.stack_size)
-        .build_global()?;
+    // A build that starts from a last compile may have one changed file to work on.
+    let little = matches!(&command, SharpCommand::Build(_) | SharpCommand::Test(_) | SharpCommand::Run(_))
+        && commands::compile::was_compiled(&configuration.source.workspace);
+    mago_orchestrator::threads::start(configuration.threads, configuration.stack_size, little)?;
     let rayon_init_duration = rayon_init_start.map(|s| s.elapsed()).unwrap_or_default();
 
     // `sharp format` brings the project to its shape first, spec section 35, making each change a `project-shape` error

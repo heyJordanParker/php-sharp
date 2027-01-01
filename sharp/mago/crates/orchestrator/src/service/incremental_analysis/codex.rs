@@ -1,6 +1,7 @@
 //! The standard library's codex: what a project's analysis and lowering read of the library, made when PHP# releases
 //! it, so no project scans, analyzes or lowers the library's files again.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -9,6 +10,7 @@ use mago_analyzer::effects::EffectSummary;
 use mago_analyzer::effects::LibrarySummaries;
 use mago_analyzer::effects::overridden_bodies;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::metadata::shared::Shared;
 use mago_codex::signature::FileSignature;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
@@ -17,7 +19,9 @@ use mago_sharp_bridge::InlineForm;
 use mago_sharp_bridge::LibraryForms;
 use mago_sharp_bridge::unit;
 use mago_sharp_lean::Translation;
+use mago_sharp_lean::TranslationPlaces;
 use mago_word::Word;
+use rayon::prelude::*;
 
 use crate::error::OrchestratorError;
 use crate::service::incremental_analysis::summaries_blob;
@@ -31,10 +35,10 @@ const MAGIC: &[u8; 8] = b"SHARPCDX";
 
 type Tables = (Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body, Vec<Body>)>);
 
-/// The codex's first section, which every analysis reads whole: the scan, the offset of each effect summary by its body
-/// and of each inline form by its name in the entries that follow, the library bodies that override each body, and how
-/// many bytes the entries take.
-type Head = (CodebaseMetadata, Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body, Vec<Body>)>, u64);
+/// The codex's first section, which every analysis reads whole: the scan, each class-like by its PHP name, the offset of
+/// each effect summary by its body and of each inline form by its name in the entries that follow, the library bodies
+/// that override each body, and how many bytes the entries take.
+type Head = (CodebaseMetadata, Vec<LibraryClass>, Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body, Vec<Body>)>, u64);
 
 /// The standard library as one release compiled it.
 ///
@@ -47,11 +51,13 @@ type Head = (CodebaseMetadata, Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body,
 /// [`Self::summary`] and [`Self::form`] decode one when it is first read, as a crate's metadata decodes a value when it
 /// is first read. An analysis pays for the library bodies a project reaches, and no more.
 ///
-/// The translations are a last section of its bytes, which [`Self::translations`] decodes when a law check first asks
-/// for them.
+/// The translations are a last section of its bytes, each of which a law check decodes when
+/// its laws reach it.
 #[derive(Debug)]
 pub struct LibraryCodex {
     pub(crate) metadata: CodebaseMetadata,
+    /// Each class-like of `metadata`.
+    classes: Vec<LibraryClass>,
     /// The ID of the blob of the effect summaries, which every edit's effects name starts from, so no edit encodes and
     /// hashes the whole library's summaries again.
     pub(crate) summaries: ObjectId,
@@ -69,12 +75,35 @@ pub struct LibraryCodex {
     /// Each body with the library bodies that override it, in the order the library's summaries name them.
     overriders: Vec<(Body, Vec<Body>)>,
     overrider_index: HashMap<Body, usize>,
-    /// The translations' section as the release wrote it, until [`Self::translations`] decodes it.
+    /// The translations' section as the release wrote it.
     stored: Vec<u8>,
     /// Where [`Self::relocate`] moved each file the translations name, which [`Self::translations`] applies as it
     /// decodes them.
     moved: HashMap<FileId, (FileId, Vec<u8>)>,
-    translations: OnceLock<Vec<Arc<Translation>>>,
+    translations: OnceLock<StoredTranslations>,
+}
+
+/// The translations' section, read on the first call that asks for a translation.
+#[derive(Debug, Default)]
+struct StoredTranslations {
+    places: TranslationPlaces,
+    each: Vec<StoredTranslation>,
+}
+
+/// One translation: where its bytes are in the section, and what they hold, relocated, once a call asked for it.
+#[derive(Debug)]
+struct StoredTranslation {
+    bytes: Range<usize>,
+    decoded: OnceLock<Arc<Translation>>,
+}
+
+/// What every compile reads of a class-like of the library.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct LibraryClass {
+    name: Word,
+    /// The file the release named as its declaring file.
+    file_id: FileId,
+    is_sharp: bool,
 }
 
 /// Why a codex can't be read.
@@ -124,29 +153,49 @@ impl LibraryCodex {
 
         let declarations = declarations_blob(&metadata);
 
+        let classes = metadata
+            .class_likes
+            .values()
+            .map(|class| LibraryClass {
+                name: class.original_name,
+                file_id: class.span.file_id,
+                is_sharp: class.flags.is_sharp(),
+            })
+            .collect();
+
         Self::assembled(
             metadata,
+            classes,
             ObjectId::of_blob(&summaries_blob(&effect_summaries)),
             declarations,
             entries,
             (summary_table, form_table, overriders),
             Vec::new(),
-            OnceLock::from(translations),
+            OnceLock::from(StoredTranslations {
+                places: TranslationPlaces::of(&translations),
+                each: translations
+                    .into_iter()
+                    .map(|translation| StoredTranslation { bytes: 0..0, decoded: OnceLock::from(translation) })
+                    .collect(),
+            }),
         )
     }
 
     /// The codex of the parts a release wrote or `decode` read, with the entries not decoded yet.
+    #[allow(clippy::too_many_arguments)]
     fn assembled(
         metadata: CodebaseMetadata,
+        classes: Vec<LibraryClass>,
         summaries: ObjectId,
         declarations: ObjectId,
         entries: Vec<u8>,
         (summary_table, form_table, overriders): Tables,
         stored: Vec<u8>,
-        translations: OnceLock<Vec<Arc<Translation>>>,
+        translations: OnceLock<StoredTranslations>,
     ) -> Self {
         Self {
             metadata,
+            classes,
             summaries,
             declarations,
             summary_index: summary_table.iter().enumerate().map(|(slot, (body, _))| (*body, slot)).collect(),
@@ -182,7 +231,12 @@ impl LibraryCodex {
 
     /// Each class-like of the library, by its PHP name, with the file the release named as its declaring file.
     pub fn classes(&self) -> impl Iterator<Item = (Word, FileId)> {
-        self.metadata.class_likes.values().map(|class| (class.original_name, class.span.file_id))
+        self.classes.iter().map(|class| (class.name, class.file_id))
+    }
+
+    /// Each class-like of the library, by its PHP name, with whether it is PHP#.
+    pub(crate) fn declared(&self) -> impl Iterator<Item = (Word, bool)> {
+        self.classes.iter().map(|class| (class.name, class.is_sharp))
     }
 
     /// Keeps `moved`, which names each file the codex's translations name as [`Translation::relocate`] takes it: the
@@ -210,25 +264,69 @@ impl LibraryCodex {
         self.form_cells[slot].get_or_init(|| self.entry(self.form_table[slot].1))
     }
 
-    /// The Lean translation of each library file, decoded and relocated on the first call, and the same ones on each
-    /// call after it.
+    /// The Lean translation of each library file, decoded and relocated.
     ///
     /// # Errors
     ///
     /// Returns [`CodexError::Unreadable`] when the codex's translations are damaged.
-    pub fn translations(&self) -> Result<&[Arc<Translation>], CodexError> {
+    pub fn translations(&self) -> Result<Vec<Arc<Translation>>, CodexError> {
+        let stored = self.stored_translations()?;
+
+        stored.each.par_iter().map(|stored| self.translation(stored)).collect()
+    }
+
+    /// The Lean translation of each library file that holds a declaration the laws of `translations` reach, as
+    /// [`TranslationPlaces::reached`] finds them, decoding no other.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodexError::Unreadable`] when the codex's translations are damaged.
+    pub fn translations_reached(&self, translations: &[Arc<Translation>]) -> Result<Vec<Arc<Translation>>, CodexError> {
+        let stored = self.stored_translations()?;
+
+        stored.places.reached(translations, |places| {
+            places.par_iter().map(|place| self.translation(&stored.each[*place as usize])).collect()
+        })
+    }
+
+    fn stored_translations(&self) -> Result<&StoredTranslations, CodexError> {
         if let Some(translations) = self.translations.get() {
             return Ok(translations);
         }
-        let (mut translations, _) =
-            bincode::serde::decode_from_slice::<Vec<Translation>, _>(&self.stored, bincode::config::standard())
-                .map_err(|_| CodexError::Unreadable)?;
-        let moved = |file_id| self.moved.get(&file_id).cloned();
-        for translation in &mut translations {
-            translation.relocate(moved);
+        let ((places, sizes), read) = bincode::serde::decode_from_slice::<(TranslationPlaces, Vec<usize>), _>(
+            &self.stored,
+            bincode::config::standard(),
+        )
+        .map_err(|_| CodexError::Unreadable)?;
+        let mut end = read;
+        let each: Vec<StoredTranslation> = sizes
+            .into_iter()
+            .map(|size| {
+                let start = end;
+                end += size;
+
+                StoredTranslation { bytes: start..end, decoded: OnceLock::new() }
+            })
+            .collect();
+        if end != self.stored.len() {
+            return Err(CodexError::Unreadable);
         }
 
-        Ok(self.translations.get_or_init(|| translations.into_iter().map(Arc::new).collect()))
+        Ok(self.translations.get_or_init(|| StoredTranslations { places, each }))
+    }
+
+    fn translation(&self, stored: &StoredTranslation) -> Result<Arc<Translation>, CodexError> {
+        if let Some(translation) = stored.decoded.get() {
+            return Ok(Arc::clone(translation));
+        }
+        let (mut translation, _) = bincode::serde::decode_from_slice::<Translation, _>(
+            &self.stored[stored.bytes.clone()],
+            bincode::config::standard(),
+        )
+        .map_err(|_| CodexError::Unreadable)?;
+        translation.relocate(|file_id| self.moved.get(&file_id).cloned());
+
+        Ok(Arc::clone(stored.decoded.get_or_init(|| Arc::new(translation))))
     }
 
     /// The bytes [`Self::decode`] reads back, which name `release`, the PHP# release that wrote them, and `sources`, the
@@ -247,18 +345,34 @@ impl LibraryCodex {
         let encoded = |error| OrchestratorError::General(format!("The library's codex does not encode: {error}."));
         bytes.extend(
             bincode::serde::encode_to_vec(
-                (&self.metadata, &self.summary_table, &self.form_table, &self.overriders, self.entries.len() as u64),
+                (
+                    &self.metadata,
+                    &self.classes,
+                    &self.summary_table,
+                    &self.form_table,
+                    &self.overriders,
+                    self.entries.len() as u64,
+                ),
                 bincode::config::standard(),
             )
             .map_err(encoded)?,
         );
         bytes.extend(&self.entries);
-        match self.translations.get() {
-            Some(translations) => {
-                bytes
-                    .extend(bincode::serde::encode_to_vec(translations, bincode::config::standard()).map_err(encoded)?);
-            }
-            None => bytes.extend(&self.stored),
+        if self.stored.is_empty() {
+            // Each is encoded apart, after the size of each, so a law check decodes those it reaches alone.
+            let translations =
+                self.translations().map_err(|_| OrchestratorError::General("The codex is damaged.".to_owned()))?;
+            let each: Vec<Vec<u8>> = translations
+                .iter()
+                .map(|translation| bincode::serde::encode_to_vec(translation, bincode::config::standard()))
+                .collect::<Result<_, _>>()
+                .map_err(encoded)?;
+            let sizes: Vec<usize> = each.iter().map(Vec::len).collect();
+            let head = (TranslationPlaces::of(&translations), sizes);
+            bytes.extend(bincode::serde::encode_to_vec(&head, bincode::config::standard()).map_err(encoded)?);
+            bytes.extend(each.into_iter().flatten());
+        } else {
+            bytes.extend(&self.stored);
         }
 
         Ok(bytes)
@@ -282,7 +396,7 @@ impl LibraryCodex {
         let (summaries, rest) = rest.split_first_chunk::<32>().ok_or(CodexError::Unreadable)?;
         let (declarations, rest) = rest.split_first_chunk::<32>().ok_or(CodexError::Unreadable)?;
 
-        let ((metadata, summary_table, form_table, overriders, entries_size), read) =
+        let ((metadata, classes, summary_table, form_table, overriders, entries_size), read) =
             bincode::serde::decode_from_slice::<Head, _>(rest, bincode::config::standard())
                 .map_err(|_| CodexError::Unreadable)?;
         let after = rest.get(read..).ok_or(CodexError::Unreadable)?;
@@ -296,6 +410,7 @@ impl LibraryCodex {
         Ok((
             Self::assembled(
                 metadata,
+                classes,
                 ObjectId::from_bytes(*summaries),
                 ObjectId::from_bytes(*declarations),
                 entries.to_vec(),
@@ -331,7 +446,7 @@ impl LibraryForms for LibraryCodex {
 /// The ID of the blob of the declarations of each file `metadata` holds, in file order.
 #[allow(clippy::little_endian_bytes)]
 fn declarations_blob(metadata: &CodebaseMetadata) -> ObjectId {
-    let mut signatures: Vec<(&FileId, &FileSignature)> = metadata.file_signatures.iter().collect();
+    let mut signatures: Vec<(&FileId, &Shared<FileSignature>)> = metadata.file_signatures.iter().collect();
     signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
     tracing::debug!("Hashed the declarations of {} library files.", signatures.len());
     let mut bytes = Vec::with_capacity(signatures.len() * 24);

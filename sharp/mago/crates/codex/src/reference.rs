@@ -1,4 +1,6 @@
 use std::hash::Hash;
+#[cfg(feature = "serde")]
+use std::marker::PhantomData;
 use std::sync::LazyLock;
 
 use mago_hash::FixedState;
@@ -137,29 +139,62 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        let mut to = StableMap::<K, Vec<SymbolIdentifier>>::deserialize(deserializer)?;
-        to.retain(|_, targets| !targets.is_empty());
-        let edges = to.values().map(Vec::len).sum();
-        let mut referrers: HashMap<SymbolIdentifier, Vec<K>> =
-            HashMap::with_capacity_and_hasher(edges, FixedState::default());
-        let mut by_class: HashMap<Word, Vec<K>> = HashMap::with_capacity_and_hasher(to.len(), FixedState::default());
-        for (&source, targets) in to.iter_mut() {
-            targets.sort_unstable();
-            targets.dedup();
-            targets.shrink_to_fit();
-            for &target in targets.iter() {
-                referrers.entry(target).or_default().push(source);
+        struct Edges<K>(PhantomData<K>);
+
+        impl<'de, K> serde::de::Visitor<'de> for Edges<K>
+        where
+            K: Referrer + serde::Deserialize<'de>,
+        {
+            type Value = References<K>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("the targets of each source")
             }
-            if let Some(class) = source.class() {
-                by_class.entry(class).or_default().push(source);
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                // A damaged store may name any size.
+                let size = map.size_hint().unwrap_or_default().min(1 << 16);
+                let mut to = HashMap::with_capacity_and_hasher(size, FixedState::default());
+                let mut referrers: HashMap<SymbolIdentifier, Vec<K>> =
+                    HashMap::with_capacity_and_hasher(size, FixedState::default());
+                let mut by_class: HashMap<Word, Vec<K>> =
+                    HashMap::with_capacity_and_hasher(size, FixedState::default());
+                // The sources and their targets are written in order, so each list is made in order.
+                let mut in_order = true;
+                let mut last: Option<K> = None;
+                while let Some((source, mut targets)) = map.next_entry::<K, Vec<SymbolIdentifier>>()? {
+                    in_order &= last.is_none_or(|last| last < source);
+                    last = Some(source);
+                    if targets.is_empty() {
+                        continue;
+                    }
+                    if !targets.is_sorted_by(|left, right| left < right) {
+                        targets.sort_unstable();
+                        targets.dedup();
+                    }
+                    for &target in &targets {
+                        referrers.entry(target).or_default().push(source);
+                    }
+                    if let Some(class) = source.class() {
+                        by_class.entry(class).or_default().push(source);
+                    }
+                    to.insert(source, targets);
+                }
+                for sources in referrers.values_mut().chain(by_class.values_mut()) {
+                    if !in_order {
+                        sources.sort_unstable();
+                    }
+                    sources.shrink_to_fit();
+                }
+
+                Ok(References { to: to.into(), referrers, by_class })
             }
-        }
-        for sources in referrers.values_mut().chain(by_class.values_mut()) {
-            sources.sort_unstable();
-            sources.shrink_to_fit();
         }
 
-        Ok(Self { to, referrers, by_class })
+        deserializer.deserialize_map(Edges(PhantomData))
     }
 }
 

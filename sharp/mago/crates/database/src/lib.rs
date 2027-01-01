@@ -66,6 +66,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use mago_hash::HashMap;
 use mago_hash::HashMapExt;
@@ -231,22 +232,29 @@ pub struct Database<'config> {
     id_to_name: HashMap<FileId, Cow<'static, [u8]>>,
     #[cfg_attr(not(feature = "loader"), allow(dead_code, reason = "the loader and the watcher read it"))]
     pub(crate) configuration: DatabaseConfiguration<'config>,
+    /// What [`Self::read_only`] gave since the files last changed.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    snapshot: OnceLock<ReadDatabase>,
 }
 
-/// Immutable, read-optimized snapshot of the database.
+/// Immutable, read-optimized snapshot of the database, which its copies share.
+#[derive(Debug, Clone)]
+pub struct ReadDatabase(Arc<Snapshot>);
+
 #[derive(Debug)]
-pub struct ReadDatabase {
+struct Snapshot {
     files: Vec<Arc<File>>,
     id_to_index: HashMap<FileId, usize>,
     name_to_index: HashMap<Cow<'static, [u8]>, usize>,
-    path_to_index: HashMap<PathBuf, usize>,
+    /// Made by the first lookup by path.
+    path_to_index: OnceLock<HashMap<PathBuf, usize>>,
 }
 
 impl<'config> Database<'config> {
     #[inline]
     #[must_use]
     pub fn new(configuration: DatabaseConfiguration<'config>) -> Self {
-        Self { files: HashMap::default(), id_to_name: HashMap::default(), configuration }
+        Self { files: HashMap::default(), id_to_name: HashMap::default(), configuration, snapshot: OnceLock::new() }
     }
 
     #[inline]
@@ -261,7 +269,12 @@ impl<'config> Database<'config> {
     #[inline]
     #[must_use]
     pub fn into_static(self) -> Database<'static> {
-        Database { files: self.files, id_to_name: self.id_to_name, configuration: self.configuration.into_static() }
+        Database {
+            files: self.files,
+            id_to_name: self.id_to_name,
+            configuration: self.configuration.into_static(),
+            snapshot: self.snapshot,
+        }
     }
 
     /// Reserves capacity for at least `additional` more files.
@@ -277,7 +290,8 @@ impl<'config> Database<'config> {
     /// files retain precedence while missing built-in files are moved into the project database.
     #[inline]
     pub fn merge_base(&mut self, base: Database<'_>) {
-        let Database { files, mut id_to_name, configuration: _ } = base;
+        self.snapshot.take();
+        let Database { files, mut id_to_name, configuration: _, snapshot: _ } = base;
         self.reserve(files.len());
 
         for (name, file) in files {
@@ -294,6 +308,7 @@ impl<'config> Database<'config> {
 
     #[inline]
     pub fn add(&mut self, file: impl Into<Arc<File>>) -> FileId {
+        self.snapshot.take();
         let file = file.into();
         let name = file.name.clone();
         let id = file.id;
@@ -317,6 +332,7 @@ impl<'config> Database<'config> {
     /// Returns `true` if a file with the given ID was found and updated.
     #[inline]
     pub fn update(&mut self, id: FileId, new_contents: Cow<'static, [u8]>) -> bool {
+        self.snapshot.take();
         let Some(name) = self.id_to_name.get(&id) else {
             return false;
         };
@@ -347,6 +363,7 @@ impl<'config> Database<'config> {
     /// Returns `true` if a file with the given ID was found and removed.
     #[inline]
     pub fn delete(&mut self, id: FileId) -> bool {
+        self.snapshot.take();
         if let Some(name) = self.id_to_name.remove(&id) { self.files.remove(&name).is_some() } else { false }
     }
 
@@ -416,7 +433,7 @@ impl<'config> Database<'config> {
     #[inline]
     #[must_use]
     pub fn read_only(&self) -> ReadDatabase {
-        ReadDatabase::sorted(self.files.values().cloned().collect())
+        self.snapshot.get_or_init(|| ReadDatabase::sorted(self.files.values().cloned().collect())).clone()
     }
 }
 
@@ -424,12 +441,7 @@ impl ReadDatabase {
     #[inline]
     #[must_use]
     pub fn empty() -> Self {
-        Self {
-            files: Vec::new(),
-            id_to_index: HashMap::new(),
-            name_to_index: HashMap::new(),
-            path_to_index: HashMap::new(),
-        }
+        Self::sorted(Vec::new())
     }
 
     /// Creates a new `ReadDatabase` containing only a single file.
@@ -444,28 +456,18 @@ impl ReadDatabase {
     #[inline]
     #[must_use]
     pub fn single(file: File) -> Self {
-        let mut id_to_index = HashMap::with_capacity(1);
-        let mut name_to_index = HashMap::with_capacity(1);
-        let mut path_to_index = HashMap::with_capacity(1);
-
-        id_to_index.insert(file.id, 0);
-        name_to_index.insert(file.name.clone(), 0);
-        if let Some(path) = &file.path {
-            path_to_index.insert(path.clone(), 0);
-        }
-
-        Self { files: vec![Arc::new(file)], id_to_index, name_to_index, path_to_index }
+        Self::sorted(vec![Arc::new(file)])
     }
 
     /// Adds `files` the snapshot doesn't hold yet, keeping the order by [`FileId`] that [`Database::read_only`] gives.
     pub fn extend(&mut self, files: impl IntoIterator<Item = Arc<File>>) {
         let mut added: Vec<Arc<File>> =
-            files.into_iter().filter(|file| !self.id_to_index.contains_key(&file.id)).collect();
+            files.into_iter().filter(|file| !self.0.id_to_index.contains_key(&file.id)).collect();
         if added.is_empty() {
             return;
         }
 
-        added.append(&mut self.files);
+        added.extend(self.0.files.iter().cloned());
         *self = Self::sorted(added);
     }
 
@@ -475,16 +477,20 @@ impl ReadDatabase {
 
         let mut id_to_index = HashMap::with_capacity(files.len());
         let mut name_to_index = HashMap::with_capacity(files.len());
-        let mut path_to_index = HashMap::with_capacity(files.len());
         for (index, file) in files.iter().enumerate() {
             id_to_index.insert(file.id, index);
             name_to_index.insert(file.name.clone(), index);
-            if let Some(path) = &file.path {
-                path_to_index.insert(path.clone(), index);
-            }
         }
 
-        Self { files, id_to_index, name_to_index, path_to_index }
+        Self(Arc::new(Snapshot { files, id_to_index, name_to_index, path_to_index: OnceLock::new() }))
+    }
+
+    fn path_to_index(&self) -> &HashMap<PathBuf, usize> {
+        self.0.path_to_index.get_or_init(|| {
+            let paths = self.0.files.iter().enumerate();
+
+            paths.filter_map(|(index, file)| Some((file.path.clone()?, index))).collect()
+        })
     }
 }
 
@@ -615,41 +621,41 @@ impl DatabaseReader for Database<'_> {
 impl DatabaseReader for ReadDatabase {
     #[inline]
     fn get_id(&self, name: &[u8]) -> Option<FileId> {
-        self.name_to_index.get(name).and_then(|&i| self.files.get(i)).map(|f| f.id)
+        self.0.name_to_index.get(name).and_then(|&i| self.0.files.get(i)).map(|f| f.id)
     }
 
     #[inline]
     fn get(&self, id: &FileId) -> Result<Arc<File>, DatabaseError> {
-        let index = self.id_to_index.get(id).ok_or(DatabaseError::FileNotFound)?;
+        let index = self.0.id_to_index.get(id).ok_or(DatabaseError::FileNotFound)?;
 
-        self.files.get(*index).cloned().ok_or(DatabaseError::FileNotFound)
+        self.0.files.get(*index).cloned().ok_or(DatabaseError::FileNotFound)
     }
 
     #[inline]
     fn get_ref(&self, id: &FileId) -> Result<&File, DatabaseError> {
-        let index = self.id_to_index.get(id).ok_or(DatabaseError::FileNotFound)?;
+        let index = self.0.id_to_index.get(id).ok_or(DatabaseError::FileNotFound)?;
 
-        self.files.get(*index).map(std::convert::AsRef::as_ref).ok_or(DatabaseError::FileNotFound)
+        self.0.files.get(*index).map(std::convert::AsRef::as_ref).ok_or(DatabaseError::FileNotFound)
     }
 
     #[inline]
     fn get_by_name(&self, name: &[u8]) -> Result<Arc<File>, DatabaseError> {
-        self.name_to_index.get(name).and_then(|&i| self.files.get(i)).cloned().ok_or(DatabaseError::FileNotFound)
+        self.0.name_to_index.get(name).and_then(|&i| self.0.files.get(i)).cloned().ok_or(DatabaseError::FileNotFound)
     }
 
     #[inline]
     fn get_by_path(&self, path: &Path) -> Result<Arc<File>, DatabaseError> {
-        self.path_to_index.get(path).and_then(|&i| self.files.get(i)).cloned().ok_or(DatabaseError::FileNotFound)
+        self.path_to_index().get(path).and_then(|&i| self.0.files.get(i)).cloned().ok_or(DatabaseError::FileNotFound)
     }
 
     #[inline]
     fn files(&self) -> impl Iterator<Item = Arc<File>> {
-        self.files.iter().cloned()
+        self.0.files.iter().cloned()
     }
 
     #[inline]
     fn len(&self) -> usize {
-        self.files.len()
+        self.0.files.len()
     }
 }
 

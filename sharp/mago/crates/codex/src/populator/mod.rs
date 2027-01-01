@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
+use mago_word::StableMap;
 use mago_word::Word;
 use mago_word::WordSet;
 use mago_word::empty_word;
@@ -325,7 +326,9 @@ fn populate_codebase_inner(
     }
 
     for const_name in dirty_const_names {
-        if let Some(constant) = codebase.constants.get_mut(&const_name) {
+        if codebase.constants.contains_key(&const_name)
+            && let Some(constant) = codebase.constants.get_mut(&const_name)
+        {
             let force_repopulation = constant.flags.is_user_defined();
             if constant.flags.is_populated() && !force_repopulation {
                 continue;
@@ -397,7 +400,11 @@ fn populate_extern_signatures(codebase: &mut CodebaseMetadata, symbol_references
         signatures.insert(key, Shared::new(stated));
     }
 
-    codebase.extern_signatures = signatures.into();
+    // The signatures stand while each is as it was, so a copy of the codebase keeps sharing them.
+    let signatures: StableMap<_, _> = signatures.into();
+    if *codebase.extern_signatures != signatures {
+        codebase.extern_signatures = Shared::new(signatures);
+    }
 }
 
 /// The number of entries one thread populates in a loop before it hands the rest to the others. A pool thread that

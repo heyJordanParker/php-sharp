@@ -7,6 +7,7 @@ use mago_hash::HashMap;
 use mago_orchestrator::service::incremental_analysis::codex::CodexError;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
 use mago_sharp_lean::Translation;
+use mago_word::Word;
 use mago_word::word;
 use std::sync::Arc;
 
@@ -49,7 +50,7 @@ fn a_codex_relocates_its_translations_when_first_asked_for_them() {
 
     assert_eq!(first.len(), 1);
     assert_eq!(moved, expected);
-    assert!(std::ptr::eq(first, decoded.translations().unwrap()));
+    assert!(Arc::ptr_eq(&first[0], &decoded.translations().unwrap()[0]));
 }
 
 #[test]
@@ -78,6 +79,7 @@ fn a_codex_decodes_an_effect_summary_or_form_only_when_it_is_read() {
     let empty_head = bincode::serde::encode_to_vec(
         (
             CodebaseMetadata::default(),
+            Vec::<(Word, FileId, bool)>::new(),
             Vec::<(Body, u32)>::new(),
             Vec::<(Vec<u8>, u32)>::new(),
             Vec::<(Body, Vec<Body>)>::new(),
@@ -86,12 +88,13 @@ fn a_codex_decodes_an_effect_summary_or_form_only_when_it_is_read() {
         config,
     )
     .unwrap();
-    let translations = 1;
+    let translations = 2;
     let prefix = &whole[..whole.len() - empty_head.len() - translations];
     let body = Body::Method(word("sharp\\part0"), word("value"));
     let head = bincode::serde::encode_to_vec(
         (
             CodebaseMetadata::default(),
+            Vec::<(Word, FileId, bool)>::new(),
             vec![(body, 0u32)],
             vec![(b"Sharp\\Part0::value".to_vec(), 1u32)],
             Vec::<(Body, Vec<Body>)>::new(),

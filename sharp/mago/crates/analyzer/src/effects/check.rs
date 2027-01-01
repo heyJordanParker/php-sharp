@@ -821,19 +821,30 @@ pub(crate) fn building(codebase: &CodebaseMetadata, body: Body) -> Option<(Word,
 /// signature, never by its name alone, so an instance `parse`, or a static one of another signature, is an ordinary
 /// method with its effects.
 pub(crate) fn builds(codebase: &CodebaseMetadata, class: Word, method: Word) -> bool {
-    let Some(metadata) = codebase.get_class_like(class) else {
+    let Some(row) = codebase.class_like_row(class) else {
         return false;
     };
+    // Every solve asks it of every body, so what the row of a PHP# class-like answers decodes neither it nor its method.
+    let is_sharp = row.flags.is_sharp();
+    let method = codebase.method_key(class, method);
+    let parses = || {
+        codebase.get_class_like(class).is_some_and(|metadata| {
+            codebase.get_declaring_method_class(class, word("parse")) == Some(metadata.name)
+                && codebase.get_method(class, word("parse")).is_some_and(|parse| {
+                    parse.span != metadata.span
+                        && !parse.flags.is_extension_method()
+                        && is_a_types_parse(codebase, metadata, parse)
+                })
+        })
+    };
 
-    method == metadata.method_key(word("__construct"))
-        || (method == metadata.method_key(word("parse"))
-            && codebase.get_declaring_method_class(class, word("parse")) == Some(metadata.name)
-            && codebase.get_method(class, word("parse")).is_some_and(|parse| {
-                parse.span != metadata.span
-                    && !parse.flags.is_extension_method()
-                    && is_a_types_parse(codebase, metadata, parse)
-            }))
-        || codebase.get_method(class, method).is_some_and(|method| method.flags.is_named_constructor())
+    method == codebase.method_key(class, word("__construct"))
+        || (method == codebase.method_key(class, word("parse")) && (!is_sharp || row.writes_parse()) && parses())
+        || if is_sharp {
+            row.named_constructors().contains(&method)
+        } else {
+            codebase.get_method(class, method).is_some_and(|method| method.flags.is_named_constructor())
+        }
 }
 
 /// Whether `parse`, a method of `class`, is `static Result<Self, ParseError> parse(Any? value)`, the `parse` spec

@@ -121,7 +121,7 @@ const TEST_SERVER: &str = "Sharp\\Testing\\TestServer";
 const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
 
 /// What the walk of each test of a codebase found.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Walked {
     pub tests: Vec<TestHash>,
     /// The `real-effect-in-test` error of each real effect a test reaches that its module doesn't bind.
@@ -129,7 +129,7 @@ pub struct Walked {
 }
 
 /// One method marked `[Test]` of a test class the runner creates.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TestHash {
     /// The class and the method as they are declared, as `App\Tests\CartTests::adds`.
     pub name: String,
@@ -144,9 +144,10 @@ pub struct TestHash {
 /// Walks every test of `codebase`.
 #[must_use]
 pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) -> Walked {
+    // Only a class that declares a test or inherits one is a test class, so no other class-like is read.
     let classes: Vec<&ClassLikeMetadata> = codebase
-        .class_likes
-        .keys()
+        .class_likes_with_method_attribute(word(TEST_ATTRIBUTE))
+        .iter()
         .filter_map(|class| codebase.get_class_like(*class))
         .filter(|class| !class.flags.is_abstract() && codebase.is_test_class(class.name))
         .collect();
@@ -207,7 +208,7 @@ fn test_of<'codebase>(
     let reach = graph.walk(services, codebase.class_key(class.name), method);
     let real = reach.any_effect
         || reach.created.iter().any(|class| graph.facts(class).is_some_and(|facts| facts.real_effect))
-        || reach.declarations.iter().any(|declaration| graph.declarations[declaration as usize].any_effect);
+        || reach.declarations.iter().any(|declaration| graph.any_effect(declaration));
     let refusals = metadata.name_span.map_or_else(Vec::new, |at| {
         let test = format!("{}.{declared}", short_name(class.original_name));
 
@@ -275,6 +276,9 @@ pub struct ReferenceGraph<'codebase> {
     codebase: &'codebase CodebaseMetadata,
     declarations: Vec<Declaration>,
     numbers: HashMap<SymbolIdentifier, u32>,
+    references: References,
+    /// What a member of a class references, by the class: the analysis records a class it names on its class too.
+    by_members: HashSet<(Word, SymbolIdentifier)>,
     classes: Vec<Class>,
     class_numbers: WordMap<u32>,
     /// The methods that listen, spec section 21, in the order the codebase keeps them.
@@ -286,9 +290,13 @@ pub struct ReferenceGraph<'codebase> {
     dependencies: Mutex<Dependencies<'codebase>>,
 }
 
+/// What each declaration references, and how.
+type References = HashMap<SymbolIdentifier, Vec<(SymbolIdentifier, SymbolReferenceKind)>>;
+
 type Dependencies<'codebase> = HashMap<(Option<FileId>, u32), Arc<Vec<Dependency<'codebase>>>>;
 
-/// A class-like, function or member.
+/// A class-like, function or member. What a walk needs of it beside its name and hash is worked out when a walk first
+/// needs it, so a walk reads only what its tests reach.
 struct Declaration {
     name: SymbolIdentifier,
     /// The number of its class-like, or `None` for one of no class-like.
@@ -296,10 +304,23 @@ struct Declaration {
     /// A member's hash covers its body, and a class-like's only its declaration. `None` for one no file declares.
     hash: Option<u64>,
     /// Whether running it may reach anything.
-    any_effect: bool,
-    /// What runs when it is called on its class-like.
-    runs: Option<Runs>,
-    references: Vec<Edge>,
+    any_effect: OnceLock<bool>,
+    /// What runs when it is called on its class-like, or `None` for one that is no member.
+    runs: OnceLock<Option<Runs>>,
+    references: OnceLock<Vec<Edge>>,
+    /// The hash of its name and its hash, which every test that reaches it takes.
+    named_hash: OnceLock<Option<u64>>,
+}
+
+impl Declaration {
+    fn named_hash(&self) -> Option<u64> {
+        *self.named_hash.get_or_init(|| {
+            let mut hasher = DefaultHasher::new();
+            (self.name.0.as_bytes(), self.name.1.as_bytes(), self.hash?).hash(&mut hasher);
+
+            Some(hasher.finish())
+        })
+    }
 }
 
 /// One reference a body or a signature makes.
@@ -368,8 +389,7 @@ struct Served<'codebase> {
 impl<'codebase> ReferenceGraph<'codebase> {
     #[must_use]
     pub fn new(codebase: &'codebase CodebaseMetadata, parts: SymbolReferenceParts<'_>) -> Self {
-        let mut references: HashMap<SymbolIdentifier, Vec<(SymbolIdentifier, SymbolReferenceKind)>> =
-            HashMap::default();
+        let mut references = References::default();
         parts.for_each_reference(|origin, target, kind| {
             // An override names what it replaces and a return value's use names its function: neither runs it.
             if let ReferenceOrigin::Symbol(from) = origin
@@ -378,7 +398,6 @@ impl<'codebase> ReferenceGraph<'codebase> {
                 references.entry(from).or_default().push((target, kind));
             }
         });
-        // What a member of a class references, by the class: the analysis records a class it names on its class too.
         let by_members: HashSet<(Word, SymbolIdentifier)> = references
             .iter()
             .filter(|((class, member), _)| *class != empty_word() && *member != empty_word())
@@ -397,10 +416,22 @@ impl<'codebase> ReferenceGraph<'codebase> {
         names.extend(references.keys().copied());
         names.extend(references.values().flatten().map(|(target, _)| *target));
         names.extend(listening_rows.iter().map(|(key, _)| *key));
-        for (name, class) in codebase.class_likes.iter() {
-            if class.declaring_method_ids.contains_key(&word(PROGRAM_ENTRY)) {
-                names.insert((*name, word(PROGRAM_ENTRY)));
-            }
+        // A class-like has the method where it declares one or stands below a class-like that does.
+        let program_entry = word(PROGRAM_ENTRY);
+        let declaring = codebase.function_likes.keys().filter(|(_, member)| *member == program_entry);
+        for class in declaring.map(|(class, _)| *class).filter(|class| *class != empty_word()) {
+            let below = codebase.all_class_like_descendants.get(&class).into_iter().flatten().copied();
+            names.extend(
+                std::iter::once(class)
+                    .chain(below)
+                    .filter(|name| {
+                        codebase
+                            .class_likes
+                            .get(name)
+                            .is_some_and(|class| class.declaring_method_ids.contains_key(&program_entry))
+                    })
+                    .map(|name| (name, program_entry)),
+            );
         }
         let mut class_names_used: WordSet = codebase.class_likes.keys().copied().collect();
         class_names_used.extend(names.iter().map(|(class, _)| *class).filter(|class| *class != empty_word()));
@@ -420,22 +451,16 @@ impl<'codebase> ReferenceGraph<'codebase> {
             .collect();
         let class_numbers: WordMap<u32> = classes.iter().map(|class| class.name).zip(0u32..).collect();
 
-        let empty: Vec<(SymbolIdentifier, SymbolReferenceKind)> = Vec::new();
         let declarations = names
             .iter()
-            .map(|name| {
-                let (class, member) = *name;
-                let references = references.get(name).unwrap_or(&empty);
-
-                Declaration {
-                    name: *name,
-                    class: class_numbers.get(&class).copied(),
-                    hash: definitions.get(name).copied(),
-                    any_effect: may_have_any_effect(codebase, class, member),
-                    runs: (class != empty_word() && member != empty_word())
-                        .then(|| runs(codebase, &numbers, class, member)),
-                    references: edges(codebase, *name, references, &by_members, &numbers),
-                }
+            .map(|name| Declaration {
+                name: *name,
+                class: class_numbers.get(&name.0).copied(),
+                hash: definitions.get(name).copied(),
+                any_effect: OnceLock::new(),
+                runs: OnceLock::new(),
+                references: OnceLock::new(),
+                named_hash: OnceLock::new(),
             })
             .collect();
 
@@ -454,12 +479,40 @@ impl<'codebase> ReferenceGraph<'codebase> {
             codebase,
             declarations,
             numbers,
+            references,
+            by_members,
             classes,
             class_numbers,
             listeners,
             listening,
             dependencies: Mutex::default(),
         }
+    }
+
+    fn any_effect(&self, declaration: u32) -> bool {
+        let declaration = &self.declarations[declaration as usize];
+        let (class, member) = declaration.name;
+
+        *declaration.any_effect.get_or_init(|| may_have_any_effect(self.codebase, class, member))
+    }
+
+    fn runs(&self, declaration: u32) -> Option<Runs> {
+        let declaration = &self.declarations[declaration as usize];
+        let (class, member) = declaration.name;
+
+        *declaration.runs.get_or_init(|| {
+            (class != empty_word() && member != empty_word()).then(|| runs(self.codebase, &self.numbers, class, member))
+        })
+    }
+
+    fn references(&self, declaration: u32) -> &[Edge] {
+        let declaration = &self.declarations[declaration as usize];
+
+        declaration.references.get_or_init(|| {
+            let references = self.references.get(&declaration.name).map_or(&[][..], Vec::as_slice);
+
+            edges(self.codebase, declaration.name, references, &self.by_members, &self.numbers)
+        })
     }
 
     /// One hash of everything `reach` holds, the same as long as none of it changes, wherever it sits in its file.
@@ -473,13 +526,12 @@ impl<'codebase> ReferenceGraph<'codebase> {
         modules.sort_unstable();
         let mut hasher = DefaultHasher::new();
         for module in modules {
-            (&b""[..], &b""[..], module).hash(&mut hasher);
+            hasher.write_u64(module);
         }
         // The numbers are in the order of the names.
         for number in reach.declarations.iter() {
-            let declaration = &self.declarations[number as usize];
-            if let Some(hash) = declaration.hash {
-                (declaration.name.0.as_bytes(), declaration.name.1.as_bytes(), hash).hash(&mut hasher);
+            if let Some(hash) = self.declarations[number as usize].named_hash() {
+                hasher.write_u64(hash);
             }
         }
 
@@ -637,7 +689,7 @@ fn edges(
             } else {
                 // An enum's cases are its objects, which no `new` creates.
                 let creates = (member == word("__construct") && *kind == SymbolReferenceKind::Body)
-                    || codebase.get_class_like(class).is_some_and(|class| class.kind.is_enum());
+                    || codebase.class_like_row(class).is_some_and(|class| class.kind.is_enum());
 
                 Does::Calls { creates }
             };
@@ -680,7 +732,7 @@ impl Walk<'_, '_> {
 
     fn follow(&mut self, declaration: u32) {
         let graph = self.graph;
-        for edge in &graph.declarations[declaration as usize].references {
+        for edge in graph.references(declaration) {
             self.visit(edge.target);
             let Some(class) = graph.declarations[edge.target as usize].class else {
                 continue;
@@ -765,7 +817,7 @@ impl Walk<'_, '_> {
                     let Some(&declaration) = graph.numbers.get(&(empty_word(), lambda)) else {
                         continue;
                     };
-                    for edge in &graph.declarations[declaration as usize].references {
+                    for edge in graph.references(declaration) {
                         let made = &graph.declarations[edge.target as usize];
                         if made.name.1 == word("__construct")
                             && let Some(made) = made.class
@@ -805,7 +857,7 @@ impl Walk<'_, '_> {
         }
         let graph = self.graph;
         let called = &graph.declarations[declaration as usize];
-        let (Some(class), Some(runs_there)) = (called.class, called.runs) else {
+        let (Some(class), Some(runs_there)) = (called.class, graph.runs(declaration)) else {
             return;
         };
         let method = called.name.1;
@@ -890,17 +942,13 @@ fn definition_hashes(codebase: &CodebaseMetadata) -> HashMap<SymbolIdentifier, u
     let mut hashes = HashMap::default();
     for node in codebase.file_signatures.values().flat_map(|signature| &signature.ast_nodes) {
         let class = codebase.class_key(node.name);
-        if node.is_function || codebase.get_class_like(class).is_none() {
+        if node.is_function || codebase.class_like_row(class).is_none() {
             hashes.insert((empty_word(), node.name), node.hash);
             continue;
         }
         hashes.insert((class, empty_word()), node.signature_hash);
-        let metadata = codebase.get_class_like(class);
         for member in &node.children {
-            let name = match metadata {
-                Some(metadata) if member.is_function => metadata.method_key(member.name),
-                _ => member.name,
-            };
+            let name = if member.is_function { codebase.method_key(class, member.name) } else { member.name };
             hashes.insert((class, name), member.hash);
         }
     }

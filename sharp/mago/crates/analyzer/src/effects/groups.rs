@@ -13,7 +13,6 @@ use mago_span::Span;
 use mago_word::Word;
 use serde::Serialize;
 
-use super::Call;
 use super::Changed;
 use super::EffectSummary;
 use super::Item;
@@ -118,7 +117,7 @@ pub(super) struct Solved {
 pub(super) struct Solve<'solve> {
     pub codebase: &'solve CodebaseMetadata,
     pub names: &'solve [SummaryName],
-    pub calls: &'solve [Vec<Call>],
+    pub summaries: &'solve [&'solve EffectSummary],
     pub targets: &'solve [Vec<Vec<usize>>],
     pub shared_results: &'solve [HashSet<Changed>],
     pub built_in_sharp: &'solve [bool],
@@ -130,6 +129,12 @@ fn encoded(value: &impl Serialize, into: &mut blake3::Hasher) {
     if let Ok(bytes) = bincode::serde::encode_to_vec(value, bincode::config::standard()) {
         into.update(&bytes);
     }
+}
+
+/// `count` as a group's key holds it.
+#[allow(clippy::little_endian_bytes)]
+fn number(count: usize) -> [u8; 8] {
+    (count as u64).to_le_bytes()
 }
 
 /// The name of a summary no file's summaries hold, by its own bytes.
@@ -151,43 +156,53 @@ fn answer_hash(solved: &[(Item, Origin)]) -> [u8; 32] {
 
 impl Solve<'_> {
     /// The key of the group `part`, whose callees outside it came out as `solved` hashes them.
+    #[allow(clippy::little_endian_bytes)]
     pub(super) fn key(&self, part: &[usize], solved: &Solved) -> [u8; 32] {
         let within: HashMap<usize, u32> =
             part.iter().enumerate().map(|(at, &body)| (body, u32::try_from(at).unwrap_or(u32::MAX))).collect();
-        let mut hasher = blake3::Hasher::new();
-        encoded(&part.len(), &mut hasher);
+        // What the key holds is gathered first, since the hash of many short pieces costs more than they do.
+        let mut held: Vec<u8> = Vec::with_capacity(256);
+        held.extend(number(part.len()));
         for &body in part {
             let (summaries, at) = self.names[body];
-            hasher.update(&summaries);
-            encoded(&at, &mut hasher);
-            hasher.update(&[u8::from(self.built_in_sharp[body]), u8::from(self.accessors[body])]);
+            held.extend_from_slice(&summaries);
+            held.extend(at.to_le_bytes());
+            held.extend_from_slice(&[u8::from(self.built_in_sharp[body]), u8::from(self.accessors[body])]);
             let mut shared: Vec<Vec<u8>> = self.shared_results[body]
                 .iter()
                 .filter_map(|root| bincode::serde::encode_to_vec(root, bincode::config::standard()).ok())
                 .collect();
             shared.sort_unstable();
-            encoded(&shared, &mut hasher);
-            for (call, targets) in self.calls[body].iter().zip(&self.targets[body]) {
-                encoded(&targets.len(), &mut hasher);
+            held.extend(number(shared.len()));
+            for root in shared {
+                held.extend(number(root.len()));
+                held.extend(root);
+            }
+            for (call, targets) in self.summaries[body].calls.iter().zip(&self.targets[body]) {
+                held.extend(number(targets.len()));
                 for target in targets {
                     if let Some(at) = within.get(target) {
-                        hasher.update(&[1]);
-                        encoded(&at, &mut hasher);
+                        held.extend_from_slice(&[1]);
+                        held.extend(at.to_le_bytes());
                     } else {
-                        hasher.update(&[0, u8::from(self.built_in_sharp[*target]), u8::from(self.accessors[*target])]);
-                        hasher.update(&solved.full_hashes[*target]);
-                        hasher.update(&solved.quiet_hashes[*target]);
+                        held.extend_from_slice(&[
+                            0,
+                            u8::from(self.built_in_sharp[*target]),
+                            u8::from(self.accessors[*target]),
+                        ]);
+                        held.extend_from_slice(&solved.full_hashes[*target]);
+                        held.extend_from_slice(&solved.quiet_hashes[*target]);
                     }
                 }
                 for argument in &call.type_arguments {
                     if let TypeArgument::Type { class: Some(class), .. } = argument {
-                        hasher.update(&[u8::from(built_by_sharp(self.codebase, *class))]);
+                        held.extend_from_slice(&[u8::from(built_by_sharp(self.codebase, *class))]);
                     }
                 }
             }
         }
 
-        hasher.finalize().into()
+        *blake3::hash(&held).as_bytes()
     }
 
     /// `solved`, the items of `body`, as a later solve takes them.
@@ -196,14 +211,16 @@ impl Solve<'_> {
             .iter()
             .map(|(item, origin)| {
                 let via = origin.via.and_then(|(source, callee_item)| {
-                    self.calls[body].iter().zip(&self.targets[body]).enumerate().find_map(|(call, (made, targets))| {
-                        let target = targets.iter().position(|&target| target == source)?;
+                    self.summaries[body].calls.iter().zip(&self.targets[body]).enumerate().find_map(
+                        |(call, (made, targets))| {
+                            let target = targets.iter().position(|&target| target == source)?;
 
-                        (made.span == origin.span)
-                            .then(|| u32::try_from(call).ok().zip(u32::try_from(target).ok()))
-                            .flatten()
-                            .map(|(call, target)| (call, target, next.items.place(callee_item)))
-                    })
+                            (made.span == origin.span)
+                                .then(|| u32::try_from(call).ok().zip(u32::try_from(target).ok()))
+                                .flatten()
+                                .map(|(call, target)| (call, target, next.items.place(callee_item)))
+                        },
+                    )
                 });
 
                 Kept { item: next.items.place(*item), span: origin.span, cause: next.causes.place(origin.cause), via }

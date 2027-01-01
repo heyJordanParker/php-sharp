@@ -313,7 +313,7 @@ mod get_constant_or_global_tests {
         for name in names {
             codebase.constants.insert(
                 ascii_lowercase_constant_name_word(name.as_bytes()),
-                ConstantMetadata::new(word(name), Span::dummy(0, 1), MetadataFlags::empty()),
+                ConstantMetadata::new(word(name), Span::dummy(0, 1), MetadataFlags::empty()).into(),
             );
         }
 
@@ -396,5 +396,69 @@ mod import_cycle_tests {
         );
         assert_eq!(cycle(&codebase, "App\\Shop\\Basket"), None);
         assert_eq!(cycle(&codebase, "Lib\\Clock"), None);
+    }
+}
+
+#[allow(clippy::unwrap_used)]
+mod derived_maps_tests {
+    use mago_codex::metadata::derived::DerivedMaps;
+
+    use super::*;
+
+    fn with_constant(name: &str) -> CodebaseMetadata {
+        let mut codebase = CodebaseMetadata::new();
+        codebase.constants.insert(
+            ascii_lowercase_constant_name_word(name.as_bytes()),
+            ConstantMetadata::new(word(name), Span::dummy(0, 1), MetadataFlags::empty()).into(),
+        );
+
+        codebase
+    }
+
+    #[test]
+    fn the_maps_read_back_from_the_bytes_they_were_stored_as() {
+        let mut codebase = with_constant("LIMIT");
+        let maps = codebase.split_off_derived_maps();
+        let stored = maps.encode_changed(None).unwrap();
+        assert!(codebase.constants.is_empty());
+
+        let read = DerivedMaps::read(|name| {
+            let place = DerivedMaps::NAMES.iter().position(|held| *held == name)?;
+
+            stored[place].clone()
+        });
+        codebase.put_derived_maps(read.unwrap());
+
+        assert_eq!(codebase.constants, with_constant("LIMIT").constants);
+    }
+
+    #[test]
+    fn only_a_map_that_changed_is_stored_again() {
+        let last = with_constant("LIMIT").split_off_derived_maps();
+        let same = with_constant("LIMIT").split_off_derived_maps();
+        let changed = with_constant("OTHER").split_off_derived_maps();
+
+        let stored = |maps: &DerivedMaps| -> Vec<&str> {
+            let parts = maps.encode_changed(Some(&last)).unwrap();
+
+            DerivedMaps::NAMES.iter().zip(parts).filter_map(|(name, part)| part.map(|_| *name)).collect()
+        };
+
+        assert!(stored(&same).is_empty());
+        assert_eq!(stored(&changed), ["constants"]);
+    }
+
+    #[test]
+    fn a_map_that_is_missing_reads_none_of_them() {
+        let maps = with_constant("LIMIT").split_off_derived_maps();
+        let stored = maps.encode_changed(None).unwrap();
+
+        let read = DerivedMaps::read(|name| {
+            let place = DerivedMaps::NAMES.iter().position(|held| *held == name && name != "constants")?;
+
+            stored[place].clone()
+        });
+
+        assert!(read.is_none());
     }
 }

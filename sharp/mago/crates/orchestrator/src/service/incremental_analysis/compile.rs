@@ -14,6 +14,7 @@ use std::sync::PoisonError;
 use mago_hash::HashMap;
 use mago_hash::HashMapExt;
 use mago_hash::HashSet;
+use rayon::iter::Either;
 use rayon::prelude::*;
 use serde::Deserialize;
 use serde::Serialize;
@@ -95,10 +96,12 @@ use mago_word::WordSet;
 use mago_word::empty_word;
 use mago_word::word;
 
+use super::HeldGroups;
 use super::IncrementalAnalysisService;
 use super::codex::LibraryCodex;
 use crate::error::OrchestratorError;
 use crate::service::phase::Phase;
+use crate::threads;
 
 /// The folder Composer installs packages into. `composer.lock` stands for every file in it.
 const VENDOR: &[u8] = b"vendor/";
@@ -181,6 +184,9 @@ pub(super) struct Ahead {
     /// The fingerprint of each inline form the lowerings inlined from.
     forms: HashMap<Vec<u8>, u64>,
 }
+
+/// The fewest files a thread walks the references for, as the walk of each share passes every reference once.
+const MINIMUM_SHARE: usize = 16;
 
 /// What a compile holds of one folder it compiles into while it lowers.
 struct Target<'folder, Written> {
@@ -350,6 +356,9 @@ pub struct CompiledFiles {
     translations: BTreeMap<Vec<u8>, StoredTranslation>,
 }
 
+/// A translation a law check reads, with its file's place among the compile's files.
+type Held = (usize, Arc<Translation>);
+
 /// A file's [`KeptTranslation`], encoded, which holds while the file's key does and the answers to what its translation
 /// asked, as [`Reach::answers`] hashes them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -496,7 +505,7 @@ impl LawChecks {
     /// The checks the blob `blob` of `objects` holds, unread, which one compile made over the reach `reach` names, when
     /// one did.
     pub(super) fn stored(objects: &Objects, blob: ObjectId, reach: Option<ObjectId>) -> Self {
-        let stored = StoredLaws { objects: Objects::at(objects.folder()), blob, reach, analyzed: HashSet::default() };
+        let stored = StoredLaws { objects: objects.clone(), blob, reach, analyzed: HashSet::default() };
 
         Self { held: HashMap::default(), reach: None, stored: Some(stored) }
     }
@@ -1113,7 +1122,16 @@ impl IncrementalAnalysisService {
     /// [`IncrementalAnalysisService::answered`] gives it: a walk of [`Reach::new`] reads the declarations and the
     /// native references alone.
     fn reach(&mut self, declarations: ObjectId) -> Arc<Reach> {
-        let held = self.answered(
+        let held = self.held_reach(declarations);
+        let reach = Arc::clone(&held.answer);
+        self.reach = Some(held);
+
+        reach
+    }
+
+    /// [`Self::reach`], as the service holds it.
+    fn held_reach(&self, declarations: ObjectId) -> super::Held<Reach> {
+        self.answered(
             declarations,
             self.reach.as_ref(),
             |store| store.reach,
@@ -1127,11 +1145,7 @@ impl IncrementalAnalysisService {
 
                 reach
             },
-        );
-        let reach = Arc::clone(&held.answer);
-        self.reach = Some(held);
-
-        reach
+        )
     }
 
     /// The symbols the plugins that register a provider read in the last analysis, as `code_reads` gives them, in
@@ -1324,8 +1338,9 @@ impl IncrementalAnalysisService {
     pub fn mcp_servers(&self) -> Vec<McpServer> {
         let mut servers: Vec<McpServer> = self
             .codebase
-            .class_like_rows()
-            .values()
+            .class_likes_with_method_attribute(word("Sharp\\Net\\McpTool"))
+            .iter()
+            .filter_map(|class| self.codebase.class_like_rows().get(class))
             .filter(|class| class.flags.is_sharp())
             .filter_map(|class| {
                 let metadata = self.codebase.get_class_like(class.name)?;
@@ -1573,7 +1588,14 @@ impl IncrementalAnalysisService {
             None => (Vec::new(), None),
         };
         let declarations = self.declarations_name();
-        let reach = self.reach(declarations);
+        // Each asks the analysis a question of its own, so they are answered at once.
+        let (held_reach, (held_cascade, _)) = rayon::join(
+            || self.held_reach(declarations),
+            || rayon::join(|| self.cascade(declarations), || self.effects_over(declarations)),
+        );
+        let reach = Arc::clone(&held_reach.answer);
+        self.reach = Some(held_reach);
+        self.reached_files = Some(held_cascade);
         let effects = self.effects_over(declarations);
         let reads = self.reads(effects);
         // A library file inlines the forms whose body is one call of an engine function, which call no other form, so
@@ -1659,7 +1681,6 @@ impl IncrementalAnalysisService {
         let inputs = Phase::start("inputs");
         let read_by_every_file: HashSet<FileId> =
             self.database.files().filter(|file| file.file_type.is_patch()).map(|file| file.id).collect();
-        self.reached_files = Some(self.cascade(declarations));
         let mut dependencies = Dependencies::new(self, declarations);
         // A method whose return comes from its body can return another such method's return, and a body has the
         // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.
@@ -1808,42 +1829,73 @@ impl IncrementalAnalysisService {
         made: &mut Translated,
     ) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
         let laws = Phase::start("laws");
-        let mut stored = Vec::new();
-        let translated_only: Vec<&Arc<File>> = files
-            .iter()
-            .filter(|file| {
-                let Some((_, record)) = first.kept.get(&file.id).filter(|_| rechecked.contains(&file.id)) else {
-                    return false;
-                };
-                let held = first
-                    .folder
-                    .last
-                    .translations
-                    .get(file.name.as_ref())
-                    .filter(|held| held.key == record.key)
-                    .and_then(|held| {
-                        let translation = held.read()?;
-                        (reach.answers(translation.asked(), &self.codebase) == held.answers).then_some(translation)
-                    });
-                let translate = held.is_none();
-                stored.extend(held);
-
-                translate
-            })
-            .collect();
+        let (kept, last) = (&first.kept, &first.folder.last);
         let refusals = &first.errors;
         let effects = self.effects_over(declarations);
-        let translation = Phase::start("translation");
-        let translated = self.checked_all(&translated_only, forms, refusals, effects, session, |checked, _, _| {
-            translate(checked, reach, &self.codebase)
-        })?;
-        translation.end();
+        let law_files: HashSet<FileId> = reach.law_files().collect();
+        // The translations of the files checked again that hold a law, or of the others, each with its file's place among
+        // `files`: one the last compile kept, while it holds, or else a new one, which the next compile keeps.
+        let mut translations_of = |hold_laws: bool| {
+            let (stored, translated_only): (Vec<Held>, Vec<(usize, &Arc<File>)>) = files
+                .par_iter()
+                .enumerate()
+                .filter(|(_, file)| law_files.contains(&file.id) == hold_laws)
+                .filter_map(|(place, file)| {
+                    let (_, record) = kept.get(&file.id).filter(|_| rechecked.contains(&file.id))?;
+                    let held = last
+                        .translations
+                        .get(file.name.as_ref())
+                        .filter(|held| held.key == record.key)
+                        .and_then(|held| {
+                            let translation = held.read()?;
+                            (reach.answers(translation.asked(), &self.codebase) == held.answers).then_some(translation)
+                        });
+
+                    Some(match held {
+                        Some(translation) => Either::Left((place, Arc::new(translation))),
+                        None => Either::Right((place, file)),
+                    })
+                })
+                .partition_map(|held| held);
+            let only: Vec<&Arc<File>> = translated_only.iter().map(|(_, file)| *file).collect();
+            let translation = Phase::start("translation");
+            let translated = self.checked_all(&only, forms, refusals, effects, session, |checked, _, _| {
+                translate(checked, reach, &self.codebase)
+            })?;
+            translation.end();
+            let mut made_now: Vec<Held> = Vec::with_capacity(translated.len());
+            for ((place, file), translation) in translated_only.into_iter().zip(translated) {
+                if let Ok(translation) = translation {
+                    let translation = Arc::new(translation);
+                    let answers = reach.answers(translation.asked(), &self.codebase);
+                    made.files.insert(file.id, (Arc::clone(&translation), answers));
+                    made_now.push((place, translation));
+                }
+            }
+
+            Ok::<_, OrchestratorError>((stored, made_now))
+        };
+        let (mut stored, mut translated) = translations_of(true)?;
+        // The other files only give the declarations a law takes, so with no law to check none of them is read.
+        let states_laws = first
+            .lowered
+            .values()
+            .filter_map(|lowering| lowerings[*lowering].1.as_ref())
+            .chain(stored.iter().chain(&translated).map(|(_, translation)| translation.as_ref()))
+            .any(Translation::states_laws);
+        if states_laws {
+            let (stored_too, translated_too) = translations_of(false)?;
+            stored.extend(stored_too);
+            translated.extend(translated_too);
+            stored.sort_unstable_by_key(|(place, _)| *place);
+            translated.sort_unstable_by_key(|(place, _)| *place);
+        }
         tracing::debug!(
             "Kept the compiled file of {} PHP# files, lowered {} again, and translated {} more for the laws that reach them. \
              Kept the refusal of {} more.",
             first.kept.len(),
             lowered_again.len(),
-            translated_only.len(),
+            translated.len(),
             first.kept_refusals.len(),
         );
         // Past the laws' translation only `law_refusals` reads what the analysis gave the lowering, of each file a law
@@ -1880,18 +1932,11 @@ impl IncrementalAnalysisService {
                 translations.push(translation);
             }
         }
-        for (file, translation) in translated_only.iter().zip(translated) {
-            if let Ok(translation) = translation {
-                let translation = Arc::new(translation);
-                let answers = reach.answers(translation.asked(), &self.codebase);
-                made.files.insert(file.id, (Arc::clone(&translation), answers));
-                translations.push(translation);
-            }
-        }
-        translations.extend(stored.into_iter().map(Arc::new));
-        // The codex's translations are the library's declarations a law takes, so only a law checked again reads them.
-        if !rechecked.is_empty() {
-            translations.extend(self.codex_translations()?);
+        translations.extend(translated.into_iter().chain(stored).map(|(_, translation)| translation));
+        // The codex's translations are the library's declarations a law takes, and hold no law, so only a law checked
+        // again reads them.
+        if states_laws {
+            translations.extend(self.codex_translations(&translations)?);
         }
         let refused = check(translations, reach, errored)
             .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
@@ -2892,26 +2937,35 @@ impl IncrementalAnalysisService {
     /// own analysis listed.
     fn read_own(&self, reads: &ProjectReads, files: &[&File]) {
         let mut own = reads.own.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut built: HashMap<FileId, Reads> =
-            files.iter().filter(|file| !own.contains_key(&file.id)).map(|file| (file.id, Reads::default())).collect();
-        if built.is_empty() {
-            return;
-        }
-        let names: WordSet =
-            files.iter().filter(|file| built.contains_key(&file.id)).map(|file| word(&file.name)).collect();
+        let asked: Vec<&File> = files.iter().filter(|file| !own.contains_key(&file.id)).copied().collect();
+        // Each thread walks the references for its share of the files.
+        let share = asked.len().div_ceil(rayon::current_num_threads()).max(MINIMUM_SHARE);
+        let built: Vec<HashMap<FileId, Reads>> =
+            asked.par_chunks(share).map(|files| self.own_reads(&reads.declarations, files)).collect();
+        own.extend(built.into_iter().flatten());
+    }
+
+    /// The own reads of each of `files`, by `declarations`, as [`Self::read_own`] keeps them.
+    fn own_reads(
+        &self,
+        declarations: &HashMap<SymbolIdentifier, (FileId, u64)>,
+        files: &[&File],
+    ) -> HashMap<FileId, Reads> {
+        let mut built: HashMap<FileId, Reads> = files.iter().map(|file| (file.id, Reads::default())).collect();
+        let names: WordSet = files.iter().map(|file| word(&file.name)).collect();
         let symbols: WordSet = built
             .keys()
             .filter_map(|file_id| self.codebase.file_signatures.get(file_id))
             .flat_map(|signature| signature.ast_nodes.iter().map(|node| node.name))
             .collect();
         self.native_symbol_references.for_each_reference_from(&names, &symbols, |origin, target, _| {
-            let Some(origin) = origin_file(self, &reads.declarations, origin) else {
+            let Some(origin) = origin_file(self, declarations, origin) else {
                 return;
             };
             let Some(file_reads) = built.get_mut(&origin) else {
                 return;
             };
-            let Some((target, target_file, hash)) = self.declared(&reads.declarations, target) else {
+            let Some((target, target_file, hash)) = self.declared(declarations, target) else {
                 return;
             };
             if origin == target_file {
@@ -2940,7 +2994,8 @@ impl IncrementalAnalysisService {
             file_reads.bodies.sort();
             file_reads.listed.sort();
         }
-        own.extend(built);
+
+        built
     }
 
     /// The declaration `target` reads, by `declarations`: its own, else for a member the one its class, a trait it
@@ -3099,11 +3154,16 @@ impl IncrementalAnalysisService {
             .effects
             .get_or_init(|| {
                 let name = self.effects_name(declarations);
-                let store = self.queries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(effects) = store.as_ref().and_then(|store| store.answer(store.effects, name)) {
-                    return (name, effects);
-                }
-                let objects = store.as_ref().map(|store| &store.objects);
+                // No lock is held while the threads share the work, since one of them may take up a job that needs it.
+                let (objects, effect_groups) = {
+                    let store = self.queries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(effects) = store.as_ref().and_then(|store| store.answer(store.effects, name)) {
+                        return (name, effects);
+                    }
+
+                    store.as_ref().map(|store| (store.objects.clone(), store.effect_groups)).unzip()
+                };
+                let objects = objects.as_ref();
                 let mut states: Vec<_> = self.file_states.iter().collect();
                 states.sort_unstable_by_key(|(file_id, _)| **file_id);
                 let unread = states.iter().filter(|(_, state)| state.effect_summaries.held.get().is_none()).count();
@@ -3123,16 +3183,21 @@ impl IncrementalAnalysisService {
                     })
                     .collect();
                 let summaries: Vec<&EffectSummary> = read.into_iter().flat_map(|summaries| summaries.iter()).collect();
-                let mut held = self.solved_groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let stored = held.take().or_else(|| {
-                    let store = store.as_ref()?;
+                let held = self.solved_groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                let stored = held.or_else(|| {
+                    let bytes = objects?.read_blob(effect_groups??).ok()?;
 
-                    store.objects.read_blob(store.effect_groups?).ok().map(Arc::from)
+                    Some(HeldGroups::Stored(Arc::from(bytes)))
                 });
                 // An answer that doesn't read is solved again.
-                let previous: SolvedGroups = stored
-                    .and_then(|bytes| bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).ok())
-                    .map_or_else(SolvedGroups::default, |(groups, _)| groups);
+                let previous: SolvedGroups = match stored {
+                    Some(HeldGroups::Solved(groups)) => groups,
+                    Some(HeldGroups::Stored(bytes)) => {
+                        bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+                            .map_or_else(|_| SolvedGroups::default(), |(groups, _)| groups)
+                    }
+                    None => SolvedGroups::default(),
+                };
                 let (effects, next, solved) = Effects::solve_changed(
                     &self.codebase,
                     &summaries,
@@ -3140,8 +3205,8 @@ impl IncrementalAnalysisService {
                     self.library.as_deref().map(|library| -> &dyn LibrarySummaries { library }),
                     previous,
                 );
-                // Held as the bytes the store writes, a tenth of what the answers take decoded.
-                *held = super::encode(&next).ok().map(Arc::from);
+                *self.solved_groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(HeldGroups::Solved(next));
                 self.count(|work| {
                     work.solves += 1;
                     work.groups_solved += solved;
@@ -3232,14 +3297,16 @@ impl IncrementalAnalysisService {
         Ok(translations.into_iter().filter_map(Result::ok).collect())
     }
 
-    /// The translations of the standard library's codex, which a project's laws take the library's declarations from,
-    /// decoded when a law check first asks for them.
-    fn codex_translations(&self) -> Result<Vec<Arc<Translation>>, OrchestratorError> {
+    /// The translations of the standard library's codex that hold a declaration the laws of `translations` reach.
+    fn codex_translations(
+        &self,
+        translations: &[Arc<Translation>],
+    ) -> Result<Vec<Arc<Translation>>, OrchestratorError> {
         let Some(library) = &self.library else {
             return Ok(Vec::new());
         };
 
-        library.translations().map(<[Arc<Translation>]>::to_vec).map_err(|_| {
+        library.translations_reached(translations).map_err(|_| {
             OrchestratorError::General(
                 "The PHP# standard library's codex is damaged: its law translations don't decode. Reinstall the PHP# \
                  standard library."
@@ -3383,12 +3450,11 @@ impl IncrementalAnalysisService {
                 |checked, _, _| translate(checked, &reach, &self.codebase),
             )?;
             let errored: HashSet<FileId> = errors.keys().copied().collect();
-            let translations: Vec<Arc<Translation>> = translations
-                .into_iter()
-                .filter_map(Result::ok)
-                .map(Arc::new)
-                .chain(self.codex_translations()?)
-                .collect();
+            let mut translations: Vec<Arc<Translation>> =
+                translations.into_iter().filter_map(Result::ok).map(Arc::new).collect();
+            if translations.iter().any(|translation| translation.states_laws()) {
+                translations.extend(self.codex_translations(&translations)?);
+            }
             let mut refused = check(translations, &reach, &errored)
                 .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
             for law_file in unchecked {
@@ -3558,60 +3624,62 @@ impl IncrementalAnalysisService {
     where
         T: Send,
     {
-        files
-            .par_iter()
-            .map(|file| {
-                let issues: Vec<Issue> =
-                    errors.get(&file.id).map(|issues| issues.iter().cloned().collect()).unwrap_or_default();
-                let arena = LocalArena::new();
-                let program = parse_file_with_settings(&arena, file, self.parser_settings);
-                let names = NameResolver::new(&arena).resolve_in(
-                    program,
-                    &self.namespace_classes,
-                    &self.changing_members,
-                    &self.extern_namespaces,
-                );
-                let mut namespace_classes: Vec<Word> = names.namespace_classes().map(mago_word::word).collect();
-                namespace_classes.sort();
-                let kept = self
-                    .file_states
-                    .get(&file.id)
-                    .and_then(|state| Some((state.lowering_input.as_ref()?, state.reaches_extension)));
-                let analyzed;
-                let (input, reaches_extension) = match kept {
-                    Some(kept) => kept,
-                    None if issues.is_empty() && program.errors.is_empty() => {
-                        self.count(|work| {
-                            work.analyzed_to_lower.insert(file.id);
-                        });
-                        // This analysis of the one file records exactly what its code reaches, unlike the references
-                        // the warm path keeps from a method it analyzed before.
-                        let mut result = AnalysisResult::new(SymbolReferences::new());
-                        let artifacts = self
-                            .file_analyzer(&arena, file, &names, session)
-                            .analyze_with_artifacts(program, &mut result)?;
-                        analyzed = (
-                            artifacts.into_lowering_input(),
-                            super::reaches_extension(&self.codebase, &result.symbol_references),
-                        );
-                        (&analyzed.0, analyzed.1)
-                    }
-                    None => {
-                        analyzed = (LoweringInput::default(), false);
-                        (&analyzed.0, analyzed.1)
-                    }
-                };
+        threads::spread(files.len(), || {
+            files
+                .par_iter()
+                .map(|file| {
+                    let issues: Vec<Issue> =
+                        errors.get(&file.id).map(|issues| issues.iter().cloned().collect()).unwrap_or_default();
+                    let arena = LocalArena::new();
+                    let program = parse_file_with_settings(&arena, file, self.parser_settings);
+                    let names = NameResolver::new(&arena).resolve_in(
+                        program,
+                        &self.namespace_classes,
+                        &self.changing_members,
+                        &self.extern_namespaces,
+                    );
+                    let mut namespace_classes: Vec<Word> = names.namespace_classes().map(mago_word::word).collect();
+                    namespace_classes.sort();
+                    let kept = self
+                        .file_states
+                        .get(&file.id)
+                        .and_then(|state| Some((state.lowering_input.as_ref()?, state.reaches_extension)));
+                    let analyzed;
+                    let (input, reaches_extension) = match kept {
+                        Some(kept) => kept,
+                        None if issues.is_empty() && program.errors.is_empty() => {
+                            self.count(|work| {
+                                work.analyzed_to_lower.insert(file.id);
+                            });
+                            // This analysis of the one file records exactly what its code reaches, unlike the references
+                            // the warm path keeps from a method it analyzed before.
+                            let mut result = AnalysisResult::new(SymbolReferences::new());
+                            let artifacts = self
+                                .file_analyzer(&arena, file, &names, session)
+                                .analyze_with_artifacts(program, &mut result)?;
+                            analyzed = (
+                                artifacts.into_lowering_input(),
+                                super::reaches_extension(&self.codebase, &result.symbol_references),
+                            );
+                            (&analyzed.0, analyzed.1)
+                        }
+                        None => {
+                            analyzed = (LoweringInput::default(), false);
+                            (&analyzed.0, analyzed.1)
+                        }
+                    };
 
-                Ok(match check(file, program, names, input, &self.codebase, effects, forms, &issues) {
-                    Ok(checked) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        output(&checked, namespace_classes, reaches_extension)
-                    }))
-                    .map_err(|panic| IssueCollection::from(vec![internal_compiler_error(file, panic.as_ref())])),
-                    Err(Refusal::Parse(errors)) => Err(errors.iter().map(Issue::from).collect()),
-                    Err(Refusal::Compile(errors)) => Err(IssueCollection::from(errors)),
+                    Ok(match check(file, program, names, input, &self.codebase, effects, forms, &issues) {
+                        Ok(checked) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            output(&checked, namespace_classes, reaches_extension)
+                        }))
+                        .map_err(|panic| IssueCollection::from(vec![internal_compiler_error(file, panic.as_ref())])),
+                        Err(Refusal::Parse(errors)) => Err(errors.iter().map(Issue::from).collect()),
+                        Err(Refusal::Compile(errors)) => Err(IssueCollection::from(errors)),
+                    })
                 })
-            })
-            .collect()
+                .collect()
+        })
     }
 }
 
@@ -4122,10 +4190,7 @@ impl super::StoredAnswer for ReachedFiles {
         let plugins = reached_set(objects, plugins)?;
         tracing::debug!("Read the reached files stored for the analysis, {} entries.", entries.len());
 
-        Some(Self {
-            plugins,
-            sets: ReachedSets::Stored { objects: Objects::at(objects.folder()), entries, read: Mutex::default() },
-        })
+        Some(Self { plugins, sets: ReachedSets::Stored { objects: objects.clone(), entries, read: Mutex::default() } })
     }
 
     fn write(&self, batch: &Batch<'_>) -> Result<ObjectId, OrchestratorError> {

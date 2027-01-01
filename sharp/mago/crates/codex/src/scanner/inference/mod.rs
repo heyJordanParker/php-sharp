@@ -41,6 +41,7 @@ use crate::flags::attribute::AttributeFlags;
 use crate::identifier::function_like::FunctionLikeIdentifier;
 use crate::metadata::class_like_constant::ClassLikeConstantMetadata;
 use crate::metadata::constant::ConstantMetadata;
+use crate::metadata::shared::Shared;
 use crate::scanner::Context;
 use crate::ttype::atomic::TAtomic;
 use crate::ttype::atomic::array::TArray;
@@ -219,7 +220,7 @@ pub(super) fn infer_with_constants<'arena>(
     scope: &NamespaceScope,
     expression: &'arena Expression<'arena>,
     enclosing_class: Option<Word>,
-    constants: Option<&WordMap<ConstantMetadata>>,
+    constants: Option<&WordMap<Shared<ConstantMetadata>>>,
 ) -> Option<TUnion> {
     infer_with_constant_sources(context, scope, expression, enclosing_class, constants, None)
 }
@@ -241,7 +242,7 @@ fn infer_with_constant_sources<'arena>(
     scope: &NamespaceScope,
     expression: &'arena Expression<'arena>,
     enclosing_class: Option<Word>,
-    constants: Option<&WordMap<ConstantMetadata>>,
+    constants: Option<&WordMap<Shared<ConstantMetadata>>>,
     class_constants: Option<&WordMap<ClassLikeConstantMetadata>>,
 ) -> Option<TUnion> {
     ensure_sufficient_stack(|| match expression {
@@ -820,7 +821,7 @@ fn infer_class_constant(
 fn infer_constant<'ctx, 'arena>(
     names: &'ctx ResolvedNames<'arena>,
     constant: &'ctx Identifier<'arena>,
-    constants_map: Option<&WordMap<ConstantMetadata>>,
+    constants_map: Option<&WordMap<Shared<ConstantMetadata>>>,
 ) -> Option<TUnion> {
     // A PHP# name that binds as a local or as `this` has no resolved name, and no scan knows its value.
     let fqn = names.resolve(constant)?;

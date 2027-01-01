@@ -82,6 +82,7 @@ pub mod config;
 pub mod error;
 pub mod progress;
 pub mod service;
+pub mod threads;
 
 /// The main orchestrator for running operations on PHP code.
 ///
