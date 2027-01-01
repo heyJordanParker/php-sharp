@@ -1,0 +1,84 @@
+namespace Sharp.Net.Webhooks;
+
+import Sharp.Encoding.Base64;
+import Sharp.Encoding.Hex;
+import Sharp.Net.HttpHeaders;
+import Sharp.Security.Hash;
+import Sharp.Security.Hmac;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+import Sharp.Time.Instant;
+
+public static class Webhooks
+{
+    public static WebhookHeaders sign(WebhookSecret secret, string id, Instant timestamp, Bytes|string payload)
+    {
+        if (id.isEmpty() || id.contains(".")) {
+            throw new ArgumentException("`Webhooks.sign` takes an id with no `.` in it, and it is empty or has one.");
+        }
+        if (timestamp.epochSeconds < 0) {
+            throw new ArgumentException("`Webhooks.sign` takes a timestamp from 1970 on, and it is before.");
+        }
+
+        return new WebhookHeaders(
+            id,
+            `${timestamp.epochSeconds}`,
+            Webhooks.signature(secret, id, timestamp, Webhooks.bytes(payload)),
+        );
+    }
+
+    public static Result<VerifiedWebhook, WebhookError> verify(
+        WebhookSecret secret,
+        HttpHeaders|Map<string, string> headers,
+        Bytes|string payload,
+        Duration tolerance,
+        Clock clock,
+    ) {
+        const id = try Webhooks.header(headers, "webhook-id");
+        const sent = try Webhooks.header(headers, "webhook-timestamp");
+        const signatures = try Webhooks.header(headers, "webhook-signature");
+        if (Int.parse(sent).ok() is not int seconds) {
+            return Result.Err(WebhookError.InvalidTimestamp);
+        }
+        const timestamp = new Instant(seconds);
+        const now = clock.now();
+        if (timestamp < now.minus(tolerance)) {
+            return Result.Err(WebhookError.TimestampTooOld);
+        }
+        if (timestamp > now.plus(tolerance)) {
+            return Result.Err(WebhookError.TimestampTooNew);
+        }
+        const body = Webhooks.bytes(payload);
+        const expected = Webhooks.signature(secret, id, timestamp, body);
+
+        return signatures.split(" ").any(signature => Hash.equals(expected, signature))
+            ? Result.Ok(new VerifiedWebhook(id, timestamp, body))
+            : Result.Err(WebhookError.NoMatchingSignature);
+    }
+
+    private static string signature(WebhookSecret secret, string id, Instant timestamp, Bytes payload)
+    {
+        const content = `${id}.${timestamp.epochSeconds}.`.toBytes() + payload;
+        const hash = Hmac.sha256(content, secret.key.value);
+
+        return `v1,${Base64.encode(Hex.decode(hash).unwrap())}`;
+    }
+
+    private static Bytes bytes(Bytes|string payload) => payload is string text ? text.toBytes() : payload;
+
+    private static Result<string, WebhookError> header(HttpHeaders|Map<string, string> headers, string name)
+    {
+        if (headers is HttpHeaders held) {
+            return held[name] is string value && value.isNotEmpty()
+                ? Result.Ok(value)
+                : Result.Err(WebhookError.MissingHeader(name));
+        }
+        for (const [key, value] of headers) {
+            if (key.equals(name, ignoreCase: true) && value.isNotEmpty()) {
+                return Result.Ok(value);
+            }
+        }
+
+        return Result.Err(WebhookError.MissingHeader(name));
+    }
+}

@@ -634,6 +634,8 @@ impl Writer<'_> {
                 | "sharp_bind_class"
                 | "sharp_unpack"
                 | "sharp_iterable"
+                | "sharp_unreferenced"
+                | "sharp_yielded"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_exit"
@@ -1794,6 +1796,8 @@ impl Writer<'_> {
                 | "sharp_bind_class"
                 | "sharp_unpack"
                 | "sharp_iterable"
+                | "sharp_unreferenced"
+                | "sharp_yielded"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"
@@ -1829,6 +1833,8 @@ impl Writer<'_> {
                     "sharp_bind_class" => By::Bind,
                     "sharp_unpack" => By::Unpack,
                     "sharp_iterable" => By::Iterable,
+                    "sharp_unreferenced" => By::Unreferenced,
+                    "sharp_yielded" => By::Yielded,
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
                     "sharp_silence" => By::Silence,
@@ -1854,6 +1860,8 @@ impl Writer<'_> {
                     | By::Bind
                     | By::Unpack
                     | By::Iterable
+                    | By::Unreferenced
+                    | By::Yielded
                     | By::Unset
                     | By::Sited
                     | By::Value

@@ -23,9 +23,11 @@ use super::types::type_text;
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
 const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
 const INVERSE_PROPERTY: &str = "Sharp\\Data\\InverseProperty";
+const USING_ENTITY: &str = "Sharp\\Data\\UsingEntity";
 const TAG: &str = "Sharp\\Tag";
 /// The structs a column holds as one value.
-const ONE_COLUMN: [&str; 3] = ["Sharp\\Time\\Instant", "Sharp\\Time\\Date", "Sharp\\Decimal"];
+const ONE_COLUMN: [&str; 4] =
+    ["Sharp\\Time\\Instant", "Sharp\\Time\\Date", "Sharp\\Decimal", "Sharp\\Security\\Hashed"];
 
 /// One value of a mapping: plain data, a class by its name as PHP writes it, a type by its PHP# text, or a list.
 pub enum Datum {
@@ -123,14 +125,18 @@ pub fn entity(types: &Types, name: &[u8], empty: bool) -> Option<Entity> {
 
                         continue;
                     };
-                    if let Some(inverse) =
-                        entities.attribute_argument(&property.attributes, INVERSE_PROPERTY, b"property")
-                    {
+                    let inverse = entities.attribute_argument(&property.attributes, INVERSE_PROPERTY, b"property");
+                    let through = entities
+                        .attribute_of(&property.attributes, USING_ENTITY)
+                        .and_then(|attribute| codebase.attribute_class(attribute, 0, b"entity"));
+                    if inverse.is_some() || through.is_some() {
                         lists.push(Datum::List(vec![
                             Datum::Class(declaring.to_vec()),
                             Datum::Text(name),
                             Datum::Class(target.to_vec()),
-                            Datum::Text(inverse),
+                            inverse.map_or(Datum::Null, Datum::Text),
+                            through
+                                .map_or(Datum::Null, |through| Datum::Class(through.original_name.as_bytes().to_vec())),
                         ]));
                     }
 

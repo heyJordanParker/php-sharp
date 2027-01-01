@@ -5,7 +5,6 @@ import Sharp.Encoding.Base64;
 import Sharp.Encoding.Compression;
 import Sharp.Encoding.Hex;
 import Sharp.Encoding.Json;
-import Sharp.Encoding.JsonValue;
 import Sharp.IO.Path;
 import Sharp.Net.Ip;
 import Sharp.Net.MailAddress;
@@ -25,8 +24,6 @@ public class Library
     public static string escape(string html) => Html.escape(html);
 
     public static float square(float side) => Math.pow(side, 2.0);
-
-    internal static Any? decode(string json) => Json.parse<JsonValue>(json).unwrap().value;
 
     public static string digest(Bytes data) => Hash.sha256(data);
 

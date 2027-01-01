@@ -174,7 +174,7 @@ deno_task_shell = "0.33.3"
 # its empty heap. v3.4.5 guards the read, so this can return to v3 once a libmimalloc-sys release builds it.
 mimalloc = { version = "0.1.47", features = ["v2"] }
 minijinja = "2"
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "time"] }
 mago-syntax-core = { path = "crates/syntax-core" }
 mago-syntax = { path = "crates/syntax" }
 mago-phpdoc-syntax = { path = "crates/phpdoc-syntax" }
@@ -201,6 +201,7 @@ mago-semantics = { path = "crates/semantics" }
 mago-collector = { path = "crates/collector" }
 mago-database = { path = "crates/database", default-features = false }
 mago-objects = { path = "crates/objects" }
+mago-importer = { path = "crates/importer" }
 mago-guard = { path = "crates/guard" }
 mago-packages = { path = "crates/packages" }
 mago-orchestrator = { path = "crates/orchestrator" }
@@ -232,6 +233,7 @@ toml = "1.0.3"
 toml_edit = "0.23"
 md-5 = "0.10"
 regex = "1.11.0"
+ignore = "0.4.33"
 indicatif = { version = "0.18.0" }
 paste = "1.0.15"
 criterion = { package = "codspeed-criterion-compat", version = "4.5.0" }
@@ -334,6 +336,8 @@ deno_task_shell = { workspace = true }
 minijinja = { workspace = true }
 globset = { workspace = true }
 walkdir = { workspace = true }
+ignore = { workspace = true }
+regex = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 clap = { workspace = true }
@@ -594,3 +598,8 @@ opt-level = 3
 # 0.47 s of its 0.98 CPU-seconds, and 0.25 s of 0.75 with blake3 at 3, medians of three on the build host (#1384).
 [profile.dev.package.blake3]
 opt-level = 3
+
+# tokio-postgres 0.7.19 with one change: `Client::query_raw` asks for each result as text, as libpq does, so PostgreSQL
+# writes every value itself. The crate always asks for binary, which takes a decoder for each type.
+[patch.crates-io]
+tokio-postgres = { path = "../../ext/sharp/tokio-postgres" }

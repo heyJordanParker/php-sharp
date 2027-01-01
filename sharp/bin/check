@@ -7,21 +7,24 @@ export GIT_OPTIONAL_LOCKS=0
 # runs every job, fastest first, and prints each gate's time. Every build and test runs the jobs sharp/bin/jobs prints.
 # A gate CI runs in the sharp/docker image runs there, and one CI runs on the runner itself runs on this machine, so
 # each check meets the platform it meets in CI. CI's jobs run the gates no other script holds through this script:
-# BUILD_LINUX the generated files, BUILD_RELEASE the release sharp, WORKFLOWS the workflows, and MAGO_CHECKS and
+# BUILD_LINUX the generated files, BUILD_RELEASE the release sharp, WORKFLOWS the workflows, and SHARP_CHECKS and
 # PLAIN_PHP theirs.
 #
-# With --pre-land-steps, it prints the names of pre-land's steps, each of which sharp/bin/land wants a note for.
+# With `advisories`, it scans the lockfiles of sharp/mago, ext/sharp and sapi/http against the RustSec database, as
+# `sharp/bin/check advisories` and `sharp/bin/check advisories --base <commit>` explain below: no gate, since no land
+# run reads the database unless it changes a lockfile.
+#
+# With --pre-land-steps, it prints the names of pre-land's steps, each of which sharp/bin/submit wants a note for.
 #
 # With --release, it prints what release.yml's VERSION job writes to $GITHUB_OUTPUT about the release the checked-out
 # commit publishes: the version; tagged, the commit when tag v<version> already names it, empty until PUBLISH creates
 # it; missing, each part of the release not published yet; and bump, whether any is.
 #
-# With --speed-baseline, it downloads the speed.json the SPEED gate compares the commit with into the folder it names.
 usage() {
-  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed | text-order | pre-land]..." >&2
+  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | sharp-checks | linux | upstream | generated | mago-tests | plain-php | text-order | pre-land]..." >&2
+  echo "       sharp/bin/check advisories [--base <commit>]" >&2
   echo "       sharp/bin/check --release" >&2
   echo "       sharp/bin/check --pre-land-steps" >&2
-  echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
   echo "       sharp/bin/check ci-cost --landed" >&2
   exit 2
 }
@@ -39,7 +42,7 @@ fi
 
 # With ci-cost --landed, it compares what the push runs that landed cost in CPU, as rustc-perf counts each merged
 # commit and turns a rise into an issue: the median CPU of the newest 5 landed runs over the median of the 20 before
-# them. A landed run is a green push run of sharp.yml on a land branch, whose commit master holds. A run's CPU is its jobs'
+# them. A landed run is a green push run of sharp.yml whose commit master holds. A run's CPU is its jobs'
 # cpu_seconds, as the usage notice of .github/actions/usage records them, less the cpu_seconds of its `image build` and
 # `package build` notices: a package is built once per key and the image once per version of its inputs, and no later run
 # pays them (#1880, #2199). One run scored 1.09, 1.03 and 1.179 against its jobs' baselines though its commit added no
@@ -61,7 +64,7 @@ ci_cost_history_page() {
     --jq '[.[] | .sha, .parents[].sha]')
 }
 
-# Writes to $1/runs the newest 25 of the push runs in the $1/runs-* files whose commit master holds. A land carries any
+# Writes to $1/runs the newest 25 of the push runs in the $1/runs-* files whose commit master holds. A push carries any
 # number of commits, so it reads master's history, 10 pages at once, until it has 25 or the history ends.
 ci_cost_landed_runs() {
   local first=1 page pid pids
@@ -77,7 +80,7 @@ ci_cost_landed_runs() {
     jq -s add "$1"/held-* > "$1/held"
     jq -s add "$1"/runs-* \
       | jq --slurpfile held "$1/held" \
-        '[.[] | select(.head_branch != "master" and (.head_sha | IN($held[0][])))][:25] | map({id, sha: .head_sha, suite: .check_suite_node_id})' \
+        '[.[] | select(.head_sha | IN($held[0][]))][:25] | map({id, sha: .head_sha, suite: .check_suite_node_id})' \
         > "$1/runs"
     first=$((first + 10))
     if [[ $(jq length "$1/runs") -ge 25 || $(jq length "$1/held-$((first - 1))") -eq 0 ]]; then
@@ -176,7 +179,7 @@ export CARGO_BUILD_JOBS
 # sharp's files, images, the runtime image ghcr.io/heyjordanparker/php-sharp:<version> and its <version>-dev, and
 # composer, tag v<version> of heyJordanParker/php-sharp-composer and heyJordanParker/mago-sharp. A release run of the
 # commit the tag names publishes what an earlier attempt left missing, since it builds its own assets and tags the
-# images its land run built. Run
+# images its run of master built. Run
 # 45033462105 published a GitHub release and failed before its images and its Composer tags, which a check of the tag
 # alone then counted as released. So release.yml's RELEASE fills a draft, PUBLISH makes it public, which creates the
 # tag, and then tags the images, and COMPOSER pushes the mirrors' tags last, and assets is missing until the release is
@@ -254,56 +257,103 @@ release() {
   fi
 }
 
-# The SPEED gate's baseline is what SPEED counted in the newest green push run of the counted commit's merge base with
-# master, or of the newest first parent before that base with one, its speed artifact: a change is compared with the commit it was
-# built on, as rustc-perf compares a commit with its parent, so a speed gain that lands on master after a branch leaves
-# it fails no pull request (#1778), and no file in the tree holds a count. On a pull request run the counted commit is
-# the merge of the head into the base tip, so the merge base is that tip. On a push to master the merge base is the
-# commit itself. A commit no push ran on, as the merge that brought the queue in (#843), counts its newest ancestor's,
-# and a staging batch that never landed counts none: run 45671195524's SPEED failed when only master's tip counted,
-# while the tip's own run hadn't ended. The artifact names the run, whichever workflow ran SPEED, which moved into
-# sharp.yml with the rest of Mago's jobs (#853). The baseline run's sharp artifact is always downloaded beside its
-# speed.json, and the SPEED gate counts that sharp on this checkout's benchmark in the job that counts the pull
-# request's, as rustc-perf compares two compilers on one benchmark and one machine: two runners' counts of one source
-# differ by 0.13 to 0.14%, more than the bar's margin, and a changed benchmark has no cost of its own to charge to
-# sharp's (#2329, #2386). A baseline is the baseline commit as it builds, so the commit is checked out beside them as
-# `tree`, from a depth 1 fetch of it, and its own benchmark/speed.php counts its sharp with its own `sharp/composer`: a
-# commit that adds a library member its compiler knows would otherwise give master's sharp a library it can't compile
-# (#2403). The messages of the commits since the baseline commit go beside them as `messages`, where a wanted rise has
-# its line, as benchmark/speed.php explains.
-speed_baseline() {
-  local base commits commit runs run found=""
-  base="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/compare/master...$2" \
-    --jq '.merge_base_commit.sha')"
-  # The base and each first parent before it: a merge's other parent is a builder's branch, which master never was.
-  commits="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/commits?sha=$base&per_page=100" \
-    --jq '.[] | "\(.sha) \(.parents[0].sha)"' |
-    awk -v at="$base" '{ parent[$1] = $2 } END { while (at in parent) { print at; at = parent[at] } }')"
-  for commit in $commits; do
-    runs="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/actions/runs?head_sha=$commit&event=push" \
-      --jq '.workflow_runs[] | select(.path == ".github/workflows/sharp.yml" and .conclusion == "success") | .id')"
-    for run in $runs; do
-      found="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/actions/runs/$run/artifacts?name=speed" \
-        --jq '.artifacts[] | select(.expired | not) | .id')"
-      if [[ -n $found ]]; then
-        break 2
-      fi
-    done
-  done
-  if [[ -z $found ]]; then
-    echo "No green push run of $2's merge base $base with master, or of its 99 ancestors, kept a speed artifact, so there is no speed baseline." >&2
-    exit 1
+# No crate the Cargo.lock of sharp/mago, ext/sharp or sapi/http pins has a RustSec vulnerability, unsound or yanked
+# advisory: cargo deny checks each against the advisory database, by the deny.toml beside it, which allows no advisory by
+# its id. sharp's downloads and self-update ran over rustls 0.23.44, which had five, among them a TLS 1.3 handshake bug
+# (#786). An unmaintained advisory names no defect and no fixed version, so it prints as a warning and passes. The
+# database is the live one, so what passes today fails when its maintainers publish an advisory: no run of master reads it
+# for a commit that leaves every Cargo.toml, Cargo.lock and deny.toml alone, and a land that changes one fails only on an
+# advisory the commit it started from didn't have. advisories.yml scans master every day, and release.yml scans the
+# commit it releases. The database is fetched once, and the lockfile's crates come from cargo metadata, so the scan of
+# the commit and of the one it started from read the same database.
+# It exits 0 with nothing found, 1 with an advisory found, and 3 when it couldn't scan, so a daily run tells a missing
+# database or tool from a vulnerable crate. cargo-deny is found as typos is.
+advisory_locks=(sharp/mago ext/sharp sapi/http)
+advisory_deny=
+advisory_tool() {
+  advisory_deny="$(command -v cargo-deny || echo "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-deny")"
+  if [[ ! -x $advisory_deny ]]; then
+    echo "sharp/bin/check advisories scans with cargo-deny 0.20.2. Install its release binary, or: cargo install --locked cargo-deny@0.20.2" >&2
+    return 3
   fi
-  (cd "$root" && "$root/sharp/bin/network" gh run download "$run" --name speed --dir "$1")
-  echo "The speed baseline is run $run's, of commit $commit: $2's merge base $base with master, or its newest ancestor with one."
-  (cd "$root" && "$root/sharp/bin/network" gh run download "$run" --name sharp-Linux --dir "$1")
-  (cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/compare/$commit...$2" \
-    --jq '.commits[].commit.message' > "$1/messages")
-  (cd "$root" && "$root/sharp/bin/network" git fetch --quiet --no-tags --depth=1 origin "$commit" \
-    && git worktree add --quiet --detach "$1/tree" "$commit")
+  if ! "$advisory_deny" --log-level error --manifest-path "$root/sharp/mago/Cargo.toml" fetch db >&2; then
+    echo "cargo-deny couldn't fetch the RustSec advisory database." >&2
+    return 3
+  fi
+}
+# One line for each finding in the workspace of folder $2 in tree $1, in the fields severity, code, advisory id, crate,
+# version and title, tab-separated. A tree with no such folder has none.
+advisory_findings() {
+  local metadata="$scratch/metadata.json" report="$scratch/deny.json"
+  if [[ ! -f $1/$2/Cargo.toml ]]; then
+    return 0
+  fi
+  if ! (cd "$1/$2" && rustup run "$rust" cargo metadata --locked --format-version 1 > "$metadata"); then
+    echo "cargo metadata of $2 in $1 failed, so its lockfile wasn't scanned." >&2
+    return 3
+  fi
+  "$advisory_deny" --offline --format json --log-level warn --manifest-path "$1/$2/Cargo.toml" --metadata-path "$metadata" \
+    --config "$1/$2/deny.toml" \
+    check --warn unmaintained advisories 2> "$report" > /dev/null || true
+  if ! jq -e 'select(.type == "summary")' "$report" > /dev/null 2>&1; then
+    echo "cargo-deny didn't finish scanning $2 in $1, and printed:" >&2
+    head -c 2000 "$report" >&2
+    return 3
+  fi
+  jq -r 'select(.type == "diagnostic") | .fields | select(.severity == "error" or .severity == "warning")
+    | [.severity, .code, (.advisory.id // "-"), (.graphs[0].Krate.name // "-"), (.graphs[0].Krate.version // "-"),
+      (.advisory.title // .message)] | @tsv' "$report"
+}
+# The findings a line of advisory_findings holds, as the scan prints them.
+advisory_lines() {
+  awk -F '\t' -v lock="$1" 'NF { printf "%s %s %s %s %s: %s\n", $1, lock, ($3 == "-" ? $2 : $3), $4, $5, $6 }'
+}
+advisories_command() {
+  local base="" commit lock before after introduced found=0
+  case $# in
+    0) ;;
+    2) [[ $1 == --base ]] || usage; base=$2 ;;
+    *) usage ;;
+  esac
+  scratch="$(mktemp -d)"
+  trap 'git -C "$root" worktree remove --force "$scratch/base" 2> /dev/null || true; rm -rf "$scratch"' EXIT
+  advisory_tool || exit 3
+  if [[ -n $base ]]; then
+    commit="$(git -C "$root" rev-parse --verify --quiet "$base^{commit}" || true)"
+    if [[ -z $commit ]]; then
+      "$root/sharp/bin/network" git -C "$root" fetch --quiet --no-tags --depth=1 origin "$base" || exit 3
+      commit="$(git -C "$root" rev-parse --verify FETCH_HEAD)"
+    fi
+    git -C "$root" worktree add --quiet --detach "$scratch/base" "$commit" || exit 3
+  fi
+  for lock in "${advisory_locks[@]}"; do
+    after="$(advisory_findings "$root" "$lock")" || exit 3
+    if [[ -z $base ]]; then
+      advisory_lines "$lock" <<< "$after"
+      if grep -q '^error' <<< "$after"; then
+        found=1
+      fi
+      continue
+    fi
+    before="$(advisory_findings "$scratch/base" "$lock")" || exit 3
+    introduced="$(awk -F '\t' 'FNR == NR { if ($1 == "error") seen[$2 FS $3 FS $4] = 1; next }
+      $1 == "error" && !(($2 FS $3 FS $4) in seen)' <(printf '%s\n' "$before") <(printf '%s\n' "$after"))"
+    if [[ -n $introduced ]]; then
+      advisory_lines "$lock" <<< "$introduced"
+      found=1
+    fi
+  done
+  if [[ -n $base && $found == 1 ]]; then
+    echo "These advisories are in this tree's lockfiles and not in the ones of $commit, so the change adds them." >&2
+  fi
+  exit "$found"
 }
 
 case "${1:-}" in
+  advisories)
+    shift
+    advisories_command "$@"
+    ;;
   --release)
     if [[ $# -ne 1 ]]; then
       usage
@@ -311,16 +361,9 @@ case "${1:-}" in
     release
     exit 0
     ;;
-  --speed-baseline)
-    if [[ $# -ne 3 ]]; then
-      usage
-    fi
-    speed_baseline "$2" "$3"
-    exit 0
-    ;;
 esac
 
-all=(seconds workflows spec-guard build-release mago-checks linux upstream generated mago-tests plain-php speed)
+all=(seconds workflows spec-guard build-release sharp-checks linux upstream generated mago-tests plain-php)
 for gate in "$@"; do
   if [[ " ${all[*]} text-order pre-land " != *" $gate "* ]]; then
     usage
@@ -407,15 +450,15 @@ lint_workflows() {
   # actionlint 1.7.12, the newest, knows no `queue` of a concurrency group, which GitHub takes since May 2026.
   (cd "$root" && actionlint -ignore 'unexpected key "queue" for "concurrency" section')
 }
-# sharp/bin/can-merge passes a land run whose commit can still merge, and refuses one with a failed job or a conflict with
-# master, each in one line. It refuses a run of master only with a failed job and a newer commit on master. The fixture's
-# gh answers from three files, and its origin is the fixture's own repository.
-land_run_that_cannot_merge_gives_up_the_mac() {
-  local folder="$TMPDIR/can-merge" base clean conflict head case status printed name ref sha failed expected says
+# sharp/bin/can-merge passes a run of master unless one of its jobs failed and master has a newer commit, whose run tests
+# this code too, and says why in one line when it gives the turn up. The fixture's gh answers from three files, and its
+# origin is the fixture's own repository.
+master_run_with_a_newer_commit_gives_up_the_mac() {
+  local folder="$TMPDIR/can-merge" base head case status printed name sha failed expected says
   rm -rf "$folder"
   mkdir -p "$folder/repo/sharp/bin" "$folder/tools"
   cp "$root/sharp/bin/can-merge" "$root/sharp/bin/network" "$folder/repo/sharp/bin/"
-  printf '#!/bin/sh\ncase "$*" in *jobs*) cat "$FAKE/failed" ;; *compare*) cat "$FAKE/compare" ;; *commits/master*) cat "$FAKE/head" ;; esac\n' > "$folder/tools/gh"
+  printf '#!/bin/sh\ncase "$*" in *jobs*) cat "$FAKE/failed" ;; *commits/master*) cat "$FAKE/head" ;; esac\n' > "$folder/tools/gh"
   chmod +x "$folder/tools/gh"
   commit() {
     echo "$1" > "$folder/repo/$2"
@@ -426,27 +469,18 @@ land_run_that_cannot_merge_gives_up_the_mac() {
   git init -q -b master "$folder/repo"
   git -C "$folder/repo" remote add origin "$folder/repo"
   base="$(commit base file)"
-  git -C "$folder/repo" switch -q -c land
-  clean="$(commit other other-file)"
-  git -C "$folder/repo" switch -q -c clash "$base"
-  conflict="$(commit theirs file)"
-  git -C "$folder/repo" switch -q master
   head="$(commit ours file)"
-  printf '%s\t%s\n' "$base" "$head" > "$folder/compare"
   echo "$head" > "$folder/head"
-  for case in "clean|land/x|$clean||0|" \
-    "failed|land/x|$clean|LINUX (1/2)|1|LINUX (1/2) failed" \
-    "conflict|land/x|$conflict||1|conflicts with master" \
-    "older master|master|$base||0|" \
-    "older failed master|master|$base|LINUX (1/2)|1|master has a newer commit" \
-    "newest failed master|master|$head|LINUX (1/2)|0|"; do
-    IFS='|' read -r name ref sha failed expected says <<< "$case"
+  for case in "older master|$base||0|" \
+    "older failed master|$base|LINUX (1/2)|1|master has a newer commit" \
+    "newest failed master|$head|LINUX (1/2)|0|"; do
+    IFS='|' read -r name sha failed expected says <<< "$case"
     printf '%s' "$failed" > "$folder/failed"
     status=0
     printed="$(PATH="$folder/tools:$PATH" FAKE="$folder" GITHUB_REPOSITORY=owner/name GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1 \
-      GITHUB_SHA="$sha" GITHUB_REF="refs/heads/$ref" "$folder/repo/sharp/bin/can-merge" 2>&1)" || status=$?
+      GITHUB_SHA="$sha" GITHUB_REF=refs/heads/master "$folder/repo/sharp/bin/can-merge" 2>&1)" || status=$?
     if [[ $status -ne $expected || $printed != *"$says"* || $(grep -c . <<< "$printed") -gt 1 ]]; then
-      echo "land_run_that_cannot_merge_gives_up_the_mac: the $name run exited $status, not $expected with '$says', and printed: $printed" >&2
+      echo "master_run_with_a_newer_commit_gives_up_the_mac: the $name run exited $status, not $expected with '$says', and printed: $printed" >&2
       return 1
     fi
   done
@@ -556,7 +590,7 @@ release_takes_its_run_as_input() {
 # that commit out runs in a checkout of master's tip, with a gh that answers from a fixture origin whose master is one
 # commit past the released one and whose production is one before it. It takes that commit and production itself, so a
 # later run finishes a release, and refuses a commit before production, one not on master, a run that failed, and a
-# land run.
+# run of master.
 release_takes_its_runs_commit() {
   local folder="$TMPDIR/release-commit" origin seed older held released newest side case run commit branch
   mkdir -p "$folder/bin" "$folder/runs"
@@ -572,9 +606,9 @@ release_takes_its_runs_commit() {
   git -C "$seed" switch -q --detach "$held"
   git -C "$seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m side
   side="$(git -C "$seed" rev-parse HEAD)"
-  git -C "$seed" push -q "$origin" HEAD:refs/heads/land/side
+  git -C "$seed" push -q "$origin" HEAD:refs/heads/side/x
   for run in "1 success master $released" "2 success master $held" "3 success master $older" "4 success master $side" \
-    "5 failure master $released" "6 success master $released" "7 success land/th_check $released"; do
+    "5 failure master $released" "6 success master $released" "7 success side/th_check $released"; do
     read -r run case branch commit <<< "$run"
     printf '{"path":".github/workflows/sharp.yml","event":"push","conclusion":"%s","head_branch":"%s","head_sha":"%s"}\n' \
       "$case" "$branch" "$commit" > "$folder/runs/$run"
@@ -628,7 +662,7 @@ release_takes_its_runs_commit() {
   fi
 }
 # sharp/bin/release on a fixture origin, with a gh that records the workflow it starts: a passed run of master gets its
-# release branch and one start, also the second time, and a failed run, a land run or a commit off master gets neither.
+# release branch and one start, also the second time, and a failed run, a run of master or a commit off master gets neither.
 release_starts_on_a_branch_at_its_commit() {
   local folder="$TMPDIR/release-start" origin seed released side case run commit conclusion branch
   mkdir -p "$folder/bin" "$folder/runs"
@@ -640,9 +674,9 @@ release_starts_on_a_branch_at_its_commit() {
   released="$(git -C "$seed" rev-parse HEAD)"
   git -C "$seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m side
   side="$(git -C "$seed" rev-parse HEAD)"
-  git -C "$seed" push -q "$origin" "$released:refs/heads/master" "$side:refs/heads/land/side"
+  git -C "$seed" push -q "$origin" "$released:refs/heads/master" "$side:refs/heads/side/x"
   for case in "1 success master $released" "2 failure master $released" "3 success master $side" \
-    "4 success land/th_check $released"; do
+    "4 success side/th_check $released"; do
     read -r run conclusion branch commit <<< "$case"
     printf '{"path":".github/workflows/sharp.yml","event":"push","conclusion":"%s","head_branch":"%s","head_sha":"%s"}\n' \
       "$conclusion" "$branch" "$commit" > "$folder/runs/$run"
@@ -977,7 +1011,7 @@ release_ships_one_sharp() {
     fi
   done
 }
-# The image's engine stage strips each executable it copies into /usr/local but bin/sharp, which the land run's jobs strip once
+# The image's engine stage strips each executable it copies into /usr/local but bin/sharp, which the run of master's jobs strip once
 # before the image and the release's archive both take it, and libexec/sharp/php-http, which the archive's job builds, so the
 # two hold the same bytes (#2825).
 image_leaves_sharp_as_given() {
@@ -1008,7 +1042,7 @@ image_leaves_sharp_as_given() {
     return 1
   fi
   if [[ $(< "$folder/usr/local/bin/sharp") != 'the tested sharp' ]]; then
-    echo "runtime.Dockerfile's engine stage changed the sharp the land run's jobs strip, so the image's and the archive's differ." >&2
+    echo "runtime.Dockerfile's engine stage changed the sharp the run of master's jobs strip, so the image's and the archive's differ." >&2
     return 1
   fi
   if [[ $(< "$folder/usr/local/libexec/sharp/php-http") != 'the archive php-http' ]]; then
@@ -1021,8 +1055,64 @@ image_leaves_sharp_as_given() {
     return 1
   fi
 }
-# sharp/bin/version gives a commit with a Version trailer that version, and counts one patch for each merge after it, or
-# the next minor for a merge whose title has `!` before its colon, and nothing for a commit pushed straight to master.
+# The runtime and -dev images start from runtime-base, which holds the runtime libraries alone: no stage they descend from
+# installs a compiler, the parser generator or the kernel headers that Debian's libc-dev pulls in, so Trivy has no
+# CVE of a build package to fail the images on, and none ships to a user.
+runtime_images_hold_no_build_toolchain() {
+  local stage found
+  for stage in runner dev; do
+    found="$(awk -v target="$stage" '
+      /^FROM / {
+        name = ""
+        for (i = 2; i < NF; i++) if (toupper($i) == "AS") name = $(i + 1)
+        current = name
+        if (name != "") parents[name] = $2
+        next
+      }
+      /^[[:space:]]*#/ { next }
+      current != "" { body[current] = body[current] "\n" $0 }
+      END {
+        for (name = target; name in parents && ++steps < 50; name = parents[name]) {
+          if (body[name] ~ /PHPIZE_DEPS|bison|gcc|g\+\+|libc-dev|dpkg-dev/) print name
+        }
+      }
+    ' "$root/sharp/docker/runtime/runtime.Dockerfile")"
+    if [[ -n $found ]]; then
+      echo "runtime.Dockerfile's $stage image descends from a stage that installs a build toolchain: $(echo "$found" | tr '\n' ' ')" >&2
+      echo "Install it in a build-base stage that only the engine, source and extension stages start from." >&2
+      return 1
+    fi
+  done
+}
+# image.yml keys the pushed base image on what its apt run reads: the Dockerfile, the engine's version, the platform and
+# the Debian archive's two InRelease files, so Debian's next security release gives the next run a new image, where the
+# key of the Dockerfile's text alone left a cached base on the packages of the day it was built.
+base_image_key_follows_the_debian_archive() {
+  local folder="$TMPDIR/base-image-key" key
+  mkdir -p "$folder"
+  printf 'trixie, as of one day\n' > "$folder/trixie"
+  printf 'trixie-security, as of one day\n' > "$folder/security"
+  key="$("$root/sharp/bin/base-image-key" linux/amd64 8.5.1 "$folder/trixie" "$folder/security")" || {
+    echo "sharp/bin/base-image-key failed on a platform, an engine version and the two InRelease files." >&2
+    return 1
+  }
+  if [[ $key != "$("$root/sharp/bin/base-image-key" linux/amd64 8.5.1 "$folder/trixie" "$folder/security")" ]]; then
+    echo "sharp/bin/base-image-key gave two keys for the same inputs." >&2
+    return 1
+  fi
+  printf 'trixie, as of the next day\n' > "$folder/trixie-next"
+  if [[ $key == "$("$root/sharp/bin/base-image-key" linux/amd64 8.5.1 "$folder/trixie-next" "$folder/security")" ]]; then
+    echo "sharp/bin/base-image-key gave the same key after trixie/InRelease changed." >&2
+    return 1
+  fi
+  printf 'trixie-security, as of the next day\n' > "$folder/security-next"
+  if [[ $key == "$("$root/sharp/bin/base-image-key" linux/amd64 8.5.1 "$folder/trixie" "$folder/security-next")" ]]; then
+    echo "sharp/bin/base-image-key gave the same key after trixie-security/InRelease changed." >&2
+    return 1
+  fi
+}
+# sharp/bin/version gives a commit with a Version trailer that version, and counts one patch for each commit after it on
+# master's line, or the next minor for a commit whose title has `!` before its colon.
 # A repository with no trailer counts from the newest public release, the tag at origin's production branch, not a newer
 # tag no release published, and a depth-1 clone, as a CI checkout of master is, fetches the history since it (#2649,
 # #2861).
@@ -1038,29 +1128,25 @@ versions_follow_history() {
   fixture_git "$repository" branch production
   for case in "fix: a|0.1.5" "feat!: b|0.2.0" "fix: c|0.2.1"; do
     IFS='|' read -r title expected <<< "$case"
-    fixture_git "$repository" switch -q -c work
-    fixture_git "$repository" commit -q --allow-empty -m "chore: work"
-    fixture_git "$repository" switch -q master
-    fixture_git "$repository" merge -q --no-ff work -m "$title"
-    fixture_git "$repository" branch -q -D work
+    fixture_git "$repository" commit -q --allow-empty -m "$title"
     printed=$(cd "$repository" && sharp/bin/version HEAD)
     if [[ $printed != "$expected" ]]; then
-      echo "sharp/bin/version printed '$printed' for the merge '$title', not $expected." >&2
+      echo "sharp/bin/version printed '$printed' for the commit '$title', not $expected." >&2
       return 1
     fi
   done
-  fixture_git "$repository" commit -q --allow-empty -m "chore: straight to master"
+  fixture_git "$repository" commit -q --allow-empty -m "chore: another"
   printed=$(cd "$repository" && sharp/bin/version HEAD)
-  if [[ $printed != 0.2.1 ]]; then
-    echo "sharp/bin/version printed '$printed' for a commit pushed straight to master, not 0.2.1." >&2
+  if [[ $printed != 0.2.2 ]]; then
+    echo "sharp/bin/version printed '$printed' for one more commit, not 0.2.2." >&2
     return 1
   fi
   fixture_git "$repository" tag v0.9.0
   git clone -q --bare "$repository" "$origin"
   git clone -q --depth 1 "file://$origin" "$folder/shallow"
   printed=$(cd "$folder/shallow" && sharp/bin/version HEAD 2>&1)
-  if [[ $printed != 0.2.1 ]]; then
-    echo "sharp/bin/version printed '$printed' in a depth-1 clone, not 0.2.1." >&2
+  if [[ $printed != 0.2.2 ]]; then
+    echo "sharp/bin/version printed '$printed' in a depth-1 clone, not 0.2.2." >&2
     return 1
   fi
   git init -q -b master "$bare"
@@ -1071,8 +1157,8 @@ versions_follow_history() {
   fixture_git "$bare" tag v0.9.0
   git -C "$bare" remote add origin .
   printed=$(cd "$bare" && "$root/sharp/bin/version" HEAD)
-  if [[ $printed != 0.1.4 ]]; then
-    echo "sharp/bin/version printed '$printed' with no trailer in history, not the newest public release 0.1.4." >&2
+  if [[ $printed != 0.1.5 ]]; then
+    echo "sharp/bin/version printed '$printed' with no trailer in history, not one patch after the newest public release 0.1.4." >&2
     return 1
   fi
   fixture_git "$bare" tag -d v0.1.4 > /dev/null
@@ -1087,7 +1173,7 @@ fixture_git() {
   git -C "$tree" -c user.name=check -c user.email=check@example.com "$@"
 }
 # build-mago publishes a package with gh release create through sharp/bin/network, so one HTTP 500 from GitHub, as run
-# 49641575027's BUILD_MAGO_ENGINE got, doesn't end the job (#2884). gh makes a draft first when the create names a file,
+# 49641575027's BUILD_ENGINE got, doesn't end the job (#2884). gh makes a draft first when the create names a file,
 # uploads the file and publishes the draft, so a create that fails leaves the draft beside the published release or alone:
 # draft 483857947 stood beside the published release of the same package at 20:43Z. publish_package makes no draft: it
 # creates the release with no file, which publishes it at once, then uploads the file with --clobber, so a retry after a
@@ -1203,7 +1289,7 @@ network_retries() {
     echo "sharp/bin/network exited $status after $(< "$tries") tries of a download a 503 failed 3 times, not 0 after 4." >&2
     return 1
   fi
-  # GitHub answers a request over its rate limit with 403 or 429, as PR 2148's BUILD_MAGO_ENGINE lookup of a prebuilt
+  # GitHub answers a request over its rate limit with 403 or 429, as PR 2148's BUILD_ENGINE lookup of a prebuilt
   # package got on run 48018503662.
   for error in 'curl: (22) The requested URL returned error: 403' 'curl: (22) The requested URL returned error: 429'; do
     echo 0 > "$tries"
@@ -1354,7 +1440,7 @@ jobs_suit_the_machine() {
     return 1
   fi
 }
-# A docker run of an image the runner doesn't hold pulls it once, with no retry: land run 50579642509's ARCHIVE
+# A docker run of an image the runner doesn't hold pulls it once, with no retry: run of master 50579642509's ARCHIVE
 # (aarch64) failed on "context deadline exceeded" at ghcr.io's token endpoint, exit 125, and the run was cancelled
 # the run. So each docker run of a remote image, a registry name or a variable that holds one, has a sharp/bin/network
 # docker pull of the same image earlier in its job, or its composite action, which finds the image local when the run
@@ -1820,71 +1906,6 @@ relocation() {
     return 1
   fi
 }
-# A pull request gets the baseline run's sharp and a checkout of the baseline commit beside its speed.json (#2329, #2386,
-# #2403). The folder under
-# sharp/bin/fixtures/speed-baseline holds what speed_baseline asks gh for: the merge base with master (`merge-base`), that
-# commit and the ones before it (`commits`), the green sharp.yml push run of a commit (`runs-<commit>`), and the speed
-# artifact of a run (`artifacts-<run>`), and its `tree` folder is the checkout of the baseline commit. The merge base has
-# a run that kept no artifact, so the baseline is its parent's. A gh on the PATH answers each call from them, fails a
-# call it has no answer to, and writes a downloaded artifact as a file of its name, and a git there fetches nothing and
-# adds `tree` as the worktree.
-speed_baseline_downloads_the_baseline_sharp() {
-  local folder printed
-  mkdir -p "$TMPDIR/speed-baseline-bin"
-  cat > "$TMPDIR/speed-baseline-bin/gh" <<'GH'
-#!/usr/bin/env bash
-case "$1 $2" in
-  "run download")
-    shift 3
-    while [[ $# -gt 0 ]]; do
-      case "$1" in
-        --name) name=$2; shift 2 ;;
-        --dir) dir=$2; shift 2 ;;
-        *) shift ;;
-      esac
-    done
-    mkdir -p "$dir"
-    echo "$name" > "$dir/$name"
-    ;;
-  api\ repos*)
-    query=${2#*/\{repo\}/}
-    case "$query" in
-      compare/master...*) cat "$SPEED_BASELINE_FIXTURE/merge-base" ;;
-      compare/3333333333333333333333333333333333333333...*) echo 'Speed rise: edit, wanted' ;;
-      commits\?sha=*) cat "$SPEED_BASELINE_FIXTURE/commits" ;;
-      actions/runs\?head_sha=*)
-        commit=${query#*head_sha=}
-        cat "$SPEED_BASELINE_FIXTURE/runs-${commit%%&*}"
-        ;;
-      actions/runs/*/artifacts*)
-        run=${query#actions/runs/}
-        cat "$SPEED_BASELINE_FIXTURE/artifacts-${run%%/*}"
-        ;;
-    esac
-    ;;
-esac
-GH
-  chmod +x "$TMPDIR/speed-baseline-bin/gh"
-  cat > "$TMPDIR/speed-baseline-bin/git" <<'GIT'
-#!/usr/bin/env bash
-case "$1" in
-  fetch) ;;
-  worktree) cp -R "$SPEED_BASELINE_FIXTURE/tree" "${@: -2:1}" ;;
-  *) exec /usr/bin/git "$@" ;;
-esac
-GIT
-  chmod +x "$TMPDIR/speed-baseline-bin/git"
-  folder="$TMPDIR/speed-baseline-folder"
-  mkdir -p "$folder"
-  printed="$(PATH="$TMPDIR/speed-baseline-bin:$PATH" SPEED_BASELINE_FIXTURE="$root/sharp/bin/fixtures/speed-baseline" \
-    "$root/sharp/bin/check" --speed-baseline "$folder" 2222222222222222222222222222222222222222 2>&1)" || true
-  if [[ ! -e $folder/speed || ! -e $folder/sharp-Linux || ! -e $folder/tree/benchmark/speed.php ]] \
-    || ! grep -qx 'Speed rise: edit, wanted' "$folder/messages"; then
-    echo "speed_baseline_downloads_the_baseline_sharp: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline, left '$(cd "$folder" && echo *)' in its folder, where messages, speed, sharp-Linux and tree belong, and printed:" >&2
-    echo "$printed" >&2
-    return 1
-  fi
-}
 # A copy of the build scripts in $1, with a cargo that stages one unit, serde, and writes the staging folder it built it in
 # into the unit's files, as the folder of a build script's output is in the files of a crate that includes what it wrote.
 fake_build_mago() {
@@ -2076,122 +2097,6 @@ text_order_fails_on_a_symbol_the_binary_lacks() {
     return 1
   fi
 }
-# speed.php's --project edits the file --edit names and nothing else, so a run without it stops before measuring (#2852).
-speed_project_needs_edit() {
-  local folder="$TMPDIR/speed-project-needs-edit" printed status=0
-  mkdir -p "$folder/project"
-  printed="$(php "$root/benchmark/speed.php" /bin/sh --project "$folder/project" 2>&1)" || status=$?
-  if [[ $status != 2 || $printed != "--project needs --edit <path>, the file each round edits" ]]; then
-    echo "speed_project_needs_edit: benchmark/speed.php --project without --edit exited $status and printed:" >&2
-    echo "$printed" >&2
-    return 1
-  fi
-}
-# The SPEED job fails a rise past its failing bar, so it never reaches master unseen, and passes one below it, or one its
-# commit's message names as wanted, but never a law that is no longer proven (th_sf53fzfxu3e5). A stub sharp logs one law
-# with the heartbeats and the ending each case names.
-speed_fails_a_rise() {
-  local folder="$TMPDIR/speed-fails-a-rise"
-  rm -rf "$folder"
-  mkdir -p "$folder/project" "$folder/bin"
-  echo '{}' > "$folder/project/composer.json"
-  echo '{}' > "$folder/project/composer.lock"
-  touch "$folder/project/a"
-  printf '#!/bin/sh\n' > "$folder/bin/composer"
-  # shellcheck disable=SC2016 # The script is the stub's, whose $ the shell must not expand.
-  printf '#!/bin/sh\ncase "$*" in\n*--version) echo "sharp 1.2.3" ;;\n*build) echo "The law App.Money.sum ended $ENDED after 0.1 s and $HEARTBEATS thousand heartbeats of the provers'\'' time." >&2 ;;\nesac\n' \
-    > "$folder/sharp"
-  chmod +x "$folder/bin/composer" "$folder/sharp"
-  echo '{"laws": {"App.Money.sum": {"proved": true, "heartbeats": 10000}}, "corpus_heartbeats": 10000, "instructions": []}' \
-    > "$folder/baseline.json"
-  echo 'refactor: sum money' > "$folder/plain"
-  printf 'feat: sum money\n\nSpeed rise: App.Money.sum, it now proves overflow\nSpeed rise: corpus_heartbeats, the same law\n' \
-    > "$folder/wanted"
-  # Exits with speed.php's status when the law logs $1 heartbeats and ends $2, under the commit messages $3.
-  judged() {
-    PATH="$folder/bin:$PATH" HEARTBEATS="$1" ENDED="$2" php "$root/benchmark/speed.php" "$folder/sharp" \
-      --project "$folder/project" --edit a --scenarios feedback --baseline "$folder/baseline.json" \
-      --messages "$folder/$3" > "$folder/printed" 2>&1
-  }
-  local heartbeats ended messages expected line status
-  while IFS='|' read -r heartbeats ended messages expected line; do
-    status=0
-    judged "$heartbeats" "$ended" "$messages" || status=$?
-    if [[ $status != "$expected" ]] || ! grep -qF -- "$line" "$folder/printed"; then
-      echo "speed_fails_a_rise: a law of $heartbeats heartbeats that ended $ended, under the $messages message, exited $status, where $expected and '$line' belong, and printed:" >&2
-      cat "$folder/printed" >&2
-      return 1
-    fi
-  done <<'CASES'
-18000|proved|plain|1|Speed rise: App.Money.sum, <why>
-10050|proved|plain|0|App.Money.sum counts 10,050 thousand heartbeats
-18000|proved|wanted|0|Wanted: it now proves overflow
-18000|refused|wanted|1|is no longer proven
-CASES
-}
-# speed.php keeps one prepared copy of a project for each build it measures. After it prepares one, it keeps the two
-# others used last, and deletes each older one no run holds (th_tisoa3e3yeed). Four stub builds prepare four copies of a
-# small project, then a run that stops in its compile holds the oldest left while two more builds prepare theirs.
-speed_deletes_old_copies() {
-  local folder="$TMPDIR/speed-old-copies" build copies=() held left
-  rm -rf "$folder"
-  mkdir -p "$folder/project" "$folder/bin"
-  echo '{}' > "$folder/project/composer.json"
-  echo '{}' > "$folder/project/composer.lock"
-  printf '#!/bin/sh\n' > "$folder/bin/composer"
-  chmod +x "$folder/bin/composer"
-  # A stub build is a sharp that formats nothing and logs no law, so each run stops once its cold compile ends, after it
-  # prepared its copy. While $folder/hold exists, the compile says so and stops until a line arrives on $folder/go.
-  for build in 1 2 3 4 5 6; do
-    # shellcheck disable=SC2016 # The script is the stub's, whose $ the shell must not expand.
-    printf '#!/bin/sh\n# build %s\ncase "$*" in\n*--version) echo "sharp 1.2.3" ;;\n*build) if [ -e %s/hold ]; then rm %s/hold; echo > %s/holding; read -r line < %s/go; fi ;;\nesac\n' \
-      "$build" "$folder" "$folder" "$folder" "$folder" > "$folder/sharp-$build"
-    chmod +x "$folder/sharp-$build"
-  done
-  measure() {
-    PATH="$folder/bin:$PATH" php "$root/benchmark/speed.php" "$folder/sharp-$1" --project "$folder/project" --edit a \
-      > "$folder/printed-$1" 2>&1 || true
-  }
-  # The copy build $1 prepared.
-  copy_of() {
-    sed -n "s|^prepared copy \(project-prepared-[0-9a-f]*\).*|$folder/\1|p" "$folder/printed-$1"
-  }
-  # Gives each copy's lock the last use its build had, so builds a second apart in name are an hour apart in use.
-  used_at() {
-    touch -t "20200101$(printf '%02d' "$1")00" "${copies[$1]}.lock"
-  }
-  for build in 1 2 3 4; do
-    measure "$build"
-    copies[build]="$(copy_of "$build")"
-    used_at "$build"
-  done
-  left="$(find "$folder" -maxdepth 1 -type d -name 'project-prepared-????????????' | wc -l)"
-  if ((left != 3)) || [[ -e ${copies[1]} || -e ${copies[1]}.steps ]]; then
-    echo "speed_deletes_old_copies: four builds left $left prepared copies, and the oldest or its steps may be one:" >&2
-    cat "$folder/printed-4" >&2
-    return 1
-  fi
-  mkfifo "$folder/holding" "$folder/go"
-  touch "$folder/hold"
-  measure 2 &
-  held=$!
-  # The held run writes a line to holding once it holds its copy and reaches its compile.
-  timeout 60 head -n 1 "$folder/holding" > /dev/null
-  used_at 2
-  for build in 5 6; do
-    measure "$build"
-    copies[build]="$(copy_of "$build")"
-    used_at "$build"
-  done
-  echo > "$folder/go"
-  wait "$held"
-  if [[ ! -d ${copies[2]} || -e ${copies[3]} ]]; then
-    echo "speed_deletes_old_copies: the copy a run held should be there, and the older free one gone:" >&2
-    ls -a "$folder" >&2
-    cat "$folder/printed-6" >&2
-    return 1
-  fi
-}
 # No script runs the Linux image by the bare name php-sharp-linux: sharp/docker/run tags each tree's image by its hash
 # alone, so a run by the bare name would use the image of whichever tree left it.
 bare_image_name() {
@@ -2209,9 +2114,6 @@ gate_workflows() {
   step unpinned
   step syntax_frontend
   step lint_workflows
-  step speed_project_needs_edit
-  step speed_deletes_old_copies
-  step speed_fails_a_rise
   step sparse_checkouts_suit_their_mode
   step release_takes_its_run_as_input
   step release_takes_its_runs_commit
@@ -2222,9 +2124,11 @@ gate_workflows() {
   step workflow_steps_run_scripts_from_the_root
   step checkouts_retry_once
   step release_ships_one_sharp
-  step land_run_that_cannot_merge_gives_up_the_mac
+  step master_run_with_a_newer_commit_gives_up_the_mac
   step run_waits_for_a_mac_behind_older_runs
   step image_leaves_sharp_as_given
+  step runtime_images_hold_no_build_toolchain
+  step base_image_key_follows_the_debian_archive
   step versions_follow_history
   step network_retries
   step artifact_uploads_retry
@@ -2244,13 +2148,26 @@ gate_workflows() {
   step ci_cost_landed_history_passes
   step ci_cost_landed_rise_names_commits
   step ci_cost_landed_leaves_out_package_builds
-  step speed_baseline_downloads_the_baseline_sharp
   step relocation
   step build_mago_keeps_one_crates_package
   step build_mago_holds_one_copy_of_a_unit
   step text_order_fails_on_a_symbol_the_binary_lacks
   step order_lists_name_no_numbered_symbol
   step bare_image_name
+  step advisories_fail_only_on_what_a_commit_adds
+  step pre_land_refuses_unformatted_rust
+  step submit_refuses_a_commit_with_no_note
+  step submit_refuses_an_unpublished_image
+  step submit_refuses_what_spec_guard_refuses
+  step submit_pushes_one_commit_on_master
+  step submit_that_lost_the_push_leaves_the_branch
+  step submit_names_a_failed_run_of_master
+  step submit_reads_its_own_threads_note
+  step submit_takes_a_branch_only_on_a_master_it_checked
+  step pre_land_notes_only_the_commit_it_checked
+  step pre_land_refuses_unformatted_sharp
+  step pre_land_formats_with_the_branch_formatter_once_it_differs
+  step pre_land_goes_on_after_a_stopped_run
 }
 
 # Every test sharp/baseline/seconds lists exists, since a renamed test's new name weighs 1 s in sharp/bin/test's slices
@@ -2311,7 +2228,7 @@ gate_spec_guard() {
   fi
 }
 
-# MAGO_CHECKS, on this machine with the toolchain sharp/mago/Cargo.toml's rust-version names, as CI runs them on the
+# SHARP_CHECKS, on this machine with the toolchain sharp/mago/Cargo.toml's rust-version names, as CI runs them on the
 # runner, then the Linux or macOS sharp in the release profile, which plain-php runs.
 # The bridge's normal dependency tree is what php links, so a notify line in it means php would link a file watcher. A
 # notify a dev-dependency's build script reaches, as mago-prelude's, links into no php (#1555).
@@ -2369,27 +2286,11 @@ misspellings() {
   local typos
   typos="$(command -v typos || echo "${CARGO_HOME:-$HOME/.cargo}/bin/typos")"
   if [[ ! -x $typos ]]; then
-    echo "MAGO_CHECKS searches for misspellings with typos. Install it with: cargo install --locked typos-cli" >&2
+    echo "SHARP_CHECKS searches for misspellings with typos. Install it with: cargo install --locked typos-cli" >&2
     return 1
   fi
   "$typos"
   (cd "$root/sapi/http" && "$typos")
-}
-# No crate either Cargo.lock pins has a RustSec vulnerability, unsound or yanked advisory: cargo deny checks each against
-# the advisory database, by the deny.toml beside it, which allows no advisory by its id. sharp's downloads and
-# self-update ran over rustls 0.23.44, which had five, among them a TLS 1.3 handshake bug (#786). An unmaintained
-# advisory names no defect and no fixed version, so it prints as a warning and passes. cargo deny finds the folder cargo
-# keeps installed tools in as typos does.
-advisories() {
-  local deny lock
-  deny="$(command -v cargo-deny || echo "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-deny")"
-  if [[ ! -x $deny ]]; then
-    echo "MAGO_CHECKS checks the lockfiles for advisories with cargo-deny 0.20.2. Install its release binary, or: cargo install --locked cargo-deny@0.20.2" >&2
-    return 1
-  fi
-  for lock in sharp/mago ext/sharp sapi/http; do
-    "$deny" deny --manifest-path "$root/$lock/Cargo.toml" --log-level warn check --warn unmaintained advisories
-  done
 }
 # cargo-hakari's workspace-hack crate builds each shared crate with the features the whole workspace builds it with, so a
 # check, test or clippy of one package builds the copies the workspace's build holds, where -p mago-orchestrator
@@ -2400,7 +2301,7 @@ workspace_hack() {
   local hakari
   hakari="$(command -v cargo-hakari || echo "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-hakari")"
   if [[ ! -x $hakari ]]; then
-    echo "MAGO_CHECKS keeps the workspace-hack crate current with cargo-hakari 0.9.39. Install its release binary, or: cargo install --locked cargo-hakari@0.9.39" >&2
+    echo "SHARP_CHECKS keeps the workspace-hack crate current with cargo-hakari 0.9.39. Install its release binary, or: cargo install --locked cargo-hakari@0.9.39" >&2
     return 1
   fi
   if ! rustup run "$rust" "$hakari" hakari generate --diff || ! rustup run "$rust" "$hakari" hakari manage-deps --dry-run; then
@@ -2408,10 +2309,10 @@ workspace_hack() {
     return 1
   fi
 }
-# The fixtures of sharp/bin/land: a clone with the repository's sharp/bin and toolchain pin, a one-crate sharp/mago and a
+# The fixtures of sharp/bin/submit: a clone with the repository's sharp/bin and toolchain pin, a one-crate sharp/mago and a
 # bare origin that holds master, and a gh that answers the version and no run of the commit a land pushes. Every commit
 # of the origin's master passed its run, unless a test writes bin/passed.
-land_fixture() {
+submit_fixture() {
   local folder=$1
   mkdir -p "$folder/bin"
   git init -q --bare "$folder/origin.git"
@@ -2443,9 +2344,6 @@ land_fixture() {
     '    if [ -f "$bin/passed" ]; then cat "$bin/passed"; else git --git-dir "$bin/../origin.git" rev-list master; fi ;;' \
     '  *runs?branch=master*) [ ! -f "$bin/failed" ] || cat "$bin/failed" ;;' \
     '  */jobs*) [ ! -f "$bin/jobs" ] || cat "$bin/jobs" ;;' \
-    '  *actions/runs*) [ ! -f "$bin/replaced" ] || cat "$bin/replaced" ;;' \
-    '  *head_sha=*) [ ! -f "$bin/runs" ] || cat "$bin/runs" ;;' \
-    '  *cancel*) ;;' \
     '  *) printf "v0.1.0\\n" ;;' 'esac' > "$folder/bin/gh"
   printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/curl.log"\nbin=$(cd "$(dirname "$0")" && pwd)\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2 ;; https:*) url=$1 ;; esac; shift; done\ncase $url in\n  https://ghcr.io/token*) jq -nc "{token:1}" ;;\n  https://ghcr.io/v2/*) name=${url#*/v2/heyjordanparker/}; if grep -qx "${name%%%%/*}" "$bin/unpublished" 2> /dev/null; then printf 404; else printf 200; fi ;;\n  */releases/latest) printf "https://github.com/heyJordanParker/php-sharp/releases/tag/v0.1.0" ;;\n  *)\n    dir=$(dirname "$out")\n    name=$(basename "$out" .tar.gz)\n    mkdir -p "$dir/$name/bin"\n    cp "$bin/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$out" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\nesac\n' > "$folder/bin/curl"
   chmod +x "$folder/bin/gh" "$folder/bin/curl"
@@ -2466,93 +2364,100 @@ pre_land_in() {
     gate_pre_land 2>&1
   )
 }
-land_in() {
+submit_in() {
   local folder=$1 thread=$2 title=$3
+  git -C "$folder/tree" ls-remote origin refs/heads/master | cut -f1 > "$folder/master-before"
   (cd "$folder/tree" && PATH="$folder/bin:$PATH" GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@example.com \
-    GIT_COMMITTER_NAME=check GIT_COMMITTER_EMAIL=check@example.com sharp/bin/land "$thread" "$title" 2>&1)
+    GIT_COMMITTER_NAME=check GIT_COMMITTER_EMAIL=check@example.com sharp/bin/submit "$thread" "$title" 2>&1)
 }
-# The branches of <thread> on the fixture's origin, one `<commit> <ref>` line each.
-land_branches() {
-  git -C "$1/tree" ls-remote --heads origin "refs/heads/land/$2" "refs/heads/land/$2-*"
+# Commits <file> on the fixture's current branch, with <message> and any further arguments to git commit.
+fixture_commit() {
+  local folder=$1 file=$2
+  shift 2
+  echo "$file" > "$folder/tree/$file"
+  git -C "$folder/tree" add "$file"
+  git -C "$folder/tree" commit -q "$@"
 }
-delete_land_branches() {
-  local ref
-  while read -r _ ref; do
-    git -C "$1/tree" push -q origin --delete "$ref"
-  done < <(land_branches "$1" "$2")
+# sharp/bin/submit squashes the thread's commits into one on master's tip, titled with the thread and ending in its
+# Refs line with the commits' own bodies above it, and moves master to it by a fast-forward, with no merge commit. The
+# branch stays as the builder left it.
+submit_pushes_one_commit_on_master() {
+  local folder="$TMPDIR/submit-one" printed title="chore: the builder's change" before head
+  submit_fixture "$folder"
+  before=$(git -C "$folder/tree" rev-parse HEAD)
+  fixture_commit "$folder" one -m "chore: one" -m "Why one."
+  fixture_commit "$folder" two -m "chore: two" -m "Why two." -m "Refs mine"
+  note_passed "$folder" mine
+  head=$(git -C "$folder/tree" rev-parse HEAD)
+  if ! printed=$(submit_in "$folder" mine "$title"); then
+    echo "sharp/bin/submit refused the thread: $printed" >&2
+    return 1
+  fi
+  git -C "$folder/tree" fetch -q origin master
+  if [[ $(git -C "$folder/tree" rev-parse origin/master^) != "$before" ||
+    $(git -C "$folder/tree" rev-parse 'origin/master^{tree}') != $(git -C "$folder/tree" rev-parse 'HEAD^{tree}') ||
+    $(git -C "$folder/tree" log -1 --format=%B origin/master) != "$title"$'\n\n'"Why one."$'\n\n'"Why two."$'\n\n'"Refs mine" ]]; then
+    echo "sharp/bin/submit didn't put the thread on master as one commit with its title:" >&2
+    git -C "$folder/tree" log --format='%h %P %s%n%b' "$before..origin/master" >&2
+    return 1
+  fi
+  if [[ $(git -C "$folder/tree" rev-parse HEAD) != "$head" || $(git -C "$folder/tree" rev-parse --abbrev-ref HEAD) == HEAD ]]; then
+    echo "sharp/bin/submit left the tree somewhere else than on the branch it started from." >&2
+    return 1
+  fi
 }
-# A sharp/bin/land that ends before or after any of its pushes leaves the thread's last checked commit or its new one on
-# the remote, and the next sharp/bin/land pushes the new one with no second pre-land check. A git ahead of the real one
-# on PATH ends the land where LAND_ENDS_AT says.
-land_ended_at_a_push_lands_on_the_next_run() {
-  local folder printed end old new held git failed=0
+# A push master refused, because another builder's push came first, ends the submit with the branch where it was, and
+# names the rebase that the new master needs, which is submitted once it passed pre-land.
+submit_that_lost_the_push_leaves_the_branch() {
+  local folder="$TMPDIR/submit-lost" printed git head
   git=$(command -v git)
-  for end in before:1 after:1 before:2 after:2; do
-    folder="$TMPDIR/land-ends-${end/:/-}"
-    land_fixture "$folder"
-    echo one > "$folder/tree/one"
-    git -C "$folder/tree" add one
-    git -C "$folder/tree" commit -q -m "chore: one"
-    note_passed "$folder" mine
-    land_in "$folder" mine "chore: one" > /dev/null || return 1
-    old=$(git -C "$folder/tree" rev-parse HEAD)
-    git -C "$folder/tree" switch -q -C again origin/master
-    echo two > "$folder/tree/two"
-    git -C "$folder/tree" add two
-    git -C "$folder/tree" commit -q -m "chore: two"
-    note_passed "$folder" mine
-    # shellcheck disable=SC2016 # The program is the wrapper's own, whose variables the shell must not expand.
-    printf '%s\n' '#!/bin/sh' "git=$git" 'folder=$(dirname "$0")' \
-      'if [ "$1" = push ] && [ -n "$LAND_ENDS_AT" ]; then' \
-      '  push=$(($(cat "$folder/pushes" 2> /dev/null || echo 0) + 1))' \
-      '  echo "$push" > "$folder/pushes"' \
-      '  [ "$LAND_ENDS_AT" != "after:$push" ] || "$git" "$@"' \
-      '  case $LAND_ENDS_AT in *:"$push") kill -KILL "$(cat "$folder/land.pid")"; exit 1 ;; esac' \
-      'fi' \
-      'exec "$git" "$@"' > "$folder/bin/git"
-    chmod +x "$folder/bin/git"
-    # shellcheck disable=SC2016 # The inner shell expands its own PID.
-    if printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" LAND_ENDS_AT=$end \
-      bash -c 'echo $$ > "$1"; exec sharp/bin/land mine "chore: two"' _ "$folder/bin/land.pid" 2>&1)"; then
-      echo "sharp/bin/land didn't end at push $end, and printed: $printed" >&2
-      return 1
-    fi
-    new=$(git -C "$folder/tree" rev-parse HEAD)
-    held=$(land_branches "$folder" mine)
-    if [[ $held != *"$old"* && $held != *"$new"* ]]; then
-      echo "A land ended $end left no land branch of the last checked commit or the new one: $held" >&2
-      failed=1
-    fi
-    if ! printed="$(land_in "$folder" mine "chore: two")"; then
-      echo "sharp/bin/land refused the land after one that ended $end: $printed" >&2
-      failed=1
-      continue
-    fi
-    held=$(land_branches "$folder" mine)
-    if [[ $(git -C "$folder/tree" rev-parse HEAD) != "$new" || $held != "$new"$'\t'* || $held == *$'\n'* ]]; then
-      echo "The land after one that ended $end didn't leave one land branch of $new: $held" >&2
-      failed=1
-    elif [[ $printed != *"-f head=land/mine-${new:0:11} -f commit_message='chore: two"* ]]; then
-      echo "sharp/bin/land didn't print the line that merges its branch: $printed" >&2
-      failed=1
-    fi
-  done
-  return "$failed"
+  submit_fixture "$folder"
+  fixture_commit "$folder" one -m "chore: one"
+  note_passed "$folder" mine
+  head=$(git -C "$folder/tree" rev-parse HEAD)
+  git clone -q --branch master "$folder/origin.git" "$folder/other"
+  # shellcheck disable=SC2016 # The program is the wrapper's own, whose variables the shell must not expand.
+  printf '%s\n' '#!/bin/sh' "git=$git" 'folder=$(dirname "$0")/..' \
+    'if [ "$1" = push ] && [ ! -f "$folder/raced" ]; then' \
+    '  : > "$folder/raced"' \
+    '  (cd "$folder/other" && echo theirs > theirs && "$git" add theirs && "$git" -c user.name=check -c user.email=check@example.com commit -q -m "chore: theirs" && "$git" push -q origin master)' \
+    'fi' \
+    'exec "$git" "$@"' > "$folder/bin/git"
+  chmod +x "$folder/bin/git"
+  if printed="$(submit_in "$folder" mine "chore: one")"; then
+    echo "sharp/bin/submit pushed though master moved before its push, and printed: $printed" >&2
+    return 1
+  fi
+  if [[ $(git -C "$folder/tree" rev-parse HEAD) != "$head" || $(git -C "$folder/tree" rev-parse --abbrev-ref HEAD) == HEAD ]]; then
+    echo "sharp/bin/submit left the tree off its branch after a refused push: $printed" >&2
+    return 1
+  fi
+  if [[ $printed != *"git rebase --force-rebase --no-keep-empty origin/master"* ]]; then
+    echo "sharp/bin/submit ended a refused push without saying how to rebase: $printed" >&2
+    return 1
+  fi
+  git -C "$folder/tree" fetch -q origin master
+  git -C "$folder/tree" rebase -q --force-rebase --no-keep-empty origin/master
+  note_passed "$folder" mine
+  if ! printed="$(submit_in "$folder" mine "chore: one")"; then
+    echo "sharp/bin/submit refused the rebased branch: $printed" >&2
+    return 1
+  fi
 }
-# sharp/bin/land names each failed run of master with the line that looks for its thread and the line that files it,
+# sharp/bin/submit names each failed run of master with the line that looks for its thread and the line that files it,
 # which runs as printed, a quote in the workflow's name included, and it still lands.
-land_names_a_failed_run_of_master() {
+submit_names_a_failed_run_of_master() {
   local folder="$TMPDIR/land-failed-run" printed filed url=https://github.com/heyJordanParker/php-sharp/actions/runs/7
-  land_fixture "$folder"
+  submit_fixture "$folder"
   echo one > "$folder/tree/one"
   git -C "$folder/tree" add one
   git -C "$folder/tree" commit -q -m "chore: one"
   note_passed "$folder" mine
   printf '7\tPHP# CI\tworkflow_dispatch\t%s\t%s\n' "$(git -C "$folder/tree" rev-parse origin/master)" "$url" > "$folder/bin/failed"
   echo "ASAN" > "$folder/bin/jobs"
-  printed="$(land_in "$folder" mine "chore: one")" || { echo "sharp/bin/land refused a land beside a failed run: $printed" >&2; return 1; }
+  printed="$(submit_in "$folder" mine "chore: one")" || { echo "sharp/bin/submit refused a land beside a failed run: $printed" >&2; return 1; }
   if [[ $printed != *"master's PHP# CI run failed: $url"* || $printed != *'cmod board read php-sharp --text "7"'* ]]; then
-    echo "sharp/bin/land didn't name the failed run and the line that looks for its thread: $printed" >&2
+    echo "sharp/bin/submit didn't name the failed run and the line that looks for its thread: $printed" >&2
     return 1
   fi
   filed="$(
@@ -2560,25 +2465,7 @@ land_names_a_failed_run_of_master() {
     eval "$(sed -n '/^cmod board tasks create/,/priority=urgent$/p' <<< "$printed")"
   )"
   if [[ $filed != *"Source: $url"* || $filed != *"failed in: ASAN"* || $filed != *"master's PHP# CI run fails"* ]]; then
-    echo "The line sharp/bin/land printed files another thread than the run's: $filed" >&2
-    return 1
-  fi
-}
-# sharp/bin/speed-rises annotates the run with each rise and the lines that file them, and a count with no rise says nothing.
-speed_rises_annotate_the_run() {
-  local folder="$TMPDIR/speed-rises" printed
-  mkdir -p "$folder"
-  echo '{"rises":["The edit retires 2% more."]}' > "$folder/count.json"
-  printed="$(GITHUB_STEP_SUMMARY="$folder/summary" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=o/r \
-    GITHUB_RUN_ID=9 "$root/sharp/bin/speed-rises" "$folder/count.json")" || return 1
-  if [[ $printed != "::warning title=Speed rise::- The edit retires 2%25 more.%0A"* || $printed != *'cmod board read php-sharp --text "9"'* ]]; then
-    echo "sharp/bin/speed-rises annotated the run with another text: $printed" >&2
-    return 1
-  fi
-  echo '{"rises":[]}' > "$folder/count.json"
-  printed="$(GITHUB_STEP_SUMMARY="$folder/summary" "$root/sharp/bin/speed-rises" "$folder/count.json")" || return 1
-  if [[ -n $printed ]]; then
-    echo "sharp/bin/speed-rises annotated a count with no rise: $printed" >&2
+    echo "The line sharp/bin/submit printed files another thread than the run's: $filed" >&2
     return 1
   fi
 }
@@ -2586,11 +2473,11 @@ speed_rises_annotate_the_run() {
 step_noted() {
   git -C "$1/tree" notes --ref=review show HEAD 2> /dev/null | grep -qx "Verified+1: sharp/bin/check pre-land $2"
 }
-# sharp/bin/check pre-land, on a commit whose Rust cargo fmt would change, writes no note for that step, so sharp/bin/land refuses it,
+# sharp/bin/check pre-land, on a commit whose Rust cargo fmt would change, writes no note for that step, so sharp/bin/submit refuses it,
 # and names the command that formats the tree.
 pre_land_refuses_unformatted_rust() {
   local folder="$TMPDIR/land-format" printed
-  land_fixture "$folder"
+  submit_fixture "$folder"
   printf 'pub fn two( ) -> i32 { 2 }\n' >> "$folder/tree/sharp/mago/src/lib.rs"
   git -C "$folder/tree" commit -q -am "chore: an unformatted function"
   printed="$(pre_land_in "$folder")"
@@ -2603,24 +2490,24 @@ pre_land_refuses_unformatted_rust() {
     return 1
   fi
 }
-# sharp/bin/land, on a commit origin/master's sharp/bin/spec refuses, refuses before it pushes, since Spec guard would
-# fail the land run while its other jobs run.
-land_refuses_what_spec_guard_refuses() {
+# sharp/bin/submit, on a commit origin/master's sharp/bin/spec refuses, refuses before it pushes, since Spec guard would
+# fail the run of master while its other jobs run.
+submit_refuses_what_spec_guard_refuses() {
   local folder="$TMPDIR/land-guard" printed
-  land_fixture "$folder"
+  submit_fixture "$folder"
   printf '<?php\necho "refused by the guard: ", $argv[1], PHP_EOL;\nexit(1);\n' > "$folder/tree/sharp/bin/spec"
   git -C "$folder/tree" add sharp/bin/spec
   git -C "$folder/tree" -c user.name=check -c user.email=check@example.com commit -q -m "chore: a guard that refuses"
   git -C "$folder/tree" push -q origin HEAD:refs/heads/master
-  git -C "$folder/tree" commit -q --allow-empty -m "chore: two"
+  fixture_commit "$folder" two -m "chore: two"
   note_passed "$folder" guarded
-  if printed="$(land_in "$folder" guarded "chore: two")"; then
-    echo "sharp/bin/land landed a commit Spec guard refuses, and printed: $printed" >&2
+  if printed="$(submit_in "$folder" guarded "chore: two")"; then
+    echo "sharp/bin/submit landed a commit Spec guard refuses, and printed: $printed" >&2
     return 1
   fi
   not_pushed "$folder" guarded
-  if [[ $printed != *"refused by the guard: --base"*"Spec guard would fail the land run"* ]]; then
-    echo "sharp/bin/land refused a commit Spec guard refuses without the guard's words: $printed" >&2
+  if [[ $printed != *"refused by the guard: --base"*"Spec guard would fail master's run"* ]]; then
+    echo "sharp/bin/submit refused a commit Spec guard refuses without the guard's words: $printed" >&2
     return 1
   fi
 }
@@ -2634,73 +2521,73 @@ passed_note() {
     echo "Verified+1: sharp/bin/check pre-land $name"
   done
 }
-# Writes that note on the fixture's commit, where its land of <thread> reads it.
+# Writes that note on the fixture's commit, where its submit of <thread> reads it.
 note_passed() {
   git -C "$1/tree" notes --ref="$2" add --force --message "$(passed_note)"
 }
-# Fails when the fixture's origin holds a land branch of <thread>.
+# Fails when the fixture's origin master moved during the last submit_in.
 not_pushed() {
-  if [[ -n $(land_branches "$1" "$2") ]]; then
-    echo "sharp/bin/land pushed land/$2, where it should have refused first." >&2
+  if [[ $(git -C "$1/tree" ls-remote origin refs/heads/master | cut -f1) != $(cat "$1/master-before") ]]; then
+    echo "sharp/bin/submit moved master, where it should have refused first." >&2
     return 1
   fi
 }
-# sharp.yml's CHANGES stops at 2 minutes, long before it could build an image ghcr.io lacks, so sharp/bin/land refuses
+# sharp.yml's CHANGES stops at 2 minutes, long before it could build an image ghcr.io lacks, so sharp/bin/submit refuses
 # such a commit, holding no turn, and names the command that publishes its images.
-land_refuses_an_unpublished_image() {
+submit_refuses_an_unpublished_image() {
   local folder="$TMPDIR/land-image" printed commit
-  land_fixture "$folder"
-  git -C "$folder/tree" commit -q --allow-empty -m "chore: one"
+  submit_fixture "$folder"
+  fixture_commit "$folder" one -m "chore: one"
   note_passed "$folder" imaged
   commit="$(git -C "$folder/tree" rev-parse --short=12 HEAD)"
   echo php-sharp-linux-test > "$folder/bin/unpublished"
-  if printed="$(land_in "$folder" imaged "chore: one")"; then
-    echo "sharp/bin/land landed a commit whose test image ghcr.io lacks, and printed: $printed" >&2
+  if printed="$(submit_in "$folder" imaged "chore: one")"; then
+    echo "sharp/bin/submit landed a commit whose test image ghcr.io lacks, and printed: $printed" >&2
     return 1
   fi
   not_pushed "$folder" imaged
   if [[ $printed != *"lacks php-sharp-linux-test:"*"git push origin HEAD:refs/heads/image/$commit && gh workflow run base-images.yml --ref image/$commit"* ]]; then
-    echo "sharp/bin/land refused a missing image without naming the command that publishes it: $printed" >&2
+    echo "sharp/bin/submit refused a missing image without naming the command that publishes it: $printed" >&2
     return 1
   fi
   : > "$folder/bin/unpublished"
-  land_in "$folder" imaged "chore: one"
+  submit_in "$folder" imaged "chore: one" > /dev/null
 }
-# sharp/bin/land takes only a commit that passed sharp/bin/check pre-land, which its note says, since BUILD_LINUX's step
-# that verifies the generated files would fail the land run 15 minutes after its jobs started. A commit with no
-# changelog entry is refused before the note is read, and a branch switched while the land runs stops it before it pushes.
-land_refuses_a_commit_with_no_note() {
+# sharp/bin/submit takes only a commit that passed sharp/bin/check pre-land, which its note says, since BUILD_LINUX's step
+# that verifies the generated files would fail the run of master 15 minutes after its jobs started. A commit with no
+# changelog entry is refused before the note is read, and a branch switched while the run of masters stops it before it pushes.
+submit_refuses_a_commit_with_no_note() {
   local folder="$TMPDIR/land-note" printed
-  land_fixture "$folder"
+  submit_fixture "$folder"
   git -C "$folder/tree" commit -q --allow-empty -m "chore: noted"
   note_passed "$folder" unnoted
   git -C "$folder/tree" commit -q --allow-empty -m "chore: after the note"
-  if printed="$(land_in "$folder" unnoted "chore: two")"; then
-    echo "sharp/bin/land landed a commit with no note, only an earlier one, and printed: $printed" >&2
+  if printed="$(submit_in "$folder" unnoted "chore: two")"; then
+    echo "sharp/bin/submit landed a commit with no note, only an earlier one, and printed: $printed" >&2
     return 1
   fi
   not_pushed "$folder" unnoted
   if [[ $printed != *"has no passed pre-land check for order_lists_name_no_numbered_symbol rust_is_formatted "*"Run sharp/bin/check pre-land on that commit, on the test host, and"*"fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/unnoted"* ]]; then
-    echo "sharp/bin/land refused a commit with no note without saying how to write one: $printed" >&2
+    echo "sharp/bin/submit refused a commit with no note without saying how to write one: $printed" >&2
     return 1
   fi
   git -C "$folder/tree" notes --ref=partly add --force --message "$(passed_note workspace_hack)"
-  if printed="$(land_in "$folder" partly "chore: two")"; then
-    echo "sharp/bin/land landed a commit without one step's note, and printed: $printed" >&2
+  if printed="$(submit_in "$folder" partly "chore: two")"; then
+    echo "sharp/bin/submit landed a commit without one step's note, and printed: $printed" >&2
     return 1
   fi
   not_pushed "$folder" partly
   if [[ $printed != *"has no passed pre-land check for workspace_hack. "* ]]; then
-    echo "sharp/bin/land didn't name the one step that hasn't passed: $printed" >&2
+    echo "sharp/bin/submit didn't name the one step that hasn't passed: $printed" >&2
     return 1
   fi
   git -C "$folder/tree" commit -q --allow-empty -m "feat: two"
-  if printed="$(land_in "$folder" unsaid "feat: two")"; then
-    echo "sharp/bin/land landed a feat with no changelog entry, and printed: $printed" >&2
+  if printed="$(submit_in "$folder" unsaid "feat: two")"; then
+    echo "sharp/bin/submit landed a feat with no changelog entry, and printed: $printed" >&2
     return 1
   fi
   if [[ $printed != *"## Changelog"* || $printed == *"pre-land check"* ]]; then
-    echo "sharp/bin/land didn't refuse a feat with no changelog entry before it read the note: $printed" >&2
+    echo "sharp/bin/submit didn't refuse a feat with no changelog entry before it read the note: $printed" >&2
     return 1
   fi
   # The rebase drops an empty commit, so the one that lands holds a file.
@@ -2711,21 +2598,21 @@ land_refuses_a_commit_with_no_note() {
   # The land asks gh for its branch's runs between the rebase and the push.
   printf '#!/bin/sh\ngit switch -q -c other 2> /dev/null || true\n' > "$folder/bin/during"
   chmod +x "$folder/bin/during"
-  if printed="$(land_in "$folder" switched "chore: two")"; then
-    echo "sharp/bin/land pushed after its branch was switched, and printed: $printed" >&2
+  if printed="$(submit_in "$folder" switched "chore: two")"; then
+    echo "sharp/bin/submit pushed after its branch was switched, and printed: $printed" >&2
     return 1
   fi
   not_pushed "$folder" switched
   if [[ $printed != *"holds other"* ]]; then
-    echo "sharp/bin/land stopped a switched branch without naming it: $printed" >&2
+    echo "sharp/bin/submit stopped a switched branch without naming it: $printed" >&2
     return 1
   fi
 }
 # Each lane's tree writes its own history of refs/notes/review, so the clone that lands keeps each thread's copy in a ref
-# of its own, and one lane's fetch never touches another's. The land deletes that ref once it has pushed.
-land_reads_its_own_threads_note() {
+# of its own, and one lane's fetch never touches another's. The submit deletes that ref once it has pushed, and a branch behind the master it left is rebased and noted again.
+submit_reads_its_own_threads_note() {
   local folder="$TMPDIR/land-lanes" lane printed
-  land_fixture "$folder"
+  submit_fixture "$folder"
   for lane in engine speed; do
     git -C "$folder/tree" switch -q -c "$lane" origin/master
     echo "$lane" > "$folder/tree/$lane"
@@ -2738,39 +2625,43 @@ land_reads_its_own_threads_note() {
   done
   for lane in engine speed; do
     git -C "$folder/tree" switch -q "$lane"
-    if ! printed="$(land_in "$folder" "$lane" "chore: $lane")"; then
-      echo "sharp/bin/land refused $lane's noted commit beside another lane's note: $printed" >&2
+    if [[ $lane == speed ]]; then
+      if ! git -C "$folder/tree" rev-parse -q --verify refs/notes/speed > /dev/null; then
+        echo "sharp/bin/submit of engine took refs/notes/speed, another thread's note." >&2
+        return 1
+      fi
+      git -C "$folder/tree" rebase -q --force-rebase --no-keep-empty origin/master
+      note_passed "$folder" speed
+    fi
+    if ! printed="$(submit_in "$folder" "$lane" "chore: $lane")"; then
+      echo "sharp/bin/submit refused $lane's noted commit beside another lane's note: $printed" >&2
       return 1
     fi
     if git -C "$folder/tree" rev-parse -q --verify "refs/notes/$lane" > /dev/null; then
-      echo "sharp/bin/land left refs/notes/$lane after it pushed." >&2
+      echo "sharp/bin/submit left refs/notes/$lane after it pushed." >&2
       return 1
     fi
-    delete_land_branches "$folder" "$lane"
   done
 }
-# sharp/bin/land takes a commit that holds the newest commit of master whose run passed, also while master's tip is
-# red, and refuses one that lacks it or conflicts with the tip, before anything is pushed. A thread that lands again
-# cancels the runs of the branch it replaces.
-land_starts_from_the_newest_passed_commit() {
-  local folder="$TMPDIR/land-behind" printed passed
-  land_fixture "$folder"
+# sharp/bin/submit puts a branch on master's tip, also while that tip's run is red, and refuses, before it pushes, a
+# branch whose checked tree is not the one master's tip would hold with it, or that conflicts with the tip.
+submit_takes_a_branch_only_on_a_master_it_checked() {
+  local folder="$TMPDIR/submit-behind" printed
+  submit_fixture "$folder"
   git clone -q --branch master "$folder/origin.git" "$folder/other"
   echo theirs > "$folder/other/theirs"
   fixture_git "$folder/other" add theirs
   fixture_git "$folder/other" commit -q -m "chore: theirs"
   fixture_git "$folder/other" push -q origin master
-  passed=$(git -C "$folder/other" rev-parse HEAD)
-  echo "$passed" > "$folder/bin/passed"
   git -C "$folder/tree" commit -q --allow-empty -m "chore: two"
   note_passed "$folder" behind
-  if printed="$(land_in "$folder" behind "chore: two")"; then
-    echo "sharp/bin/land took a commit without the newest passed commit of master, and printed: $printed" >&2
+  if printed="$(submit_in "$folder" behind "chore: two")"; then
+    echo "sharp/bin/submit took a branch that lacks master's newest commit, whose checks ran without it: $printed" >&2
     return 1
   fi
   not_pushed "$folder" behind
-  if [[ $printed != *"lacks ${passed:0:7}"*"git rebase --force-rebase --no-keep-empty origin/master"* ]]; then
-    echo "sharp/bin/land refused a commit behind the passed one without saying how to rebase it: $printed" >&2
+  if [[ $printed != *"sharp/bin/check pre-land"*"git rebase --force-rebase --no-keep-empty origin/master"* ]]; then
+    echo "sharp/bin/submit refused a branch behind master without saying how to rebase it: $printed" >&2
     return 1
   fi
   echo red > "$folder/other/red"
@@ -2778,71 +2669,25 @@ land_starts_from_the_newest_passed_commit() {
   fixture_git "$folder/other" commit -q -m "chore: a tip with no passed run"
   fixture_git "$folder/other" push -q origin master
   git -C "$folder/tree" fetch -q origin master
-  git -C "$folder/tree" switch -q -c started "$passed"
+  git -C "$folder/tree" switch -q -c started origin/master^
   echo mine > "$folder/tree/red"
   git -C "$folder/tree" add red
   git -C "$folder/tree" commit -q -m "chore: the tip's file"
   note_passed "$folder" behind
-  if printed="$(land_in "$folder" behind "chore: mine")"; then
-    echo "sharp/bin/land took a commit that conflicts with master's tip, and printed: $printed" >&2
+  if printed="$(submit_in "$folder" behind "chore: mine")"; then
+    echo "sharp/bin/submit took a commit that conflicts with master's tip, and printed: $printed" >&2
     return 1
   fi
   not_pushed "$folder" behind
   if [[ $printed != *"conflicts with master's "*" in red."* ]]; then
-    echo "sharp/bin/land didn't name the file that conflicts: $printed" >&2
+    echo "sharp/bin/submit didn't name the file that conflicts: $printed" >&2
     return 1
   fi
-  git -C "$folder/tree" switch -q -C started "$passed"
-  echo one > "$folder/tree/one"
-  git -C "$folder/tree" add one
-  git -C "$folder/tree" commit -q -m "chore: one"
+  git -C "$folder/tree" switch -q -C started origin/master
+  fixture_commit "$folder" one -m "chore: one"
   note_passed "$folder" behind
-  if ! printed="$(land_in "$folder" behind "chore: one")"; then
-    echo "sharp/bin/land refused a commit on the newest passed commit while the tip is red: $printed" >&2
-    return 1
-  fi
-  echo again >> "$folder/tree/one"
-  git -C "$folder/tree" commit -q -am "chore: again"
-  note_passed "$folder" behind
-  echo 41 > "$folder/bin/replaced"
-  if ! printed="$(land_in "$folder" behind "chore: again")"; then
-    echo "sharp/bin/land refused a thread's second land: $printed" >&2
-    return 1
-  fi
-  if ! grep -qF 'actions/runs/41/cancel' "$folder/bin/gh.log"; then
-    echo "sharp/bin/land didn't cancel the run of the branch it replaced:" >&2
-    cat "$folder/bin/gh.log" >&2
-    return 1
-  fi
-}
-# The call sharp/bin/land prints merges the branch it pushed, with the title and the thread as the merge commit's message,
-# as GitHub's merge call does with master.
-thread_merges_with_the_call_land_prints() {
-  local folder="$TMPDIR/merge" printed head title="chore: the builder's change"
-  land_fixture "$folder"
-  echo one > "$folder/tree/one"
-  git -C "$folder/tree" add one
-  git -C "$folder/tree" commit -q -m "chore: one"
-  note_passed "$folder" mine
-  head=$(git -C "$folder/tree" rev-parse HEAD)
-  if ! printed=$(land_in "$folder" mine "$title"); then
-    echo "sharp/bin/land refused the thread: $printed" >&2
-    return 1
-  fi
-  # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
-  printf '%s\n' '#!/usr/bin/env bash' 'set -eu' 'bin=$(cd "$(dirname "$0")" && pwd)' \
-    'for argument; do case $argument in head=*) head=${argument#head=} ;; commit_message=*) message=${argument#commit_message=} ;; esac; done' \
-    'git clone -q "$bin/../origin.git" "$bin/hub"' 'cd "$bin/hub"' \
-    'git -c user.name=check -c user.email=check@example.com merge -q --no-ff "origin/$head" -m "$message"' \
-    'git push -q origin master' > "$folder/bin/gh"
-  if ! (cd "$folder/tree" && PATH="$folder/bin:$PATH" bash -c "$(sed -n '/^gh api /,$p' <<< "$printed")"); then
-    echo "The call sharp/bin/land printed failed: $printed" >&2
-    return 1
-  fi
-  git -C "$folder/tree" fetch -q origin master
-  if [[ $(git -C "$folder/tree" rev-parse 'origin/master^2') != "$head" ||
-    $(git -C "$folder/tree" log -1 --format=%B origin/master) != "$title"$'\n\n'"Thread: mine" ]]; then
-    echo "The call sharp/bin/land printed didn't merge the branch with its title and thread: $printed" >&2
+  if ! printed="$(submit_in "$folder" behind "chore: one")"; then
+    echo "sharp/bin/submit refused a commit on master's tip while the tip's run is red: $printed" >&2
     return 1
   fi
 }
@@ -2851,7 +2696,7 @@ thread_merges_with_the_call_land_prints() {
 pre_land_goes_on_after_a_stopped_run() {
   local folder="$TMPDIR/pre-land-stopped" printed
   local all="${pre_land_steps[*]} "
-  land_fixture "$folder"
+  submit_fixture "$folder"
   # Each step logs its name, and linux_runtime_clippy stops the whole run the first time.
   stubbed_pre_land() {
     (
@@ -2903,7 +2748,7 @@ pre_land_goes_on_after_a_stopped_run() {
 # anything else while it ran: a changed file, a new one, or another commit.
 pre_land_notes_only_the_commit_it_checked() {
   local folder="$TMPDIR/pre-land-note" change checked
-  land_fixture "$folder"
+  submit_fixture "$folder"
   root="$folder/tree"
   generated_without_build_output() { :; }
   no_crate_version() { :; }
@@ -2947,7 +2792,7 @@ pre_land_notes_only_the_commit_it_checked() {
 pre_land_refuses_unformatted_sharp() {
   local folder="$TMPDIR/land-sharp" printed
   local -x XDG_CACHE_HOME="$folder/cache"
-  land_fixture "$folder"
+  submit_fixture "$folder"
   printf 'a note\n' > "$folder/tree/note.txt"
   git -C "$folder/tree" add note.txt
   git -C "$folder/tree" commit -q -m "docs: a note"
@@ -2997,7 +2842,7 @@ pre_land_refuses_unformatted_sharp() {
 pre_land_formats_with_the_branch_formatter_once_it_differs() {
   local folder="$TMPDIR/land-formatter" printed
   local -x XDG_CACHE_HOME="$folder/cache"
-  land_fixture "$folder"
+  submit_fixture "$folder"
   # The stand-in for sharp/bin/build-mago builds a sharp that refuses a .sharp file that holds REPLACED.
   # shellcheck disable=SC2016 # The program is the stand-in's own, whose variables the shell must not expand.
   sed 's/UNFORMATTED/REPLACED/' "$folder/bin/fake-sharp" > "$folder/bin/built-sharp"
@@ -3027,12 +2872,70 @@ pre_land_formats_with_the_branch_formatter_once_it_differs() {
     return 1
   fi
 }
-gate_mago_checks() {
+# sharp/bin/check advisories prints the advisories of each lockfile's workspace and fails on one, and with --base <commit> it
+# fails only on an advisory the commit lacks, so an advisory published after a branch started fails no land that leaves
+# the lockfiles alone. It exits 3 when cargo-deny doesn't finish, which a daily run tells from a vulnerable crate. The
+# fixture's cargo-deny prints the findings file beside the deny.toml it is given, and its rustup an empty cargo metadata.
+advisories_fail_only_on_what_a_commit_adds() {
+  local folder="$TMPDIR/advisories" tree lock status printed
+  local flawed='{"type":"diagnostic","fields":{"severity":"error","code":"vulnerability","message":"flaw","advisory":{"id":"RUSTSEC-0000-0001","title":"A flaw"},"graphs":[{"Krate":{"name":"flawed","version":"1.0.0"}}]}}'
+  local added='{"type":"diagnostic","fields":{"severity":"error","code":"vulnerability","message":"flaw","advisory":{"id":"RUSTSEC-0000-0002","title":"Another flaw"},"graphs":[{"Krate":{"name":"added","version":"2.0.0"}}]}}'
+  local old='{"type":"diagnostic","fields":{"severity":"warning","code":"unmaintained","message":"old","advisory":{"id":"RUSTSEC-0000-0003","title":"Unmaintained"},"graphs":[{"Krate":{"name":"old","version":"3.0.0"}}]}}'
+  local summary='{"type":"summary","fields":{"advisories":{"errors":0,"warnings":0}}}'
+  tree="$folder/tree"
+  mkdir -p "$folder/bin" "$tree/sharp"
+  cp -R "$root/sharp/bin" "$tree/sharp/"
+  printf '#!/bin/sh\nfor arg; do [ "$arg" = fetch ] && exit 0; [ "$config" = next ] && config=$arg; [ "$arg" = --config ] && config=next; done\ncat "$(dirname "$config")/findings" >&2\n' > "$folder/bin/cargo-deny"
+  printf '#!/bin/sh\necho "{}"\n' > "$folder/bin/rustup"
+  chmod +x "$folder/bin/cargo-deny" "$folder/bin/rustup"
+  for lock in sharp/mago ext/sharp sapi/http; do
+    mkdir -p "$tree/$lock"
+    printf 'rust-version = "1.0"\n' > "$tree/$lock/Cargo.toml"
+    : > "$tree/$lock/deny.toml"
+    printf '%s\n%s\n' "$summary" "$summary" > "$tree/$lock/findings"
+  done
+  printf '%s\n%s\n%s\n' "$flawed" "$old" "$summary" > "$tree/sharp/mago/findings"
+  git -C "$tree" init -q
+  git -C "$tree" config user.name check
+  git -C "$tree" config user.email check@example.com
+  git -C "$tree" add -A
+  git -C "$tree" commit -q -m "chore: a lockfile with an advisory"
+  printf '%s\n%s\n' "$added" "$summary" > "$tree/ext/sharp/findings"
+  git -C "$tree" commit -q -am "chore: a lockfile that adds an advisory"
+  printf 'a note\n' > "$tree/note.txt"
+  git -C "$tree" add note.txt
+  git -C "$tree" commit -q -m "docs: a note"
+  advisories_run() {
+    status=0
+    printed="$(cd "$tree" && PATH="$folder/bin:$PATH" sharp/bin/check advisories "$@" 2>&1)" || status=$?
+  }
+  advisories_run
+  if [[ $status != 1 || $printed != *RUSTSEC-0000-0001* || $printed != *RUSTSEC-0000-0002* || $printed != *RUSTSEC-0000-0003* ]]; then
+    echo "sharp/bin/check advisories exited $status, and printed: $printed" >&2
+    return 1
+  fi
+  advisories_run --base HEAD~2
+  if [[ $status != 1 || $printed != *RUSTSEC-0000-0002* || $printed == *RUSTSEC-0000-0001* ]]; then
+    echo "sharp/bin/check advisories --base exited $status for a commit that adds one advisory, and printed: $printed" >&2
+    return 1
+  fi
+  advisories_run --base HEAD~1
+  if [[ $status != 0 ]]; then
+    echo "sharp/bin/check advisories --base exited $status for a commit that leaves the lockfiles alone, and printed: $printed" >&2
+    return 1
+  fi
+  printf 'not json\n' > "$tree/sapi/http/findings"
+  advisories_run
+  if [[ $status != 3 ]]; then
+    echo "sharp/bin/check advisories exited $status when cargo-deny didn't finish, and printed: $printed" >&2
+    return 1
+  fi
+}
+gate_sharp_checks() {
   local sharp="$target/release/sharp"
   local -x CARGO_TARGET_DIR="$target"
   cd "$root/sharp/mago"
   step misspellings
-  step advisories
   step workspace_hack
   step composer install --no-interaction --no-progress --quiet
   # No cargo check of the workspace runs, because sharp/bin/build-mago's test build lints every target, and the
@@ -3049,23 +2952,9 @@ gate_mago_checks() {
   step no_wall_time_in_tests
   step unchanged_by php scripts/regen-sdk-node-kinds.php
   step rustup run "$rust" cargo fmt --all -- --check
-  step pre_land_refuses_unformatted_rust
-  step land_refuses_a_commit_with_no_note
-  step land_refuses_an_unpublished_image
-  step land_refuses_what_spec_guard_refuses
-  step thread_merges_with_the_call_land_prints
-  step land_ended_at_a_push_lands_on_the_next_run
-  step land_names_a_failed_run_of_master
-  step speed_rises_annotate_the_run
-  step land_reads_its_own_threads_note
-  step land_starts_from_the_newest_passed_commit
-  step pre_land_notes_only_the_commit_it_checked
-  step pre_land_refuses_unformatted_sharp
-  step pre_land_formats_with_the_branch_formatter_once_it_differs
-  step pre_land_goes_on_after_a_stopped_run
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
-  # The release sharp sharp/bin/check build-release builds into the target folder, and CI's MAGO_CHECKS downloads the
+  # The release sharp sharp/bin/check build-release builds into the target folder, and CI's SHARP_CHECKS downloads the
   # one BUILD_RELEASE built.
   if [[ -f $sharp ]]; then
     # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, builds with no issue. sharp
@@ -3086,7 +2975,7 @@ gate_mago_checks() {
   fi
 }
 # BUILD_RELEASE, on this machine's platform: the release sharp, linking the engine MAGO_ENGINE names, and the
-# standard library's code written for it, which plain-php and speed run. --timings leaves cargo's report of
+# standard library's code written for it, which plain-php and the SPEED job run. --timings leaves cargo's report of
 # each crate's compile, its front end apart from its code generation, in the build folder's cargo-timings, which CI's
 # BUILD_RELEASE uploads, so the next cut of the build's time comes from the build's own profile.
 gate_build_release() {
@@ -3204,7 +3093,7 @@ fuzz_lock_versions() {
     END { exit differ }' sharp/mago/Cargo.lock sharp/mago/crates/syntax/fuzz/Cargo.lock
 }
 # cargo writes each Cargo.lock as it likes, and --locked only compares the resolve, so a lock whose text cargo would write
-# differently passes every --locked command and is rewritten by the first command that isn't, as MAGO_CHECKS's cargo deny
+# differently passes every --locked command and is rewritten by the first command that isn't, as SHARP_CHECKS's cargo deny
 # and cargo hakari do: the tree of staging run 48827770022 named the third-party crates' package by another hash than
 # its clean copy (#2392). An unlocked cargo metadata in each of the four workspaces writes each lock as cargo would, in
 # the sharp/docker image staging builds in, and unchanged_by names each lock it changed.
@@ -3216,7 +3105,7 @@ cargo_lock_files() {
       (cd "$folder" && rustup run "$rust" cargo metadata --format-version 1 > /dev/null) || exit 1
     done' sh "$rust" sharp/mago sharp/mago/crates/syntax/fuzz ext/sharp sapi/http
 }
-# The generated files that read no build output, which gate_pre_land runs as sharp/bin/land does before it pushes.
+# The generated files that read no build output, which gate_pre_runs of master as sharp/bin/submit does before it pushes.
 generated_without_build_output() {
   step local_sources
   step tar_reads_its_whole_input
@@ -3238,16 +3127,16 @@ clean_commit() {
   [[ -n $(git -C "$root" status --porcelain) ]] || git -C "$root" rev-parse HEAD
 }
 
-# MAGO_CHECKS' format check fails a land run whose Rust isn't formatted after its Mac and Linux jobs started (#3103).
+# SHARP_CHECKS' format check fails a run of master whose Rust isn't formatted after its Mac and Linux jobs started (#3103).
 rust_is_formatted() {
   cd "$root/sharp/mago"
   if ! cargo fmt --all -- --check --files-with-diff >&2; then
-    echo "sharp/mago's Rust isn't formatted, so MAGO_CHECKS would fail the land run. Run (cd sharp/mago && cargo fmt --all), commit, and run sharp/bin/check pre-land again." >&2
+    echo "sharp/mago's Rust isn't formatted, so SHARP_CHECKS would fail the run of master. Run (cd sharp/mago && cargo fmt --all), commit, and run sharp/bin/check pre-land again." >&2
     return 1
   fi
 }
 
-# MAGO_CHECKS' format check of the .sharp files fails a land run the same way, so the formatter CI's run will have, the
+# SHARP_CHECKS' format check of the .sharp files fails a run of master the same way, so the formatter CI's run will have, the
 # one this commit builds, runs on the .sharp files this branch changes. The latest published release stands for it while
 # the sources that decide a file's layout are the release's. Once they differ, the release would ask for the layout the
 # branch replaces, so sharp is built from the branch. The release is downloaded once per version into
@@ -3300,7 +3189,7 @@ sharp_files_are_formatted() {
     formatter="$root/sharp/build/$os-$(uname -m)/mago/debug/sharp"
   fi
   if ! "$formatter" --no-version-check --colors never format --verify-no-changes "${sharp_files[@]}" >&2; then
-    echo "These .sharp files aren't formatted, so MAGO_CHECKS' format check would fail the land run:" >&2
+    echo "These .sharp files aren't formatted, so SHARP_CHECKS' format check would fail the run of master:" >&2
     printf '  %s\n' "${sharp_files[@]}" >&2
     echo "Run $formatter format ${sharp_files[*]}, commit, and run sharp/bin/check pre-land again." >&2
     return 1
@@ -3344,14 +3233,14 @@ noted_step() {
   fi
   git -C "$root" notes --ref=review append --message "$vote" "$started"
 }
-# What a builder runs on a commit before sharp/bin/land takes it, as rust-lang's x.py runs tidy before a push: a land
+# What a builder runs on a commit before sharp/bin/submit takes it, as rust-lang's x.py runs tidy before a push: a land
 # whose formatting, generated files, lockfiles or workspace-hack crate differ from what their generators write, or whose
-# sharp-runtime Linux's clippy refuses, fails the same step of the land run minutes after every job started.
+# sharp-runtime Linux's clippy refuses, fails the same step of the run of master minutes after every job started.
 gate_pre_land() {
   local name
   for name in "${pre_land_steps[@]}"; do
     cd "$root"
-    # The three of mago-checks that read sharp/mago.
+    # The three of sharp-checks that read sharp/mago.
     case $name in
       no_crate_version | no_build_id_below_root | workspace_hack) cd sharp/mago ;;
     esac
@@ -3359,7 +3248,7 @@ gate_pre_land() {
   done
 }
 
-# sharp/mago's workspace tests, in the sharp/docker image, as sharp.yml's MAGO jobs and BUILD_LINUX run them in three slices.
+# sharp/mago's workspace tests, in the sharp/docker image, as sharp.yml's SHARP_TESTS jobs and BUILD_LINUX run them in three slices.
 gate_mago_tests() {
   step sharp/bin/test --linux --mago
 }
@@ -3420,49 +3309,6 @@ SHARP
 }
 gate_plain_php() {
   step composer_install
-}
-
-# SPEED: what proving and compiling cost, in counts no load changes, against its merge base's green push run's,
-# as speed_baseline finds it: each law's Lean heartbeats, the law corpus's, and the instructions of a one-file edit, as
-# benchmark/speed.php explains. It measures the release sharp that build-release builds, or that CI's SPEED downloads
-# from MAGO_CHECKS there, as plain-php does, which is the binary users run. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
-# names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,
-# which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. The baseline
-# folder's sharp is counted first by the benchmark of the baseline commit's own checkout, `tree`, which `--write`s the
-# baseline, so both counts come from one runner, whose CPU model the gate prints first, and each side is its commit as
-# it builds, with its own library. The checkout is removed after the count.
-speed() {
-  local sharp="$target/release/sharp" baseline="${SPEED_BASELINE:-}"
-  if [[ ! -f $sharp ]]; then
-    echo "$sharp is missing. Run sharp/bin/check build-release first." >&2
-    return 1
-  fi
-  if [[ -r /proc/cpuinfo ]]; then
-    grep -m1 'model name' /proc/cpuinfo || true
-  fi
-  if [[ -z $baseline ]]; then
-    baseline="$TMPDIR/speed-baseline"
-    speed_baseline "$baseline" "$(git -C "$root" rev-parse HEAD)"
-  fi
-  if [[ ! -f $baseline/sharp ]]; then
-    echo "$baseline holds no baseline sharp, which sharp/bin/check --speed-baseline downloads beside speed.json." >&2
-    return 1
-  fi
-  if [[ ! -f $baseline/tree/benchmark/speed.php ]]; then
-    echo "$baseline holds no checkout of the baseline commit, which sharp/bin/check --speed-baseline makes as tree." >&2
-    return 1
-  fi
-  chmod +x "$baseline/sharp"
-  echo "The baseline is the baseline run's sharp, counted by the benchmark of the baseline commit's own checkout."
-  env -u SPEED_PROFILE php "$baseline/tree/benchmark/speed.php" "$baseline/sharp" --write "$baseline/speed.json"
-  rm -r "$baseline/tree"
-  git -C "$root" worktree prune
-  echo "The pull request's sharp, on its own benchmark:"
-  php "$root/benchmark/speed.php" "$sharp" --baseline "$baseline/speed.json" --messages "$baseline/messages" \
-    ${SPEED_WRITE:+--write "$SPEED_WRITE"}
-}
-gate_speed() {
-  step speed
 }
 
 # TEXT_ORDER on the php-http that PHP_HTTP names, which PHP_HTTP builds, so it is no gate of a run with no arguments.

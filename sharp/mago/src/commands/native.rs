@@ -38,6 +38,7 @@ use mago_syntax::cst::Node;
 use mago_syntax::cst::Property;
 use mago_syntax::parser::parse_file;
 
+use crate::commands::compile::project_server;
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
 use crate::commands::restore::Install;
@@ -85,6 +86,11 @@ pub struct NativeCommand {
     /// `--runtime`.
     #[arg(long)]
     pub answers_php: bool,
+
+    /// Analyzes the project again from its files, where the analysis a build kept holds the standard library's files as
+    /// they were before a native web program compiles its own of them.
+    #[arg(skip)]
+    pub fresh: bool,
 }
 
 /// `sharp debug native-runtime`, which a build of the runtime runs once.
@@ -125,7 +131,12 @@ impl NativeCommand {
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         // The analysis the last build of the project left is the one this compile starts from, as `sharp build` does.
         let mut server = match server {
-            Some(server) => server,
+            Some(kept) if self.fresh => {
+                kept.leak();
+                project_server(&configuration, &orchestrator)?
+            }
+            Some(kept) => kept,
+            None if self.fresh => project_server(&configuration, &orchestrator)?,
             None => restored_server(&configuration, &orchestrator, None)?.0,
         };
         let replaces = compile_library(server.database_mut(), self.tests, self.host.is_some());
@@ -358,14 +369,14 @@ pub(crate) fn is_console_project(root: &Path) -> bool {
     root.join(COMMANDS).is_file() && !root.join(mago_native::web::ENTRY).is_file()
 }
 
-/// The program the project's one executable starts: a console app's `app/Commands.sharp`, or else, as it publishes, a web
-/// app's `app/Web.sharp`.
-pub(crate) fn executable_entry(root: &Path, publishing: bool) -> Option<&'static str> {
+/// The program the project's one executable starts: a console app's `app/Commands.sharp`, or else a web app's
+/// `app/Web.sharp`.
+pub(crate) fn executable_entry(root: &Path) -> Option<&'static str> {
     if is_console_project(root) {
         return Some(COMMANDS);
     }
 
-    (publishing && root.join(mago_native::web::ENTRY).is_file()).then_some(mago_native::web::ENTRY)
+    root.join(mago_native::web::ENTRY).is_file().then_some(mago_native::web::ENTRY)
 }
 
 /// The project's one executable for this machine, `bin/<platform>/<name>` in the project's folder, named after the project.
@@ -515,6 +526,7 @@ pub(crate) fn compile_into(
         tests: false,
         host: None,
         answers_php: true,
+        fresh: file == mago_native::web::ENTRY,
     };
 
     compile.execute_from(server, configuration, color_choice)

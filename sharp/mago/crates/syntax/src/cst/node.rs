@@ -2737,6 +2737,7 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
                 Modifier::Override(node) => Node::Keyword(node),
                 Modifier::Required(node) => Node::Keyword(node),
                 Modifier::Extern(node) => Node::Keyword(node),
+                Modifier::ExternC(keyword, _) => Node::Keyword(keyword),
                 Modifier::Lazy(node) => Node::Keyword(node),
                 Modifier::Late(node) => Node::Keyword(node),
                 Modifier::Async(node) => Node::Keyword(node),

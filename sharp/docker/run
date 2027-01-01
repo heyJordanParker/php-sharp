@@ -10,7 +10,7 @@ if [[ -f "$root/.git" ]]; then
   volumes+=(--volume "$common:$common")
 fi
 # The frozen project a lane counts, which SHARP_FROZEN names, mounts with its folder at its own path, since
-# benchmark/speed.php keeps its working copy beside the project.
+# sharp-perf's compiler suite keeps its working copy beside the project.
 if [[ -n ${SHARP_FROZEN:-} ]]; then
   frozen="$(dirname "$SHARP_FROZEN")"
   volumes+=(--volume "$frozen:$frozen")

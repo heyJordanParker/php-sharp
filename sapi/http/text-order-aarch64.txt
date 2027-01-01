@@ -1666,7 +1666,6 @@ zend_objects_store_call_destructors
 php_deactivate_ticks
 zend_unset_timeout
 php_random_status_free
-sharp_unlock_compiles
 shutdown_executor
 zend_close_rsrc_list
 zend_weakrefs_shutdown

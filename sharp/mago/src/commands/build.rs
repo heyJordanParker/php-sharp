@@ -7,6 +7,7 @@ use clap::Parser;
 
 use mago_reporting::ReportingFormat;
 
+use crate::commands::activity;
 use crate::commands::analyze::AnalyzeCommand;
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::args::reporting::default_reporting_format;
@@ -85,6 +86,31 @@ impl Default for BuildCommand {
 }
 
 impl BuildCommand {
+    /// Runs the build, then prints how long it takes on an idle computer. A watch's builds each print their own.
+    pub(crate) fn execute_and_say_how_long(
+        self,
+        configuration: Configuration,
+        color_choice: ColorChoice,
+    ) -> Result<ExitCode, Error> {
+        if self.watch {
+            return self.execute(configuration, color_choice).map(|outcome| outcome.exit_code);
+        }
+        let (outcome, counted) = activity::of(activity::CORES, || self.execute(configuration, color_choice));
+        // The table ends the build's output, so what stopped it prints first, as `sharp` prints it.
+        let exit_code = outcome.map(|outcome| outcome.exit_code).unwrap_or_else(|error| {
+            tracing::error!("{error}");
+
+            ExitCode::from(crate::EXIT_CODE_ERROR)
+        });
+        let name = "sharp build";
+        let step = activity::Step { name: name.to_owned(), cores: activity::CORES, counted, limit: None, ended: false };
+        if let Some(table) = activity::table(name, &[step]) {
+            eprint!("{table}");
+        }
+
+        Ok(exit_code)
+    }
+
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         if self.watch {
             return watch(&configuration, |_| {}, without_watch());
@@ -96,9 +122,7 @@ impl BuildCommand {
 
         #[cfg(feature = "native")]
         let entry = (self.writes_executable && whole_project)
-            .then(|| {
-                crate::commands::native::executable_entry(&configuration.source.workspace, configuration.publishing)
-            })
+            .then(|| crate::commands::native::executable_entry(&configuration.source.workspace))
             .flatten();
         #[cfg(not(feature = "native"))]
         let entry: Option<&str> = None;

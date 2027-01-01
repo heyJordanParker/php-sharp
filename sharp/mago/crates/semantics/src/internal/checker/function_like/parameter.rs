@@ -56,6 +56,7 @@ pub fn check_parameter_list(
                 | Modifier::Override(_)
                 | Modifier::Required(_)
                 | Modifier::Extern(_)
+                | Modifier::ExternC(..)
                 | Modifier::Lazy(_)
                 | Modifier::Late(_)
                 | Modifier::Async(_)

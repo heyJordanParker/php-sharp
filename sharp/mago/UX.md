@@ -60,7 +60,7 @@ Sees: `sharp auth logout repo.acme.com` prints "Removed the login for repo.acme.
 Goes to: the shell.
 
 ## Build a project
-Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", and exits 0. Each mistake it knows of prints the file, the line of code with a mark under each wrong part, and what to write, and exits 1. It prints no warning of its own. A call that doesn't show a method's `when` prints the call and what is still to show, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
+Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", then a table with `all cores`, `slowest core`, `waits` and `time` of the build on 8 cores, and exits 0. A build that fails ends with the table too. Each mistake it knows of prints the file, the line of code with a mark under each wrong part, and what to write, and exits 1. A wrong argument shows the signature it breaks, also from another file, with its file and line. A method that doesn't exist names the ones the class has. It prints no warning of its own. A call that doesn't show a method's `when` prints the call and what is still to show, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
 Goes to: the compiled project in .sharp/.
 
 ### A check that runs code of the app
@@ -119,6 +119,8 @@ Goes to: stays, with each save compiled into .sharp/, until the developer stops 
 
 ## Run a task
 Sees: `sharp task seed` prints "migrate: sharp database update", that command's output, then "seed: …" and its output, and exits with the last command's code. A task with nothing to do prints "assets: up to date". A name sharp.toml doesn't have prints an error listing the ones it has, and exits 1.
+Sees: after the tasks ran, a table on standard error with a line for each, and the columns `all cores`, `slowest core`, `waits` and `time`, which add up to the first line. A line under one second in all prints in ms. A task with a limit shows `of 30.0s` beside its time.
+Sees: a task that reaches its limit prints "error: rehearse was ended at its limit of 30.0s.", then the table, with "ended" on its line. No task after it runs, and it exits 1.
 Goes to: the shell.
 
 ## List the tasks
@@ -126,11 +128,11 @@ Sees: `sharp task` prints each task with its arguments and description, without 
 Goes to: the shell.
 
 ## Run the tests
-Sees: the last line alone when every test passes, as "Test run with 3 tests passed after 0.041 seconds. Skipped 9,998 tests this edit can't reach.", and exit 0. When the edit reaches none it prints "No test to run. Skipped 10,001 tests this edit can't reach.", and exits 0. A failed test prints a block as it fails, with its class, file, line, both values and what it printed, exits 1, and runs again on the next `sharp test`. After 20 failed tests the run stops. The last line counts the failed, the passed and the tests that didn't run.
+Sees: the last line alone when every test passes, as "✔ 3 tests passed. Skipped 9,998 tests this edit can't reach.", then the table, and exit 0. When the edit reaches none it prints "No test to run. Skipped 10,001 tests this edit can't reach.", and exits 0. A failed test prints a block as it fails, with its class, file, line, both values and what it printed, exits 1, and runs again on the next `sharp test`. After 20 failed tests the run stops. The last line counts the failed, the passed and the tests that didn't run. The block's header says the test's work and waits, as "(20 ms of work, 5.1 s waiting)". The run ends with a table on standard error of `all cores`, `slowest core`, `waits` and `time`, on 8 cores, with a line for `check` and one for `tests`. What a PostgreSQL or MySQL server did counts as the test's work. Where the login may not read it, a line before the table says `by the clock: …` and names what ends it.
 Goes to: the shell.
 
 ## Have an endless test stopped
-Sees: after 60 seconds, or the seconds `--test-timeout` gives, the test's block with "app/Orders.sharp:23: it ran past 60 seconds and was ended." The other tests run on, and the exit code is 1.
+Sees: after 60 seconds on an idle computer, or the seconds `--test-timeout` gives, the test's block with "app/Orders.sharp:23: it was ended after 60 s (200.0 ms of work, 59.8 s waiting)." The other tests run on, and the exit code is 1.
 Goes to: the shell.
 
 ## Run the tests on each save
@@ -138,7 +140,7 @@ Sees: `sharp test --watch` prints what `sharp test` prints, then "Watching for c
 Goes to: stays, until the developer stops it.
 
 ## Run every test
-Sees: `sharp test --all` prints "Test run with 10,001 tests passed after 0.482 seconds.", and exits 0.
+Sees: `sharp test --all` prints "✔ 10,001 tests passed.", and exits 0.
 Goes to: the shell.
 
 ## Run a test on a real database or server
@@ -146,7 +148,7 @@ Sees: a test whose test module binds a real effect runs among the others, and `s
 Goes to: the shell.
 
 ## Take a real effect in a test by mistake
-Sees: `sharp test` prints "`CheckoutTests.pays` reaches the real `SystemHttp`, through `Checkout`.", then the two lines the test module can hold, and exits 1.
+Sees: `sharp test` prints "`CheckoutTests.pays` reaches the real `SystemHttp`, through `Checkout`.", then the line to write and the `module` block it goes in, and exits 1.
 Goes to: the shell.
 
 ## Add a migration
@@ -172,6 +174,12 @@ Goes to: the shell.
 
 ## Look up a declaration
 Sees: `sharp show Order.total` prints its file and line, its comment and its signature, then each use with its file, line and text, and exits 0. A class also prints its members. A namespace prints its types.
+Sees: the `[Test]` methods that call it stand under its signature after "Its tests:", each with its name, file and line, and their calls are not among the uses. More than 10 print the first 10 and their number. With none, the part isn't there.
+Sees: for a declaration of the standard library, the library's own tests follow the project's, each with its name, namespace, file and line, as `theFirstAndTheLastOfAnEmptySortedSetThrow   Sharp.Tests.Collections, SortedCollectionTests.sharp:29`.
+Goes to: the shell.
+
+## See which methods are like one
+Sees: after the uses, `sharp show Order.total` prints "Like it:" and up to 5 methods, each with its share, name, file and line. With none like it, the part isn't there.
 Goes to: the shell.
 
 ## Look up a declaration with more than 50 uses
@@ -184,6 +192,21 @@ Goes to: the shell.
 
 ## Look up a name that is taken twice, or by nothing
 Sees: a name two declarations end in prints both full names. An unknown name prints the nearest ones. Both exit 1.
+Goes to: the shell.
+
+## Read several files
+Sees: `sharp read Order app/Shop/Invoice.sharp` prints each file whole, once, under `=== app/Shop/Order.sharp (10 lines) ===`, with line numbers, and exits 0. A name two declarations end in prints both full names, the other targets print, and it exits 1.
+Sees: with `--paths`, each file's path alone, one per line, as `app/Shop/Order.sharp`.
+Goes to: the shell.
+
+## Search the project
+Sees: `sharp search "charge\(" refund` prints each line that holds a pattern as `app/Shop/Checkout.sharp:9: this.payments.charge(3);`, and exits 0. `--files-only` prints the paths, `--read` each `.sharp` file whole after them, and `--include-tests` searches `tests/` too. With no line it prints "No line matches.", and exits 1.
+Goes to: the shell.
+
+## See what surrounds a declaration
+Sees: `sharp graph Checkout` prints "# Graph: App.Shop.Checkout (depth=1)", then "Incoming:", "Downstream:", "Events:", "Related tests:" and "Nearest test:", each only when it has something, then the declaration's file whole, and exits 0.
+Sees: "Downstream:" names each class with its file, as `Payments (app/Shop/Payments.sharp)`, one step from the declaration's file unless `--depth` says more.
+Sees: "Related tests:" names the test files that use the declaration, or an event or a listener under "Events:". "Nearest test:" names the one test file in the folder nearest to the declaration's, with its test modules and the signature of its first `[Test]` method under it.
 Goes to: the shell.
 
 ## Draw a machine

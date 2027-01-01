@@ -18,6 +18,8 @@ pub enum Suite {
     Request,
     /// What each command-line program costs beside its Rust twin.
     Cli,
+    /// What proving and compiling cost: each law's heartbeats, and the instructions of an edit.
+    Compiler,
 }
 
 impl Suite {
@@ -25,6 +27,7 @@ impl Suite {
         match self {
             Suite::Request => "request",
             Suite::Cli => "cli",
+            Suite::Compiler => "compiler",
         }
     }
 }
@@ -37,6 +40,12 @@ pub struct Metric {
     pub spread: f64,
     /// How many times `value` the next commit's may be before it is a rise, none for a number that is only shown.
     pub bar: Option<f64>,
+    /// Whether 0 is a healthy count, as a law's thousand heartbeats and the laws no longer proved are, and no refusal.
+    #[serde(default)]
+    pub zero_ok: bool,
+    /// How far above the median `value` must be, besides the bar, to be a rise: the noise of a count as small as a law's.
+    #[serde(default)]
+    pub floor: f64,
 }
 
 /// What one run of a suite counted on one commit.

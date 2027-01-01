@@ -113,6 +113,7 @@ RUN apt-get update \
       cmake \
       elan \
       gh \
+      libclang-dev \
       linux-perf \
       nodejs \
       pkg-config \

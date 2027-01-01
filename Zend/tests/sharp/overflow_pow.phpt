@@ -60,16 +60,16 @@ function powCases(): void
 powCases();
 --EXPECT--
 int(4611686018427387904)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 205
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 202
 int(-9223372036854775808)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 205
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 210
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 202
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 207
 int(9223372030926249001)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 216
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 205
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 205
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 274
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 281
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 213
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 202
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 202
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 271
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 278
 float(0.5)
 float(0.5)
 float(0.25)
@@ -83,6 +83,6 @@ Sharp\OverflowException: Integer raised to a negative power in CellOverflow.shar
 int(2)
 Sharp\OverflowException: Integer raised to a negative power in CellOverflow.sharp on line 64
 int(2)
-Sharp\OverflowException: Integer overflow in Overflow.sharp on line 262
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 262
-Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 256
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 259
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 259
+Sharp\OverflowException: Integer raised to a negative power in Overflow.sharp on line 253

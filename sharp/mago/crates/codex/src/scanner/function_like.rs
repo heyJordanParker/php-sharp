@@ -259,7 +259,7 @@ pub fn scan_method<'arena>(
         // class-like, keyed by its exact name, spec section 24.
         MethodBody::Abstract(_) => {
             method_metadata.is_abstract =
-                !method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Extern(_)))
+                !method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Extern(_) | Modifier::ExternC(..)))
                     && !metadata.attributes.iter().any(|attribute| attribute.name.as_bytes() == IMPORT.as_bytes());
         }
     }
