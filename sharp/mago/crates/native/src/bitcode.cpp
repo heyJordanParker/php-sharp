@@ -10,6 +10,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Linker/IRMover.h"
@@ -193,6 +194,24 @@ void describeMemory(Module &module) {
       reads->setDoesNotFreeMemory();
       reads->setNoSync();
     }
+  // What a program holds stays as it is while a line is written.
+  for (StringRef name : {"sharp_console_begin_line", "sharp_console_write", "sharp_console_write_int", "sharp_console_end_line"})
+    if (Function *writes = module.getFunction(name)) {
+      writes->setMemoryEffects(MemoryEffects::argMemOnly(ModRefInfo::Ref) | MemoryEffects::inaccessibleMemOnly());
+      for (Argument &argument : writes->args())
+        if (argument.getType()->isPointerTy())
+          argument.addAttr(Attribute::getWithCaptureInfo(context, CaptureInfo::none()));
+    }
+  // The exception that a failed check makes is a new object, which no code held before.
+  Function *makes = module.getFunction("exception.new");
+  if (makes && none_of(instructions(makes), [&](Instruction &instruction) {
+        auto *call = dyn_cast<CallBase>(&instruction);
+        return call && !call->getCalledFunction()->getName().starts_with(Allocate);
+      })) {
+    makes->setMemoryEffects(MemoryEffects::argMemOnly(ModRefInfo::Ref) | MemoryEffects::inaccessibleMemOnly());
+    makes->addRetAttr(Attribute::NoAlias);
+    makes->addRetAttr(Attribute::NonNull);
+  }
   auto kind = [&](AllocFnKind kind) { return Attribute::get(context, Attribute::AllocKind, uint64_t(kind)); };
   if (Function *allocate = module.getFunction(Allocate)) {
     allocate->addFnAttr(kind(AllocFnKind::Alloc | AllocFnKind::Uninitialized));
