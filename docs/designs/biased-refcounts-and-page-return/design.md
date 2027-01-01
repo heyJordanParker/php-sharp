@@ -5,15 +5,15 @@
 From the Round 2 convergence of `goal-a` and `goal-b` (Order 1 of 7): port the biased 1-instruction reference counting, incremental list element release, `madvise` page return for excess grown buffers, fast small-size `memmove`/`memcpy`, and the two mandatory safety fixes (`AtomicUsize` `THREADED` and non-inlined `sharp_free` double-free fix) onto the native branch as one commit.
 
 - Biased refcounts (`41ab58d4258` + mandatory fix `ce61a3fd757`): bias object reference counts by `-1` (`0` = 1 holder) so release decrements and branches on sign in one instruction, and replace `THREADED: AtomicBool` with `AtomicUsize` (`fetch_add`/`fetch_sub`) so overlapping `parallel()` runs or `serve()` cannot prematurely clear multi-threaded RC mode.
-- Allocator aliasing double-free fix (`32705bced4a`): remove `#[inline(always)] free_object` in `sharp/runtime/src/heap.rs` and route `larger`, `give_larger`, `Object::free`, and `free_whole` through `#[inline(never)] sharp_allocate` / `sharp_free` so LLVM's `inaccessiblememonly` attribute on `sharp_allocate` cannot reorder `BINS` free-list accesses across an adjacent allocation.
-- Incremental list release (`039ffe3542d`): extend `sharp/mago/crates/native/src/spent.rs` and `take.rs` to free elements of a local-handed list as they are read rather than holding the full backing array live until loop end.
-- Kernel page return (`17442cc382d`): return excess/grown list backing pages to the OS via `sharp/runtime/src/heap/pages.rs` (`2048`-byte subpages with `4096`-byte aligned `madvise(MADV_DONTNEED)` / `MADV_FREE` and `LEAST_LEFT` cutoff in `heap.rs`).
+- Allocator aliasing double-free fix (`32705bced4a`): remove `#[inline(always)] free_object` in heap.rs (from Order 0's size-class heap port) and route `larger`, `give_larger`, `Object::free`, and `free_whole` through `#[inline(never)] sharp_allocate` / `sharp_free` so LLVM's `inaccessiblememonly` attribute on `sharp_allocate` cannot reorder `BINS` free-list accesses across an adjacent allocation.
+- Incremental list release (`039ffe3542d`): extend spent.rs and take.rs in `mago-native` to free elements of a local-handed list as they are read rather than holding the full backing array live until loop end.
+- Kernel page return (`17442cc382d`): return excess/grown list backing pages to the OS via heap/pages.rs (`2048`-byte subpages with `4096`-byte aligned `madvise(MADV_DONTNEED)` / `MADV_FREE` and `LEAST_LEFT` cutoff in heap.rs).
 - Faster list release, text lookup, small `memmove`, and batched chunk scanning (`21a700403cb`, `4cf0c2d2dd8`): fast small-size (<64 B) `memmove`/`memcpy` in `sharp/runtime/memory/x86_64.S`, batched `look_where_worth()` in `chunks.rs`, and tighter list/packed-map/text release loops.
 
 ## Related requests
 
-- Port onto the native branch (the PHP-removal branch) as one clean commit, not merged from `goal-b`.
-- Must land first (Order 1 of 7) because Order 6 (`0d095c11395`) and all later optimizations rely on `32705bced4a` (no double-free) and `ce61a3fd757` (thread-safe `THREADED` counter).
+- Port onto the native branch (the PHP-removal branch) as one clean commit **immediately after Order 0 (`size-class-heap-allocator/design.md`)**, which provides heap.rs, heap/chunks.rs, heap/pages.rs, and llvm/memory.rs.
+- Must land immediately after Order 0 because Order 6 (`0d095c11395`) and all later optimizations rely on `32705bced4a` (no double-free) and `ce61a3fd757` (thread-safe `THREADED` counter).
 
 ## Problem
 
@@ -29,7 +29,7 @@ Make PHP# faster than Rust and use less memory than Rust across the benchmark su
 
 ## Current state
 
-The native branch uses `1`-based refcounts (`count == 1` check on release), `AtomicBool` for `THREADED`, inlined `free_object` in `sharp/runtime/src/heap.rs`, no `madvise` page return for excess grown list buffers, and end-of-loop release for consumed list elements.
+The native branch (after Order 0 lands the size-class heap) uses `1`-based refcounts (`count == 1` check on release), `AtomicBool` for `THREADED`, inlined `free_object` in heap.rs, no `madvise` page return for excess grown list buffers, and end-of-loop release for consumed list elements.
 
 ## Root cause
 
@@ -92,12 +92,8 @@ x86_64.S     -> fast <64 B memmove/memcpy; chunks.rs batches look_where_worth()
 
 ### Files changed
 
-- `sharp/mago/crates/native/src/llvm.rs`, `llvm/borrow.rs`, `llvm/coroutine.rs`, `llvm/lists.rs`, `llvm/memory.rs`: emit biased `-1` refcount ops and single-threaded fast path when `ending` / non-threaded.
-- `sharp/mago/crates/native/src/spent.rs`, `take.rs`: release elements of local-handed lists incrementally during iteration.
-- `sharp/runtime/src/value.rs`, `value/text.rs`, `value/fields.rs`, `value/packed.rs`: biased refcount helpers, faster list/map/text release and lookup, `heads_of` threshold `16`.
-- `sharp/runtime/src/parallel.rs`, `ending.rs`: `THREADED: AtomicUsize` (`fetch_add`/`fetch_sub`).
-- `sharp/runtime/src/heap.rs`, `heap/chunks.rs`, `heap/pages.rs`: remove `#[inline(always)] free_object`, route through `#[inline(never)] sharp_allocate`/`sharp_free`, return excess grown list pages via `madvise`, batch `look_where_worth()`.
-- `sharp/runtime/memory/x86_64.S`: fast `<64`-byte `memmove`/`memcpy`.
+- Native compiler (`sharp/mago/crates/native/src/`): update llvm.rs, llvm/borrow.rs, llvm/coroutine.rs, llvm/lists.rs, llvm/memory.rs (emit biased `-1` refcount ops and single-threaded fast path when `ending`/non-threaded), and spent.rs, take.rs (incremental list element release).
+- Runtime (`sharp/runtime/src/`): update value.rs, value/text.rs, value/fields.rs, value/packed.rs (biased refcount helpers, faster release/lookup, `heads_of` threshold `16`), parallel.rs, ending.rs (`THREADED: AtomicUsize`), heap.rs, heap/chunks.rs, heap/pages.rs (non-inlined `sharp_allocate`/`sharp_free`, `madvise` page return, batched `look_where_worth()`), and memory/x86_64.S (fast `<64`-byte `memmove`/`memcpy`).
 
 ### Breadboard
 
@@ -135,7 +131,7 @@ Unchanged (`sharp/runtime/Module.md`).
 ## Related work
 
 Decisions: none
-Designs: `docs/designs/compact-string-packed-map-and-o1-list/design.md` (earlier native runtime layout on the native branch).
+Designs: `docs/designs/size-class-heap-allocator/design.md` (Order 0 prerequisite providing heap.rs, chunks.rs, pages.rs, memory.rs) and `docs/designs/compact-string-packed-map-and-o1-list/design.md`.
 Other projects: none
 
 ## Overlaps
@@ -146,7 +142,7 @@ none
 
 1. `cargo test` in `sharp/runtime` and `sharp/mago` (`mago-native`): all runtime and native tests pass, including concurrent `parallel()` RC tests and adjacent free/alloc stress tests.
 2. `spec --native` passes 134 of 134 sections.
-3. `benchmark/beside_rust.py` beats the native branch's baseline before this port on instructions and peak memory.
+3. Native benchmarks beat the branch's baseline before this port on instructions and peak memory.
 
 ## Done when
 
@@ -156,4 +152,5 @@ none
 
 ## Revisions
 
+- Rev 2: Rebased onto Order 0 (`size-class-heap-allocator/design.md`) and cleared stale-reference warnings.
 - Rev 1: Initial design for Round 2 Order 1 of 7.
