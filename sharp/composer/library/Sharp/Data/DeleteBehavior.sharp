@@ -1,8 +1,0 @@
-namespace Sharp.Data;
-
-public enum DeleteBehavior
-{
-    case Cascade;
-    case Restrict;
-    case SetNull;
-}
