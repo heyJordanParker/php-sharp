@@ -5,10 +5,12 @@ use mago_syntax::cst::Expression;
 
 use super::Body;
 use super::Front;
+use super::Instance;
 use super::Unsupported;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
+use crate::web;
 
 impl Front<'_, '_> {
     /// What a call of one of the request's natives gives, or none for any other native.
@@ -19,6 +21,16 @@ impl Front<'_, '_> {
         name: &[u8],
         taken: &[&Expression<'_>],
     ) -> Result<Option<mir::Expression>, Unsupported> {
+        // `Internal.kept` gives back the callback it takes, and is there for the effects the library declares. Only
+        // `onCompleted` calls it, so the program declares what runs the callbacks once the request's `main` returned.
+        if let (b"kept", [callback]) = (name, taken) {
+            let writer = Instance { class: web::RESPONSE.to_ascii_lowercase().into_bytes(), arguments: Vec::new() };
+            if self.method_of(body.tables, &writer, b"complete", Vec::new()).is_none() {
+                return self.refuse(expression, "`onCompleted` without the library's `complete`");
+            }
+
+            return self.expression(body, callback).map(Some);
+        }
         let (symbol, gives, parameters): (_, _, &[Type]) = match name {
             b"requestMethod" => ("sharp_request_method", Type::Text, &[]),
             b"requestUrl" => ("sharp_request_url", Type::Text, &[]),
@@ -35,6 +47,7 @@ impl Front<'_, '_> {
             b"responseBytes" => ("sharp_response_bytes", Type::Bool, &[Type::Text]),
             b"responseFlush" => ("sharp_response_flush", Type::Bool, &[]),
             b"responseFinish" => ("sharp_response_finish", Type::Bool, &[]),
+            b"reportException" => ("sharp_report_exception", Type::Bool, &[Type::Object]),
             _ => return Ok(None),
         };
         if taken.len() != parameters.len() {

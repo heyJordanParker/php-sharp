@@ -285,6 +285,21 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     crate::console::end(&format!("error: {report}"));
 }
 
+/// `Internal.reportException`: writes what was thrown to the log, as a throw that escapes a request is.
+///
+/// # Safety
+///
+/// `thrown` holds an exception object compiled code holds during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_report_exception(thrown: std::mem::ManuallyDrop<value::Reference>) -> bool {
+    // SAFETY: the caller's contract above.
+    let report = unsafe { describe(&thrown) };
+    // The server's log is standard error, and a line that can't be written there has no other place.
+    drop(std::io::Write::write_all(&mut std::io::stderr(), format!("error: {report}\n").as_bytes()));
+
+    true
+}
+
 /// The class, message and place of `exception`, as the report of one no code catches gives them.
 ///
 /// # Safety

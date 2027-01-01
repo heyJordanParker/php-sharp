@@ -11,9 +11,11 @@ use std::time::SystemTime;
 use sharp_runtime::console;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::routing;
+use sharp_runtime::throw;
 use sharp_runtime::upload;
 use sharp_runtime::value::Key;
 use sharp_runtime::value::Keyed;
+use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
 use sharp_server::Request;
 
@@ -21,6 +23,7 @@ thread_local! {
     static REQUEST: Cell<Option<NonNull<Request<'static>>>> = const { Cell::new(None) };
     static STARTED: Cell<SystemTime> = const { Cell::new(SystemTime::UNIX_EPOCH) };
     static HEAD: RefCell<Head> = const { RefCell::new(Head::new()) };
+    static FLUSHED: Cell<bool> = const { Cell::new(false) };
 }
 
 const HTML: &[u8] = b"content-type: text/html; charset=UTF-8\n";
@@ -91,6 +94,7 @@ pub(crate) fn begin(request: &Request<'_>) -> Result<(), i32> {
     REQUEST.set(Some(NonNull::from(request).cast()));
     STARTED.set(SystemTime::now());
     drop(take_head());
+    FLUSHED.set(false);
     let content_type = request.fields.iter().find(|field| field.name.bytes().eq_ignore_ascii_case(b"content-type"));
     match content_type {
         Some(field) if request.method.to_bytes() == b"POST" => upload::read(field.value.bytes(), request.body),
@@ -254,7 +258,30 @@ pub extern "C" fn sharp_response_finish() -> bool {
     true
 }
 
+/// Answers the throw that escaped `main` with problem details, after writing it to the server's log. The request runs on,
+/// for what the response kept to run after it.
+///
+/// # Safety
+///
+/// `thrown` is an exception compiled code holds during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_response_failed(thrown: std::mem::ManuallyDrop<Reference>) -> bool {
+    // SAFETY: the caller's contract above.
+    unsafe { throw::sharp_report_exception(thrown) };
+    drop(console::take_page());
+    console::begin_page();
+    sharp_server::finish(500, crate::PROBLEM, crate::INTERNAL_ERROR);
+
+    true
+}
+
+/// Whether the program sent a part of the response, or ended it.
+pub(crate) fn flushed() -> bool {
+    FLUSHED.get()
+}
+
 fn send(send: impl FnOnce(i32, &[u8], &[u8]) -> bool) {
+    FLUSHED.set(true);
     let (status, headers) = HEAD.with_borrow(|head| {
         let copy = Head { status: head.status, headers: head.headers.clone() };
 

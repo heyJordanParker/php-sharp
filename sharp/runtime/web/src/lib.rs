@@ -266,7 +266,8 @@ impl App for Program {
         unsafe { (self.handle)(&raw mut thrown) };
         ANSWERING.set(false);
         // What ends a request after `exit` is not an exception, and holds nothing to let go.
-        if exiting() {
+        let left = exiting();
+        if left {
             std::mem::forget(thrown.take());
         }
         let (exhausted, timed_out) = (EXHAUSTED.replace(false), sharp_request_ended());
@@ -283,6 +284,7 @@ impl App for Program {
         statics::forget();
         set_exiting(false);
         let head = request::take_head();
+        let flushed = request::flushed();
         request::end();
         let body = console::take_page();
         if exhausted {
@@ -296,6 +298,11 @@ impl App for Program {
             return end(504, PROBLEM, GATEWAY_TIMEOUT);
         }
         let Some(exception) = thrown else {
+            // As php-http: a request that `exit` ended before it sent anything answers 500.
+            if left && !flushed && body.is_empty() {
+                return end(500, PROBLEM, INTERNAL_ERROR);
+            }
+
             return end(head.status(), &head.lines(), &body);
         };
         // SAFETY: `handle` writes an exception and nothing else there.

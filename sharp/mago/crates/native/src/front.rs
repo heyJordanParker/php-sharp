@@ -2508,7 +2508,13 @@ impl Tables {
                     .then(|| inheritance::implementation(&templates, &signatures, &routes, b"dispatch"))
                     .flatten()
                     .and_then(|dispatch| Some((dispatch.id, dispatch.gives?)));
-                let context = dispatched.and_then(|_| receiver.pop());
+                // The callbacks the response kept run once the client has it, spec section 27.
+                let writer = Instance { class: web::RESPONSE.to_ascii_lowercase().into_bytes(), arguments: Vec::new() };
+                let completed = (entry == web::ENTRY && asks)
+                    .then(|| inheritance::implementation(&templates, &signatures, &writer, b"complete"))
+                    .flatten()
+                    .and_then(|complete| Some((complete.id, complete.gives?)));
+                let context = completed.and_then(|_| receiver.pop());
                 if context.is_some() {
                     container.locals.push(Type::Object);
                     receiver.push(mir::Expression::Local(mir::Local(container.locals.len() - 1)));
@@ -2523,15 +2529,16 @@ impl Tables {
                 if exits {
                     exit_with_code(&mut start, &classes)?;
                 }
+                if let (Some(complete), Some(context), Some(mir::Expression::Local(held))) = (completed, context, asked)
+                {
+                    container.locals.push(Type::Object);
+                    let thrown = mir::Local(container.locals.len() - 1);
+                    answering(&mut start, held, context, thrown, dispatched, complete);
+                }
                 let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
                 let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
                 start.body = disposing(std::mem::take(&mut start.body), disposed);
                 start.locals = std::mem::take(&mut container.locals);
-                if let (Some((dispatch, gives)), Some(context), Some(mir::Expression::Local(held))) =
-                    (dispatched, context, asked)
-                {
-                    dispatching(&mut start, held, context, dispatch, gives);
-                }
                 if container.kept.is_some() {
                     // A thread that answers requests builds every singleton when it starts, spec section 7.
                     container.starting = true;
@@ -4475,7 +4482,21 @@ fn returned<'code, 'program>(block: &'code Block<'program>) -> Vec<&'code Expres
         .collect()
 }
 
-/// Has `start` keep the request's `context` in `held` for `main`, then run the route `main` matched.
+/// The statement that runs the async `function` with the context `held` holds to its end.
+fn awaited(function: mir::FunctionId, held: mir::Local, gives: Option<Type>) -> mir::Statement {
+    let call = mir::Expression::Call(function, vec![mir::Expression::Local(held)]);
+
+    mir::Statement::Evaluate(mir::Expression::Await(Box::new(call), gives))
+}
+
+/// The statement that runs the route the request matched, once `main` returned.
+fn routed(held: mir::Local, dispatch: mir::FunctionId, gives: Option<Type>) -> mir::Statement {
+    let matched = mir::Expression::Runtime("sharp_route_matched", Type::Bool, Vec::new());
+
+    mir::Statement::If { condition: matched, then: vec![awaited(dispatch, held, gives)], otherwise: Vec::new() }
+}
+
+/// Adds the route the request matched to a start that `main` ends, which `held` first takes the context of.
 fn dispatching(
     start: &mut mir::Function,
     held: mir::Local,
@@ -4483,13 +4504,33 @@ fn dispatching(
     dispatch: mir::FunctionId,
     gives: Option<Type>,
 ) {
-    let matched = mir::Expression::Runtime("sharp_route_matched", Type::Bool, Vec::new());
-    let call = mir::Expression::Call(dispatch, vec![mir::Expression::Local(held)]);
-    let run = mir::Statement::Evaluate(mir::Expression::Await(Box::new(call), gives));
-    let route = mir::Statement::If { condition: matched, then: vec![run], otherwise: Vec::new() };
     let end = start.body.len().saturating_sub(1);
-    start.body.insert(end, route);
+    start.body.insert(end, routed(held, dispatch, gives));
     start.body.insert(0, mir::Statement::Set(held, context));
+}
+
+/// The start of a web program whose `main` takes the request: it keeps the context in `held`, runs `main` and then the
+/// route it matched, answers a throw of either with problem details, and then runs what the response kept for after it.
+fn answering(
+    start: &mut mir::Function,
+    held: mir::Local,
+    context: mir::Expression,
+    thrown: mir::Local,
+    dispatch: Option<(mir::FunctionId, Option<Type>)>,
+    (complete, completes): (mir::FunctionId, Option<Type>),
+) {
+    // What `main` gives is the last statement's, and a web program's gives nothing.
+    let end = start.body.pop();
+    let mut body = std::mem::take(&mut start.body);
+    body.extend(dispatch.map(|(dispatch, gives)| routed(held, dispatch, gives)));
+    let failed = mir::Expression::Runtime("sharp_response_failed", Type::Bool, vec![mir::Expression::Local(thrown)]);
+    let catch = mir::Catch { types: Vec::new(), local: Some(thrown), body: vec![mir::Statement::Evaluate(failed)] };
+    start.body = vec![
+        mir::Statement::Set(held, context),
+        mir::Statement::Try { body, catches: vec![catch], finally: Vec::new() },
+        awaited(complete, held, completes),
+    ];
+    start.body.extend(end);
 }
 
 /// The `==` of the struct: each field equals the other's, by its own `==` where it is a struct.

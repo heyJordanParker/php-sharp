@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret php_dates system_console system_random redis regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret php_dates system_console system_random redis regex keys web web_completed statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -2703,6 +2703,83 @@ main
 true
 OUTPUT
 echo "The native program's own attributes read as expected."
+}
+
+# What `onCompleted` kept runs once the client has its answer, the newest first, one a callback adds next, also after a
+# throw of `main`, and not after `exit`. A callback that throws is logged, and the next still runs.
+web_completed() {
+mkdir -p "$project/completed/app"
+cd "$project/completed"
+printf '[workspace]\nname = "app/completed"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
+import Sharp.System.ExitCode;
+import Sharp.System.Process;
+
+public class Web
+{
+    public Web(private Console console, private Process process) {}
+
+    public void main(HttpContext context)
+    {
+        context.response.onCompleted(async () => {
+            this.console.writeLine("the oldest");
+        });
+        context.response.onCompleted(async () => {
+            this.console.writeLine("the newest");
+            context.response.onCompleted(async () => {
+                this.console.writeLine("added by a callback");
+            });
+
+            throw new InvalidOperationException("a callback that throws");
+        });
+        if (context.request.url.endsWith("/throws")) {
+            throw new InvalidOperationException("main throws");
+        }
+        if (context.request.url.endsWith("/exits")) {
+            this.process.exit(new ExitCode(0));
+        }
+        context.response.write("answered");
+    }
+}
+SHARP
+"$sharp" debug native "$project/completing" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+local path address output rest
+for path in answers throws exits; do
+  mkfifo "$path.out"
+  "$project/completing" --listen 127.0.0.1:0 > "$path.out" 2> "$path.log" &
+  server=$!
+  exec 7< "$path.out"
+  read -r -t 30 _ _ _ address <&7
+  output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --write-out ' %{http_code}' "$address/$path")"
+  kill "$server"
+  rest="$(cat <&7)"
+  wait "$server"
+  exec 7<&-
+  printf '%s: %s\n%s\n' "$path" "$output" "$rest"
+  grep '^error' "$path.log" || true
+done > completed.txt
+cat completed.txt
+local expected='answers: answered 200
+the newest
+added by a callback
+the oldest
+error: InvalidOperationException: a callback that throws
+throws: {"type":"https://tools.ietf.org/html/rfc9110#section-15.6.1","title":"An error occurred while processing your request.","status":500} 500
+the newest
+added by a callback
+the oldest
+error: InvalidOperationException: main throws
+error: InvalidOperationException: a callback that throws
+exits: {"type":"https://tools.ietf.org/html/rfc9110#section-15.6.1","title":"An error occurred while processing your request.","status":500} 500
+'
+if [[ $(< completed.txt) != "${expected%$'\n'}" ]]; then
+  echo "The native web program's callbacks after the response printed the lines above." >&2
+  exit 1
+fi
 }
 
 web() {
