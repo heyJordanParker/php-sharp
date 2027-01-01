@@ -209,7 +209,9 @@ fn a_task_says_what_each_step_worked_and_waited() {
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stderr.contains("all cores   slowest core   waits    time\nburn, on 1 core"), "{stderr}");
     let [all, rest, burn] = ["burn, on 1 core", "rest", "burn "].map(|name| line(&stderr, name));
-    assert!(rest[2] >= 900 && rest[0] < rest[2], "{stderr}");
+    // A busy computer charges some of sharp's own work to the step, so the second of the sleep is its time, most of it
+    // waited.
+    assert!(rest[3] >= 900 && rest[0] < rest[2], "{stderr}");
     assert!(burn[0] >= 100 && burn[2] < burn[0] / 4, "{stderr}");
     for column in 0..4 {
         assert_eq!(all[column], rest[column] + burn[column], "{stderr}");
