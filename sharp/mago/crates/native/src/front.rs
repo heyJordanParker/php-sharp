@@ -15224,6 +15224,8 @@ impl<'program, 'check> Front<'program, 'check> {
             b"sharp_rules_end" => ("sharp_rules_end", Type::Int),
             b"sharp_rules_kind_byte" => ("sharp_rules_kind_byte", Type::Int),
             b"sharp_rules_name_byte" => ("sharp_rules_name_byte", Type::Int),
+            b"sharp_rules_plain" => ("sharp_rules_plain", Type::Int),
+            b"sharp_rules_declared" => ("sharp_rules_declared", Type::Int),
             b"sharp_rules_code" => ("sharp_rules_code", Type::Int),
             b"sharp_rules_report" => ("sharp_rules_report", Type::Int),
             _ => return Ok(None),

@@ -42,7 +42,6 @@ mod uses;
 mod values;
 mod variance;
 mod wide;
-mod written;
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -477,7 +476,6 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
     checker.behaviors();
     checker.machines();
     checker.check_runs_app();
-    checker.written_declarations();
     checker.written_rules();
     checker.refuse_effects();
     // A name a pattern compares with is no type it fails to find.

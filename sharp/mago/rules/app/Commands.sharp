@@ -4,6 +4,8 @@ namespace App;
 extern global.sharp_rules_end uses none;
 extern global.sharp_rules_kind_byte uses none;
 extern global.sharp_rules_name_byte uses none;
+extern global.sharp_rules_plain uses none;
+extern global.sharp_rules_declared uses none;
 extern global.sharp_rules_code uses none;
 extern global.sharp_rules_report uses none;
 
@@ -12,6 +14,53 @@ public class Commands
     public void main()
     {
         this.declarations(0);
+        if (global.sharp_rules_plain() == 0) {
+            this.exceptionNames();
+        }
+    }
+
+    // A name of one of PHP's exceptions, where a type is written, one is made or one is imported.
+    private void exceptionNames()
+    {
+        const rows = global.sharp_rules_end(0);
+        for (let row = 0; row < rows; row++) {
+            if (!this.isKind(row, "Hint") && !this.isKind(row, "Instantiation") && !this.isKind(row, "UseItem")
+                && !this.isKind(row, "Extern")) {
+                continue;
+            }
+            const end = global.sharp_rules_end(row);
+            let named = row + 1;
+            while (named < end && this.isKind(named, "Modifier")) {
+                named = global.sharp_rules_end(named);
+            }
+            if (named >= end || !this.isKind(named, "Identifier") && !this.isKind(named, "LocalIdentifier")) {
+                continue;
+            }
+            // The part of the name after its last `\`.
+            let short = 0;
+            for (let place = 0; global.sharp_rules_name_byte(named, place) >= 0; place++) {
+                if (global.sharp_rules_name_byte(named, place) == 92) {
+                    short = place + 1;
+                }
+            }
+            // A class of the project keeps its own name.
+            if (short != 0 && global.sharp_rules_declared(named) == 1) {
+                continue;
+            }
+            if (this.isException(named, short)) {
+                this.report(named, "php-exception-name");
+            }
+        }
+    }
+
+    private bool isException(int row, int from)
+    {
+        return this.ends(row, from, "ArithmeticError") || this.ends(row, from, "DivisionByZeroError")
+            || this.ends(row, from, "Exception") || this.ends(row, from, "InvalidArgumentException")
+            || this.ends(row, from, "JsonException") || this.ends(row, from, "LogicException")
+            || this.ends(row, from, "OutOfRangeException") || this.ends(row, from, "RuntimeException")
+            || this.ends(row, from, "UnderflowException") || this.ends(row, from, "UnexpectedValueException")
+            || this.ends(row, from, "ValueError");
     }
 
     // Goes down the namespaces to each class, and checks the public ones.
@@ -120,16 +169,19 @@ public class Commands
         return global.sharp_rules_kind_byte(row, length) < 0;
     }
 
-    private bool isNamed(int row, string word)
+    private bool isNamed(int row, string word) => this.ends(row, 0, word);
+
+    // Whether the row's name from its byte `from` on is `word`.
+    private bool ends(int row, int from, string word)
     {
         const length = global.strlen(word);
         for (let place = 0; place < length; place++) {
-            if (global.sharp_rules_name_byte(row, place) != global.ord(word[place])) {
+            if (global.sharp_rules_name_byte(row, from + place) != global.ord(word[place])) {
                 return false;
             }
         }
 
-        return global.sharp_rules_name_byte(row, length) < 0;
+        return global.sharp_rules_name_byte(row, from + length) < 0;
     }
 
     private void report(int row, string code)

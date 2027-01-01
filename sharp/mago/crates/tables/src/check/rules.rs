@@ -6,13 +6,16 @@
 
 use std::cell::RefCell;
 
+use mago_hash::HashMap;
+
+use crate::Name;
 use crate::Row;
 use crate::Tables;
 
 use super::Checker;
 
 /// The codes the rules report.
-const CODES: [&str; 1] = ["imprecise-type"];
+const CODES: [&str; 2] = ["imprecise-type", "php-exception-name"];
 
 #[cfg(sharp_rules)]
 unsafe extern "C" {
@@ -30,6 +33,8 @@ fn sharp_rules() -> i32 {
 #[derive(Default)]
 struct Checked {
     tables: Tables,
+    /// The classes the project declares, by their full names.
+    classes: HashMap<Name, u32>,
     file: usize,
     /// The bytes of the code being reported.
     code: Vec<u8>,
@@ -48,11 +53,13 @@ impl Checker<'_> {
             }
             CHECKED.with_borrow_mut(|checked| {
                 checked.tables = std::mem::take(self.tables);
+                checked.classes = std::mem::take(&mut self.declarations.by_name);
                 checked.file = file as usize;
             });
             let code = sharp_rules();
             let found = CHECKED.with_borrow_mut(|checked| {
                 *self.tables = std::mem::take(&mut checked.tables);
+                self.declarations.by_name = std::mem::take(&mut checked.classes);
                 std::mem::take(&mut checked.found)
             });
             assert!(code == 0, "the rules of sharp/mago/rules ended with {code}");
@@ -103,6 +110,22 @@ pub extern "C" fn sharp_rules_kind_byte(at: i64, place: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_rules_name_byte(at: i64, place: i64) -> i64 {
     row(at, -1, |tables, row| byte(tables.names.text(row.name), place))
+}
+
+/// 1 when the file is plain PHP, and 0 when it is PHP#.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rules_plain() -> i64 {
+    CHECKED.with_borrow(|checked| i64::from(checked.tables.plain(checked.file as u32)))
+}
+
+/// 1 when the project declares a class of the name the row `at` holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rules_declared(at: i64) -> i64 {
+    CHECKED.with_borrow(|checked| {
+        let found = usize::try_from(at).ok().and_then(|at| checked.tables.files[checked.file].get(at));
+
+        found.map_or(0, |row| i64::from(checked.classes.contains_key(&{ row.name })))
+    })
 }
 
 /// Takes one byte of the code [`sharp_rules_report`] reports next.
