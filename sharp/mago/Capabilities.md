@@ -116,3 +116,4 @@
 - A PHP# developer can inspect a symbol's resolved call, route, event, and test graph with `sharp graph`.
 - A PHP# developer can read multiple classes or files in parallel with `sharp read`.
 - A PHP# developer can run parallel searches with enclosing files via `sharp search`.
+- A PHP# developer can read all the code a call of a method runs with `sharp trace`.

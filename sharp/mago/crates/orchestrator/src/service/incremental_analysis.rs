@@ -2740,9 +2740,10 @@ impl IncrementalAnalysisService {
             .filter(move |((start, _), _)| (*start as usize) < written)
     }
 
-    /// Every name the file `file_id` writes, each in full, as PHP writes it, in the order its names resolve.
+    /// Every name the file `file_id` writes, each where it starts and in full, as PHP writes it, in the order its names
+    /// resolve.
     #[must_use]
-    pub fn resolved_names(&self, file_id: FileId) -> Vec<Vec<u8>> {
+    pub fn resolved_names(&self, file_id: FileId) -> Vec<(u32, Vec<u8>)> {
         let Ok(file) = self.database.get(&file_id) else {
             return Vec::new();
         };
@@ -2759,7 +2760,7 @@ impl IncrementalAnalysisService {
         resolved_names
             .iter()
             .filter(|(start, _, _, _)| program.writes(*start))
-            .map(|(_, _, name, _)| name.to_vec())
+            .map(|(start, _, name, _)| (start, name.to_vec()))
             .collect()
     }
 

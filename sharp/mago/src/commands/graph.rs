@@ -19,6 +19,7 @@ use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
 use mago_codex::metadata::module::ModuleKind;
+use mago_codex::metadata::module::ModuleMetadata;
 use mago_database::DatabaseReader;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
@@ -128,7 +129,7 @@ impl GraphCommand {
     }
 }
 
-fn is_test(path: &str) -> bool {
+pub(crate) fn is_test(path: &str) -> bool {
     path.split('/').any(|part| part == "tests")
 }
 
@@ -175,7 +176,7 @@ impl Graph {
 
             let mut next = VecDeque::from(names(server, file));
             while let Some(name) = next.pop_front() {
-                let Some(class) = codebase.get_class_like(name).filter(|class| is_own(server, class)) else {
+                let Some(class) = codebase.get_class_like(name).filter(|class| is_own(server, class.span)) else {
                     continue;
                 };
                 if !classes.insert(class.name) {
@@ -186,7 +187,7 @@ impl Graph {
                     reached.push(format!("{} ({})", short(&written), String::from_utf8_lossy(&file.name)));
                 }
                 files.push_back((class.span.file_id, steps + 1));
-                next.extend(bound(server, class.name));
+                next.extend(bound(server, class.name, |_| true));
 
                 let mut heard = Vec::new();
                 for (event, listener, method) in &heard_by {
@@ -208,16 +209,18 @@ impl Graph {
     }
 }
 
-/// Whether `class` is the project's own, and not one of a package or of the standard library.
-fn is_own(server: &Server, class: &ClassLikeMetadata) -> bool {
-    server.database().get(&class.span.file_id).is_ok_and(|file| {
-        file.file_type == FileType::Host && !file.is_standard_library && !file.name.starts_with(b"vendor/")
-    })
+/// Whether the code at `span` is the project's own, and not a package's. The standard library is a package to every
+/// project but its own.
+pub(crate) fn is_own(server: &Server, span: Span) -> bool {
+    server
+        .database()
+        .get(&span.file_id)
+        .is_ok_and(|file| file.file_type == FileType::Host && !file.name.starts_with(b"vendor/"))
 }
 
 /// The classes `file` names or calls a method of.
 fn names(server: &Server, file: FileId) -> Vec<Word> {
-    let mut names: Vec<Word> = server.resolved_names(file).iter().map(|name| word(name.as_slice())).collect();
+    let mut names: Vec<Word> = server.resolved_names(file).iter().map(|(_, name)| word(name.as_slice())).collect();
     for (_, targets) in server.call_targets(file) {
         names.extend(targets.iter().filter_map(|target| match target {
             CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, _), .. } => Some(*class),
@@ -228,12 +231,12 @@ fn names(server: &Server, file: FileId) -> Vec<Word> {
     names
 }
 
-/// The classes the modules build the service `service` from.
-fn bound(server: &Server, service: Word) -> Vec<Word> {
+/// The classes the modules that `counts` keeps build the service `service` from.
+pub(crate) fn bound(server: &Server, service: Word, counts: impl Fn(&ModuleMetadata) -> bool) -> Vec<Word> {
     let codebase = server.codebase();
     let named = |name: Word| codebase.get_class_like(name).map(|class| class.name);
     let mut bound = Vec::new();
-    for binding in codebase.modules.iter().flat_map(|module| &module.bindings) {
+    for binding in codebase.modules.iter().filter(|module| counts(module)).flat_map(|module| &module.bindings) {
         let Some(serves) = binding.service.type_union.get_single_named_object() else {
             continue;
         };
@@ -246,13 +249,9 @@ fn bound(server: &Server, service: Word) -> Vec<Word> {
             // The classes the expression names, which are the names written inside the binding.
             BindingValueMetadata::Expression(_) => {
                 let file = binding.span.file_id;
-                let written = server.resolved_names(file).into_iter().filter(|name| {
-                    server
-                        .name_references(file, name)
-                        .iter()
-                        .any(|(start, end)| *start >= binding.span.start.offset && *end <= binding.span.end.offset)
-                });
-                bound.extend(written.map(|name| word(name.as_slice())));
+                let inside = binding.span.start.offset..binding.span.end.offset;
+                let written = server.resolved_names(file).into_iter().filter(|(start, _)| inside.contains(start));
+                bound.extend(written.map(|(_, name)| word(name.as_slice())));
             }
         }
     }
@@ -262,7 +261,7 @@ fn bound(server: &Server, service: Word) -> Vec<Word> {
 
 /// Each event with a method of the project that hears it: one an `on` clause names, and one marked `[Listen]`, whose
 /// first parameter is the event.
-fn heard_by(server: &Server) -> Vec<(String, Word, String)> {
+pub(crate) fn heard_by(server: &Server) -> Vec<(String, Word, String)> {
     let codebase = server.codebase();
     let mut heard: Vec<(String, Word, String)> = server
         .listeners()
@@ -278,7 +277,7 @@ fn heard_by(server: &Server) -> Vec<(String, Word, String)> {
     let mut marked: Vec<(String, Word, String)> = codebase
         .class_likes
         .values()
-        .filter(|class| is_own(server, class))
+        .filter(|class| is_own(server, class.span))
         .flat_map(|class| class.methods.iter().filter_map(|method| listens(codebase, class, *method)))
         .collect();
     marked.sort_unstable_by(|a, b| a.1.as_bytes().cmp(b.1.as_bytes()).then_with(|| a.2.cmp(&b.2)));

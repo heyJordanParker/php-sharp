@@ -1,4 +1,5 @@
-//! `sharp read`, `sharp search` and `sharp graph`: several whole files, matches and a class's surroundings at once.
+//! `sharp read`, `sharp search`, `sharp graph` and `sharp trace`: several whole files, matches, a class's surroundings and
+//! the code a call runs, at once.
 
 use std::process::Output;
 
@@ -378,4 +379,115 @@ fn search_appends_only_the_sharp_files_and_lists_every_match() {
     assert!(shown.contains("docs/payments.md:1: Call `.pay(` once.\n"), "{shown}");
     assert!(shown.contains("=== app/Commands.sharp ("), "{shown}");
     assert!(!shown.contains("=== docs/"), "{shown}");
+}
+
+#[test]
+fn trace_prints_what_a_call_runs_through_the_bound_class_and_the_listeners_and_nothing_else() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/StripePayments.sharp",
+        "namespace App.Shop;\n\npublic class StripePayments : Payments\n{\n    private int cents = 100;\n\n    public void charge(int amount) => this.send(amount * this.cents);\n\n    public void refund(int amount) {}\n\n    private void send(int cents) {}\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/FreePayments.sharp",
+        "namespace App.Shop;\n\npublic class FreePayments : Payments\n{\n    public void charge(int amount) {}\n}\n",
+    );
+    compile(project.path());
+
+    let output = sharp(project.path(), &["trace", "Checkout.pay"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(
+        stdout(&output),
+        "# App.Shop.Checkout.pay, called by Commands.main (app/Commands.sharp:11)\n\
+         === app/Shop/Checkout.sharp ===\n\
+         3\tpublic class Checkout\n\
+         4\t{\n\
+         5\t    public Checkout(private Payments payments) {}\n\
+         7\t    public async void pay()\n\
+         8\t    {\n\
+         9\t        this.payments.charge(3);\n\
+         10\t        await emit new OrderPaid(3);\n\
+         11\t    }\n\
+         12\t}\n\
+         === app/Shop/Payments.sharp ===\n\
+         3\tpublic interface Payments\n\
+         4\t{\n\
+         5\t    void charge(int amount);\n\
+         6\t}\n\
+         === app/Shop/StripePayments.sharp ===\n\
+         3\tpublic class StripePayments : Payments\n\
+         4\t{\n\
+         5\t    private int cents = 100;\n\
+         7\t    public void charge(int amount) => this.send(amount * this.cents);\n\
+         11\t    private void send(int cents) {}\n\
+         \x20 not run: refund\n\
+         12\t}\n\
+         === app/Shop/OrderPaid.sharp ===\n\
+         3\tinternal event OrderPaid(int orderId);\n\
+         === app/Shop/Receipts.sharp ===\n\
+         3\tinternal class Receipts\n\
+         4\t{\n\
+         5\t    private void send(OrderPaid paid) on OrderPaid {}\n\
+         6\t}\n\
+         ===\n\
+         Complete: every method of the project the code above calls is printed.\n"
+    );
+}
+
+#[test]
+fn trace_names_what_runs_past_the_limit() {
+    let project = shop();
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Checkout.pay", "--lines", "9"]));
+
+    assert!(shown.contains("10\t        await emit new OrderPaid(3);\n"), "{shown}");
+    assert!(!shown.contains("=== app/Shop/StripePayments.sharp"), "{shown}");
+    assert!(
+        shown
+            .contains("Also run, past 9 lines, `sharp trace` prints them: Payments.charge (app/Shop/Payments.sharp:5)"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Complete:"), "{shown}");
+}
+
+#[test]
+fn trace_of_an_unknown_name_fails() {
+    let project = shop();
+
+    let output = sharp(project.path(), &["trace", "Checkout.refund"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("nothing is named `Checkout.refund`"),
+        "{}",
+        printed(&output)
+    );
+}
+
+#[test]
+fn trace_follows_a_computed_property_and_names_a_call_of_a_held_function() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Till.sharp",
+        "namespace App.Shop;\n\npublic class Till\n{\n    public Till(private Basket basket, private Function<int(int)> round) {}\n\n    public int due() => this.round(this.basket.total);\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Basket.sharp",
+        "namespace App.Shop;\n\npublic class Basket\n{\n    public int total => this.sum();\n\n    private int sum() => 3;\n\n    public void clear() {}\n}\n",
+    );
+
+    let output = sharp(project.path(), &["trace", "Till.due"]);
+    let shown = stdout(&output);
+
+    assert!(shown.contains("7\t    private int sum() => 3;\n  not run: clear\n"), "{}", printed(&output));
+    assert!(
+        shown.contains("Not followed, because a property holds the function: round (app/Shop/Till.sharp:7)\n"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Complete:"), "{shown}");
 }

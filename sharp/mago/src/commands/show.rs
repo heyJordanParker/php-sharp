@@ -130,13 +130,7 @@ impl ShowCommand {
                         return Ok(ExitCode::SUCCESS);
                     }
 
-                    let near = nearest(declarations(&server, |_, _| true).map(|declaration| declaration.name), name);
-                    let near = if near.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" The nearest names are {}.", listed(&near))
-                    };
-                    eprintln!("error: nothing is named `{}`.{near}", self.name);
+                    eprintln!("error: nothing is named `{}`.{}", self.name, near(&server, name));
 
                     return Ok(ExitCode::FAILURE);
                 }
@@ -428,6 +422,12 @@ pub(crate) fn counted(count: usize, one: &str, several: &str) -> String {
     }
 
     format!("{written} {}", if count == 1 { one } else { several })
+}
+
+/// A sentence that names the declarations nearest to `name`, which names none, or nothing when none is near.
+pub(crate) fn near(server: &Server, name: &str) -> String {
+    let near = nearest(declarations(server, |_, _| true).map(|declaration| declaration.name), name);
+    if near.is_empty() { String::new() } else { format!(" The nearest names are {}.", listed(&near)) }
 }
 
 /// The names as a sentence lists them: `A, B and C`.

@@ -54,6 +54,7 @@ pub mod stdin_input;
 pub mod task;
 mod test_run;
 mod test_store;
+pub mod trace;
 pub mod update;
 pub mod watch;
 pub mod why;

@@ -209,6 +209,13 @@ Sees: "Downstream:" names each class with its file, as `Payments (app/Shop/Payme
 Sees: "Related tests:" names the test files that use the declaration, or an event or a listener under "Events:". "Nearest test:" names the one test file in the folder nearest to the declaration's, with its test modules and the signature of its first `[Test]` method under it.
 Goes to: the shell.
 
+## Read the code a call runs
+Sees: `sharp trace Checkout.pay` prints "# App.Shop.Checkout.pay, called by Commands.main (app/Commands.sharp:11)", then each file the call reaches under `=== app/Shop/Checkout.sharp ===`, with the methods that run, the fields and the constructor of their class, and their line numbers, then "Complete: every method of the project the code above calls is printed.", and exits 0.
+Sees: in each class, "not run: refund, close" names the methods left out.
+Sees: past 400 lines, or the `--lines` given, "Also run, past 400 lines, `sharp trace` prints them:" names each other method with its place, and "Complete:" is not there.
+Sees: a name that doesn't exist prints the nearest names, and exits 1.
+Goes to: the shell.
+
 ## Draw a machine
 Sees: `sharp debug machine App.New.Door` prints a Mermaid state diagram, and exits 0.
 Goes to: the shell.
