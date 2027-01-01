@@ -124,8 +124,13 @@ impl Key<'_> {
     /// Puts the bytes of the texts in one by one, where each takes the room that the different ones there need.
     fn text(&mut self, keys: &[i64]) {
         self.exact = false;
+        let first = keys.first().copied().unwrap_or(0);
+        let differing = keys.iter().fold(0, |differing, key| differing | (key ^ first));
         for at in (0..BYTES).rev() {
             let byte = |key: i64| (key >> (at * BYTES)) as usize & 0xFF;
+            if byte(differing) == 0 || self.room <= 1 {
+                continue;
+            }
             let mut ranks = [0u8; 256];
             for key in keys {
                 ranks[byte(*key)] = 1;
@@ -156,11 +161,14 @@ impl Key<'_> {
         // One digit holds as many as are held together where there is no room for each.
         let together = most / self.room + 1;
         let count = most / together + 1;
-        self.exact &= together == 1;
-        for (at, word) in self.words.iter_mut().enumerate() {
-            *word = *word * count as i64 + (digit(at) / together) as i64;
+        let words = self.words.iter_mut().enumerate();
+        if together == 1 {
+            words.for_each(|(at, word)| *word = *word * count as i64 + digit(at) as i64);
+            self.room /= count;
+        } else {
+            words.for_each(|(at, word)| *word = *word * count as i64 + (digit(at) / together) as i64);
+            (self.room, self.exact) = (1, false);
         }
-        self.room = if together == 1 { self.room / count } else { 1 };
     }
 }
 
