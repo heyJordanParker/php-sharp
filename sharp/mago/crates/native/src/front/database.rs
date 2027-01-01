@@ -20,15 +20,19 @@ impl Front<'_, '_> {
     ) -> Result<Option<mir::Expression>, Unsupported> {
         let strings = Type::List(Element::Mixed);
         let (symbol, gives, parameters): (_, _, &[Type]) = match name {
-            b"databaseOpen" => ("sharp_database_open", Type::Int, &[Type::Text; 4]),
-            b"databaseQuery" => ("sharp_database_query", Type::Int, &[Type::Int, Type::Text, strings]),
-            b"databaseBatch" => ("sharp_database_batch", Type::Int, &[Type::Int, Type::Text]),
-            b"databaseHeld" => ("sharp_database_held", Type::Mixed, &[Type::Text]),
-            b"databaseHold" => ("sharp_database_hold", Type::Bool, &[Type::Text, Type::Mixed]),
-            b"databaseClose" => ("sharp_database_close", Type::Bool, &[Type::Int]),
+            b"databaseSource" => ("sharp_database_source", Type::Int, &[Type::Text; 4]),
+            b"databaseQuery" => {
+                ("sharp_database_query", Type::Int, &[Type::Int, Type::Int, Type::Bool, Type::Text, strings])
+            }
+            b"databaseBatch" => ("sharp_database_batch", Type::Int, &[Type::Int, Type::Int, Type::Text]),
+            b"databaseTakesTurn" => ("sharp_database_takes_turn", Type::Bool, &[Type::Int, Type::Int, Type::Text]),
+            b"databaseHeld" => ("sharp_database_held", Type::Mixed, &[Type::Int]),
+            b"databaseHold" => ("sharp_database_hold", Type::Bool, &[Type::Int, Type::Mixed]),
+            b"databaseClose" => ("sharp_database_close", Type::Bool, &[Type::Int, Type::Int]),
             b"databaseAwait" => ("sharp_database_over", Type::Bool, &[Type::Int]),
+            b"databaseFailed" => ("sharp_database_failed", Type::Bool, &[Type::Int]),
             b"databaseFailure" => ("sharp_database_failure", strings, &[Type::Int]),
-            b"databaseOpened" => ("sharp_database_opened", Type::Int, &[Type::Int]),
+            b"databaseCode" => ("sharp_database_code", Type::Int, &[Type::Text]),
             b"databaseAffected" => ("sharp_database_affected", Type::Int, &[Type::Int]),
             b"databaseRows" => ("sharp_database_rows", Type::List(Element::Counted), &[Type::Int]),
             b"databaseAnswer" => ("sharp_database_answer", Type::Text, &[Type::Int]),

@@ -20,6 +20,7 @@ import argparse
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import statistics
@@ -93,6 +94,11 @@ def memory(process):
     return total
 
 
+def started(command, folder, quiet):
+    """The app, with what it writes left out."""
+    return subprocess.Popen(command, cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL if quiet else None)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("folder")
@@ -104,12 +110,18 @@ def main():
     parser.add_argument("--connections", type=int, default=64)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--pool", type=int, default=32)
+    parser.add_argument("--verbose", action="store_true", help="shows what the apps write to standard error")
     asked = parser.parse_args()
+    quiet = not asked.verbose
     folder = os.path.abspath(asked.folder)
     kind = asked.database
     pages, names = asked.pages.split(","), asked.apps.split(",")
     url = os.environ.get("SUITE_POSTGRES", "postgres://suite:suite@127.0.0.1:54329/suite")
-    source = url if kind == "postgres" else f"{folder}/suite.db"
+    # In memory, so no app waits for a disk. Each of them has SQLite make a commit last as SQLite's own default does.
+    data = tempfile.mkdtemp(prefix="suite-", dir="/dev/shm")
+    if kind == "sqlite":
+        shutil.copy(f"{folder}/suite.db", data)
+    source = url if kind == "postgres" else f"{data}/suite.db"
     wrk = shlex.split(os.environ.get("WRK", "wrk"))
     cores = os.cpu_count() // 2
     near = f"0-{asked.workers - 1}"
@@ -133,7 +145,7 @@ def main():
             if "-" in name:
                 command[0] = f"{folder}/{name}"
             # Started on its processors, so a runtime makes a thread for each of them and no more.
-            running[name] = (subprocess.Popen(["taskset", "-c", near, *command], stdout=subprocess.DEVNULL), port)
+            running[name] = (started(["taskset", "-c", near, *command], data, quiet), port)
             while running[name][0].poll() is None:
                 try:
                     socket.create_connection(("127.0.0.1", int(port)), 1).close()
@@ -193,6 +205,7 @@ def main():
         for page in pages:
             os.unlink(f"{scripts}/{page}.lua")
         os.rmdir(scripts)
+        shutil.rmtree(data)
     sys.exit(1 if failed else 0)
 
 

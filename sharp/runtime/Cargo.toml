@@ -38,14 +38,16 @@ bytes = "1"
 chacha20 = { workspace = true }
 crc-fast = "1"
 foldhash = { workspace = true }
-futures-core = "0.3"
+postgres-protocol = "0.6"
 hashbrown = { workspace = true }
 itoa = { workspace = true }
 libc = { workspace = true }
+libsqlite3-sys = { version = "0.41", features = ["bundled"] }
 md-5 = { workspace = true }
 memchr = { workspace = true }
 num-bigint = "0.4"
 rand = { workspace = true }
+regex = { workspace = true }
 ring = { workspace = true }
 roxmltree = "0.21"
 serde = { workspace = true }
@@ -75,7 +77,6 @@ indexmap = { workspace = true }
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 pcre2 = "0.2"
 percent-encoding = "2.3"
-regex = { workspace = true }
 serde_json = { workspace = true }
 subtle = "2.6"
 url = "2.5"

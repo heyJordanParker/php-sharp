@@ -27,21 +27,24 @@ internal class DriverConnection
     // Under this engine an app runs on one thread, so the connection has one turn.
     public DatabaseTurn turn() => this.held ??= new DatabaseTurn();
 
-    public async List<Map<string, Any?>> query(string sql, List<Any?> parameters) =>
+    // A native build's own `DriverConnection` runs a read on any connection that is free, and this one has one.
+    public bool takesTurn(string sql) => true;
+
+    public async List<Map<string, Any?>> query(string sql, List<Any?> parameters, bool isInside = false) =>
         await this.statement("query", sql, parameters) as List<Map<string, Any?>> ?? [];
 
-    public async Any answer(string sql, List<Any?> parameters) =>
+    public async Any answer(string sql, List<Any?> parameters, bool isInside = false) =>
         new ListRows(await this.statement("rows", sql, parameters) as List<List<Any?>> ?? []);
 
-    public async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters) =>
+    public async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters, bool isInside = false) =>
         await this.statement("first", sql, parameters) as Map<string, Any?>;
 
-    public async Any? scalar(string sql, List<Any?> parameters) => await this.statement("scalar", sql, parameters);
+    public async Any? scalar(string sql, List<Any?> parameters, bool isInside = false) => await this.statement("scalar", sql, parameters);
 
-    public async int execute(string sql, List<Any?> parameters) =>
+    public async int execute(string sql, List<Any?> parameters, bool isInside = false) =>
         global.intval(await this.call("execute", DriverConnection.field(sql) + DriverConnection.encoded(parameters)));
 
-    public async int upsert(string sql, List<Any?> parameters) =>
+    public async int upsert(string sql, List<Any?> parameters, bool isInside = false) =>
         global.intval(await this.call("upsert", DriverConnection.field(sql) + DriverConnection.encoded(parameters)));
 
     public async void batch(string sql)
@@ -85,6 +88,10 @@ internal class DriverConnection
             throw new IOException(`Database: cannot connect: ${failure.getMessage()}`, failure);
         }
     }
+
+    /// The driver's own code of a failure.
+    public static int? codeOf(PDOException failure) =>
+        failure.errorInfo is Map<int|string, Any?> info ? info.get(1) as int : null;
 
     private static string answered(string answer)
     {

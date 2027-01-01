@@ -1411,7 +1411,7 @@ public class DbContext
         }
     }
 
-    private static int asInt(Any? value) => value is int number ? number : global.intval(value);
+    private static int asInt(Any? value) => value is int number ? number : global.intval(value as string ?? "");
 
     private Object? relatedOf(Object entity, EntityRelation relation) =>
         relation.property.isInitialized(entity) && relation.property.read(entity) is Object related ? related : null;

@@ -285,8 +285,7 @@ async fn main() {
     let router = if kind == "sqlite" {
         let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(database)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
-            .synchronous(sqlx::sqlite::SqliteSynchronous::Normal);
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(connections)
             .min_connections(connections)

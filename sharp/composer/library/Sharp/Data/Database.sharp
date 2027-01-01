@@ -161,6 +161,12 @@ public effect abstract class Database
         return await this.turn().run<T>(this.afterOpening<T>(statement));
     }
 
+    /// The rows of a statement that may not wait for the others of this database.
+    internal async T read<T>(string sql, Async<T> statement) =>
+        this.inTransaction() || !this.takesTurn(sql) ? await statement : await this.inTurn<T>(statement);
+
+    internal virtual bool takesTurn(string sql) => true;
+
     private async T afterOpening<T>(Async<T> statement)
     {
         await this.opening();

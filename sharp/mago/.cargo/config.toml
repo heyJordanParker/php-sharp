@@ -2,3 +2,8 @@
 # built once for the web library and once without them would compile twice.
 [build]
 rustflags = ["--cfg", "tokio_unstable"]
+
+# The SQLite that sharp/runtime compiles into a native program. The build's C headers name `fstat64` and its like, which
+# musl, whose files are as large without them, has none of. The rest leaves out what no program asks SQLite for.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DISABLE_LFS -DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_MEMORY_MANAGEMENT -USQLITE_ENABLE_API_ARMOR"

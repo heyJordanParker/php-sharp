@@ -1238,39 +1238,44 @@ function randomInt(int $min, int $max): int {}
 function randomBytes(int $length): string {}
 
 /**
- * The database calls a native program's `DriverConnection` makes. Each of `databaseOpen`, `databaseQuery` and
- * `databaseBatch` starts a call and gives its number, `databaseAwait` pauses until it ends, and the rest read its
- * answer.
+ * The database calls a native program's `DriverConnection` makes. `databaseSource` gives the number of a database by its
+ * settings, `databaseQuery` and `databaseBatch` start a call for the connection `$owner` and give its number,
+ * `databaseAwait` pauses until it ends, and the rest read its answer.
  */
-function databaseOpen(string $driver, string $settings, string $user, string $password): int {}
+function databaseSource(string $driver, string $settings, string $user, string $password): int {}
 
 /**
  * What `databaseHold` keeps under `$key` for the calling thread, null when it keeps nothing.
  */
-function databaseHeld(string $key): mixed {}
+function databaseHeld(int $key): mixed {}
 
 /**
  * Keeps `$value` under `$key` for the calling thread alone, and nothing for null.
  */
-function databaseHold(string $key, mixed $value): void {}
+function databaseHold(int $key, mixed $value): void {}
 
 /**
  * @param list<mixed> $parameters
  */
-function databaseQuery(int $connection, string $sql, array $parameters): int {}
+function databaseQuery(int $source, int $owner, bool $isInside, string $sql, array $parameters): int {}
 
-function databaseBatch(int $connection, string $sql): int {}
+function databaseBatch(int $source, int $owner, string $sql): int {}
 
-function databaseClose(int $connection): void {}
+function databaseTakesTurn(int $source, int $owner, string $sql): bool {}
+
+function databaseClose(int $source, int $owner): void {}
 
 function databaseAwait(int $call): void {}
 
+function databaseFailed(int $call): bool {}
+
 /**
- * @return list<mixed> the SQLSTATE, the driver's code and the message of a failed call, or nothing.
+ * @return list<mixed> the SQLSTATE, the driver's code, the message and whether no connection opened, of a failed call.
  */
 function databaseFailure(int $call): array {}
 
-function databaseOpened(int $call): int {}
+/** The driver's own code in the message of a `PDOException`, or 0. */
+function databaseCode(string $message): int {}
 
 function databaseAffected(int $call): int {}
 

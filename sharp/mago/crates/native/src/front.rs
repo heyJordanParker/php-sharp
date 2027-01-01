@@ -13576,6 +13576,12 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok(mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)))
     }
 
+    /// Whether the expression is the name of a class.
+    fn is_class_name(&self, expression: &Expression<'_>) -> bool {
+        matches!(expression.unparenthesized(), Expression::ConstantAccess(name)
+            if matches!(self.checked.names().binding(&name.name), Some(Binding::Class | Binding::TypeParameter { .. })))
+    }
+
     /// What the call of a member of a collection reads more than once: the collection, or the object whose field a
     /// member that changes it changes.
     fn read_again<'call, 'code>(
@@ -13611,6 +13617,8 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut place = *object;
         loop {
             place = match place.unparenthesized() {
+                // A static of a class is in one place, which its name doesn't work out.
+                Expression::Access(Access::Property(access)) if self.is_class_name(access.object) => return Ok(None),
                 Expression::Access(Access::Property(access)) => return Ok(Some(access.object)),
                 Expression::ArrayAccess(access) => access.array,
                 _ => return Ok(None),

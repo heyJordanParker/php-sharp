@@ -2093,6 +2093,7 @@ version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
 dependencies = [
+ "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -4565,7 +4566,6 @@ dependencies = [
  "csv",
  "email_address",
  "foldhash 0.2.0",
- "futures-core",
  "getrandom 0.4.3",
  "hashbrown 0.17.1",
  "hex",
@@ -4573,11 +4573,13 @@ dependencies = [
  "itoa",
  "jiff",
  "libc",
+ "libsqlite3-sys",
  "md-5 0.10.6",
  "memchr",
  "num-bigint",
  "pcre2",
  "percent-encoding",
+ "postgres-protocol",
  "rand 0.9.5",
  "regex",
  "ring",

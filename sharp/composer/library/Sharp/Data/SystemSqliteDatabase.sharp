@@ -18,31 +18,38 @@ public effect class SystemSqliteDatabase : Database, Disposable
 
     internal override DatabaseTurn turn() => this.database.turn();
 
+    internal override bool takesTurn(string sql) => this.database.takesTurn(sql);
+
     public override async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []) =>
-        await this.inTurn(this.database.query(sql, parameters));
+        await this.read(sql, this.database.query(sql, parameters, this.inTransaction()));
 
     // A subclass may override `query` to see each statement, so only this class itself reads past it.
     internal override async Any answer(string sql, List<Any?> parameters) =>
         Class.of(this) == typeof(SystemSqliteDatabase)
-            ? await this.inTurn(this.database.answer(sql, parameters))
+            ? await this.read(sql, this.database.answer(sql, parameters, this.inTransaction()))
             : new ListRows((await this.query(sql, parameters)).map(row => row.values()));
 
     public override async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []) =>
-        await this.inTurn(this.database.queryFirst(sql, parameters));
+        await this.read(sql, this.database.queryFirst(sql, parameters, this.inTransaction()));
 
     public override async Any? scalar(string sql, List<Any?> parameters = []) =>
-        await this.inTurn(this.database.scalar(sql, parameters));
+        await this.read(sql, this.database.scalar(sql, parameters, this.inTransaction()));
 
     public override async int execute(string sql, List<Any?> parameters = [])
     {
         this.checkWrites("execute");
 
-        return await this.inTurn(this.database.execute(sql, parameters));
+        return await this.inTurn(this.database.execute(sql, parameters, this.inTransaction()));
     }
 
     protected override async void begin()
     {
         await this.database.batch("BEGIN");
+    }
+
+    protected override async void beginRead()
+    {
+        await this.database.batch("BEGIN DEFERRED");
     }
 
     protected override async void commit()
@@ -56,5 +63,5 @@ public effect class SystemSqliteDatabase : Database, Disposable
     }
 
     protected override bool conflicted(Throwable failure) =>
-        failure is PDOException refused && refused.errorInfo is Map<int|string, Any?> info && info.get(1) == 5;
+        failure is PDOException refused && DriverConnection.codeOf(refused) == 5;
 }

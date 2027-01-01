@@ -3,75 +3,78 @@ namespace Sharp.Data;
 import PDOException;
 import Sharp.Internal;
 
-extern Internal.databaseOpen uses any;
+extern Internal.databaseSource uses none;
 extern Internal.databaseQuery uses any;
 extern Internal.databaseBatch uses any;
+extern Internal.databaseTakesTurn uses none;
 extern Internal.databaseClose uses any;
 extern Internal.databaseAwait uses any;
+extern Internal.databaseFailed uses any;
 extern Internal.databaseFailure uses any;
-extern Internal.databaseOpened uses any;
 extern Internal.databaseAffected uses any;
 extern Internal.databaseRows uses any;
 extern Internal.databaseAnswer uses any;
 extern Internal.databaseFirst uses any;
 extern Internal.databaseScalar uses any;
+extern Internal.databaseCode uses none;
 extern Internal.databaseHeld uses none;
 extern Internal.databaseHold uses none;
 
 internal class DriverConnection
 {
-    public DriverConnection(
-        private string driver,
-        private string settings,
-        private string? user,
-        private string? password,
-    ) {}
+    private int source;
+
+    public DriverConnection(string driver, string settings, string? user, string? password)
+    {
+        this.source = Internal.databaseSource(driver, settings, user ?? "", password ?? "");
+    }
 
     public void close()
     {
-        if (Internal.databaseHeld(this.key("opened")) is int id) {
-            Internal.databaseClose(id);
-            Internal.databaseHold(this.key("opened"), null);
-        }
-        Internal.databaseHold(this.key("turn"), null);
+        Internal.databaseClose(this.source, global.spl_object_id(this));
+        Internal.databaseHold(global.spl_object_id(this), null);
     }
 
-    // Each thread has a connection of its own, so its statements take turns with each other alone.
+    // The threads of an app run at once, so each has a turn of its own.
     public DatabaseTurn turn()
     {
-        if (Internal.databaseHeld(this.key("turn")) is DatabaseTurn turn) {
+        if (Internal.databaseHeld(global.spl_object_id(this)) is DatabaseTurn turn) {
             return turn;
         }
         const turn = new DatabaseTurn();
-        Internal.databaseHold(this.key("turn"), turn);
+        Internal.databaseHold(global.spl_object_id(this), turn);
 
         return turn;
     }
 
-    public async List<Map<string, Any?>> query(string sql, List<Any?> parameters) =>
-        Internal.databaseRows(await this.answered(sql, parameters));
+    public bool takesTurn(string sql) => Internal.databaseTakesTurn(this.source, global.spl_object_id(this), sql);
 
-    public async Any answer(string sql, List<Any?> parameters) =>
-        Internal.databaseAnswer(await this.answered(sql, parameters));
+    public async List<Map<string, Any?>> query(string sql, List<Any?> parameters, bool isInside = false) =>
+        Internal.databaseRows(await this.answered(sql, parameters, isInside));
 
-    public async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters) =>
-        Internal.databaseFirst(await this.answered(sql, parameters));
+    public async Any answer(string sql, List<Any?> parameters, bool isInside = false) =>
+        Internal.databaseAnswer(await this.answered(sql, parameters, isInside));
 
-    public async Any? scalar(string sql, List<Any?> parameters) =>
-        Internal.databaseScalar(await this.answered(sql, parameters));
+    public async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters, bool isInside = false) =>
+        Internal.databaseFirst(await this.answered(sql, parameters, isInside));
 
-    public async int execute(string sql, List<Any?> parameters) =>
-        Internal.databaseAffected(await this.answered(sql, parameters));
+    public async Any? scalar(string sql, List<Any?> parameters, bool isInside = false) =>
+        Internal.databaseScalar(await this.answered(sql, parameters, isInside));
 
-    public async int upsert(string sql, List<Any?> parameters) =>
-        Internal.databaseAffected(await this.answered(sql, parameters));
+    public async int execute(string sql, List<Any?> parameters, bool isInside = false) =>
+        Internal.databaseAffected(await this.answered(sql, parameters, isInside));
+
+    public async int upsert(string sql, List<Any?> parameters, bool isInside = false) =>
+        Internal.databaseAffected(await this.answered(sql, parameters, isInside));
 
     public async void batch(string sql)
     {
-        const connection = await this.connected();
-        const call = Internal.databaseBatch(connection, sql);
+        const call = Internal.databaseBatch(this.source, global.spl_object_id(this), sql);
         Internal.databaseAwait(call);
-        DriverConnection.checked(Internal.databaseFailure(call));
+        if (Internal.databaseFailed(call)) {
+            throw DriverConnection.failure(call);
+        }
+        Internal.databaseAffected(call);
     }
 
     public async List<Any?>? wait(int? milliseconds)
@@ -79,41 +82,27 @@ internal class DriverConnection
         throw new InvalidOperationException("Database: a native program does not wait for a notification yet.");
     }
 
-    private async int answered(string sql, List<Any?> parameters)
+    private async int answered(string sql, List<Any?> parameters, bool isInside = false)
     {
-        const connection = await this.connected();
-        const call = Internal.databaseQuery(connection, sql, parameters);
+        const call = Internal.databaseQuery(this.source, global.spl_object_id(this), isInside, sql, parameters);
         Internal.databaseAwait(call);
-        DriverConnection.checked(Internal.databaseFailure(call));
+        if (Internal.databaseFailed(call)) {
+            throw DriverConnection.failure(call);
+        }
 
         return call;
     }
 
-    private async int connected()
+    /// The driver's own code of a failure.
+    public static int? codeOf(PDOException failure) => Internal.databaseCode(failure.getMessage());
+
+    private static Exception failure(int call)
     {
-        if (Internal.databaseHeld(this.key("opened")) is int id) {
-            return id;
-        }
-        const call = Internal.databaseOpen(this.driver, this.settings, this.user ?? "", this.password ?? "");
-        Internal.databaseAwait(call);
-        try {
-            DriverConnection.checked(Internal.databaseFailure(call));
-        } catch (PDOException failure) {
-            throw new IOException(`Database: cannot connect: ${failure.getMessage()}`, failure);
-        }
-        const id = Internal.databaseOpened(call);
-        Internal.databaseHold(this.key("opened"), id);
+        const told = Internal.databaseFailure(call);
+        const failure = new PDOException(told[2] as string ?? "");
 
-        return id;
-    }
-
-    private string key(string what) => `${what}.${global.spl_object_id(this)}`;
-
-    private static void checked(List<Any?> failure)
-    {
-        if (failure.count() == 0) {
-            return;
-        }
-        throw new PDOException(failure[2] as string ?? "");
+        return told[3] as bool ?? false
+            ? new IOException(`Database: cannot connect: ${failure.getMessage()}`, failure)
+            : failure;
     }
 }

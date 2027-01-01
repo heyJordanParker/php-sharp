@@ -288,7 +288,7 @@ func opened(kind, database string, connections int) (store, error) {
 		pool, err := pgxpool.NewWithConfig(context.Background(), config)
 		return postgres{pool}, err
 	}
-	pool, err := sql.Open("sqlite3", "file:"+database+"?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=5000&_txlock=immediate")
+	pool, err := sql.Open("sqlite3", "file:"+database+"?_journal_mode=WAL&_busy_timeout=5000&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
