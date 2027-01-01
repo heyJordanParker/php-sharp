@@ -48,7 +48,7 @@ impl Scalar<'_> {
             Scalar::Bool(value) => f64::from(u8::from(value)),
             Scalar::Int(value) => value as f64,
             Scalar::Float(value) => value,
-            Scalar::String(text) => numeric_prefix(text).map_or(0.0, |(number, _)| number.parse().unwrap_or(0.0)),
+            Scalar::String(text) => numeric_prefix(text).map_or(0.0, |(number, _)| read_float(number).unwrap_or(0.0)),
         }
     }
 }
@@ -108,17 +108,34 @@ fn exact_digits(value: f64, precision: usize) -> Option<(u64, i32)> {
     Some((u64::try_from(digits).ok()?, exponent))
 }
 
-/// The digits of `value` as Rust's formatter writes them, moved together in `written`, with where they start and end
-/// and the decimal exponent.
-fn written_digits(value: f64, precision: Option<usize>, written: &mut [u8; 64]) -> (usize, usize, i32) {
-    // Rust writes `d.ddde-7`, which is read back as its digits and the exponent.
+/// Writes `value` as `d.ddde-7`, with `precision` digits or the fewest that read back as it, and gives its length.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn scientific(value: f64, precision: Option<usize>, written: &mut [u8; 64]) -> usize {
     let mut rest = &mut written[..];
     let fits = match precision {
-        Some(precision) => write!(rest, "{:.*e}", precision - 1, value.abs()),
-        None => write!(rest, "{:e}", value.abs()),
+        Some(precision) => write!(rest, "{:.*e}", precision - 1, value),
+        None => write!(rest, "{value:e}"),
     };
     debug_assert!(fits.is_ok(), "53 digits and an exponent fit");
-    let length = 64 - rest.len();
+
+    64 - rest.len()
+}
+
+/// The float a number's text says.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_float(text: &str) -> Option<f64> {
+    text.parse().ok()
+}
+
+/// The browser writes and reads a float itself, whose tables are more than the rest of a page.
+#[cfg(target_arch = "wasm32")]
+pub(crate) use crate::browser::numbers::{read_float, scientific};
+
+/// The digits of `value` as [`scientific`] writes them, moved together in `written`, with where they start and end
+/// and the decimal exponent.
+fn written_digits(value: f64, precision: Option<usize>, written: &mut [u8; 64]) -> (usize, usize, i32) {
+    // `d.ddde-7`, which is read back as its digits and the exponent.
+    let length = scientific(value.abs(), precision, written);
     // An exponent takes five bytes at most, so its `e` is found from the end.
     let e = written[..length].iter().rposition(|&byte| byte == b'e').unwrap_or(length);
     let negative = written.get(e + 1) == Some(&b'-');
@@ -248,9 +265,9 @@ fn leading_number(text: &[u8]) -> i64 {
         return whole;
     }
 
-    match number.parse::<f64>() {
+    match read_float(number) {
         // `as` gives the nearest int, as zend_dval_to_lval_cap does.
-        Ok(number) if number.is_finite() => number as i64,
+        Some(number) if number.is_finite() => number as i64,
         _ => 0,
     }
 }

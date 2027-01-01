@@ -375,6 +375,12 @@ export const start = async (module, root = document) => {
     },
     now: () => performance.now(),
     random: () => Math.random(),
+    write_number: (number, digits, out) => {
+      const text = encoder.encode(number.toExponential(digits ? digits - 1 : undefined).replace('e+', 'e'));
+      new Uint8Array(memory.buffer, out, text.length).set(text);
+      return text.length;
+    },
+    read_number: (at, length) => Number(read(at, length)),
     change_case: (upper, at, length, out) => {
       const text = read(at, length);
       const bytes = encoder.encode(upper ? text.toUpperCase() : text.toLowerCase());

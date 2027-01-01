@@ -1,89 +1,23 @@
 namespace Sharp.Net;
 
-import Sharp.Encoding.Json;
-import Sharp.Encoding.JsonValue;
+import Sharp.Browser.Dom;
 import Sharp.Internal;
 
 public final class RoutePath<TRoute : Object> : Endpoint
 {
     public RoutePath(public string pattern { get; }) {}
 
-    public string path(TRoute? route = null)
-    {
-        Map<string, Any?> fields = [:];
-        if (route is not null && Json.parse<JsonValue>(Json.encode(route)).ok()?.value is Map<string, Any?> held) {
-            fields = held;
-        }
-        List<string> segments = [];
-        for (const segment of this.pattern.split("/")) {
-            if (!segment.startsWith("{")) {
-                segments.add(segment);
-
-                continue;
-            }
-            const name = RoutePath<TRoute>.named(segment);
-            const value = fields.get(name);
-            fields.remove(name);
-            if (value is not null) {
-                const text = RoutePath<TRoute>.written(value);
-                segments.add(segment.startsWith("{**") ? text.split("/").map((string part) => Url.encode(part)).join("/") : Url.encode(text));
-            }
-        }
-        List<string> query = [];
-        for (const [name, value] of fields) {
-            if (value is not null) {
-                query.add(`${Url.encodeForm(name)}=${Url.encodeForm(RoutePath<TRoute>.written(value))}`);
-            }
-        }
-        const path = segments.join("/");
-
-        return (path == "" ? "/" : path) + (query.isEmpty() ? "" : "?" + query.join("&"));
-    }
+    public string path(TRoute? route = null) => RoutePattern.path(this.pattern, route is null ? [:] : Dom.fields(route));
 
     public Url link(TRoute? route = null) => Url.ofPath(this.path(route));
 
     internal TRoute? read(List<string> given, Map<int|string, Any?> query)
     {
-        const wanted = this.pattern.split("/");
-        Map<int|string, Any?> values = query;
-        let passed = 0;
-        for (const segment of wanted) {
-            if (!segment.startsWith("{")) {
-                if (passed >= given.count() || given[passed] != segment) {
-                    return null;
-                }
-                passed++;
+        const values = RoutePattern.read(this.pattern, given, query);
 
-                continue;
-            }
-            const name = RoutePath<TRoute>.named(segment);
-            if (segment.startsWith("{**")) {
-                values[name] = Url.decode(given.slice(passed).join("/"));
-                passed = given.count();
-            } else if (passed < given.count()) {
-                values[name] = Url.decode(given[passed]);
-                passed++;
-            } else if (!segment.contains("?")) {
-                return null;
-            }
-        }
-        if (passed < given.count()) {
-            return null;
-        }
-
-        return RoutePath<TRoute>.parsed(values).ok();
+        return values is null ? null : RoutePath<TRoute>.parsed(values).ok();
     }
 
     private static Result<TRoute, ParseError> parsed(Map<int|string, Any?> values) =>
         Internal.parseAs(typeof(TRoute), values, true);
-
-    private static string named(string segment)
-    {
-        const inside = segment.substring(segment.startsWith("{**") ? 3 : 1, segment.length() - 1);
-        const name = inside.indexOf(":") is int at ? inside.substring(0, at) : inside;
-
-        return name.endsWith("?") ? name.substring(0, name.length() - 1) : name;
-    }
-
-    private static string written(Any value) => value is bool on ? (on ? "1" : "0") : global.strval(value);
 }

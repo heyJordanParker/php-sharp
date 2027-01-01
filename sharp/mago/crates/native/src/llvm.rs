@@ -1589,8 +1589,10 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let roots = context.append_basic_block(function, "roots");
                 let entries = layouts::table(context);
                 // Bit 60 says the collector holds the object as a root, and bit 59 that it is app state, as
-                // sharp/runtime lays the count out.
-                let holders = builder.build_and(count, integer.const_int(!((1 << 60) | APP), false), "")?;
+                // sharp/runtime lays the count out. A page's objects count their holders in the low 32 bits.
+                let browser = module.get_triple().as_str().to_bytes().starts_with(b"wasm32");
+                let counted = if browser { u64::from(u32::MAX) } else { !((1 << 60) | APP) };
+                let holders = builder.build_and(count, integer.const_int(counted, false), "")?;
                 let last = builder.build_int_compare(IntPredicate::EQ, holders, integer.const_zero(), "")?;
                 builder.build_conditional_branch(last, dies, lives)?;
                 builder.position_at_end(dies);
@@ -2112,6 +2114,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// Writes what follows as the line's code.
+    /// Whether the code runs in a browser.
+    fn in_browser(&self) -> bool {
+        self.module.get_triple().as_str().to_bytes().starts_with(b"wasm32")
+    }
+
     fn located(&self, line: u32) {
         let Some(scope) = self.function.get_subprogram() else {
             return;
@@ -2495,7 +2502,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Gives what a sited call threw with no place of its own, as reflection does, the line of the call.
     fn placed(&self, thrown: PointerValue<'context>) -> Result<(), Failure> {
-        let Some(site) = self.site else {
+        // The places of every call are more to download than the page they are of.
+        let Some(site) = self.site.filter(|_| !self.in_browser()) else {
             return Ok(());
         };
         let function = self.module.get_function("sharp_thrown_at").unwrap_or_else(|| {
@@ -4527,7 +4535,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mark = self.kept.len();
         let values = self.values(arguments)?;
         // The browser's runtime has the functions of the table one by one, and a page holds those it calls.
-        if self.module.get_triple().as_str().to_bytes().starts_with(b"wasm32") {
+        if self.in_browser() {
             let name = crate::php::library::row_name(number);
             let kind = value_type(self.context, Type::Mixed);
             let taken: Vec<BasicMetadataTypeEnum<'context>> =

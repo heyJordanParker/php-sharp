@@ -7,7 +7,9 @@ use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 
 use super::page;
+use crate::json::fields_of;
 use crate::throw::describe;
+use crate::value::Keyed;
 use crate::value::Reference;
 use crate::value::Text;
 
@@ -193,6 +195,12 @@ pub extern "C" fn sharp_page_saved() -> Option<Text> {
 pub extern "C" fn sharp_go() {
     ADDRESS.set(Some(Text::new(RESERVED.take())));
     turn();
+}
+
+/// What a route's struct holds, by the names of its fields.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_fields(route: ManuallyDrop<Reference>) -> Keyed {
+    fields_of(&route)
 }
 
 /// The page that is shown.

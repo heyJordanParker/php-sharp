@@ -39,6 +39,7 @@ pub mod csv;
 pub mod ctype;
 #[cfg(not(target_arch = "wasm32"))]
 mod curl;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cycles;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod database;
@@ -179,6 +180,9 @@ pub use browser::{classes, destructors, mt, parallel, resource, secret, var};
 #[cfg(target_arch = "wasm32")]
 #[path = "browser/console.rs"]
 pub mod console;
+#[cfg(target_arch = "wasm32")]
+#[path = "browser/cycles.rs"]
+pub mod cycles;
 #[cfg(target_arch = "wasm32")]
 #[path = "browser/mbstring.rs"]
 pub mod mbstring;

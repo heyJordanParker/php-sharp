@@ -849,9 +849,12 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool, browser
             .map(|(path, contents)| ([root, path].concat(), *contents))
             .filter(|(name, _)| !names.contains(&name.to_ascii_lowercase()))
             .map(|(name, contents)| {
+                let folder = &name[..name.iter().rposition(|byte| *byte == b'/').map_or(0, |at| at + 1)];
+                let beside = database.files().find(|file| file.is_standard_library && file.name.starts_with(folder));
+                let namespace = beside.and_then(|file| file.folder_namespace.clone());
                 let mut file = File::new(Cow::Owned(name), dom.file_type, None, Cow::Borrowed(contents));
                 file.is_standard_library = true;
-                file.folder_namespace.clone_from(&dom.folder_namespace);
+                file.folder_namespace = namespace;
 
                 file
             })

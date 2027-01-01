@@ -17,6 +17,7 @@ use crate::mt;
 use crate::names;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
+use crate::number::read_float;
 use crate::sort;
 use crate::string;
 use crate::value::Key;
@@ -570,7 +571,7 @@ fn read_number(text: &[u8], warn: &mut Warn<'_>) -> Mixed {
     }
     match number.parse() {
         Ok(whole) if !float => Mixed::Int(whole),
-        _ => Mixed::Float(number.parse().unwrap_or(0.0)),
+        _ => Mixed::Float(read_float(number).unwrap_or(0.0)),
     }
 }
 
@@ -950,7 +951,7 @@ fn end_of(value: &Mixed, argument: usize, name: &str, warn: &mut Warn<'_>) -> Re
             match number.parse() {
                 Ok(int) if !float && text.len() == 1 => Ok(End::Digit(text[0], int)),
                 Ok(int) if !float => Ok(End::Int(int)),
-                _ => finite(number.parse().unwrap_or(0.0)),
+                _ => finite(read_float(number).unwrap_or(0.0)),
             }
         }
         Mixed::Null => {

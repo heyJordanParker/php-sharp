@@ -10,6 +10,7 @@ use memchr::memchr_iter;
 use memchr::memchr2;
 use memchr::memchr2_iter;
 use memchr::memchr3;
+#[cfg(not(target_arch = "wasm32"))]
 use memchr::memmem;
 use memchr::memrchr;
 use memchr::memrchr_iter;
@@ -17,6 +18,8 @@ use memchr::memrchr_iter;
 use crate::DEPRECATION;
 use crate::ValueError;
 use crate::Warn;
+#[cfg(target_arch = "wasm32")]
+use crate::browser::search as memmem;
 use crate::value::Text;
 
 /// PHP's `strlen`.
@@ -1284,7 +1287,7 @@ fn allowed_tag(tag: &[u8], allow: &[u8]) -> bool {
     }
     name.push(b'>');
 
-    memchr::memmem::find(allow, &name).is_some()
+    memmem::find(allow, &name).is_some()
 }
 
 /// What the C library's `memcmp` answers of the bytes both texts have.

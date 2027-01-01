@@ -8,6 +8,7 @@ use std::any::TypeId;
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::ffi::c_void;
+#[cfg(not(target_arch = "wasm32"))]
 use std::hash::BuildHasher;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
@@ -16,6 +17,7 @@ use std::ops::Deref;
 use std::ops::DerefMut;
 use std::ops::Range;
 use std::ptr::NonNull;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -51,7 +53,14 @@ const BUFFERED: i64 = 1 << 60;
 const APP: i64 = 1 << 59;
 
 /// The bits of the count that count no holder.
+#[cfg(not(target_arch = "wasm32"))]
 const MARKS: i64 = BUFFERED | APP;
+
+/// In a browser, whose memory holds fewer objects, the bits between are an object's place in the collector's list.
+#[cfg(target_arch = "wasm32")]
+const MARKS: i64 = BUFFERED | APP | PLACES;
+#[cfg(target_arch = "wasm32")]
+const PLACES: i64 = APP - (1 << 32);
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
@@ -94,6 +103,25 @@ impl Header {
         } else {
             self.holders.fetch_and(!BUFFERED, Ordering::Relaxed);
         }
+    }
+
+    /// Keeps the object in the collector's list at the place.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn keep_at(&self, place: usize) {
+        self.leave();
+        self.holders.fetch_or(BUFFERED | (place as i64) << 32, Ordering::Relaxed);
+    }
+
+    /// Takes the object out of the collector's list.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn leave(&self) {
+        self.holders.fetch_and(!(BUFFERED | PLACES), Ordering::Relaxed);
+    }
+
+    /// Where the collector's list has the object.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn place(&self) -> usize {
+        ((self.holders.load(Ordering::Relaxed) & PLACES) >> 32) as usize
     }
 
     /// Counts `holders` more, or fewer, and gives how many there are then. Any thread may count.
@@ -593,7 +621,24 @@ impl Drop for Reference {
 }
 
 /// What hashes a `string` key, seeded once for the process.
+#[cfg(not(target_arch = "wasm32"))]
 static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
+
+/// The hash of a `string` key.
+#[cfg(not(target_arch = "wasm32"))]
+fn hashed(text: &[u8]) -> u64 {
+    TEXT_HASHER.hash_one(text)
+}
+
+/// A page hashes what its own User gives it, so its hash needs no seed.
+#[cfg(target_arch = "wasm32")]
+fn hashed(text: &[u8]) -> u64 {
+    let hash = text
+        .iter()
+        .fold(0xCBF2_9CE4_8422_2325, |hash: u64, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3));
+
+    hash ^ hash >> 32
+}
 
 const UTF8_VALID: u64 = 1 << 55;
 const UTF8_INVALID: u64 = 1 << 56;
@@ -786,7 +831,7 @@ impl Text {
         if hash != 0 {
             return hash;
         }
-        let hash = TEXT_HASHER.hash_one(&**self) & !UTF8_CHECKED;
+        let hash = hashed(self) & !UTF8_CHECKED;
         kept.fetch_or(hash, Ordering::Relaxed);
 
         hash

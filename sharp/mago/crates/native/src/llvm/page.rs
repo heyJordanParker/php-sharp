@@ -159,6 +159,11 @@ pub(super) fn write<'context>(
     for function in module.get_functions().filter(|function| function.count_basic_blocks() > 0) {
         function.add_attribute(AttributeLoc::Function, small);
     }
+    // A call is smaller than the count it does, and a page has hundreds.
+    if let Some(retain) = module.get_function("retain") {
+        let called = context.create_enum_attribute(Attribute::get_named_enum_kind_id("noinline"), 0);
+        retain.add_attribute(AttributeLoc::Function, called);
+    }
     module.run_passes("default<O2>", machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
 
     machine.write_to_file(module, FileType::Object, object).map_err(|message| message.to_string())

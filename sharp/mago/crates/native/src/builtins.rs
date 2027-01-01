@@ -370,6 +370,7 @@ pub(crate) fn page(name: &[u8]) -> Option<&'static str> {
         b"markup" => "sharp_page_html",
         b"load" => "sharp_page_load",
         b"keepLoad" => "sharp_page_keep_load",
+        b"fields" => "sharp_page_fields",
         b"page" => "sharp_page_page",
         b"keepPage" => "sharp_page_keep_page",
         b"saved" => "sharp_page_saved",

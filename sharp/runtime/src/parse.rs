@@ -8,6 +8,7 @@ use crate::mixed::Mixed;
 use crate::number::float_text;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
+use crate::number::read_float;
 use crate::url::parse_str;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -503,7 +504,7 @@ fn scalar(text: &[u8], read_as: i64) -> Option<Mixed> {
     match (read_as, whole) {
         (0, whole) => whole.map(Mixed::Int),
         (_, Some(whole)) => Some(Mixed::Float(whole as f64)),
-        (_, None) => number.parse::<f64>().ok().map(Mixed::Float),
+        (_, None) => read_float(number).map(Mixed::Float),
     }
 }
 

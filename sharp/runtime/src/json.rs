@@ -289,8 +289,10 @@ impl Encoder {
 
             return;
         }
-        let scientific = format!("{:e}", float.abs());
-        let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+        let mut bytes = [0; 64];
+        let length = number::scientific(float.abs(), None, &mut bytes);
+        let scientific = String::from_utf8_lossy(&bytes[..length]);
+        let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&*scientific, "0"));
         let digits: String = mantissa.chars().filter(|&digit| digit != '.').collect();
         let count = i32::try_from(digits.len()).unwrap_or(i32::MAX);
         let point = exponent.parse::<i32>().unwrap_or_default() + 1;
@@ -410,6 +412,22 @@ fn field_of(object: &Reference, field: &DescribedField) -> Result<Mixed, JsonErr
 
     // SAFETY: the slot holds a value of the field's shape.
     Ok(unsafe { boxed(at, field.shape.get()) })
+}
+
+/// The fields of an object by their keys in JSON, each as it is held.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn fields_of(object: &Reference) -> Keyed {
+    let mut held = Keyed::of_mixed();
+    if let Some(class) = object.described() {
+        // SAFETY: as in `Encoder::object_of`.
+        for field in unsafe { std::slice::from_raw_parts(class.fields, class.count.get()) } {
+            if let Ok(value) = field_of(object, field) {
+                held.put(Key::Text(Text::new(field.key.get().to_vec())), value.into_slot());
+            }
+        }
+    }
+
+    held
 }
 
 struct Encoder {
@@ -540,6 +558,40 @@ impl Encoder {
         Ok(Mixed::Map(map))
     }
 
+    /// As the server's, for what a page holds, each collection read into one list first.
+    #[cfg(target_arch = "wasm32")]
+    fn value(&mut self, value: &Mixed) -> Result<(), JsonError> {
+        let table = |table: &Keyed| table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot))).collect();
+        let (list, entries): (bool, Vec<(Key, Mixed)>) = match value {
+            Mixed::Null => {
+                self.out.extend_from_slice(b"null");
+                return Ok(());
+            }
+            Mixed::Bool(on) => {
+                self.out.extend_from_slice(if *on { b"true" } else { b"false" });
+                return Ok(());
+            }
+            Mixed::Int(int) => {
+                self.out.extend_from_slice(itoa::Buffer::new().format(*int).as_bytes());
+                return Ok(());
+            }
+            Mixed::Float(float) => return self.float(*float),
+            Mixed::String(text) => return self.string(text),
+            Mixed::Object(held) => return self.object_of(held),
+            Mixed::Resource(_) => return Err(JsonError::UnsupportedType),
+            Mixed::Array(array) => {
+                let entries: Vec<_> = array.iter().collect();
+                let list = entries.iter().enumerate().all(|(position, (key, _))| *key == Key::Word(position as i64));
+                (list, entries)
+            }
+            Mixed::Map(held) => (false, table(held)),
+            Mixed::Set(held) => (true, table(held)),
+        };
+
+        self.entries(list && self.flags & FORCE_OBJECT == 0, entries.len(), entries.into_iter())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn value(&mut self, value: &Mixed) -> Result<(), JsonError> {
         match value {
             Mixed::Null => self.out.extend_from_slice(b"null"),
@@ -581,6 +633,9 @@ impl Encoder {
     }
 
     fn object_of(&mut self, object: &Reference) -> Result<(), JsonError> {
+        #[cfg(target_arch = "wasm32")]
+        let Some(class) = object.described() else { return Err(JsonError::UnsupportedType) };
+        #[cfg(not(target_arch = "wasm32"))]
         let Some(class) = object.described() else { return self.declared(object) };
         // A thread of a run reads the description whose functions count atomically.
         let class = if parallel::running() {
@@ -731,6 +786,7 @@ impl Encoder {
             return Err(JsonError::InfOrNan);
         }
         // In this range the shortest digits are the plain decimal PHP writes.
+        #[cfg(not(target_arch = "wasm32"))]
         if (1e-4..1e15).contains(&float.abs()) {
             let mut buffer = zmij::Buffer::new();
             let written = buffer.format_finite(float).as_bytes();
@@ -1160,7 +1216,7 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
             return Ok(Mixed::Int(int));
         }
 
-        written.parse().map(Mixed::Float).map_err(|_| JsonError::Syntax)
+        number::read_float(written).map(Mixed::Float).ok_or(JsonError::Syntax)
     }
 
     /// The bytes of the string that starts at `at`.

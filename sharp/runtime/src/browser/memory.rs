@@ -6,6 +6,7 @@ use std::alloc::Layout;
 use std::arch::wasm32::memory_grow;
 use std::arch::wasm32::memory_size;
 use std::cell::UnsafeCell;
+use std::ptr::NonNull;
 use std::ptr::null_mut;
 
 use crate::words::Size;
@@ -351,17 +352,17 @@ unsafe impl GlobalAlloc for Memory {
 
 /// C's `calloc` for compiled code: a block of `count` times `size` zeros.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_allocate(count: Size, size: Size) -> *mut u8 {
+pub extern "C" fn sharp_allocate(count: Size, size: Size) -> NonNull<u8> {
     let size = count.get().saturating_mul(size.get());
-    let block = MEMORY.take(size);
-    if block.is_null() {
-        return block;
-    }
+    let Some(held) = NonNull::new(MEMORY.take(size)) else {
+        crate::throw::sharp_out_of_memory();
+    };
+    let block = held.as_ptr();
     if size > 256 {
         // SAFETY: the block holds as many bytes.
         unsafe { block.write_bytes(0, size) };
 
-        return block;
+        return held;
     }
     // Few words are written faster one by one than by a call.
     #[allow(clippy::cast_ptr_alignment)]
@@ -371,7 +372,7 @@ pub extern "C" fn sharp_allocate(count: Size, size: Size) -> *mut u8 {
         unsafe { words.add(word).write_volatile(0) };
     }
 
-    block
+    held
 }
 
 /// C's `free` for compiled code, which gives no null.

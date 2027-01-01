@@ -53,6 +53,8 @@ public static class Dom
 
     public static extern void keepLoad(int slot, Object load);
 
+    public static extern Map<string, Any?> fields(Object route);
+
     public static extern Component? page();
 
     public static extern void keepPage(Component? page);

@@ -3,8 +3,10 @@
 
 pub mod library;
 pub mod memory;
+pub(crate) mod numbers;
 pub mod owners;
 pub mod page;
+pub(crate) mod search;
 pub mod tasks;
 
 /// PHP's built-in classes, which no object in the browser is of.
