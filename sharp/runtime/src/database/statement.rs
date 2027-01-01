@@ -327,14 +327,12 @@ fn effects(sql: &str) -> Effects {
     let Some(Piece::Word(first)) = pieces.first() else { return unknown };
     let has = |word: &str| pieces.contains(&Piece::Word(word));
     let writes = ["insert", "update", "delete", "merge"].into_iter().any(has);
-    let starts = match *first {
-        "select" | "values" => !writes,
-        "with" => true,
-        "insert" | "update" | "delete" | "merge" => true,
-        _ => false,
-    };
-    // `SELECT ... INTO` makes a table.
-    if !starts || (has("into") && !writes) {
+    let starts = matches!(*first, "select" | "values" | "with" | "insert" | "update" | "delete" | "merge");
+    // An `INTO` that names no table to write is a `SELECT`'s, which makes a table, also one of the connection's own.
+    let makes = pieces
+        .windows(2)
+        .any(|pair| pair[1] == Piece::Word("into") && !matches!(pair[0], Piece::Word("insert" | "merge")));
+    if !starts || makes {
         return unknown;
     }
     let end = pieces.iter().position(|piece| *piece == Piece::Sign(b';')).unwrap_or(pieces.len());
@@ -450,6 +448,8 @@ mod tests {
             ("SET search_path = shop", unknown),
             ("SELECT 1; SET a = 1", unknown),
             ("SELECT * INTO copy FROM t", unknown),
+            ("SELECT * INTO copy FROM t FOR UPDATE", unknown),
+            ("WITH a AS (INSERT INTO t (id) VALUES (?) RETURNING id) SELECT * INTO TEMP copy FROM a", unknown),
             ("SELECT E'\\'' || set_config('a', 'b', false)", unknown),
             ("CREATE TEMP TABLE t (id int)", unknown),
             ("", unknown),

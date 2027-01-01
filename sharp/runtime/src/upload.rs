@@ -466,7 +466,7 @@ mod tests {
             Content-Type: text/plain; charset=utf-8\r\n\r\nsec\r\nond\r\n--x--\r\n";
 
         assert_eq!(read(KIND, body), Ok(()));
-        let path = POSTED.with_borrow(|posted| {
+        let path = posted(|posted| {
             let fields: Vec<_> = (&posted.fields).into_iter().map(|(key, _)| key).collect();
             assert_eq!(fields, [Key::Text(Text::new(b"a_b".to_vec()))]);
             let [file] = posted.files.as_slice() else { panic!("one file") };
