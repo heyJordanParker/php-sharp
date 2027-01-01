@@ -1402,7 +1402,7 @@ const TO_TEXT: &[u8] = b"__toString";
 
 /// What the runtime's operator of the number gives two `int`s, or nothing where it has more to do, as for a division
 /// or a result no `int` holds.
-#[inline]
+#[inline(always)]
 fn of_ints(operator: u8, one: i64, two: i64) -> Option<Mixed> {
     Some(match operator {
         0 => Mixed::Int(one.checked_add(two)?),
@@ -1588,17 +1588,6 @@ fn turns<const WINDOW: usize>(
                     v[$register as usize]
                 };
             }
-            macro_rules! jump_ints {
-                ($operator:expr, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
-                    let holds = matches!(of_ints($operator, $one, $two), Some(Mixed::Bool(true)));
-                    let target = if holds { $yes } else { $no } as usize;
-                    // Only a loop jumps back.
-                    if target < here!() && ending::asked() {
-                        return Err(Fault::Ended);
-                    }
-                    go!(target);
-                }};
-            }
             macro_rules! enter {
                 ($callee:expr, $first:expr, $first_value:expr, $to:expr) => {{
                     let entered = written.functions.get($callee as usize).ok_or(Fault::Form)?;
@@ -1757,6 +1746,42 @@ fn turns<const WINDOW: usize>(
                     }
                 }};
             }
+            // The words and `int`s after a jump back are run where the next instruction and the window stay in
+            // registers.
+            macro_rules! on_words {
+                () => {{
+                    let (reached, ran) = words::run::<WINDOW>(instructions, next, w, v);
+                    next = reached;
+                    if let Err(fault) = ran {
+                        divided!(Err::<(), Fault>(fault));
+                    }
+                }};
+            }
+            macro_rules! jump_ints {
+                ($operator:expr, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
+                    if let Some(holds) = words::holds($operator, $one, $two) {
+                        let target = if holds { $yes } else { $no } as usize;
+                        // Only a loop jumps back.
+                        if target < here!() {
+                            if ending::asked() {
+                                return Err(Fault::Ended);
+                            }
+                            go!(target);
+                            on_words!();
+                        } else {
+                            go!(target);
+                        }
+                    }
+                }};
+            }
+            macro_rules! answered {
+                ($operator:expr, $to:expr, $one:expr, $two:expr, $done:expr) => {{
+                    let (one, two) = ($one, $two);
+                    if words::answer(v, $operator, $to, one, two) {
+                        go!($done as usize);
+                    }
+                }};
+            }
             macro_rules! loop_if {
                 ($holds:expr, $to:expr) => {{
                     let holds: bool = $holds;
@@ -1765,12 +1790,7 @@ fn turns<const WINDOW: usize>(
                             return Err(Fault::Ended);
                         }
                         go!($to as usize);
-                        // The loop's words are run where the next instruction and the window stay in registers.
-                        let (reached, ran) = words::run::<WINDOW>(instructions, next, w);
-                        next = reached;
-                        if let Err(fault) = ran {
-                            divided!(Err::<(), Fault>(fault));
-                        }
+                        on_words!();
                     }
                 }};
             }
@@ -2419,59 +2439,28 @@ fn turns<const WINDOW: usize>(
                 Instruction::CastFloat { to, from } => word!(to) = bits(compiled::float_of(&value!(from))),
                 Instruction::CastBool { to, from } => word!(to) = i64::from(value!(from).to_bool()),
                 Instruction::Ints { operator, to, left, right, done } => {
-                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right))
-                        && let Some(result) = of_ints(operator, one, two)
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
+                    answered!(operator, to, words::int_in(v, left), words::int_in(v, right), done);
                 }
                 Instruction::IntsImmediate { operator, to, left, right, done } => {
-                    if let &Mixed::Int(one) = &value!(left)
-                        && let Some(result) = of_ints(operator, one, i64::from(right))
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
+                    answered!(operator, to, words::int_in(v, left), Some(i64::from(right)), done);
                 }
                 Instruction::IntsWord { operator, to, left, right, done } => {
-                    if let &Mixed::Int(one) = &value!(left)
-                        && let Some(result) = of_ints(operator, one, word!(right))
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
+                    answered!(operator, to, words::int_in(v, left), Some(word!(right)), done);
                 }
                 Instruction::WordInts { operator, to, left, right, done } => {
-                    if let &Mixed::Int(two) = &value!(right)
-                        && let Some(result) = of_ints(operator, word!(left), two)
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
+                    answered!(operator, to, Some(word!(left)), words::int_in(v, right), done);
                 }
                 Instruction::IntsFrom { operator, to, left, right, done } => {
-                    if let &Mixed::Int(two) = &value!(right)
-                        && let Some(result) = of_ints(operator, i64::from(left), two)
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
+                    answered!(operator, to, Some(i64::from(left)), words::int_in(v, right), done);
                 }
                 Instruction::JumpIntsWord { operator, left, right, yes, to } => {
-                    if let &Mixed::Int(one) = &value!(left) {
-                        jump_ints!(operator, one, word!(right), yes, to);
-                    }
+                    jump_ints!(operator, words::int_in(v, left), Some(word!(right)), yes, to);
                 }
                 Instruction::JumpInts { operator, left, right, yes, to } => {
-                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right)) {
-                        jump_ints!(operator, one, two, yes, to);
-                    }
+                    jump_ints!(operator, words::int_in(v, left), words::int_in(v, right), yes, to);
                 }
                 Instruction::JumpIntsImmediate { operator, left, right, yes, to } => {
-                    if let &Mixed::Int(one) = &value!(left) {
-                        jump_ints!(operator, one, i64::from(right), yes, to);
-                    }
+                    jump_ints!(operator, words::int_in(v, left), Some(i64::from(right)), yes, to);
                 }
                 Instruction::Operator { operator, to, left, right } => {
                     // Two `int`s whose answer is in range need none of what follows.
