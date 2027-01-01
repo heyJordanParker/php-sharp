@@ -54,10 +54,6 @@ pub struct TraceCommand {
     /// The methods' names.
     #[arg(required = true, value_name = "SYMBOL")]
     pub symbols: Vec<String>,
-
-    /// Follow this many calls deep, and not every one.
-    #[arg(long, value_name = "N")]
-    pub depth: Option<usize>,
 }
 
 impl TraceCommand {
@@ -70,7 +66,7 @@ impl TraceCommand {
         let server = analyzed(configuration, color_choice)?;
 
         let mut exit = ExitCode::SUCCESS;
-        let mut trace = Trace::new(&server, self.depth.unwrap_or(usize::MAX));
+        let mut trace = Trace::new(&server);
         let mut entries = Vec::new();
         for symbol in &self.symbols {
             match declaration(&server, symbol) {
@@ -81,7 +77,6 @@ impl TraceCommand {
                 }
             }
         }
-        trace.namespaces = entries.iter().filter_map(|entry| namespace_of(&server, entry.what)).collect();
         for declaration in entries {
             let callers: BTreeSet<String> = uses(&server, &declaration)
                 .uses
@@ -93,20 +88,21 @@ impl TraceCommand {
             if !callers.is_empty() {
                 println!("{} is called by {}", declaration.name, callers.join(", "));
             }
+            trace.namespace = namespace_of(&server, declaration.what).unwrap_or_default();
             match declaration.what {
-                What::Callee(FunctionLikeIdentifier::Method(class, method)) => trace.reach(class, method, 0),
+                What::Callee(FunctionLikeIdentifier::Method(class, method)) => trace.reach(class, method),
                 What::Class(name) => {
                     if let Some(class) = server.codebase().get_class_like(name) {
                         for method in &class.methods {
-                            trace.reach(class.name, *method, 0);
+                            trace.reach(class.name, *method);
                         }
                     }
                 }
-                What::Member { class, member } => trace.member(class, member, 0),
+                What::Member { class, member } => trace.member(class, member),
                 What::Callee(_) => {}
             }
+            trace.follow();
         }
-        trace.follow();
         print!("{}", trace.written()?);
         // The process ends here, so the analysis is left for the system to free.
         std::mem::forget(server);
@@ -128,30 +124,27 @@ fn namespace_of(server: &Server, what: What) -> Option<String> {
     Some(name.rsplit_once('.').map_or_else(String::new, |(namespace, _)| namespace.to_owned()))
 }
 
-/// A piece of a file whose calls are still to follow, and how many calls lead to it.
+/// A piece of a file whose calls are still to follow.
 struct Piece {
     file: FileId,
     start: u32,
     end: u32,
-    steps: usize,
 }
 
 /// What a method runs, as it is found.
 struct Trace<'s> {
     server: &'s Server,
-    depth: usize,
-    /// The namespaces whose code is printed. The code they run in others is named by its signature.
-    namespaces: Vec<String>,
+    /// The namespace of the symbol followed now, whose code is printed. What it runs in others is named by its
+    /// signature.
+    namespace: String,
     /// The signatures of what they run in others, by class and place.
-    outside: BTreeMap<String, BTreeMap<u32, String>>,
+    outside: BTreeMap<String, (Word, BTreeMap<u32, String>)>,
     /// Each class with a printed member, in the order it was reached.
     classes: Vec<Word>,
     /// The printed members of each class, by where they start, with where they end.
     members: HashMap<Word, BTreeMap<u32, u32>>,
     /// The methods several classes give, by where the method they give starts.
     given: HashMap<(FileId, u32), Vec<String>>,
-    /// The methods deeper than `depth`.
-    beyond: BTreeSet<String>,
     next: VecDeque<Piece>,
     seen: HashSet<(Word, Word)>,
     /// The classes each file names, with where it names them, and whether `new` stands before the name.
@@ -160,16 +153,14 @@ struct Trace<'s> {
 }
 
 impl<'s> Trace<'s> {
-    fn new(server: &'s Server, depth: usize) -> Self {
+    fn new(server: &'s Server) -> Self {
         Self {
             server,
-            depth,
-            namespaces: Vec::new(),
+            namespace: String::new(),
             outside: BTreeMap::new(),
             classes: Vec::new(),
             members: HashMap::default(),
             given: HashMap::default(),
-            beyond: BTreeSet::new(),
             next: VecDeque::new(),
             seen: HashSet::default(),
             named: HashMap::default(),
@@ -193,13 +184,12 @@ impl<'s> Trace<'s> {
         (metadata.span != owner.span).then_some(metadata)
     }
 
-    /// Whether `class` stands in one of the namespaces, or under one.
+    /// Whether `class` stands in the namespace, or under it.
     fn inside(&self, class: &ClassLikeMetadata) -> bool {
         let name = dotted(class.original_name.as_bytes());
 
-        self.namespaces.iter().any(|namespace| {
-            name.strip_prefix(namespace.as_str()).is_some_and(|after| namespace.is_empty() || after.starts_with('.'))
-        })
+        name.strip_prefix(self.namespace.as_str())
+            .is_some_and(|after| self.namespace.is_empty() || after.starts_with('.'))
     }
 
     /// Names what `class` declares at `start..end` by its signature.
@@ -209,8 +199,9 @@ impl<'s> Trace<'s> {
         };
         let source = String::from_utf8_lossy(file.sharp_source());
         let from = source[..start as usize].rfind('\n').map_or(0, |at| at + 1);
-        let class = format!("{} {}", dotted(class.original_name.as_bytes()), String::from_utf8_lossy(&file.name));
-        self.outside.entry(class).or_default().insert(start, signature(&source[from..end as usize]));
+        let shown = format!("{} {}", dotted(class.original_name.as_bytes()), String::from_utf8_lossy(&file.name));
+        let (_, signatures) = self.outside.entry(shown).or_insert_with(|| (class.name, BTreeMap::new()));
+        signatures.insert(start, signature(&source[from..end as usize]).replace("( ", "(").replace(", )", ")"));
     }
 
     /// Prints the piece of `class` at `start..end`. Gives whether it is new.
@@ -222,10 +213,7 @@ impl<'s> Trace<'s> {
         self.members.entry(class).or_default().insert(start, end).is_none()
     }
 
-    fn reach(&mut self, class: Word, method: Word, steps: usize) {
-        if !self.seen.insert((class, method)) {
-            return;
-        }
+    fn reach(&mut self, class: Word, method: Word) {
         let Some(metadata) = self.method(class, method) else {
             return;
         };
@@ -233,18 +221,15 @@ impl<'s> Trace<'s> {
             let class = self.server.codebase().get_class_like(class).map_or(class, |class| class.original_name);
             dotted(class.as_bytes()).rsplit('.').next().unwrap_or_default().to_owned()
         };
-        if steps > self.depth {
-            self.beyond.insert(format!("{}.{}", name(class), dotted(metadata.original_name.as_bytes())));
-
-            return;
-        }
-
         let (file, start, end) = (metadata.span.file_id, metadata.span.start.offset, metadata.span.end.offset);
         if let Some(owner) = self.class(class)
             && !self.inside(owner)
         {
             self.name(owner, start, end);
 
+            return;
+        }
+        if !self.seen.insert((class, method)) {
             return;
         }
         let givers = self.givers(class, method);
@@ -254,9 +239,9 @@ impl<'s> Trace<'s> {
             self.given.insert((file, start), names);
         }
         self.print(class, start, end);
-        self.next.push_back(Piece { file, start, end, steps });
+        self.next.push_back(Piece { file, start, end });
         if abstracted && let [giver] = givers[..] {
-            self.reach(giver, method, steps);
+            self.reach(giver, method);
         }
     }
 
@@ -287,7 +272,7 @@ impl<'s> Trace<'s> {
     }
 
     /// Prints the property or constant `member` of `class`, with the constructor when that declares it.
-    fn member(&mut self, class: Word, member: Word, steps: usize) {
+    fn member(&mut self, class: Word, member: Word) {
         let Some(owner) = self.class(class) else {
             return;
         };
@@ -308,7 +293,7 @@ impl<'s> Trace<'s> {
             && span.end.offset <= metadata.span.end.offset
         {
             if self.inside(owner) {
-                self.reach(class, constructor, steps);
+                self.reach(class, constructor);
             }
 
             return;
@@ -319,13 +304,12 @@ impl<'s> Trace<'s> {
             return;
         }
         if self.print(class, span.start.offset, span.end.offset) {
-            self.next.push_back(Piece { file: span.file_id, start: span.start.offset, end: span.end.offset, steps });
+            self.next.push_back(Piece { file: span.file_id, start: span.start.offset, end: span.end.offset });
         }
     }
 
     fn follow(&mut self) {
         while let Some(piece) = self.next.pop_front() {
-            let steps = piece.steps + 1;
             let within = |start: u32, end: u32| piece.start <= start && end <= piece.end;
             let server = self.server;
             let mut targets: Vec<(u32, CallTarget)> = server
@@ -337,10 +321,10 @@ impl<'s> Trace<'s> {
             for (_, target) in targets {
                 match target {
                     CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, method), .. } => {
-                        self.reach(class, method, steps);
+                        self.reach(class, method);
                     }
                     CallTarget::Member { class, member } | CallTarget::Property { class, property: member } => {
-                        self.member(class, member, steps);
+                        self.member(class, member);
                     }
                     _ => {}
                 }
@@ -351,7 +335,7 @@ impl<'s> Trace<'s> {
                     continue;
                 }
                 if made {
-                    self.reach(class, word("__construct"), steps);
+                    self.reach(class, word("__construct"));
                 }
                 let Some(event) = self.class(class).map(|class| dotted(class.original_name.as_bytes())) else {
                     continue;
@@ -364,7 +348,7 @@ impl<'s> Trace<'s> {
                     .collect();
                 for (listener, method) in hearing {
                     if let Some(listener) = server.codebase().get_class_like(listener) {
-                        self.reach(listener.name, word(method.to_ascii_lowercase()), steps);
+                        self.reach(listener.name, word(method.to_ascii_lowercase()));
                     }
                 }
             }
@@ -440,17 +424,22 @@ impl<'s> Trace<'s> {
                 }
             }
         }
-        if !self.outside.is_empty() {
-            let _ = writeln!(shown, "\n=== Outside {}", self.namespaces.join(", "));
-        }
-        for (class, signatures) in &self.outside {
-            let _ = writeln!(shown, "{class}");
-            for signature in signatures.values() {
-                let _ = writeln!(shown, " {signature}");
+        let mut outside = String::new();
+        for (class, (name, signatures)) in &self.outside {
+            // Another symbol's trace may print what this one only names.
+            let printed = |start: &u32| self.members.get(name).is_some_and(|members| members.contains_key(start));
+            let named: Vec<&String> =
+                signatures.iter().filter(|(start, _)| !printed(start)).map(|(_, signature)| signature).collect();
+            if named.is_empty() {
+                continue;
+            }
+            let _ = writeln!(outside, "{class}");
+            for signature in named {
+                let _ = writeln!(outside, " {signature}");
             }
         }
-        if !self.beyond.is_empty() {
-            let _ = writeln!(shown, "\nDeeper: {}", self.beyond.iter().cloned().collect::<Vec<_>>().join(", "));
+        if !outside.is_empty() {
+            let _ = write!(shown, "\n=== Outside\n{outside}");
         }
 
         Ok(shown)

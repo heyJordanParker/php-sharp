@@ -382,6 +382,28 @@ enum ReferenceKind {
     Type,
 }
 
+/// Each member a class of `file` declares, as `Checkout.pay`, with its first and its last line.
+pub(crate) fn members(file: &File) -> Vec<(u32, u32, String)> {
+    fn add(members: &mut Vec<(u32, u32, String)>, class: &str, symbols: Vec<Symbol>) {
+        for symbol in symbols {
+            if matches!(symbol.kind, Kind::TypeParameter) {
+                continue;
+            }
+            let name = if class.is_empty() { symbol.name } else { format!("{class}.{}", symbol.name) };
+            if matches!(symbol.kind, Kind::Class | Kind::Interface | Kind::Enum | Kind::Struct) {
+                add(members, &name, symbol.children);
+            } else if !class.is_empty() {
+                members.push((symbol.range.start.line + 1, symbol.range.end.line + 1, name));
+            }
+        }
+    }
+
+    let mut members = Vec::new();
+    add(&mut members, "", outline(file, HashMap::new()).symbols);
+
+    members
+}
+
 /// The outline of `file`: its symbols, imports and outbound references, each call's target and receiver type from
 /// `targets`, what each call runs by the call's range.
 pub fn outline(file: &File, targets: HashMap<(u32, u32), Vec<CallTarget>>) -> Outline {

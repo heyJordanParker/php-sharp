@@ -199,7 +199,7 @@ Sees: with `--paths`, each file's path alone, one per line, as `app/Shop/Order.s
 Goes to: the shell.
 
 ## Search the project
-Sees: `sharp search "charge\(" refund` prints each line that holds a pattern as `app/Shop/Checkout.sharp:9: this.payments.charge(3);`, and exits 0. `--files-only` prints the paths, `--read` each `.sharp` file whole after them, and `--include-tests` searches `tests/` too. With no line it prints "No line matches.", and exits 1.
+Sees: `sharp search "charge\(" refund` prints each line that holds a pattern as `app/Shop/Checkout.sharp:9 in Checkout.pay: this.payments.charge(3);`, and exits 0. `--files-only` prints the paths, `--read` each `.sharp` file whole after them, and `--include-tests` searches `tests/` too. With no line it prints "No line matches.", and exits 1.
 Goes to: the shell.
 
 ## See what surrounds a declaration
@@ -211,8 +211,8 @@ Goes to: the shell.
 
 ## Read everything a method runs
 Sees: `sharp trace Checkout.pay` prints each method of the namespace that runs when it is called, once, under `=== app/Shop/Checkout.sharp` and its class, with the fields and constants they read, and exits 0. A line number stands before each member, a level of indentation is one space, and no blank line stands inside a member.
-Sees: " -> StripePayments" under a method names the classes whose own method runs there, and "=== Outside App.Shop" names what runs in other namespaces by its signature.
-Sees: `sharp trace Checkout.pay Mailer.send` prints what runs in the namespaces of both.
+Sees: " -> StripePayments" under a method names the classes whose own method runs there, and "=== Outside" names what runs in other namespaces by its signature.
+Sees: `sharp trace Checkout.pay Mailer.send` prints what each runs in its own namespace.
 Goes to: the shell.
 
 ## Draw a machine

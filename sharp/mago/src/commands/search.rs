@@ -1,5 +1,6 @@
 //! `sharp search <pattern>...`: every line of the project that holds a pattern.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -10,6 +11,9 @@ use ignore::WalkBuilder;
 use rayon::prelude::*;
 use regex::RegexSet;
 
+use mago_database::file::File;
+
+use crate::commands::outline::members;
 use crate::commands::read::whole;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -42,7 +46,7 @@ pub struct SearchCommand {
 }
 
 impl SearchCommand {
-    /// Prints each line that holds a pattern as `path:line: text`, in the order of the paths.
+    /// Prints each line that holds a pattern as `path:line in Class.member: text`, in the order of the paths.
     ///
     /// # Errors
     ///
@@ -63,11 +67,20 @@ impl SearchCommand {
                     return None;
                 }
                 let name = path.strip_prefix(&root).unwrap_or(path).display().to_string();
+                let text = String::from_utf8_lossy(&contents);
+                let hits: Vec<(u32, &str)> =
+                    (1..).zip(text.lines()).filter(|(_, line)| patterns.is_match(line)).collect();
+                let holders =
+                    if hits.is_empty() || self.files_only || path.extension().is_none_or(|kind| kind != "sharp") {
+                        Vec::new()
+                    } else {
+                        members(&File::ephemeral(Cow::Owned(name.clone().into_bytes()), Cow::Owned(contents.clone())))
+                    };
                 let mut lines = String::new();
-                for (number, line) in (1..).zip(String::from_utf8_lossy(&contents).lines()) {
-                    if patterns.is_match(line) {
-                        let _ = writeln!(lines, "{name}:{number}: {}", line.trim());
-                    }
+                for (number, line) in hits {
+                    let holder = holders.iter().find(|(first, last, _)| (*first..=*last).contains(&number));
+                    let holder = holder.map_or_else(String::new, |(.., member)| format!(" in {member}"));
+                    let _ = writeln!(lines, "{name}:{number}{holder}: {}", line.trim());
                 }
 
                 (!lines.is_empty()).then(|| (path.clone(), lines))

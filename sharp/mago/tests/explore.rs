@@ -187,9 +187,9 @@ fn search_prints_the_lines_that_hold_a_pattern_outside_ignored_files_and_tests()
     assert!(output.status.success(), "{}", printed(&output));
     assert_eq!(
         stdout(&output),
-        "app/Commands.sharp:11: await this.checkout.pay();\n\
-         app/Shop/Payments.sharp:5: void charge(int amount);\n\
-         app/Shop/StripePayments.sharp:5: public void charge(int amount) {}\n"
+        "app/Commands.sharp:11 in Commands.main: await this.checkout.pay();\n\
+         app/Shop/Payments.sharp:5 in Payments.charge: void charge(int amount);\n\
+         app/Shop/StripePayments.sharp:5 in StripePayments.charge: public void charge(int amount) {}\n"
     );
 }
 
@@ -471,7 +471,7 @@ public class Refund
     assert!(
         near.ends_with(
             "
-=== Outside App.Shop
+=== Outside
 App.Mail.Mailer app/Mail/Mailer.sharp
  public void send(string to)
 "
