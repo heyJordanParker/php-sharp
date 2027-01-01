@@ -21,6 +21,21 @@ fn bccomp_compares_decimals_to_a_scale() {
 }
 
 #[test]
+fn a_canonical_number_is_the_one_a_number_of_it_holds() {
+    let parts = ["", "0", "00", "1", "01", "10", "9000000000000000000000", "a", " 1", "-1", "+1", "1e3"];
+    for sign in ["", "-", "+"] {
+        for whole in parts {
+            for end in ["", ".", ".0", ".5", ".50", ".05", ".5.", ".-5", "\0"] {
+                let text = format!("{sign}{whole}{end}");
+                let held = bcmath::number(text.as_bytes()).ok();
+                let same = held.as_deref() == Some(text.as_bytes());
+                assert_eq!(bcmath::is_canonical(text.as_bytes()), same, "{text:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn bccomp_refuses_what_is_no_number() {
     assert_eq!(bccomp(b"1e3", b"1", 0), Err(ValueError("bccomp(): Argument #1 ($num1) is not well-formed")));
     assert_eq!(bccomp(b"1", b" 1", 0), Err(ValueError("bccomp(): Argument #2 ($num2) is not well-formed")));

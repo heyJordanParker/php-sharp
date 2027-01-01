@@ -146,14 +146,13 @@ public static class StringMembers
             if (old != "") {
                 return global.str_replace(old, @new, text);
             }
-            const replaced = limit ?? global.PHP_INT_MAX;
-            let written = "";
-            let index = 0;
-            for (const character of text.characters()) {
-                written += index < replaced ? @new + character : character;
-                index += 1;
-            }
-            return index < replaced ? written + @new : written;
+            const characters = text.characters();
+            const replaced = Math.min(limit ?? global.PHP_INT_MAX, characters.count());
+            const written = ["", ...characters.slice(0, replaced)].join(@new);
+
+            return limit is int most && most <= characters.count()
+                ? written + characters.slice(replaced).join("")
+                : written + @new;
         }
 
         public List<string> split(string delimiter, int limit = 0)
@@ -164,18 +163,13 @@ public static class StringMembers
             if (delimiter != "") {
                 return global.explode(delimiter, text, limit == 0 ? global.PHP_INT_MAX : limit);
             }
-            List<string> parts = [""];
-            for (const character of text.characters()) {
-                if (limit != 0 && parts.count() == limit) {
-                    parts.set(limit - 1, parts.last() + character);
-                } else {
-                    parts.add(character);
-                }
+            const characters = text.characters();
+            if (limit == 0 || characters.count() + 1 < limit) {
+                return ["", ...characters, ""];
             }
-            if (limit == 0 || parts.count() < limit) {
-                parts.add("");
-            }
-            return parts;
+            const whole = limit - 2;
+
+            return limit == 1 ? [text] : ["", ...characters.slice(0, whole), characters.slice(whole).join("")];
         }
 
         public List<string> lines() => global.preg_split("/\\r\\n|\\n|\\r/", text) as List<string> ?? [text];

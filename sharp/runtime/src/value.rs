@@ -22,6 +22,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::atomic::fence;
 
@@ -596,13 +597,22 @@ static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldha
 
 const UTF8_VALID: u64 = 1 << 55;
 const UTF8_INVALID: u64 = 1 << 56;
+/// Each byte is a character. It stands beside `UTF8_VALID`.
+const ASCII: u64 = 1 << 54;
 const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID;
+/// The bits of the word that are no part of the hash.
+const CHARS: u64 = UTF8_CHECKED | ASCII;
 
 pub trait Chars {
     fn chars_bytes(&self) -> &[u8];
 
     fn utf8(&self) -> Option<&str> {
         std::str::from_utf8(self.chars_bytes()).ok()
+    }
+
+    /// Whether each byte is known to be a character of its own, which only a text that keeps the answer says.
+    fn ascii(&self) -> bool {
+        false
     }
 }
 
@@ -631,19 +641,19 @@ impl Chars for Text {
 
     #[inline]
     fn utf8(&self) -> Option<&str> {
-        let kept = &self.bytes().hash;
-        match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
-            // SAFETY: the mark is set below, on these bytes, which never change.
-            UTF8_VALID => Some(unsafe { std::str::from_utf8_unchecked(self) }),
-            UTF8_INVALID => None,
-            _ => {
-                let checked = std::str::from_utf8(self).ok();
-                kept.fetch_or(if checked.is_some() { UTF8_VALID } else { UTF8_INVALID }, Ordering::Relaxed);
-
-                checked
-            }
-        }
+        // SAFETY: `chars` checked these bytes, which never change.
+        (self.chars() & UTF8_VALID != 0).then(|| unsafe { std::str::from_utf8_unchecked(self) })
     }
+
+    #[inline]
+    fn ascii(&self) -> bool {
+        self.chars() & ASCII != 0
+    }
+}
+
+thread_local! {
+    /// The text of each byte, once the thread asked for it.
+    static EACH_BYTE: [OnceCell<Text>; 256] = const { [const { OnceCell::new() }; 256] };
 }
 
 /// A `string`: bytes in a buffer of its own, or a view into another's.
@@ -656,10 +666,11 @@ pub struct Text(Reference);
 struct Bytes {
     start: NonNull<u8>,
     length: usize,
-    /// The text whose buffer this one views, and none for a text that owns its buffer.
-    of: Option<Text>,
-    /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it. Two of its bits
-    /// say whether the bytes are UTF-8, once that was asked.
+    /// The text whose buffer this one views, or the [`Growing`] buffer it stands in, and none for a text that owns its
+    /// buffer.
+    of: Option<Reference>,
+    /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it. Three of its bits
+    /// say whether the bytes are UTF-8 and ASCII, once that was asked.
     hash: AtomicU64,
 }
 
@@ -688,6 +699,69 @@ impl Drop for Bytes {
     }
 }
 
+/// The bytes from which a joined text gets a buffer with room after it.
+const GROWS: usize = 256;
+
+/// A buffer with room after the texts that stand in it. A join onto the last of them writes its parts there, so a
+/// text that grows by one part after another copies each part once, as PHP's `.=` does.
+struct Growing {
+    start: NonNull<u8>,
+    capacity: usize,
+    /// The bytes that texts hold, which never change. Who moves it from the end of a text has the bytes it moves over.
+    used: AtomicUsize,
+}
+
+impl Body for Growing {}
+
+static GROWING: Table = Table {
+    free: Object::<Growing>::free,
+    visit: None,
+    numbered: 0,
+    json: None,
+    keyed: None,
+    value: 0,
+    shared: Object::<Growing>::free,
+};
+
+impl Drop for Growing {
+    fn drop(&mut self) {
+        // SAFETY: `Growing::with_room` took the buffer from a `Vec` of this capacity, and no text stands in it.
+        drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), 0, self.capacity) });
+    }
+}
+
+impl Growing {
+    /// A buffer that `length` bytes are about to fill, with room for half as many more.
+    fn with_room(length: usize) -> Reference {
+        let mut buffer = ManuallyDrop::new(Vec::with_capacity(length.saturating_add(length / 2)));
+        let start = NonNull::new(buffer.as_mut_ptr()).unwrap_or(NonNull::dangling());
+        let body = Self { start, capacity: buffer.capacity(), used: AtomicUsize::new(length) };
+        let header = Header { holders: AtomicI64::new(1), table: Cell::new(&GROWING) };
+
+        Reference(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast())
+    }
+
+    /// Takes the `added` bytes after the first `end`, when `end` is where its last text ends and it has room for them.
+    fn take(&self, end: usize, added: usize) -> bool {
+        self.capacity - end >= added
+            && self.used.compare_exchange(end, end + added, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+    }
+}
+
+/// Writes the texts one after another from `place` on.
+///
+/// # Safety
+///
+/// `place` starts as many bytes as the texts hold, which nothing else reads or writes now.
+unsafe fn write_all(mut place: NonNull<u8>, texts: &[Text]) {
+    for text in texts {
+        // SAFETY: the caller's contract above.
+        unsafe { place.copy_from_nonoverlapping(NonNull::from(&**text).cast(), text.len()) };
+        // SAFETY: as above.
+        place = unsafe { place.add(text.len()) };
+    }
+}
+
 impl Bytes {
     /// The table of a `string` whose bytes stand after its object, in one allocation.
     const COPIED: &'static Table = &Table {
@@ -709,9 +783,9 @@ impl Bytes {
     }
 
     unsafe extern "C" fn free_copied(object: NonNull<Header>) {
-        // SAFETY: only `Text::copied` gives an object this table, and its last holder is gone.
+        // SAFETY: only `Text::beside` gives an object this table, and its last holder is gone.
         let length = unsafe { object.cast::<Object<Self>>().as_ref() }.body.length;
-        // SAFETY: `Text::copied` allocated it so, and nothing in it drops.
+        // SAFETY: `Text::beside` allocated it so, and nothing in it drops.
         unsafe { std::alloc::dealloc(object.as_ptr().cast(), Self::with_bytes(length)) };
     }
 }
@@ -720,7 +794,15 @@ impl Text {
     /// A copy of the bytes, held in one allocation with its object, as PHP's `zend_string` is.
     #[must_use]
     pub fn copied(bytes: &[u8]) -> Self {
-        let layout = Bytes::with_bytes(bytes.len());
+        // SAFETY: the place holds `bytes.len()` bytes, and nothing else has the new allocation.
+        Self::beside(bytes.len(), |place| unsafe {
+            place.copy_from_nonoverlapping(NonNull::from(bytes).cast(), bytes.len());
+        })
+    }
+
+    /// A text of the `length` bytes that `fill` writes from the place it gets, in one allocation with its object.
+    fn beside(length: usize, fill: impl FnOnce(NonNull<u8>)) -> Self {
+        let layout = Bytes::with_bytes(length);
         // SAFETY: the layout holds the object at least.
         let memory = unsafe { std::alloc::alloc(layout) };
         // The layout is of the object's alignment.
@@ -729,37 +811,86 @@ impl Text {
         let Some(object) = NonNull::new(object) else {
             std::alloc::handle_alloc_error(layout);
         };
-        // SAFETY: the allocation holds the object and then `bytes.len()` bytes.
+        // SAFETY: the allocation holds the object and then `length` bytes.
         let start = unsafe { object.add(1) }.cast::<u8>();
-        // SAFETY: as above, and nothing else has the new allocation.
-        unsafe { start.copy_from_nonoverlapping(NonNull::from(bytes).cast(), bytes.len()) };
+        fill(start);
         let header = Header { holders: AtomicI64::new(1), table: Cell::new(Bytes::COPIED) };
-        let body = Bytes { start, length: bytes.len(), of: None, hash: AtomicU64::new(0) };
+        let body = Bytes { start, length, of: None, hash: AtomicU64::new(0) };
         // SAFETY: as above.
         unsafe { object.write(Object { header, body }) };
 
         Self(Reference(object.cast()))
     }
 
+    /// The texts one after another.
+    fn joined(parts: &[Self]) -> Self {
+        let length = parts.iter().map(|part| part.len()).sum();
+        let Some((first, rest)) = parts.split_first().filter(|(first, _)| {
+            // Where the first part is the smaller one, a copy of it costs no more than the others do.
+            first.len() >= GROWS && length - first.len() <= first.len()
+        }) else {
+            // SAFETY: the place holds the bytes of all parts, and nothing else has it yet.
+            return Self::beside(length, |place| unsafe { write_all(place, parts) });
+        };
+        let added = length - first.len();
+        if added == 0 {
+            return first.clone();
+        }
+        let held = first.bytes();
+        if let Some(buffer) = held.of.as_ref().filter(|of| std::ptr::eq(of.header().table.get(), &raw const GROWING)) {
+            // SAFETY: only a `Growing` has this table.
+            let growing = unsafe { buffer.body::<Growing>() };
+            // SAFETY: a text of this buffer starts inside it.
+            let end = unsafe { held.start.offset_from_unsigned(growing.start) } + held.length;
+            if growing.take(end, added) {
+                // SAFETY: the buffer has `added` bytes after the first `end`.
+                let place = unsafe { growing.start.add(end) };
+                // SAFETY: `take` gave these bytes to this call alone.
+                unsafe { write_all(place, rest) };
+
+                return Self::within(held.start, length, buffer.clone());
+            }
+        }
+        let buffer = Growing::with_room(length);
+        // SAFETY: the buffer is new, and holds a `Growing`.
+        let start = unsafe { buffer.body::<Growing>() }.start;
+        // SAFETY: it has room for all parts, and nothing else has it yet.
+        unsafe { write_all(start, parts) };
+
+        Self::within(start, length, buffer)
+    }
+
+    /// The text of the `length` bytes at `start`, which `of` keeps.
+    fn within(start: NonNull<u8>, length: usize, of: Reference) -> Self {
+        Self(Reference::new(Bytes { start, length, of: Some(of), hash: AtomicU64::new(0) }))
+    }
+
+    /// The text of the one byte, which each thread makes once and then shares, as PHP interns its `ZSTR_CHAR`.
+    pub(crate) fn of_byte(byte: u8) -> Self {
+        // A thread that ends lets go of its values after its table is gone.
+        EACH_BYTE.try_with(|made| Self::made(made, byte)).unwrap_or_else(|_| Self::copied(&[byte]))
+    }
+
+    fn made(made: &[OnceCell<Self>; 256], byte: u8) -> Self {
+        made[usize::from(byte)].get_or_init(|| Self::copied(&[byte])).clone()
+    }
+
     #[must_use]
     pub fn new(bytes: Vec<u8>) -> Self {
+        // One allocation for a short text, which costs less to free than the copy costs.
+        if bytes.len() < GROWS {
+            return Self::copied(&bytes);
+        }
         let buffer = Box::leak(bytes.into_boxed_slice());
         let length = buffer.len();
 
         Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None, hash: AtomicU64::new(0) }))
     }
 
-    /// What `wrap` makes of the text of each byte, which each thread makes once and then shares, as PHP interns its
-    /// `ZSTR_CHAR`.
+    /// What `wrap` makes of [`Text::of_byte`] of each byte.
     pub(crate) fn of_each_byte<T>(bytes: impl Iterator<Item = u8>, wrap: impl Fn(Self) -> T) -> Vec<T> {
-        thread_local! {
-            static MADE: [OnceCell<Text>; 256] = const { [const { OnceCell::new() }; 256] };
-        }
-
         // The thread's table is found once for them all.
-        MADE.with(|made| {
-            bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::new(vec![byte])).clone())).collect()
-        })
+        EACH_BYTE.with(|made| bytes.map(|byte| wrap(Self::made(made, byte))).collect())
     }
 
     /// The bytes of `range`, which share this text's buffer.
@@ -770,25 +901,49 @@ impl Text {
     #[must_use]
     pub fn view(&self, range: Range<usize>) -> Self {
         let part = &self[range];
-        let of = self.bytes().of.clone().unwrap_or_else(|| self.clone());
+        let of = self.bytes().of.clone().unwrap_or_else(|| self.0.clone());
 
-        let start = NonNull::from(part).cast();
-
-        Self(Reference::new(Bytes { start, length: part.len(), of: Some(of), hash: AtomicU64::new(0) }))
+        Self::within(NonNull::from(part).cast(), part.len(), of)
     }
 
     /// The hash of the bytes as a key, worked out once for each text.
     #[inline]
     pub(crate) fn key_hash(&self) -> u64 {
         let kept = &self.bytes().hash;
-        let hash = kept.load(Ordering::Relaxed) & !UTF8_CHECKED;
+        let hash = kept.load(Ordering::Relaxed) & !CHARS;
         if hash != 0 {
             return hash;
         }
-        let hash = TEXT_HASHER.hash_one(&**self) & !UTF8_CHECKED;
+        let hash = TEXT_HASHER.hash_one(&**self) & !CHARS;
         kept.fetch_or(hash, Ordering::Relaxed);
 
         hash
+    }
+
+    /// Which of [`CHARS`] the bytes have, worked out once for each text.
+    #[inline]
+    fn chars(&self) -> u64 {
+        let kept = &self.bytes().hash;
+        let known = kept.load(Ordering::Relaxed) & CHARS;
+        if known != 0 {
+            return known;
+        }
+        let found = match std::str::from_utf8(self) {
+            Ok(text) if text.is_ascii() => UTF8_VALID | ASCII,
+            Ok(_) => UTF8_VALID,
+            Err(_) => UTF8_INVALID,
+        };
+        kept.fetch_or(found, Ordering::Relaxed);
+
+        found
+    }
+
+    /// A text of its own of a part of another.
+    pub(crate) fn of_part(part: &[u8]) -> Self {
+        match *part {
+            [byte] => Self::of_byte(byte),
+            _ => Self::copied(part),
+        }
     }
 
     /// How many hold the text.
@@ -821,19 +976,13 @@ impl Deref for Text {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_text_join(parts: *const Text, count: usize) -> Text {
     // SAFETY: the caller's contract above.
-    let parts = unsafe { std::slice::from_raw_parts(parts, count) };
-    let mut joined = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
-    for part in parts {
-        joined.extend_from_slice(part);
-    }
-
-    Text::new(joined)
+    Text::joined(unsafe { std::slice::from_raw_parts(parts, count) })
 }
 
 /// `value` in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_int(value: i64) -> Text {
-    Text::new(value.to_string().into_bytes())
+    Text::copied(itoa::Buffer::new().format(value).as_bytes())
 }
 
 /// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.

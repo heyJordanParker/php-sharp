@@ -22,7 +22,9 @@ public struct Decimal : string
     private static Decimal from(Number number) => new Decimal(number.value);
 
     private static string trimmed(string text) =>
-        global.str_contains(text, ".") ? global.rtrim(global.rtrim(text, "0"), ".") : text;
+        global.str_ends_with(text, "0") && global.str_contains(text, ".")
+            ? global.rtrim(global.rtrim(text, "0"), ".")
+            : text;
 
     public string value => this.text;
 
@@ -41,13 +43,13 @@ public struct Decimal : string
     public int scale => this.number.scale;
 
     public static Decimal operator +(Decimal a, Decimal b) =>
-        Decimal.from(new Number(a.number.value).add(b.number.value));
+        Decimal.from(Decimal.numberOf(a.text).add(Decimal.numberOf(b.text)));
 
     public static Decimal operator -(Decimal a, Decimal b) =>
-        Decimal.from(new Number(a.number.value).sub(b.number.value));
+        Decimal.from(Decimal.numberOf(a.text).sub(Decimal.numberOf(b.text)));
 
     public static Decimal operator *(Decimal a, Decimal b) =>
-        Decimal.from(new Number(a.number.value).mul(b.number.value));
+        Decimal.from(Decimal.numberOf(a.text).mul(Decimal.numberOf(b.text)));
 
     public static int operator <=>(Decimal a, Decimal b) =>
         Decimal.trimmed(a.text) == Decimal.trimmed(b.text)
@@ -63,13 +65,15 @@ public struct Decimal : string
         if (scale < 0) {
             throw new ArgumentException(`Decimal.divide takes a scale of 0 or more, and ${scale} is not one.`);
         }
-        if (divisor.number.compare(0) == 0) {
+        const dividend = this.number;
+        const by = divisor.number;
+        if (by.compare(0) == 0) {
             throw new DivideByZeroException("Decimal.divide: the divisor is 0");
         }
-        const quotient = this.number.div(divisor.number, scale + 1);
-        const exact = quotient.mul(divisor.number).compare(this.number) == 0;
-        const negative = (this.number.compare(0) < 0) != (divisor.number.compare(0) < 0);
-        const last = new Number(10).pow(-(scale + 2), scale + 2);
+        const quotient = dividend.div(by, scale + 1);
+        const exact = quotient.mul(by).compare(dividend) == 0;
+        const negative = global.str_starts_with(this.text, "-") != global.str_starts_with(divisor.text, "-");
+        const last = Decimal.numberOf("0." + global.str_repeat("0", scale + 1) + "1");
         const decided = exact ? quotient : negative ? quotient.sub(last) : quotient.add(last);
 
         return Decimal.from(decided.round(scale, Decimal.phpMode(mode)));

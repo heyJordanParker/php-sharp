@@ -70,8 +70,7 @@ public struct Duration : string
     private static Duration? read(string text)
     {
         Map<int|string, string> found = [:];
-        const pattern =
-            "/\\A(-?)P(?:([0-9]+)D)?(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+)(?:\\.([0-9]{1,9}))?S)?)?\\z/";
+        const pattern = "/\\A(-?)P(?:([0-9]+)D)?(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+)(?:\\.[0-9]{1,9})?S)?)?\\z/";
         if (
             global.preg_match(pattern, text, found) != 1
             || global.str_ends_with(text, "P")
@@ -85,7 +84,7 @@ public struct Duration : string
                 .plus(Duration.ofHours(Duration.number(found, 3)))
                 .plus(Duration.ofMinutes(Duration.number(found, 4)))
                 .plus(Duration.ofSeconds(Duration.number(found, 5)))
-                .plus(new Duration(Duration.fractionNanoseconds(found[6] ?? "")));
+                .plus(new Duration(global.strpos(text, ".") is int point ? Duration.fractionAt(text, point) : 0));
 
         return global.str_starts_with(text, "-") ? length.negated() : length;
     }
@@ -102,8 +101,16 @@ public struct Duration : string
             : nanoseconds % 1_000 == 0 ? Date.padded(nanoseconds / 1_000, 6) : Date.padded(nanoseconds, 9));
     }
 
-    internal static int fractionNanoseconds(string digits) =>
-        digits == "" ? 0 : Int.parse(global.str_pad(digits, 9, "0")).unwrap();
+    /// The nanoseconds of the digits after the point at `at`, up to a byte that is no digit, or 0 where no point is.
+    internal static int fractionAt(string text, int at)
+    {
+        if (global.substr(text, at, 1) != ".") {
+            return 0;
+        }
+        const end = at + 1 + global.strcspn(text, "Z+-S", at + 1);
+
+        return global.intval(global.str_pad(global.substr(text, at + 1, end - at - 1), 9, "0"));
+    }
 
     private static int number(Map<int|string, string> found, int group) => Int.parse(found[group] ?? "").ok() ?? 0;
 }

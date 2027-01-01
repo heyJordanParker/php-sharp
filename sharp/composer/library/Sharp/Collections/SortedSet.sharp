@@ -21,12 +21,7 @@ public class SortedSet<T> : Iterable<T>
 
     public bool isNotEmpty() => this.sorted.isNotEmpty();
 
-    public bool contains(T value)
-    {
-        const at = this.position(value);
-
-        return at < this.sorted.count() && this.order(this.sorted[at], value) == 0;
-    }
+    public bool contains(T value) => this.holds(this.position(value), value);
 
     public List<T> toList() => this.sorted;
 
@@ -60,7 +55,7 @@ public class SortedSet<T> : Iterable<T>
     public T? floor(T value)
     {
         const at = this.position(value);
-        if (at < this.sorted.count() && this.order(this.sorted[at], value) == 0) {
+        if (this.holds(at, value)) {
             return this.sorted[at];
         }
 
@@ -74,43 +69,76 @@ public class SortedSet<T> : Iterable<T>
         return at < this.sorted.count() ? this.sorted[at] : null;
     }
 
-    public SortedSet<T> range(T from, T to) =>
-        this.ordered(this.sorted.slice(this.position(from), Math.max(this.position(from), this.position(to))));
+    public SortedSet<T> range(T from, T to)
+    {
+        const start = this.position(from);
+
+        return this.ordered(this.sorted.slice(start, Math.max(start, this.position(to))));
+    }
 
     public SortedSet<T> union(SortedSet<T> other)
     {
-        const united = this.ordered(this.sorted);
-        for (const element of other.sorted) {
-            united.add(element);
+        const sorted = this.sorted;
+        List<T> united = [];
+        let taken = 0;
+        for (const element of this.increasing(other.sorted)) {
+            const at = this.positionFrom(element, taken);
+            for (; taken < at; taken++) {
+                united.add(sorted[taken]);
+            }
+            if (!this.holds(at, element)) {
+                united.add(element);
+            }
+        }
+        for (; taken < sorted.count(); taken++) {
+            united.add(sorted[taken]);
         }
 
-        return united;
+        return this.ordered(united);
     }
 
-    public SortedSet<T> intersect(SortedSet<T> other) =>
-        this.ordered(this.sorted.filter((T element) => other.contains(element)));
+    public SortedSet<T> intersect(SortedSet<T> other) => this.ordered(other.chosen(this.sorted, true));
 
-    public SortedSet<T> subtract(SortedSet<T> other) =>
-        this.ordered(this.sorted.filter((T element) => !other.contains(element)));
+    public SortedSet<T> subtract(SortedSet<T> other) => this.ordered(other.chosen(this.sorted, false));
 
-    public bool isSubsetOf(SortedSet<T> other) => this.sorted.all((T element) => other.contains(element));
+    public bool isSubsetOf(SortedSet<T> other)
+    {
+        let at = 0;
+        for (const element of this.sorted) {
+            at = other.positionNear(element, at);
+            if (!other.holds(at, element)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     public bool add(T value)
     {
-        if (this.contains(value)) {
+        const count = this.sorted.count();
+        // A value past the last one, as each of a sorted source is, needs one comparison.
+        if (count == 0 || this.order(this.sorted[count - 1], value) < 0) {
+            this.sorted.add(value);
+
+            return true;
+        }
+        const at = this.position(value);
+        if (this.holds(at, value)) {
             return false;
         }
-        this.sorted.insert(this.position(value), value);
+        this.sorted.insert(at, value);
 
         return true;
     }
 
     public bool remove(T value)
     {
-        if (!this.contains(value)) {
+        const at = this.position(value);
+        if (!this.holds(at, value)) {
             return false;
         }
-        this.sorted.removeAt(this.position(value));
+        this.sorted.removeAt(at);
 
         return true;
     }
@@ -128,5 +156,87 @@ public class SortedSet<T> : Iterable<T>
         return set;
     }
 
-    private int position(T value) => this.sorted.partitionPoint((T held) => this.order(held, value) < 0);
+    private bool holds(int at, T value) => at < this.sorted.count() && this.order(this.sorted[at], value) == 0;
+
+    /// Those of `elements` that this set holds, or that it doesn't, as `held` says.
+    private List<T> chosen(List<T> elements, bool held)
+    {
+        List<T> chosen = [];
+        let at = 0;
+        for (const element of elements) {
+            at = this.positionNear(element, at);
+            if (this.holds(at, element) == held) {
+                chosen.add(element);
+            }
+        }
+
+        return chosen;
+    }
+
+    /// `elements` by this set's order, each once. Another set's may stand by another order.
+    private List<T> increasing(List<T> elements)
+    {
+        const order = this.order;
+        const count = elements.count();
+        let index = 1;
+        while (index < count && order(elements[index - 1], elements[index]) < 0) {
+            index++;
+        }
+        if (index >= count) {
+            return elements;
+        }
+        List<T> increasing = [];
+        for (const element of elements.sortedWith(order)) {
+            if (increasing.isEmpty() || order(increasing[increasing.count() - 1], element) != 0) {
+                increasing.add(element);
+            }
+        }
+
+        return increasing;
+    }
+
+    /// Where `value` is, or where it would go.
+    private int position(T value) => this.positionBetween(value, 0, this.sorted.count());
+
+    /// The position of a value that is likely just after the place `near`, as a walk of two sets in order finds it.
+    private int positionNear(T value, int near) =>
+        near > 0 && this.order(this.sorted[near - 1], value) >= 0
+            ? this.positionBetween(value, 0, near - 1)
+            : this.positionFrom(value, near);
+
+    /// The position of a value that goes at `from` or after it, which costs less the nearer it is.
+    private int positionFrom(T value, int from)
+    {
+        const order = this.order;
+        const sorted = this.sorted;
+        const count = sorted.count();
+        let low = from;
+        let high = from;
+        let step = 1;
+        while (high < count && order(sorted[high], value) < 0) {
+            low = high + 1;
+            high += step;
+            step *= 2;
+        }
+
+        return low >= high ? low : this.positionBetween(value, low, Math.min(high, count));
+    }
+
+    private int positionBetween(T value, int from, int to)
+    {
+        const order = this.order;
+        const sorted = this.sorted;
+        let low = from;
+        let high = to;
+        while (low < high) {
+            const middle = (low + high) / 2;
+            if (order(sorted[middle], value) < 0) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+
+        return low;
+    }
 }

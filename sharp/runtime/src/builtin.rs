@@ -157,6 +157,10 @@ pub extern "C" fn sharp_base_convert(number: ManuallyDrop<Text>, from: i64, to: 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_number_new(text: ManuallyDrop<Text>) -> Option<Text> {
+    // As each number a `Decimal` or a `BigInteger` holds is.
+    if bcmath::is_canonical(&text) {
+        return Some(Text::clone(&text));
+    }
     number(bcmath::number(&text))
 }
 
@@ -230,7 +234,7 @@ pub extern "C" fn sharp_number_compare(first: ManuallyDrop<Text>, second: Manual
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_is_numeric(text: ManuallyDrop<Text>) -> bool {
-    number::is_numeric(&text)
+    bcmath::is_canonical(&text) || number::is_numeric(&text)
 }
 
 /// The questions one `string` answers of another.
@@ -269,7 +273,9 @@ pub(crate) mod text {
     use crate::json::JsonError;
     use crate::library;
     use crate::mbstring;
+    use crate::mixed;
     use crate::mixed::Mixed;
+    use crate::mixed::borrowed;
     use crate::names::Words;
     use crate::network;
     use crate::normalizer;
@@ -279,6 +285,7 @@ pub(crate) mod text {
     use crate::secret;
     use crate::secret::Refusal;
     use crate::string;
+    use crate::value::Chars;
     use crate::value::Key;
     use crate::value::Keyed;
     use crate::value::List;
@@ -302,11 +309,15 @@ pub(crate) mod text {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn sharp_compare(first: *const Slot, second: *const Slot) -> i64 {
         // SAFETY: the caller's contract above.
-        let first = Mixed::of_slot(unsafe { &*first });
+        let first = unsafe { &*first };
         // SAFETY: the caller's contract above.
-        let second = Mixed::of_slot(unsafe { &*second });
+        let second = unsafe { &*second };
+        // As the keys of most sorted collections are.
+        if let Some((first, second)) = mixed::ints(first, second) {
+            return first.cmp(&second) as i64;
+        }
 
-        first.compare(&second) as i64
+        borrowed(first).compare(&borrowed(second)) as i64
     }
 
     /// # Safety
@@ -530,7 +541,7 @@ pub(crate) mod text {
     }
 
     fn texts<'text>(parts: impl IntoIterator<Item = &'text [u8]>) -> List<Text> {
-        List::new(parts.into_iter().map(|part| Text::new(part.to_vec())).collect())
+        List::new(parts.into_iter().map(Text::of_part).collect())
     }
 
     // What `Sharp.Time.TimeZone` asks PHP's `DateTimeZone`. A `TimeZone` holds only names that say a zone.
@@ -557,14 +568,17 @@ pub(crate) mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strlen(text: Taken, encoding: Taken) -> i64 {
-        quietly(|warn| mbstring::mb_strlen::<[u8]>(&text, Some(&encoding), warn)).unwrap_or_default()
+        quietly(|warn| mbstring::mb_strlen(&*text, Some(&encoding), warn)).unwrap_or_default()
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_substr(text: Taken, start: i64, count: i64, encoding: Taken) -> Text {
+        if text.ascii() && **encoding == *b"UTF-8" {
+            return Text::of_part(string::substr(&text, start, Some(count)));
+        }
+
         Text::new(
-            quietly(|warn| mbstring::mb_substr(&text[..], start, Some(count), Some(&encoding), warn))
-                .unwrap_or_default(),
+            quietly(|warn| mbstring::mb_substr(&*text, start, Some(count), Some(&encoding), warn)).unwrap_or_default(),
         )
     }
 
@@ -573,7 +587,7 @@ pub(crate) mod text {
         ($($symbol:ident $function:ident,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, needle: Taken, offset: i64, encoding: Taken) -> i64 {
-                let found = quietly(|warn| mbstring::$function(&text[..], &needle, offset, Some(&encoding), warn));
+                let found = quietly(|warn| mbstring::$function(&*text, &needle, offset, Some(&encoding), warn));
 
                 found.ok().flatten().unwrap_or(-1)
             }
@@ -632,6 +646,16 @@ pub(crate) mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_str_split(text: Taken, length: i64, encoding: Taken) -> List<Text> {
+        if length == 1
+            && **encoding == *b"UTF-8"
+            && let Some(valid) = text.utf8()
+        {
+            let mut held = [0; 4];
+
+            return List::new(
+                valid.chars().map(|part| Text::of_part(part.encode_utf8(&mut held).as_bytes())).collect(),
+            );
+        }
         let parts = quietly(|warn| mbstring::mb_str_split(&text, length, Some(&encoding), warn));
         let parts = parts.ok().into_iter().flat_map(|parts| {
             parts
@@ -657,7 +681,7 @@ pub(crate) mod text {
     /// The code point, or -1 where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_ord(text: Taken, encoding: Taken) -> i64 {
-        quietly(|warn| mbstring::mb_ord(&text[..], Some(&encoding), warn)).ok().flatten().unwrap_or(-1)
+        quietly(|warn| mbstring::mb_ord(&*text, Some(&encoding), warn)).ok().flatten().unwrap_or(-1)
     }
 
     /// PHP's `mb_chr`, or null where it gives `false`.
@@ -668,12 +692,12 @@ pub(crate) mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr_from(text: Taken, from: i64) -> Text {
-        Text::new(string::substr(&text, from, None).to_vec())
+        Text::of_part(string::substr(&text, from, None))
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr(text: Taken, from: i64, length: i64) -> Text {
-        Text::new(string::substr(&text, from, Some(length)).to_vec())
+        Text::of_part(string::substr(&text, from, Some(length)))
     }
 
     #[unsafe(no_mangle)]

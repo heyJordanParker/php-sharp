@@ -25,6 +25,27 @@ fn text_is_measured_and_cut_by_characters() {
 }
 
 #[test]
+fn a_text_that_keeps_whether_it_is_ascii_answers_as_its_bytes_do() {
+    for text in ["", "a", "one two one", "öne two öne", "世界", "a\u{7f}", "a\u{80}"] {
+        let held = Text::new(text.as_bytes().to_vec());
+        let bytes = text.as_bytes();
+        let length = mb::mb_strlen(&held, None, &mut quiet);
+        assert_eq!(length, mb::mb_strlen(bytes, None, &mut quiet), "{text}");
+        for needle in ["", "one", "ne", "界", "absent and longer than each text"] {
+            for offset in -12..=12 {
+                let search = needle.as_bytes();
+                let found = mb::mb_strpos(&held, search, offset, None, &mut quiet);
+                assert_eq!(found, mb::mb_strpos(bytes, search, offset, None, &mut quiet), "{text} {needle} {offset}");
+            }
+        }
+        for (start, count) in [(0, 1), (1, 3), (-2, 1), (0, -1), (50, 2)] {
+            let cut = mb::mb_substr(&held, start, Some(count), None, &mut quiet);
+            assert_eq!(cut, mb::mb_substr(bytes, start, Some(count), None, &mut quiet), "{text} {start} {count}");
+        }
+    }
+}
+
+#[test]
 fn case_and_search_follow_unicode() {
     let text = "Straße ΑΒΓ".as_bytes();
     assert_eq!(mb::mb_strtoupper(text, None, &mut quiet), Ok("STRASSE ΑΒΓ".as_bytes().to_vec()));

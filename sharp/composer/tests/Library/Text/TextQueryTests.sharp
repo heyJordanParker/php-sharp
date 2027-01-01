@@ -54,6 +54,18 @@ public final class TextQueryTests
     }
 
     [Test]
+    public void splitByNothingGivesEachCharacterBetweenTwoEmptyTextsUpToALimit()
+    {
+        Expect.that("aéb".split("") == ["", "a", "é", "b", ""]);
+        Expect.that("aéb".split("", 1) == ["aéb"]);
+        Expect.that("aéb".split("", 2) == ["", "aéb"]);
+        Expect.that("aéb".split("", 3) == ["", "a", "éb"]);
+        Expect.that("aéb".split("", 4) == ["", "a", "é", "b"]);
+        Expect.that("aéb".split("", 5) == ["", "a", "é", "b", ""]);
+        Expect.that("".split("") == ["", ""]);
+    }
+
+    [Test]
     public void codePointsAndBytesAreWrittenAsTextOrRefused()
     {
         Expect.that(65.toCharacter() == "A");
