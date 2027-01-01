@@ -20,16 +20,15 @@ Every PHP# server, worker, and CLI runs as one ~1.5 MB native process at 0% idle
 Everything in PHP#, absurdly fast, clean, and tracking from first precedent.
 
 ## Current state
-- `sharp/runtime/server/src/lib.rs:1884` loops without backoff/exit on non-`WouldBlock` `accept()` errors (`EMFILE`/`ENFILE`/`EBADF`), spinning at 100% CPU.
-- `sharp/runtime/server/src/replace.rs` and `sharp/runtime/web/src/lib.rs` double-fork every server (`first_process` + worker).
-- `sharp/runtime/src/child.rs`, `sharp/runtime/src/process.rs`, and `sharp/mago/crates/extension-api/src/process_group.rs` lack OS parent-death binding.
-- `ChildProcess` is not `Disposable`, `SystemProcess.kill()` signals only the leader PID, `waitFor()` polls via `usleep(1_000)`, and `ChildProcess.sharp` uses `global.strpos`/`substr`/`rtrim`.
+- `sharp/runtime/server/src/lib.rs:1884` spins at 100% CPU on non-`WouldBlock` `accept()` errors; `sharp/runtime/web/src/lib.rs` double-forks via `run_replaceable`.
+- `sharp/runtime/src/{child,process}.rs`, `ext/sharp/src/process.rs`, and `process_group.rs` lack OS parent-death binding.
+- `ChildProcess` is not `Disposable`, `SystemProcess.kill()` signals leader PID only, `waitFor()` polls via `usleep(1_000)`, and `ChildProcess.sharp` uses `global.strpos`/`substr`/`rtrim`.
 
 ## Root cause
-Four choices combined: keeping `php-http` instead of standalone native binaries; embedding self-replace double-forking (`replace.rs`) in `sharp-server`; ignoring non-`WouldBlock` `accept()` errors; and treating child processes as unmanaged handles instead of `Disposable`, process-group-scoped, OS parent-bound resources.
+Keeping `php-http` + `replace.rs` double-forking, ignoring non-`WouldBlock` `accept()` errors, and leaving child processes unbound to parent death or `Disposable`.
 
 ## Solution
-Delete `replace.rs` so `sharp-server` runs single-process with `SIGTERM` drain, backing off on `EMFILE`/`ENFILE` and exiting on `EBADF`/`EINVAL`. Share one OS parent-bound process-group spawn primitive across `sharp/runtime` and `sharp/mago` (replacing `ForegroundProcess`): every non-detached spawn inherits a kernel death-pipe fd (`SHARP_OWNER_FD`, kept open across `setpgid(0, 0)` so nested groups like `sharp test` `PG1` -> `SystemProcess.start` `PG2` cannot escape) plus Linux `PR_SET_PDEATHSIG(SIGTERM)` + `getppid()`. On owner exit/`SIGKILL`, every descendant group receives `EOF` at 0% CPU and kills `-pgid` (`detached: true` opts out outside `sharp test`; never inside `sharp test`). Make `ChildProcess : Disposable` (killing `-pid` and reaping via `waitpid`), add `Drop` to `sharp/runtime/src/child.rs` `Process`, use kernel waits, and write `ChildProcess.sharp` in pure PHP#.
+Switch `sharp/runtime/web/src/lib.rs` off `run_replaceable` to single-process `sharp_server::run` with `SIGTERM` drain (retiring `replace.rs`/`first_process` with `php-http`), and fix `accept()` to back off on `EMFILE`/`ENFILE` and exit on `EBADF`/`EINVAL`. Share tree-wide `SHARP_OWNER_FD` death-pipe inheritance across `sharp/runtime`, `sharp/mago` (replacing `ForegroundProcess`), `ext/sharp/src/process.rs` (`Process.run`), and `ext/sharp/src/lib.rs` (startup `SHARP_OWNER_FD` `EOF` watcher so `proc_open`-spawned `php-http` processes exit `-pgid` immediately on owner death/`SIGKILL`, plus Linux `PR_SET_PDEATHSIG(SIGTERM)` + `getppid()`). `detached: true` opts out outside `sharp test` (never inside `sharp test`). Make `ChildProcess : Disposable` (killing `-pid` and reaping via `waitpid`), add `Drop` to `sharp/runtime/src/child.rs` `Process`, use kernel waits, and write `ChildProcess.sharp` in pure PHP#.
 
 ## Ways
 | Requirement / Capability | CURRENT | A: Rename + `--replaceable` | B: Single-process + OS parent-bound + Disposable |
@@ -49,12 +48,10 @@ Delete `replace.rs` so `sharp-server` runs single-process with `SIGTERM` drain, 
 Callers write `using worker = this.process.start("worker");` and never leak children on throw, return, or `SIGKILL`. Daemons pass `detached: true`. Servers run as one native process at 0% idle CPU. Missing `using` fails `sharp check` (`unowned-disposable`).
 
 ## UX
-1. Caller runs `using worker = this.process.start("worker");` (missing `using` fails `sharp check`).
-2. Return or throw calls `worker.dispose()`, signaling `-pid` and reaping the group.
-3. Parent `SIGKILL` triggers OS kernel reaping (zero `PPID=1` orphans).
-4. `sharp run` starts one process; `SIGTERM` drains requests and exits.
-
-UX changes: `Process.start` adds `bool detached = false` (approved); `ChildProcess` implements `Disposable` (approved). UX.md diff: none.
+1. `using worker = this.process.start("worker");` (missing `using` fails `sharp check`).
+2. Return/throw calls `dispose()` (`kill(-pid)` + reap); parent `SIGKILL` triggers OS death-pipe reaping (zero `PPID=1` orphans).
+3. Native `sharp run` starts one process; `SIGTERM` drains and exits.
+UX changes: `Process.start` adds `bool detached = false`; `ChildProcess : Disposable` (both approved). UX.md diff: none.
 
 ## Architecture
 Before:
@@ -80,8 +77,7 @@ Five Architect questions:
 4. Today's architecture: `replace.rs` and `proc_open` worked around missing native binaries and OS binding; this deletes `replace.rs` and uses OS primitives directly.
 5. One simple call: `Process.start(program, arguments, detached: false)` covers bound children and daemons; `dispose()` and `kill()` both signal `-pid`.
 
-Files deleted: `sharp/runtime/server/src/replace.rs`.
-Files changed: `sharp/runtime/server/src/lib.rs`, `sharp/runtime/web/src/lib.rs`, `sharp/runtime/src/child.rs`, `sharp/runtime/src/process.rs`, `sharp/mago/crates/extension-api/src/process_group.rs`, `sharp/composer/library/Sharp/System/{Process,ChildProcess,SystemProcess}.sharp`, `sharp/composer/library/Sharp/Testing/FakeProcess.sharp`.
+Files changed: `sharp/runtime/server/src/lib.rs`, `sharp/runtime/web/src/lib.rs`, `sharp/runtime/src/child.rs`, `sharp/runtime/src/process.rs`, `ext/sharp/src/process.rs`, `ext/sharp/src/lib.rs`, `sharp/mago/crates/extension-api/src/process_group.rs`, `sharp/composer/library/Sharp/System/{Process,ChildProcess,SystemProcess}.sharp`, `sharp/composer/library/Sharp/Testing/FakeProcess.sharp`. (`replace.rs` retires with `php-http`.)
 Decision replaced: supersedes `docs/decisions/101-php-http.md`: every PHP# CLI, worker, and web app compiles to a standalone native binary; `sharp-server` runs single-process with `SIGTERM` drain, leaving zero-downtime restarts to systemd or containers.
 
 ### Breadboard
@@ -169,10 +165,11 @@ Other projects: none.
 - `sharp test --filter ChildProcess`: `using` kills `-pid`, `unowned-disposable` rejects bare `process.start(...)`, zero `global.` string calls in `ChildProcess.sharp`.
 
 ## Done when
-- `sharp/runtime/server/src/replace.rs` is deleted and `rg "first_process|run_replaceable" sharp/` returns zero matches.
-- `cargo test -p sharp-server` and `cargo test -p sharp-runtime --test process` pass.
+- `sharp/runtime/web/src/lib.rs` calls `sharp_server::run` (zero `run_replaceable` calls in native web).
+- `cargo test -p sharp-server` and `cargo test -p sharp-runtime --test process` pass, and `ext/sharp` `SHARP_OWNER_FD` watcher reaps `proc_open` and `Process.run` children on parent `SIGKILL`.
 - `ChildProcess : Disposable`, `Process.start(..., bool detached = false)`, pure PHP# `ChildProcess.sharp`, and `sharp test` pass.
 
 ## Revisions
-- rev 2: Added tree-wide `SHARP_OWNER_FD` death-pipe (survives `setpgid`), non-escapable `sharp test`, replaced `ForegroundProcess`, and added `Process` `Drop` reaping.
+- rev 3: Kept `first_process` until `php-http` retires; added `ext/sharp/src/{process,lib}.rs` (`SHARP_OWNER_FD` watcher) for master spawn paths.
+- rev 2: Added tree-wide `SHARP_OWNER_FD` death-pipe, non-escapable `sharp test`, replaced `ForegroundProcess`, added `Process` `Drop` reaping.
 - rev 1: Initial design following approved shift-left proposal.
