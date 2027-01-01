@@ -1,0 +1,56 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Encoding.Json;
+import Sharp.Net.Http;
+import Sharp.Net.Mail;
+import Sharp.Net.MailAddress;
+import Sharp.Net.MailMessage;
+import Sharp.Net.HttpResponse;
+import Sharp.Time.Clock;
+
+// Sends each message through Amazon SES v2, as `SystemMail` sends it through the machine's own mail program.
+public effect class AwsSesMail : Mail
+{
+    private AwsService service;
+
+    public AwsSesMail(Http http, Clock clock, string region, AwsCredentials|AwsCredentialProvider credentials)
+    {
+        this.service = new AwsService(http, clock, AwsCredentialProvider.of(credentials), region, "email");
+    }
+
+    public override async void send(MailMessage message)
+    {
+        Map<string, Any> destination = ["ToAddresses": AwsSesMail.addresses(message.to)];
+        if (message.cc.isNotEmpty()) {
+            destination["CcAddresses"] = AwsSesMail.addresses(message.cc);
+        }
+        if (message.bcc.isNotEmpty()) {
+            destination["BccAddresses"] = AwsSesMail.addresses(message.bcc);
+        }
+        Map<string, Any> body = ["Text": AwsSesMail.content(message.textBody)];
+        if (message.htmlBody is string html) {
+            body["Html"] = AwsSesMail.content(html);
+        }
+        Map<string, Any> request =
+            [
+                "FromEmailAddress": message.from.header,
+                "Destination": destination,
+                "Content": ["Simple" : ["Subject": AwsSesMail.content(message.subject), "Body": body]],
+            ];
+        if (message.replyTo is MailAddress replyTo) {
+            request["ReplyToAddresses"] = [replyTo.header];
+        }
+        const sent =
+            await this.service.send("/v2/email/outbound-emails", "application/json", Json.encode(request).toBytes());
+        if (sent.ok() == null) {
+            throw new IOException(`Mail.send: ${match (sent) {
+                Result.Ok(HttpResponse answer) => "",
+                Result.Err(AwsError error) => error.message,
+            }}`);
+        }
+    }
+
+    private static List<string> addresses(List<MailAddress> list) => list.map(address => address.header);
+
+    private static Map<string, string> content(string text) => ["Data": text, "Charset": "UTF-8"];
+}

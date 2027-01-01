@@ -1,0 +1,48 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Net.Mail;
+import Sharp.Net.MailAddress;
+import Sharp.Net.MailMessage;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.Test;
+import Sharp.Time.Instant;
+
+module : Sharp.Cloud.Aws
+{
+    singleton Mail = new AwsSesMail(
+        new FailingHttp(),
+        new FakeClock(new Instant(AwsFixtures.AT)),
+        "us-east-1",
+        AwsFixtures.credentials(),
+    );
+}
+
+public final class AwsSesNetworkTests
+{
+    public AwsSesNetworkTests(
+        private Mail mail,
+    ) {}
+
+    [Test]
+    public async void aDownNetworkThrowsAnIOException()
+    {
+        string? thrown = null;
+
+        try {
+            await this.mail.send(
+                new MailMessage(
+                    new MailAddress("noreply@example.com"),
+                    [new MailAddress("ada@example.com")],
+                    "Receipt",
+                    "Thanks",
+                ),
+            );
+        } catch (IOException failure) {
+            thrown = failure.getMessage();
+        }
+
+        Expect.that(thrown
+        == "Mail.send: AWS gave no answer: email.us-east-1.amazonaws.com gave no answer: connection reset");
+    }
+}

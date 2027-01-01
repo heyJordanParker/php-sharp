@@ -1,0 +1,113 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Net.Mail;
+import Sharp.Net.MailAddress;
+import Sharp.Net.MailMessage;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpResponse;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.Test;
+import Sharp.Time.Instant;
+
+module : Sharp.Cloud.Aws
+{
+    singleton ScriptedHttp = new ScriptedHttp();
+    singleton FakeClock = new FakeClock(new Instant(AwsFixtures.AT));
+    singleton Mail(ScriptedHttp http, FakeClock clock) = new AwsSesMail(
+        http,
+        clock,
+        "us-east-1",
+        AwsFixtures.credentials(),
+    );
+}
+
+public final class AwsSesMailTests
+{
+    public AwsSesMailTests(
+        private Mail mail,
+        private ScriptedHttp http,
+    ) {}
+
+    [Test]
+    public async void aMessageGoesToSesV2SignedWithSigV4()
+    {
+        this.http.answer(AwsFixtures.json("{\"MessageId\":\"0000\"}"));
+
+        await this.mail.send(
+            new MailMessage(
+                new MailAddress("noreply@example.com"),
+                [new MailAddress("ada@example.com")],
+                "Receipt",
+                "Thanks",
+            ),
+        );
+
+        Expect.that(this.http.sent.count() == 1);
+        const request = this.http.sent[0];
+        Expect.that(request.method == HttpMethod.Post);
+        Expect.that(request.url == "https://email.us-east-1.amazonaws.com/v2/email/outbound-emails");
+        Expect.that(request.headers["content-type"] == "application/json");
+        Expect.that(
+            request.body?.toText()
+            == "{\"FromEmailAddress\":\"noreply@example.com\",\"Destination\":{\"ToAddresses\":[\"ada@example.com\"]},\"Content\":{\"Simple\":{\"Subject\":{\"Data\":\"Receipt\",\"Charset\":\"UTF-8\"},\"Body\":{\"Text\":{\"Data\":\"Thanks\",\"Charset\":\"UTF-8\"}}}}}",
+        );
+        Expect.that(
+            AwsFixtures.authorization(request)
+            == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/email/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=be0260463cc4d49f682e4cbef161fb2c0f82ad35a0cbf69084959b8bc1a57303",
+        );
+    }
+
+    [Test]
+    public async void everyPartOfAMessageGoesToSes()
+    {
+        this.http.answer(AwsFixtures.json("{\"MessageId\":\"0000\"}"));
+        const message =
+            new MailMessage(
+                new MailAddress("noreply@example.com", "Main Shop"),
+                [new MailAddress("ada@example.com", "Ada"), new MailAddress("bo@example.com")],
+                "Receipt é",
+                "Thanks",
+                htmlBody: "<b>Thanks</b>",
+                cc: [new MailAddress("cc@example.com")],
+                bcc: [new MailAddress("bcc@example.com")],
+                replyTo: new MailAddress("help@example.com"),
+            );
+
+        await this.mail.send(message);
+
+        Expect.that(AwsFixtures.sameJson(
+            this.http.sent[0].body?.toText() ?? "",
+            "{\"FromEmailAddress\":\"Main Shop <noreply@example.com>\",\"Destination\":{\"ToAddresses\":[\"Ada <ada@example.com>\",\"bo@example.com\"],\"CcAddresses\":[\"cc@example.com\"],\"BccAddresses\":[\"bcc@example.com\"]},\"ReplyToAddresses\":[\"help@example.com\"],\"Content\":{\"Simple\":{\"Subject\":{\"Data\":\"Receipt é\",\"Charset\":\"UTF-8\"},\"Body\":{\"Text\":{\"Data\":\"Thanks\",\"Charset\":\"UTF-8\"},\"Html\":{\"Data\":\"<b>Thanks</b>\",\"Charset\":\"UTF-8\"}}}}}",
+        ));
+    }
+
+    [Test]
+    public async void aMessageSesRefusesThrowsItsReason()
+    {
+        this.http.answer(
+            new HttpResponse(
+                400,
+                ["content-type" : ["application/json"]],
+                "{\"__type\":\"MessageRejected\",\"message\":\"Email address is not verified.\"}".toBytes(),
+            ),
+        );
+        string? thrown = null;
+
+        try {
+            await this.mail.send(
+                new MailMessage(
+                    new MailAddress("noreply@example.com"),
+                    [new MailAddress("ada@example.com")],
+                    "Receipt",
+                    "Thanks",
+                ),
+            );
+        } catch (IOException failure) {
+            thrown = failure.getMessage();
+        }
+
+        Expect.that(thrown
+        == "Mail.send: AWS refused the request with 400, MessageRejected: Email address is not verified.");
+    }
+}

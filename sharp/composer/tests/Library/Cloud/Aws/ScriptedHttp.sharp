@@ -1,0 +1,40 @@
+namespace Sharp.Cloud.Aws;
+
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+
+// A FakeHttp that a test gives its answers one by one, for a client that a module binds before the test's answers are
+// known.
+public class ScriptedHttp : Http
+{
+    public List<HttpRequest> sent {
+        get;
+        private set;
+    } = [];
+
+    private List<HttpResponse> answers = [];
+
+    public void answer(HttpResponse response)
+    {
+        this.answers.add(response);
+    }
+
+    public override async HttpResponse get(string url)
+    {
+        return await this.send(new HttpRequest(HttpMethod.Get, url));
+    }
+
+    public override async HttpResponse send(HttpRequest request)
+    {
+        if (this.answers.isEmpty()) {
+            throw new InvalidOperationException(
+                `ScriptedHttp.send: no answer is left for ${request.method.value} ${request.url}`,
+            );
+        }
+        this.sent.add(request);
+
+        return this.answers.removeFirst();
+    }
+}
