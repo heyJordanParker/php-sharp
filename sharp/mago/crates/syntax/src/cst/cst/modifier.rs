@@ -4,6 +4,7 @@ use mago_span::HasSpan;
 use mago_span::Span;
 
 use crate::cst::cst::keyword::Keyword;
+use crate::cst::cst::literal::LiteralString;
 use crate::cst::sequence::Sequence;
 
 /// Represents a modifier statement.
@@ -35,6 +36,9 @@ pub enum Modifier<'arena> {
     Required(Keyword<'arena>),
     /// PHP#'s `extern`, which marks a method whose body is native, compiled into the engine.
     Extern(Keyword<'arena>),
+    /// PHP#'s `extern "C"`, which marks a method without a body that calls the function of a C library of the method's
+    /// name, as Rust's `extern "C"` does.
+    ExternC(Keyword<'arena>, LiteralString<'arena>),
     /// PHP#'s `lazy`, which marks a property that computes its value on first read.
     Lazy(Keyword<'arena>),
     /// PHP#'s `late`, which marks an instance member with storage that the constructor may leave unset, spec section 6.
@@ -70,7 +74,7 @@ impl<'arena> Modifier<'arena> {
             Modifier::Virtual(k) => k,
             Modifier::Override(k) => k,
             Modifier::Required(k) => k,
-            Modifier::Extern(k) => k,
+            Modifier::Extern(k) | Modifier::ExternC(k, _) => k,
             Modifier::Lazy(k) => k,
             Modifier::Late(k) => k,
             Modifier::Async(k) => k,
@@ -192,6 +196,7 @@ impl HasSpan for Modifier<'_> {
             | Modifier::Effect(value)
             | Modifier::Synchronized(value)
             | Modifier::Ref(value) => value.span(),
+            Modifier::ExternC(keyword, abi) => keyword.span().join(abi.span()),
         }
     }
 }

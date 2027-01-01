@@ -2186,6 +2186,9 @@ impl<'arena> Format<'arena> for Modifier<'arena> {
                 Modifier::Override(keyword) => keyword.format(f),
                 Modifier::Required(keyword) => keyword.format(f),
                 Modifier::Extern(keyword) => keyword.format(f),
+                Modifier::ExternC(keyword, abi) => {
+                    Document::Array(vec_in![f.arena; keyword.format(f), Document::space(), abi.format(f)])
+                }
                 Modifier::Lazy(keyword) => keyword.format(f),
                 Modifier::Late(keyword) => keyword.format(f),
                 Modifier::Async(keyword) => keyword.format(f),
