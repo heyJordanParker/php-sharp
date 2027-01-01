@@ -23,7 +23,7 @@ macro_rules! alone {
 }
 
 mod alone;
-pub(crate) mod arguments;
+pub mod arguments;
 mod contexts;
 pub(crate) mod curl;
 mod dates;

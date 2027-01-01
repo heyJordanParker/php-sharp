@@ -26,6 +26,7 @@ use sharp_runtime::ini;
 use sharp_runtime::library;
 use sharp_runtime::library::Interpreted;
 use sharp_runtime::library::Running;
+use sharp_runtime::library::arguments;
 use sharp_runtime::library::interpreting;
 use sharp_runtime::listed;
 use sharp_runtime::mixed::Array;
@@ -560,6 +561,38 @@ enum Instruction {
         yes: u32,
         to: u32,
     },
+    /// `Ints` whose right `int` is a word.
+    IntsWord {
+        operator: u8,
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    /// `Ints` whose left `int` is a word.
+    WordInts {
+        operator: u8,
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    /// `Ints` of a number written in the text and then a value.
+    IntsFrom {
+        operator: u8,
+        to: Register,
+        left: i32,
+        right: Register,
+        done: u32,
+    },
+    /// `JumpInts` whose right `int` is a word.
+    JumpIntsWord {
+        operator: u8,
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
     Operator {
         operator: u8,
         to: Register,
@@ -943,6 +976,20 @@ enum By {
     Silence,
     /// PHP's `exit`.
     Exit,
+    /// Says how many arguments the call that follows gives, and those past the parameters.
+    GiveArguments,
+    /// Says it for a call by name.
+    GiveNamedArguments,
+    /// Says it for a call that spreads an array.
+    GiveSpreadArguments,
+    /// What the call of the running function gave.
+    TakeArguments,
+    /// PHP's `func_num_args`.
+    CountArguments,
+    /// PHP's `func_get_args`.
+    AllArguments,
+    /// PHP's `func_get_arg`.
+    ArgumentAt,
     /// Has a new object run its `__destruct` as it ends.
     Arm,
     /// Ends the `@` that gave the first value.
@@ -1362,6 +1409,8 @@ fn of_ints(operator: u8, one: i64, two: i64) -> Option<Mixed> {
         0 => Mixed::Int(one.checked_add(two)?),
         1 => Mixed::Int(one.checked_sub(two)?),
         2 => Mixed::Int(one.checked_mul(two)?),
+        // None for a divisor of 0, which the operator throws for.
+        4 => Mixed::Int(one.checked_rem(two)?),
         5 | 7 => Mixed::Bool(one == two),
         6 | 8 => Mixed::Bool(one != two),
         9 => Mixed::Bool(one < two),
@@ -2113,6 +2162,56 @@ fn turns<const WINDOW: usize>(
                             }
                             Mixed::Null
                         }
+                        (By::GiveArguments, _) => match given.as_slice() {
+                            [Mixed::Int(count), Mixed::Array(past)] => {
+                                Mixed::Bool(arguments::sharp_arguments_give(*count, lent(past)))
+                            }
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::GiveNamedArguments, _) => match given.as_slice() {
+                            [Mixed::Int(count)] => Mixed::Bool(arguments::sharp_arguments_give_named(*count)),
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::GiveSpreadArguments, _) => match given.as_slice() {
+                            [Mixed::Array(spread), ordered, Mixed::Int(fixed), Mixed::Bool(variadic)] => {
+                                let ordered = Words::new(ordered.clone());
+                                // SAFETY: `ordered` is what `sharp_spread` gave, held until after the call.
+                                let told = unsafe {
+                                    arguments::sharp_arguments_give_spread(
+                                        lent(spread),
+                                        &raw const ordered,
+                                        *fixed,
+                                        *variadic,
+                                    )
+                                };
+                                // SAFETY: the words hold the one holder `new` gave them.
+                                drop(unsafe { ordered.take() });
+                                Mixed::Bool(told)
+                            }
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::TakeArguments, _) => match given.as_slice() {
+                            [Mixed::Int(parameters)] => Mixed::Array(arguments::sharp_arguments_take(*parameters)),
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::CountArguments, _) => match given.as_slice() {
+                            [Mixed::Array(told)] => Mixed::Int(arguments::sharp_arguments_count(lent(told))),
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::AllArguments, _) => match given.as_slice() {
+                            [Mixed::Array(told), Mixed::Array(parameters)] => {
+                                Mixed::Array(arguments::sharp_arguments_all(lent(told), lent(parameters)))
+                            }
+                            _ => return Err(Fault::Form),
+                        },
+                        (By::ArgumentAt, _) => match given.as_slice() {
+                            [Mixed::Array(told), Mixed::Array(parameters), Mixed::Int(position)] => {
+                                let found = arguments::sharp_arguments_at(lent(told), lent(parameters), *position);
+                                // SAFETY: the call gives one holder of its result.
+                                unsafe { found.take() }
+                            }
+                            _ => return Err(Fault::Form),
+                        },
                         (By::Exit, _) => {
                             sharp_runtime::handlers::exit(given.first().unwrap_or(&Mixed::Null));
                             return Err(Fault::Ended);
@@ -2305,6 +2404,35 @@ fn turns<const WINDOW: usize>(
                         go!(done as usize);
                     }
                 }
+                Instruction::IntsWord { operator, to, left, right, done } => {
+                    if let &Mixed::Int(one) = &value!(left)
+                        && let Some(result) = of_ints(operator, one, word!(right))
+                    {
+                        value!(to) = result;
+                        go!(done as usize);
+                    }
+                }
+                Instruction::WordInts { operator, to, left, right, done } => {
+                    if let &Mixed::Int(two) = &value!(right)
+                        && let Some(result) = of_ints(operator, word!(left), two)
+                    {
+                        value!(to) = result;
+                        go!(done as usize);
+                    }
+                }
+                Instruction::IntsFrom { operator, to, left, right, done } => {
+                    if let &Mixed::Int(two) = &value!(right)
+                        && let Some(result) = of_ints(operator, i64::from(left), two)
+                    {
+                        value!(to) = result;
+                        go!(done as usize);
+                    }
+                }
+                Instruction::JumpIntsWord { operator, left, right, yes, to } => {
+                    if let &Mixed::Int(one) = &value!(left) {
+                        jump_ints!(operator, one, word!(right), yes, to);
+                    }
+                }
                 Instruction::JumpInts { operator, left, right, yes, to } => {
                     if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right)) {
                         jump_ints!(operator, one, two, yes, to);
@@ -2316,13 +2444,20 @@ fn turns<const WINDOW: usize>(
                     }
                 }
                 Instruction::Operator { operator, to, left, right } => {
-                    // PHP refuses an array or an object before it looks for a zero.
-                    let typed = !compiled::refuses(&value!(left)) && !compiled::refuses(&value!(right));
-                    if typed && let Some(modulo) = compiled::divides_by_zero(u64::from(operator), &value!(right)) {
-                        let fault = if modulo { Fault::ModuloByZero } else { Fault::DivideByZero };
-                        divided!(Err::<(), Fault>(fault));
+                    // Two `int`s whose answer is in range need none of what follows.
+                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right))
+                        && let Some(result) = of_ints(operator, one, two)
+                    {
+                        value!(to) = result;
+                    } else {
+                        // PHP refuses an array or an object before it looks for a zero.
+                        let typed = !compiled::refuses(&value!(left)) && !compiled::refuses(&value!(right));
+                        if typed && let Some(modulo) = compiled::divides_by_zero(u64::from(operator), &value!(right)) {
+                            let fault = if modulo { Fault::ModuloByZero } else { Fault::DivideByZero };
+                            divided!(Err::<(), Fault>(fault));
+                        }
+                        value!(to) = called!(compiled::operator(u64::from(operator), &value!(left), &value!(right)));
                     }
-                    value!(to) = called!(compiled::operator(u64::from(operator), &value!(left), &value!(right)));
                 }
                 Instruction::Check { mask, to, from, told, classes } => {
                     let classes = written.texts.get(classes as usize).ok_or(Fault::Form)?;
@@ -2557,6 +2692,13 @@ fn turns<const WINDOW: usize>(
                             }
                             value!(to) = ran!(generator::returned(&inner));
                         }
+                        // An `IteratorAggregate` hands over to the iterator it gives, which the register then holds.
+                        Mixed::Object(_) if first && is_aggregate(&value!(from)) => {
+                            let subject = value!(from).clone();
+                            let own = code.class.as_slice();
+                            value!(from) = called!(names::invoke_method(b"getIterator", vec![subject], own));
+                            next = next.wrapping_sub(1);
+                        }
                         Mixed::Object(object) => {
                             let inner = Mixed::Object(object.clone());
                             let own = code.class.as_slice();
@@ -2725,6 +2867,12 @@ fn is_aggregate(value: &Mixed) -> bool {
         let class = names::class_of(value, b"");
         !names::has_method(&class, b"rewind") && names::has_method(&class, b"getIterator")
     }
+}
+
+/// The array lent to a call of the runtime, which drops no holder of it.
+fn lent(array: &Array) -> ManuallyDrop<Array> {
+    // SAFETY: the copy is never dropped, so the holder stays the array's, which outlives the call.
+    ManuallyDrop::new(unsafe { std::ptr::read(array) })
 }
 
 #[inline]

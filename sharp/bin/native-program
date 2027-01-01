@@ -2709,6 +2709,32 @@ web() {
 mkdir -p "$project/web/app"
 cd "$project/web"
 printf '[workspace]\nname = "app/web"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+
+# A `main` that does nothing answers, though the app then calls no method: the request's own start calls some.
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public void main(HttpContext context) {}
+}
+SHARP
+"$sharp" debug native "$project/silent" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo silent-address
+"$project/silent" --listen 127.0.0.1:0 > silent-address 2> silent.log &
+server=$!
+read -r -t 30 _ _ _ address < silent-address
+output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --write-out '%{http_code}' "$address")"
+kill "$server"
+wait "$server"
+if [[ $output != 200 ]]; then
+  echo "The native web program whose main does nothing answered: $output" >&2
+  cat silent.log >&2
+  exit 1
+fi
+echo "The native web program whose main does nothing answered 200."
 cat > app/Web.sharp <<'SHARP'
 namespace App;
 
@@ -5117,6 +5143,10 @@ public class Commands
 
     public void main()
     {
+        // An index gives the byte there as a `string`, and counts from the end where it is below 0.
+        string record = "abc";
+        int last = -1;
+        this.console.writeLine(`${record[0]}${record[2]}${record[last]}${record[1]}`);
         for (const text of ["<a href='x'>Tom & \"Jerry\"</a>", "plain", "", "&amp; &copy; <b>bold</b>"]) {
             this.console.writeLine(Html.escape(text));
             this.console.writeLine(Html.unescape(text));
@@ -5149,6 +5179,7 @@ public class Commands
 SHARP
 "$sharp" debug native "$project/text-calls" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 diff <("$project/text-calls") <(cat <<'OUTPUT'
+accb
 &lt;a href=&#039;x&#039;&gt;Tom &amp; &quot;Jerry&quot;&lt;/a&gt;
 <a href='x'>Tom & "Jerry"</a>
 <a href='x'>Tom & "Jerry"</a>

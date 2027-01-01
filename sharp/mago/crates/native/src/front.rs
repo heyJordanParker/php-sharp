@@ -12051,6 +12051,14 @@ impl<'program, 'check> Front<'program, 'check> {
                 };
                 self.indexed(body, expression, access, &instance)?
             }
+            // A `string`'s index gives the byte there, as the engine reads it.
+            Expression::ArrayAccess(access) if matches!(self.type_of(body, access.array), Ok(Type::Text)) => {
+                let text = self.expression_as(body, access.array, Some(Type::Mixed))?;
+                let index = self.expression_as(body, access.index, Some(Type::Mixed))?;
+                let read = mir::Expression::Runtime("sharp_offset_get", Type::Mixed, vec![text, index]);
+
+                mir::Expression::Unboxed(Type::Text, Box::new(read))
+            }
             Expression::ArrayAccess(access) => {
                 let element = self.element_of(body, access.array)?;
                 let list = self.expression(body, access.array)?;
