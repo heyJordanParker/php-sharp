@@ -1,8 +1,12 @@
 //! The loop over the instructions that read and write words alone. It calls nothing of the runtime, and so holds the
-//! next instruction and the register window in registers.
+//! next instruction and the register window in registers. What each of those instructions does is written here once,
+//! and inlined into this loop and into the loop over every instruction.
 
+use super::Binary;
 use super::Fault;
 use super::Instruction;
+use super::Register;
+use super::Unary;
 use super::bits;
 use super::float;
 use super::floats;
@@ -32,11 +36,6 @@ pub(super) fn run<const WINDOW: usize>(
         macro_rules! go {
             ($to:expr) => {
                 next = instructions.as_ptr().wrapping_add($to)
-            };
-        }
-        macro_rules! word {
-            ($register:expr) => {
-                w[$register as usize & (WINDOW - 1)]
             };
         }
         // What an operation gives, where it gives no fault.
@@ -70,96 +69,318 @@ pub(super) fn run<const WINDOW: usize>(
             }};
         }
         match *instruction {
-            Instruction::Constant { to, word } => word!(to) = word,
-            Instruction::Copy { to, from } => word!(to) = word!(from),
-            Instruction::Add { to, left, right } => {
-                word!(to) = divided!(word!(left).checked_add(word!(right)).ok_or(Fault::Overflow));
-            }
-            Instruction::Subtract { to, left, right } => {
-                word!(to) = divided!(word!(left).checked_sub(word!(right)).ok_or(Fault::Overflow));
-            }
-            Instruction::Multiply { to, left, right } => {
-                word!(to) = divided!(word!(left).checked_mul(word!(right)).ok_or(Fault::Overflow));
-            }
-            Instruction::Remainder { to, left, right } => {
-                let right = word!(right);
-                if right == 0 {
-                    divided!(Err::<(), Fault>(Fault::ModuloByZero));
-                }
-                word!(to) = word!(left).wrapping_rem(right);
-            }
-            Instruction::AddImmediate { to, left, right } => {
-                word!(to) = divided!(word!(left).checked_add(i64::from(right)).ok_or(Fault::Overflow));
-            }
-            Instruction::SubtractImmediate { to, left, right } => {
-                word!(to) = divided!(word!(left).checked_sub(i64::from(right)).ok_or(Fault::Overflow));
-            }
+            Instruction::Constant { to, word } => constant(w, to, word),
+            Instruction::Copy { to, from } => copy(w, to, from),
+            Instruction::Add { to, left, right } => divided!(add(w, to, left, right)),
+            Instruction::Subtract { to, left, right } => divided!(subtract(w, to, left, right)),
+            Instruction::Multiply { to, left, right } => divided!(multiply(w, to, left, right)),
+            Instruction::Remainder { to, left, right } => divided!(remainder(w, to, left, right)),
+            Instruction::AddImmediate { to, left, right } => divided!(add_immediate(w, to, left, right)),
+            Instruction::SubtractImmediate { to, left, right } => divided!(subtract_immediate(w, to, left, right)),
             Instruction::SubtractFromImmediate { to, left, right } => {
-                word!(to) = divided!(i64::from(left).checked_sub(word!(right)).ok_or(Fault::Overflow));
+                divided!(subtract_from_immediate(w, to, left, right))
             }
-            Instruction::LoopIfLess { left, right, to } => loop_if!(word!(left) < word!(right), to),
-            Instruction::LoopIfLessOrEqual { left, right, to } => loop_if!(word!(left) <= word!(right), to),
-            Instruction::LoopIfLessImmediate { left, right, to } => {
-                loop_if!(word!(left) < i64::from(right), to);
-            }
+            Instruction::LoopIfLess { left, right, to } => loop_if!(less(w, left, right), to),
+            Instruction::LoopIfLessOrEqual { left, right, to } => loop_if!(less_or_equal(w, left, right), to),
+            Instruction::LoopIfLessImmediate { left, right, to } => loop_if!(less_immediate(w, left, right), to),
             Instruction::LoopIfLessOrEqualImmediate { left, right, to } => {
-                loop_if!(word!(left) <= i64::from(right), to);
+                loop_if!(less_or_equal_immediate(w, left, right), to)
             }
-            Instruction::MultiplyImmediate { to, left, right } => {
-                word!(to) = divided!(word!(left).checked_mul(i64::from(right)).ok_or(Fault::Overflow));
-            }
-            Instruction::RemainderImmediate { to, left, right } => {
-                word!(to) = word!(left).wrapping_rem(i64::from(right));
-            }
-            Instruction::Int { operator, to, left, right } => {
-                word!(to) = divided!(integers(operator, word!(left), word!(right)));
-            }
-            Instruction::Float { operator, to, left, right } => {
-                word!(to) = divided!(floats(operator, float(word!(left)), float(word!(right))));
-            }
-            Instruction::Unary { operator, to, from } => word!(to) = divided!(unary(operator, word!(from))),
-            Instruction::ToFloat { to, from } => word!(to) = bits(word!(from) as f64),
-            Instruction::ToInt { to, from } => word!(to) = float(word!(from)) as i64,
+            Instruction::MultiplyImmediate { to, left, right } => divided!(multiply_immediate(w, to, left, right)),
+            Instruction::RemainderImmediate { to, left, right } => remainder_immediate(w, to, left, right),
+            Instruction::Int { operator, to, left, right } => divided!(of_two_ints(w, operator, to, left, right)),
+            Instruction::Float { operator, to, left, right } => divided!(float_of_two(w, operator, to, left, right)),
+            Instruction::Unary { operator, to, from } => divided!(of_one(w, operator, to, from)),
+            Instruction::ToFloat { to, from } => to_float(w, to, from),
+            Instruction::ToInt { to, from } => to_int(w, to, from),
             Instruction::Jump { to } => {
-                // Only a loop jumps back.
-                if (to as usize) < here!() && ending::asked() {
-                    return (next, Err(Fault::Ended));
-                }
+                divided!(back(to, here!()));
                 go!(to as usize);
             }
-            Instruction::JumpIfZero { value, to } => jump_unless!(word!(value) != 0, to),
-            Instruction::JumpIfNotZero { value, to } => jump_unless!(word!(value) == 0, to),
-            Instruction::JumpUnlessEqual { left, right, to } => jump_unless!(word!(left) == word!(right), to),
-            Instruction::JumpUnlessNotEqual { left, right, to } => jump_unless!(word!(left) != word!(right), to),
-            Instruction::JumpUnlessLess { left, right, to } => jump_unless!(word!(left) < word!(right), to),
-            Instruction::JumpUnlessLessOrEqual { left, right, to } => {
-                jump_unless!(word!(left) <= word!(right), to);
-            }
+            Instruction::JumpIfZero { value, to } => jump_unless!(!zero(w, value), to),
+            Instruction::JumpIfNotZero { value, to } => jump_unless!(zero(w, value), to),
+            Instruction::JumpUnlessEqual { left, right, to } => jump_unless!(equal(w, left, right), to),
+            Instruction::JumpUnlessNotEqual { left, right, to } => jump_unless!(not_equal(w, left, right), to),
+            Instruction::JumpUnlessLess { left, right, to } => jump_unless!(less(w, left, right), to),
+            Instruction::JumpUnlessLessOrEqual { left, right, to } => jump_unless!(less_or_equal(w, left, right), to),
             Instruction::JumpUnlessEqualImmediate { left, right, to } => {
-                jump_unless!(word!(left) == i64::from(right), to);
+                jump_unless!(equal_immediate(w, left, right), to)
             }
             Instruction::JumpUnlessNotEqualImmediate { left, right, to } => {
-                jump_unless!(word!(left) != i64::from(right), to);
+                jump_unless!(not_equal_immediate(w, left, right), to)
             }
             Instruction::JumpUnlessLessImmediate { left, right, to } => {
-                jump_unless!(word!(left) < i64::from(right), to);
+                jump_unless!(less_immediate(w, left, right), to)
             }
             Instruction::JumpUnlessLessOrEqualImmediate { left, right, to } => {
-                jump_unless!(word!(left) <= i64::from(right), to);
+                jump_unless!(less_or_equal_immediate(w, left, right), to)
             }
             Instruction::JumpUnlessGreaterImmediate { left, right, to } => {
-                jump_unless!(word!(left) > i64::from(right), to);
+                jump_unless!(greater_immediate(w, left, right), to)
             }
             Instruction::JumpUnlessGreaterOrEqualImmediate { left, right, to } => {
-                jump_unless!(word!(left) >= i64::from(right), to);
+                jump_unless!(greater_or_equal_immediate(w, left, right), to)
             }
-            Instruction::JumpUnlessFloatLess { left, right, to } => {
-                jump_unless!(float(word!(left)) < float(word!(right)), to);
-            }
+            Instruction::JumpUnlessFloatLess { left, right, to } => jump_unless!(float_less(w, left, right), to),
             Instruction::JumpUnlessFloatLessOrEqual { left, right, to } => {
-                jump_unless!(float(word!(left)) <= float(word!(right)), to);
+                jump_unless!(float_less_or_equal(w, left, right), to)
             }
             _ => return (next.wrapping_sub(1), Ok(())),
         }
     }
+}
+
+/// The word of a register, which the window holds.
+#[inline(always)]
+fn at<const WINDOW: usize>(w: &mut [i64; WINDOW], register: Register) -> &mut i64 {
+    &mut w[usize::from(register) & (WINDOW - 1)]
+}
+
+/// What the register holds.
+#[inline(always)]
+fn word<const WINDOW: usize>(w: &[i64; WINDOW], register: Register) -> i64 {
+    w[usize::from(register) & (WINDOW - 1)]
+}
+
+#[inline(always)]
+pub(super) fn constant<const WINDOW: usize>(w: &mut [i64; WINDOW], to: Register, word: i64) {
+    *at(w, to) = word;
+}
+
+#[inline(always)]
+pub(super) fn copy<const WINDOW: usize>(w: &mut [i64; WINDOW], to: Register, from: Register) {
+    *at(w, to) = *at(w, from);
+}
+
+#[inline(always)]
+pub(super) fn add<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    to: Register,
+    left: Register,
+    right: Register,
+) -> Result<(), Fault> {
+    *at(w, to) = at(w, left).checked_add(*at(w, right)).ok_or(Fault::Overflow)?;
+
+    Ok(())
+}
+
+#[inline(always)]
+pub(super) fn subtract<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    to: Register,
+    left: Register,
+    right: Register,
+) -> Result<(), Fault> {
+    *at(w, to) = at(w, left).checked_sub(*at(w, right)).ok_or(Fault::Overflow)?;
+
+    Ok(())
+}
+
+#[inline(always)]
+pub(super) fn multiply<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    to: Register,
+    left: Register,
+    right: Register,
+) -> Result<(), Fault> {
+    *at(w, to) = at(w, left).checked_mul(*at(w, right)).ok_or(Fault::Overflow)?;
+
+    Ok(())
+}
+
+#[inline(always)]
+pub(super) fn remainder<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    to: Register,
+    left: Register,
+    right: Register,
+) -> Result<(), Fault> {
+    let right = *at(w, right);
+    if right == 0 {
+        return Err(Fault::ModuloByZero);
+    }
+    *at(w, to) = at(w, left).wrapping_rem(right);
+
+    Ok(())
+}
+
+#[inline(always)]
+pub(super) fn add_immediate<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    to: Register,
+    left: Register,
+    right: i32,
+) -> Result<(), Fault> {
+    *at(w, to) = at(w, left).checked_add(i64::from(right)).ok_or(Fault::Overflow)?;
+
+    Ok(())
+}
+
+#[inline(always)]
+pub(super) fn subtract_immediate<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    to: Register,
+    left: Register,
+    right: i32,
+) -> Result<(), Fault> {
+    *at(w, to) = at(w, left).checked_sub(i64::from(right)).ok_or(Fault::Overflow)?;
+
+    Ok(())
+}
+
+#[inline(always)]
+pub(super) fn subtract_from_immediate<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    to: Register,
+    left: i32,
+    right: Register,
+) -> Result<(), Fault> {
+    *at(w, to) = i64::from(left).checked_sub(*at(w, right)).ok_or(Fault::Overflow)?;
+
+    Ok(())
+}
+
+#[inline(always)]
+pub(super) fn multiply_immediate<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    to: Register,
+    left: Register,
+    right: i32,
+) -> Result<(), Fault> {
+    *at(w, to) = at(w, left).checked_mul(i64::from(right)).ok_or(Fault::Overflow)?;
+
+    Ok(())
+}
+
+#[inline(always)]
+pub(super) fn remainder_immediate<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    to: Register,
+    left: Register,
+    right: i32,
+) {
+    *at(w, to) = at(w, left).wrapping_rem(i64::from(right));
+}
+
+#[inline(always)]
+pub(super) fn of_two_ints<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    operator: Binary,
+    to: Register,
+    left: Register,
+    right: Register,
+) -> Result<(), Fault> {
+    *at(w, to) = integers(operator, *at(w, left), *at(w, right))?;
+
+    Ok(())
+}
+
+#[inline(always)]
+pub(super) fn float_of_two<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    operator: Binary,
+    to: Register,
+    left: Register,
+    right: Register,
+) -> Result<(), Fault> {
+    *at(w, to) = floats(operator, float(*at(w, left)), float(*at(w, right)))?;
+
+    Ok(())
+}
+
+#[inline(always)]
+pub(super) fn of_one<const WINDOW: usize>(
+    w: &mut [i64; WINDOW],
+    operator: Unary,
+    to: Register,
+    from: Register,
+) -> Result<(), Fault> {
+    *at(w, to) = unary(operator, *at(w, from))?;
+
+    Ok(())
+}
+
+#[inline(always)]
+pub(super) fn to_float<const WINDOW: usize>(w: &mut [i64; WINDOW], to: Register, from: Register) {
+    *at(w, to) = bits(*at(w, from) as f64);
+}
+
+#[inline(always)]
+pub(super) fn to_int<const WINDOW: usize>(w: &mut [i64; WINDOW], to: Register, from: Register) {
+    *at(w, to) = float(*at(w, from)) as i64;
+}
+
+#[inline(always)]
+pub(super) fn zero<const WINDOW: usize>(w: &[i64; WINDOW], value: Register) -> bool {
+    word(w, value) == 0
+}
+
+#[inline(always)]
+pub(super) fn equal<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: Register) -> bool {
+    word(w, left) == word(w, right)
+}
+
+#[inline(always)]
+pub(super) fn not_equal<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: Register) -> bool {
+    word(w, left) != word(w, right)
+}
+
+#[inline(always)]
+pub(super) fn less<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: Register) -> bool {
+    word(w, left) < word(w, right)
+}
+
+#[inline(always)]
+pub(super) fn less_or_equal<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: Register) -> bool {
+    word(w, left) <= word(w, right)
+}
+
+#[inline(always)]
+pub(super) fn equal_immediate<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: i32) -> bool {
+    word(w, left) == i64::from(right)
+}
+
+#[inline(always)]
+pub(super) fn not_equal_immediate<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: i32) -> bool {
+    word(w, left) != i64::from(right)
+}
+
+#[inline(always)]
+pub(super) fn less_immediate<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: i32) -> bool {
+    word(w, left) < i64::from(right)
+}
+
+#[inline(always)]
+pub(super) fn less_or_equal_immediate<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: i32) -> bool {
+    word(w, left) <= i64::from(right)
+}
+
+#[inline(always)]
+pub(super) fn greater_immediate<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: i32) -> bool {
+    word(w, left) > i64::from(right)
+}
+
+#[inline(always)]
+pub(super) fn greater_or_equal_immediate<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: i32) -> bool {
+    word(w, left) >= i64::from(right)
+}
+
+#[inline(always)]
+pub(super) fn float_less<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: Register) -> bool {
+    float(word(w, left)) < float(word(w, right))
+}
+
+#[inline(always)]
+pub(super) fn float_less_or_equal<const WINDOW: usize>(w: &[i64; WINDOW], left: Register, right: Register) -> bool {
+    float(word(w, left)) <= float(word(w, right))
+}
+
+/// Whether a jump back ends the run, since only a loop jumps back.
+#[inline(always)]
+pub(super) fn back(to: u32, after: usize) -> Result<(), Fault> {
+    if (to as usize) < after && ending::asked() {
+        return Err(Fault::Ended);
+    }
+
+    Ok(())
 }

@@ -1722,102 +1722,87 @@ fn turns<const WINDOW: usize>(
                 }};
             }
             match *instruction {
-                Instruction::Constant { to, word } => word!(to) = word,
+                Instruction::Constant { to, word } => words::constant(w, to, word),
                 Instruction::Text { to, text } => {
                     value!(to) = Mixed::String(written.texts[text as usize].clone());
                 }
-                Instruction::Copy { to, from } => word!(to) = word!(from),
+                Instruction::Copy { to, from } => words::copy(w, to, from),
                 Instruction::CopyValue { to, from } => value!(to) = value!(from).clone(),
-                Instruction::Add { to, left, right } => {
-                    word!(to) = word!(left).checked_add(word!(right)).ok_or(Fault::Overflow)?;
-                }
-                Instruction::Subtract { to, left, right } => {
-                    word!(to) = word!(left).checked_sub(word!(right)).ok_or(Fault::Overflow)?;
-                }
-                Instruction::Multiply { to, left, right } => {
-                    word!(to) = word!(left).checked_mul(word!(right)).ok_or(Fault::Overflow)?;
-                }
-                Instruction::Remainder { to, left, right } => {
-                    let right = word!(right);
-                    if right == 0 {
-                        divided!(Err::<(), Fault>(Fault::ModuloByZero));
-                    }
-                    word!(to) = word!(left).wrapping_rem(right);
-                }
-                Instruction::AddImmediate { to, left, right } => {
-                    word!(to) = word!(left).checked_add(i64::from(right)).ok_or(Fault::Overflow)?;
-                }
+                Instruction::Add { to, left, right } => divided!(words::add(w, to, left, right)),
+                Instruction::Subtract { to, left, right } => divided!(words::subtract(w, to, left, right)),
+                Instruction::Multiply { to, left, right } => divided!(words::multiply(w, to, left, right)),
+                Instruction::Remainder { to, left, right } => divided!(words::remainder(w, to, left, right)),
+                Instruction::AddImmediate { to, left, right } => divided!(words::add_immediate(w, to, left, right)),
                 Instruction::SubtractImmediate { to, left, right } => {
-                    word!(to) = word!(left).checked_sub(i64::from(right)).ok_or(Fault::Overflow)?;
+                    divided!(words::subtract_immediate(w, to, left, right))
                 }
                 Instruction::SubtractFromImmediate { to, left, right } => {
-                    word!(to) = i64::from(left).checked_sub(word!(right)).ok_or(Fault::Overflow)?;
+                    divided!(words::subtract_from_immediate(w, to, left, right))
                 }
-                Instruction::LoopIfLess { left, right, to } => loop_if!(word!(left) < word!(right), to),
-                Instruction::LoopIfLessOrEqual { left, right, to } => loop_if!(word!(left) <= word!(right), to),
+                Instruction::LoopIfLess { left, right, to } => loop_if!(words::less(w, left, right), to),
+                Instruction::LoopIfLessOrEqual { left, right, to } => {
+                    loop_if!(words::less_or_equal(w, left, right), to)
+                }
                 Instruction::LoopIfLessImmediate { left, right, to } => {
-                    loop_if!(word!(left) < i64::from(right), to);
+                    loop_if!(words::less_immediate(w, left, right), to)
                 }
                 Instruction::LoopIfLessOrEqualImmediate { left, right, to } => {
-                    loop_if!(word!(left) <= i64::from(right), to);
+                    loop_if!(words::less_or_equal_immediate(w, left, right), to)
                 }
                 Instruction::MultiplyImmediate { to, left, right } => {
-                    word!(to) = word!(left).checked_mul(i64::from(right)).ok_or(Fault::Overflow)?;
+                    divided!(words::multiply_immediate(w, to, left, right))
                 }
-                Instruction::RemainderImmediate { to, left, right } => {
-                    word!(to) = word!(left).wrapping_rem(i64::from(right));
-                }
+                Instruction::RemainderImmediate { to, left, right } => words::remainder_immediate(w, to, left, right),
                 Instruction::Operate { operator, to, left, right } => {
                     value!(to) = ran!(operators::operate(operator, &value!(left), &value!(right)));
                 }
                 Instruction::BitNot { to, from } => value!(to) = ran!(operators::not(&value!(from))),
                 Instruction::Int { operator, to, left, right } => {
-                    word!(to) = divided!(integers(operator, word!(left), word!(right)));
+                    divided!(words::of_two_ints(w, operator, to, left, right))
                 }
                 Instruction::Float { operator, to, left, right } => {
-                    word!(to) = divided!(floats(operator, float(word!(left)), float(word!(right))));
+                    divided!(words::float_of_two(w, operator, to, left, right))
                 }
-                Instruction::Unary { operator, to, from } => word!(to) = unary(operator, word!(from))?,
-                Instruction::ToFloat { to, from } => word!(to) = bits(word!(from) as f64),
-                Instruction::ToInt { to, from } => word!(to) = float(word!(from)) as i64,
+                Instruction::Unary { operator, to, from } => divided!(words::of_one(w, operator, to, from)),
+                Instruction::ToFloat { to, from } => words::to_float(w, to, from),
+                Instruction::ToInt { to, from } => words::to_int(w, to, from),
                 Instruction::Jump { to } => {
-                    // Only a loop jumps back.
-                    if (to as usize) < here!() && ending::asked() {
-                        return Err(Fault::Ended);
-                    }
+                    words::back(to, here!())?;
                     go!(to as usize);
                 }
-                Instruction::JumpIfZero { value, to } => jump_unless!(word!(value) != 0, to),
-                Instruction::JumpIfNotZero { value, to } => jump_unless!(word!(value) == 0, to),
-                Instruction::JumpUnlessEqual { left, right, to } => jump_unless!(word!(left) == word!(right), to),
-                Instruction::JumpUnlessNotEqual { left, right, to } => jump_unless!(word!(left) != word!(right), to),
-                Instruction::JumpUnlessLess { left, right, to } => jump_unless!(word!(left) < word!(right), to),
+                Instruction::JumpIfZero { value, to } => jump_unless!(!words::zero(w, value), to),
+                Instruction::JumpIfNotZero { value, to } => jump_unless!(words::zero(w, value), to),
+                Instruction::JumpUnlessEqual { left, right, to } => jump_unless!(words::equal(w, left, right), to),
+                Instruction::JumpUnlessNotEqual { left, right, to } => {
+                    jump_unless!(words::not_equal(w, left, right), to)
+                }
+                Instruction::JumpUnlessLess { left, right, to } => jump_unless!(words::less(w, left, right), to),
                 Instruction::JumpUnlessLessOrEqual { left, right, to } => {
-                    jump_unless!(word!(left) <= word!(right), to);
+                    jump_unless!(words::less_or_equal(w, left, right), to)
                 }
                 Instruction::JumpUnlessEqualImmediate { left, right, to } => {
-                    jump_unless!(word!(left) == i64::from(right), to);
+                    jump_unless!(words::equal_immediate(w, left, right), to)
                 }
                 Instruction::JumpUnlessNotEqualImmediate { left, right, to } => {
-                    jump_unless!(word!(left) != i64::from(right), to);
+                    jump_unless!(words::not_equal_immediate(w, left, right), to)
                 }
                 Instruction::JumpUnlessLessImmediate { left, right, to } => {
-                    jump_unless!(word!(left) < i64::from(right), to);
+                    jump_unless!(words::less_immediate(w, left, right), to)
                 }
                 Instruction::JumpUnlessLessOrEqualImmediate { left, right, to } => {
-                    jump_unless!(word!(left) <= i64::from(right), to);
+                    jump_unless!(words::less_or_equal_immediate(w, left, right), to)
                 }
                 Instruction::JumpUnlessGreaterImmediate { left, right, to } => {
-                    jump_unless!(word!(left) > i64::from(right), to);
+                    jump_unless!(words::greater_immediate(w, left, right), to)
                 }
                 Instruction::JumpUnlessGreaterOrEqualImmediate { left, right, to } => {
-                    jump_unless!(word!(left) >= i64::from(right), to);
+                    jump_unless!(words::greater_or_equal_immediate(w, left, right), to)
                 }
                 Instruction::JumpUnlessFloatLess { left, right, to } => {
-                    jump_unless!(float(word!(left)) < float(word!(right)), to);
+                    jump_unless!(words::float_less(w, left, right), to)
                 }
                 Instruction::JumpUnlessFloatLessOrEqual { left, right, to } => {
-                    jump_unless!(float(word!(left)) <= float(word!(right)), to);
+                    jump_unless!(words::float_less_or_equal(w, left, right), to)
                 }
                 Instruction::Call { function: callee, words: first, values: first_value, to } => {
                     enter!(callee, first, first_value, to);
