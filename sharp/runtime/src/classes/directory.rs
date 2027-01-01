@@ -11,6 +11,7 @@ use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 
+use super::file_object;
 use super::reflection_class::passed;
 use super::reflection_class::taken;
 use crate::mixed::Mixed;
@@ -42,13 +43,28 @@ struct Walk {
     at: Cell<usize>,
 }
 
-struct Held {
+pub(super) struct Held {
     /// The path of a `SplFileInfo`, which an iterator has none of.
     path: Vec<u8>,
     walk: Option<Walk>,
+    /// The open stream of a `SplFileObject`.
+    file: Option<file_object::Open>,
 }
 
 impl Held {
+    pub(super) fn file(path: Vec<u8>, open: file_object::Open) -> Self {
+        Self { path: trimmed(path), walk: None, file: Some(open) }
+    }
+
+    /// The path and the open stream of a `SplFileObject`.
+    pub(super) fn open(&self) -> Option<(&[u8], &file_object::Open)> {
+        self.file.as_ref().map(|open| (self.path.as_slice(), open))
+    }
+
+    fn temporary(&self) -> bool {
+        self.file.as_ref().is_some_and(|open| open.temporary)
+    }
+
     /// The name of the entry an iterator is at, empty past the last one.
     fn entry(walk: &Walk) -> Vec<u8> {
         walk.names.borrow().get(walk.at.get()).cloned().unwrap_or_default()
@@ -67,7 +83,7 @@ impl Held {
     fn filename(&self) -> Vec<u8> {
         match &self.walk {
             Some(walk) => Self::entry(walk),
-            None if self.path == b"/" => self.path.clone(),
+            None if self.path == b"/" || self.temporary() => self.path.clone(),
             None => self.path.rsplit(|byte| *byte == b'/').next().unwrap_or_default().to_vec(),
         }
     }
@@ -76,6 +92,7 @@ impl Held {
     fn parent(&self) -> Vec<u8> {
         match &self.walk {
             Some(walk) => walk.directory.clone(),
+            None if self.temporary() => Vec::new(),
             None => {
                 let slash = self.path.iter().rposition(|byte| *byte == b'/');
 
@@ -173,7 +190,7 @@ pub(crate) static RECURSIVE_CLASS: BuiltIn = BuiltIn {
 };
 
 /// The methods every one of these classes has.
-pub(crate) const INFO_METHODS: [(&[u8], Call); 24] = [
+pub(crate) const INFO_METHODS: [(&[u8], Call); 25] = [
     (b"getPathname", get_pathname),
     (b"getFilename", get_filename),
     (b"getPath", get_path),
@@ -195,6 +212,7 @@ pub(crate) const INFO_METHODS: [(&[u8], Call); 24] = [
     (b"isReadable", is_readable),
     (b"isWritable", is_writable),
     (b"isExecutable", is_executable),
+    (b"openFile", open_file),
     (b"getFileInfo", get_file_info),
     (b"getPathInfo", get_path_info),
     (b"__toString", get_pathname),
@@ -222,22 +240,24 @@ pub(crate) const RECURSIVE_METHODS: [(&[u8], Call); 4] = [
 ];
 
 fn held_of(object: &Reference) -> Option<&Held> {
-    [&INFO, &DIRECTORY, &FILESYSTEM, &RECURSIVE].into_iter().find_map(|table| object.held_by::<Held>(table))
+    let tables = [&INFO, &DIRECTORY, &FILESYSTEM, &RECURSIVE].into_iter().chain(file_object::TABLES);
+
+    tables.into_iter().find_map(|table| object.held_by::<Held>(table))
 }
 
 /// Throws the exception, and gives the null the call then has.
-fn thrown(class: &[u8], message: &str) -> Mixed {
+pub(super) fn thrown(class: &[u8], message: &str) -> Mixed {
     assert!(names::raise(class, message), "{message}");
 
     Mixed::Null
 }
 
-fn text(bytes: Vec<u8>) -> Mixed {
+pub(super) fn text(bytes: Vec<u8>) -> Mixed {
     Mixed::String(Text::new(bytes))
 }
 
 fn info(path: Vec<u8>) -> Mixed {
-    Mixed::Object(Reference::built_in(&INFO, Held { path: trimmed(path), walk: None }))
+    Mixed::Object(Reference::built_in(&INFO, Held { path: trimmed(path), walk: None, file: None }))
 }
 
 /// Calls `answer` with what the object holds, the object, and the values the call passes.
@@ -294,7 +314,7 @@ fn walking(table: &'static Table, class: &str, directory: Vec<u8>, below: Vec<u8
     };
     let directory = trimmed(directory);
     let walk = Walk { directory, below, flags, names: RefCell::new(names), at: Cell::new(0) };
-    let held = Held { path: Vec::new(), walk: Some(walk) };
+    let held = Held { path: Vec::new(), walk: Some(walk), file: None };
     held.skip();
 
     Mixed::Object(Reference::built_in(table, held))
@@ -322,6 +342,10 @@ unsafe extern "C" fn construct_filesystem(_: *const c_void, arguments: *const Wo
 
 unsafe extern "C" fn construct_recursive(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     made(&RECURSIVE, "RecursiveDirectoryIterator", 0, arguments, count)
+}
+
+unsafe extern "C" fn open_file(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    method(arguments, count, |held, _, values| file_object::file(held.pathname(), values))
 }
 
 unsafe extern "C" fn get_pathname(_: *const c_void, arguments: *const Words, count: usize) -> Words {

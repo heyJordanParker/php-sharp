@@ -40,6 +40,8 @@ pub struct Stream {
     chunk: usize,
     /// Whether it writes where `echo` does, so what `echo` holds goes first.
     echoed: bool,
+    /// Whether it is `php://output`, which writes what `echo` writes.
+    printed: bool,
     /// The names `opendir` read, and the next `readdir` gives, of a directory's stream.
     entries: std::vec::IntoIter<Vec<u8>>,
     listed: Vec<Vec<u8>>,
@@ -83,6 +85,8 @@ pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
         b"php://stdin" => standard(std::io::stdin().as_fd().try_clone_to_owned()),
         b"php://stdout" => standard(std::io::stdout().as_fd().try_clone_to_owned()),
         b"php://stderr" => standard(std::io::stderr().as_fd().try_clone_to_owned()),
+        // Nothing is read from it, and what is written goes where `echo` does.
+        b"php://output" => options.open("/dev/null"),
         _ => options.open(crate::file::local(path)),
     };
 
@@ -94,7 +98,9 @@ pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
             let opened =
                 Opened { wrapper: Some(wrapper), kind: "STDIO", mode: mode.to_vec(), uri: Some(path.to_vec()) };
 
-            Some(Stream { echoed, opened, ..Stream::of(file) })
+            let printed = path == b"php://output";
+
+            Some(Stream { echoed, printed, opened, ..Stream::of(file) })
         }
         Err(error) => {
             warn(&said(&crate::file::reason(&error)));
@@ -257,6 +263,7 @@ impl Stream {
             context: None,
             chunk: CHUNK,
             echoed: false,
+            printed: false,
             entries,
             listed,
             opened,
@@ -531,6 +538,11 @@ impl Stream {
 
     /// The bytes written, or why the system refused them.
     pub(crate) fn write(&mut self, bytes: &[u8]) -> std::io::Result<i64> {
+        if self.printed {
+            crate::console::write(|output| output.write_all(bytes));
+
+            return Ok(i64::try_from(bytes.len()).unwrap_or(i64::MAX));
+        }
         if self.echoed {
             // With standard output closed, the write below says what failed.
             let _ = std::io::stdout().flush();

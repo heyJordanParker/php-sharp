@@ -1157,6 +1157,139 @@ class Dates
 
 #[cfg(feature = "llvm")]
 #[test]
+fn a_package_s_file_objects_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Files
+{
+    public static function run(int $n): int
+    {
+        $file = new SplTempFileObject();
+        var_dump($file->fwrite("one\r\ntwo\n\nfour,\"fi\nve\",6\nlast"), $file->fwrite("abc", $n), $file->fwrite(""));
+        echo $file->getFilename(), "|", $file->getPath(), "|", $file->getPathname(), "\n";
+        $file->rewind();
+        var_dump($file->fgets(), $file->key(), $file->current(), $file->key());
+        $file->setFlags(SplFileObject::DROP_NEW_LINE | SplFileObject::SKIP_EMPTY | SplFileObject::READ_AHEAD);
+        foreach ($file as $at => $line) {
+            echo $at, "=", $line, ";";
+        }
+        echo "\n", $file->getFlags(), " ", (int) $file->eof(), (int) $file->valid(), "\n";
+        $file->setFlags(0);
+        $file->seek(1);
+        echo $file->key(), ":", $file->current(), $file, $file->ftell(), "\n";
+        $file->rewind();
+        $file->setMaxLineLen(2);
+        var_dump($file->fgets(), $file->getMaxLineLen(), $file->fgetc(), $file->fread(4), $file->fseek(0), $file->fgetc());
+        $file->setMaxLineLen(0);
+        $file->fseek(0);
+        $file->setCsvControl(",", '"', "");
+        while (!$file->eof()) {
+            echo json_encode($file->fgetcsv()), ";";
+        }
+        echo "\n", json_encode($file->getCsvControl()), "\n";
+        $file->ftruncate(0);
+        $file->fseek(0);
+        var_dump($file->fputcsv(["a b", "c"], ";"), $file->fflush(), $file->fstat()["size"]);
+        $file->rewind();
+        var_dump($file->fscanf("%s %s"), $file->hasChildren(), $file->getChildren());
+        try {
+            $file->fgets();
+            $file->fgets();
+        } catch (RuntimeException $error) {
+            echo $error->getMessage(), "\n";
+        }
+        try {
+            $file->fread(0);
+        } catch (ValueError $error) {
+            echo $error->getMessage(), "\n";
+        }
+        try {
+            new SplFileObject("/nowhere/file");
+        } catch (RuntimeException $error) {
+            echo $error->getMessage(), "\n";
+        }
+        try {
+            new SplFileObject("/tmp");
+        } catch (LogicException $error) {
+            echo $error->getMessage(), "\n";
+        }
+        $null = new SplFileInfo("/dev/null");
+        $opened = $null->openFile("w");
+        var_dump(get_class($opened), $opened->getFilename(), $opened->getPath(), $opened instanceof SplFileInfo);
+        $out = new SplFileObject("php://output", "w");
+        ob_start();
+        $out->fwrite("buffered");
+        $held = ob_get_clean();
+        $out->fwrite("printed $held\n");
+        echo $out->getFilename(), " ", $out->getPath(), "\n";
+        return 0;
+    }
+}
+"#;
+
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(2)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Files.php", source)], b"Files", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(
+        compiled(&program)?,
+        concat!(
+            "int(29)\n",
+            "int(2)\n",
+            "int(0)\n",
+            "php://temp||php://temp\n",
+            "string(5) \"one\r\n",
+            "\"\n",
+            "int(1)\n",
+            "string(5) \"one\r\n",
+            "\"\n",
+            "int(1)\n",
+            "0=one;1=two;2=four,\"fi;3=ve\",6;4=lastab;\n",
+            "7 10\n",
+            "1:two\n",
+            "two\n",
+            "9\n",
+            "string(2) \"on\"\n",
+            "int(2)\n",
+            "string(1) \"e\"\n",
+            "string(4) \"\r\n",
+            "tw\"\n",
+            "int(0)\n",
+            "string(1) \"o\"\n",
+            "[\"one\"];[\"two\"];[null];[\"four\",\"fi\\nve\",\"6\"];[\"lastab\"];\n",
+            "[\",\",\"\\\"\",\"\"]\n",
+            "int(8)\n",
+            "bool(true)\n",
+            "int(8)\n",
+            "array(2) {\n",
+            "  [0]=>\n",
+            "  string(2) \"\"a\"\n",
+            "  [1]=>\n",
+            "  string(4) \"b\";c\"\n",
+            "}\n",
+            "bool(false)\n",
+            "NULL\n",
+            "Cannot read from file php://temp\n",
+            "SplFileObject::fread(): Argument #1 ($length) must be greater than 0\n",
+            "SplFileObject::__construct(/nowhere/file): Failed to open stream: No such file o",
+            "r directory\n",
+            "Cannot use SplFileObject with directories\n",
+            "string(13) \"SplFileObject\"\n",
+            "string(4) \"null\"\n",
+            "string(4) \"/dev\"\n",
+            "bool(true)\n",
+            "printed buffered\n",
+            "output php:/\n",
+            "0\n",
+        ),
+    );
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
 fn a_package_s_direct_calls_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
 

@@ -697,8 +697,7 @@ impl Named {
         });
         let mut binds = false;
         for binding in bindings {
-            // The compiler writes `Console` itself, so no service of it is built.
-            let service = named(&names, &binding.service).filter(|service| service != b"sharp\\io\\console");
+            let service = named(&names, &binding.service);
             if !service.is_some_and(|service| self.taken.contains(&service) && !self.bound.contains(&service)) {
                 continue;
             }
