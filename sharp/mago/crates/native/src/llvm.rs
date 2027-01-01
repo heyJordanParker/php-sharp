@@ -873,6 +873,7 @@ fn emit<'context>(
         in_case: None,
         scopes: Vec::new(),
         jumps: goto::Jumps::default(),
+        reads: Vec::new(),
         kept: Vec::new(),
         mark: 0,
         site: None,
@@ -1885,6 +1886,43 @@ struct Layout<'context> {
     per_request: bool,
 }
 
+/// The function that takes a holder from the object a field held, given the one it holds now. The collector has no reason
+/// to look at one that the field holds again, since what leads to it stays as it was.
+fn replace<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    release: FunctionValue<'context>,
+) -> Result<FunctionValue<'context>, Failure> {
+    let (pointer, integer) = (context.ptr_type(AddressSpace::default()), context.i32_type());
+    let signature = context.void_type().fn_type(&[pointer.into(), pointer.into()], false);
+    let replace = module.add_function("replace", signature, Some(Linkage::Internal));
+    let builder = context.create_builder();
+    let [entry, holds, same, other, done] =
+        ["entry", "holds", "same", "other", "done"].map(|name| context.append_basic_block(replace, name));
+    let parameter = |index| {
+        let parameter = replace.get_nth_param(index).ok_or(Failure::new("a write takes two objects"))?;
+
+        Ok::<_, Failure>(parameter.into_pointer_value())
+    };
+    let (held, value) = (parameter(0)?, parameter(1)?);
+    builder.position_at_end(entry);
+    builder.build_conditional_branch(builder.build_is_null(held, "")?, done, holds)?;
+    builder.position_at_end(holds);
+    let again = builder.build_int_compare(IntPredicate::EQ, held, value, "")?;
+    builder.build_conditional_branch(again, same, other)?;
+    builder.position_at_end(same);
+    let count = builder.build_load(integer, held, "")?.into_int_value();
+    builder.build_store(held, builder.build_int_sub(count, integer.const_int(1, false), "")?)?;
+    builder.build_unconditional_branch(done)?;
+    builder.position_at_end(other);
+    builder.build_call(release, &[held.into()], "")?;
+    builder.build_unconditional_branch(done)?;
+    builder.position_at_end(done);
+    builder.build_return(None)?;
+
+    Ok(replace)
+}
+
 /// The functions that count the holders of an object. Both take the null a slot holds before its first write.
 struct Counting<'context, 'module> {
     context: &'context Context,
@@ -1892,6 +1930,8 @@ struct Counting<'context, 'module> {
     retain: FunctionValue<'context>,
     release: FunctionValue<'context>,
     free: FunctionValue<'context>,
+    /// Releases what a slot held, given what it holds now. None in a program that forms no cycle.
+    replace: Option<FunctionValue<'context>>,
     /// None in a program that forms no cycle.
     forget: Option<FunctionValue<'context>>,
     /// Takes PHP's number of a new object.
@@ -1968,8 +2008,13 @@ impl<'context, 'module> Counting<'context, 'module> {
                     builder.build_return(None)?;
                     continue;
                 };
-                let roots = context.append_basic_block(function, "roots");
+                let (looks, roots) =
+                    (context.append_basic_block(function, "looks"), context.append_basic_block(function, "roots"));
                 builder.position_at_end(lives);
+                let buffered = builder.build_and(count, integer.const_int(layouts::BUFFERED, false), "")?;
+                let is_root = builder.build_int_compare(IntPredicate::NE, buffered, integer.const_zero(), "")?;
+                builder.build_conditional_branch(is_root, done, looks)?;
+                builder.position_at_end(looks);
                 let held = layouts::held_table(context, &builder, object)?;
                 let table = layouts::table_at(context, module, &builder, held)?;
                 let entry = builder.build_struct_gep(entries, table, 1, "")?;
@@ -1987,8 +2032,9 @@ impl<'context, 'module> Counting<'context, 'module> {
         let (take, give) = numbers(context, module, shared)?;
 
         let forget = runtime.cycles.map(|[_, forget]| forget);
+        let replace = forget.filter(|_| !shared).map(|_| replace(context, module, release)).transpose()?;
 
-        Ok(Self { context, module, retain, release, free: runtime.free, forget, take, give })
+        Ok(Self { context, module, retain, release, free: runtime.free, replace, forget, take, give })
     }
 
     /// Has the collector forget the object at `held`, which is about to be freed.
@@ -2376,6 +2422,8 @@ struct Writer<'context, 'program, 'body> {
     /// Each loop and `try` around the statement being written, the innermost last.
     scopes: Vec<Scope<'context, 'body>>,
     jumps: goto::Jumps<'context, 'body>,
+    /// The locals that hold what was read from a field to the function's end, and where each was read.
+    reads: Vec<(PointerValue<'context>, &'body Expression)>,
     /// The objects the expression being written holds, which a throw releases.
     kept: Vec<BasicValueEnum<'context>>,
     /// How many of `kept` were kept before the statement being written began.
@@ -2502,6 +2550,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.framed = self.coroutine.is_none() && function.body.iter().any(|held| matches!(held, Statement::Frame(..)));
         self.name = trace::shown(function);
         self.jumps = goto::Jumps::of(&function.body).map_err(|refused| Failure::new(&refused))?;
+        if self.counting.replace.is_some()
+            && let Some(lender) = &self.lender
+        {
+            borrow::each_in(&function.body, &mut |node| {
+                if let borrow::Node::Statement(Statement::Set(local, source)) = node
+                    && lender.is_fixed(*local)
+                {
+                    self.reads.push((self.locals[local.0], source));
+                }
+            });
+        }
         let goes_on = self.statements(&function.body).map_err(|failure| {
             Failure::new(&format!("{}, in {}", failure.0, String::from_utf8_lossy(&function.name)))
         })?;
@@ -5081,7 +5140,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if gives {
             self.retain(value)?;
         }
-        self.store_as(slot, value, Memory::Field(self.families[class.0], index))?;
+        let memory = Memory::Field(self.families[class.0], index);
+        match self.counting.replace {
+            // A call may give the object that the field holds, as `node.left = Tree.with(node.left, key)` does.
+            Some(replace)
+                if self.classes[class.0].fields[index] == Type::Object
+                    && matches!(borrow::without_site(source), Expression::Call(..)) =>
+            {
+                let held = self.builder.build_load(value.get_type(), slot, "")?;
+                self.tag(held, memory)?;
+                self.tag_store(self.builder.build_store(slot, value)?, memory)?;
+                self.builder.build_call(replace, &[held.into(), value.into()], "")?;
+            }
+            _ => self.store_as(slot, value, memory)?,
+        }
         self.own_given(slot, class, index, Some(source))?;
         self.flag_write(object.into_pointer_value(), class, index)?;
         self.let_go(object, lent)?;
@@ -5569,14 +5641,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Call(id, arguments) => {
                 let mark = self.kept.len();
                 let is_quiet = self.lender.as_ref().is_some_and(|lender| lender.is_quiet(*id));
-                let arguments = self.passed(arguments, !is_quiet)?;
-                let arguments: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
+                let given = self.passed(arguments, !is_quiet)?;
+                let passed: Vec<BasicMetadataValueEnum<'context>> = given.iter().copied().map(Into::into).collect();
                 let function = match self.again {
                     Some((own, next)) if own == id.0 => next,
                     _ => self.program_function(id.0),
                 };
-                let call = self.builder.build_call(function, &arguments, "")?;
-                self.returned(mark)?;
+                let call = self.builder.build_call(function, &passed, "")?;
+                for value in self.kept.split_off(mark) {
+                    let source =
+                        given.iter().zip(arguments).find_map(|(one, source)| (*one == value).then_some(source));
+                    self.release_read(value, source)?;
+                }
                 return self.result(call.try_as_basic_value().basic());
             }
             Expression::Parallel(id, arguments, count) => self.parallel(*id, arguments, count)?,
@@ -6049,6 +6125,40 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             .collect()
     }
 
+    /// The field that the expression reads an object from, where the function holds the one with the field to its end.
+    fn slot_read(&self, source: &Expression) -> Result<Option<PointerValue<'context>>, Failure> {
+        let Expression::Field(object, class, index) = borrow::without_site(source) else {
+            return Ok(None);
+        };
+        let Expression::Local(object) = borrow::without_site(object) else {
+            return Ok(None);
+        };
+        let is_held = self.coroutine.is_none()
+            && object.0 < self.function.count_params() as usize
+            && self.lender.as_ref().is_some_and(|lender| lender.is_fixed(*object));
+        if !is_held || self.classes[class.0].fields[*index] != Type::Object {
+            return Ok(None);
+        }
+        let object = self.load(object.0)?.into_pointer_value();
+
+        self.slot(object, *class, *index).map(Some)
+    }
+
+    /// Releases a value that was read from `source`. Most fields still hold what was read from them, so the collector need
+    /// not look at it.
+    fn release_read(&self, value: BasicValueEnum<'context>, source: Option<&Expression>) -> Result<(), Failure> {
+        if let (Some(replace), Some(source)) = (self.counting.replace, source)
+            && let Some(slot) = self.slot_read(source)?
+        {
+            let now = self.builder.build_load(value.get_type(), slot, "")?;
+            self.builder.build_call(replace, &[value.into(), now.into()], "")?;
+
+            return Ok(());
+        }
+
+        self.release(value)
+    }
+
     /// Releases what the caller held for the call whose values are kept since `mark`.
     fn returned(&mut self, mark: usize) -> Result<(), Failure> {
         for value in self.kept.split_off(mark) {
@@ -6171,7 +6281,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 self.builder.build_store(*local, kind.const_zero())?;
             }
-            self.release(held)?;
+            let read = self.reads.iter().find_map(|(read, source)| (read == local).then_some(*source));
+            self.release_read(held, read)?;
         }
 
         Ok(())

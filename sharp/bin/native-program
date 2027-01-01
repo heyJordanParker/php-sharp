@@ -2053,6 +2053,7 @@ public class Commands
         first.link(second);
         second.link(first);
         first.keep(first);
+        first.linkAgain(name.length());
         second.answer(() => first.name);
         first.start();
 
@@ -2083,6 +2084,17 @@ internal class Node
     {
         this.next = other;
     }
+
+    // Puts what the field holds back in it, and then another one that only the field held.
+    public void linkAgain(int times)
+    {
+        this.next = Node.same(this.next, times);
+        const before = this.next;
+        this.next = Node.same(new Node(this.name), times);
+        this.next = Node.same(before, times);
+    }
+
+    private static Node? same(Node? node, int times) => times == 0 ? node : Node.same(node, times - 1);
 
     public void keep(Node child)
     {
