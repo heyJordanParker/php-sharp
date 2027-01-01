@@ -549,18 +549,234 @@ enum Instruction {
         right: i32,
         done: u32,
     },
-    /// A comparison of two `int`s that jumps to `yes` or `to`, and goes on for any other value.
-    JumpInts {
-        operator: u8,
+    /// `Ints` and its forms below for each operator of arithmetic, which a loop runs without reading which it is.
+    AddInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    AddIntsImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+        done: u32,
+    },
+    AddIntsWord {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    AddWordInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    AddIntsFrom {
+        to: Register,
+        left: i32,
+        right: Register,
+        done: u32,
+    },
+    SubtractInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    SubtractIntsImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+        done: u32,
+    },
+    SubtractIntsWord {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    SubtractWordInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    SubtractIntsFrom {
+        to: Register,
+        left: i32,
+        right: Register,
+        done: u32,
+    },
+    MultiplyInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    MultiplyIntsImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+        done: u32,
+    },
+    MultiplyIntsWord {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    MultiplyWordInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    MultiplyIntsFrom {
+        to: Register,
+        left: i32,
+        right: Register,
+        done: u32,
+    },
+    RemainderInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    RemainderIntsImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+        done: u32,
+    },
+    RemainderIntsWord {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    RemainderWordInts {
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    RemainderIntsFrom {
+        to: Register,
+        left: i32,
+        right: Register,
+        done: u32,
+    },
+    /// A comparison of two `int`s that jumps to `yes` or `to`, and goes on for any other value. Each comparison has its
+    /// own, against a value, a number written in the text, or a word.
+    JumpEqual {
         left: Register,
         right: Register,
         yes: u32,
         to: u32,
     },
-    JumpIntsImmediate {
-        operator: u8,
+    JumpEqualImmediate {
         left: Register,
         right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpEqualWord {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpNotEqual {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpNotEqualImmediate {
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpNotEqualWord {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpLess {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpLessImmediate {
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpLessWord {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpLessOrEqual {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpLessOrEqualImmediate {
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpLessOrEqualWord {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreater {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreaterImmediate {
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreaterWord {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreaterOrEqual {
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreaterOrEqualImmediate {
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
+    JumpGreaterOrEqualWord {
+        left: Register,
+        right: Register,
         yes: u32,
         to: u32,
     },
@@ -587,14 +803,6 @@ enum Instruction {
         left: i32,
         right: Register,
         done: u32,
-    },
-    /// `JumpInts` whose right `int` is a word.
-    JumpIntsWord {
-        operator: u8,
-        left: Register,
-        right: Register,
-        yes: u32,
-        to: u32,
     },
     Operator {
         operator: u8,
@@ -1847,31 +2055,6 @@ fn turns<const WINDOW: usize>(
                     }
                 }};
             }
-            macro_rules! jump_ints {
-                ($operator:expr, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
-                    if let Some(holds) = words::holds($operator, $one, $two) {
-                        let target = if holds { $yes } else { $no } as usize;
-                        // Only a loop jumps back.
-                        if target < here!() {
-                            if ending::asked() {
-                                return Err(Fault::Ended);
-                            }
-                            go!(target);
-                            on_words!();
-                        } else {
-                            go!(target);
-                        }
-                    }
-                }};
-            }
-            macro_rules! answered {
-                ($operator:expr, $to:expr, $one:expr, $two:expr, $done:expr) => {{
-                    let (one, two) = ($one, $two);
-                    if words::answer(v, $operator, $to, one, two) {
-                        go!($done as usize);
-                    }
-                }};
-            }
             macro_rules! loop_if {
                 ($holds:expr, $to:expr) => {{
                     let holds: bool = $holds;
@@ -2528,29 +2711,51 @@ fn turns<const WINDOW: usize>(
                 }
                 Instruction::CastFloat { to, from } => word!(to) = bits(compiled::float_of(&value!(from))),
                 Instruction::CastBool { to, from } => word!(to) = i64::from(value!(from).to_bool()),
-                Instruction::Ints { operator, to, left, right, done } => {
-                    answered!(operator, to, words::int_in(v, left), words::int_in(v, right), done);
-                }
-                Instruction::IntsImmediate { operator, to, left, right, done } => {
-                    answered!(operator, to, words::int_in(v, left), Some(i64::from(right)), done);
-                }
-                Instruction::IntsWord { operator, to, left, right, done } => {
-                    answered!(operator, to, words::int_in(v, left), Some(word!(right)), done);
-                }
-                Instruction::WordInts { operator, to, left, right, done } => {
-                    answered!(operator, to, Some(word!(left)), words::int_in(v, right), done);
-                }
-                Instruction::IntsFrom { operator, to, left, right, done } => {
-                    answered!(operator, to, Some(i64::from(left)), words::int_in(v, right), done);
-                }
-                Instruction::JumpIntsWord { operator, left, right, yes, to } => {
-                    jump_ints!(operator, words::int_in(v, left), Some(word!(right)), yes, to);
-                }
-                Instruction::JumpInts { operator, left, right, yes, to } => {
-                    jump_ints!(operator, words::int_in(v, left), words::int_in(v, right), yes, to);
-                }
-                Instruction::JumpIntsImmediate { operator, left, right, yes, to } => {
-                    jump_ints!(operator, words::int_in(v, left), Some(i64::from(right)), yes, to);
+                Instruction::AddInts { .. }
+                | Instruction::AddIntsImmediate { .. }
+                | Instruction::AddIntsWord { .. }
+                | Instruction::AddWordInts { .. }
+                | Instruction::AddIntsFrom { .. }
+                | Instruction::SubtractInts { .. }
+                | Instruction::SubtractIntsImmediate { .. }
+                | Instruction::SubtractIntsWord { .. }
+                | Instruction::SubtractWordInts { .. }
+                | Instruction::SubtractIntsFrom { .. }
+                | Instruction::MultiplyInts { .. }
+                | Instruction::MultiplyIntsImmediate { .. }
+                | Instruction::MultiplyIntsWord { .. }
+                | Instruction::MultiplyWordInts { .. }
+                | Instruction::MultiplyIntsFrom { .. }
+                | Instruction::RemainderInts { .. }
+                | Instruction::RemainderIntsImmediate { .. }
+                | Instruction::RemainderIntsWord { .. }
+                | Instruction::RemainderWordInts { .. }
+                | Instruction::RemainderIntsFrom { .. }
+                | Instruction::Ints { .. }
+                | Instruction::IntsImmediate { .. }
+                | Instruction::IntsWord { .. }
+                | Instruction::WordInts { .. }
+                | Instruction::IntsFrom { .. }
+                | Instruction::JumpEqual { .. }
+                | Instruction::JumpEqualImmediate { .. }
+                | Instruction::JumpEqualWord { .. }
+                | Instruction::JumpNotEqual { .. }
+                | Instruction::JumpNotEqualImmediate { .. }
+                | Instruction::JumpNotEqualWord { .. }
+                | Instruction::JumpLess { .. }
+                | Instruction::JumpLessImmediate { .. }
+                | Instruction::JumpLessWord { .. }
+                | Instruction::JumpLessOrEqual { .. }
+                | Instruction::JumpLessOrEqualImmediate { .. }
+                | Instruction::JumpLessOrEqualWord { .. }
+                | Instruction::JumpGreater { .. }
+                | Instruction::JumpGreaterImmediate { .. }
+                | Instruction::JumpGreaterWord { .. }
+                | Instruction::JumpGreaterOrEqual { .. }
+                | Instruction::JumpGreaterOrEqualImmediate { .. }
+                | Instruction::JumpGreaterOrEqualWord { .. } => {
+                    next = next.wrapping_sub(1);
+                    on_words!();
                 }
                 Instruction::Operator { operator, to, left, right } => {
                     // Two `int`s whose answer is in range need none of what follows.

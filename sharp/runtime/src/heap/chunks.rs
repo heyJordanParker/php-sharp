@@ -6,8 +6,6 @@
 
 use std::ptr::NonNull;
 use std::ptr::null_mut;
-use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
@@ -23,6 +21,7 @@ use super::area_of;
 use super::count;
 use super::give_spares_beyond;
 use super::hand_on;
+use super::lock::Lock;
 use super::pages::PAGE;
 use super::pages::give_to_kernel;
 use super::pages::keep_within;
@@ -54,7 +53,7 @@ struct Head {
 }
 
 /// The chunks that are in no use.
-static EMPTY: Mutex<Empty> = Mutex::new(Empty(null_mut()));
+static EMPTY: Lock<Empty> = Lock::new(Empty(null_mut()));
 
 struct Empty(*mut Head);
 
@@ -62,7 +61,7 @@ struct Empty(*mut Head);
 unsafe impl Send for Empty {}
 
 /// The part of the program's last area that is in no chunk yet, and the part of the last mixed chunk in no run.
-static AREA: Mutex<Area> = Mutex::new(Area { start: 0, left: 0, size: 512 * 1024, run: 0, run_left: 0 });
+static AREA: Lock<Area> = Lock::new(Area { start: 0, left: 0, size: 512 * 1024, run: 0, run_left: 0 });
 
 struct Area {
     start: usize,
@@ -101,7 +100,7 @@ impl Area {
 /// `size` bytes for pieces of several sizes, at most half a chunk, which start at a multiple of 16.
 pub(super) fn run_of(size: usize) -> *mut u8 {
     count(signed(size));
-    let mut area = AREA.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut area = AREA.lock();
     if area.run_left < size {
         area.run = area.chunk(0) as usize + HEAD;
         area.run_left = CHUNK - HEAD;
@@ -122,7 +121,7 @@ pub(super) fn chunk_of(size: usize) -> (*mut u8, usize) {
             give_spares_beyond(CHUNK);
             count(signed(CHUNK));
 
-            AREA.lock().unwrap_or_else(PoisonError::into_inner).chunk(pieces)
+            AREA.lock().chunk(pieces)
         },
         |chunk| {
             // SAFETY: the chunk is this thread's now.
@@ -143,7 +142,7 @@ pub(super) fn chunk_of(size: usize) -> (*mut u8, usize) {
 /// A chunk that is in no use, which it looks for where enough memory is free.
 fn empty() -> Option<*mut Head> {
     let taken = || {
-        let mut empty = EMPTY.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut empty = EMPTY.lock();
         let chunk = empty.0;
         if chunk.is_null() {
             return None;
@@ -184,7 +183,7 @@ pub(super) fn give_empty(more: usize) {
         return;
     }
     look_where_worth();
-    let empty = EMPTY.lock().unwrap_or_else(PoisonError::into_inner);
+    let empty = EMPTY.lock();
     let mut chunk = empty.0;
     // SAFETY: the chunks are in no use, and the list is this thread's while it holds the lock.
     unsafe {
@@ -218,7 +217,7 @@ fn head_of(piece: *const Free) -> *mut Head {
 }
 
 fn look_at(index: usize) {
-    let mut handed = HANDED[index].lock().unwrap_or_else(PoisonError::into_inner);
+    let mut handed = HANDED[index].lock();
     // SAFETY: every piece of the lists is free, and theirs alone while this holds the lock. So is what the head of their
     // chunk counts, since each chunk has pieces of one size.
     unsafe {
@@ -248,7 +247,7 @@ fn look_at(index: usize) {
                 lists = list;
             }
         };
-        let mut empty = EMPTY.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut empty = EMPTY.lock();
         each(handed.0, &mut |piece| {
             let head = head_of(piece);
             if (*head).pieces != 0 && (*head).free >= (*head).pieces {

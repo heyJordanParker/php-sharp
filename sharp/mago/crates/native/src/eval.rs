@@ -57,6 +57,9 @@ use crate::php::Script;
 ///
 /// Returns the first construct that is not interpreted yet, or what ended the text early.
 pub fn run(text: &[u8], output: &mut impl Write) -> Result<Mixed, Box<dyn std::error::Error>> {
+    // The classes and functions the text declares are this run's own, as the tests of the interpreter, which share a
+    // process, each declare `Bag` under another parent.
+    let _names = names::Run::start();
     let script = lowered_script("eval", text)?;
 
     Ok(script_run(script, output)?.1)
