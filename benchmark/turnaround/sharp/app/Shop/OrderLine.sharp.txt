@@ -1,0 +1,19 @@
+namespace App.Shop{n};
+
+internal struct OrderLine
+{
+    internal int position { get; init; }
+    internal Item item { get; init; }
+
+    internal int amount()
+    {
+        const total = this.item.total();
+        if (this.item.isBulk()) {
+            return total - Pricing.discount(total, 5);
+        }
+
+        return total;
+    }
+
+    internal string text() => `${this.position}. ${this.item.sku} x${this.item.quantity} = ${this.amount()}`;
+}

@@ -1,0 +1,18 @@
+package main
+
+import (
+	"fmt"
+
+{each}	"shops/shop{n}"
+)
+
+func show(text string, err error) {
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(text)
+}
+
+func main() {
+{each}	show(shop{n}.NewService("main").Run(3))
+}

@@ -1,0 +1,5 @@
+{
+  "name": "shops",
+  "module": "src/main.ts",
+  "type": "module"
+}

@@ -1,0 +1,32 @@
+import { expect, test } from "bun:test";
+import { Report } from "../../src/shop{n}/report";
+import { Service } from "../../src/shop{n}/service";
+import { Stock } from "../../src/shop{n}/stock";
+
+test("places a paid order", () => {
+  const order = new Service("S").place(3);
+
+  expect(order.status).toBe("paid");
+  expect(order.number).toBe("S-3");
+  expect(order.count()).toBe(3);
+});
+
+test("reports each line", () => {
+  const report = new Report(new Service("S").place(2));
+
+  expect(report.title()).toBe("Order S-2 (Paid)");
+  expect(report.text()).toContain("2. sku2 x2");
+});
+
+test("takes only what is in stock", () => {
+  const stock = new Stock();
+  stock.put("pen", 2);
+
+  expect(stock.take("pen", 3)).toBe(false);
+  expect(stock.take("pen", 2)).toBe(true);
+  expect(stock.level("pen")).toBe(0);
+});
+
+test("runs the whole shop", () => {
+  expect(new Service("S").run(2)).toStartWith("4: Order S-2 (Paid)\n1. sku1 x1");
+});

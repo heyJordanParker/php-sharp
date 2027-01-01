@@ -1,0 +1,40 @@
+import type { Item } from "./item";
+import { OrderLine } from "./orderLine";
+import { shipping, tax } from "./pricing";
+import type { Status } from "./status";
+
+export class Order {
+  private lines: OrderLine[] = [];
+  status: Status = "draft";
+
+  constructor(readonly number: string) {}
+
+  add(item: Item): void {
+    this.lines.push(new OrderLine(this.lines.length + 1, item));
+  }
+
+  pay(): void {
+    if (this.lines.length === 0) {
+      throw new Error("An order with no line can't be paid.");
+    }
+    this.status = "paid";
+  }
+
+  count(): number {
+    return this.lines.length;
+  }
+
+  subtotal(): number {
+    return this.lines.reduce((sum, line) => sum + line.amount(), 0);
+  }
+
+  total(): number {
+    const subtotal = this.subtotal();
+
+    return subtotal + tax(subtotal, 20) + shipping(this.count());
+  }
+
+  texts(): string[] {
+    return this.lines.map((line) => line.text());
+  }
+}

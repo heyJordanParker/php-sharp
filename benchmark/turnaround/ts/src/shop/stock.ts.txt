@@ -1,0 +1,21 @@
+export class Stock {
+  private levels = new Map<string, number>();
+
+  put(sku: string, quantity: number): void {
+    this.levels.set(sku, this.level(sku) + quantity);
+  }
+
+  level(sku: string): number {
+    return this.levels.get(sku) ?? 0;
+  }
+
+  take(sku: string, quantity: number): boolean {
+    const level = this.level(sku);
+    if (level < quantity) {
+      return false;
+    }
+    this.levels.set(sku, level - quantity);
+
+    return true;
+  }
+}

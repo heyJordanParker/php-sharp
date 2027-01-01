@@ -1,0 +1,38 @@
+namespace App;
+
+import App.Shop{last}.Item;
+import App.Shop{last}.Order;
+import App.Shop{last}.Pricing;
+import App.Shop{last}.Report;
+{each}import App.Shop{n}.Service as Service{n};
+import App.Shop{last}.Status;
+import App.Shop{last}.Stock;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+{each}        this.console.writeLine(new Service{n}("main").run(3));
+        const stock = new Stock();
+        stock.put("gift", 2);
+        const order = new Service{last}("main").place(2);
+        if (stock.take("gift", 1) && stock.level("gift") > 0 && order.status == Status.Paid) {
+            order.add(new Item { sku: "gift", cents: 100, quantity: 1 }.discounted(50));
+        }
+        const added = new Order(order.number);
+        added.add(new Item { sku: "gift", cents: order.subtotal(), quantity: order.count() });
+        added.pay();
+        const report = new Report(added);
+        this.console.writeLine(report.title());
+        this.console.writeLine(report.text());
+        this.console.writeLine(`${new Item { sku: "gift", cents: 1, quantity: 1 }.total() + order.total() + added.total() + Pricing.shipping(1)}`);
+
+        return ExitCode.success;
+    }
+}

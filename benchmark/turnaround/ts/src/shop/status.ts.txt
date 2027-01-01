@@ -1,0 +1,23 @@
+export type Status = "draft" | "paid" | "shipped";
+
+export function weight(status: Status): number {
+  switch (status) {
+    case "draft":
+      return 1;
+    case "paid":
+      return 2;
+    case "shipped":
+      return 3 + {n};
+  }
+}
+
+export function label(status: Status): string {
+  switch (status) {
+    case "draft":
+      return "Draft";
+    case "paid":
+      return "Paid";
+    case "shipped":
+      return "Shipped";
+  }
+}

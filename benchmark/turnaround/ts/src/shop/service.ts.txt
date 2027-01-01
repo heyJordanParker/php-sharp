@@ -1,0 +1,55 @@
+{later}import { Item as EarlierItem } from "../shop{before}/item";
+{later}import { Order as EarlierOrder } from "../shop{before}/order";
+{later}import { shipping as earlierShipping } from "../shop{before}/pricing";
+{later}import { Report as EarlierReport } from "../shop{before}/report";
+{later}import { Service as EarlierService } from "../shop{before}/service";
+{later}import { Stock as EarlierStock } from "../shop{before}/stock";
+import { Item } from "./item";
+import { Order } from "./order";
+import { Report } from "./report";
+import { Stock } from "./stock";
+
+export class Service {
+  private stock = new Stock();
+
+  constructor(private name: string) {}
+
+  place(count: number): Order {
+    const order = new Order(`${this.name}-${count}`);
+    for (let at = 1; at <= count; at++) {
+      const sku = `sku${at}`;
+      this.stock.put(sku, at * 2);
+      if (this.stock.take(sku, at)) {
+        order.add(new Item(sku, 100 * at + {n}, at).discounted(10));
+      }
+    }
+    order.pay();
+
+    return order;
+  }
+
+  run(count: number): string {
+    const report = new Report(this.place(count));
+{first}
+{first}    return `${report.score()}: ${report.text()}`;
+{later}    const earlier = this.earlier(count);
+{later}
+{later}    return `${report.score()}: ${report.text()} after ${earlier}`;
+  }
+
+{later}  private earlier(count: number): number {
+{later}    const order = new EarlierService(this.name).place(count);
+{later}    const stock = new EarlierStock();
+{later}    stock.put("gift", count);
+{later}    if (stock.take("gift", 1) && stock.level("gift") > 0 && order.status === "paid") {
+{later}      order.add(new EarlierItem("gift", 100, 1).discounted(50));
+{later}    }
+{later}    const added = new EarlierOrder(order.number);
+{later}    added.add(new EarlierItem("gift", order.subtotal(), order.count()));
+{later}    added.pay();
+{later}    const report = new EarlierReport(added);
+{later}    const gift = new EarlierItem("gift", 1, 1).total();
+{later}
+{later}    return order.total() + added.total() + gift + report.title().length + report.text().length + earlierShipping(1);
+{later}  }
+}

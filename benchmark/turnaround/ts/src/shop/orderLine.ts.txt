@@ -1,0 +1,22 @@
+import type { Item } from "./item";
+import { discount } from "./pricing";
+
+export class OrderLine {
+  constructor(
+    readonly position: number,
+    readonly item: Item,
+  ) {}
+
+  amount(): number {
+    const total = this.item.total();
+    if (this.item.isBulk()) {
+      return total - discount(total, 5);
+    }
+
+    return total;
+  }
+
+  text(): string {
+    return `${this.position}. ${this.item.sku} x${this.item.quantity} = ${this.amount()}`;
+  }
+}

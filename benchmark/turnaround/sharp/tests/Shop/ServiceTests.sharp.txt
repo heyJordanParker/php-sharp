@@ -1,0 +1,47 @@
+namespace Tests.Shop{n};
+
+import App.Shop{n}.Report;
+import App.Shop{n}.Service;
+import App.Shop{n}.Status;
+import App.Shop{n}.Stock;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class ServiceTests
+{
+    [Test]
+    public void placesAPaidOrder()
+    {
+        const order = new Service("S").place(3);
+
+        Expect.that(order.status == Status.Paid);
+        Expect.that(order.number == "S-3");
+        Expect.that(order.count() == 3);
+    }
+
+    [Test]
+    public void reportsEachLine()
+    {
+        const report = new Report(new Service("S").place(2));
+
+        Expect.that(report.title() == "Order S-2 (Paid)");
+        Expect.that(report.text().contains("2. sku2 x2"));
+    }
+
+    [Test]
+    public void takesOnlyWhatIsInStock()
+    {
+        const stock = new Stock();
+        stock.put("pen", 2);
+
+        Expect.that(!stock.take("pen", 3));
+        Expect.that(stock.take("pen", 2));
+        Expect.that(stock.level("pen") == 0);
+    }
+
+    [Test]
+    public void runsTheWholeShop()
+    {
+        Expect.that(new Service("S").run(2).startsWith("4: Order S-2 (Paid)\n1. sku1 x1"));
+    }
+}

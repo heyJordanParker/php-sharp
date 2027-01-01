@@ -1,0 +1,34 @@
+import { expect, test } from "bun:test";
+import { Item } from "../../src/shop{n}/item";
+import { Order } from "../../src/shop{n}/order";
+import { shipping } from "../../src/shop{n}/pricing";
+
+test("adds each line", () => {
+  const order = new Order("A");
+  order.add(new Item("pen", 150, 2));
+  order.add(new Item("ink", 900, 1));
+
+  expect(order.count()).toBe(2);
+  expect(order.subtotal()).toBe(1200);
+});
+
+test("adds tax and shipping", () => {
+  const order = new Order("B");
+  order.add(new Item("pen", 1000, 1));
+
+  expect(order.total()).toBe(1000 + 200 + shipping(1));
+});
+
+test("refuses to pay an empty order", () => {
+  const order = new Order("C");
+
+  expect(() => order.pay()).toThrow("An order with no line can't be paid.");
+  expect(order.status).toBe("draft");
+});
+
+test("discounts an item", () => {
+  const item = new Item("pen", 200, 3);
+
+  expect(item.discounted(10).total()).toBe(540);
+  expect(item.total()).toBe(600);
+});

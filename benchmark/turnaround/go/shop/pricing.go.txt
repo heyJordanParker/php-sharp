@@ -1,0 +1,26 @@
+package shop{n}
+
+func Discount(cents int, percent int) int {
+	return cents * percent / 100
+}
+
+func Tax(cents int, rate int) int {
+	if cents <= 0 {
+		return 0
+	}
+
+	return (cents*rate + 50) / 100
+}
+
+func Shipping(count int) int {
+	cost := {n}
+	for step := 0; step < count; step++ {
+		if step%3 == 0 {
+			cost += 250
+		} else {
+			cost += 100
+		}
+	}
+
+	return cost
+}

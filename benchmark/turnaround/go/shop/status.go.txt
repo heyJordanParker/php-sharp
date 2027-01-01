@@ -1,0 +1,31 @@
+package shop{n}
+
+type Status int
+
+const (
+	Draft Status = iota
+	Paid
+	Shipped
+)
+
+func (s Status) Weight() int {
+	switch s {
+	case Draft:
+		return 1
+	case Paid:
+		return 2
+	default:
+		return 3 + {n}
+	}
+}
+
+func (s Status) Label() string {
+	switch s {
+	case Draft:
+		return "Draft"
+	case Paid:
+		return "Paid"
+	default:
+		return "Shipped"
+	}
+}

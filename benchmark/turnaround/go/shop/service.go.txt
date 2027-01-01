@@ -1,0 +1,70 @@
+package shop{n}
+
+{first}import "fmt"
+{later}import (
+{later}	"fmt"
+{later}
+{later}	earlier "shops/shop{before}"
+{later})
+
+type Service struct {
+	name  string
+	stock *Stock
+}
+
+func NewService(name string) *Service {
+	return &Service{name: name, stock: NewStock()}
+}
+
+func (s *Service) Place(count int) (*Order, error) {
+	order := NewOrder(fmt.Sprintf("%s-%d", s.name, count))
+	for at := 1; at <= count; at++ {
+		sku := fmt.Sprintf("sku%d", at)
+		s.stock.Put(sku, at*2)
+		if s.stock.Take(sku, at) {
+			order.Add(Item{Sku: sku, Cents: 100*at + {n}, Quantity: at}.Discounted(10))
+		}
+	}
+	if err := order.Pay(); err != nil {
+		return nil, err
+	}
+
+	return order, nil
+}
+
+func (s *Service) Run(count int) (string, error) {
+	order, err := s.Place(count)
+	if err != nil {
+		return "", err
+	}
+	report := NewReport(order)
+{first}
+{first}	return fmt.Sprintf("%d: %s", report.Score(), report.Text()), nil
+{later}	before, err := s.earlier(count)
+{later}	if err != nil {
+{later}		return "", err
+{later}	}
+{later}
+{later}	return fmt.Sprintf("%d: %s after %d", report.Score(), report.Text(), before), nil
+}
+{later}
+{later}func (s *Service) earlier(count int) (int, error) {
+{later}	order, err := earlier.NewService(s.name).Place(count)
+{later}	if err != nil {
+{later}		return 0, err
+{later}	}
+{later}	stock := earlier.NewStock()
+{later}	stock.Put("gift", count)
+{later}	if stock.Take("gift", 1) && stock.Level("gift") > 0 && order.Status == earlier.Paid {
+{later}		order.Add(earlier.Item{Sku: "gift", Cents: 100, Quantity: 1}.Discounted(50))
+{later}	}
+{later}	added := earlier.NewOrder(order.Number)
+{later}	added.Add(earlier.Item{Sku: "gift", Cents: order.Subtotal(), Quantity: order.Count()})
+{later}	if err := added.Pay(); err != nil {
+{later}		return 0, err
+{later}	}
+{later}	report := earlier.NewReport(added)
+{later}	gift := earlier.Item{Sku: "gift", Cents: 1, Quantity: 1}.Total()
+{later}
+{later}	return order.Total() + added.Total() + gift + len(report.Title()) + len(report.Text()) + earlier.Shipping(1), nil
+{later}}

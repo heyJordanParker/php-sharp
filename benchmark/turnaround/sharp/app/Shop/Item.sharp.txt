@@ -1,0 +1,19 @@
+namespace App.Shop{n};
+
+public struct Item
+{
+    public string sku { get; init; }
+    public int cents { get; init; }
+    public int quantity { get; init; }
+
+    public int total() => this.cents * this.quantity;
+
+    public Item discounted(int percent)
+    {
+        const kept = 100 - percent;
+
+        return this with { cents: this.cents * kept / 100 };
+    }
+
+    internal bool isBulk() => this.quantity >= 10 + {n};
+}

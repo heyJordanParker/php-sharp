@@ -1,0 +1,54 @@
+package shop{n}
+
+import "errors"
+
+type Order struct {
+	Number string
+	Status Status
+	lines  []OrderLine
+}
+
+func NewOrder(number string) *Order {
+	return &Order{Number: number, Status: Draft}
+}
+
+func (o *Order) Add(item Item) {
+	o.lines = append(o.lines, OrderLine{Position: len(o.lines) + 1, Item: item})
+}
+
+func (o *Order) Pay() error {
+	if len(o.lines) == 0 {
+		return errors.New("An order with no line can't be paid.")
+	}
+	o.Status = Paid
+
+	return nil
+}
+
+func (o *Order) Count() int {
+	return len(o.lines)
+}
+
+func (o *Order) Subtotal() int {
+	sum := 0
+	for _, line := range o.lines {
+		sum += line.Amount()
+	}
+
+	return sum
+}
+
+func (o *Order) Total() int {
+	subtotal := o.Subtotal()
+
+	return subtotal + Tax(subtotal, 20) + Shipping(o.Count())
+}
+
+func (o *Order) Texts() []string {
+	texts := make([]string, 0, len(o.lines))
+	for _, line := range o.lines {
+		texts = append(texts, line.Text())
+	}
+
+	return texts
+}

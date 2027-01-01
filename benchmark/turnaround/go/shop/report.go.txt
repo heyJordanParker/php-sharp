@@ -1,0 +1,32 @@
+package shop{n}
+
+import (
+	"fmt"
+	"strings"
+)
+
+type Report struct {
+	order *Order
+}
+
+func NewReport(order *Order) *Report {
+	return &Report{order: order}
+}
+
+func (r *Report) Title() string {
+	return fmt.Sprintf("Order %s (%s)", r.order.Number, r.order.Status.Label())
+}
+
+func (r *Report) Text() string {
+	parts := []string{r.Title()}
+	for _, line := range r.order.Texts() {
+		parts = append(parts, line)
+	}
+	parts = append(parts, fmt.Sprintf("Total %d", r.order.Total()))
+
+	return strings.Join(parts, "\n")
+}
+
+func (r *Report) Score() int {
+	return r.order.Status.Weight() * r.order.Count()
+}

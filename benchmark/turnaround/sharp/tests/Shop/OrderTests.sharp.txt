@@ -1,0 +1,53 @@
+namespace Tests.Shop{n};
+
+import App.Shop{n}.Item;
+import App.Shop{n}.Order;
+import App.Shop{n}.Pricing;
+import App.Shop{n}.Status;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class OrderTests
+{
+    [Test]
+    public void addsEachLine()
+    {
+        const order = new Order("A");
+        order.add(new Item { sku: "pen", cents: 150, quantity: 2 });
+        order.add(new Item { sku: "ink", cents: 900, quantity: 1 });
+
+        Expect.that(order.count() == 2);
+        Expect.that(order.subtotal() == 1200);
+    }
+
+    [Test]
+    public void addsTaxAndShipping()
+    {
+        const order = new Order("B");
+        order.add(new Item { sku: "pen", cents: 1000, quantity: 1 });
+
+        Expect.that(order.total() == 1000 + 200 + Pricing.shipping(1));
+    }
+
+    [Test]
+    public void refusesToPayAnEmptyOrder()
+    {
+        const order = new Order("C");
+        const error =
+            Expect.throws<InvalidOperationException>(() => {
+                order.pay();
+            });
+
+        Expect.that(error.getMessage() == "An order with no line can't be paid.");
+        Expect.that(order.status == Status.Draft);
+    }
+
+    [Test]
+    public void discountsAnItem()
+    {
+        const item = new Item { sku: "pen", cents: 200, quantity: 3 };
+
+        Expect.that(item.discounted(10).total() == 540);
+        Expect.that(item.total() == 600);
+    }
+}

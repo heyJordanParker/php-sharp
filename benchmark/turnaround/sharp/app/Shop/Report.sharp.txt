@@ -1,0 +1,23 @@
+namespace App.Shop{n};
+
+public class Report
+{
+    public Report(
+        private Order order,
+    ) {}
+
+    public string title() => `Order ${this.order.number} (${this.order.status.label()})`;
+
+    public string text()
+    {
+        List<string> parts = [this.title()];
+        for (const line of this.order.texts()) {
+            parts.add(line);
+        }
+        parts.add(`Total ${this.order.total()}`);
+
+        return parts.join("\n");
+    }
+
+    internal int score() => this.order.status.weight() * this.order.count();
+}
