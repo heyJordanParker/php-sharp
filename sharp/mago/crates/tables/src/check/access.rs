@@ -146,7 +146,9 @@ impl Checker<'_> {
                         other.kind != NodeKind::Interface && other.members.contains_key(&name)
                     });
                 let column = table && sort == Sort::Property && !field && !is_static;
+                // Today's check reports no unused method of a struct.
                 if private
+                    && !(sort == Sort::Method && kind == NodeKind::Struct)
                     && matches!(sort, Sort::Method | Sort::Property)
                     && (file as usize) < self.tables.files.len()
                     && !column

@@ -577,6 +577,13 @@ impl Checker<'_> {
                     &both[..if self.types.is_any(key) || self.types.holds(key, MIXED) { 1 } else { 2 }],
                 )
             }
+            // A plain `callable` takes any function, as a function type that names nothing.
+            TAtomic::Callable(TCallable::Signature(signature))
+                if matches!(signature.get_parameters(), [only] if only.is_variadic()
+                    && only.get_type_signature().is_none_or(TUnion::is_mixed)) =>
+            {
+                self.types.make(Shape::Function, 0, &[])
+            }
             TAtomic::Callable(TCallable::Signature(signature)) => {
                 let mut all = vec![signature.get_return_type().map_or(ANY, |one| self.union(one, scope))];
                 for parameter in signature.get_parameters() {

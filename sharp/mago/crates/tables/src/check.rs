@@ -191,6 +191,8 @@ struct Local {
     tested: Option<At>,
     /// Whether its value is one a name nothing declares gives.
     unknown: bool,
+    /// Whether it holds a read of a key that may be missing, so a test of it against `null` says something.
+    absent: bool,
 }
 
 /// The namespace of the engine's own functions.
@@ -275,6 +277,8 @@ struct Checker<'tables> {
     never: Option<At>,
     /// Whether the arguments of the call being checked hold what a missing name gives.
     learned_lost: bool,
+    /// The last read of a map refused for its key.
+    absent: Option<At>,
     /// The last comparison of a member nothing declares with a case, whose `else` today's check takes to be dead.
     dead_else: Option<At>,
     /// The row of the last use of a name nothing declares.
@@ -377,6 +381,7 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
         missed: None,
         never: None,
         dead_else: None,
+        absent: None,
         learned_lost: false,
         compound: false,
         either: Vec::new(),
@@ -599,7 +604,11 @@ impl Checker<'_> {
     /// The class `called` names in the file of the row `at`: as resolved, as imported there, or of `Sharp`.
     fn class_named(&mut self, called: Name, at: At) -> Option<u32> {
         let short = self.short_name(called);
-        let resolved = self.kind(at) == NodeKind::Identifier || short != called;
+        // What the file imports under another name keeps its own, which the file may also import as a short name.
+        let aliased = self.declarations.imported.iter().any(|&(item, full)| {
+            item.file == at.file && full == called && self.child(item, NodeKind::UseItemAlias).is_some()
+        });
+        let resolved = self.kind(at) == NodeKind::Identifier || short != called || aliased;
         let imported = self.declarations.imports.get(&(at.file, short)).copied();
         let prelude = [b"Sharp\\", self.tables.names.text(short)].concat();
         let prelude = self.tables.names.intern(&prelude);
@@ -1141,6 +1150,7 @@ impl Checker<'_> {
 
                 taken.iter().all(|&held| self.fits(held, one))
             }
+            (Shape::Function, Shape::Function) if asked.is_empty() => true,
             // A function that takes a type parameter takes no scalar, which is not one of it.
             (Shape::Function, Shape::Function) => {
                 taken.len() <= asked.len()
@@ -2228,6 +2238,7 @@ impl Checker<'_> {
             unrun: None,
             tested: None,
             unknown: false,
+            absent: false,
         });
         self.now.types.push(now);
         self.now.ran.push(false);
@@ -2340,8 +2351,8 @@ impl Checker<'_> {
                             self.atoms(parts[2], yes, out);
                         }
                     }
-                    b"==" | b"!=" => {
-                        let same = (operator == b"==") == yes;
+                    b"==" | b"!=" | b"===" | b"!==" => {
+                        let same = operator.starts_with(b"==") == yes;
                         // The literal may stand on either side.
                         let written =
                             |of: &Self, at| matches!(of.kind(at), NodeKind::Literal | NodeKind::LiteralString);
@@ -2716,7 +2727,8 @@ impl Checker<'_> {
                 None if self.only_case(atom) => atom.holds,
                 None => {
                     let current = self.now.types[atom.local as usize];
-                    if !null || self.types.is_any(current) || self.types.holds(current, NULL) {
+                    let absent = self.locals.get(atom.local as usize).is_some_and(|local| local.absent);
+                    if !null || absent || self.types.is_any(current) || self.types.holds(current, NULL) {
                         continue;
                     }
 
@@ -3203,6 +3215,7 @@ impl Checker<'_> {
                 local.origin = origin;
                 local.from = from;
                 local.unknown = from.is_some() && self.missed == from;
+                local.absent = from.is_some() && self.absent == from;
             }
             if let Some(last) = self.now.fixed.last_mut() {
                 *last = held;
@@ -3685,6 +3698,12 @@ impl Checker<'_> {
                         }
                         if !fixed && !falsable && self.writing != Some(at) {
                             self.found("possibly-undefined-array-index", at);
+                            // Today's check still finds a test against `null` redundant after a read of a
+                            // property of `this`, and of no other map.
+                            let holder = self.parts(parts[0]);
+                            if !holder.first().is_some_and(|&one| self.is_this(one)) {
+                                self.absent = Some(at);
+                            }
                         }
 
                         held
@@ -4191,13 +4210,15 @@ impl Checker<'_> {
 
                 BOOL
             }
-            b"==" | b"!=" => {
+            b"==" | b"!=" | b"===" | b"!==" => {
+                // `===` compares identity and tells the same of its operands.
+                let equals = operator.starts_with(b"==");
                 let left = self.value(first, ANY);
                 let left = self.needed(left, first);
                 let right = self.value(second, ANY);
                 let right = self.needed(right, second);
                 self.compared(at, left, b"==");
-                if self.missed == Some(first) && operator.as_slice() == b"==" && self.case_named(second).is_some() {
+                if self.missed == Some(first) && equals && self.case_named(second).is_some() {
                     self.dead_else = Some(at);
                 }
                 let written = matches!(self.kind(second), NodeKind::Literal | NodeKind::LiteralString);
@@ -4208,7 +4229,11 @@ impl Checker<'_> {
                     self.never = Some(at);
                 }
                 // An object is compared by its class's operator alone, and `null` by every object.
-                if left != NULL && right != NULL && (self.lacks(left, b"==") || self.lacks(right, b"==")) {
+                if operator.len() == 2
+                    && left != NULL
+                    && right != NULL
+                    && (self.lacks(left, b"==") || self.lacks(right, b"=="))
+                {
                     self.found("invalid-operand", at);
                 }
                 self.compares_written(at, first, &operator, second);
@@ -4228,11 +4253,10 @@ impl Checker<'_> {
                     && !self.types.holds(of, NULL)
                 {
                     self.found_once("redundant-comparison", at);
-                    let code =
-                        if operator.as_slice() == b"==" { "impossible-condition" } else { "redundant-condition" };
+                    let code = if equals { "impossible-condition" } else { "redundant-condition" };
                     self.found(code, at);
                 }
-                if operator.as_slice() == b"==" {
+                if equals {
                     if null(self, second) {
                         self.never_null(at, left, "impossible-null-type-comparison");
                     } else if null(self, first) {
@@ -5058,6 +5082,10 @@ impl Checker<'_> {
 
             return ANY;
         }
+        // A named tuple's element comes before a collection's member of the same name.
+        if let Some(value) = self.element_named(of, called) {
+            return if optional { self.types.unite(value, NULL) } else { value };
+        }
         let Some((member, given)) = self.find(of, called).or_else(|| self.extension(of, called)) else {
             let of = self.as_bound(of);
             if !named && (of == OBJECT || of == MIXED) {
@@ -5072,7 +5100,7 @@ impl Checker<'_> {
 
                 return self.types.lost();
             }
-            if let Some(value) = self.element_named(of, called).or_else(|| self.shared_property(of, called, at)) {
+            if let Some(value) = self.shared_property(of, called, at) {
                 return if optional { self.types.unite(value, NULL) } else { value };
             }
 
@@ -5345,7 +5373,9 @@ impl Checker<'_> {
             if self.escapes_finally(member, slot, got) {
                 self.found("async-escapes-finally", value);
             }
-            if self.encodes(member, slot) && self.unwritable_key(got, &mut Vec::new()) {
+            // Today's check encodes a local as it is declared, whatever narrower value it was given.
+            let encoded = self.read(value).map_or(got, |local| self.locals[local].declared);
+            if self.encodes(member, slot) && self.unwritable_key(encoded, &mut Vec::new()) {
                 self.found("invalid-json-key", argument);
             }
         }
