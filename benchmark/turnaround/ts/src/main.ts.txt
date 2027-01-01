@@ -1,0 +1,3 @@
+{each}import { Service as Service{n} } from "./shop{n}/service";
+
+{each}console.log(new Service{n}("main").run(3));

@@ -1766,8 +1766,9 @@ const RATIO: (&str, &str) = (
 
 /// Spec section 9: a compile's law walk, which a class a later run adds makes walk again, starts from the class-likes
 /// with laws and keys each reference it follows, so it decodes no stored class-like of another package that has no
-/// law, as the standard library's `Slug` and the prelude's classes, while it still reaches what the library's law
-/// reaches.
+/// law, as the prelude's classes, while it still reaches what the library's law reaches. The compile itself analyzes
+/// the files of `Slug` and `Ratio`, which this project holds as sources, so what it decodes of those two says nothing
+/// of the walk.
 #[test]
 fn a_compile_s_law_walk_decodes_no_class_like_of_another_package_without_a_law() {
     let base = wide_project_of(&[SLUG, RATIO, ("app/Shop/Cart.sharp", CART)]);
@@ -1778,7 +1779,8 @@ fn a_compile_s_law_walk_decodes_no_class_like_of_another_package_without_a_law()
     let objects = mago_objects::Objects::at(store.path());
     let mut later = restored(&first, &objects, &edited);
     later.analyze_incremental(None).expect("the added class's recheck runs");
-    let stored = stored_of_other_packages(later.codebase());
+    let mut stored = stored_of_other_packages(later.codebase());
+    stored.retain(|(name, _)| !["Sharp\\Text\\Slug", "Sharp\\Math\\Ratio"].contains(&name.as_str()));
     let mut reached = Vec::new();
 
     fresh(

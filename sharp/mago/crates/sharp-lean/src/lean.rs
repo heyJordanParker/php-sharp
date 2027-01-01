@@ -1,6 +1,7 @@
 //! The Lean step of `mago compile`: proves each law from its `.sharp` file, and refuses each `.sharp` file whose law is
 //! not proven.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -322,19 +323,9 @@ impl Lean {
             .filter_map(|(_, law)| Some((law.statement.as_str(), scripted(law, &program)?)))
             .collect();
         let settings = settings(&library::sources(), HEARTBEATS, STEPS_HEARTBEATS);
-        let receivers: HashMap<String, bool> = translations
-            .iter()
-            .flat_map(|translation| &translation.receivers)
-            .map(|(member, property)| (names::unescaped(member), *property))
-            .collect();
-        let declared: HashSet<String> = translations
-            .iter()
-            .flat_map(|translation| &translation.declarations)
-            .map(|declaration| names::unescaped(&declaration.key))
-            .collect();
-        let sealed: HashSet<String> =
-            reach.sealed().map(|interface| names::unescaped(&names::full_name(interface.as_bytes()))).collect();
-        let names = Names { receivers: &receivers, declared: &declared, sealed: &sealed, arguments: &[] };
+        // The names a goal is printed with are read only for a law Lean didn't prove.
+        let printed = OnceCell::new();
+        let names = || printed.get_or_init(|| PrintedNames::of(&translations, reach)).names();
         let mut keys: HashMap<&str, String> = HashMap::default();
         let mut claimed = ProvedTests::default();
         let mut work: Vec<(&Translation, Vec<&Law>)> = Vec::new();
@@ -355,8 +346,9 @@ impl Lean {
                 match record.proofs.get(&key) {
                     Some(recorded) => match &law.test {
                         Some(claim) => claimed.add(claim, &recorded.judgment),
+                        None if matches!(recorded.judgment, Judgment::Proved) => {}
                         None => {
-                            for issue in judged(law, recorded.judgment.clone(), &names) {
+                            for issue in judged(law, recorded.judgment.clone(), &names()) {
                                 report(&mut issues, translation, issue);
                             }
                         }
@@ -429,8 +421,9 @@ impl Lean {
             };
             match &law.test {
                 Some(claim) => claimed.add(claim, &judgment),
+                None if matches!(judgment, Judgment::Proved) => {}
                 None => {
-                    for issue in judged(law, judgment.clone(), &names) {
+                    for issue in judged(law, judgment.clone(), &names()) {
                         report(&mut issues, translation, issue);
                     }
                 }
@@ -450,6 +443,35 @@ impl Lean {
         claimed.report(&mut issues);
 
         Ok(Checked { issues, outcomes_kept })
+    }
+}
+
+/// What [`Names`] borrows, of every translation of a check.
+struct PrintedNames {
+    receivers: HashMap<String, bool>,
+    declared: HashSet<String>,
+    sealed: HashSet<String>,
+}
+
+impl PrintedNames {
+    fn of(translations: &[Arc<Translation>], reach: &Reach) -> Self {
+        Self {
+            receivers: translations
+                .iter()
+                .flat_map(|translation| &translation.receivers)
+                .map(|(member, property)| (names::unescaped(member), *property))
+                .collect(),
+            declared: translations
+                .iter()
+                .flat_map(|translation| &translation.declarations)
+                .map(|declaration| names::unescaped(&declaration.key))
+                .collect(),
+            sealed: reach.sealed().map(|interface| names::unescaped(&names::full_name(interface.as_bytes()))).collect(),
+        }
+    }
+
+    fn names(&self) -> Names<'_> {
+        Names { receivers: &self.receivers, declared: &self.declared, sealed: &self.sealed, arguments: &[] }
     }
 }
 

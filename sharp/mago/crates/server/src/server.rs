@@ -2,6 +2,7 @@
 //! workspace's file database and analysis service, and answers queries against them.
 
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -11,6 +12,8 @@ use mago_analyzer::artifacts::AnalysisArtifacts;
 use mago_analyzer::artifacts::CallTarget;
 use mago_analyzer::effects::Effects;
 use mago_analyzer::plugin::PluginRegistry;
+use mago_analyzer::reach::Walked;
+use mago_analyzer::reach::walk_tests;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
@@ -25,6 +28,7 @@ use mago_objects::Objects;
 use mago_orchestrator::error::OrchestratorError;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_orchestrator::service::incremental_analysis::Scans;
+use mago_orchestrator::service::incremental_analysis::StoredAnalysis;
 use mago_orchestrator::service::incremental_analysis::Work;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
 use mago_orchestrator::service::incremental_analysis::compile::Compiled;
@@ -58,6 +62,8 @@ pub struct Server {
     database: Database<'static>,
     service: IncrementalAnalysisService,
     scope: Option<Scope>,
+    /// What [`Self::walked_tests`] found in the last analysis, until another one.
+    walked: Arc<OnceLock<Walked>>,
 }
 
 /// Whether a file is one [`Server::scoped_to`] reports in.
@@ -81,7 +87,7 @@ impl Server {
             .with_progress_bars(use_progress_bars)
             .with_autoloader(autoloader);
 
-        Self { database, service, scope: None }
+        Self { database, service, scope: None, walked: Arc::default() }
     }
 
     /// Keep, from each analysis from scratch, what it gives the lowering of each PHP# file, so [`Server::compile`]
@@ -216,6 +222,25 @@ impl Server {
         self.service.symbol_references()
     }
 
+    /// What each test of the last analysis reaches, worked out by the first caller. A caller on one of rayon's threads
+    /// would keep [`Self::walk_tests_ahead`] from that thread while it waits for it, so none calls it there.
+    pub fn walked_tests(&self) -> &Walked {
+        self.walked.get_or_init(|| walk_tests(self.codebase(), self.symbol_references()))
+    }
+
+    /// Starts to work out [`Self::walked_tests`] on a thread of its own, with a stack of `stack_size` bytes, while the
+    /// caller goes on.
+    pub fn walk_tests_ahead(&self, stack_size: usize) {
+        let walked = Arc::clone(&self.walked);
+        let codebase = self.codebase().clone();
+        let references = self.service.shared_symbol_references();
+        // Without the thread, the first caller works it out.
+        let _ = std::thread::Builder::new().name("tests".to_owned()).stack_size(stack_size).spawn(move || {
+            let [native, external, late] = &references;
+            walked.get_or_init(|| walk_tests(&codebase, SymbolReferenceParts::new(native, external, late)));
+        });
+    }
+
     /// The issues of `file_id` and what its analysis found in it, as the type of each expression, against the last
     /// analysis's codebase. `None` when the file is not in the database.
     #[must_use]
@@ -266,7 +291,25 @@ impl Server {
         hosts: Option<&[u8]>,
         folders: &CanonicalFolders,
     ) -> Result<bool, ServerError> {
+        self.walked = Arc::default();
+
         Ok(self.service.restore(objects, root, key, hosts, folders)?)
+    }
+
+    /// As [`Self::restore`], with an analysis that is read already.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::restore`] returns.
+    pub fn take_stored(
+        &mut self,
+        stored: StoredAnalysis,
+        hosts: Option<&[u8]>,
+        folders: &CanonicalFolders,
+    ) -> Result<bool, ServerError> {
+        self.walked = Arc::default();
+
+        Ok(self.service.take(stored, hosts, folders)?)
     }
 
     /// Analyze with the extension hosts of `plugin_registry`, whose key is `hosts`, as their own analysis over the one
@@ -536,6 +579,7 @@ impl Server {
             .as_ref()
             .map(|scope| self.database.files().filter(|file| scope(file)).map(|file| file.id).collect::<HashSet<_>>());
         self.service.set_node_analysis_files(files.clone());
+        self.walked = Arc::default();
 
         let result = analyze(&mut self.service)
             .inspect_err(|_| self.service.reset())

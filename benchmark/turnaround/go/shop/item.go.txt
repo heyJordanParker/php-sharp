@@ -1,0 +1,22 @@
+package shop{n}
+
+type Item struct {
+	Sku      string
+	Cents    int
+	Quantity int
+}
+
+func (i Item) Total() int {
+	return i.Cents * i.Quantity
+}
+
+func (i Item) Discounted(percent int) Item {
+	kept := 100 - percent
+	i.Cents = i.Cents * kept / 100
+
+	return i
+}
+
+func (i Item) IsBulk() bool {
+	return i.Quantity >= 10+{n}
+}

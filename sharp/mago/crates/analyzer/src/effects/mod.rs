@@ -5,6 +5,7 @@
 //! [`Effects::solve`] combines every summary once all files are analyzed.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -33,6 +34,8 @@ use mago_word::Word;
 use mago_word::WordMap;
 use mago_word::empty_word;
 use mago_word::word;
+use rayon::iter::IntoParallelRefIterator;
+use rayon::iter::ParallelIterator;
 
 use crate::code::IssueCode;
 use crate::utils::names::sharp_class_like_name;
@@ -388,18 +391,20 @@ fn class_parse_builds(
 /// constructor, a declared `parse`, a default of one of them, or an initial value, spec section 29.
 fn builds_in_sharp(codebase: &CodebaseMetadata, body: Body) -> bool {
     let generated_parse = |class: Word, method: Word| {
-        codebase.get_class_like(class).is_some_and(|metadata| method == metadata.method_key(word("parse")))
+        codebase.class_like_row(class).is_some() && method == codebase.method_key(class, word("parse"))
     };
     let class = match (check::building(codebase, body), body) {
         (Some((class, _)), _) => class,
         (None, Body::Method(class, method)) if generated_parse(class, method) => class,
         _ => return false,
     };
-    let is_sharp = |class: Word| codebase.get_class_like(class).is_some_and(|class| class.flags.is_sharp());
+    let is_sharp = |class: Word| codebase.class_like_row(class).is_some_and(|row| row.flags.is_sharp());
 
-    codebase.get_class_like(class).is_some_and(|metadata| {
-        is_sharp(class) && metadata.all_parent_classes.iter().all(|parent| is_sharp(codebase.class_key(*parent)))
-    })
+    is_sharp(class)
+        && (codebase.stands_alone(class)
+            || codebase.get_class_like(class).is_some_and(|metadata| {
+                metadata.all_parent_classes.iter().all(|parent| is_sharp(codebase.class_key(*parent)))
+            }))
 }
 
 /// The calls of a method that maps routes which run after its first `Routes` call.
@@ -461,6 +466,8 @@ pub(crate) struct Transaction {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffectSummary {
     pub(crate) body: Body,
+    /// The file that declares the body.
+    pub(crate) file: FileId,
     /// The body's member as messages name it: `price`, `total` for an accessor of `total`, or `operator +`.
     pub(crate) member: Word,
     /// Each effect, with the call that has it and that call's callee as its full class name and its member, with an
@@ -691,6 +698,8 @@ struct Origin {
 #[derive(Debug)]
 pub struct Effects {
     bodies: Vec<Body>,
+    /// The file that declares each body.
+    files: Vec<FileId>,
     /// Each body's lowercase class name and its member as messages name it.
     names: Vec<(Word, Word)>,
     /// Whether each body is a member of the standard library, whose calls a caller sees only through that member.
@@ -725,6 +734,7 @@ pub struct Effects {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredEffects<'effects> {
     bodies: Cow<'effects, [Body]>,
+    files: Cow<'effects, [FileId]>,
     names: Cow<'effects, [(Word, Word)]>,
     standard_library: Cow<'effects, [bool]>,
     imports: Vec<Arc<WordMap<Word>>>,
@@ -772,6 +782,7 @@ impl serde::Serialize for Effects {
         let (scopes, scope_places) = shared(&self.scopes);
         let stored = StoredEffects {
             bodies: Cow::Borrowed(&self.bodies),
+            files: Cow::Borrowed(&self.files),
             names: Cow::Borrowed(&self.names),
             standard_library: Cow::Borrowed(&self.standard_library),
             imports,
@@ -815,6 +826,7 @@ impl<'de> serde::Deserialize<'de> for Effects {
 
         Ok(Effects {
             bodies: stored.bodies.into_owned(),
+            files: stored.files.into_owned(),
             names: stored.names.into_owned(),
             standard_library: stored.standard_library.into_owned(),
             imports,
@@ -877,7 +889,7 @@ pub fn overridden_bodies(codebase: &CodebaseMetadata, body: Body) -> Vec<Body> {
     let (Body::Method(class, method) | Body::Default(class, method, _)) = body else {
         return Vec::new();
     };
-    if method.as_bytes() == b"__construct" {
+    if method.as_bytes() == b"__construct" || codebase.stands_alone(class) {
         return Vec::new();
     }
     let place = |parameter: Word| {
@@ -897,6 +909,58 @@ pub fn overridden_bodies(codebase: &CodebaseMetadata, body: Body) -> Vec<Body> {
             }
         })
         .collect()
+}
+
+/// The calls of each body as the fixpoint follows them, made when it first does, since a solve follows only the bodies
+/// whose group has no answer yet.
+struct ResolvedCalls<'solve> {
+    summaries: &'solve [&'solve EffectSummary],
+    shared_results: &'solve [HashSet<Changed>],
+    calls: Vec<OnceCell<Vec<Call>>>,
+    held: Vec<OnceCell<Vec<Call>>>,
+}
+
+impl<'solve> ResolvedCalls<'solve> {
+    fn new(summaries: &'solve [&'solve EffectSummary], shared_results: &'solve [HashSet<Changed>]) -> Self {
+        let none_made = || summaries.iter().map(|_| OnceCell::new()).collect();
+
+        Self { summaries, shared_results, calls: none_made(), held: none_made() }
+    }
+
+    /// The calls of `body`, each result that is an object a static holds as that object.
+    fn of(&self, body: usize) -> &[Call] {
+        self.calls[body].get_or_init(|| {
+            let shared = &self.shared_results[body];
+
+            self.with_roots(body, |roots| roots.iter().filter_map(|root| resolved(*root, shared)).collect())
+        })
+    }
+
+    /// The calls of `body` as a count follows them. An object a call returns is one the caller didn't have, such as a row
+    /// read from the database, so a count of it is no count of the caller's.
+    fn held(&self, body: usize) -> &[Call] {
+        self.held[body].get_or_init(|| {
+            self.with_roots(body, |roots| {
+                let returned = roots.iter().any(|root| matches!(root, Changed::Result(_) | Changed::Inside(_)));
+                if returned { Roots::new() } else { roots.clone() }
+            })
+        })
+    }
+
+    fn with_roots(&self, body: usize, roots: impl Fn(&Roots) -> Roots) -> Vec<Call> {
+        self.summaries[body]
+            .calls
+            .iter()
+            .map(|call| Call {
+                receiver: roots(&call.receiver),
+                held: roots(&call.held),
+                arguments: call.arguments.iter().map(&roots).collect(),
+                arguments_held: call.arguments_held.iter().map(&roots).collect(),
+                type_arguments: call.type_arguments.clone(),
+                ..*call
+            })
+            .collect()
+    }
 }
 
 /// What a solve takes its groups' answers from, and where it keeps those it makes.
@@ -977,8 +1041,10 @@ impl Effects {
         }
 
         let mut overrides: HashMap<Body, Vec<usize>> = HashMap::default();
-        for (position, summary) in summaries.iter().enumerate() {
-            for overridden in overridden_bodies(codebase, summary.body) {
+        let overridden: Vec<Vec<Body>> =
+            summaries.par_iter().map(|summary| overridden_bodies(codebase, summary.body)).collect();
+        for (position, overridden) in overridden.into_iter().enumerate() {
+            for overridden in overridden {
                 overrides.entry(overridden).or_default().push(position);
             }
         }
@@ -1030,56 +1096,13 @@ impl Effects {
                 break;
             }
         }
-        let calls: Vec<Vec<Call>> = summaries
-            .iter()
-            .zip(&shared_results)
-            .map(|(summary, shared)| {
-                let resolve =
-                    |roots: &Roots| -> Roots { roots.iter().filter_map(|root| resolved(*root, shared)).collect() };
-                summary
-                    .calls
-                    .iter()
-                    .map(|call| Call {
-                        receiver: resolve(&call.receiver),
-                        held: resolve(&call.held),
-                        arguments: call.arguments.iter().map(resolve).collect(),
-                        arguments_held: call.arguments_held.iter().map(resolve).collect(),
-                        type_arguments: call.type_arguments.clone(),
-                        ..*call
-                    })
-                    .collect()
-            })
-            .collect();
-
         // Building an object of a class PHP# declares, with every parent, has no effect, spec section 29: a call of its
         // constructor, a named constructor, a declared `parse`, one of their defaults or an initial value brings in
         // the changes it makes but no effect, which the check refuses in the body itself.
-        // An object a call returns is one the caller didn't have, such as a row read from the database, so a count of
-        // it is no count of the caller's.
-        let held_calls: Vec<Vec<Call>> = summaries
-            .iter()
-            .map(|summary| {
-                let held = |roots: &Roots| -> Roots {
-                    let returned = roots.iter().any(|root| matches!(root, Changed::Result(_) | Changed::Inside(_)));
-                    if returned { Roots::new() } else { roots.clone() }
-                };
-                summary
-                    .calls
-                    .iter()
-                    .map(|call| Call {
-                        receiver: held(&call.receiver),
-                        held: held(&call.held),
-                        arguments: call.arguments.iter().map(held).collect(),
-                        arguments_held: call.arguments_held.iter().map(held).collect(),
-                        type_arguments: call.type_arguments.clone(),
-                        ..*call
-                    })
-                    .collect()
-            })
-            .collect();
+        let calls = ResolvedCalls::new(summaries, &shared_results);
 
         let built_in_sharp: Vec<bool> =
-            summaries.iter().map(|summary| builds_in_sharp(codebase, summary.body)).collect();
+            summaries.par_iter().map(|summary| builds_in_sharp(codebase, summary.body)).collect();
 
         // A property's read and write have no effect, spec section 6.1: a call of any accessor body brings in the
         // changes it makes but no effect, which the check refuses in the accessor's body.
@@ -1094,7 +1117,7 @@ impl Effects {
                 let mut grew = false;
                 for &body in part {
                     for ((call, held_call), call_targets) in
-                        calls[body].iter().zip(&held_calls[body]).zip(&targets[body])
+                        calls.of(body).iter().zip(calls.held(body)).zip(&targets[body])
                     {
                         let on_this = call.receiver.contains(&Changed::This);
                         if full.is_some()
@@ -1165,7 +1188,7 @@ impl Effects {
                 let solve = groups::Solve {
                     codebase,
                     names: &names,
-                    calls: &calls,
+                    summaries,
                     targets: &targets,
                     shared_results: &shared_results,
                     built_in_sharp: &built_in_sharp,
@@ -1199,6 +1222,7 @@ impl Effects {
 
         Effects {
             bodies: summaries.iter().map(|summary| summary.body).collect(),
+            files: summaries.iter().map(|summary| summary.file).collect(),
             names: summaries
                 .iter()
                 .map(|summary| match summary.body {
@@ -1219,9 +1243,9 @@ impl Effects {
                     | Body::Accessor(class, _, _)
                     | Body::InitialValue(class, _)
                     | Body::Default(class, _, _)
-                    | Body::Constant(class, _) => codebase
-                        .get_class_like(class)
-                        .is_some_and(|metadata| codebase.is_standard_library_file(metadata.span.file_id)),
+                    | Body::Constant(class, _) => {
+                        codebase.class_like_row(class).is_some_and(|row| codebase.is_standard_library_file(row.file_id))
+                    }
                     Body::Lambda(_) | Body::Binding(_) => false,
                 })
                 .collect(),
@@ -1275,13 +1299,11 @@ impl Effects {
     /// method's file, and an accessor and an initial value in its class's.
     #[must_use]
     pub fn callee_files(&self, codebase: &CodebaseMetadata) -> HashMap<FileId, HashSet<FileId>> {
-        let file_of = |body: Body| match body {
+        let is_declared = |body: Body| match body {
             Body::Method(class, method) | Body::Condition(class, method) | Body::Default(class, method, _) => {
-                codebase.get_method(class, method).map(|method| method.span.file_id)
+                codebase.declares_method(class, method)
             }
-            Body::Accessor(class, _, _) | Body::InitialValue(class, _) => {
-                codebase.get_class_like(class).map(|class| class.span.file_id)
-            }
+            Body::Accessor(class, _, _) | Body::InitialValue(class, _) => codebase.class_like_row(class).is_some(),
             Body::Lambda(_) | Body::Binding(_) | Body::Constant(..) => {
                 unreachable!("a call reaches a method, an accessor, an initial value or a default")
             }
@@ -1290,9 +1312,8 @@ impl Effects {
         let mut files: HashMap<FileId, HashSet<FileId>> = HashMap::default();
         for (caller, targets) in &self.calls {
             for &target in targets {
-                if let Some(callee) = file_of(self.bodies[target])
-                    && callee != *caller
-                {
+                let callee = self.files[target];
+                if callee != *caller && is_declared(self.bodies[target]) {
                     files.entry(*caller).or_default().insert(callee);
                 }
             }
@@ -1338,11 +1359,16 @@ impl Effects {
     ) -> Option<Vec<Word>> {
         let body = match function {
             FunctionLikeIdentifier::Method(class, method) => {
-                if let Some(declaration) = holding_declaration(codebase, *class, *method) {
+                let key = codebase.class_key(*class);
+                let body = Body::Method(key, codebase.method_key(key, *method));
+                // A method with a body in a class holds no other, so it is not decoded to find that out.
+                let has_body = self.index.contains_key(&body)
+                    && codebase.class_like_row(key).is_some_and(|row| !row.kind.is_interface());
+                if !has_body && let Some(declaration) = holding_declaration(codebase, *class, *method) {
                     return Some(declaration.uses.clone());
                 }
-                let class = codebase.class_key(*class);
-                Body::Method(class, codebase.method_key(class, *method))
+
+                body
             }
             FunctionLikeIdentifier::Closure(name) => Body::Lambda(*name),
             FunctionLikeIdentifier::Function(_) => unreachable!("PHP# declares no function outside a class"),
@@ -1397,25 +1423,28 @@ impl Effects {
     /// laws from `codebase`. Each message names classes as the file of the getter or law it refuses does.
     #[must_use]
     pub fn issues(&self, codebase: &CodebaseMetadata) -> IssueCollection {
-        let mut issues = check::plain_php_has_extern_lines(self, codebase);
-        issues.extend(check::getters_never_write_this(self, codebase));
-        issues.extend(check::laws_must_be_pure(self, codebase));
-        issues.extend(check::conditions_must_be_pure(self, codebase));
-        issues.extend(check::function_values_must_fit_their_types(self, codebase));
-        issues.extend(check::implementations_must_fit_their_declarations(self, codebase));
-        issues.extend(check::bodies_write_no_uses_none(self, codebase));
-        issues.extend(check::nothing_runs_after_routes(self));
-        issues.extend(check::constructors_have_no_effects(self, codebase));
-        issues.extend(check::accessors_have_no_effects(self, codebase));
-        issues.extend(check::builds_have_pure_constructions(self, codebase));
-        issues.extend(check::readonly_values_call_readonly_methods(self, codebase));
-        issues.extend(check::fixed_calls_have_no_effects(self, codebase));
-        issues.extend(check::values_have_no_effects(self, codebase));
-        issues.extend(check::attributes_have_no_effects(self, codebase));
-        issues.extend(check::parallel_functions_share_nothing(self, codebase));
-        issues.extend(check::transaction_bodies_count_nothing(self));
+        let checks: [fn(&Self, &CodebaseMetadata) -> IssueCollection; 17] = [
+            check::plain_php_has_extern_lines,
+            check::getters_never_write_this,
+            check::laws_must_be_pure,
+            check::conditions_must_be_pure,
+            check::function_values_must_fit_their_types,
+            check::implementations_must_fit_their_declarations,
+            check::bodies_write_no_uses_none,
+            |effects, _| check::nothing_runs_after_routes(effects),
+            check::constructors_have_no_effects,
+            check::accessors_have_no_effects,
+            check::builds_have_pure_constructions,
+            check::readonly_values_call_readonly_methods,
+            check::fixed_calls_have_no_effects,
+            check::values_have_no_effects,
+            check::attributes_have_no_effects,
+            check::parallel_functions_share_nothing,
+            |effects, _| check::transaction_bodies_count_nothing(effects),
+        ];
+        let found: Vec<IssueCollection> = checks.par_iter().map(|check| check(self, codebase)).collect();
 
-        issues
+        found.into_iter().flatten().collect()
     }
 
     /// Each call of a method without `readonly` through a readonly value, with what the method changes in `this`, the
@@ -1664,6 +1693,9 @@ impl Effects {
                 let (Body::Method(class, method) | Body::Default(class, method, _)) = *body else {
                     return None;
                 };
+                if codebase.stands_alone(class) {
+                    return None;
+                }
                 let metadata = codebase.get_class_like(class)?;
 
                 metadata.all_parent_classes.iter().chain(&metadata.all_parent_interfaces).find_map(|ancestor| {

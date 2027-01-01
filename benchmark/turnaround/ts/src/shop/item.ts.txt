@@ -1,0 +1,21 @@
+export class Item {
+  constructor(
+    readonly sku: string,
+    readonly cents: number,
+    readonly quantity: number,
+  ) {}
+
+  total(): number {
+    return this.cents * this.quantity;
+  }
+
+  discounted(percent: number): Item {
+    const kept = 100 - percent;
+
+    return new Item(this.sku, Math.trunc((this.cents * kept) / 100), this.quantity);
+  }
+
+  isBulk(): boolean {
+    return this.quantity >= 10 + {n};
+  }
+}

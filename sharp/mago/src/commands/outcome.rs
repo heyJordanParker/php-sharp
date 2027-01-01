@@ -17,6 +17,7 @@ use mago_orchestrator::Orchestrator;
 use mago_orchestrator::OrchestratorError;
 use mago_server::Server;
 
+use crate::commands::compile::Built;
 use crate::error::Error;
 
 #[derive(Debug)]
@@ -25,8 +26,6 @@ pub struct CommandOutcome {
     pub changed_files: BTreeMap<FileId, u64>,
     /// The line a whole-project compile prints once the run succeeds, which the command that follows prints last.
     pub summary: Option<String>,
-    /// Whether the run reported an issue, or ran code whose reads no record holds, so the next build runs it again.
-    pub(crate) runs_again: bool,
     /// What the run keeps alive for the command that follows it in a `build`.
     pub(crate) carries: Carries,
 }
@@ -38,10 +37,12 @@ pub(crate) struct Carries {
     pub(crate) files: Option<Arc<[Arc<File>]>>,
     /// Each test with the hash of what it can reach, for a `sharp test`.
     pub(crate) tests: Option<Vec<TestHash>>,
-    /// Whether `tests` are those the last build kept, which found nothing to report in what this one would read.
-    pub(crate) stands: bool,
-    /// The marker of the record of the project's compile, when it kept one.
-    pub(crate) marker: Option<i64>,
+    /// The line the run printed when it found no issue at all, or none when it found one.
+    pub(crate) found_none: Option<String>,
+    /// The hash of the record the compile of the run keeps, which names everything the run read.
+    pub(crate) record: Option<[u8; 16]>,
+    /// The last whole build of the project, when everything it read is as it was, which the run then stands for.
+    pub(crate) built: Option<Built>,
     /// The analysis the run left, for the compile that follows it to start from instead of restoring it again.
     pub(crate) server: Option<KeptServer>,
 }
@@ -106,12 +107,6 @@ impl CommandOutcome {
 
 impl From<ExitCode> for CommandOutcome {
     fn from(exit_code: ExitCode) -> Self {
-        Self {
-            exit_code,
-            changed_files: BTreeMap::new(),
-            summary: None,
-            runs_again: false,
-            carries: Carries::default(),
-        }
+        Self { exit_code, changed_files: BTreeMap::new(), summary: None, carries: Carries::default() }
     }
 }

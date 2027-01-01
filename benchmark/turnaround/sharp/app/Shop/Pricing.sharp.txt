@@ -1,0 +1,29 @@
+namespace App.Shop{n};
+
+public final class Pricing
+{
+    internal static int discount(int cents, int percent) => cents * percent / 100;
+
+    internal static int tax(int cents, int rate)
+    {
+        if (cents <= 0) {
+            return 0;
+        }
+
+        return (cents * rate + 50) / 100;
+    }
+
+    public static int shipping(int count)
+    {
+        int cost = {n};
+        for (int step = 0; step < count; step++) {
+            if (step % 3 == 0) {
+                cost += 250;
+            } else {
+                cost += 100;
+            }
+        }
+
+        return cost;
+    }
+}

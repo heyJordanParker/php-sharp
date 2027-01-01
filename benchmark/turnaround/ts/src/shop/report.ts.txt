@@ -1,0 +1,24 @@
+import type { Order } from "./order";
+import { label, weight } from "./status";
+
+export class Report {
+  constructor(private order: Order) {}
+
+  title(): string {
+    return `Order ${this.order.number} (${label(this.order.status)})`;
+  }
+
+  text(): string {
+    const parts = [this.title()];
+    for (const line of this.order.texts()) {
+      parts.push(line);
+    }
+    parts.push(`Total ${this.order.total()}`);
+
+    return parts.join("\n");
+  }
+
+  score(): number {
+    return weight(this.order.status) * this.order.count();
+  }
+}

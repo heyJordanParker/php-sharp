@@ -1,0 +1,24 @@
+namespace App.Shop{n};
+
+public class Stock
+{
+    private Map<string, int> levels = [:];
+
+    public void put(string sku, int quantity)
+    {
+        this.levels[sku] = this.level(sku) + quantity;
+    }
+
+    public int level(string sku) => this.levels[sku] ?? 0;
+
+    public bool take(string sku, int quantity)
+    {
+        const level = this.level(sku);
+        if (level < quantity) {
+            return false;
+        }
+        this.levels[sku] = level - quantity;
+
+        return true;
+    }
+}

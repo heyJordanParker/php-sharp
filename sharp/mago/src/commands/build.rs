@@ -5,13 +5,15 @@ use std::process::ExitCode;
 use clap::ColorChoice;
 use clap::Parser;
 
+use mago_orchestrator::threads;
 use mago_reporting::ReportingFormat;
+use mago_syntax::dialect::Dialect;
 
 use crate::commands::analyze::AnalyzeCommand;
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::changes::Changes;
-use crate::commands::compile::keep_reached;
+use crate::commands::compile::Built;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::outcome::CommandOutcome;
@@ -52,10 +54,6 @@ pub struct BuildCommand {
     )]
     pub reporting_format: ReportingFormat,
 
-    /// Hands each test's hash to the `sharp test` that runs after.
-    #[arg(skip)]
-    pub hashes_tests: bool,
-
     /// Hands the analysis to the native compile that follows.
     #[arg(skip)]
     pub keeps_server: bool,
@@ -76,7 +74,6 @@ impl Default for BuildCommand {
             stdin_input: None,
             watch: false,
             reporting_format: default_reporting_format(),
-            hashes_tests: false,
             keeps_server: false,
             #[cfg(feature = "native")]
             writes_executable: false,
@@ -100,31 +97,39 @@ impl BuildCommand {
             && crate::commands::native::is_console_project(&configuration.source.workspace);
         #[cfg(not(feature = "native"))]
         let writes = false;
+        // A build whose analysis goes on to a native compile needs the analysis itself, and one that prints in a format
+        // for a program prints a report with no issue in it too.
+        let hosts = configuration.extension_hosts.values().any(|host| host.enabled);
+        let prints_issues_alone = matches!(
+            self.reporting_format,
+            ReportingFormat::Rich | ReportingFormat::Medium | ReportingFormat::Short | ReportingFormat::Ariadne
+        );
+        let keeps_build = whole_project && !self.keeps_server && !writes && !hosts && prints_issues_alone;
         let analyze = AnalyzeCommand {
             path: path.clone(),
             staged: self.staged,
             stdin_input,
             keeps_hosts_run: true,
-            hashes_tests: self.hashes_tests,
+            stands_for_last: keeps_build,
             keeps_server: self.keeps_server || writes,
             reporting: reporting.clone(),
             ..AnalyzeCommand::default()
         };
         let mut outcome = analyze.execute(configuration.clone(), color_choice)?;
-        if outcome.carries.stands {
-            tracing::info!("No issues found.");
-            if let Some(summary) = outcome.summary.take() {
-                tracing::info!("{summary}");
-            }
-
-            return Ok(outcome);
-        }
         let summary = outcome.summary.take();
-        let marker = outcome.carries.marker.take();
-        let mut runs_again = outcome.runs_again;
         let files = outcome.carries.files.take().filter(|_| whole_project);
         let tests = outcome.carries.tests.take();
         let server = outcome.carries.server.take();
+        if let Some(built) = outcome.carries.built.take() {
+            for line in built.lines.iter().chain(&summary) {
+                tracing::info!("{line}");
+            }
+            outcome.carries.tests = Some(built.tests);
+
+            return Ok(outcome);
+        }
+        let record = outcome.carries.record.filter(|_| keeps_build);
+        let analyzed = outcome.carries.found_none.take();
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome);
         }
@@ -138,23 +143,24 @@ impl BuildCommand {
             files: files.clone(),
             ..LintCommand::default()
         };
-        let outcome = lint.execute(configuration.clone(), color_choice)?;
+        let plain = files.iter().flat_map(|files| files.iter()).filter(|file| !Dialect::of(file).is_sharp()).count();
+        let mut outcome = threads::spread(plain, || lint.execute(configuration.clone(), color_choice))?;
         if outcome.exit_code != ExitCode::SUCCESS {
             server.into_iter().for_each(|kept| kept.0.leak());
 
             return Ok(outcome);
         }
-        runs_again |= outcome.runs_again;
+
+        let linted = outcome.carries.found_none.take();
 
         let guard =
             GuardCommand { path, stdin_input, reporting, ends_without_rules: true, files, ..GuardCommand::default() };
         let mut outcome = guard.execute(configuration.clone(), color_choice)?;
-        runs_again |= outcome.runs_again;
-        if outcome.exit_code == ExitCode::SUCCESS
-            && !runs_again
-            && let (Some(marker), Some(tests)) = (marker, &tests)
+        if let (Some(record), Some(analyzed), Some(linted)) = (record, analyzed, linted)
+            && outcome.exit_code == ExitCode::SUCCESS
         {
-            keep_reached(&configuration, marker, tests.clone())?;
+            Built::of(&configuration, record, vec![analyzed, linted], tests.clone().unwrap_or_default())
+                .keep(&configuration);
         }
         outcome.carries.tests = tests;
         if outcome.exit_code == ExitCode::SUCCESS && !writes {

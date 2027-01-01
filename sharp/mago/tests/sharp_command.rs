@@ -189,6 +189,54 @@ fn build_lints_the_php_files_beside_a_sharp_file() {
     assert!(!printed.contains("does not support PHP# files"), "{printed}");
 }
 
+/// A build of a project nothing changed in since its last build ends with that build, and prints what it printed.
+#[test]
+fn a_build_with_nothing_changed_prints_what_the_last_one_printed() {
+    let directory = lint_workspace("file_get_contents($f)");
+
+    let first = run(directory.path(), "build", &[]);
+    let again = run(directory.path(), "build", &[]);
+
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    assert_eq!(again.status.code(), first.status.code());
+    assert_eq!(String::from_utf8_lossy(&again.stdout), String::from_utf8_lossy(&first.stdout));
+    assert_eq!(String::from_utf8_lossy(&again.stderr), String::from_utf8_lossy(&first.stderr));
+}
+
+/// Each change to what the last build read runs the build again: a PHP# file, a plain PHP file only the linter finds a
+/// fault in, and a setting.
+#[test]
+fn a_build_after_a_change_finds_what_the_change_broke() {
+    let printed = |output: &Output| {
+        format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+    };
+    let directory = lint_workspace("file_get_contents($f)");
+    let root = directory.path();
+    let (sharp, plain) = (root.join("app/A.sharp"), root.join("src/b.php"));
+    let (sharp_before, plain_before) =
+        (std::fs::read_to_string(&sharp).unwrap(), std::fs::read_to_string(&plain).unwrap());
+    let builds = || run(root, "build", &["--reporting-format", "short"]);
+    assert!(builds().status.success());
+
+    std::fs::write(&sharp, sharp_before.replace("=> 1", "=> \"one\"")).unwrap();
+    let broken = builds();
+    assert_eq!(broken.status.code(), Some(1), "{}", printed(&broken));
+    assert!(printed(&broken).contains("app/A.sharp"), "{}", printed(&broken));
+    std::fs::write(&sharp, &sharp_before).unwrap();
+    assert!(builds().status.success());
+
+    std::fs::write(&plain, plain_before.replace("file_get_contents", "@file_get_contents")).unwrap();
+    let linted = builds();
+    assert_eq!(linted.status.code(), Some(1), "{}", printed(&linted));
+    assert!(printed(&linted).contains("no-error-control-operator"), "{}", printed(&linted));
+    std::fs::write(&plain, &plain_before).unwrap();
+    assert!(builds().status.success());
+
+    std::fs::write(root.join("mago.toml"), "[source]\nexcludes = [\"src\"]\n").unwrap();
+    let configured = builds();
+    assert!(printed(&configured).contains("No files found to lint."), "{}", printed(&configured));
+}
+
 #[test]
 fn build_runs_no_integration_rule_on_a_project_that_names_none() {
     let directory = lint_workspace("file_get_contents($f)");

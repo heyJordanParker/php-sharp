@@ -443,7 +443,7 @@ impl TestCommand {
         };
         let threads = configuration.threads.max(1);
         let sources = configuration.source.paths.clone();
-        let build = BuildCommand { hashes_tests: true, ..BuildCommand::default() };
+        let build = BuildCommand::default();
         let outcome = build.execute(configuration, color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);

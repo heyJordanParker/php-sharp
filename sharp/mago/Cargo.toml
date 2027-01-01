@@ -319,6 +319,7 @@ mago-algebra = { workspace = true }
 mago-codex = { workspace = true }
 mago-guard = { workspace = true, features = ["serde"] }
 mago-objects = { workspace = true }
+bincode = { workspace = true }
 sharp = { workspace = true }
 mago-orchestrator = { workspace = true }
 mago-server = { workspace = true }

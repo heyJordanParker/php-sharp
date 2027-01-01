@@ -1,0 +1,27 @@
+package shop{n}
+
+type Stock struct {
+	levels map[string]int
+}
+
+func NewStock() *Stock {
+	return &Stock{levels: map[string]int{}}
+}
+
+func (s *Stock) Put(sku string, quantity int) {
+	s.levels[sku] = s.Level(sku) + quantity
+}
+
+func (s *Stock) Level(sku string) int {
+	return s.levels[sku]
+}
+
+func (s *Stock) Take(sku string, quantity int) bool {
+	level := s.Level(sku)
+	if level < quantity {
+		return false
+	}
+	s.levels[sku] = level - quantity
+
+	return true
+}

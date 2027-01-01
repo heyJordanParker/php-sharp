@@ -1,0 +1,24 @@
+export function discount(cents: number, percent: number): number {
+  return Math.trunc((cents * percent) / 100);
+}
+
+export function tax(cents: number, rate: number): number {
+  if (cents <= 0) {
+    return 0;
+  }
+
+  return Math.trunc((cents * rate + 50) / 100);
+}
+
+export function shipping(count: number): number {
+  let cost = {n};
+  for (let step = 0; step < count; step++) {
+    if (step % 3 === 0) {
+      cost += 250;
+    } else {
+      cost += 100;
+    }
+  }
+
+  return cost;
+}

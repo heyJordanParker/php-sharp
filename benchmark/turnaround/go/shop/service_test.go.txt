@@ -1,0 +1,48 @@
+package shop{n}
+
+import (
+	"strings"
+	"testing"
+)
+
+func placed(t *testing.T, count int) *Order {
+	order, err := NewService("S").Place(count)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return order
+}
+
+func TestPlacesAPaidOrder(t *testing.T) {
+	order := placed(t, 3)
+
+	if order.Status != Paid || order.Number != "S-3" || order.Count() != 3 {
+		t.Fatalf("got %v", order)
+	}
+}
+
+func TestReportsEachLine(t *testing.T) {
+	report := NewReport(placed(t, 2))
+
+	if report.Title() != "Order S-2 (Paid)" || !strings.Contains(report.Text(), "2. sku2 x2") {
+		t.Fatalf("got %s", report.Text())
+	}
+}
+
+func TestTakesOnlyWhatIsInStock(t *testing.T) {
+	stock := NewStock()
+	stock.Put("pen", 2)
+
+	if stock.Take("pen", 3) || !stock.Take("pen", 2) || stock.Level("pen") != 0 {
+		t.Fatalf("got %d", stock.Level("pen"))
+	}
+}
+
+func TestRunsTheWholeShop(t *testing.T) {
+	text, err := NewService("S").Run(2)
+
+	if err != nil || !strings.HasPrefix(text, "4: Order S-2 (Paid)\n1. sku1 x1") {
+		t.Fatalf("got %s", text)
+	}
+}

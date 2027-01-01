@@ -111,6 +111,12 @@ impl Translation {
         &self.asked
     }
 
+    /// Whether its file states a law to prove, of its own or as a closed test.
+    #[must_use]
+    pub fn states_laws(&self) -> bool {
+        !self.laws.is_empty()
+    }
+
     /// Names each file the translation names as `moved` gives it, a file it gives none for as it was: a standard library
     /// file's translation, written where the library's package is the workspace, moves to where a project installs the
     /// package.

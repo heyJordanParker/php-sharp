@@ -91,6 +91,7 @@ use crate::metadata::flags::MetadataFlags;
 use crate::metadata::function_like::FunctionLikeKind;
 use crate::metadata::function_like::FunctionLikeMetadata;
 use crate::metadata::module::NamespaceImportMetadata;
+use crate::metadata::shared::Shared;
 use crate::metadata::ttype::TypeMetadata;
 use crate::misc::GenericParent;
 use crate::scanner::attribute::scan_attribute_lists;
@@ -1001,7 +1002,7 @@ impl<'ctx, 'arena> MutWalker<'arena, 'arena, Context<'ctx, 'arena>> for Scanner 
                 constant_metadata.flags |= MetadataFlags::POLYFILL;
             }
             let constant_name = constant_metadata.name;
-            self.codebase.constants.entry(constant_name).or_insert(constant_metadata);
+            self.codebase.constants.entry(constant_name).or_insert_with(|| Shared::new(constant_metadata));
         }
     }
 
@@ -1055,7 +1056,7 @@ impl<'ctx, 'arena> MutWalker<'arena, 'arena, Context<'ctx, 'arena>> for Scanner 
             constant_metadata.flags |= MetadataFlags::POLYFILL;
         }
 
-        self.codebase.constants.entry(constant_metadata.name).or_insert(constant_metadata);
+        self.codebase.constants.entry(constant_metadata.name).or_insert_with(|| Shared::new(constant_metadata));
     }
 
     #[inline]

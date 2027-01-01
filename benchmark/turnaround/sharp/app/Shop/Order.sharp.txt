@@ -1,0 +1,38 @@
+namespace App.Shop{n};
+
+public class Order
+{
+    private List<OrderLine> lines = [];
+
+    public Status status { get; private set; } = Status.Draft;
+
+    public Order(
+        public string number { get; },
+    ) {}
+
+    public void add(Item item)
+    {
+        this.lines.add(new OrderLine { position: this.lines.count() + 1, item: item });
+    }
+
+    public void pay()
+    {
+        if (this.lines.isEmpty()) {
+            throw new InvalidOperationException("An order with no line can't be paid.");
+        }
+        this.status = Status.Paid;
+    }
+
+    public int count() => this.lines.count();
+
+    public int subtotal() => this.lines.sumOf(line => line.amount());
+
+    public int total()
+    {
+        const subtotal = this.subtotal();
+
+        return subtotal + Pricing.tax(subtotal, 20) + Pricing.shipping(this.count());
+    }
+
+    internal List<string> texts() => this.lines.map(line => line.text());
+}

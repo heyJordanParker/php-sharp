@@ -1,0 +1,21 @@
+package shop{n}
+
+import "fmt"
+
+type OrderLine struct {
+	Position int
+	Item     Item
+}
+
+func (l OrderLine) Amount() int {
+	total := l.Item.Total()
+	if l.Item.IsBulk() {
+		return total - Discount(total, 5)
+	}
+
+	return total
+}
+
+func (l OrderLine) Text() string {
+	return fmt.Sprintf("%d. %s x%d = %d", l.Position, l.Item.Sku, l.Item.Quantity, l.Amount())
+}

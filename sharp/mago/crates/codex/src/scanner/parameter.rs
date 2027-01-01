@@ -11,6 +11,7 @@ use mago_word::word;
 use crate::metadata::constant::ConstantMetadata;
 use crate::metadata::flags::MetadataFlags;
 use crate::metadata::parameter::FunctionLikeParameterMetadata;
+use crate::metadata::shared::Shared;
 use crate::metadata::ttype::TypeMetadata;
 use crate::misc::VariableIdentifier;
 use crate::scanner::Context;
@@ -41,7 +42,7 @@ pub fn scan_function_like_parameter_with_constants<'arena>(
     type_context: &TypeResolutionContext,
     context: &Context<'_, 'arena>,
     scope: &NamespaceScope,
-    constants: Option<&WordMap<ConstantMetadata>>,
+    constants: Option<&WordMap<Shared<ConstantMetadata>>>,
 ) -> Option<FunctionLikeParameterMetadata> {
     let verdict = evaluate_version_attributes(&parameter.attribute_lists, context, context.php_version);
     if !verdict.is_available(context.php_version) {

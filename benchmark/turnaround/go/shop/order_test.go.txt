@@ -1,0 +1,39 @@
+package shop{n}
+
+import "testing"
+
+func TestAddsEachLine(t *testing.T) {
+	order := NewOrder("A")
+	order.Add(Item{Sku: "pen", Cents: 150, Quantity: 2})
+	order.Add(Item{Sku: "ink", Cents: 900, Quantity: 1})
+
+	if order.Count() != 2 || order.Subtotal() != 1200 {
+		t.Fatalf("got %d lines and %d", order.Count(), order.Subtotal())
+	}
+}
+
+func TestAddsTaxAndShipping(t *testing.T) {
+	order := NewOrder("B")
+	order.Add(Item{Sku: "pen", Cents: 1000, Quantity: 1})
+
+	if order.Total() != 1000+200+Shipping(1) {
+		t.Fatalf("got %d", order.Total())
+	}
+}
+
+func TestRefusesToPayAnEmptyOrder(t *testing.T) {
+	order := NewOrder("C")
+	err := order.Pay()
+
+	if err == nil || err.Error() != "An order with no line can't be paid." || order.Status != Draft {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestDiscountsAnItem(t *testing.T) {
+	item := Item{Sku: "pen", Cents: 200, Quantity: 3}
+
+	if item.Discounted(10).Total() != 540 || item.Total() != 600 {
+		t.Fatalf("got %d and %d", item.Discounted(10).Total(), item.Total())
+	}
+}

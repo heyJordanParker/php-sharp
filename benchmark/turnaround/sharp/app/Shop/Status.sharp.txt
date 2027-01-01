@@ -1,0 +1,20 @@
+namespace App.Shop{n};
+
+public enum Status
+{
+    case Draft;
+    case Paid;
+    case Shipped;
+
+    internal int weight() => match (this) {
+        Status.Draft => 1,
+        Status.Paid => 2,
+        Status.Shipped => 3 + {n},
+    };
+
+    internal string label() => match (this) {
+        Status.Draft => "Draft",
+        Status.Paid => "Paid",
+        Status.Shipped => "Shipped",
+    };
+}

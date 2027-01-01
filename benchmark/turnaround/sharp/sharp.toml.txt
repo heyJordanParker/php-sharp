@@ -1,0 +1,6 @@
+[workspace]
+name = "bench/shops"
+version = "0.1.0"
+namespace = "App"
+
+[dependencies]

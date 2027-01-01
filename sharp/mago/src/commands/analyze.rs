@@ -43,7 +43,6 @@ use clap::ColorChoice;
 use clap::Parser;
 
 use mago_analyzer::code::IssueCode;
-use mago_analyzer::reach::walk_tests;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferences;
 use mago_database::Database;
@@ -66,7 +65,6 @@ use mago_prelude::Prelude;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
-use mago_reporting::ReportingFormat;
 use mago_server::Server;
 use mago_server::Settings as ServerSettings;
 use mago_sharp_lean::Lean;
@@ -75,6 +73,7 @@ use mago_word::Word;
 use mago_word::word;
 
 use crate::commands::args::reporting::ReportingArgs;
+use crate::commands::compile::Built;
 use crate::commands::compile::Loaded;
 use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::compile_with_hosts;
@@ -91,6 +90,7 @@ use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::extensions::start_external_analyzer;
+use crate::service::NO_ISSUES;
 use crate::utils::create_orchestrator;
 use crate::utils::git;
 
@@ -182,9 +182,9 @@ pub struct AnalyzeCommand {
     #[clap(flatten)]
     pub reporting: ReportingArgs,
 
-    /// Hands each test's hash to the `sharp test` that runs after.
+    /// Ends at once with the last whole build, when nothing that build read changed since, which `build` sets.
     #[arg(skip)]
-    pub hashes_tests: bool,
+    pub stands_for_last: bool,
 }
 
 impl AnalyzeCommand {
@@ -308,7 +308,7 @@ impl AnalyzeCommand {
         // beside the compile, and the run reports that analysis as the hosts take it over. A run on named files, staged
         // files or standard input compiles only the hosts' folder.
         let mut compile_summary = None;
-        let mut marker = None;
+        let mut record = None;
         let (external_analyzer, compiled, loaded) = if scope.is_some() || self.stdin_input {
             let extension_hosts = compile_for_hosts(&configuration)?.0;
             let external_analyzer = start_external_analyzer(
@@ -321,22 +321,8 @@ impl AnalyzeCommand {
             (external_analyzer, None, Loaded::Nothing)
         } else {
             let analysis = !self.no_stubs;
-            let (external_analyzer, outcome, loaded, kept) = compile_with_hosts(
-                &configuration,
-                color_choice,
-                analysis,
-                self.keeps_hosts_run,
-                self.hashes_tests && self.reporting.reporting_format == ReportingFormat::default(),
-            )?;
-            marker = kept;
-            if let Loaded::Tests(tests) = loaded {
-                let mut stands = CommandOutcome::from(ExitCode::SUCCESS);
-                stands.summary = Some(outcome.summary().to_owned());
-                stands.carries.tests = Some(tests);
-                stands.carries.stands = true;
-
-                return Ok(stands);
-            }
+            let (external_analyzer, outcome, loaded) =
+                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
             // A fix pass goes on without a host that failed, so the fix of what made it fail still runs.
             if let Some(host) = outcome.failed_host().filter(|_| self.reporting.fix) {
                 return Err(Error::FailedExtensionHost(host.to_owned()));
@@ -350,6 +336,19 @@ impl AnalyzeCommand {
             }
             if outcome.refused() {
                 return outcome.print_refusal(&configuration.source.workspace, &configuration, color_choice);
+            }
+            record = outcome.record();
+            // Nothing a whole build read changed since the last one, which found no issue.
+            if self.stands_for_last
+                && matches!(loaded, Loaded::Unchanged(_))
+                && external_analyzer.is_none()
+                && let Some(built) = record.and_then(|record| Built::read(&configuration, record))
+            {
+                let mut unchanged = CommandOutcome::from(ExitCode::SUCCESS);
+                unchanged.summary = Some(outcome.summary().to_owned());
+                unchanged.carries.built = Some(built);
+
+                return Ok(unchanged);
             }
             compile_summary = Some(outcome.summary().to_owned());
             (external_analyzer, Some(outcome.into_parts()), loaded)
@@ -519,7 +518,7 @@ impl AnalyzeCommand {
         };
         issues.extend(refused);
         // A test refused for what it reaches is found by walking every test, which also hashes each.
-        let walked = walk_tests(server.codebase(), server.symbol_references());
+        let walked = server.walked_tests().clone();
         issues.extend(walked.refusals);
         issues.extend(failed_host);
         // The runner runs the tests that a PHP# file of the project's test folders declares.
@@ -540,7 +539,6 @@ impl AnalyzeCommand {
         if let Some(scope) = &scope {
             issues = fixes_only_in(scope, database, issues);
         }
-        let runs_again = !issues.is_empty();
 
         let processor = self.reporting.get_processor(
             color_choice,
@@ -549,6 +547,7 @@ impl AnalyzeCommand {
             &configuration.source.workspace,
         );
 
+        let found_none = issues.is_empty().then(|| NO_ISSUES.to_owned());
         let (mut exit_code, mut changed_file_ids) = processor.process_issues(&orchestrator, database, issues)?;
         for file in awaited_files {
             if !changed_file_ids.contains(&file) {
@@ -562,8 +561,6 @@ impl AnalyzeCommand {
         }
         let mut outcome = CommandOutcome::with_changes(exit_code, database, changed_file_ids.iter().copied())?;
         outcome.summary = compile_summary.filter(|_| exit_code == ExitCode::SUCCESS);
-        outcome.runs_again = runs_again;
-        outcome.carries.marker = marker;
         report.end();
 
         if self.staged && !changed_file_ids.is_empty() {
@@ -575,8 +572,10 @@ impl AnalyzeCommand {
             outcome.carries.files =
                 compiled.is_some().then(|| server.database().files().filter(|file| file.path.is_some()).collect());
         }
-        if self.hashes_tests && exit_code == ExitCode::SUCCESS {
+        if exit_code == ExitCode::SUCCESS {
             outcome.carries.tests = Some(tests);
+            outcome.carries.found_none = found_none;
+            outcome.carries.record = record;
         }
         if self.keeps_server
             && exit_code == ExitCode::SUCCESS
@@ -645,7 +644,7 @@ impl SavedIssues {
     fn of(server: &mut Server, name: &str) -> Self {
         let written = FileId::new(name.as_bytes());
         let mut issues = server.kept_issues();
-        issues.extend(walk_tests(server.codebase(), server.symbol_references()).refusals);
+        issues.extend(server.walked_tests().refusals.iter().cloned());
 
         Self { written, elsewhere: issues.iter().map(Self::named).collect() }
     }

@@ -197,6 +197,7 @@ pub(crate) fn record_behaviors(
             .collect();
         artifacts.effect_summaries.push(EffectSummary {
             body: Body::Accessor(class.name, property, word(accessor)),
+            file: context.source_file.id,
             member,
             effects: Vec::new(),
             attribute_reads: Vec::new(),
@@ -234,6 +235,7 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
     // A `parse` builds its object and has no effect, as a constructor has none, spec section 29.
     let summary = |body, member: &[u8]| EffectSummary {
         body,
+        file: context.source_file.id,
         member: word(member),
         effects: Vec::new(),
         attribute_reads: Vec::new(),
@@ -488,6 +490,7 @@ fn summarize<'ast, 'arena>(
     let scope = Arc::clone(&context.scope);
     let empty_summary = || EffectSummary {
         body,
+        file: context.source_file.id,
         member,
         effects: Vec::new(),
         attribute_reads: Vec::new(),
