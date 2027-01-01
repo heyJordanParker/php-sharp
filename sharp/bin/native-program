@@ -5117,6 +5117,10 @@ public class Commands
 
     public void main()
     {
+        // An index gives the byte there as a `string`, and counts from the end where it is below 0.
+        string record = "abc";
+        int last = -1;
+        this.console.writeLine(`${record[0]}${record[2]}${record[last]}${record[1]}`);
         for (const text of ["<a href='x'>Tom & \"Jerry\"</a>", "plain", "", "&amp; &copy; <b>bold</b>"]) {
             this.console.writeLine(Html.escape(text));
             this.console.writeLine(Html.unescape(text));
@@ -5149,6 +5153,7 @@ public class Commands
 SHARP
 "$sharp" debug native "$project/text-calls" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 diff <("$project/text-calls") <(cat <<'OUTPUT'
+accb
 &lt;a href=&#039;x&#039;&gt;Tom &amp; &quot;Jerry&quot;&lt;/a&gt;
 <a href='x'>Tom & "Jerry"</a>
 <a href='x'>Tom & "Jerry"</a>
