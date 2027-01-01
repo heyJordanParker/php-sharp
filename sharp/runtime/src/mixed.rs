@@ -14,6 +14,7 @@ use crate::classes::std_class;
 use crate::cycles::Each;
 use crate::names;
 use crate::number;
+use crate::numerals;
 use crate::resource::Resource;
 use crate::shared::Shared;
 use crate::value;
@@ -524,7 +525,7 @@ pub(crate) fn number_of(text: &[u8]) -> Option<Number> {
         return Some(Number::Int(value));
     }
 
-    written.parse().ok().map(Number::Float)
+    numerals::read(written).map(Number::Float)
 }
 
 /// zendi_smart_strcmp of two strings that are both numbers.

@@ -1,9 +1,8 @@
 //! ext/standard/type.c's `intval`, on a string, `is_numeric` and `strval`, with the casts of zend_operators.c they run.
 
-use std::io::Write;
-
 use crate::Scalar;
 use crate::Warn;
+use crate::numerals;
 
 /// PHP's `strval`.
 #[must_use]
@@ -48,7 +47,9 @@ impl Scalar<'_> {
             Scalar::Bool(value) => f64::from(u8::from(value)),
             Scalar::Int(value) => value as f64,
             Scalar::Float(value) => value,
-            Scalar::String(text) => numeric_prefix(text).map_or(0.0, |(number, _)| number.parse().unwrap_or(0.0)),
+            Scalar::String(text) => {
+                numeric_prefix(text).map_or(0.0, |(number, _)| numerals::read(number).unwrap_or(0.0))
+            }
         }
     }
 }
@@ -112,13 +113,9 @@ fn exact_digits(value: f64, precision: usize) -> Option<(u64, i32)> {
 /// and the decimal exponent.
 fn written_digits(value: f64, precision: Option<usize>, written: &mut [u8; 64]) -> (usize, usize, i32) {
     // Rust writes `d.ddde-7`, which is read back as its digits and the exponent.
-    let mut rest = &mut written[..];
-    let fits = match precision {
-        Some(precision) => write!(rest, "{:.*e}", precision - 1, value.abs()),
-        None => write!(rest, "{:e}", value.abs()),
-    };
-    debug_assert!(fits.is_ok(), "53 digits and an exponent fit");
-    let length = 64 - rest.len();
+    let digits = numerals::scientific(value, precision);
+    let length = digits.len().min(written.len());
+    written[..length].copy_from_slice(&digits.as_bytes()[..length]);
     // An exponent takes five bytes at most, so its `e` is found from the end.
     let e = written[..length].iter().rposition(|&byte| byte == b'e').unwrap_or(length);
     let negative = written.get(e + 1) == Some(&b'-');
@@ -248,9 +245,9 @@ fn leading_number(text: &[u8]) -> i64 {
         return whole;
     }
 
-    match number.parse::<f64>() {
+    match numerals::read(number) {
         // `as` gives the nearest int, as zend_dval_to_lval_cap does.
-        Ok(number) if number.is_finite() => number as i64,
+        Some(number) if number.is_finite() => number as i64,
         _ => 0,
     }
 }

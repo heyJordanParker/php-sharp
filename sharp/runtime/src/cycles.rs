@@ -17,13 +17,12 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use hashbrown::HashMap;
-use hashbrown::HashSet;
-
 use crate::clock::Instant;
+use crate::hashing::HashMap;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::parallel;
+use crate::sorted;
 use crate::value;
 use crate::value::Header;
 use crate::value::Key;
@@ -52,13 +51,15 @@ pub type Visit = unsafe extern "C" fn(object: NonNull<Header>, each: Each, conte
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Color {
+    /// One whose count went down, which a collection starts from.
+    Purple,
     Black,
     Gray,
     White,
 }
 
 thread_local! {
-    static ROOTS: RefCell<HashSet<NonNull<Header>>> = RefCell::new(HashSet::new());
+    static ROOTS: RefCell<HashMap<NonNull<Header>, Color>> = RefCell::new(HashMap::default());
     static COLLECTING: Cell<bool> = const { Cell::new(false) };
     static THRESHOLD: Cell<usize> = const { Cell::new(THRESHOLD_LEAST) };
     static DISABLED: Cell<bool> = const { Cell::new(false) };
@@ -66,7 +67,7 @@ thread_local! {
     static COLLECTED: Cell<i64> = const { Cell::new(0) };
     static SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     /// The paused bodies whose release runs a `finally`, each with when it paused and what closes it.
-    static PAUSED: RefCell<HashMap<NonNull<Header>, (u64, Close)>> = RefCell::new(HashMap::new());
+    static PAUSED: RefCell<HashMap<NonNull<Header>, (u64, Close)>> = RefCell::new(HashMap::default());
     static PAUSES: Cell<u64> = const { Cell::new(0) };
     /// What a `finally` threw as a body was closed, until the program's next statement throws it on.
     static PENDING: Cell<Option<Reference>> = const { Cell::new(None) };
@@ -104,7 +105,7 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
     // A thread that ends lets go of its arrays after its roots are gone.
     let Ok(roots) = ROOTS.try_with(|roots| {
         let mut roots = roots.borrow_mut();
-        roots.insert(object);
+        roots.insert(object, Color::Purple);
         header.buffer(true);
         // Other threads read the object while a `parallel()` runs, so it keeps its table then.
         if let Some(recorded) = value::recorded(header.table.get())
@@ -130,7 +131,7 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
 
 /// PHP's `gc_collect_cycles`: how many objects it freed.
 pub fn gc_collect_cycles() -> i64 {
-    if COLLECTING.get() || parallel::running() || ROOTS.with_borrow(HashSet::is_empty) {
+    if COLLECTING.get() || parallel::running() || ROOTS.with_borrow(HashMap::is_empty) {
         return 0;
     }
     COLLECTING.set(true);
@@ -178,7 +179,7 @@ pub fn gc_status() -> Array {
         Mixed::Int(COLLECTED.get()),
         Mixed::Int(THRESHOLD.get() as i64),
         Mixed::Int(16 * 1024),
-        Mixed::Int(ROOTS.with_borrow(HashSet::len) as i64),
+        Mixed::Int(ROOTS.with_borrow(HashMap::len) as i64),
         seconds(STARTED.with(Instant::elapsed)),
         seconds(SPENT.get()),
         seconds(Duration::ZERO),
@@ -196,13 +197,13 @@ pub fn gc_status() -> Array {
 
 /// Takes what this thread keeps to look at later, for the thread that waits on it.
 pub(crate) fn take_roots() -> Vec<usize> {
-    ROOTS.take().into_iter().map(|object| object.as_ptr().expose_provenance()).collect()
+    ROOTS.take().into_keys().map(|object| object.as_ptr().expose_provenance()).collect()
 }
 
 /// Keeps what `take_roots` took from another thread.
 pub(crate) fn keep_roots(roots: Vec<usize>) {
     let roots = roots.into_iter().filter_map(|object| NonNull::new(std::ptr::with_exposed_provenance_mut(object)));
-    ROOTS.with_borrow_mut(|kept| kept.extend(roots));
+    ROOTS.with_borrow_mut(|kept| kept.extend(roots.map(|root| (root, Color::Purple))));
 }
 
 /// Marks `object` and what it holds as app state, which the threads of an app share.
@@ -325,10 +326,10 @@ pub extern "C" fn sharp_paused_end() {
 /// # Safety
 ///
 /// Each of `roots` is a live object whose table can visit what it holds.
-unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usize> {
-    let mut colors: HashMap<NonNull<Header>, Color> = HashMap::new();
+unsafe fn collect(roots: &HashMap<NonNull<Header>, Color>, closes: bool) -> Option<usize> {
+    let mut colors: HashMap<NonNull<Header>, Color> = HashMap::default();
     let mut pending: Vec<NonNull<Header>> = Vec::new();
-    for &root in roots {
+    for &root in roots.keys() {
         // SAFETY: each root is live.
         let header = unsafe { root.as_ref() };
         header.buffer(false);
@@ -353,7 +354,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
         }
     }
 
-    pending.extend(roots.iter().filter(|root| colors.contains_key(*root)));
+    pending.extend(roots.keys().filter(|root| colors.contains_key(*root)));
     while let Some(object) = pending.pop() {
         if colors.get(&object) != Some(&Color::Gray) {
             continue;
@@ -376,7 +377,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
     // SAFETY: no object is freed yet.
     let mut generators: Vec<_> = garbage.iter().filter_map(|&object| unsafe { value::closing(object) }).collect();
     // PHP runs them in the order it numbered them.
-    generators.sort_by_key(Reference::number);
+    sorted::sort_by(&mut generators, Reference::number);
     if !generators.is_empty() {
         for &object in &garbage {
             // SAFETY: as above.
@@ -468,7 +469,7 @@ unsafe fn keep(objects: impl Iterator<Item = NonNull<Header>>) {
         for object in objects {
             // SAFETY: the caller's contract above.
             unsafe { object.as_ref() }.buffer(true);
-            roots.insert(object);
+            roots.insert(object, Color::Purple);
         }
     });
 }
@@ -604,7 +605,7 @@ mod tests {
     fn recorded_after(array: &Array) -> usize {
         drop(array.clone());
         drop(array.clone());
-        super::ROOTS.with_borrow(hashbrown::HashSet::len)
+        super::ROOTS.with_borrow(crate::hashing::HashMap::len)
     }
 
     #[test]
@@ -688,7 +689,7 @@ mod tests {
         });
         assert!(freed.join().is_ok(), "the other thread frees it");
 
-        assert_eq!(super::ROOTS.with_borrow(hashbrown::HashSet::len), 0, "a freed object is listed");
+        assert_eq!(super::ROOTS.with_borrow(crate::hashing::HashMap::len), 0, "a freed object is listed");
     }
 
     #[test]

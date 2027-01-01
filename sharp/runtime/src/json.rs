@@ -1,5 +1,7 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
+use crate::numerals;
+use crate::sorted;
 use crate::value::no_object_key;
 use std::borrow::Borrow;
 use std::cell::Cell;
@@ -255,7 +257,7 @@ impl Encoder {
     }
 
     fn canonical_object(&mut self, mut fields: Vec<(Vec<u8>, Mixed)>) {
-        fields.sort_by_cached_key(|(key, _)| String::from_utf8_lossy(key).encode_utf16().collect::<Vec<u16>>());
+        sorted::sort_by(&mut fields, |(key, _)| String::from_utf8_lossy(key).encode_utf16().collect::<Vec<u16>>());
         self.out.push(b'{');
         for (position, (key, held)) in fields.iter().enumerate() {
             if position > 0 {
@@ -288,7 +290,7 @@ impl Encoder {
 
             return;
         }
-        let scientific = format!("{:e}", float.abs());
+        let scientific = numerals::scientific(float, None);
         let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
         let digits: String = mantissa.chars().filter(|&digit| digit != '.').collect();
         let count = i32::try_from(digits.len()).unwrap_or(i32::MAX);
@@ -754,10 +756,8 @@ impl Encoder {
 
             return Err(JsonError::InfOrNan);
         }
-        // In this range the shortest digits are the plain decimal PHP writes.
-        if (1e-4..1e15).contains(&float.abs()) {
-            let mut buffer = zmij::Buffer::new();
-            let written = buffer.format_finite(float).as_bytes();
+        let mut room = numerals::Room::new();
+        if let Some(written) = numerals::plain(float, &mut room) {
             let kept = if self.flags & PRESERVE_ZERO_FRACTION == 0 {
                 written.strip_suffix(b".0").unwrap_or(written)
             } else {
@@ -1184,7 +1184,7 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
             return Ok(Mixed::Int(int));
         }
 
-        written.parse().map(Mixed::Float).map_err(|_| JsonError::Syntax)
+        numerals::read(written).map(Mixed::Float).ok_or(JsonError::Syntax)
     }
 
     /// The bytes of the string that starts at `at`.

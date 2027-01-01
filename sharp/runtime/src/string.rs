@@ -1027,8 +1027,8 @@ pub fn crc32(text: &[u8]) -> i64 {
     i64::from(crc_fast::checksum(crc_fast::CrcAlgorithm::Crc32IsoHdlc, text) as u32)
 }
 
-/// From this length, folding with carry-less multiplication is faster than tables.
-const CRC_FOLDED: usize = 64;
+/// From this length, folding with carry-less multiplication is faster than tables, which a page's code never holds.
+const CRC_FOLDED: usize = if cfg!(target_arch = "wasm32") { 0 } else { 64 };
 
 /// What each byte adds to a CRC-32 from each place of a group of 8.
 static CRC_TABLES: [[u32; 256]; 8] = {

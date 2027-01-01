@@ -26,6 +26,7 @@ pub mod destructors;
 pub mod format;
 pub mod handlers;
 pub mod handles;
+pub mod hashing;
 pub mod html;
 #[path = "../../src/json.rs"]
 pub mod json;
@@ -40,6 +41,7 @@ pub mod mixed;
 pub mod names;
 #[path = "../../src/number.rs"]
 pub mod number;
+pub mod numerals;
 pub mod outside;
 #[path = "../../src/pack.rs"]
 pub mod pack;
@@ -54,6 +56,7 @@ pub mod record;
 pub mod resource;
 pub mod script;
 pub mod shared;
+pub mod sorted;
 #[path = "../../src/string.rs"]
 pub mod string;
 #[path = "../../src/throw.rs"]

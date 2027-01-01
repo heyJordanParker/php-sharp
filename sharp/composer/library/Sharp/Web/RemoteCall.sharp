@@ -1,7 +1,6 @@
 namespace Sharp.Web;
 
 import Sharp.Encoding.Json;
-import Sharp.Encoding.JsonValue;
 import Sharp.Internal;
 
 extern Internal.pageFetch uses any;
@@ -16,7 +15,7 @@ public static class RemoteCall
 
     public static T given<T>(string given, int place)
     {
-        const values = Json.parse<JsonValue>(given).ok()?.value as List<Any?> ?? [];
+        const values = Json.parse<List<Any?>>(given).ok() ?? [];
         if (place >= values.count()) {
             throw new ArgumentException("The call gives too few values.");
         }
@@ -39,5 +38,6 @@ public static class RemoteCall
         return answer;
     }
 
-    public static T read<T>(string answer) => Json.parse<T>(answer).unwrap();
+    public static T read<T>(string answer) =>
+        Json.parse<T>(answer).ok() ?? throw new IOException("The server answers as another build. Load the page again.");
 }

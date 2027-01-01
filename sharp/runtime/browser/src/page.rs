@@ -12,8 +12,7 @@ use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 
-use hashbrown::HashMap;
-
+use crate::hashing::HashMap;
 use crate::mixed::Mixed;
 use crate::names::Words;
 use crate::throw;
@@ -86,7 +85,7 @@ struct Rows {
     /// The place in `before` of the row that comes next where nothing moved.
     next: usize,
     /// The place of each row left in `before`, once one wasn't the next.
-    places: HashMap<RowKey, u32, foldhash::fast::FixedState>,
+    places: HashMap<RowKey, u32>,
     found: bool,
     left: usize,
 }
@@ -486,7 +485,7 @@ pub extern "C" fn sharp_page_rows(at: i64, cell: i64, node: i64) -> i64 {
             rows: Vec::new(),
             before: Vec::new(),
             next: 0,
-            places: HashMap::with_hasher(foldhash::fast::FixedState::default()),
+            places: HashMap::default(),
             found: false,
             left: 0,
         }));
@@ -868,8 +867,8 @@ struct Answer {
 }
 
 thread_local! {
-    static ANSWERS: RefCell<HashMap<u32, Answer, foldhash::fast::FixedState>> =
-        const { RefCell::new(HashMap::with_hasher(foldhash::fast::FixedState::with_seed(0))) };
+    /// The answers no call took yet, each with the number of its call.
+    static ANSWERS: RefCell<Vec<(u32, Answer)>> = const { RefCell::new(Vec::new()) };
     static CALLS: Kept<u32> = const { Kept::new(0) };
 }
 
@@ -893,24 +892,30 @@ pub extern "C" fn sharp_page_fetch(address: ManuallyDrop<Text>, given: ManuallyD
 pub unsafe extern "C" fn sharp_page_answered(number: u32, status: u32, text: *mut u8, length: usize) {
     // SAFETY: the caller's contract above.
     let text = Text::new(unsafe { Vec::from_raw_parts(text, length, length) });
-    ANSWERS.with_borrow_mut(|answers| answers.insert(number, Answer { status: status.into(), text }));
+    ANSWERS.with_borrow_mut(|answers| answers.push((number, Answer { status: status.into(), text })));
     sharp_page_turn();
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_fetched(number: i64) -> bool {
-    ANSWERS.with_borrow(|answers| answers.contains_key(&(number as u32)))
+    ANSWERS.with_borrow(|answers| answers.iter().any(|(held, _)| *held == number as u32))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_status(number: i64) -> i64 {
-    ANSWERS.with_borrow(|answers| answers.get(&(number as u32)).map_or(0, |answer| answer.status))
+    ANSWERS.with_borrow(|answers| {
+        answers.iter().find(|(held, _)| *held == number as u32).map_or(0, |(_, answer)| answer.status)
+    })
 }
 
 /// The text of the answer, which goes with it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_answer(number: i64) -> Text {
-    let answer = ANSWERS.with_borrow_mut(|answers| answers.remove(&(number as u32)));
+    let answer = ANSWERS.with_borrow_mut(|answers| {
+        let place = answers.iter().position(|(held, _)| *held == number as u32)?;
 
-    answer.map_or_else(|| Text::new(Vec::new()), |answer| answer.text)
+        Some(answers.swap_remove(place).1.text)
+    });
+
+    answer.unwrap_or_else(|| Text::new(Vec::new()))
 }

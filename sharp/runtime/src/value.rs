@@ -30,6 +30,7 @@ use crate::cycles::Each;
 use crate::cycles::Visit;
 use crate::cycles::sharp_cycle_forget;
 use crate::cycles::sharp_cycle_root;
+use crate::hashing;
 use crate::json::Described;
 use crate::layout::Layout;
 use crate::mixed::ARRAYS;
@@ -592,7 +593,7 @@ impl Drop for Reference {
 }
 
 /// What hashes a `string` key, seeded once for the process.
-static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
+static TEXT_HASHER: LazyLock<hashing::State> = LazyLock::new(hashing::State::default);
 
 const UTF8_VALID: u64 = 1 << 55;
 const UTF8_INVALID: u64 = 1 << 56;

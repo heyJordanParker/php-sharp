@@ -4,6 +4,7 @@ use crate::Scalar;
 use crate::ValueError;
 use crate::Warn;
 use crate::ctype::is_space;
+use crate::numerals;
 
 /// PHP's functions of one float that its C library answers.
 macro_rules! of_the_c_library {
@@ -230,7 +231,7 @@ fn round_checked(value: f64, places: i64, mode: RoundingMode) -> f64 {
     }
     let text = format!("{rounded:.6}e{}", places.saturating_neg());
 
-    text.parse::<f64>().ok().filter(|parsed| parsed.is_finite()).unwrap_or(value)
+    numerals::read(&text).filter(|parsed| parsed.is_finite()).unwrap_or(value)
 }
 
 /// The powers of ten a float holds exactly.

@@ -12,7 +12,5 @@ crate-type = ["staticlib"]
 
 [dependencies]
 hashbrown = { workspace = true }
-foldhash = { workspace = true }
 itoa = { workspace = true }
 memchr = { workspace = true }
-zmij = { workspace = true }

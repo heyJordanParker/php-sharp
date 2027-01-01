@@ -295,6 +295,11 @@ export async function start(source, root = document, more = {}) {
       return held.length
     },
     read: (into) => view().set(held, into),
+    digits(value, precision) {
+      held = writer.encode(value.toExponential(precision ? precision - 1 : undefined).replace('+', ''))
+      return held.length
+    },
+    float: (at, length) => Number(decode(at, length)),
     regex(at, length, text, textLength, every) {
       try {
         const { match, names } = pattern(decode(at, length)), subject = decode(text, textLength)

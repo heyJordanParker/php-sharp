@@ -112,6 +112,14 @@ const MODULO: (Exception, &str) = (Exception::DivideByZero, "Modulo by zero");
 const SHIFT: (Exception, &str) = (Exception::Overflow, "Bit shift by negative number");
 const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a negative power");
 
+/// The file an exception of the site names. A page's reader gets a file of the standard library by its place there, and
+/// not by where the machine that built the page keeps it.
+fn shown_file(site: &mir::Site) -> &str {
+    let inside = site.file.rsplit_once("/library/").filter(|_| layouts::is_browser());
+
+    inside.map_or(&site.file, |(_, inside)| inside)
+}
+
 /// Writes `program` to `object`, an archive of the objects of its units, each optimized at `-O2`. The archive's
 /// `main` calls the program's and returns its exit code.
 ///
@@ -2450,7 +2458,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let fine = self.builder.build_is_null(thrown, "")?;
         self.builder.build_conditional_branch(fine, placed, placing)?;
         self.builder.position_at_end(placing);
-        let [path, length] = self.text(site.file.as_bytes());
+        let [path, length] = self.text(shown_file(site).as_bytes());
         let line = self.context.i64_type().const_int(u64::from(site.line), false);
         self.builder.build_call(function, &[thrown.into(), path, length, line.into()], "")?;
         self.builder.build_unconditional_branch(placed)?;
@@ -2625,7 +2633,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let Some(site) = self.called_at else {
             return Ok(());
         };
-        let file = self.literal(site.file.as_bytes());
+        let file = self.literal(shown_file(site).as_bytes());
         let line = self.context.i64_type().const_int(u64::from(site.line), false);
         let function = self.module.get_function("sharp_place_thrown").unwrap_or_else(|| {
             let taken = [thrown.get_type().into(), file.get_type().into(), line.get_type().into()];
@@ -3506,7 +3514,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn describe(&self, object: PointerValue<'context>, tag: u64, name: &[u8]) -> Result<(), Failure> {
         let integer = self.context.i64_type();
         let layout = self.exception.object;
-        let (file, line) = self.site.map_or(("", 0), |site| (site.file.as_str(), site.line));
+        let (file, line) = self.site.map_or(("", 0), |site| (shown_file(site), site.line));
         let slot = self.builder.build_struct_gep(layout, object, ExceptionLayout::KIND, "")?;
         self.builder.build_store(slot, integer.const_int(tag, false))?;
         self.write_text(object, ExceptionLayout::NAME, name)?;
