@@ -2405,16 +2405,20 @@ pub extern "C" fn sharp_int_padded(value: i64, width: i64) -> Text {
     Text::of(&written)
 }
 
-/// A number that is lower for the text that sorts first, or the same for two that start with the same eight bytes.
+/// A number that is lower for the text that sorts first by its eight bytes from `start` on, or the same for two with the
+/// same ones.
 #[unsafe(no_mangle)]
 #[expect(clippy::big_endian_bytes, reason = "the first byte decides before those after it")]
-pub extern "C" fn sharp_text_rank(text: ManuallyDrop<Text>) -> i64 {
-    let mut first = [0; 8];
-    for (to, from) in first.iter_mut().zip(text.iter()) {
-        *to = *from;
-    }
+pub extern "C" fn sharp_text_rank(text: ManuallyDrop<Text>, start: i64) -> i64 {
+    let rest = text.get(start as usize..).unwrap_or_default();
+    let eight = rest.first_chunk().copied().unwrap_or_else(|| {
+        let mut eight = [0; 8];
+        eight[..rest.len()].copy_from_slice(rest);
 
-    (u64::from_be_bytes(first) ^ (1 << 63)).cast_signed()
+        eight
+    });
+
+    (u64::from_be_bytes(eight) ^ (1 << 63)).cast_signed()
 }
 
 /// A number that is lower for the `float` that sorts first.

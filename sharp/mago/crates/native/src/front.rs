@@ -13955,18 +13955,18 @@ impl<'program, 'check> Front<'program, 'check> {
                 };
                 let [left, right] = [0, 1].map(|local| mir::Expression::Local(mir::Local(local)));
                 if let Some(Concrete::Tuple(elements)) = key.as_ref().filter(|_| name.starts_with(b"sortedBy"))
-                    && let ranks = ordering::ranks_of(elements)
-                    && ranks > 0
+                    && let ranked = ordering::ranked_of(elements)
+                    && ranked > 0
                 {
                     let held = tuple_type(elements.iter().map(Concrete::kind).collect());
                     let kind = function_type((vec![element], Some(held)));
-                    // The number of a text says only how it starts.
-                    let exact = ranks - usize::from(elements[ranks - 1].kind() == Type::Text);
+                    // The numbers of a text say only how it starts.
+                    let exact = ranked - usize::from(elements[ranked - 1].kind() == Type::Text);
                     if let Some(order) = body.tables.tuple_order(elements, exact, &operator) {
                         values.push(self.expression_as(body, argument, Some(kind))?);
                         let order = (exact < elements.len()).then_some(order);
                         let descending = name == b"sortedByDescending";
-                        let sort = body.tables.sort_by_ranks(element, kind, (elements, ranks, order), descending);
+                        let sort = body.tables.sort_by_ranks(element, kind, (elements, ranked, order), descending);
 
                         return Ok(mir::Expression::Call(sort, values));
                     }

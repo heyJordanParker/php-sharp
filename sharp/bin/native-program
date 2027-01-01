@@ -9642,6 +9642,41 @@ public class Commands
                     (a, b) => a.points != b.points ? a.points <=> b.points : (a.rank ?? -1) <=> (b.rank ?? -1),
                 ),
             );
+            this.same(
+                "weight, points in one choice",
+                players.sortedWith((a, b) => a.weight != b.weight ? a.weight <=> b.weight : b.points <=> a.points),
+                this.slow(
+                    players,
+                    (a, b) => a.weight < b.weight ? -1 : a.weight > b.weight ? 1 : b.points <=> a.points,
+                ),
+            );
+            this.same(
+                "name, then points from a local",
+                players.sortedWith((a, b) => {
+                    const ranks = (a.rank ?? 9) <=> (b.rank ?? 9);
+                    const points = b.points <=> a.points;
+
+                    return points == 0 ? ranks : points;
+                }),
+                this.slow(
+                    players,
+                    (a, b) => a.points != b.points ? b.points <=> a.points : (a.rank ?? 9) <=> (b.rank ?? 9),
+                ),
+            );
+            this.same(
+                "points, name from a local",
+                players.sortedWith((a, b) => {
+                    const points = a.points <=> b.points;
+
+                    return points != 0 ? points : a.name == b.name ? a.weight <=> b.weight : a.name <=> b.name;
+                }),
+                this.slow(
+                    players,
+                    (a, b) => a.points != b.points
+                        ? a.points <=> b.points
+                        : a.name != b.name ? a.name <=> b.name : a.weight <=> b.weight,
+                ),
+            );
             const spots = players.map(player => new Spot(player.points, player.name, player.weight));
             const byBoth = spots.sortedBy(spot => [-spot.y, spot.name]);
             const byName = spots.sortedWith((a, b) => {
@@ -9726,6 +9761,9 @@ by [weight, name] 0 true
 by [in, points] down 0 true
 by [team, rank, name] down 0 true
 by [rank, points] 0 true
+weight, points in one choice 0 true
+name, then points from a local 0 true
+points, name from a local 0 true
 spots 0 0 0
 points down, name 1 true
 team, weight, points 1 true
@@ -9734,6 +9772,9 @@ by [weight, name] 1 true
 by [in, points] down 1 true
 by [team, rank, name] down 1 true
 by [rank, points] 1 true
+weight, points in one choice 1 true
+name, then points from a local 1 true
+points, name from a local 1 true
 spots 1 1 0
 points down, name 2 true
 team, weight, points 2 true
@@ -9742,6 +9783,9 @@ by [weight, name] 2 true
 by [in, points] down 2 true
 by [team, rank, name] down 2 true
 by [rank, points] 2 true
+weight, points in one choice 2 true
+name, then points from a local 2 true
+points, name from a local 2 true
 spots 2 2 0
 points down, name 9 true
 team, weight, points 9 true
@@ -9750,6 +9794,9 @@ by [weight, name] 9 true
 by [in, points] down 9 true
 by [team, rank, name] down 9 true
 by [rank, points] 9 true
+weight, points in one choice 9 true
+name, then points from a local 9 true
+points, name from a local 9 true
 spots 9 9 0
 points down, name 300 true
 team, weight, points 300 true
@@ -9758,6 +9805,9 @@ by [weight, name] 300 true
 by [in, points] down 300 true
 by [team, rank, name] down 300 true
 by [rank, points] 300 true
+weight, points in one choice 300 true
+name, then points from a local 300 true
+points, name from a local 300 true
 spots 300 300 0
 points down, name 3000 true
 team, weight, points 3000 true
@@ -9766,6 +9816,9 @@ by [weight, name] 3000 true
 by [in, points] down 3000 true
 by [team, rank, name] down 3000 true
 by [rank, points] 3000 true
+weight, points in one choice 3000 true
+name, then points from a local 3000 true
+points, name from a local 3000 true
 spots 3000 3000 0
 9 3 3 7 1 5
 ,fig,pea,figs,pear,apple

@@ -97,13 +97,13 @@ impl Tables {
     }
 
     /// The function of a `sortedBy` whose keys are tuples of the elements, which takes the list and the function. The first
-    /// `ranks` elements of each key give a number each, by which the runtime sorts the places of the values. Only keys
+    /// `ranked` elements of each key give their numbers, by which the runtime sorts the places of the values. Only keys
     /// whose numbers are the same ask `order`, if the numbers don't say everything.
     pub(super) fn sort_by_ranks(
         &self,
         element: Type,
         kind: Type,
-        (elements, ranks, order): (&[Concrete], usize, Option<mir::FunctionId>),
+        (elements, ranked, order): (&[Concrete], usize, Option<mir::FunctionId>),
         descending: bool,
     ) -> mir::FunctionId {
         let kinds: Vec<Type> = elements.iter().map(Concrete::kind).collect();
@@ -124,10 +124,13 @@ impl Tables {
             mir::Statement::Set(value, mir::Expression::Index(read(list), read(index), element)),
             mir::Statement::Set(key, mir::Expression::Invoke(0, Some(held), vec![*read(function), *read(value)])),
         ];
-        for (at, element) in elements.iter().enumerate().take(ranks) {
+        let mut ranks = Vec::new();
+        for (at, element) in elements.iter().enumerate().take(ranked) {
             let held = mir::Expression::Field(read(key), class, at);
-            keying.push(mir::Statement::Append(mir::Place::Local(numbers), rank_of(held, element.kind(), descending)));
+            ranks.extend(ranks_of(held, element.kind(), descending));
         }
+        let width = ranks.len();
+        keying.extend(ranks.into_iter().map(|rank| mir::Statement::Append(mir::Place::Local(numbers), rank)));
         if order.is_some() {
             keying.push(mir::Statement::Append(mir::Place::Local(keys), *read(key)));
         }
@@ -138,7 +141,7 @@ impl Tables {
             mir::Statement::Set(numbers, mir::Expression::List(Type::Int.element(), Vec::new())),
             mir::Statement::Set(index, mir::Expression::Int(0)),
             each_index(list, index, keying),
-            placed(element, *read(list), mir::Expression::Ranked(ties, ranks, read(numbers), read(keys))),
+            placed(element, *read(list), mir::Expression::Ranked(ties, width, read(numbers), read(keys))),
         ];
 
         self.written("sortedBy", 2, locals, whole, body)
@@ -154,14 +157,11 @@ impl Tables {
         let asked = mir::Expression::Invoke(0, Some(Type::Int), vec![order.clone(), side(1), side(2)]);
         let locals = vec![whole, Type::Int, Type::Int];
         let ties = self.written("order", 3, locals, Type::Int, vec![mir::Statement::Return(Some(asked))]);
-        let width = keys.len();
         let value = mir::Expression::Index(read(list), read(index), element);
         let mut keying = vec![mir::Statement::Set(VALUE, value)];
-        keying.extend(
-            keys.into_iter().map(|key| {
-                mir::Statement::Append(mir::Place::Local(numbers), rank_of(key.of, key.kind, key.descending))
-            }),
-        );
+        let ranks = keys.into_iter().flat_map(|key| ranks_of(key.of, key.kind, key.descending));
+        keying.extend(ranks.map(|rank| mir::Statement::Append(mir::Place::Local(numbers), rank)));
+        let width = keying.len() - 1;
         let body = vec![
             mir::Statement::Set(numbers, mir::Expression::List(Type::Int.element(), Vec::new())),
             mir::Statement::Set(index, mir::Expression::Int(0)),
@@ -179,62 +179,102 @@ impl Tables {
         if !keeps_nothing(order) {
             return None;
         }
-        let body = self.body_of(order)?;
+        let body: Vec<mir::Statement> =
+            self.body_of(order)?.into_iter().filter(|statement| !is_mark(statement)).collect();
+        // One comparison alone has a sort of its own.
+        if let [mir::Statement::Return(Some(answer))] = body.as_slice()
+            && !matches!(bare(answer), mir::Expression::Conditional(..))
+        {
+            return None;
+        }
         let mut keys = Vec::new();
-        let mut statements = body.iter().filter(|statement| !is_mark(statement));
-        while let Some(statement) = statements.next() {
-            let (compared, sides) = match statement {
-                mir::Statement::If { condition, then, .. } => {
-                    let mut then = then.iter().filter(|statement| !is_mark(statement));
-                    let Some(mir::Statement::Return(Some(compared))) = then.next() else {
-                        break;
-                    };
-                    let mir::Expression::Binary(mir::Binary::NotEqual, _, left, right) = bare(condition) else {
-                        break;
-                    };
+        self.keys_in(&body, &mut keys);
 
-                    (compared, Some((left, right)))
-                }
-                mir::Statement::Set(held, compared) => {
-                    let Some(mir::Statement::If { condition, then, .. }) = statements.next() else {
-                        break;
-                    };
-                    let mut then = then.iter().filter(|statement| !is_mark(statement));
-                    let gives = matches!(then.next(), Some(mir::Statement::Return(Some(given)))
-                        if bare(given) == &mir::Expression::Local(*held));
-                    if !gives || !is_not_zero(condition, *held) {
-                        break;
-                    }
+        (!keys.is_empty()).then_some(keys)
+    }
 
-                    (compared, None)
-                }
-                mir::Statement::Return(Some(compared)) => (compared, None),
-                _ => break,
-            };
-            let Some(key) = self.compared_key(compared) else {
-                break;
-            };
-            if let Some((left, right)) = sides {
-                let same = |side: &mir::Expression, local| {
-                    let mut side = side.clone();
-                    let reads = reads_one(&side, local);
-                    read_value(&mut side);
-
-                    reads && side == key.of
-                };
-                if !(same(left, FIRST) && same(right, SECOND) || same(left, SECOND) && same(right, FIRST)) {
-                    break;
+    /// Adds the keys that the statements compare before anything else.
+    fn keys_in(&self, body: &[mir::Statement], keys: &mut Vec<Key>) {
+        match body {
+            [mir::Statement::If { condition, then, .. }, rest @ ..] => {
+                let then: Vec<&mir::Statement> = then.iter().filter(|statement| !is_mark(statement)).collect();
+                if let [mir::Statement::Return(Some(compared))] = then.as_slice()
+                    && self.adds_key(compared, Some(condition), keys)
+                {
+                    self.keys_in(rest, keys);
                 }
             }
-            let is_text = key.kind == Type::Text;
-            keys.push(key);
-            if is_text || matches!(statement, mir::Statement::Return(_)) {
-                break;
+            [mir::Statement::Set(held, compared), mir::Statement::If { condition, then, .. }, rest @ ..] => {
+                let then: Vec<&mir::Statement> = then.iter().filter(|statement| !is_mark(statement)).collect();
+                if let [mir::Statement::Return(Some(given))] = then.as_slice()
+                    && reads(given, *held)
+                    && asks_zero(condition, *held) == Some(false)
+                    && self.adds_key(compared, None, keys)
+                {
+                    self.keys_in(rest, keys);
+                }
+            }
+            [mir::Statement::Set(held, compared), mir::Statement::Return(Some(answer)), ..] => {
+                let mir::Expression::Conditional(condition, one, other) = bare(answer) else {
+                    return;
+                };
+                let (given, rest) = match asks_zero(condition, *held) {
+                    Some(true) => (other, one),
+                    Some(false) => (one, other),
+                    None => return,
+                };
+                if reads(given, *held) && self.adds_key(compared, None, keys) {
+                    self.keys_from(rest, keys);
+                }
+            }
+            [mir::Statement::Return(Some(answer)), ..] => self.keys_from(answer, keys),
+            _ => {}
+        }
+    }
+
+    /// Adds the keys that the answer compares before anything else.
+    fn keys_from(&self, answer: &mir::Expression, keys: &mut Vec<Key>) {
+        let mir::Expression::Conditional(condition, one, other) = bare(answer) else {
+            self.adds_key(answer, None, keys);
+
+            return;
+        };
+        let (compared, rest) = match bare(condition) {
+            mir::Expression::Binary(mir::Binary::NotEqual, ..) => (one, other),
+            mir::Expression::Binary(mir::Binary::Equal, ..) => (other, one),
+            _ => return,
+        };
+        if self.adds_key(compared, Some(condition), keys) {
+            self.keys_from(rest, keys);
+        }
+    }
+
+    /// Adds the key the comparison compares, where that is the one the condition asks about, and says whether another
+    /// one can follow.
+    fn adds_key(&self, compared: &mir::Expression, asked: Option<&mir::Expression>, keys: &mut Vec<Key>) -> bool {
+        let Some(key) = self.compared_key(compared) else {
+            return false;
+        };
+        if let Some(asked) = asked {
+            let mir::Expression::Binary(mir::Binary::NotEqual | mir::Binary::Equal, _, left, right) = bare(asked)
+            else {
+                return false;
+            };
+            let same = |side: &mir::Expression, local| {
+                let mut side = side.clone();
+                let reads = reads_one(&side, local);
+                read_value(&mut side);
+
+                reads && side == key.of
+            };
+            if !(same(left, FIRST) && same(right, SECOND) || same(left, SECOND) && same(right, FIRST)) {
+                return false;
             }
         }
+        let is_exact = key.kind != Type::Text;
+        keys.push(key);
 
-        // One comparison alone has a sort of its own.
-        (body.iter().filter(|statement| !is_mark(statement)).count() > 1 && !keys.is_empty()).then_some(keys)
+        is_exact
     }
 
     /// What `<=>` or the `compareTo` of a `string` compares of each of the two values.
@@ -336,13 +376,20 @@ fn keeps_nothing(expression: &mir::Expression) -> bool {
     }
 }
 
-/// Whether the condition is that the local is not 0.
-fn is_not_zero(condition: &mir::Expression, local: mir::Local) -> bool {
-    matches!(
-        bare(condition),
-        mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, left, right)
-            if bare(left) == &mir::Expression::Local(local) && bare(right) == &mir::Expression::Int(0)
-    )
+/// Whether the expression is the local.
+fn reads(expression: &mir::Expression, local: mir::Local) -> bool {
+    bare(expression) == &mir::Expression::Local(local)
+}
+
+/// Whether the condition is that the local is 0, or that it is not, or none for any other.
+fn asks_zero(condition: &mir::Expression, local: mir::Local) -> Option<bool> {
+    let mir::Expression::Binary(operator @ (mir::Binary::Equal | mir::Binary::NotEqual), Type::Int, left, right) =
+        bare(condition)
+    else {
+        return None;
+    };
+
+    (reads(left, local) && bare(right) == &mir::Expression::Int(0)).then_some(*operator == mir::Binary::Equal)
 }
 
 /// What the order compares, where that is the same of each of its two values.
@@ -359,20 +406,25 @@ fn key_between(left: mir::Expression, right: mir::Expression, kind: Type, subtra
     (one == other).then_some(Key { of: one, kind, descending, subtracts })
 }
 
-/// A number of the value, which is lower for the one that sorts first. Two texts that start the same have one number.
-fn rank_of(value: mir::Expression, kind: Type, descending: bool) -> mir::Expression {
-    let rank = match kind {
-        Type::Text => mir::Expression::Runtime("sharp_text_rank", Type::Int, vec![value]),
-        Type::Float => mir::Expression::Runtime("sharp_float_rank", Type::Int, vec![value]),
-        Type::Bool => mir::Expression::Conditional(
-            Box::new(value),
-            Box::new(mir::Expression::Int(1)),
-            Box::new(mir::Expression::Int(0)),
-        ),
-        _ => value,
-    };
+/// The numbers of the value, which are lower for the one that sorts first, each where those before it are the same. Two
+/// texts that start the same have the same.
+fn ranks_of(value: mir::Expression, kind: Type, descending: bool) -> Vec<mir::Expression> {
+    let of = |symbol, taken| mir::Expression::Runtime(symbol, Type::Int, taken);
+    let ranks = match kind {
+        Type::Text => {
+            [0, 8].map(|start| of("sharp_text_rank", vec![value.clone(), mir::Expression::Int(start)])).into()
+        }
+        Type::Float => vec![of("sharp_float_rank", vec![value])],
+        Type::Bool => {
+            let [one, zero] = [1, 0].map(|rank| Box::new(mir::Expression::Int(rank)));
 
-    if descending { mir::Expression::Unary(mir::Unary::BitwiseNot, Box::new(rank)) } else { rank }
+            vec![mir::Expression::Conditional(Box::new(value), one, zero)]
+        }
+        _ => vec![value],
+    };
+    let turned = |rank| mir::Expression::Unary(mir::Unary::BitwiseNot, Box::new(rank));
+
+    if descending { ranks.into_iter().map(turned).collect() } else { ranks }
 }
 
 /// The loop that runs the statements for each index of the list, which the local `index` starts at 0 for.
@@ -407,7 +459,7 @@ fn placed(element: Type, list: mir::Expression, places: mir::Expression) -> mir:
 
 /// How many of the first elements of a key have a number each that is lower for the one that sorts first. No element after
 /// a text counts, because two that start the same have one number.
-pub(super) fn ranks_of(elements: &[Concrete]) -> usize {
+pub(super) fn ranked_of(elements: &[Concrete]) -> usize {
     let exact = elements
         .iter()
         .take_while(|element| matches!(element, Concrete::Value(Type::Int | Type::Float | Type::Bool)))
