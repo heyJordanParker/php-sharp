@@ -369,7 +369,7 @@ return 0;
 
     let said = "Unsupported operand types: null + string;Unsupported operand types: int + string;Unsupported operand \
                 types: string + string;Unsupported operand types: string ** int;Cannot throw objects that do not implement Throwable;NULL\ndone0\n";
-    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
     assert_eq!(compiled(&program)?, said);
 
     Ok(())
