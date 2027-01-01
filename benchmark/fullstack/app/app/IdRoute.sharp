@@ -1,0 +1,8 @@
+namespace App;
+
+internal struct IdRoute
+{
+    public IdRoute(
+        internal int id { get; },
+    ) {}
+}

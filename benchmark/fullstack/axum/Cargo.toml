@@ -1,0 +1,20 @@
+[package]
+name = "fullstack-axum"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+askama = "0.16"
+axum = "0.8"
+mimalloc = { version = "0.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "sqlite", "macros"] }
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"

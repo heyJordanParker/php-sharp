@@ -1,0 +1,12 @@
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemSqliteDatabase;
+import Sharp.System.Environment;
+
+module
+{
+    singleton Database(Environment environment) = new SystemSqliteDatabase(environment.require("DATABASE"));
+    scoped Shop = Shop;
+    scoped ShopRoutes = ShopRoutes;
+}

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>@this.title</title></head>
+<body>
+<h1>@this.title</h1>
+<table>
+<tr><th>Id</th><th>Name</th><th>Description</th><th>Price</th><th>Stock</th></tr>
+@for (const product of this.products) {
+<tr><td>@product.id</td><td>@product.name</td><td>@product.description</td><td>@product.priceCents</td><td>@product.stock</td></tr>
+}
+</table>
+</body>
+</html>
+
+@code {
+    [Parameter] public string title { get; init; }
+    [Parameter] public List<Product> products { get; init; }
+}

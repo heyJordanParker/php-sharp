@@ -1,0 +1,13 @@
+namespace App;
+
+internal struct OrderView
+{
+    public OrderView(
+        internal int id { get; },
+        internal string customer { get; },
+        internal string email { get; },
+        internal int totalCents { get; },
+        internal string status { get; },
+        internal List<LineView> lines { get; },
+    ) {}
+}

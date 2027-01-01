@@ -1,0 +1,18 @@
+namespace App;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("customers")]
+internal class Customer
+{
+    [Key]
+    internal late int id {
+        get;
+        private set;
+    }
+
+    internal late string name { get; set; }
+
+    internal late string email { get; set; }
+}

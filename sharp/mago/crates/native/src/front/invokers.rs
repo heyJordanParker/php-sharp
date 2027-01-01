@@ -103,6 +103,108 @@ impl<'program> Front<'program, '_> {
         let tables = body.tables;
         let methods = listed(tables, instance)?;
         let (_, method) = methods.iter().find(|(_, method)| method.name == name && method.is_static())?;
+        let wanted = self.wanted_by(body, expression, awaited)?;
+        let made = self.invoker_of(tables, instance, method, &wanted, self.declared_here(tables).map(Vec::as_slice))?;
+        if let mir::Expression::Initialize(_, class, _) = &made {
+            self.defaulting(tables, instance, method, wanted, *class)?;
+        }
+
+        Some(made)
+    }
+
+    /// `object.name` read as a value: a function that calls the method `name` on what `object` gives as it is read, of
+    /// the type the read has, or none where it names no method of a class of the program.
+    pub(super) fn method_reference(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        object: &Expression<'program>,
+        name: &[u8],
+        awaited: bool,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let made = self.class_of(body, object).and_then(|instance| {
+            let receiver = Concrete::Object(instance.clone());
+
+            self.bound_method(body, expression, &instance, receiver, name, awaited)
+        });
+        let Some((class, place)) = made else {
+            return Ok(None);
+        };
+        let receiver = vec![(place, self.expression(body, object)?)];
+
+        Ok(Some(mir::Expression::Initialize(Box::new(mir::Expression::Allocate(class)), class, receiver)))
+    }
+
+    /// The class of the values of the method `name` of `instance`, and the place of the receiver in them.
+    fn bound_method(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'program>,
+        instance: &Instance,
+        receiver: Concrete,
+        name: &[u8],
+        awaited: bool,
+    ) -> Option<(mir::ClassId, usize)> {
+        let tables = body.tables;
+        if !instance.arguments.is_empty() {
+            return None;
+        }
+        let methods = listed(tables, instance)?;
+        let (_, method) = methods.iter().find(|(_, method)| method.name == name && !method.is_static())?;
+        let (_, declared) = declared_in(tables, instance, name)?;
+        if declared.yields || declared.when_used || !declared.type_parameters.is_empty() {
+            return None;
+        }
+        let mut wanted = self.wanted_by(body, expression, awaited)?;
+        wanted.parameters.insert(0, receiver);
+        let optional = if declared.variadic {
+            0
+        } else {
+            method.parameters.iter().rev().take_while(|held| held.default.is_some()).count()
+        };
+        let number = tables.number_function();
+        let class = tables.add_class(b"lambda", vec![Type::Object], Some(number));
+        let mut shorter = Vec::new();
+        for left_out in 0..=optional.min(wanted.parameters.len() - 1) {
+            if left_out > 0 {
+                wanted.parameters.pop();
+            }
+            let before = self.overriding(tables, instance, method, &wanted, &[])?;
+            let function = self.invoker_function(tables, instance, method, &wanted, &[], before)?;
+            let taken = &wanted.parameters[1..];
+            let held = mir::Expression::Local(mir::Local(0));
+            let mut values = vec![held.clone(), mir::Expression::Field(Box::new(held), class, 0)];
+            values.extend((1..=taken.len()).map(|local| mir::Expression::Local(mir::Local(local))));
+            let call = mir::Expression::Call(function, values);
+            let gives = wanted.returns.as_ref().map(Concrete::kind);
+            let written = mir::Function {
+                name: b"lambda".to_vec(),
+                parameters: taken.len() + 1,
+                locals: std::iter::once(Type::Object).chain(taken.iter().map(Concrete::kind)).collect(),
+                returns: gives,
+                asynchronous: false,
+                yields: None,
+                body: vec![match gives {
+                    Some(_) => mir::Statement::Return(Some(call)),
+                    None => mir::Statement::Evaluate(call),
+                }],
+            };
+            if left_out == 0 {
+                tables.write_function(number, written);
+            } else {
+                let number = tables.number_function();
+                tables.write_function(number, written);
+                shorter.push(number);
+            }
+        }
+        tables.answer_shorter(class, shorter);
+
+        Some((class, 0))
+    }
+
+    /// The function type `expression` has, whose value a place that reads an `Async` of it takes as one when `awaited`.
+    fn wanted_by(&self, body: &Body<'_>, expression: &Expression<'program>, awaited: bool) -> Option<Wanted> {
+        let tables = body.tables;
         let found = self.concrete(self.checked.types().expression_type(expression), body.arguments)?;
         // A method read where its value is an `Async` of it takes its response as one.
         let found = match found {
@@ -114,21 +216,15 @@ impl<'program> Front<'program, '_> {
         let Concrete::Function(returns, parameters, effects) = &found else {
             return None;
         };
-        let wanted = Wanted {
+
+        Some(Wanted {
             spreads: false,
             kind: found.kind(),
             returns: returns.as_deref().cloned(),
             parameters: parameters.clone(),
             effects: effects.clone(),
             text: dotted(&type_text(&tables.templates, &tables.interfaces, &found)?),
-        };
-
-        let made = self.invoker_of(tables, instance, method, &wanted, self.declared_here(tables).map(Vec::as_slice))?;
-        if let mir::Expression::Initialize(_, class, _) = &made {
-            self.defaulting(tables, instance, method, wanted, *class)?;
-        }
-
-        Some(made)
+        })
     }
 
     /// Gives `class`, the value of `method`, a function for each count of trailing arguments a call of it may leave

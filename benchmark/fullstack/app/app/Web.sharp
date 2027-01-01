@@ -1,0 +1,15 @@
+namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(
+        private ShopRoutes routes,
+    ) {}
+
+    public void main(HttpContext context)
+    {
+        this.routes.map(context);
+    }
+}

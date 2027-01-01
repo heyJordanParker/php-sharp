@@ -1,0 +1,137 @@
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.IsolationLevel;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.Routes;
+import Sharp.Random;
+
+internal class ShopRoutes
+{
+    public ShopRoutes(
+        private Shop shop,
+        private Database database,
+        private Random random,
+    ) {}
+
+    public void map(HttpContext context)
+    {
+        new Routes(context)
+            .get(Paths.json, (HttpContext c, HomeRoute route) => HttpResponse.json(new Message("Hello, World!")))
+            .get(Paths.product, this.product)
+            .get(Paths.queries, this.queries)
+            .get(Paths.order, this.order)
+            .post(Paths.orders, this.buy)
+            .get(Paths.catalog, this.catalog);
+    }
+
+    private async HttpResponse product(HttpContext context, IdRoute route)
+    {
+        const product = await this.shop.products.filter(product => product.id == route.id).firstOrNull();
+
+        return product == null ? HttpResponse.statusCode(404) : HttpResponse.json(product);
+    }
+
+    private async HttpResponse queries(HttpContext context, QueriesRoute route)
+    {
+        List<World> worlds = [];
+        for (let index = 0; index < route.queries; index++) {
+            const id = this.random.nextInt(1, 10_001);
+            worlds.add(await this.shop.worlds.filter(world => world.id == id).first());
+        }
+
+        return HttpResponse.json(worlds);
+    }
+
+    private async HttpResponse order(HttpContext context, IdRoute route)
+    {
+        const order =
+            await this
+                .shop
+                .orders
+                .filter(order => order.id == route.id)
+                .include(order => order.customer)
+                .firstOrNull();
+        if (order == null) {
+            return HttpResponse.statusCode(404);
+        }
+        const lines =
+            await this
+                .shop
+                .lines
+                .filter(line => line.orderId == route.id)
+                .include(line => line.product)
+                .sortedBy(line => line.id)
+                .toList();
+
+        return HttpResponse.json(
+            new OrderView(
+                order.id,
+                order.customer.name,
+                order.customer.email,
+                order.totalCents,
+                order.status,
+                lines.map(line => new LineView(line.product.name, line.quantity, line.priceCents)),
+            ),
+        );
+    }
+
+    private async HttpResponse buy(HttpContext context, NewOrder asked)
+    {
+        // Each order takes its products in one order, so two never wait for each other.
+        const lines = asked.lines.sortedBy(line => line.productId);
+        const created =
+            await this.database.transaction(() => this.place(
+                asked.customerId,
+                lines,
+            ), isolation: IsolationLevel.ReadCommitted);
+
+        return HttpResponse.json(created, 201);
+    }
+
+    private async Created place(int customerId, List<NewLine> lines)
+    {
+        List<int> prices = [];
+        int totalCents = 0;
+        for (const line of lines) {
+            const price =
+                await this.database.scalar("UPDATE products SET stock = stock - ? WHERE id = ? RETURNING price_cents", [
+                    line.quantity,
+                    line.productId,
+                ]) as int ?? 0;
+            prices.add(price);
+            totalCents += price * line.quantity;
+        }
+        const id =
+            await this.database.scalar("INSERT INTO orders (customer_id, total_cents, status) VALUES (?, ?, ?) RETURNING id", [
+                customerId,
+                totalCents,
+                "new",
+            ]) as int ?? 0;
+        for (let index = 0; index < lines.count(); index++) {
+            await this.database.execute("INSERT INTO order_lines (order_id, product_id, quantity, price_cents) VALUES (?, ?, ?, ?)", [
+                id,
+                lines[index].productId,
+                lines[index].quantity,
+                prices[index],
+            ]);
+        }
+
+        return new Created(id, totalCents);
+    }
+
+    private async HttpResponse catalog(HttpContext context, CatalogRoute route)
+    {
+        const products =
+            await this
+                .shop
+                .products
+                .filter(product => product.id > route.after)
+                .sortedBy(product => product.id)
+                .take(50)
+                .toList();
+
+        return HttpResponse.html(new CatalogPage("Catalog", products));
+    }
+}

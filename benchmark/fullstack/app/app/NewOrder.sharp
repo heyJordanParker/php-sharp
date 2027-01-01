@@ -1,0 +1,9 @@
+namespace App;
+
+internal struct NewOrder
+{
+    public NewOrder(
+        internal int customerId { get; },
+        internal List<NewLine> lines { get; },
+    ) {}
+}

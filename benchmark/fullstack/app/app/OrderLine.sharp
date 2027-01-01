@@ -1,0 +1,30 @@
+namespace App;
+
+import Sharp.Data.Column;
+import Sharp.Data.ForeignKey;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("order_lines")]
+internal class OrderLine
+{
+    [Key]
+    internal late int id {
+        get;
+        private set;
+    }
+
+    [Column("order_id")]
+    internal late int orderId { get; set; }
+
+    [Column("product_id")]
+    internal late int productId { get; set; }
+
+    [ForeignKey(nameof(OrderLine.productId))]
+    internal late Product product { get; set; }
+
+    internal late int quantity { get; set; }
+
+    [Column("price_cents")]
+    internal late int priceCents { get; set; }
+}

@@ -1,0 +1,16 @@
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemPostgresDatabase;
+import Sharp.System.Environment;
+
+module
+{
+    singleton Database(Environment environment) = new SystemPostgresDatabase(
+        environment.require("DATABASE"),
+        environment.require("DATABASE_USER"),
+        environment.require("DATABASE_PASSWORD"),
+    );
+    scoped Shop = Shop;
+    scoped ShopRoutes = ShopRoutes;
+}
