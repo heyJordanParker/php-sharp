@@ -63,6 +63,11 @@ const CUT_WORDS: u32 = 5;
 pub(super) const BYTE: &str = "sharp_letter_byte";
 /// The first code point of a text, or below 0 where it has none.
 pub(super) const FIRST_POINT: &str = "sharp_text_first_point";
+/// The functions that look for a text in another one, and what looks for a character that is one number.
+const SEEKS: [(&str, &str); 2] =
+    [("sharp_mb_strpos", "sharp_letter_place"), ("sharp_str_contains", "sharp_letter_is_in")];
+/// The number of the character at a place of a text, or below 0 where it has none.
+const AT: &str = "sharp_letter_at";
 /// The number of the character that a text is.
 const OF_TEXT: &str = "sharp_letter_of";
 
@@ -189,6 +194,7 @@ pub(super) struct Known {
     /// The one that gives the characters of a text.
     pub characters: Option<usize>,
     repeat: Option<usize>,
+    substring: Option<usize>,
     parse: Option<usize>,
     unwraps: Vec<usize>,
 }
@@ -219,11 +225,45 @@ impl Known {
                         known.asks.insert(id, class.clone());
                     }
                 }
+                _ if is_substring(function) => known.substring = Some(id),
                 _ => {}
             }
         }
 
         known
+    }
+
+    /// Whether the expression joins a part of a text that is longer than a character.
+    fn joins_cuts(&self, found: &Expression) -> bool {
+        let Expression::Join(parts) = found else {
+            return false;
+        };
+        let mut flat = Vec::new();
+        super::flatten(parts, &mut flat);
+
+        flat.iter().any(|part| self.cuts(part) && self.cuts_one(part).is_none())
+    }
+
+    /// Whether the expression cuts a part out of a text that can be read again.
+    fn cuts(&self, found: &Expression) -> bool {
+        matches!(without_site(found), Expression::Call(called, given)
+            if Some(called.0) == self.substring && given.iter().all(reads_again))
+    }
+
+    /// The text and the place of the one character that the expression cuts out of it, where both can be read again.
+    fn cuts_one<'found>(&self, found: &'found Expression) -> Option<(&'found Expression, &'found Expression)> {
+        let Expression::Call(called, given) = without_site(found) else {
+            return None;
+        };
+        let [text, start, Expression::Some(end)] = given.as_slice() else {
+            return None;
+        };
+        let Expression::Binary(Binary::Add, Type::Int, from, by) = without_site(end) else {
+            return None;
+        };
+        let is_next = without_site(from) == without_site(start) && matches!(without_site(by), Expression::Int(1));
+
+        (Some(called.0) == self.substring && is_next && reads_again(text) && is_quiet(start)).then_some((text, start))
     }
 
     /// Whether the function asks its first argument what character it is, or repeats it.
@@ -288,6 +328,16 @@ struct Characters<'program> {
 }
 
 impl Characters<'_> {
+    /// Changes what is joined, and leaves the parts of a text as they are.
+    fn parts(&mut self, joined: &mut Expression) {
+        match joined {
+            Expression::At(_, joined) => self.parts(joined),
+            Expression::Join(parts) => parts.iter_mut().for_each(|part| self.parts(part)),
+            part if self.known.cuts(part) => {}
+            part => walk::expression(part, self),
+        }
+    }
+
     fn called(&self, found: &mut Expression, id: Option<usize>) -> Option<Vec<Expression>> {
         match found {
             Expression::Call(called, values) if Some(called.0) == id => Some(std::mem::take(values)),
@@ -298,6 +348,35 @@ impl Characters<'_> {
 
 impl Change for Characters<'_> {
     fn replaces(&mut self, found: &mut Expression) -> bool {
+        if let Expression::Binary(Binary::Equal | Binary::NotEqual, kind @ Type::Text, one, two) = found {
+            walk::expression(one, self);
+            walk::expression(two, self);
+            let is_one =
+                |text: &Expression| matches!(without_site(text), Expression::Text(text) if number(text).is_some());
+            if (is_at(one) && (is_at(two) || is_one(two))) || (is_at(two) && is_one(one)) {
+                as_number(one);
+                as_number(two);
+                *kind = Type::Int;
+            }
+
+            return true;
+        }
+        // Parts of a text that are joined go from where they lie to the new one.
+        if self.known.joins_cuts(found) {
+            self.parts(found);
+
+            return true;
+        }
+        if let Some((text, start)) = self.known.cuts_one(found) {
+            let letter = held(self.locals);
+            let number = Expression::Runtime(AT, Type::Int, vec![text.clone(), start.clone()]);
+            let is_there = compare(Binary::GreaterOrEqual, &Expression::Local(letter), 0);
+            let call = std::mem::replace(found, Expression::Bool(false));
+            let cut = Expression::Conditional(Box::new(is_there), Box::new(text_of(letter)), Box::new(call));
+            *found = after(letter, number, cut);
+
+            return true;
+        }
         let Expression::Call(called, given) = found else {
             return false;
         };
@@ -435,6 +514,7 @@ fn each_set(statements: &mut [Statement], found: &mut dyn FnMut(Local, &mut Expr
 /// Calls `named` with each of those.
 fn is_letter(value: &Expression, letters: &Letters, known: &Known, named: &mut dyn FnMut(Local)) -> bool {
     match value {
+        value if is_at(value) => true,
         Expression::At(_, value) | Expression::Then(_, value) => is_letter(value, letters, known, named),
         Expression::Conditional(_, then, otherwise) => {
             is_letter(then, letters, known, named) && is_letter(otherwise, letters, known, named)
@@ -448,6 +528,16 @@ fn is_letter(value: &Expression, letters: &Letters, known: &Known, named: &mut d
         }
         _ => place_of(value).is_some(),
     }
+}
+
+/// Whether the expression gives the character at a place of a text, as [`Characters`] writes it.
+fn is_at(value: &Expression) -> bool {
+    let Expression::Then(reads, cut) = without_site(value) else {
+        return false;
+    };
+
+    matches!(&**reads, Expression::Assign(_, number) if matches!(**number, Expression::Runtime(AT, ..)))
+        && matches!(&**cut, Expression::Conditional(_, text, _) if part(text).is_some())
 }
 
 /// Has the expression, which [`is_letter`] knows, give the number.
@@ -626,6 +716,12 @@ fn compared(found: &Expression, letters: &Letters) -> Option<[Expression; 2]> {
         Expression::Text(text) => number(text).map(Expression::Int),
         value if let Some(letter) = letter(value, letters) => Some(Expression::Local(letter)),
         value if names_letter(value, letters) => None,
+        value if is_at(value) => {
+            let mut number = value.clone();
+            as_number(&mut number);
+
+            Some(number)
+        }
         value if let Some(number) = part(value) => is_quiet(number).then(|| number.clone()),
         value => reads_again(value).then(|| Expression::Runtime(OF_SHORT, Type::Int, vec![value.clone()])),
     };
@@ -649,6 +745,16 @@ fn number_of(found: &Expression, letters: &Letters) -> Option<Local> {
         Expression::Runtime(OF_SHORT, _, given) => letter(given.first()?, letters),
         _ => None,
     }
+}
+
+/// The letter that the expression looks for in a text, and what looks for its number.
+fn sought(found: &Expression, letters: &Letters) -> Option<(Local, &'static str)> {
+    let Expression::Runtime(symbol, _, given) = found else {
+        return None;
+    };
+    let (_, seeks) = SEEKS.iter().find(|(seeks, _)| seeks == symbol)?;
+
+    Some((letter(given.get(1)?, letters)?, *seeks))
 }
 
 struct Count<'letters> {
@@ -686,6 +792,13 @@ impl Change for Count<'_> {
                 for value in values.iter_mut().skip(1) {
                     walk::expression(value, self);
                 }
+            }
+            return true;
+        }
+        if let Some((local, _)) = sought(found, self.letters) {
+            self.cheap(local);
+            if let Expression::Runtime(_, _, given) = found {
+                walk::expression(&mut given[0], self);
             }
             return true;
         }
@@ -819,6 +932,18 @@ impl Change for Numbers<'_> {
         }
         if let Some(local) = number_of(found, self.letters) {
             *found = Expression::Local(local);
+
+            return true;
+        }
+        if let Some((local, seeks)) = sought(found, self.letters)
+            && let Expression::Runtime(symbol, _, given) = found
+        {
+            *symbol = seeks;
+            given.truncate(3);
+            for part in given.iter_mut() {
+                walk::expression(part, self);
+            }
+            given[1] = Expression::Local(local);
 
             return true;
         }

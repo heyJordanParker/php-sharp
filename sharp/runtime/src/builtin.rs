@@ -943,6 +943,27 @@ mod text {
         bytes | ((length as i64) << 32)
     }
 
+    /// The number of the character at the place, counted in characters, or below 0 where the text has none there.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_letter_at(text: Taken, at: i64) -> i64 {
+        let Ok(mut left) = usize::try_from(at) else {
+            return -1;
+        };
+        if text.is_ascii() {
+            return text.get(left).map_or(-1, |&byte| i64::from(byte) | (1 << 32));
+        }
+        let mut place = if text.is_empty() { -1 } else { 0 };
+        while place >= 0 {
+            let letter = sharp_letter_next(&mut place, ManuallyDrop::new(Text::clone(&text)));
+            if left == 0 {
+                return letter;
+            }
+            left -= 1;
+        }
+
+        -1
+    }
+
     /// The bytes of a character that is one number, and how many they are.
     fn letter(letter: i64) -> ([u8; 8], usize) {
         (value::word_bytes(letter.cast_unsigned() & 0xFFFF_FFFF), (letter >> 32) as usize)
@@ -971,6 +992,31 @@ mod text {
         match &*text {
             Some(text) if text.len() <= 4 => value::word_of(text, 0) as i64 | ((text.len() as i64) << 32),
             _ => -1,
+        }
+    }
+
+    /// As [`sharp_mb_strpos`], for a character that is one number.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_letter_place(text: Taken, character: i64, offset: i64) -> i64 {
+        if let (([byte, ..], 1), Ok(from)) = (letter(character), usize::try_from(offset))
+            && text.is_ascii()
+        {
+            let found = text.get(from..).and_then(|rest| string::find_near(rest, byte));
+
+            return found.map_or(-1, |at| (from + at) as i64);
+        }
+        let (bytes, length) = letter(character);
+        let found = quietly(|warn| mbstring::mb_strpos::<Text>(&text, &bytes[..length], offset, Some(b"UTF-8"), warn));
+
+        found.ok().flatten().unwrap_or(-1)
+    }
+
+    /// Whether the text has the character that is one number.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_letter_is_in(text: Taken, character: i64) -> bool {
+        match letter(character) {
+            ([byte, ..], 1) => string::find_near(&text, byte).is_some(),
+            (bytes, length) => string::find(&text, &bytes[..length]).is_some(),
         }
     }
 

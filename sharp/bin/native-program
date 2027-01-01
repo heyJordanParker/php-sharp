@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7702,6 +7702,127 @@ diff - walkedpoints.out <<'OUTPUT'
 306604
 OUTPUT
 echo "The native program's code points of a text ran as expected."
+}
+
+# One character that is cut out of a text, and a character that is looked for in one.
+single_letters() {
+cd "$project"
+"$sharp" new console singleletters-app
+cd singleletters-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.ArgumentException;
+import Sharp.IO.Console;
+import Sharp.OverflowException;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string told(string text, int at)
+    {
+        const marks = "bl".characters();
+        try {
+            const one = text.substring(at, at + 1);
+            const kind = one == marks[0] ? "b" : one.isLetter() ? "letter" : "other";
+
+            return `${one} ${kind} ${"b1é".contains(one)} ${text.indexOf(one) ?? -1} ${text.indexOf(one, at) ?? -1}`;
+        } catch (ArgumentException failure) {
+            return "outside";
+        }
+    }
+
+    private static int same(string text)
+    {
+        let count = 0;
+        const marks = "bl".characters();
+        for (let i = 0; i < text.length() - 1; i++) {
+            if (text.substring(i, i + 1) == text.substring(i + 1, i + 2)) {
+                count++;
+            }
+            if (text.substring(i, i + 1) != marks[1]) {
+                count += 100;
+            }
+        }
+
+        return count;
+    }
+
+    private static string turned(string text)
+    {
+        let found = "";
+        for (let i = 0; i < text.length(); i++) {
+            found = text.substring(i, i + 1) + found;
+        }
+
+        return found + text.substring(0, 2) + text.substring(1, 2) + text.substring(2);
+    }
+
+    public ExitCode main()
+    {
+        for (const text of ["abcb1", "é漢bé", "", "x"]) {
+            for (const at of [0, 1, 3, 4, -1, 9223372036854775807]) {
+                this.console.writeLine(Commands.toldOf(text, at));
+            }
+        }
+        this.console.writeLine(`${Commands.same("hello all")} ${Commands.same("ééa漢漢")} ${Commands.same("")}`);
+        this.console.writeLine(`${Commands.turned("hello")} ${Commands.turned("é漢b")}`);
+        const letters = "漢a,".characters();
+        for (const letter of letters) {
+            this.console.writeLine(`${"a漢a".contains(letter)} ${"a漢a".indexOf(letter) ?? -1} ${"zza".indexOf(letter, 1) ?? -1}`);
+        }
+
+        return ExitCode.success;
+    }
+
+    private static string toldOf(string text, int at)
+    {
+        try {
+            return Commands.told(text, at);
+        } catch (OverflowException) {
+            return "overflow";
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/singleletters" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/singleletters" > singleletters.out
+diff - singleletters.out <<'OUTPUT'
+a letter false 0 0
+b b true 1 1
+b b true 1 3
+1 other true 4 4
+outside
+overflow
+é letter true 0 0
+漢 letter false 1 1
+é letter true 0 3
+outside
+outside
+overflow
+outside
+outside
+outside
+outside
+outside
+overflow
+x letter false 0 0
+outside
+outside
+outside
+outside
+overflow
+502 402 0
+ollehheello b漢éé漢漢b
+true 1 -1
+true 0 2
+false -1 -1
+OUTPUT
+echo "The native program's single characters of texts ran as expected."
 }
 
 # A character that is passed to functions, which ask what it is or hand it on.
