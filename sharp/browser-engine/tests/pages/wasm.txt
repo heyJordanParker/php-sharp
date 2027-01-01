@@ -1,0 +1,2 @@
+wasm 42 2 [{"name":"add","kind":"function"}]
+CompileError

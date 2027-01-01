@@ -35,9 +35,7 @@ fn main() {
         // SAFETY: `sharp test` hands the socket it listens on over as the standard input.
         None => unsafe { UnixListener::from_raw_fd(0) },
     };
-    // The browser ends with the run that started it.
-    // SAFETY: the call only names a signal.
-    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+    end_with_the_run();
     broken::keep();
     scripts::start_engine();
     watch::keep_watch();
@@ -55,4 +53,23 @@ fn main() {
             eprintln!("browser-engine: no thread for a page: {error}");
         }
     }
+}
+
+/// Ends the browser once the run that started it ended, also when that was stopped.
+#[cfg(target_os = "linux")]
+fn end_with_the_run() {
+    // SAFETY: the call only names a signal.
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
+}
+
+/// Ends the browser once the run that started it ended, also when that was stopped.
+#[cfg(not(target_os = "linux"))]
+fn end_with_the_run() {
+    let run = std::os::unix::process::parent_id();
+    std::thread::spawn(move || {
+        while std::os::unix::process::parent_id() == run {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        std::process::exit(0);
+    });
 }

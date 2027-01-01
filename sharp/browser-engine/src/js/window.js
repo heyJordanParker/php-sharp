@@ -625,6 +625,7 @@ handlers(window, [...HANDLED, "hashchange", "popstate", "message", "messageerror
 
 const page = {
   start(href, now, origin, given, state) {
+    steadyWebAssembly();
     clock.now = now;
     clock.origin = origin;
     seed = given | 0;

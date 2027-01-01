@@ -38,7 +38,7 @@ thread_local! {
 const WORTH_KEEPING: usize = 1024;
 
 pub fn start_engine() {
-    v8::V8::set_flags_from_string("--single-threaded-gc --no-flush-bytecode --max-lazy --stack-size=3900");
+    v8::V8::set_flags_from_string("--single-threaded-gc --no-flush-bytecode --max-lazy --wasm-lazy-compilation --no-wasm-tier-up --stack-size=3900");
     let platform = v8::new_unprotected_default_platform(1, false).make_shared();
     v8::V8::initialize_platform(platform);
     v8::V8::initialize();

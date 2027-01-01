@@ -574,3 +574,24 @@ class Worker extends EventTarget {
   terminate() {}
 }
 handlers(Worker, ["message", "messageerror", "error"]);
+
+// Compiles on the page's own thread, so a module is there at the same moment in every run.
+function steadyWebAssembly() {
+  const wasm = globalThis.WebAssembly;
+  if (!wasm) return;
+  const compile = (source) => new wasm.Module(source);
+  const received = async (source) => {
+    const response = await source;
+    if (!(response instanceof Response)) throw new TypeError("The source is no Response.");
+    if (!response.ok) throw new TypeError("HTTP status code is not ok.");
+    if (!/^application\/wasm\s*$/i.test(response.headers.get("content-type") ?? "")) throw new TypeError("Incorrect response MIME type. Expected 'application/wasm'.");
+    return compile(await response.arrayBuffer());
+  };
+  const made = (module, imports) => ({ module, instance: new wasm.Instance(module, imports) });
+  Object.assign(wasm, {
+    async compile(source) { return compile(source); },
+    async instantiate(source, imports) { return source instanceof wasm.Module ? new wasm.Instance(source, imports) : made(compile(source), imports); },
+    async compileStreaming(source) { return received(source); },
+    async instantiateStreaming(source, imports) { return made(await received(source), imports); },
+  });
+}
