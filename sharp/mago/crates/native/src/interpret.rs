@@ -557,6 +557,38 @@ enum Instruction {
         yes: u32,
         to: u32,
     },
+    /// `Ints` whose right `int` is a word.
+    IntsWord {
+        operator: u8,
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    /// `Ints` whose left `int` is a word.
+    WordInts {
+        operator: u8,
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    /// `Ints` of a number written in the text and then a value.
+    IntsFrom {
+        operator: u8,
+        to: Register,
+        left: i32,
+        right: Register,
+        done: u32,
+    },
+    /// `JumpInts` whose right `int` is a word.
+    JumpIntsWord {
+        operator: u8,
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
     Operator {
         operator: u8,
         to: Register,
@@ -2300,6 +2332,35 @@ fn turns<const WINDOW: usize>(
                     {
                         value!(to) = result;
                         go!(done as usize);
+                    }
+                }
+                Instruction::IntsWord { operator, to, left, right, done } => {
+                    if let &Mixed::Int(one) = &value!(left)
+                        && let Some(result) = of_ints(operator, one, word!(right))
+                    {
+                        value!(to) = result;
+                        go!(done as usize);
+                    }
+                }
+                Instruction::WordInts { operator, to, left, right, done } => {
+                    if let &Mixed::Int(two) = &value!(right)
+                        && let Some(result) = of_ints(operator, word!(left), two)
+                    {
+                        value!(to) = result;
+                        go!(done as usize);
+                    }
+                }
+                Instruction::IntsFrom { operator, to, left, right, done } => {
+                    if let &Mixed::Int(two) = &value!(right)
+                        && let Some(result) = of_ints(operator, i64::from(left), two)
+                    {
+                        value!(to) = result;
+                        go!(done as usize);
+                    }
+                }
+                Instruction::JumpIntsWord { operator, left, right, yes, to } => {
+                    if let &Mixed::Int(one) = &value!(left) {
+                        jump_ints!(operator, one, word!(right), yes, to);
                     }
                 }
                 Instruction::JumpInts { operator, left, right, yes, to } => {

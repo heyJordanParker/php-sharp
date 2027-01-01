@@ -152,15 +152,22 @@ type Label = (Vec<u8>, u32, usize, Within);
 /// A `goto`'s jump, the label it names, the `try`s open around it and what else is.
 type Goto = (usize, Vec<u8>, usize, Within);
 
-/// The operands of an operator that answers two `int`s at once.
+/// Where an operator that answers two `int`s at once finds one of them.
 #[derive(Clone, Copy)]
-struct Ints<'expression> {
-    left: Register,
-    /// A register, or a written `int`.
-    right: Result<Register, i32>,
-    /// What the operator on any two values reads instead of each register: a variable that may hold nothing, whose read
-    /// warns, and a written `int`, which no register holds yet.
-    instead: [Option<&'expression Expression>; 2],
+enum Side {
+    Value(Register),
+    Word(Register),
+    /// A number written in the text.
+    Number(i32),
+}
+
+/// An operand of such an operator.
+#[derive(Clone, Copy)]
+struct Operand<'expression> {
+    side: Side,
+    /// What the operator on any two values reads instead: a variable that may hold nothing, whose read warns, and a
+    /// written number, which no register holds yet.
+    instead: Option<&'expression Expression>,
 }
 
 struct Writer<'program> {
@@ -201,6 +208,7 @@ fn target(instruction: &mut Instruction) -> Option<&mut u32> {
         | Instruction::JumpIfZero { to, .. }
         | Instruction::JumpInts { to, .. }
         | Instruction::JumpIntsImmediate { to, .. }
+        | Instruction::JumpIntsWord { to, .. }
         | Instruction::JumpIfNotZero { to, .. }
         | Instruction::JumpUnlessEqual { to, .. }
         | Instruction::JumpUnlessNotEqual { to, .. }
@@ -226,7 +234,10 @@ fn target(instruction: &mut Instruction) -> Option<&mut u32> {
         | Instruction::LoopIfLessImmediate { to, .. }
         | Instruction::LoopIfLessOrEqualImmediate { to, .. }
         | Instruction::Ints { done: to, .. }
-        | Instruction::IntsImmediate { done: to, .. } => Some(to),
+        | Instruction::IntsImmediate { done: to, .. }
+        | Instruction::IntsWord { done: to, .. }
+        | Instruction::WordInts { done: to, .. }
+        | Instruction::IntsFrom { done: to, .. } => Some(to),
         _ => None,
     }
 }
@@ -1081,11 +1092,14 @@ impl Writer<'_> {
                     self.instructions.push(Instruction::Jump { to: top });
                 }
                 // Two `int`s that pass the test go back at once.
-                if let Some(Instruction::JumpInts { yes, .. } | Instruction::JumpIntsImmediate { yes, .. }) =
-                    self.instructions.get_mut(test)
-                    && *yes == back
-                {
-                    *yes = top;
+                for instruction in self.instructions.iter_mut().skip(test) {
+                    if let Instruction::JumpInts { yes, .. }
+                    | Instruction::JumpIntsImmediate { yes, .. }
+                    | Instruction::JumpIntsWord { yes, .. } = instruction
+                        && *yes == back
+                    {
+                        *yes = top;
+                    }
                 }
                 out.extend(breaks);
                 self.land(&out, self.here());
@@ -1231,21 +1245,36 @@ impl Writer<'_> {
                         && !writes(right) =>
                 {
                     let operator = *operator as u8;
-                    let ints = self.ints(left, right)?;
-                    let Ints { left, right, .. } = ints;
-                    let test = self.jump(match right {
-                        Ok(right) => Instruction::JumpInts { operator, left, right, yes: 0, to: 0 },
-                        Err(right) => Instruction::JumpIntsImmediate { operator, left, right, yes: 0, to: 0 },
-                    });
+                    let (mut left, right) = self.ints(left, right)?;
+                    // A comparison jumps on two values, or on a value and then a number or a word.
+                    if !matches!(left.side, Side::Value(_)) {
+                        left = self.boxed_operand(left)?;
+                    }
+                    let test = match (left.side, right.side) {
+                        (Side::Value(left), Side::Value(right)) => {
+                            Instruction::JumpInts { operator, left, right, yes: 0, to: 0 }
+                        }
+                        (Side::Value(left), Side::Number(right)) => {
+                            Instruction::JumpIntsImmediate { operator, left, right, yes: 0, to: 0 }
+                        }
+                        (Side::Value(left), Side::Word(right)) => {
+                            Instruction::JumpIntsWord { operator, left, right, yes: 0, to: 0 }
+                        }
+                        _ => return Err("A comparison with no value on its left".to_owned()),
+                    };
+                    let test = self.jump(test);
                     no.push(test);
                     let answer = self.take(File::Value)?;
-                    self.operator(operator, answer, ints)?;
+                    self.operator(operator, answer, left, right)?;
                     let value = self.take(File::Word)?;
                     self.instructions.push(Instruction::CastBool { to: value, from: answer });
                     no.push(self.jump(Instruction::JumpIfZero { value, to: 0 }));
                     let past = self.here();
-                    if let Some(Instruction::JumpInts { yes, .. } | Instruction::JumpIntsImmediate { yes, .. }) =
-                        self.instructions.get_mut(test)
+                    if let Some(
+                        Instruction::JumpInts { yes, .. }
+                        | Instruction::JumpIntsImmediate { yes, .. }
+                        | Instruction::JumpIntsWord { yes, .. },
+                    ) = self.instructions.get_mut(test)
                     {
                         *yes = past;
                     }
@@ -1285,28 +1314,45 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Works out the operands of an operator on two values of any type, whose right one writes no local. A variable is
-    /// read where it is, so two `int`s cost one instruction.
+    /// Works out the operands of an operator on two values of any type, whose right one writes no local. A variable or
+    /// an `int` is read where it is, so two `int`s cost one instruction.
     fn ints<'expression>(
         &mut self,
         left: &'expression Expression,
         right: &'expression Expression,
-    ) -> Result<Ints<'expression>, String> {
-        let (at, unread) = match self.variable(left)? {
-            Some((at, unset)) => (at, unset.then_some(left)),
-            None => (self.operand(left)?, None),
-        };
-        let written = match beneath(right) {
-            Expression::Boxed(Type::Int, number) => immediate(number),
-            _ => None,
-        };
-        let (other, held) = match (written, self.variable(right)?) {
-            (Some(number), _) => (Err(number), Some(right)),
-            (None, Some((at, unset))) => (Ok(at), unset.then_some(right)),
-            (None, None) => (Ok(self.operand(right)?), None),
+    ) -> Result<(Operand<'expression>, Operand<'expression>), String> {
+        Ok((self.side(left)?, self.side(right)?))
+    }
+
+    fn side<'expression>(&mut self, value: &'expression Expression) -> Result<Operand<'expression>, String> {
+        if let Some((at, unset)) = self.variable(value)? {
+            return Ok(Operand { side: Side::Value(at), instead: unset.then_some(value) });
+        }
+        if let Expression::Boxed(Type::Int, number) = beneath(value) {
+            return Ok(match immediate(number) {
+                Some(written) => Operand { side: Side::Number(written), instead: Some(value) },
+                None => Operand { side: Side::Word(self.operand(number)?), instead: None },
+            });
+        }
+
+        Ok(Operand { side: Side::Value(self.operand(value)?), instead: None })
+    }
+
+    /// The operand in a register of any value.
+    fn boxed_operand<'expression>(&mut self, operand: Operand<'expression>) -> Result<Operand<'expression>, String> {
+        let at = match (operand.instead, operand.side) {
+            (Some(value), _) => self.operand(value)?,
+            (None, Side::Value(at)) => at,
+            // The word is worked out already, and working the expression out again would run it twice.
+            (None, Side::Word(from)) => {
+                let to = self.take(File::Value)?;
+                self.instructions.push(Instruction::Box { to, from });
+                to
+            }
+            (None, Side::Number(_)) => return Err("A written number with no expression".to_owned()),
         };
 
-        Ok(Ints { left: at, right: other, instead: [unread, held] })
+        Ok(Operand { side: Side::Value(at), instead: None })
     }
 
     /// The register of the variable that `value` reads, and whether the read may find nothing there.
@@ -1325,16 +1371,10 @@ impl Writer<'_> {
     }
 
     /// The operator on any two values, for the operands that were not two `int`s with an answer in range.
-    fn operator(&mut self, operator: u8, to: Register, ints: Ints<'_>) -> Result<(), String> {
-        let [left, right] = ints.instead;
-        let left = match left {
-            Some(value) => self.operand(value)?,
-            None => ints.left,
-        };
-        let right = match (right, ints.right) {
-            (Some(value), _) => self.operand(value)?,
-            (None, Ok(register)) => register,
-            (None, Err(_)) => return Err("A written number with no expression".to_owned()),
+    fn operator(&mut self, operator: u8, to: Register, left: Operand<'_>, right: Operand<'_>) -> Result<(), String> {
+        let (Side::Value(left), Side::Value(right)) = (self.boxed_operand(left)?.side, self.boxed_operand(right)?.side)
+        else {
+            return Err("An operand with no value".to_owned());
         };
         self.instructions.push(Instruction::Operator { operator, to, left, right });
 
@@ -1887,16 +1927,39 @@ impl Writer<'_> {
                     let right = self.operand(right)?;
                     self.instructions.push(Instruction::Operator { operator, to, left, right });
                 } else {
-                    let ints = self.ints(left, right)?;
-                    let Ints { left, right, .. } = ints;
-                    let place = self.jump(match right {
-                        Ok(right) => Instruction::Ints { operator, to, left, right, done: 0 },
-                        Err(right) => Instruction::IntsImmediate { operator, to, left, right, done: 0 },
-                    });
-                    self.operator(operator, to, ints)?;
+                    let (mut left, right) = self.ints(left, right)?;
+                    // The instruction reads a value on one side at least.
+                    if !matches!(left.side, Side::Value(_)) && !matches!(right.side, Side::Value(_)) {
+                        left = self.boxed_operand(left)?;
+                    }
+                    let instruction = match (left.side, right.side) {
+                        (Side::Value(left), Side::Value(right)) => {
+                            Instruction::Ints { operator, to, left, right, done: 0 }
+                        }
+                        (Side::Value(left), Side::Number(right)) => {
+                            Instruction::IntsImmediate { operator, to, left, right, done: 0 }
+                        }
+                        (Side::Value(left), Side::Word(right)) => {
+                            Instruction::IntsWord { operator, to, left, right, done: 0 }
+                        }
+                        (Side::Word(left), Side::Value(right)) => {
+                            Instruction::WordInts { operator, to, left, right, done: 0 }
+                        }
+                        (Side::Number(left), Side::Value(right)) => {
+                            Instruction::IntsFrom { operator, to, left, right, done: 0 }
+                        }
+                        _ => return Err("An operator with no value".to_owned()),
+                    };
+                    let place = self.jump(instruction);
+                    self.operator(operator, to, left, right)?;
                     let past = self.here();
-                    if let Some(Instruction::Ints { done, .. } | Instruction::IntsImmediate { done, .. }) =
-                        self.instructions.get_mut(place)
+                    if let Some(
+                        Instruction::Ints { done, .. }
+                        | Instruction::IntsImmediate { done, .. }
+                        | Instruction::IntsWord { done, .. }
+                        | Instruction::WordInts { done, .. }
+                        | Instruction::IntsFrom { done, .. },
+                    ) = self.instructions.get_mut(place)
                     {
                         *done = past;
                     }
