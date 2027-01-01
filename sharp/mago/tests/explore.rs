@@ -649,3 +649,23 @@ fn trace_of_no_name_prints_the_code_from_the_projects_main() {
     assert!(shown.contains("=== app/Shop/StripePayments.sharp ===\n"), "{shown}");
     assert!(shown.contains("Complete:"), "{shown}");
 }
+
+#[test]
+fn trace_takes_a_name_two_classes_have_from_the_namespace_of_the_other_names() {
+    let project = shop();
+    for space in ["Shop", "Depot"] {
+        write(
+            project.path(),
+            &format!("app/{space}/Shelf.sharp"),
+            &format!("namespace App.{space};\n\npublic class Shelf\n{{\n    public int count() => 1;\n}}\n"),
+        );
+    }
+
+    let beside = sharp(project.path(), &["trace", "Shelf.count", "Checkout.pay"]);
+    let alone = sharp(project.path(), &["trace", "Shelf.count"]);
+
+    assert!(beside.status.success(), "{}", printed(&beside));
+    assert!(stdout(&beside).contains("=== app/Shop/Shelf.sharp ===\n"), "{}", printed(&beside));
+    assert!(!stdout(&beside).contains("=== app/Depot/Shelf.sharp ===\n"), "{}", printed(&beside));
+    assert!(String::from_utf8_lossy(&alone.stderr).contains("2 declarations end in"), "{}", printed(&alone));
+}
