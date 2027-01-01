@@ -60,6 +60,7 @@ use crate::extend;
 use crate::fixed;
 use crate::flat;
 use crate::fuse;
+use crate::gathered;
 use crate::given;
 use crate::greatest;
 use crate::joined;
@@ -299,6 +300,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     points::read(&mut program);
     characters::hold(&mut program);
     choices::branch(&mut program);
+    gathered::join(&mut program);
     splice::splice(&mut program);
     joined::join(&mut program);
     chosen::branch(&mut program);

@@ -33,6 +33,8 @@ pub mod front;
 #[cfg(feature = "llvm")]
 mod fuse;
 #[cfg(feature = "llvm")]
+mod gathered;
+#[cfg(feature = "llvm")]
 mod given;
 #[cfg(feature = "llvm")]
 mod greatest;

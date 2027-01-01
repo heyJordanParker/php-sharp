@@ -1032,7 +1032,7 @@ fn next(index: Local) -> Expression {
 }
 
 /// Whether the function joins the texts of a list with another text between each two.
-fn is_join(function: &Function) -> bool {
+pub(crate) fn is_join(function: &Function) -> bool {
     let [Statement::Return(Some(Expression::Runtime("sharp_implode", _, joined)))] = function.body.as_slice() else {
         return false;
     };

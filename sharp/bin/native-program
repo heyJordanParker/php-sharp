@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts fields_of_a_record lines_one_after_another characters_backward pieces_of_a_text searches_by_halves sorts_that_subtract texts_of_two_words what_main_holds_last collections_in_constants rows_of_a_table sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts texts_joined_as_they_come fields_of_a_record lines_one_after_another characters_backward pieces_of_a_text searches_by_halves sorts_that_subtract texts_of_two_words what_main_holds_last collections_in_constants rows_of_a_table sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -11592,6 +11592,109 @@ diff - fields-of-a-record.out <<'OUTPUT'
 2 ["a long field, with a comma","and another long one of text"]
 OUTPUT
 echo "Fields come out of their quotes, and a text that is no record is refused."
+}
+
+texts_joined_as_they_come() {
+# A list of texts that is only added to and joined holds the joined text.
+cd "$project"
+"$sharp" new console texts-joined-as-they-come-app
+cd texts-joined-as-they-come-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string told(List<int> numbers)
+    {
+        List<string> lines = [];
+        for (const number of numbers) {
+            lines.add(`${number} and ${number * number - 50}`);
+        }
+
+        return lines.join(";\n");
+    }
+
+    private static string halves(List<int> numbers)
+    {
+        List<string> halves = ["halves", ""];
+        for (const number of numbers) {
+            try {
+                halves.add(number % 2 == 0 ? `${number / 2}` : throw new InvalidOperationException("odd"));
+            } catch (InvalidOperationException) {
+                halves.add("none");
+            }
+        }
+
+        return `${halves.count()}: ${halves.join(", ")}`;
+    }
+
+    private static List<string> growing(List<string> words)
+    {
+        List<string> all = [];
+        List<string> sentences = [];
+        for (const word of words) {
+            all.add(word);
+            sentences.add(all.join(" "));
+        }
+
+        return sentences;
+    }
+
+    public ExitCode main()
+    {
+        const numbers = [1, 2, 7, -8, 0];
+        this.console.writeLine(Commands.told(numbers));
+        this.console.writeLine(`[${Commands.told([])}]`);
+        this.console.writeLine(Commands.halves(numbers));
+        for (const sentence of Commands.growing(["", "one", "", "twö", "and three"])) {
+            this.console.writeLine(`"${sentence}"`);
+        }
+        for (let round = 0; round < 3; round++) {
+            List<string> row = [];
+            for (let column = 0; column < round; column++) {
+                row.add("cell");
+                row.add(`${row.count()}`);
+            }
+            this.console.writeLine(`<${row.join("|")}> ${row.count()}`);
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/texts-joined-as-they-come" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/texts-joined-as-they-come" > texts-joined-as-they-come.out
+diff - texts-joined-as-they-come.out <<'OUTPUT'
+1 and -49;
+2 and -46;
+7 and -1;
+-8 and 14;
+0 and -50
+[]
+7: halves, , none, 1, none, -4, 0
+""
+" one"
+" one "
+" one  twö"
+" one  twö and three"
+<> 0
+<cell|1> 2
+<cell|1|cell|3> 4
+OUTPUT
+echo "Texts are joined as they are added, with what stands between them."
 }
 
 cut_texts() {
