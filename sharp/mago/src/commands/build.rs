@@ -11,6 +11,7 @@ use crate::commands::analyze::AnalyzeCommand;
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::changes::Changes;
+use crate::commands::compile::keep_reached;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::outcome::CommandOutcome;
@@ -110,7 +111,17 @@ impl BuildCommand {
             ..AnalyzeCommand::default()
         };
         let mut outcome = analyze.execute(configuration.clone(), color_choice)?;
+        if outcome.carries.stands {
+            tracing::info!("No issues found.");
+            if let Some(summary) = outcome.summary.take() {
+                tracing::info!("{summary}");
+            }
+
+            return Ok(outcome);
+        }
         let summary = outcome.summary.take();
+        let marker = outcome.carries.marker.take();
+        let mut runs_again = outcome.runs_again;
         let files = outcome.carries.files.take().filter(|_| whole_project);
         let tests = outcome.carries.tests.take();
         let server = outcome.carries.server.take();
@@ -133,10 +144,18 @@ impl BuildCommand {
 
             return Ok(outcome);
         }
+        runs_again |= outcome.runs_again;
 
         let guard =
             GuardCommand { path, stdin_input, reporting, ends_without_rules: true, files, ..GuardCommand::default() };
         let mut outcome = guard.execute(configuration.clone(), color_choice)?;
+        runs_again |= outcome.runs_again;
+        if outcome.exit_code == ExitCode::SUCCESS
+            && !runs_again
+            && let (Some(marker), Some(tests)) = (marker, &tests)
+        {
+            keep_reached(&configuration, marker, tests.clone())?;
+        }
         outcome.carries.tests = tests;
         if outcome.exit_code == ExitCode::SUCCESS && !writes {
             outcome.carries.server = server;

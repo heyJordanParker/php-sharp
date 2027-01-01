@@ -337,13 +337,16 @@ impl LintCommand {
             if self.only.is_empty() { None } else { Some(self.only.as_slice()) },
         )?;
         let lint_run_duration = lint_run_start.map(|s| s.elapsed());
+        // No record holds what an extension host's rule reads.
+        let runs_again = !issues.is_empty() || extension_host_enabled;
 
         let report_start = trace_enabled.then(Instant::now);
         let processor =
             self.reporting.get_processor(color_choice, editor_url, Level::Error, &configuration.source.workspace);
 
         let (exit_code, changed_file_ids) = processor.process_issues(&orchestrator, &mut database, issues)?;
-        let outcome = CommandOutcome::with_changes(exit_code, &database, changed_file_ids.iter().copied())?;
+        let mut outcome = CommandOutcome::with_changes(exit_code, &database, changed_file_ids.iter().copied())?;
+        outcome.runs_again = runs_again;
         let report_duration = report_start.map(|s| s.elapsed());
 
         if self.staged && !changed_file_ids.is_empty() {

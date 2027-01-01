@@ -47,6 +47,7 @@ use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_analyzer::plugin::PluginError;
+use mago_analyzer::reach::TestHash;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_composer::autoload::MAPS;
 use mago_composer::autoload::vendor_folder;
@@ -2651,6 +2652,59 @@ pub(crate) enum Loaded {
     /// The listing of the project and the record, when the compile had nothing to do, so the run's load takes the one
     /// listing the compile's check made, each file's hash taken from the record, in place of listing the project again.
     Unchanged(Box<Unchanged>),
+    /// Each test the last build found, when the compile had nothing to do and that build had nothing to report, so the
+    /// run needs no analysis.
+    Tests(Vec<TestHash>),
+}
+
+/// The file beside the record that holds the tests [`Reached`] keeps.
+const REACHED: &str = "reached.json";
+
+/// What a build that reported nothing left for the next `sharp test`: each test with the hash of what it can reach, the
+/// marker of the record of its compile, and the [`settings_hash`] it ran under. While both hold, a build has nothing to
+/// say and finds these tests.
+#[derive(Serialize, Deserialize)]
+struct Reached {
+    marker: i64,
+    settings: [u8; 16],
+    tests: Vec<TestHash>,
+}
+
+/// Keeps `tests`, which a build with `configuration` found in the compile whose record's marker is `marker`.
+///
+/// # Errors
+///
+/// Returns the error of finding the project's folder or of writing the file.
+pub(crate) fn keep_reached(configuration: &Configuration, marker: i64, tests: Vec<TestHash>) -> Result<(), Error> {
+    let path = reached_file(configuration)?;
+    let reached = Reached { marker, settings: settings_hash(configuration), tests };
+
+    Ok(write_by_rename(&path, &serde_json::to_vec(&reached)?)?)
+}
+
+/// The hash of every setting of `configuration` but the threads, those of the analyzer and the linter included, which
+/// the [`configuration_hash`] leaves out.
+fn settings_hash(configuration: &Configuration) -> [u8; 16] {
+    let mut configuration = configuration.clone();
+    configuration.threads = 0;
+    configuration.cli_overrides.threads = None;
+
+    unit::source_hash(format!("{configuration:?}").as_bytes())
+}
+
+fn reached_file(configuration: &Configuration) -> Result<PathBuf, Error> {
+    let workspace = configuration.source.workspace.as_path();
+    let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
+
+    Ok(sources_folder(configuration, &root.join(unit::COMPILED_FOLDER)).join(REACHED))
+}
+
+/// The tests the last build kept beside the record whose marker is `marker`.
+fn reached(configuration: &Configuration, marker: i64) -> Option<Vec<TestHash>> {
+    let bytes = std::fs::read(reached_file(configuration).ok()?).ok()?;
+    let reached = serde_json::from_slice::<Reached>(&bytes).ok()?;
+
+    (reached.marker == marker && reached.settings == settings_hash(configuration)).then_some(reached.tests)
 }
 
 /// What a compile with nothing to do hands the analysis after it: the project's listing, with each file's hash the
@@ -2756,7 +2810,8 @@ pub(crate) fn compile_with_hosts(
     color_choice: ColorChoice,
     analysis: bool,
     keeps_hosts_run: bool,
-) -> Result<(Started, Outcome, Loaded), Error> {
+    takes_reached: bool,
+) -> Result<(Started, Outcome, Loaded, Option<i64>), Error> {
     let hosts = HostsCompile::new(configuration)?;
     let keeping = match (analysis, hosts.enabled) {
         (true, true) => Keeping::Hosts(hosts_key(configuration)),
@@ -2767,15 +2822,28 @@ pub(crate) fn compile_with_hosts(
     let folders = CanonicalFolders::default();
     let (outcome, _, loaded, started, mut kept) =
         compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping, &folders)?;
+    let marker = kept.as_ref().map(|kept| kept.marker);
+    if takes_reached
+        && !outcome.failed
+        && matches!(loaded, Loaded::Unchanged(_))
+        && let Some(kept) = &kept
+        // An enabled host's errors are kept when its last run stands for this one.
+        && (!hosts.enabled || kept.hosts_errors.as_ref().is_some_and(IssueCollection::is_empty))
+        && let Some(tests) = reached(configuration, kept.marker)
+    {
+        return Ok((started, outcome, Loaded::Tests(tests), marker));
+    }
     if !(analysis && hosts.enabled) || outcome.refused {
         write_pending(configuration, kept)?;
 
-        return Ok((started, outcome, loaded));
+        return Ok((started, outcome, loaded, marker));
     }
     let held = kept.as_mut().map(|kept| (kept.marker, std::mem::take(&mut kept.names)));
     let (server, issues, sealed) = match hosted(configuration, color_choice, started.clone(), loaded, kept, &folders) {
         Ok(hosted) => hosted,
-        Err(failure) => return failed_host(failure, outcome).map(|outcome| (started, outcome, Loaded::Nothing)),
+        Err(failure) => {
+            return failed_host(failure, outcome).map(|outcome| (started, outcome, Loaded::Nothing, None));
+        }
     };
     let held = match (held, sealed) {
         (Some((marker, _)), Some(sealed)) => Some((marker, sealed)),
@@ -2795,7 +2863,7 @@ pub(crate) fn compile_with_hosts(
         keep_hosts_run(configuration, *marker, held, hosts_key(configuration), &reads, &errors, &database)?;
     }
 
-    Ok((started, outcome, Loaded::Analysis(Box::new(server), issues)))
+    Ok((started, outcome, Loaded::Analysis(Box::new(server), issues), marker))
 }
 
 /// Compiles the project with `configuration`, which enables no extension host, into its `.sharp` folder, as [`compile`]
@@ -5516,7 +5584,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             compile(&configuration, ColorChoice::Never).unwrap();
         };
         let whole_analyze = || {
-            compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
+            compile_with_hosts(&configuration, ColorChoice::Never, true, false, false).unwrap();
         };
 
         mago_compile();
@@ -5532,11 +5600,53 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (_directory, root, configuration) = boxed_project();
         let hosted = sources_folder(&configuration, &root.join(unit::COMPILED_FOLDER)).join(HOSTED);
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, false, false).unwrap();
         assert!(!hosted.exists(), "the analyze that keeps nothing");
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, true).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, true, false).unwrap();
         assert!(hosted.exists(), "the analyze that keeps the hosts' run");
+    }
+
+    /// A `sharp test` with nothing changed finds its tests beside the record, and a changed file or setting, or a build
+    /// that kept none, makes it analyze the project.
+    #[test]
+    fn the_tests_a_build_kept_stand_until_a_file_or_a_setting_changes() {
+        let (_directory, root, configuration) = project();
+        for file in ["app/Order.sharp", "app/Paced.sharp"] {
+            std::fs::remove_file(root.join(file)).unwrap();
+        }
+        let program = |code: &str| {
+            format!(
+                "namespace App;\n\nimport Sharp.System.ExitCode;\n\npublic class Commands\n{{\n    public ExitCode main() => new ExitCode({code});\n}}\n"
+            )
+        };
+        write(&root, "app/Commands.sharp", &program("0"));
+        let test = TestHash {
+            name: "App\\CartTests::adds".to_owned(),
+            hash: Some(7),
+            file: FileId::new(b"tests/CartTests.sharp"),
+            takes_arguments: false,
+        };
+        let compiled = |configuration: &Configuration| {
+            let (_, outcome, loaded, marker) =
+                compile_with_hosts(configuration, ColorChoice::Never, true, true, true).unwrap();
+            assert!(!outcome.failed, "{:?}", outcome.issues);
+
+            (if let Loaded::Tests(tests) = loaded { Some(tests) } else { None }, marker)
+        };
+
+        compiled(&configuration);
+        let (kept, marker) = compiled(&configuration);
+        assert_eq!(kept, None, "no build kept any");
+        keep_reached(&configuration, marker.unwrap(), vec![test.clone()]).unwrap();
+        assert_eq!(compiled(&configuration).0, Some(vec![test.clone()]));
+        assert_eq!(compiled(&Configuration { threads: 3, ..configuration.clone() }).0, Some(vec![test]));
+        let set = Configuration { editor_url: Some("editor://%file%".to_owned()), ..configuration.clone() };
+        assert_eq!(compiled(&set).0, None, "another setting");
+
+        write(&root, "app/Commands.sharp", &program("1"));
+        assert_eq!(compiled(&configuration).0, None, "another file");
+        assert_eq!(compiled(&configuration).0, None, "the record of the compile after it");
     }
 
     /// Spec section 27: the hosts' folder is a cache of its own, current by its own record, so a run whose hosts'

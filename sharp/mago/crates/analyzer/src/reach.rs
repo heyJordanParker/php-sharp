@@ -129,7 +129,7 @@ pub struct Walked {
 }
 
 /// One method marked `[Test]` of a test class the runner creates.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TestHash {
     /// The class and the method as they are declared, as `App\Tests\CartTests::adds`.
     pub name: String,
@@ -144,10 +144,18 @@ pub struct TestHash {
 /// Walks every test of `codebase`.
 #[must_use]
 pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) -> Walked {
-    let classes: Vec<&ClassLikeMetadata> = codebase
-        .class_likes
-        .keys()
-        .filter_map(|class| codebase.get_class_like(*class))
+    // The classes that declare a test, and those that inherit one: no walk reads any other class.
+    let mut names: WordSet = codebase
+        .methods_with_attribute(word(TEST_ATTRIBUTE))
+        .into_iter()
+        .flatten()
+        .map(|method| method.get_class_name())
+        .collect();
+    let inherit: Vec<Word> = names.iter().flat_map(|class| codebase.get_all_descendants(*class)).collect();
+    names.extend(inherit);
+    let classes: Vec<&ClassLikeMetadata> = names
+        .into_iter()
+        .filter_map(|class| codebase.get_class_like(class))
         .filter(|class| !class.flags.is_abstract() && codebase.is_test_class(class.name))
         .collect();
     if classes.is_empty() {

@@ -66,6 +66,7 @@ use mago_prelude::Prelude;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
+use mago_reporting::ReportingFormat;
 use mago_server::Server;
 use mago_server::Settings as ServerSettings;
 use mago_sharp_lean::Lean;
@@ -307,6 +308,7 @@ impl AnalyzeCommand {
         // beside the compile, and the run reports that analysis as the hosts take it over. A run on named files, staged
         // files or standard input compiles only the hosts' folder.
         let mut compile_summary = None;
+        let mut marker = None;
         let (external_analyzer, compiled, loaded) = if scope.is_some() || self.stdin_input {
             let extension_hosts = compile_for_hosts(&configuration)?.0;
             let external_analyzer = start_external_analyzer(
@@ -319,8 +321,22 @@ impl AnalyzeCommand {
             (external_analyzer, None, Loaded::Nothing)
         } else {
             let analysis = !self.no_stubs;
-            let (external_analyzer, outcome, loaded) =
-                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
+            let (external_analyzer, outcome, loaded, kept) = compile_with_hosts(
+                &configuration,
+                color_choice,
+                analysis,
+                self.keeps_hosts_run,
+                self.hashes_tests && self.reporting.reporting_format == ReportingFormat::default(),
+            )?;
+            marker = kept;
+            if let Loaded::Tests(tests) = loaded {
+                let mut stands = CommandOutcome::from(ExitCode::SUCCESS);
+                stands.summary = Some(outcome.summary().to_owned());
+                stands.carries.tests = Some(tests);
+                stands.carries.stands = true;
+
+                return Ok(stands);
+            }
             // A fix pass goes on without a host that failed, so the fix of what made it fail still runs.
             if let Some(host) = outcome.failed_host().filter(|_| self.reporting.fix) {
                 return Err(Error::FailedExtensionHost(host.to_owned()));
@@ -524,6 +540,7 @@ impl AnalyzeCommand {
         if let Some(scope) = &scope {
             issues = fixes_only_in(scope, database, issues);
         }
+        let runs_again = !issues.is_empty();
 
         let processor = self.reporting.get_processor(
             color_choice,
@@ -545,6 +562,8 @@ impl AnalyzeCommand {
         }
         let mut outcome = CommandOutcome::with_changes(exit_code, database, changed_file_ids.iter().copied())?;
         outcome.summary = compile_summary.filter(|_| exit_code == ExitCode::SUCCESS);
+        outcome.runs_again = runs_again;
+        outcome.carries.marker = marker;
         report.end();
 
         if self.staged && !changed_file_ids.is_empty() {
