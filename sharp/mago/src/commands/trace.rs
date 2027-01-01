@@ -202,6 +202,19 @@ struct Piece {
     end: u32,
 }
 
+/// A member a class under its own may write again.
+#[derive(Clone, Copy)]
+enum Open {
+    Method(Word),
+    Property(Word),
+}
+
+/// The interface whose `dispose` runs when a kept service ends.
+const DISPOSABLE: &str = "Sharp\\Disposable";
+
+/// The methods a collection or a sort runs on the values it holds.
+const COMPARED: [&str; 3] = ["op_Equality", "op_Comparison", "hash"];
+
 /// What a method runs, as it is found.
 struct Trace<'s> {
     server: &'s Server,
@@ -224,6 +237,10 @@ struct Trace<'s> {
     mentioned: HashSet<Word>,
     next: VecDeque<Piece>,
     seen: HashSet<(Word, Word)>,
+    /// The methods and properties that run, which a class under theirs may write its own of.
+    open: Vec<(Word, Open)>,
+    /// The classes the printed code makes, in the order it does.
+    made: Vec<Word>,
     /// The methods named by their signatures.
     signed: HashSet<(Word, Word)>,
     /// The classes each file names, with where it names them, and whether `new` stands before the name.
@@ -249,6 +266,8 @@ impl<'s> Trace<'s> {
             mentioned: HashSet::default(),
             next: VecDeque::new(),
             seen: HashSet::default(),
+            open: Vec::new(),
+            made: Vec::new(),
             signed: HashSet::default(),
             named: HashMap::default(),
             heard: heard_by(server),
@@ -330,8 +349,108 @@ impl<'s> Trace<'s> {
                     self.end(class);
                 }
             }
+            for built in bound(self.server, class, |kind| kind != ModuleKind::Test) {
+                self.make(built);
+            }
             self.reach(class, word("#statics"));
+            if let Some(class) = self.class(class).filter(|class| class.kind.is_enum()) {
+                self.values(class);
+            }
         }
+    }
+
+    /// Notes that an object of `class` is made, which then runs its own of each method and property that runs on a
+    /// parent, and of those a parent outside the project declares, which that parent's code calls.
+    fn make(&mut self, class: Word) {
+        let Some(class) = self.class(class) else {
+            return;
+        };
+        if self.made.contains(&class.name) {
+            return;
+        }
+        self.made.push(class.name);
+        for (over, open) in self.open.clone() {
+            self.write_again(class, over, open);
+        }
+
+        let codebase = self.server.codebase();
+        let mut called: Vec<Word> = class
+            .overridden_method_ids
+            .iter()
+            .filter(|(_, parents)| parents.iter().any(|parent| self.class(parent.get_class_name()).is_none()))
+            .map(|(method, _)| *method)
+            // A `dispose` runs at the end of a `using` or of a kept service alone.
+            .filter(|method| method.as_bytes() != b"__construct" && method.as_bytes() != b"dispose")
+            .chain(COMPARED.iter().map(|method| class.method_key(word(method))))
+            .collect();
+        called.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        for method in called {
+            if let Some(owner) = codebase.get_declaring_method_class(class.name, method) {
+                self.reach(owner, method);
+            }
+        }
+        let mut read: Vec<Word> = class
+            .properties
+            .keys()
+            .filter(|property| {
+                class.all_parent_classes.iter().chain(&class.all_parent_interfaces).any(|parent| {
+                    self.class(*parent).is_none()
+                        && codebase
+                            .get_class_like(*parent)
+                            .is_some_and(|parent| parent.properties.contains_key(*property))
+                })
+            })
+            .copied()
+            .collect();
+        read.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        for property in read {
+            self.member(class.name, property);
+        }
+    }
+
+    /// Reaches what `class` writes of its own, or inherits below `over`, in place of the member `open` of `over`.
+    fn write_again(&mut self, class: &ClassLikeMetadata, over: Word, open: Open) {
+        if !self.is_under(class.name, over) || !self.runs(class.name, over) {
+            return;
+        }
+        let codebase = self.server.codebase();
+        match open {
+            Open::Method(method) => {
+                if let Some(owner) =
+                    codebase.get_declaring_method_class(class.name, method).filter(|owner| *owner != over)
+                {
+                    self.reach(owner, method);
+                }
+            }
+            Open::Property(property) => {
+                if let Some(owner) =
+                    codebase.get_declaring_property_class(class.name, property).filter(|owner| *owner != over)
+                {
+                    self.member(owner, property);
+                }
+            }
+        }
+    }
+
+    /// Notes that the member `open` of `class` runs, and reaches what each class made under it writes in its place.
+    fn open(&mut self, class: Word, open: Open) {
+        self.open.push((class, open));
+        for made in self.made.clone() {
+            if let Some(made) = self.class(made) {
+                self.write_again(made, class, open);
+            }
+        }
+    }
+
+    fn is_under(&self, class: Word, over: Word) -> bool {
+        self.server.codebase().get_class_like(class).is_some_and(|class| {
+            class.all_parent_classes.contains(&over) || class.all_parent_interfaces.contains(&over)
+        })
+    }
+
+    /// Whether `class` runs in the place of `over`: a class under `over` that a symbol names runs alone.
+    fn runs(&self, class: Word, over: Word) -> bool {
+        self.chosen.contains(&class) || !self.chosen.iter().any(|chosen| self.is_under(*chosen, over))
     }
 
     /// Reaches the `dispose` of each class a module builds the service `service` from.
@@ -339,7 +458,7 @@ impl<'s> Trace<'s> {
         let codebase = self.server.codebase();
         let dispose = word("dispose");
         for class in bound(self.server, service, |kind| kind != ModuleKind::Test) {
-            if codebase.class_implements(class, word("Sharp\\Disposable"))
+            if codebase.class_implements(class, word(DISPOSABLE))
                 && let Some(owner) = codebase.get_declaring_method_class(class, dispose)
             {
                 self.reach(owner, dispose);
@@ -457,6 +576,13 @@ impl<'s> Trace<'s> {
         for giver in run {
             self.reach(giver, method);
         }
+        if let Some(written) = &metadata.method_metadata {
+            if written.is_constructor {
+                self.make(class);
+            } else if !written.is_static && !written.visibility.is_private() {
+                self.open(class, Open::Method(method));
+            }
+        }
     }
 
     /// Notes that what stands at `at` of `file` isn't followed, and why.
@@ -495,12 +621,7 @@ impl<'s> Trace<'s> {
 
             given
         };
-        let under = |name: &Word| {
-            codebase.get_class_like(*name).is_some_and(|named| {
-                named.all_parent_classes.contains(&class) || named.all_parent_interfaces.contains(&class)
-            })
-        };
-        let mut run = given(self.chosen.iter().copied().filter(under).collect());
+        let mut run = given(self.chosen.iter().copied().filter(|chosen| self.is_under(*chosen, class)).collect());
         if run.is_empty() {
             run = given(bound(self.server, class, |kind| kind != ModuleKind::Test));
         }
@@ -528,6 +649,9 @@ impl<'s> Trace<'s> {
         let Some(span) = span else {
             return;
         };
+        if self.signed.insert((class, member)) {
+            self.open(class, Open::Property(member));
+        }
         if span.file_id != owner.span.file_id {
             return;
         }
@@ -612,6 +736,7 @@ impl<'s> Trace<'s> {
                 self.mentioned.insert(class);
                 if made {
                     self.reach(class, word("__construct"));
+                    self.make(class);
                     // An event's own line holds its constructor.
                     if self.class(class).is_some_and(|class| self.inside(class)) {
                         self.head(class);

@@ -949,3 +949,73 @@ public class StripePayments : Payments, Disposable
     assert!(shown.contains("21 private static int read() => 2;\n"), "{shown}");
     assert!(shown.contains("23 private static void close() {}\n"), "{shown}");
 }
+
+#[test]
+fn trace_follows_each_class_the_code_makes_and_what_the_library_calls_of_it() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Areas.sharp",
+        "namespace App.Shop;
+
+public class Areas
+{
+    public int sum()
+    {
+        List<Shape> shapes = [new Square(2), new Strip(3)];
+        int sum = 0;
+        for (const shape of shapes) {
+            sum += shape.area() + shape.sides;
+        }
+
+        return sum;
+    }
+}
+",
+    );
+    write(
+        project.path(),
+        "app/Shop/Shape.sharp",
+        "namespace App.Shop;
+
+public abstract class Shape
+{
+    public virtual int sides => 4;
+
+    public abstract int area();
+}
+",
+    );
+    for (name, sides) in [("Square", "1"), ("Strip", "2"), ("Disc", "3")] {
+        write(
+            project.path(),
+            &format!("app/Shop/{name}.sharp"),
+            &format!(
+                "namespace App.Shop;
+
+public class {name} : Shape
+{{
+    public {name}(private int side) {{}}
+
+    public override int sides => {sides};
+
+    public override int area() => this.side * {sides};
+
+    public int hash() => {sides};
+}}
+"
+            ),
+        );
+    }
+    compile(project.path());
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Areas.sum"]));
+
+    assert!(shown.contains(" -> Disc, Square, Strip\n"), "{shown}");
+    for sides in ["1", "2"] {
+        assert!(shown.contains(&format!("public override int sides => {sides};\n")), "{shown}");
+        assert!(shown.contains(&format!("public override int area() => this.side * {sides};\n")), "{shown}");
+        assert!(shown.contains(&format!("public int hash() => {sides};\n")), "{shown}");
+    }
+    assert!(!shown.contains("=== app/Shop/Disc.sharp"), "{shown}");
+}
