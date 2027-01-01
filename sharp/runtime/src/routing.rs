@@ -100,6 +100,12 @@ pub extern "C" fn sharp_route_handler() -> Option<Reference> {
     ROUTED.with_borrow(|routed| routed.matched.as_ref()?.handler.clone())
 }
 
+/// Whether the matched handler takes no value of the route, as that of `fallback`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_route_takes_none() -> bool {
+    ROUTED.with_borrow(|routed| routed.matched.as_ref().is_none_or(|matched| matches!(matched.argument, Mixed::Null)))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_route_argument() -> Words {
     let argument = ROUTED.with_borrow(|routed| routed.matched.as_ref().map(|matched| matched.argument.clone()));

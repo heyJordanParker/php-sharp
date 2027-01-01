@@ -178,7 +178,9 @@ public final class Routes
 
     internal static async void dispatch(HttpContext context)
     {
-        Routes.written(context, await Routes.layer(context, 0));
+        // The first layer runs at once, so it is called with no `Async` of its own.
+        const response = await Internal.callEndpoint(context, 0, (HttpContext next) => Routes.layer(next, 1));
+        Routes.written(context, response);
     }
 
     private static async HttpResponse layer(HttpContext context, int depth) =>

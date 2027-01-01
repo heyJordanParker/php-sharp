@@ -60,7 +60,7 @@ public class DbContext
 
     public async int saveChanges()
     {
-        if (Internal.scopeValue(this.interceptingKey()) != null) {
+        if (!this.interceptors.isEmpty() && Internal.scopeValue(this.interceptingKey()) != null) {
             throw new InvalidOperationException(
                 "DbContext.saveChanges: an interceptor can't call it on its own context. Change the entities, and the running save writes them.",
             );
@@ -146,14 +146,12 @@ public class DbContext
     private void participate()
     {
         // A read changes no row, so the context has nothing to take back when it ends.
-        if (!this.database.inTransaction() || this.database.inReadTransaction()) {
+        if (this.open != null || !this.database.inTransaction() || this.database.inReadTransaction()) {
             return;
         }
-        const transaction = this.open ?? new ContextTransaction(this);
-        if (this.open == null) {
-            this.open = transaction;
-            this.database.join(transaction);
-        }
+        const transaction = new ContextTransaction(this);
+        this.open = transaction;
+        this.database.join(transaction);
     }
 
     internal ContextSnapshot snapshot()
@@ -1590,8 +1588,8 @@ public class DbContext
 
     private Any? toCell(Any? value, Class<Any?> type, Dialect dialect)
     {
-        if (value == null) {
-            return null;
+        if (value == null || value is int || value is string) {
+            return value;
         }
         if (value is bool flag) {
             return flag ? 1 : 0;

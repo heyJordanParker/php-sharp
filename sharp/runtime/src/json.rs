@@ -156,6 +156,9 @@ pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<V
 ///
 /// As [`json_encode`].
 pub fn json_stored(value: &Mixed) -> Result<Mixed, JsonError> {
+    if let Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) = value {
+        return Ok(value.clone());
+    }
     let flags = UNESCAPED_SLASHES | UNESCAPED_UNICODE | PRESERVE_ZERO_FRACTION;
     let mut encoder = Encoder {
         out: Vec::new(),

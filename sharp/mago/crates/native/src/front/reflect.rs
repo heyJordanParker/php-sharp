@@ -1,5 +1,6 @@
 //! `Class<T>.constructor()`: the `Constructor` of the class a class value names, with each `Parameter` it takes.
 
+use std::collections::BTreeMap;
 use std::sync::PoisonError;
 
 use mago_syntax::cst::ClassLikeMember;
@@ -363,18 +364,48 @@ impl Tables {
     }
 }
 
-/// What the class named by the text in `held` gives, of `arms` by class value, or `none`. It halves the arms at each
-/// comparison, so it compares no more texts than the logarithm of the classes.
+/// What the class named by the text in `held` gives, of `arms` by class value, or `none`. It halves the arms by how long
+/// their texts are, which takes a comparison of two numbers, and then those of one length by their texts.
 pub(super) fn by_text(
-    mut arms: Vec<(Vec<u8>, mir::Expression)>,
+    arms: Vec<(Vec<u8>, mir::Expression)>,
     held: mir::Local,
     none: &mir::Expression,
 ) -> mir::Expression {
-    arms.sort_by(|(first, _), (second, _)| first.cmp(second));
-    halved(arms, held, none)
+    let mut lengths: BTreeMap<usize, Vec<(Vec<u8>, mir::Expression)>> = BTreeMap::new();
+    for arm in arms {
+        lengths.entry(arm.0.len()).or_default().push(arm);
+    }
+    for arms in lengths.values_mut() {
+        arms.sort_by(|(first, _), (second, _)| first.cmp(second));
+    }
+
+    by_length(lengths.into_iter().collect(), held, none)
 }
 
-pub(super) fn halved(
+fn by_length(
+    mut lengths: Vec<(usize, Vec<(Vec<u8>, mir::Expression)>)>,
+    held: mir::Local,
+    none: &mir::Expression,
+) -> mir::Expression {
+    if lengths.len() > 1 {
+        let upper = lengths.split_off(lengths.len() / 2);
+        let middle = upper.first().map_or(0, |(length, _)| i64::try_from(*length).unwrap_or(i64::MAX));
+        let length = Box::new(mir::Expression::TextLength(Box::new(mir::Expression::Local(held))));
+        let middle = Box::new(mir::Expression::Int(middle));
+        let below = Box::new(mir::Expression::Binary(mir::Binary::Less, Type::Int, length, middle));
+        let lower = Box::new(by_length(lengths, held, none));
+
+        return mir::Expression::Conditional(below, lower, Box::new(by_length(upper, held, none)));
+    }
+
+    lengths.pop().map_or_else(|| none.clone(), |(_, arms)| halved(arms, held, none))
+}
+
+/// How many texts of one length are compared whole, each told apart by its first bytes.
+const FEW: usize = 8;
+
+/// The same of arms of one length, in the order of their texts.
+fn halved(
     mut arms: Vec<(Vec<u8>, mir::Expression)>,
     held: mir::Local,
     none: &mir::Expression,
@@ -384,7 +415,7 @@ pub(super) fn halved(
 
         Box::new(mir::Expression::Binary(operator, Type::Text, Box::new(mir::Expression::Local(held)), named))
     };
-    if arms.len() > 2 {
+    if arms.len() > FEW {
         let upper = arms.split_off(arms.len() / 2);
         let middle = upper.first().map(|(text, _)| text.clone()).unwrap_or_default();
         let below = compared(mir::Binary::Less, &middle);

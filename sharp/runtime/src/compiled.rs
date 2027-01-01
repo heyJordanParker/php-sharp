@@ -907,7 +907,7 @@ impl Words {
 
 thread_local! {
     /// The values the running call chain carries, spec section 34, the nearest last. A thread runs one chain at a time.
-    static SCOPES: RefCell<Vec<(Vec<u8>, Mixed)>> = const { RefCell::new(Vec::new()) };
+    static SCOPES: RefCell<Vec<(Text, Mixed)>> = const { RefCell::new(Vec::new()) };
     /// The dispatches each `Database.transaction` holds, spec section 29, at the number that names its hold, or none
     /// once it closed.
     static HELD_EMITS: RefCell<Vec<Option<Vec<Reference>>>> = const { RefCell::new(Vec::new()) };
@@ -922,7 +922,7 @@ thread_local! {
 pub unsafe extern "C" fn sharp_scope_enter(key: ManuallyDrop<Text>, value: *const Slot) -> bool {
     // SAFETY: the caller's contract above.
     let value = Mixed::of_slot(unsafe { &*value });
-    SCOPES.with_borrow_mut(|scopes| scopes.push((key.to_vec(), value)));
+    SCOPES.with_borrow_mut(|scopes| scopes.push((Text::clone(&key), value)));
 
     true
 }
@@ -937,7 +937,7 @@ pub extern "C" fn sharp_scope_leave() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_scope_value(key: ManuallyDrop<Text>) -> Words {
     let held = SCOPES.with_borrow(|scopes| {
-        scopes.iter().rev().find(|(name, _)| name.as_slice() == &key[..]).map(|(_, value)| value.clone())
+        scopes.iter().rev().find(|(name, _)| name.is(&key) || name[..] == key[..]).map(|(_, value)| value.clone())
     });
     let [word, tag] = held.unwrap_or(Mixed::Null).into_slot();
 
@@ -946,7 +946,7 @@ pub extern "C" fn sharp_scope_value(key: ManuallyDrop<Text>) -> Words {
 
 /// The hold an `emit` joins, which the scope of its transaction names under `sharp.emits`.
 fn open_hold() -> Option<usize> {
-    SCOPES.with_borrow(|scopes| match scopes.iter().rev().find(|(name, _)| name.as_slice() == b"sharp.emits") {
+    SCOPES.with_borrow(|scopes| match scopes.iter().rev().find(|(name, _)| name[..] == *b"sharp.emits") {
         Some((_, Mixed::Int(number))) => usize::try_from(*number).ok(),
         _ => None,
     })
@@ -1005,7 +1005,7 @@ pub extern "C" fn sharp_emits_drop(number: i64) -> bool {
 
 /// The scopes and holds of one call chain.
 #[derive(Default)]
-pub struct Scopes(Vec<(Vec<u8>, Mixed)>, Vec<Option<Vec<Reference>>>);
+pub struct Scopes(Vec<(Text, Mixed)>, Vec<Option<Vec<Reference>>>);
 
 /// Takes the running chain's scopes and holds off the thread.
 #[must_use]

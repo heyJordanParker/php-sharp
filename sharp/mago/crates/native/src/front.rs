@@ -6250,7 +6250,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let when = |condition, then| mir::Statement::If { condition, then: vec![then], otherwise: Vec::new() };
         let none = |local| mir::Expression::IsNull(Box::new(read(local)));
         let some = |local| mir::Expression::Unary(mir::Unary::Not, Box::new(none(local)));
-        let empty = mir::Expression::IsNull(Box::new(argument()));
+        let empty = runtime("sharp_route_takes_none", Type::Bool, Vec::new());
         let body = vec![
             mir::Statement::Set(held, runtime("sharp_route_filter", Type::Object, vec![read(depth)])),
             when(some(held), run(vec![read(held), read(context), read(next)])),
@@ -12539,10 +12539,8 @@ impl<'program, 'check> Front<'program, 'check> {
         {
             let held = body.temporary(kind);
             let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
-            let mut classes: Vec<_> =
-                body.tables.facts.iter().map(|facts| (facts.value.clone(), mir::Expression::Bool(true))).collect();
-            classes.sort_by(|(one, _), (other, _)| one.cmp(other));
-            let mut found = reflect::halved(classes, held, &mir::Expression::Bool(false));
+            let named = body.tables.facts.iter().map(|facts| (facts.value.clone(), mir::Expression::Bool(true)));
+            let mut found = reflect::by_text(named.collect(), held, &mir::Expression::Bool(false));
             if let Some(variable) = variable
                 && let Some(scope) = body.scopes.last_mut()
             {

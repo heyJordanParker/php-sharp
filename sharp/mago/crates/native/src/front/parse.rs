@@ -215,13 +215,11 @@ fn scalars(kind: &Concrete) -> bool {
     }
 }
 
-/// The type of a value that the field of the type takes as it is, or none for a field of any other type. Text that a
-/// query holds is no number yet.
-fn as_it_is(kind: &Concrete, from_text: bool) -> Option<Type> {
+/// The type of a value that the field of the type takes as it is, or none for a field of any other type.
+fn as_it_is(kind: &Concrete) -> Option<Type> {
     match kind {
-        Concrete::Value(Type::Text) => Some(Type::Text),
-        Concrete::Value(scalar @ (Type::Int | Type::Float | Type::Bool)) => Some(*scalar).filter(|_| !from_text),
-        Concrete::Nullable(held) => as_it_is(held, from_text),
+        Concrete::Value(scalar @ (Type::Text | Type::Int | Type::Float | Type::Bool)) => Some(*scalar),
+        Concrete::Nullable(held) => as_it_is(held),
         _ => None,
     }
 }
@@ -921,7 +919,7 @@ impl Front<'_, '_> {
             ];
             // A value of the field's own type is no problem, so it needs no reader.
             if union_of(tables, template, name).is_none()
-                && let Some(scalar) = as_it_is(&kind, from_text)
+                && let Some(scalar) = as_it_is(&kind)
             {
                 let is = mir::Expression::IsKind(scalar, Box::new(local(given)));
                 let own = mir::Expression::Unboxed(scalar, Box::new(local(given)));
