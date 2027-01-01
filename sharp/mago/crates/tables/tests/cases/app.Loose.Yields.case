@@ -10,6 +10,15 @@ public class Yields // expect: too-wide-member, unused-class
         yield ...n; // expect: yield-from-non-iterable
     }
 
+    // A bare return ends what yields.
+    public Iterable<int> stops(bool done) // expect: too-wide-member
+    {
+        if (done) {
+            return;
+        }
+        yield 1;
+    }
+
     public void caught<TBad>() // expect: too-wide-member
     {
         try {

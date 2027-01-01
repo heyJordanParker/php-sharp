@@ -3045,7 +3045,7 @@ impl Checker<'_> {
                             }
                         }
                     }
-                    None if self.returns != VOID && self.lambda.is_none() => {
+                    None if self.returns != VOID && self.lambda.is_none() && !self.generator => {
                         self.found("invalid-return-statement", at);
                     }
                     None => {
@@ -5148,7 +5148,8 @@ impl Checker<'_> {
         let mut value = self.value_of(member);
         if let Some(class) = self.bare_generic(before).filter(|_| named) {
             match sort {
-                Sort::Method => {}
+                // A constant holds no type argument.
+                Sort::Method | Sort::Constant => {}
                 Sort::Case if self.testing => {}
                 Sort::Case => self.unfixed_of_class(class, &given, wanted, at),
                 _ => self.found_once("missing-template-parameter", at),

@@ -101,3 +101,11 @@ public class Loosely
         Loose.unused();
     }
 }
+
+public class Bounded<T>
+{
+    private const int FULL = 2;
+
+    // A constant holds no type argument.
+    public static bool full(int count) => count >= Bounded.FULL;
+}
