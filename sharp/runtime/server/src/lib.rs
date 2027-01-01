@@ -1399,9 +1399,7 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
         if name.eq_ignore_ascii_case(b"host") {
             hosts += 1;
         } else if name.eq_ignore_ascii_case(b"content-length") {
-            let Some(value) =
-                std::str::from_utf8(header.value).ok().and_then(|value| value.trim().parse::<usize>().ok())
-            else {
+            let Some(value) = number(header.value.trim_ascii(), 10) else {
                 return Parsed::Malformed;
             };
             if length.is_some_and(|known| known != value) {
@@ -1437,25 +1435,25 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
 }
 
 /// Where a chunked body's decoding stands: the offset of the next chunk's size line in the buffer, the body so far,
-/// its length, which goes on counting past `max-request-body-size` once the body is dropped, and whether it ended.
+/// and whether it ended.
 struct Chunks {
     position: usize,
     body: Vec<u8>,
-    length: usize,
     ended: bool,
 }
 
-/// Decodes the chunks `buffer` holds from `chunks.position`: false for a malformed chunk.
-fn decode(buffer: &[u8], chunks: &mut Chunks) -> bool {
+/// Decodes the chunks `buffer` holds from `chunks.position`, and gives the status that refuses the request: 400 for a
+/// malformed chunk, 413 for one whose size takes the body past `max-request-body-size`, and 431 for a trailer past
+/// `max-request-headers-total-size`.
+fn decode(buffer: &[u8], chunks: &mut Chunks) -> Result<(), StatusCode> {
     loop {
         let rest = &buffer[chunks.position..];
         let Some(line) = rest.windows(2).position(|pair| pair == b"\r\n") else {
-            return rest.len() <= 1024;
+            return if rest.len() <= 1024 { Ok(()) } else { Err(StatusCode::BAD_REQUEST) };
         };
         let size_text = rest[..line].split(|byte| *byte == b';').next().unwrap_or_default().trim_ascii();
-        let Some(size) = std::str::from_utf8(size_text).ok().and_then(|size| usize::from_str_radix(size, 16).ok())
-        else {
-            return false;
+        let Some(size) = number(size_text, 16) else {
+            return Err(StatusCode::BAD_REQUEST);
         };
         if size == 0 {
             // The trailer's lines, which the body drops, then the blank line that ends it.
@@ -1463,30 +1461,43 @@ fn decode(buffer: &[u8], chunks: &mut Chunks) -> bool {
             if trailer.starts_with(b"\r\n") {
                 chunks.position += line + 4;
                 chunks.ended = true;
-                return true;
+                return Ok(());
             }
-            return match trailer.windows(4).position(|four| four == b"\r\n\r\n") {
-                Some(end) => {
-                    chunks.position += line + 2 + end + 4;
-                    chunks.ended = true;
-                    true
-                }
-                None => true,
-            };
+            let end = trailer.windows(4).position(|four| four == b"\r\n\r\n");
+            if end.unwrap_or(trailer.len()) > settings().max_request_headers_total_size {
+                return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+            }
+            if let Some(end) = end {
+                chunks.position += line + 2 + end + 4;
+                chunks.ended = true;
+            }
+            return Ok(());
         }
         let data = line + 2;
-        if rest.len() < data + size + 2 {
-            return true;
+        // The chunk ends after its data and that data's line end.
+        let Some(end) = size.checked_add(data + 2) else {
+            return Err(StatusCode::BAD_REQUEST);
+        };
+        if size > settings().max_request_body_size - chunks.body.len() {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
-        if &rest[data + size..data + size + 2] != b"\r\n" {
-            return false;
+        if rest.len() < end {
+            return Ok(());
         }
-        chunks.length += size;
-        if chunks.length <= settings().max_request_body_size {
-            chunks.body.extend_from_slice(&rest[data..data + size]);
+        if &rest[data + size..end] != b"\r\n" {
+            return Err(StatusCode::BAD_REQUEST);
         }
-        chunks.position += data + size + 2;
+        chunks.body.extend_from_slice(&rest[data..data + size]);
+        chunks.position += end;
     }
+}
+
+/// A length as HTTP writes it: digits of `radix` alone, with no sign, that a `usize` holds.
+fn number(text: &[u8], radix: u32) -> Option<usize> {
+    if !text.iter().all(|byte| char::from(*byte).is_digit(radix)) {
+        return None;
+    }
+    usize::from_str_radix(std::str::from_utf8(text).ok()?, radix).ok()
 }
 
 /// The room a read of a connection has.
@@ -1972,7 +1983,7 @@ async fn connection(
         keep_alive: true,
         continues: false,
     };
-    let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
+    let mut chunks = Chunks { position: 0, body: Vec::new(), ended: false };
     let mut answered = false;
     // One wait for the connection's life, since each new one takes the lock that every worker's connections share. A
     // look at one takes it too, so once it knows the connection's task, it is looked at when the connections close.
@@ -2081,11 +2092,10 @@ async fn connection(
             Body::Chunked => {
                 chunks.position = head.length;
                 chunks.body.clear();
-                chunks.length = 0;
                 chunks.ended = false;
                 loop {
-                    if !decode(&buffer, &mut chunks) {
-                        refuse(&transport, StatusCode::BAD_REQUEST).await;
+                    if let Err(status) = decode(&buffer, &mut chunks) {
+                        refuse(&transport, status).await;
                         return Ok(());
                     }
                     if chunks.ended {
@@ -2101,10 +2111,6 @@ async fn connection(
                         Some(0) => return Ok(()),
                         Some(_) => {}
                     }
-                }
-                if chunks.length > settings().max_request_body_size {
-                    write_all(&transport, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
-                    return Ok(());
                 }
                 chunks.position
             }
@@ -3242,6 +3248,52 @@ mod tests {
             assert_eq!(before, (String::new(), false));
             assert_eq!(status_line(&after), "HTTP/1.1 408 Request Timeout");
         });
+    }
+
+    const CHUNKED: &str = "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+    /// The status line the server answers `request` with while the client still holds the connection open.
+    fn answered_at_once(request: &str) -> String {
+        let mut answer = String::new();
+        paused(async {
+            let (mut client, _served) = connected();
+            client.write_all(request.as_bytes()).expect("the request is sent");
+            advance(0).await;
+
+            answer = status_line(&received(&mut client).0).to_owned();
+        });
+        answer
+    }
+
+    /// 1c9c380 is `max-request-body-size`, 30,000,000, so the two bytes before it put the body past it.
+    #[test]
+    fn a_chunked_body_answers_413_at_the_chunk_that_passes_the_limit() {
+        let answer = answered_at_once(&format!("{CHUNKED}2\r\nab\r\n1c9c380\r\n"));
+
+        assert_eq!(answer, "HTTP/1.1 413 Payload Too Large");
+    }
+
+    #[test]
+    fn a_chunk_size_whose_end_no_integer_holds_answers_400() {
+        let answer = answered_at_once(&format!("{CHUNKED}2\r\nab\r\nfffffffffffffffe\r\n"));
+
+        assert_eq!(answer, "HTTP/1.1 400 Bad Request");
+    }
+
+    #[test]
+    fn a_length_and_a_chunk_size_with_a_sign_answer_400() {
+        let length = answered_at_once("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: +5\r\n\r\nhello");
+        let chunk = answered_at_once(&format!("{CHUNKED}+5\r\nhello\r\n0\r\n\r\n"));
+
+        assert_eq!([length, chunk], ["HTTP/1.1 400 Bad Request"; 2]);
+    }
+
+    /// The trailer's lines are headers, so `max-request-headers-total-size`, 32,768, bounds them.
+    #[test]
+    fn a_trailer_past_the_headers_limit_answers_431_before_it_ends() {
+        let answer = answered_at_once(&format!("{CHUNKED}0\r\nx: {}", "y".repeat(32_768)));
+
+        assert_eq!(answer, "HTTP/1.1 431 Request Header Fields Too Large");
     }
 
     /// A 32 MiB file, past what the sockets' buffers hold, sent to a client that reads none of it: 240 bytes a second
