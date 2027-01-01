@@ -11,4 +11,8 @@ public class Fixed<TKey>
     public int right(TKey key) => this.position(key);
 
     public void closes() => global.fclose([1.5]); // expect: invalid-argument
+
+    private Fixed<TKey>? other;
+
+    public int held() => this.other?.position([1.5]) ?? 0; // expect: invalid-argument
 }

@@ -1153,7 +1153,7 @@ impl Checker<'_> {
                 Some(_) if self.written_arguments.contains(&wanted) => {}
                 Some(_) if self.fixed_arguments.contains(&wanted) => {}
                 // A value's own type parameter stands for itself, which no argument changes.
-                Some(at) if given[at].1 == wanted && self.rigid.contains(&wanted) => {}
+                Some(at) if self.rigid.contains(&given[at].1) => {}
                 Some(at) => given[at].1 = self.types.unite(given[at].1, value),
                 None => given.push((wanted, value)),
             }
@@ -5426,6 +5426,7 @@ impl Checker<'_> {
             Shape::Class if !named => self.types.all[of as usize].arguments.to_vec(),
             _ => Vec::new(),
         };
+        let rigid = rigid.into_iter().filter(|&one| self.types.shape(one) == Shape::Parameter).collect();
         let outer = std::mem::replace(&mut self.rigid, rigid);
         self.given(member, arguments, &mut given, at);
         self.rigid = outer;
