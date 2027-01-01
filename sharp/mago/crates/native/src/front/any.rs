@@ -341,13 +341,9 @@ impl<'program> Front<'program, '_> {
             // An object of a generic class is one of the same type arguments.
             Some(Concrete::Object(instance))
                 if iterable.is_none()
-                    && let Some(info) = self.info(body.tables, &instance)
-                    && let templates = &body.tables.templates
-                    && !templates
-                        .keys()
-                        .any(|key| *key != instance.class && inheritance::is_a(templates, key, &instance.class)) =>
+                    && let Some(class) = self.sole_class_of(body, &instance) =>
             {
-                (mir::Expression::IsOf(vec![info.id], value.clone()), Type::Object)
+                (mir::Expression::IsOf(vec![class], value.clone()), Type::Object)
             }
             // A `List` or a `Map` of built-in values is read into one of its own, which tells whether it fits.
             Some(found @ (Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_))) if is_built_in(&found) => {
@@ -582,6 +578,16 @@ impl<'program> Front<'program, '_> {
         let tuple = self.tuple(body, &kinds, values);
 
         Ok((test, tuple, tuple_type(kinds)))
+    }
+
+    /// The class made with the type arguments of `instance`, where no class extends it.
+    pub(super) fn sole_class_of(&self, body: &Body<'_>, instance: &super::Instance) -> Option<mir::ClassId> {
+        let templates = &body.tables.templates;
+        let info = self.info(body.tables, instance)?;
+        let extended =
+            templates.keys().any(|key| *key != instance.class && inheritance::is_a(templates, key, &instance.class));
+
+        (!extended).then_some(info.id)
     }
 
     /// The class and each class that extends it.

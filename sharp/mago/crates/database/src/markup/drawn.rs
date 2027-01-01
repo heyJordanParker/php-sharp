@@ -246,6 +246,7 @@ pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, sid
         .filter(|class| scripts.is_remote(class))
         .map(<[u8]>::to_vec)
         .collect();
+    emitter.served = emitter.served(&nodes, namespace.unwrap_or_default());
     emitter.has_packages = !scripts.is_empty();
     emitter.lacks_packages = side == Side::Server && (emitter.shows_neighbor || scripts.reached(source));
     emitter.drawn_file(class_name, namespace.unwrap_or_default(), &nodes, &parser.problems, side);
@@ -327,6 +328,33 @@ impl Emitter<'_> {
         }
     }
 
+    /// The name of each object the view calls on the server, and the whole name of its class.
+    fn served(&self, nodes: &[Node], namespace: &str) -> Vec<(Vec<u8>, String)> {
+        let text = |(start, end): Range| String::from_utf8_lossy(self.source[start..end].trim_ascii()).into_owned();
+        let imports: Vec<String> = nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Import(range) => Some(text(*range)),
+                _ => None,
+            })
+            .collect();
+        let injected = nodes.iter().filter_map(|node| match node {
+            Node::Inject { kind, name } if self.remotes.iter().any(|remote| *remote == self.source[kind.0..kind.1]) => {
+                Some((text(*kind), self.source[name.0..name.1].to_vec()))
+            }
+            _ => None,
+        });
+
+        injected
+            .map(|(kind, name)| {
+                let imported = imports.iter().find(|import| script::short(import) == kind).cloned();
+                let own = || if namespace.is_empty() { kind.clone() } else { format!("{namespace}.{kind}") };
+
+                (name, imported.unwrap_or_else(own))
+            })
+            .collect()
+    }
+
     fn drawn_file(
         &mut self,
         class_name: &str,
@@ -353,6 +381,9 @@ impl Emitter<'_> {
         }
         if self.has_packages {
             self.scaffold(0, "import Sharp.Web.Drawn;\n");
+        }
+        if side == Side::Server {
+            self.scaffold(0, "import Sharp.Web.RemoteCall;\nimport Sharp.Web.ServedPage;\n");
         }
         let failure = "import Sharp.Web.PackageException;";
         if self.lacks_packages && !contains(self.source, failure.as_bytes()) {
@@ -608,7 +639,7 @@ impl Emitter<'_> {
             self.scaffold(0, "\n    public Html render() => Html.drawn((int block) => { this.sharpDraw(block); });\n");
             return;
         }
-        self.scaffold(0, &format!("\n    public Html render() => Html.page(\"{named_as}\", "));
+        self.scaffold(0, &format!("\n    public Html render() => ServedPage.html(\"{named_as}\", "));
         if parameters.is_empty() {
             self.scaffold(0, "\"[]\"");
         } else {
@@ -1082,32 +1113,37 @@ impl Emitter<'_> {
         let waiting = format!("sharpW{}", self.builders);
         let end = trimmed_end(self.source, end);
         let parser = Parser { source: self.source, position: 0, block_depth: 0, problems: Vec::new() };
+        let asked = self.asked_remote((start, end));
         let given = (start..end).find(|&at| self.source[at] == b'(' && parser.balanced(at) == Some(end - 1));
         let given = given.map_or((end, end), |open| (open + 1, end - 1));
         let (call, question) = (format!("sharpC{}", self.builders), format!("sharpQ{}", self.builders));
         self.scaffold(at, &format!("        const {call} = () => "));
         self.copy(start, end);
-        self.scaffold(
+        if self.side == Some(Side::Server) {
+            self.answered(at, &asked, given, (outer, cell), [&waiting, &call, &question]);
+        } else {
+            self.scaffold(
             at,
             &format!(
                 ";\n        const {waiting} = Drawing.wait(sharpB{outer}, {}, {call});\n        const {question} = {waiting}.next(",
                 cell + 1
             ),
         );
-        if self.source[given.0..given.1].trim_ascii().is_empty() {
-            self.scaffold(at, "\"\"");
-        } else {
-            self.scaffold(at, "Json.encode([");
-            self.value(given.0, given.1);
-            self.scaffold(at, "])");
-        }
-        // What fails is thrown on, so the browser's console says why.
-        self.scaffold(
+            if self.source[given.0..given.1].trim_ascii().is_empty() {
+                self.scaffold(at, "\"\"");
+            } else {
+                self.scaffold(at, "Json.encode([");
+                self.value(given.0, given.1);
+                self.scaffold(at, "])");
+            }
+            // What fails is thrown on, so the browser's console says why.
+            self.scaffold(
             at,
             &format!(
                 ");\n        if ({question} > 0) {{\n            Drawing.read(async () => {{ try {{ {waiting}.take({question}, await {call}()); }} catch (Throwable sharpThrown) {{ {waiting}.fail({question}); throw sharpThrown; }} }});\n        }}\n        "
             ),
         );
+        }
         if let Some(body) = failed {
             self.scaffold(at, &format!("if ({waiting}.failed) {{\n"));
             self.inner(at, body, parent, place, 2);
@@ -1123,6 +1159,53 @@ impl Emitter<'_> {
             None => self.scaffold(at, &format!("        Drawing.branch(sharpB{outer}, {cell}, {node}, -1);\n")),
         }
         self.scaffold(at, "        }\n");
+    }
+
+    /// The name a page sends with the call of an injected class's method, or none for any other call.
+    fn asked_remote(&self, (start, end): Range) -> Option<String> {
+        let rest = self.source[start..end].strip_prefix(b"this.")?;
+        let name_end = rest.iter().position(|&byte| !super::is_name_part(byte))?;
+        let (_, class) = self.served.iter().find(|(name, _)| *name == rest[..name_end])?;
+        let method = rest[name_end..].strip_prefix(b".")?;
+        let length = method.iter().position(|&byte| !super::is_name_part(byte))?;
+        let open = start + b"this.".len() + name_end + 1 + length;
+        let parser = Parser { source: self.source, position: 0, block_depth: 0, problems: Vec::new() };
+
+        (self.source[open] == b'(' && parser.balanced(open) == Some(end - 1))
+            .then(|| format!("{class}/{}", String::from_utf8_lossy(&method[..length])))
+    }
+
+    /// Asks the app's own class for what an `@await` shows, so the page goes out with it. The browser asks for what any
+    /// other call gives, and for what fails here.
+    fn answered(
+        &mut self,
+        at: usize,
+        asked: &Option<String>,
+        given: Range,
+        (outer, cell): (usize, usize),
+        [waiting, call, question]: [&str; 3],
+    ) {
+        let Some(asked) = asked else {
+            self.scaffold(
+                at,
+                &format!(";\n        const {waiting} = Drawing.wait(sharpB{outer}, {}, {call});\n        ", cell + 1),
+            );
+            return;
+        };
+        self.scaffold(at, &format!(";\n        const {question} = \"{asked} \" + "));
+        if self.source[given.0..given.1].trim_ascii().is_empty() {
+            self.scaffold(at, "\"[]\"");
+        } else {
+            self.scaffold(at, "RemoteCall.answer([");
+            self.value(given.0, given.1);
+            self.scaffold(at, "])");
+        }
+        self.scaffold(
+            at,
+            &format!(
+                ";\n        const {waiting} = Drawing.asked({question}, {call});\n        const {waiting}Asks = {waiting}.next({question});\n        if ({waiting}Asks > 0) {{\n            Drawing.read(async () => {{ try {{ const sharpAnswer = await {call}(); {waiting}.take({waiting}Asks, sharpAnswer); Drawing.answer({question}, sharpAnswer); }} catch (Throwable) {{}} return true; }});\n        }}\n        "
+            ),
+        );
     }
 
     fn rows(

@@ -9,4 +9,7 @@ public interface Remote
     // The compiler writes it, and gives null for a name that is no such method.
     [AcceptsAnyEffect]
     async string? sharpAnswer(string sharpMethod, string sharpGiven);
+
+    // The compiler writes it: the pages the request draws call this object.
+    void sharpServed();
 }

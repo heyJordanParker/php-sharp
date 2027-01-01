@@ -84,6 +84,7 @@ public final class Routes
     // Answers each call a page makes to the object's public `async` methods.
     public Routes remote<TRemote : Remote>(TRemote remote)
     {
+        remote.sharpServed();
         const path = `/_remote/${Class.of(remote).name()}/`;
         if (this.answered || !this.requestPath.startsWith(path)) {
             return this;

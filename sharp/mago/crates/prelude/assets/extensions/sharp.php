@@ -1302,6 +1302,18 @@ function pageShared(int $at): mixed {}
 function pageShare(object $held): void {}
 
 /**
+ * On the server, starts the next function `pageRead` was given since it was last asked, or gives null.
+ *
+ * @return ?\Sharp\Async<bool>
+ */
+function pageAsked(): ?\Generator {}
+
+/**
+ * Sends the answer to the question of an `@await` with the page the server draws.
+ */
+function pageAnswered(string $question, string $answer): void {}
+
+/**
  * Makes a node of a page the place of a package's component, gives it a value, and a function it may run.
  */
 function jsTag(int $block, int $cell, int $node, string $name): void {}

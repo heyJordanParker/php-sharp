@@ -25,7 +25,7 @@ const fields = (form) => {
 
 export async function start(source, root = document, more = {}) {
   let page, memory, bytes, fixed
-  const nodes = [], free = [], plans = new Map(), known = new Map(), heard = new Set()
+  const nodes = [], free = [], plans = new Map(), known = new Map(), heard = new Set(), answers = new Map()
   const reader = new TextDecoder(), writer = new TextEncoder()
   const batch = document.createDocumentFragment()
   let now, held, timer
@@ -298,13 +298,15 @@ export async function start(source, root = document, more = {}) {
         const written = writer.encode(text), room = page.sharp_page_room(written.length)
         view().set(written, room)
         page.sharp_page_answered(number, status, room, written.length)
-        extra?.flush()
       }
-      fetch(decode(at, length), {
+      const address = decode(at, length), body = decode(given, givenLength), sent = answers.get(address + ' ' + body)
+      if (sent !== undefined) return answered(200, sent)
+      const turn = (status, text) => { answered(status, text); page.sharp_page_turn(); extra?.flush() }
+      fetch(address, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: decode(given, givenLength),
-      }).then(async (answer) => answered(answer.status, await answer.text()), () => answered(0, ''))
+        body,
+      }).then(async (answer) => turn(answer.status, await answer.text()), () => turn(0, ''))
     },
     event(at, length) {
       const name = text(at, length)
@@ -395,7 +397,11 @@ export async function start(source, root = document, more = {}) {
     const number = more.page ?? given?.dataset.page
     if (number === undefined) return
     now = { event: { given: given?.textContent }, node: {} }
+    // What the server drew the page with answers what the first drawing asks.
+    const lines = document.getElementById('sharp-answers')?.textContent.split('\n') ?? []
+    for (let at = 0; at + 1 < lines.length; at += 2) answers.set('/_remote/' + lines[at], lines[at + 1])
     shared[`page.${number}`]()
+    answers.clear()
     now = undefined
     extra?.flush()
   }

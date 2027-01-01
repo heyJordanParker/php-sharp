@@ -11,7 +11,7 @@ public class Waiting<T>
     public Waiting() {}
 
     private string asked = "";
-    private int asks = 0;
+    private int questions = 0;
     private List<T> values = [];
 
     public bool failed { get; private set; } = false;
@@ -26,15 +26,17 @@ public class Waiting<T>
             return 0;
         }
         this.asked = asked;
-        this.asks += 1;
+        this.questions += 1;
 
-        return this.asks;
+        return this.questions;
     }
+
+    internal bool asks(string given) => this.asked == `0 ${given}`;
 
     // An answer that comes after a later question is no answer to it.
     public void take(int question, T value)
     {
-        if (question == this.asks) {
+        if (question == this.questions) {
             this.values = [value];
             this.failed = false;
         }
@@ -42,7 +44,7 @@ public class Waiting<T>
 
     public void fail(int question)
     {
-        if (question == this.asks) {
+        if (question == this.questions) {
             this.failed = true;
         }
     }

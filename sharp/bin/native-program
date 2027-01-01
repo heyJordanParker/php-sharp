@@ -2778,6 +2778,105 @@ if [[ $output != *'>7<'* || -z $program || $headers != *'content-encoding: br'* 
   cat server.log >&2
   exit 1
 fi
+cat > app/Shop/Shelf.sharp <<'SHARP'
+namespace App.Shop;
+
+import Sharp.Web.Remote;
+
+public class Shelf : Remote
+{
+    public async int held(string what) => what.length();
+
+    public async string room(int held) => held > 9 ? throw new InvalidOperationException("no room") : `room <${held}>`;
+}
+SHARP
+cat > app/Shop/ShelfPage.sharphtml <<'SHARP'
+@rendermode InteractiveWebAssembly
+@inject Shelf shelf
+<!doctype html>
+<html><head><title>Shelf</title></head><body>
+@await (const held = this.shelf.held(this.what)) {
+  <p>@held held</p>
+  @await (const room = this.shelf.room(held)) { <p>@room</p> } loading { <p>no room yet</p> }
+} loading { <p>asking</p> }
+</body></html>
+
+@code {
+    [Parameter] public string what { get; init; }
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import App.Shop.Shelf;
+import App.Shop.ShelfPage;
+import Sharp.Async;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public Web(private Shelf shelf) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .group(
+                "/",
+                this.opened,
+                routes => {
+                    routes.remote(this.shelf).get(new RoutePath<Place>("/inside/{what}"), this.show);
+                },
+            )
+            .get(new RoutePath<Place>("/outside/{what}"), this.show);
+    }
+
+    private HttpResponse show(HttpContext context, Place place) => HttpResponse.html(new ShelfPage(what: place.what));
+
+    private async HttpResponse opened(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
+        await next(context);
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+import App.Shop.Shelf;
+
+module
+{
+    scoped Shelf = Shelf;
+}
+SHARP
+cat > app/Place.sharp <<'SHARP'
+namespace App;
+
+internal class Place
+{
+    public Place(internal string what { get; }) {}
+}
+SHARP
+"$sharp" debug native "$PWD/shelves" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo shelves-address
+./shelves --listen 127.0.0.1:0 > shelves-address 2> server.log &
+server=$!
+read -r -t 30 _ _ _ address < shelves-address
+local place wanted
+# A page outside the group its class answers in, and a call that fails, are left to the browser.
+for place in 'inside/lamp 4 held room &lt;4&gt;' 'inside/long-lamps 10 held no room yet' 'outside/lamp asking'; do
+  wanted="${place#* }"
+  output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address/${place%% *}")"
+  shown="$(grep -v '^App\.\|^"\|^[0-9]' <<< "$output" | sed 's/<[^>]*>/ /g' | tr -s ' \n' ' ')"
+  if [[ $shown != *" $wanted"* || ${place%% *} == outside/* && $output == *sharp-answers* ]]; then
+    echo "The page at ${place%% *} answered: $output" >&2
+    cat server.log >&2
+    exit 1
+  fi
+done
+kill "$server"
+wait "$server" || true
+echo "The page that waits for its class's answers holds them, behind the same filters alone."
 echo "The page that runs in the browser holds its HTML and $(stat -c %s "public$program.br" 2> /dev/null || stat -f %z "public$program.br") bytes of program."
 }
 

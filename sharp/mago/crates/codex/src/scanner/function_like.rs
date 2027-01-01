@@ -147,7 +147,8 @@ pub fn scan_method<'arena>(
     // A view keeps each function it is given and runs it at an event, so drawing the view has none of its effects, and
     // what an `@await` of a page calls runs after the page is drawn.
     let runs_later = class_like_metadata.attributes.iter().any(|mark| mark.name.as_bytes() == b"Sharp\\Text\\View")
-        || class_like_metadata.original_name.as_bytes() == b"Sharp\\Web\\Drawing" && *method.name == *b"wait";
+        || class_like_metadata.original_name.as_bytes() == b"Sharp\\Web\\Drawing"
+            && matches!(&*method.name, b"wait" | b"asked");
     metadata.parameters = method
         .parameter_list
         .parameters

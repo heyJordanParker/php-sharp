@@ -22,6 +22,7 @@ extern Internal.pageRefuse uses none;
 extern Internal.pageShared uses none;
 extern Internal.pageShare uses none;
 extern Internal.pageRead uses none;
+extern Internal.pageAnswered uses none;
 
 // What the compiler draws a view that runs in the browser with. On the server each call writes the view's HTML. In the
 // browser a view draws itself again after each event, and a call reaches the page only where the value it is given is
@@ -76,6 +77,28 @@ public static class Drawing
     // What keeps the answers of `call`, which only names their type.
     public static Waiting<T> wait<T>(int block, int cell, Function<Async<T>()> call) =>
         Drawing.view(block, cell, () => new Waiting<T>());
+
+    // On the server, what keeps the answers of `call` for as long as the request runs, by the question it asks.
+    public static Waiting<T> asked<T>(string question, Function<Async<T>()> call)
+    {
+        let at = 0;
+        while (Internal.pageShared(at) is Object held) {
+            if (held is Waiting<T> found && found.asks(question)) {
+                return found;
+            }
+            at++;
+        }
+        const waiting = new Waiting<T>();
+        Internal.pageShare(waiting);
+
+        return waiting;
+    }
+
+    // Sends the answer with the page, so the browser that draws it asks for it no more.
+    public static void answer<T>(string question, T value)
+    {
+        Internal.pageAnswered(question, RemoteCall.answer(value));
+    }
 
     // Starts an `async` function that only reads what the page shows.
     public static void read<T>(T run)
@@ -138,10 +161,22 @@ public static class Drawing
         return typeof(T).parse(given[place]).ok() ?? throw new InvalidOperationException("The page got no such parameter");
     }
 
-    // An object a view calls on the server. Only an event calls it, and events are the browser's.
-    public static T injected<T>()
+    // The object of the class that answers a page's calls, which `Routes.remote` maps.
+    public static T injected<T : Object>() =>
+        Drawing.latest<T>() ?? throw new InvalidOperationException("No route answers the calls of this class.");
+
+    internal static T? latest<T : Object>()
     {
-        throw new InvalidOperationException("Only the browser calls an injected class.");
+        T? latest = null;
+        let at = 0;
+        while (Internal.pageShared(at) is Object held) {
+            if (held is T found) {
+                latest = found;
+            }
+            at++;
+        }
+
+        return latest;
     }
 
     public static void run<T>(T draw)

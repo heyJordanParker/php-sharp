@@ -167,6 +167,8 @@ mod values;
 
 /// A request and its answer, which a web program makes as it starts to answer one.
 const HTTP_CONTEXT: &[u8] = b"sharp\\net\\httpcontext";
+/// The page a request draws, which waits for what it asks for.
+const SERVED_PAGE: &[u8] = b"sharp\\web\\servedpage";
 /// The class that matches a request's route.
 const ROUTES: &[u8] = b"sharp\\net\\routes";
 /// The status a program ends with, which a `main` may give.
@@ -6173,6 +6175,17 @@ impl<'program, 'check> Front<'program, 'check> {
         let argument = || runtime("sharp_route_argument", Type::Mixed, Vec::new());
         let object = || mir::Expression::Unboxed(Type::Object, Box::new(argument()));
         let run = |values| mir::Statement::Return(Some(mir::Expression::Invoke(0, Some(Type::Async), values)));
+        // A page goes out with the answers it asks for.
+        let served = Instance { class: SERVED_PAGE.to_vec(), arguments: Vec::new() };
+        let answered = self.method_of(tables, &served, b"answered", Vec::new()).map(|answered| answered.id);
+        let handle = |values| {
+            let answer = mir::Expression::Invoke(0, Some(Type::Async), values);
+
+            mir::Statement::Return(Some(match answered {
+                Some(answered) => mir::Expression::Call(answered, vec![answer]),
+                None => answer,
+            }))
+        };
         let when = |condition, then| mir::Statement::If { condition, then: vec![then], otherwise: Vec::new() };
         let none = |local| mir::Expression::IsNull(Box::new(read(local)));
         let some = |local| mir::Expression::Unary(mir::Unary::Not, Box::new(none(local)));
@@ -6182,8 +6195,8 @@ impl<'program, 'check> Front<'program, 'check> {
             when(some(held), run(vec![read(held), read(context), read(next)])),
             mir::Statement::Set(held, runtime("sharp_route_handler", Type::Object, Vec::new())),
             when(none(held), mir::Statement::Return(Some(mir::Expression::Call(ready, vec![object()])))),
-            when(empty, run(vec![read(held), read(context)])),
-            run(vec![read(held), read(context), object()]),
+            when(empty, handle(vec![read(held), read(context)])),
+            handle(vec![read(held), read(context), object()]),
         ];
         let locals = vec![Type::Object, Type::Int, Type::Object, Type::Object];
 
@@ -12124,7 +12137,11 @@ impl<'program, 'check> Front<'program, 'check> {
             && let Some(Concrete::Object(instance)) = self.written(hint, &scope)?.with(body.arguments)
             && !body.tables.interfaces.contains_key(&instance.class)
         {
-            let classes = self.classes_of(body, hint, &instance.class)?;
+            let sole = if instance.arguments.is_empty() { None } else { self.sole_class_of(body, &instance) };
+            let classes = match sole {
+                Some(class) => vec![class],
+                None => self.classes_of(body, hint, &instance.class)?,
+            };
             let held = body.temporary(kind);
             let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
             let read = || mir::Expression::Local(held);

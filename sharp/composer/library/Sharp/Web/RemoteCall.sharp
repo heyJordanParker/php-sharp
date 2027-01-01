@@ -23,6 +23,11 @@ public static class RemoteCall
         return typeof(T).parse(values[place]).unwrap();
     }
 
+    public static void serve<T : Object>(T remote)
+    {
+        Internal.pageShare(remote);
+    }
+
     public static string answer<T>(T value) => Json.encode(value);
 
     public static async string send(string method, string given)

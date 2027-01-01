@@ -832,6 +832,8 @@ struct Emitter<'source> {
     has_packages: bool,
     /// Whether what the view injects stays on the server, by the name of its class.
     remotes: Vec<Vec<u8>>,
+    /// The name of each object of those, and the whole name of its class.
+    served: Vec<(Vec<u8>, String)>,
     /// Whether the view is drawn where no package runs, and may need one.
     lacks_packages: bool,
     /// The names of the view's own properties that work their value out, which a drawing does once.
@@ -867,6 +869,7 @@ impl<'source> Emitter<'source> {
             shows_neighbor: false,
             has_packages: false,
             remotes: Vec::new(),
+            served: Vec::new(),
             lacks_packages: false,
             derived: Vec::new(),
             scripts: Vec::new(),

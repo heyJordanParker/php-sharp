@@ -1,0 +1,57 @@
+namespace Sharp.Web;
+
+import Sharp.Async;
+import Sharp.Internal;
+import Sharp.Net.HttpResponse;
+import Sharp.Text.Html;
+
+extern Internal.pageAsked uses none;
+
+// A page the server draws, and draws again once each answer its `@await`s ask the app's own classes for is there.
+public final class ServedPage
+{
+    private string written = "";
+
+    public ServedPage(private string name, private string given, private Function<void(int) uses none> draw) {}
+
+    public static Html html(string name, string given, Function<void(int) uses none> draw)
+    {
+        const page = new ServedPage(name, given, draw);
+        Internal.pageShare(page);
+
+        return page.drawn();
+    }
+
+    private Html drawn()
+    {
+        const html = Html.page(this.name, this.given, this.draw);
+        this.written = html.markup;
+
+        return html;
+    }
+
+    // The compiler gives each route's answer here, so the page it holds goes out with what it asks for.
+    internal static async HttpResponse answered(Async<HttpResponse> answer)
+    {
+        let response = await answer;
+        while (true) {
+            const page = Drawing.latest<ServedPage>();
+            if (page is null || response.body.toText() != page.written || !await ServedPage.asks()) {
+                return response;
+            }
+            response = new HttpResponse(response.status, response.headers, page.drawn().markup.toBytes());
+        }
+    }
+
+    // Asks for all the page shows at once, and says whether it asked for anything.
+    private static async bool asks()
+    {
+        if (Internal.pageAsked() is Async<bool> one) {
+            await Async.parallel(one, ServedPage.asks());
+
+            return true;
+        }
+
+        return false;
+    }
+}

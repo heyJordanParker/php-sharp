@@ -1029,7 +1029,8 @@ pub extern "C" fn sharp_page_event_text(name: ManuallyDrop<Text>) -> Text {
 
 #[link(wasm_import_module = "sharp")]
 unsafe extern "C" {
-    /// Sends what is given to the address, and calls [`sharp_page_answered`] with the number once the answer came.
+    /// Sends what is given to the address, and calls [`sharp_page_answered`] with the number once the answer came, which is
+    /// before this returns for one the page was sent with.
     fn send(number: u32, address: *const u8, address_length: usize, given: *const u8, length: usize);
 }
 
@@ -1067,7 +1068,6 @@ pub unsafe extern "C" fn sharp_page_answered(number: u32, status: u32, text: *mu
     // SAFETY: the caller's contract above.
     let text = Text::new(unsafe { Vec::from_raw_parts(text, length, length) });
     ANSWERS.with_borrow_mut(|answers| answers.push((number, Answer { status: status.into(), text })));
-    sharp_page_turn();
 }
 
 #[unsafe(no_mangle)]

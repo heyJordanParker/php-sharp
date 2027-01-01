@@ -117,7 +117,7 @@ Sees: `sharp run` prints the build's INFO lines, then the program's output. A we
 Goes to: the program, until it ends.
 
 ## Run a web app with pages that run in the browser
-Sees: `sharp run` prints "Built bin/linux-64/shop, 35.1 MB." and "Now listening on: http://127.0.0.1:8080". A visitor sees the page's HTML at once, and its buttons answer once its program has loaded.
+Sees: `sharp run` prints "Built bin/linux-64/shop, 35.1 MB." and "Now listening on: http://127.0.0.1:8080". A visitor sees the page's HTML at once, with what its `@await`s read from the server, and its buttons answer once its program has loaded.
 Goes to: the program, until it ends.
 
 ## Run a lone file

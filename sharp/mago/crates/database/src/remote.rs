@@ -248,6 +248,7 @@ pub fn lower_remote(source: &[u8], side: Side) -> Option<Lowered> {
                 writer.write(at, end);
             }
             writer.write(at, "\n        return null;\n    }\n");
+            writer.write(at, "\n    public void sharpServed()\n    {\n        RemoteCall.serve(this);\n    }\n");
             writer.copy((class.body.1, source.len()));
         }
         Side::Browser => {

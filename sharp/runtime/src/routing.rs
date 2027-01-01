@@ -17,6 +17,7 @@ pub struct Routed {
     /// The filters of the groups open now, the outermost first.
     open: Vec<Reference>,
     matched: Option<Endpoint>,
+    pub(crate) page: crate::page::Served,
 }
 
 struct Endpoint {
@@ -27,6 +28,33 @@ struct Endpoint {
 
 thread_local! {
     static ROUTED: RefCell<Routed> = RefCell::default();
+}
+
+/// What the page the running request draws asks for and shares.
+pub(crate) fn served<T>(read: impl FnOnce(&mut crate::page::Served) -> T) -> T {
+    ROUTED.with_borrow_mut(|routed| read(&mut routed.page))
+}
+
+/// Keeps the object for the request, with the filters of the groups open now.
+pub(crate) fn share(held: Reference) {
+    ROUTED.with_borrow_mut(|routed| {
+        let filters = routed.open.clone();
+        routed.page.shared.push((filters, held));
+    });
+}
+
+/// The object at the place among those the matched route may use. A page calls an object itself only where its request
+/// passed each filter a call from the browser passes.
+pub(crate) fn shared(at: i64) -> Option<Reference> {
+    ROUTED.with_borrow(|routed| {
+        let passed = routed.matched.as_ref().map_or(&[][..], |matched| &matched.filters);
+        let passes = |filters: &[Reference]| {
+            filters.iter().all(|filter| passed.iter().any(|held| held.object() == filter.object()))
+        };
+        let mut usable = routed.page.shared.iter().filter(|(filters, _)| passes(filters));
+
+        usable.nth(usize::try_from(at).ok()?).map(|(_, held)| held.clone())
+    })
 }
 
 /// Takes the running request's state, for a request that waits.

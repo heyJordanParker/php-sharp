@@ -128,7 +128,7 @@ export const packages = (app) => (page) => {
       case GLOBAL: return globalThis[name]
       case SETTLE: {
         const number = --calls
-        const ends = (how) => (value) => { settled.set(number, [how, value]); page.exports().sharp_page_answered(number, 200, page.exports().sharp_page_room(0), 0); flush() }
+        const ends = (how) => (value) => { settled.set(number, [how, value]); page.exports().sharp_page_answered(number, 200, page.exports().sharp_page_room(0), 0); page.exports().sharp_page_turn(); flush() }
         Promise.resolve(target).then(ends('gave'), ends('threw'))
         return number
       }

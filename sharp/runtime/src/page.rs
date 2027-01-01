@@ -12,7 +12,9 @@ use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
 
 use crate::html;
+use crate::mixed::Mixed;
 use crate::names::Words;
+use crate::routing;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
@@ -417,6 +419,13 @@ pub extern "C" fn sharp_page_starts(
     script.extend_from_slice(b"\">");
     script.extend_from_slice(&given);
     script.extend_from_slice(b"</script>");
+    routing::served(|served| {
+        if !served.answers.is_empty() {
+            script.extend_from_slice(b"<script type=\"text/plain\" id=\"sharp-answers\">");
+            script.extend_from_slice(&served.answers);
+            script.extend_from_slice(b"</script>");
+        }
+    });
 
     Text::new([before, &script, after].concat())
 }
@@ -432,19 +441,57 @@ pub extern "C" fn sharp_page_fetched(_: i64) -> bool {
     true
 }
 
+/// What a request keeps while it draws a page.
+#[derive(Default)]
+pub struct Served {
+    /// What the library keeps for the request, and the objects that answer the page's calls, each with the filters of
+    /// the groups it was mapped in.
+    pub(crate) shared: Vec<(Vec<Reference>, Reference)>,
+    /// The functions that ask for what the page shows, which nothing started yet.
+    asks: Vec<Reference>,
+    /// Each question with its answer, a line each, as the browser reads them.
+    answers: Vec<u8>,
+}
+
+/// Keeps what asks for a value the page shows, which the request runs before it answers.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_page_read(_: *const c_void, _: bool) -> bool {
+pub extern "C" fn sharp_page_read(ask: ManuallyDrop<Reference>, _: bool) -> bool {
+    let ask = Reference::clone(&ask);
+    routing::served(|served| served.asks.push(ask));
+
     true
 }
 
-/// The server draws a page for everyone, so nothing is shared there.
+/// The next of what [`sharp_page_read`] was given, or null.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_page_shared(_: i64) -> Words {
-    Words::default()
+pub extern "C" fn sharp_page_asked() -> Option<Reference> {
+    routing::served(|served| (!served.asks.is_empty()).then(|| served.asks.remove(0)))
+}
+
+/// Keeps the answer to send with the page. A line break is escaped in both, as JSON writes it, and so is `<`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_served(question: ManuallyDrop<Text>, answer: ManuallyDrop<Text>) -> bool {
+    routing::served(|served| {
+        for line in [&question, &answer] {
+            served.answers.extend_from_slice(line);
+            served.answers.push(b'\n');
+        }
+    });
+
+    true
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_page_share(_: ManuallyDrop<Reference>) -> bool {
+pub extern "C" fn sharp_page_shared(at: i64) -> Words {
+    let held = routing::shared(at);
+
+    Words::new(held.map_or(Mixed::Null, Mixed::Object))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_share(held: ManuallyDrop<Reference>) -> bool {
+    routing::share(Reference::clone(&held));
+
     true
 }
 

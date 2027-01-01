@@ -54,6 +54,9 @@
 - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
 - A PHP# developer can compile a project.
 - A PHP# developer can have a page run in the browser, compiled to WebAssembly beside its server.
+- A PHP# developer can have the server send a page with the data it shows.
+- A PHP# developer can give a page's form to a function that takes what its fields hold.
+- A PHP# developer can keep an object for as long as a browser tab is open.
 - A PHP# developer can have a use of an npm package checked against the package's types.
 - A PHP# developer can have a project checked and compiled again after each save.
 - A PHP# developer can format a project.

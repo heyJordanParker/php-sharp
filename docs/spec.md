@@ -12657,7 +12657,8 @@ new Routes(context).remote(this.desk)
 ```
 
 - **A call is a `POST` with its values as JSON,** and each value is read as its parameter's type, as `Json.parse` reads it. What the method gives comes back the same way.
-- **`@await (const name = call)` shows what a call gives once it came,** its `loading` block before that, which is also what the server sends, and its `catch` block if the call fails. Both blocks may be left out. The browser's console shows what failed.
+- **`@await (const name = call)` shows what a call gives once it came,** its `loading` block before that, and its `catch` block if the call fails. Both blocks may be left out. The browser's console shows what failed.
+- **The server sends a page with the answers of its `@inject` classes,** so its first HTML holds the data, and the browser doesn't ask for it again. `@await`s that don't need each other's answers are asked at once. It asks a class only for a page whose route is in the same groups as `Routes.remote` for that class, so a page never skips a filter. The browser asks for the rest: a class mapped elsewhere, a call that failed on the server, and a call of anything but an `@inject` class. Those send the `loading` block.
 - **An `@await` asks again when what it gives the call changes,** and after each other call of the page to the server, which may have changed the answer. What stands there stays until the new answer comes, and an answer to an older question is dropped.
 - **Only the methods of a class that implements `Remote` can be called,** and only once `remote` names its object in the routes. A page's code holds none of the class's own code.
 - **What the method throws reaches the page as an `IOException`.** So does a server that can't be reached.

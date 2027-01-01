@@ -44,6 +44,7 @@ impl Front<'_, '_> {
             b"pageStarts" => Some(("sharp_page_starts", TEXT, &[TEXT, TEXT, TEXT])),
             b"pageShared" => Some(("sharp_page_shared", Type::Mixed, &[INT])),
             b"pageShare" => Some(("sharp_page_share", Type::Bool, &[Type::Object])),
+            b"pageAnswered" => Some(("sharp_page_served", Type::Bool, &[TEXT, TEXT])),
             b"pageRefuse" => Some(("sharp_page_refuse", Type::Bool, &[TEXT])),
             b"pageChanges" => Some(("sharp_page_changes", INT, &[])),
             b"pageFetch" => Some(("sharp_page_fetch", INT, &[TEXT, TEXT])),
@@ -120,6 +121,18 @@ impl Front<'_, '_> {
                 let values = vec![self.expression_as(body, run, Some(kind))?, mir::Expression::Bool(waits)];
 
                 mir::Expression::Runtime("sharp_page_read", Type::Bool, values)
+            }
+            (b"pageAsked", []) => {
+                let held = body.temporary(Type::Object);
+                let next = mir::Expression::Runtime("sharp_page_asked", Type::Object, Vec::new());
+                let none = mir::Expression::IsNull(Box::new(mir::Expression::Assign(held, Box::new(next))));
+                let run = mir::Expression::Invoke(0, Some(Type::Async), vec![mir::Expression::Local(held)]);
+
+                mir::Expression::Conditional(
+                    Box::new(none),
+                    Box::new(mir::Expression::Null(Type::Async)),
+                    Box::new(run),
+                )
             }
             (b"jsFunction", [run]) => {
                 let (kind, waits) = self.handler(body, expression, run)?;
