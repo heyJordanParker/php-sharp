@@ -76,6 +76,7 @@ mod ahead;
 mod any;
 mod borrow;
 mod called;
+mod cased;
 mod choose;
 mod compared;
 mod copied;
@@ -567,6 +568,7 @@ fn emit<'context>(
         |program| known::with_copies(&program),
         gotten::with_gotten,
         stored::with_stores,
+        cased::with_cases,
         fused::with_fused,
         ranked::with_ranked,
         compared::with_compared,
@@ -3294,7 +3296,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let mut held = Vec::with_capacity(values.len());
         for value in values {
-            held.push(self.value(value)?);
+            held.push(match borrow::without_site(value) {
+                Expression::Case(class, index) => self.case(*class, *index)?.into(),
+                value => self.value(value)?,
+            });
         }
         let ints = |held: &[BasicValueEnum<'context>]| held.iter().map(|value| value.into_int_value()).collect();
         let elements = match (element, held.first()) {

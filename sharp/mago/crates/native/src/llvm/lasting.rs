@@ -16,6 +16,7 @@ use crate::mir::Local;
 use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
+use crate::mir::Type;
 use crate::mir::Unary;
 use crate::walk;
 use crate::walk::Change;
@@ -33,7 +34,7 @@ pub(super) fn is_written(element: Element, values: &[Expression]) -> bool {
     values.iter().all(|value| match without_site(value) {
         Expression::Int(_) | Expression::Float(_) => element == Element::Word,
         Expression::Bool(_) => element == Element::Byte,
-        Expression::Text(_) => element == Element::Counted,
+        Expression::Text(_) | Expression::Case(..) | Expression::Null(Type::Object) => element == Element::Counted,
         Expression::List(inner, values) | Expression::Fixed(inner, values) => {
             element == Element::Counted && is_written(*inner, values)
         }

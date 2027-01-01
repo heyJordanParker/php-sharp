@@ -780,11 +780,15 @@ pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, (kind
     let held = match key {
         // The text of a character that is held as its number.
         Expression::Runtime(letters::TEXT, _, number) => number.first().map(without_site),
+        // The case of an enum that is held as its number.
+        Expression::Index(cases, number, Type::Object) if matches!(**cases, Expression::Fixed(..)) => {
+            Some(without_site(number))
+        }
         key => Some(key),
     };
     let stays = match held {
         Some(Expression::Local(local)) => Some(*local) != holder,
-        Some(Expression::Int(_) | Expression::Text(_)) => true,
+        Some(Expression::Int(_) | Expression::Text(_) | Expression::Case(..)) => true,
         _ => false,
     };
     if !stays || !(matches!(kind, Type::Int | Type::Text) || kind == Type::Object && !keys_throw) {
@@ -802,8 +806,12 @@ pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, (kind
                 Some(*local) != holder && held != Some(&Expression::Local(*local))
             }
             Node::Expression(Expression::Binary(_, kind, ..)) => matches!(kind, Type::Int | Type::Float | Type::Bool),
+            Node::Expression(Expression::Index(cases, ..)) => matches!(**cases, Expression::Fixed(..)),
             Node::Expression(
                 Expression::At(..)
+                | Expression::Fixed(..)
+                | Expression::Case(..)
+                | Expression::Null(Type::Object)
                 | Expression::Unwrap(_)
                 | Expression::IsNull(_)
                 | Expression::Conditional(..)
