@@ -14,6 +14,7 @@ use super::Instance;
 use super::Tables;
 use super::Unsupported;
 use super::bound;
+use super::function_of;
 use super::inheritance;
 use super::members::Member;
 use super::members::classes;
@@ -129,6 +130,83 @@ impl<'program> Front<'program, '_> {
         }
 
         Some(made)
+    }
+
+    /// `object.name` read as a value: a function that holds the object and calls its method, or none where the member is
+    /// no method of the program. `awaited` says that it is read where its value is an `Async` of what the method gives.
+    pub(super) fn object_reference(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        object: &Expression<'program>,
+        name: &[u8],
+        awaited: bool,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+        let (Some(found @ Concrete::Function(..)), Some(instance)) = (found, self.class_of(body, object)) else {
+            return Ok(None);
+        };
+        let Some((taken, returns)) = function_of(found.kind()) else {
+            return Ok(None);
+        };
+        let tables = body.tables;
+        if self.info(tables, &instance).is_some_and(|class| class.fields.contains_key(name)) {
+            return Ok(None);
+        }
+        // The locals: the function's own object, what it takes, and the object it holds, which its method takes first.
+        let places = std::iter::once(taken.len() + 1).chain(1..=taken.len());
+        let passed: Vec<_> = places.map(|place| mir::Expression::Local(mir::Local(place))).collect();
+        let (parameters, gives, called) = match self.called_slot(body, &instance.class, Some(object), name) {
+            Some(slot) => {
+                let called = mir::Expression::Invoke(slot.index, slot.returns, passed);
+
+                (slot.parameters.clone(), slot.returns, called)
+            }
+            None => {
+                let only = inheritance::only_implementation(&tables.templates, &instance.class, name);
+                let only = only.map(|class| Instance { class, arguments: instance.arguments });
+                let Some(method) = only.and_then(|only| self.method_of(tables, &only, name, Vec::new())) else {
+                    return Ok(None);
+                };
+                if method.is_static || method.by_ref.is_some() {
+                    return Ok(None);
+                }
+
+                (method.parameters.clone(), method.returns, mir::Expression::Call(method.id, passed))
+            }
+        };
+        let asynchronous = awaited && gives != Some(Type::Async);
+        if parameters[..] != taken[..] || (returns.is_some() && returns != gives) {
+            return Ok(None);
+        }
+
+        let number = tables.number_function();
+        let text = type_text(&tables.templates, &tables.interfaces, &found);
+        let class = tables.add_valued_class(b"lambda", vec![Type::Object], Some(number), text);
+        let held = mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(0))), class, 0);
+        let mut statements = vec![mir::Statement::Set(mir::Local(taken.len() + 1), held)];
+        statements.push(match returns {
+            Some(_) => mir::Statement::Return(Some(called)),
+            None => mir::Statement::Evaluate(called),
+        });
+        let mut locals = vec![Type::Object];
+        locals.extend(taken);
+        locals.push(Type::Object);
+        tables.write_function(
+            number,
+            mir::Function {
+                name: b"lambda".to_vec(),
+                parameters: locals.len() - 1,
+                locals,
+                returns,
+                asynchronous,
+                yields: None,
+                body: statements,
+            },
+        );
+        let value = vec![(0, self.expression(body, object)?)];
+
+        Ok(Some(mir::Expression::Initialize(Box::new(mir::Expression::Allocate(class)), class, value)))
     }
 
     /// Gives `class`, the value of `method`, a function for each count of trailing arguments a call of it may leave

@@ -97,10 +97,9 @@ fn bare(mut expression: &Expression) -> &Expression {
 fn named(program: &Program) -> Vec<bool> {
     let is_plain = |function: &Function| !function.asynchronous && function.yields.is_none();
     let mut named: Vec<bool> = program.functions.iter().map(is_plain).collect();
-    let worker = program.worker.as_ref().map(|worker| [worker.start.0, worker.stop.0]);
     let methods = if finds_by_name(program) { methods_of } else { called_through };
     let outside = program.classes.iter().flat_map(methods);
-    for function in outside.chain(worker.into_iter().flatten()).chain([program.main.0]) {
+    for function in outside.chain(program.entries().map(|function| function.0)) {
         named[function] = false;
     }
     for function in &program.functions {

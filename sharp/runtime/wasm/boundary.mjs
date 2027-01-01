@@ -25,6 +25,8 @@ gives(counter.add(41), 42);
 gives(counter.add(-0), 42);
 gives(counter.isEven(), true);
 gives(counter.half(5), 2.5);
+// A list holds any number the host gives, though the program itself never writes one into it.
+gives([1, 418, 2 ** 40].map((value) => counter.keep(value)), [1, 418, 2 ** 40]);
 gives(counter.half(Infinity), Infinity);
 gives(Object.is(counter.half(-0), -0), true);
 gives(Number.isNaN(counter.half(NaN)), true);

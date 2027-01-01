@@ -2,7 +2,7 @@
 //! asks the checker nothing.
 
 /// A program: its functions, and the one `main` calls.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Program {
     /// The classes whose objects the program makes, by their ids.
     pub classes: Vec<Class>,
@@ -12,8 +12,19 @@ pub struct Program {
     pub facts: Vec<Facts>,
     /// What each thread of a web app that answers requests runs around them.
     pub worker: Option<Worker>,
+    /// What the host of a module calls.
+    pub exported: Vec<FunctionId>,
     /// Whether no objects can ever lead back to themselves, so none is kept for the cycle collector.
     pub acyclic: bool,
+}
+
+impl Program {
+    /// The functions that start the program's code from outside it, with arguments the program doesn't write.
+    pub fn entries(&self) -> impl Iterator<Item = FunctionId> + '_ {
+        let worker = self.worker.iter().flat_map(|worker| [worker.start, worker.stop]);
+
+        std::iter::once(self.main).chain(worker).chain(self.exported.iter().copied())
+    }
 }
 
 /// A static method that `[Export]` names, as the host of a module calls it.
@@ -279,7 +290,7 @@ pub struct ClassCheck {
     pub told: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionId(pub usize);
 
 /// A local's place in [`Function::locals`].

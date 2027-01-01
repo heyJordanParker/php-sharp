@@ -51,13 +51,15 @@ const print = (decoders) => (stream, bytes) => {
  * @param source the module: its bytes, a `Response` with them or the promise of one, or a `WebAssembly.Module`
  * @param host `write(stream, bytes)` takes what the program writes, standard error where `stream` is 2, and else the
  *   console does. `exit(code)` is told the exit code of a program that ended, where it is not 0 or the program chose it.
- *   `args` are the program's arguments, its own name first, and `env` holds its environment's variables.
+ *   `args` are the program's arguments, its own name first, and `env` holds its environment's variables. `ask(text)`
+ *   answers what a page's program asks the browser.
  */
-export async function start(source, { write = print([]), exit = () => {}, args = [], env = {} } = {}) {
+export async function start(source, { write = print([]), exit = () => {}, args = [], env = {}, ask = () => '' } = {}) {
   let memory;
   let bytes = new Uint8Array(0);
   let words = new Uint32Array(0);
   let thrown = null;
+  let answer;
   // A call that never returned ended the program, or trapped and left its memory halfway.
   let running = false;
 
@@ -90,6 +92,8 @@ export async function start(source, { write = print([]), exit = () => {}, args =
       if (all.length <= length) at(start, length).set(all);
       return all.length;
     },
+    ask: (start, length) => (answer = encoder.encode(ask(decoded(start, length)))).length,
+    answer: (start) => at(start, answer.length).set(answer),
     raise: (name, nameLength, message, messageLength, file, fileLength, line) => {
       thrown = new SharpError(
         decoded(name, nameLength),

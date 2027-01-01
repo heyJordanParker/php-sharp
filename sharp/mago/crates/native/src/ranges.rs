@@ -435,9 +435,8 @@ impl<'program> Finder<'program> {
                 }
             }
         }
-        let worker = self.program.worker.as_ref().map(|worker| [worker.start.0, worker.stop.0]);
-        for function in std::iter::once(self.program.main.0).chain(worker.into_iter().flatten()) {
-            self.called_from_outside(function);
+        for function in self.program.entries() {
+            self.called_from_outside(function.0);
         }
         for function in 0..self.foreign.len() {
             for local in self.foreign[function].clone() {

@@ -71,8 +71,7 @@ impl Direct {
 
             class.methods.iter().flatten().copied().chain(others).chain(keyed).chain(class.writes)
         });
-        let worker = program.worker.as_ref().map(|worker| [worker.start, worker.stop]);
-        for function in named.chain(worker.into_iter().flatten()).chain([program.main]) {
+        for function in named.chain(program.entries()) {
             found.take_any(program, function);
         }
         while found.look(program) {}

@@ -45,6 +45,10 @@ pub(crate) mod host {
         /// `environment` is 1 each variable as `NAME=value`. It gives their length, and writes nothing where `length` is
         /// less.
         pub(crate) fn given(environment: u32, bytes: *mut u8, length: usize) -> usize;
+        /// Asks the page's script, which keeps its answer and gives the length of it.
+        pub(crate) fn ask(request: *const u8, length: usize) -> usize;
+        /// Writes the answer the script kept to the bytes.
+        pub(crate) fn answer(bytes: *mut u8);
     }
 
     /// What [`given`] writes, each without its NUL.

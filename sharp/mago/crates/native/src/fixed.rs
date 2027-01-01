@@ -101,11 +101,7 @@ fn shares(program: &Program) -> Vec<bool> {
 
 /// The functions that code other than the program's calls gives their arguments.
 fn outside(program: &Program) -> HashSet<usize> {
-    let mut found: HashSet<usize> = HashSet::default();
-    found.insert(program.main.0);
-    if let Some(worker) = &program.worker {
-        found.extend([worker.start.0, worker.stop.0]);
-    }
+    let mut found: HashSet<usize> = program.entries().map(|function| function.0).collect();
     for class in &program.classes {
         found.extend(class.methods.iter().flatten().map(|function| function.0));
         found.extend(class.writes.iter().map(|function| function.0));

@@ -4,6 +4,7 @@
 use mago_names::binding::Binding;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
+use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::CompositeString;
 use mago_syntax::cst::Expression;
@@ -84,6 +85,24 @@ impl Front<'_, '_> {
                 ];
 
                 mir::Expression::Around(before, Box::new(mir::Expression::Local(done)), Vec::new())
+            }
+            // `Internal.contains([held], value)`, whether two values of a type parameter's are equal. Two of a type with no
+            // equality are not.
+            (b"contains", [Expression::Array(held), value])
+                if let [ArrayElement::Value(held)] = held.elements.as_slice() =>
+            {
+                let found = self.concrete(self.checked.types().expression_type(value), body.arguments);
+                let Some(found) = found else {
+                    return self.refuse(expression, "A comparison of values of this type");
+                };
+                let (left, right) = (body.temporary(found.kind()), body.temporary(found.kind()));
+                let before = vec![
+                    mir::Statement::Set(left, self.expression(body, held.value)?),
+                    mir::Statement::Set(right, self.expression(body, value)?),
+                ];
+                let equal = body.tables.equal(&found, mir::Expression::Local(left), mir::Expression::Local(right));
+
+                mir::Expression::Around(before, Box::new(equal.unwrap_or(mir::Expression::Bool(false))), Vec::new())
             }
             (b"suspend", [request]) => self.slept(body, expression, request)?,
             (b"timeout", [call, limit]) => self.limited(body, expression, call, limit)?,

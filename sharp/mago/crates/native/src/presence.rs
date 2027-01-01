@@ -144,8 +144,7 @@ impl Presence {
 
             all.into_iter().filter(move |method| calls || !slots.contains(method))
         });
-        let worker = program.worker.as_ref().map(|worker| [worker.start.0, worker.stop.0]);
-        for function in called.chain([program.main.0]).chain(worker.into_iter().flatten()) {
+        for function in called.chain(program.entries().map(|function| function.0)) {
             presence.locals[function].fill(true);
         }
         while std::mem::take(&mut presence.changed) {

@@ -3209,6 +3209,7 @@ impl Tables {
             mir::Worker { start, stop: mir::FunctionId(start.0 + 1), kept: *kept }
         });
 
+        let exported: Vec<_> = self.exports.iter().map(|export| export.function).collect();
         let mut classes: Vec<mir::Class> = self.layouts.iter().chain(&added.classes).cloned().collect();
         let mut made = vec![true; classes.len()];
         if whole {
@@ -3217,7 +3218,7 @@ impl Tables {
                 roots.extend([worker.start, worker.stop]);
                 held.push(worker.kept);
             }
-            roots.extend(self.exports.iter().map(|export| export.function));
+            roots.extend(&exported);
             made = crate::live::keep(&mut classes, &mut functions, &roots, &held);
         }
         let changed = cycles::Changed::of(&classes, &functions);
@@ -3226,7 +3227,7 @@ impl Tables {
         }
         let acyclic = classes.iter().all(|class| !class.cyclic);
 
-        mir::Program { classes, functions, main, worker, facts: self.facts.clone(), acyclic }
+        mir::Program { classes, functions, main, worker, exported, facts: self.facts.clone(), acyclic }
     }
 
     /// Gives the added class a slot for each of `functions`, after the ones it has.
@@ -6232,6 +6233,10 @@ impl<'program, 'check> Front<'program, 'check> {
         let class = |atomic: &TAtomic| matches!(atomic, TAtomic::Object(TObject::Named(_)));
         if found.types.len() > 1 && found.types.iter().all(class) {
             return Some(Concrete::Value(Type::Object));
+        }
+        // A union of both holds a value of any type too, as its hint does.
+        if found.types.iter().any(built_in) && found.types.iter().all(|atomic| built_in(atomic) || class(atomic)) {
+            return Some(Concrete::Value(Type::Mixed));
         }
         let cases = found.get_enum_cases();
         let (name, _) = *cases.first()?;
@@ -9813,7 +9818,8 @@ impl<'program, 'check> Front<'program, 'check> {
                     body.scopes.truncate(scopes);
                     body.loops.truncate(loops);
                     let file = unsupported.file.rsplit('/').next().unwrap_or_default();
-                    written.push(throw_uncompiled(unsupported.construct, file.as_bytes()));
+                    let line = self.checked.file().line_number(unsupported.offset) + 1;
+                    written.push(throw_uncompiled(unsupported.construct, format!("{file}:{line}").as_bytes()));
                     break;
                 }
                 Err(unsupported) => return Err(unsupported),
@@ -11438,6 +11444,13 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 return Ok(value);
             }
+            if let Expression::Access(Access::Property(access)) = expression.unparenthesized()
+                && let ClassLikeMemberSelector::Identifier(name) = &access.property
+                && matches!(function_of(kind), Some((_, Some(Type::Async))))
+                && let Some(value) = self.object_reference(body, expression, access.object, name.value, true)?
+            {
+                return Ok(value);
+            }
             if let Expression::ConstantAccess(name) = expression.unparenthesized()
                 && body.read(name.name.value()).is_some_and(|(_, held)| held != kind)
             {
@@ -11810,6 +11823,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 if let ClassLikeMemberSelector::Identifier(name) = &access.property
                     && let Some(named) = self.named_class(body, access.object)
                     && let Some(value) = self.static_reference(body, expression, &named, name.value, false)
+                {
+                    return Ok(value);
+                }
+                if let ClassLikeMemberSelector::Identifier(name) = &access.property
+                    && let Some(value) = self.object_reference(body, expression, access.object, name.value, false)?
                 {
                     return Ok(value);
                 }
@@ -14945,12 +14963,14 @@ impl<'program, 'check> Front<'program, 'check> {
                 {
                     Some(Instance { class, arguments: instance.arguments })
                 }
-                // A call on a class's name, which is compiled for a class that has no type parameters.
-                _ => tables
-                    .templates
-                    .get(&class)
-                    .filter(|template| template.type_parameters.is_empty())
-                    .map(|_| Instance { class, arguments: Vec::new() }),
+                // A call on a class's name. That of a class with type parameters, as `State.of(0)`, fixes each of them.
+                _ => tables.templates.get(&class).and_then(|template| {
+                    let arguments = if template.type_parameters.is_empty() { Some(Vec::new()) } else { types.clone() };
+
+                    arguments
+                        .filter(|arguments| arguments.len() == template.type_parameters.len())
+                        .map(|arguments| Instance { class, arguments })
+                }),
             }
         });
         let instance = match instance {
@@ -16110,8 +16130,16 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         reached.sort_by_key(|(_, classes)| classes.iter().map(|class| class.0).min());
         let mut reached = reached.into_iter();
+        // No class of the program has the method, so no object ever takes the call.
         let Some((optional, _)) = reached.next() else {
-            return self.refuse(expression, "A call that leaves arguments out of a method no class has");
+            values.extend(parameters.iter().map(|kind| {
+                let message = Box::new(mir::Expression::Text(b"No class has this method.".to_vec()));
+                let exception = mir::Expression::Exception(mir::Exception::InvalidOperation, message);
+
+                mir::Expression::Throw(Box::new(exception), *kind)
+            }));
+
+            return Ok(());
         };
         let mut filled = self.arguments(body, expression, arguments, parameters, None, &optional)?;
         let positional = arguments.arguments.iter().filter(|argument| matches!(argument, Argument::Positional(_)));
