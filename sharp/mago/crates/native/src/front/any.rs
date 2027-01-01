@@ -340,6 +340,11 @@ impl<'program> Front<'program, '_> {
             Some(Concrete::Object(instance)) if instance.arguments.is_empty() => {
                 (mir::Expression::IsOf(self.classes_of(body, hint, &instance.class)?, value.clone()), Type::Object)
             }
+            Some(Concrete::Object(instance))
+                if iterable.is_none() && body.tables.interfaces.contains_key(&instance.class) =>
+            {
+                (mir::Expression::IsOf(self.implementers(body, hint, &instance)?, value.clone()), Type::Object)
+            }
             // A `List` or a `Map` of built-in values is read into one of its own, which tells whether it fits.
             Some(found @ (Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_))) if is_built_in(&found) => {
                 let kind = found.kind();
@@ -591,6 +596,35 @@ impl<'program> Front<'program, '_> {
         };
         let mut keys: Vec<&Vec<u8>> =
             templates.keys().filter(|key| inheritance::is_a(templates, key, class) || implements(key)).collect();
+        keys.sort_unstable();
+        let mut classes = Vec::new();
+        for key in keys {
+            let instance = super::Instance { class: key.clone(), arguments: Vec::new() };
+            let Some(info) = self.info(body.tables, &instance) else {
+                return self.refuse(hint, "A type test of an `Any` for a class that a generic class extends");
+            };
+            classes.push(info.id);
+        }
+
+        Ok(classes)
+    }
+
+    /// The classes that implement `wanted`, an interface with the type arguments it names.
+    fn implementers(
+        &self,
+        body: &Body<'_>,
+        hint: &Hint<'_>,
+        wanted: &super::Instance,
+    ) -> Result<Vec<mir::ClassId>, Unsupported> {
+        let templates = &body.tables.templates;
+        let mut keys: Vec<&Vec<u8>> = templates
+            .keys()
+            .filter(|key| {
+                inheritance::lineage(templates, key)
+                    .iter()
+                    .any(|found| super::closure(&body.tables.interfaces, &found.implements, &[]).contains(wanted))
+            })
+            .collect();
         keys.sort_unstable();
         let mut classes = Vec::new();
         for key in keys {

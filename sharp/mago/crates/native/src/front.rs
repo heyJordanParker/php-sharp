@@ -955,6 +955,8 @@ pub struct Declared {
     type_parameters: Vec<Vec<u8>>,
     /// Each type parameter's bound, `Any?` where none is written, or none for one that is not compiled.
     bounds: Vec<Option<Written>>,
+    /// Whether each type parameter of an interface is declared `out`.
+    covariant: Vec<bool>,
     fields: Vec<(Vec<u8>, Written)>,
     statics: Vec<(Vec<u8>, Written)>,
     /// The statics whose first value runs as code, in the order they are declared.
@@ -4264,6 +4266,17 @@ fn closure(
                 }
             }
         }
+        // A class of an `out` argument is an `Object` there too, so an `I<Badge>` is an `I<Object>`.
+        if let Some(interface) = interfaces.get(&instance.class) {
+            let arguments = instance.arguments.iter().enumerate().map(|(at, argument)| match argument {
+                Concrete::Object(_) if interface.covariant.get(at) == Some(&true) => Concrete::Value(Type::Object),
+                argument => argument.clone(),
+            });
+            let widened = Instance { class: instance.class.clone(), arguments: arguments.collect() };
+            if !found.contains(&widened) {
+                found.push(widened);
+            }
+        }
         index += 1;
     }
 
@@ -5378,6 +5391,12 @@ impl<'program, 'check> Front<'program, 'check> {
             synchronized: false,
             type_parameters,
             bounds,
+            covariant: interface
+                .type_parameters
+                .iter()
+                .flat_map(|list| list.parameters.iter())
+                .map(|parameter| parameter.variance.is_some_and(|word| word.value.eq_ignore_ascii_case(b"out")))
+                .collect(),
             fields: Vec::new(),
             statics: Vec::new(),
             code_statics: Vec::new(),
@@ -6962,6 +6981,7 @@ impl<'program, 'check> Front<'program, 'check> {
             name: self.checked.names().get(class.name).split(|byte| *byte == b'\\').collect::<Vec<_>>().join(&b'.'),
             type_parameters,
             bounds,
+            covariant: Vec::new(),
             fields,
             statics,
             code_statics,
@@ -7253,6 +7273,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 name: full.split(|byte| *byte == b'\\').collect::<Vec<_>>().join(&b'.'),
                 type_parameters: type_parameters.clone(),
                 bounds: self.bounds_of(class.type_parameters, &type_parameters),
+                covariant: Vec::new(),
                 fields,
                 statics: Vec::new(),
                 code_statics: Vec::new(),
@@ -12247,12 +12268,15 @@ impl<'program, 'check> Front<'program, 'check> {
 
     /// Whether the pattern tests for a class by its name.
     fn tests_class(&self, pattern: &Pattern<'_>) -> bool {
-        let Pattern::Type(TypePattern { hint: Hint::Identifier(name), fields: None, properties: None, .. }) = pattern
-        else {
+        let Pattern::Type(TypePattern { hint, fields: None, properties: None, .. }) = pattern else {
             return false;
         };
-
-        self.checked.names().resolve(name).is_some()
+        match hint {
+            Hint::Identifier(name) => self.checked.names().resolve(name).is_some(),
+            // A type with type arguments names a class, an interface or a collection.
+            Hint::Generic(_) => true,
+            _ => false,
+        }
     }
 
     /// Whether the pattern asks for a case of the enum with data that the value may be.
