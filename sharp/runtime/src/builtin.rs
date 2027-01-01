@@ -2248,18 +2248,72 @@ fn is_float(text: &[u8]) -> bool {
 /// `Int.format`: the `int` with `separator` between each three digits.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_int_format(value: i64, separator: ManuallyDrop<Text>) -> Text {
-    let mut digits = Vec::with_capacity(20);
-    push_int(&mut digits, value);
-    let sign = usize::from(value < 0);
-    let first = (digits.len() - sign - 1) % 3 + 1 + sign;
-    let mut written = Vec::with_capacity(digits.len() + separator.len() * 6);
-    written.extend_from_slice(&digits[..first]);
-    for group in digits[first..].chunks_exact(3) {
-        written.extend_from_slice(&separator);
-        written.extend_from_slice(group);
+    if separator.len() > MARK {
+        return Text::new(math::number_format_int(value, 0, b"", &separator));
     }
 
-    Text::new(written)
+    formatted(value < 0, value.unsigned_abs(), 0, b"", &separator)
+}
+
+/// PHP's `number_format` with all four of its arguments.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_float_format(
+    value: f64,
+    places: i64,
+    point: ManuallyDrop<Text>,
+    separator: ManuallyDrop<Text>,
+) -> Text {
+    match math::scaled(value, places) {
+        Some(size) if point.len().max(separator.len()) <= MARK => {
+            formatted(value < 0.0 && size != 0, size, places as usize, &point, &separator)
+        }
+        _ => Text::new(math::number_format(value, places, &point, &separator)),
+    }
+}
+
+/// How long the point and the separator of a number are at most that is written with no memory of the heap.
+const MARK: usize = 4;
+
+/// The digits of `size` with `separator` between each three, and `point` before the last `places` of them, which are no
+/// more than 22.
+fn formatted(is_negative: bool, size: u64, places: usize, point: &[u8], separator: &[u8]) -> Text {
+    let mut written = [0; 64];
+    let mut start = written.len();
+    let mut left = size;
+    let mut put = |bytes: &[u8]| {
+        start -= bytes.len();
+        written[start..start + bytes.len()].copy_from_slice(bytes);
+    };
+    let mut digit = || {
+        let digit = b'0' + (left % 10) as u8;
+        left /= 10;
+
+        (digit, left != 0)
+    };
+    for _ in 0..places {
+        put(&[digit().0]);
+    }
+    if places > 0 {
+        put(point);
+    }
+    let mut count = 0;
+    loop {
+        if count == 3 {
+            put(separator);
+            count = 0;
+        }
+        let (digit, goes_on) = digit();
+        put(&[digit]);
+        count += 1;
+        if !goes_on {
+            break;
+        }
+    }
+    if is_negative {
+        put(b"-");
+    }
+
+    Text::of(&written[start..])
 }
 
 /// `Int.toHex`.

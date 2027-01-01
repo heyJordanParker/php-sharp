@@ -203,6 +203,22 @@ pub fn round(value: f64, places: i64, mode: RoundingMode) -> f64 {
 #[inline]
 #[expect(clippy::float_arithmetic, reason = "PHP's rounding is float arithmetic")]
 fn round_clear(value: f64, places: i64) -> Option<f64> {
+    let (whole, exponent) = whole_clear(value, places)?;
+
+    Some(whole.copysign(value) / exponent)
+}
+
+/// How many of the last of its `places` the value has, as 1234 for 12.344 with two, where [`round`] is clear about it.
+#[must_use]
+#[inline]
+pub fn scaled(value: f64, places: i64) -> Option<u64> {
+    whole_clear(value, places).map(|(whole, _)| whole as u64)
+}
+
+/// The whole number next to the size of the value times the power of ten for its `places`, and that power.
+#[inline]
+#[expect(clippy::float_arithmetic, reason = "PHP's rounding is float arithmetic")]
+fn whole_clear(value: f64, places: i64) -> Option<(f64, f64)> {
     // Past it, a float holds no part of a whole number, so adding and taking it away rounds to the nearest one.
     const SHIFT: f64 = 4_503_599_627_370_496.0;
     let exponent = *POWERS_OF_TEN.get(usize::try_from(places).ok()?)?;
@@ -212,7 +228,7 @@ fn round_clear(value: f64, places: i64) -> Option<f64> {
     let margin = size * 1e-15;
     let clear = size < 1e14 && (size - whole).abs() < 0.5 - margin;
 
-    clear.then(|| whole.copysign(value) / exponent)
+    clear.then_some((whole, exponent))
 }
 
 #[expect(clippy::float_arithmetic, reason = "PHP's rounding is float arithmetic")]

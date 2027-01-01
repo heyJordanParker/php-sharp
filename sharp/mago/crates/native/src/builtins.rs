@@ -104,6 +104,9 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"bccomp" if arguments == 3 => ("sharp_bccomp", &[Type::Text, Type::Text, Type::Int], Type::Int),
         // Both of `BigInteger`'s bases are from 2 to 36, and its number is one of its base.
         b"base_convert" => ("sharp_base_convert", &[Type::Text, Type::Int, Type::Int], Type::Text),
+        b"number_format" if arguments == 4 => {
+            ("sharp_float_format", &[Type::Float, Type::Int, Type::Text, Type::Text], Type::Text)
+        }
         b"ord" => ("sharp_ord", TEXT, Type::Int),
         b"rawurldecode" => ("sharp_rawurldecode", TEXT, Type::Text),
         b"rawurlencode" => ("sharp_rawurlencode", TEXT, Type::Text),

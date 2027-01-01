@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -9197,6 +9197,79 @@ OUTPUT
 echo "Loops read and write the rows they should"
 }
 
+formatted_numbers() {
+# Numbers with a point and separators, as PHP writes them
+cd "$project"
+"$sharp" new console formatted-numbers-app
+cd formatted-numbers-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const values = [
+            0.0, -0.0, 0.005, -0.004, 0.5, -0.5, 1.005, 2.5, -2.5, 999.995, 1234.5678, -1234567.891, 0.285, 1e14, 123456789012345.67, 1e15,
+            -4503599627370497.0, 1e22, 9.2e18, 0.1 + 0.2, 1.0 / 3.0,
+        ];
+        for (const value of values) {
+            const shown = [value.format(), value.format(2), value.format(5, ",", "."), value.format(1, "", ""), value.format(12), value.format(-2)];
+            this.console.writeLine(shown.join(" | "));
+        }
+        this.console.writeLine(`${1234567.5.format(2, " point ", " and ")} ${1234.5.format(3, "·", "\u{202f}")} ${0.5.format(25)}`);
+        for (const value of [0, 7, -7, 999, 1000, -1000, 123456, Int.MAX, Int.MIN]) {
+            this.console.writeLine(`${value.format()} ${value.format("")} ${value.format(" ")} ${value.format(" and ")}`);
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/formatted-numbers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/formatted-numbers" > formatted-numbers.out
+diff - formatted-numbers.out <<'OUTPUT'
+0 | 0.00 | 0,00000 | 00 | 0.000000000000 | 0
+0 | 0.00 | 0,00000 | 00 | 0.000000000000 | 0
+0 | 0.01 | 0,00500 | 00 | 0.005000000000 | 0
+0 | 0.00 | -0,00400 | 00 | -0.004000000000 | 0
+1 | 0.50 | 0,50000 | 05 | 0.500000000000 | 0
+-1 | -0.50 | -0,50000 | -05 | -0.500000000000 | 0
+1 | 1.01 | 1,00500 | 10 | 1.005000000000 | 0
+3 | 2.50 | 2,50000 | 25 | 2.500000000000 | 0
+-3 | -2.50 | -2,50000 | -25 | -2.500000000000 | 0
+1,000 | 1,000.00 | 999,99500 | 10000 | 999.995000000000 | 1,000
+1,235 | 1,234.57 | 1.234,56780 | 12346 | 1,234.567800000000 | 1,200
+-1,234,568 | -1,234,567.89 | -1.234.567,89100 | -12345679 | -1,234,567.891000000061 | -1,234,600
+0 | 0.29 | 0,28500 | 03 | 0.285000000000 | 0
+100,000,000,000,000 | 100,000,000,000,000.00 | 100.000.000.000.000,00000 | 1000000000000000 | 100,000,000,000,000.000000000000 | 100,000,000,000,000
+123,456,789,012,346 | 123,456,789,012,345.67 | 123.456.789.012.345,67188 | 1234567890123457 | 123,456,789,012,345.671875000000 | 123,456,789,012,300
+1,000,000,000,000,000 | 1,000,000,000,000,000.00 | 1.000.000.000.000.000,00000 | 10000000000000000 | 1,000,000,000,000,000.000000000000 | 1,000,000,000,000,000
+-4,503,599,627,370,497 | -4,503,599,627,370,497.00 | -4.503.599.627.370.497,00000 | -45035996273704970 | -4,503,599,627,370,497.000000000000 | -4,503,599,627,370,500
+10,000,000,000,000,000,000,000 | 10,000,000,000,000,000,000,000.00 | 10.000.000.000.000.000.000.000,00000 | 100000000000000000000000 | 10,000,000,000,000,000,000,000.000000000000 | 10,000,000,000,000,000,000,000
+9,200,000,000,000,000,000 | 9,200,000,000,000,000,000.00 | 9.200.000.000.000.000.000,00000 | 92000000000000000000 | 9,200,000,000,000,000,000.000000000000 | 9,200,000,000,000,000,000
+0 | 0.30 | 0,30000 | 03 | 0.300000000000 | 0
+0 | 0.33 | 0,33333 | 03 | 0.333333333333 | 0
+1 and 234 and 567 point 50 1 234·500 0.5000000000000000000000000
+0 0 0 0
+7 7 7 7
+-7 -7 -7 -7
+999 999 999 999
+1,000 1000 1 000 1 and 000
+-1,000 -1000 -1 000 -1 and 000
+123,456 123456 123 456 123 and 456
+9,223,372,036,854,775,807 9223372036854775807 9 223 372 036 854 775 807 9 and 223 and 372 and 036 and 854 and 775 and 807
+-9,223,372,036,854,775,808 -9223372036854775808 -9 223 372 036 854 775 808 -9 and 223 and 372 and 036 and 854 and 775 and 808
+OUTPUT
+echo "Numbers are written with their places"
+}
 
 cut_texts() {
 # Loops over the letters of texts, and what hashes, files and the clock give, in a native build.
