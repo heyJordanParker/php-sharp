@@ -59,7 +59,7 @@ pub struct BuildCommand {
     #[arg(skip)]
     pub keeps_server: bool,
 
-    /// Writes the project's one executable under `bin/` when the project is a console app.
+    /// Writes the project's one executable under `bin/` when the project is a console app or a web app.
     #[cfg(feature = "native")]
     #[arg(skip = true)]
     pub writes_executable: bool,
@@ -96,7 +96,8 @@ impl BuildCommand {
         #[cfg(feature = "native")]
         let writes = self.writes_executable
             && whole_project
-            && crate::commands::native::is_console_project(&configuration.source.workspace);
+            && (crate::commands::native::is_console_project(&configuration.source.workspace)
+                || crate::commands::native::is_web_project(&configuration.source.workspace));
         #[cfg(not(feature = "native"))]
         let writes = false;
         let analyze = AnalyzeCommand {

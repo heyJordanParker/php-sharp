@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -17275,6 +17275,75 @@ import: 2 data.csv
 status 3
 OUTPUT
 echo "The native program ran the program its first argument named."
+}
+
+# A web project builds, runs and watches with no PHP engine: the install's engine program is one that records its use, and
+# none runs in the process list while the app serves.
+web_project() {
+cd "$project"
+install="$project/install"
+mkdir -p "$install/bin" "$install/libexec/sharp/native"
+ln "$sharp" "$install/bin/sharp" 2> /dev/null || cp "$sharp" "$install/bin/sharp"
+printf '#!/bin/sh\necho used >> "%s/engine-used"\nexit 1\n' "$project" > "$install/libexec/sharp/php-http"
+chmod +x "$install/libexec/sharp/php-http"
+: > "$install/libexec/sharp/composer.phar"
+ln -s "$(dirname "$sharp")/library" "$install/libexec/sharp/library"
+ln -s "$SHARP_EVAL_ARCHIVE" "$install/libexec/sharp/native/libmago_native.a"
+ln -s "$SHARP_WEB_ARCHIVE" "$install/libexec/sharp/native/libsharp_web.a"
+ln -s "$SHARP_SYSTEM_LIBRARIES" "$install/libexec/sharp/native/system"
+installed="$install/bin/sharp"
+"$installed" new web shop
+cd shop
+engine_running() { ps -eo comm | grep -qx 'php\|php-http'; }
+# The address a program prints once it listens, read from the lines of `fifo`.
+address_in() {
+  local line
+  while read -r -t 120 line; do
+    case $line in *istening*) echo "${line##* }"; return ;; esac
+  done < "$1"
+  return 1
+}
+"$installed" build
+if engine_running || [[ -e "$project/engine-used" ]]; then
+  echo "sharp build used PHP's engine." >&2
+  exit 1
+fi
+echo "A web project built into its one executable."
+mkfifo run-output
+"$installed" run --no-build --urls http://127.0.0.1:0 > run-output &
+runner=$!
+address=$(address_in run-output)
+output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
+if engine_running || [[ -e "$project/engine-used" ]]; then
+  echo "sharp run used PHP's engine." >&2
+  exit 1
+fi
+kill "$runner"
+wait "$runner" || true
+if [[ $output != *"<h1>shop</h1>"* ]]; then
+  echo "sharp run served: $output" >&2
+  exit 1
+fi
+echo "sharp run served the page of the new project."
+mkfifo watch-output
+"$installed" watch --urls http://127.0.0.1:0 > watch-output &
+watcher=$!
+address=$(address_in watch-output)
+output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
+sed -i 's/title: "shop"/title: "shop two"/' app/Home/HomeRoutes.sharp
+address=$(address_in watch-output)
+after="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
+if engine_running || [[ -e "$project/engine-used" ]]; then
+  echo "sharp watch used PHP's engine." >&2
+  exit 1
+fi
+kill "$watcher"
+wait "$watcher" || true
+if [[ $output != *"<h1>shop</h1>"* || $after != *"<h1>shop two</h1>"* ]]; then
+  echo "sharp watch served: $output, then $after" >&2
+  exit 1
+fi
+echo "sharp watch served the page again after a save."
 }
 
 # An example that yields calls the interpreter's generator, so the spec links the interpreter with the runtime, which

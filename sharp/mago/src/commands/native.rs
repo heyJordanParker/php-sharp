@@ -38,6 +38,7 @@ use mago_syntax::cst::Node;
 use mago_syntax::cst::Property;
 use mago_syntax::parser::parse_file;
 
+use crate::commands::compile::project_server;
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
 use crate::commands::restore::Install;
@@ -82,6 +83,11 @@ pub struct NativeCommand {
     /// `--runtime`.
     #[arg(long)]
     pub answers_php: bool,
+
+    /// Analyzes the project again from its files, where the analysis a build kept holds the standard library's files as
+    /// they were before a native web program compiles its own of them.
+    #[arg(skip)]
+    pub fresh: bool,
 }
 
 /// `sharp debug native-runtime`, which a build of the runtime runs once.
@@ -122,7 +128,12 @@ impl NativeCommand {
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         // The analysis the last build of the project left is the one this compile starts from, as `sharp build` does.
         let mut server = match server {
-            Some(server) => server,
+            Some(kept) if self.fresh => {
+                kept.leak();
+                project_server(&configuration, &orchestrator)?
+            }
+            Some(kept) => kept,
+            None if self.fresh => project_server(&configuration, &orchestrator)?,
             None => restored_server(&configuration, &orchestrator, None)?.0,
         };
         compile_library(server.database_mut(), self.tests, self.host.is_some());
@@ -344,9 +355,17 @@ fn bin_platform() -> &'static str {
     }
 }
 
+/// The file a web app starts in.
+pub(crate) const WEB_PROGRAM: &str = "app/Web.sharp";
+
 /// Whether the project at `root` is a console app: it has `app/Commands.sharp` and no `app/Web.sharp`.
 pub(crate) fn is_console_project(root: &Path) -> bool {
-    root.join("app/Commands.sharp").is_file() && !root.join("app/Web.sharp").is_file()
+    root.join("app/Commands.sharp").is_file() && !root.join(WEB_PROGRAM).is_file()
+}
+
+/// Whether the project at `root` is a web app: it has `app/Web.sharp`.
+pub(crate) fn is_web_project(root: &Path) -> bool {
+    root.join(WEB_PROGRAM).is_file()
 }
 
 /// The project's one executable for this machine, `bin/<platform>/<name>` in the project's folder, named after the project.
@@ -372,7 +391,8 @@ pub(crate) fn write_project_executable(
     let executable = project_executable(root);
     let publishing = configuration.publishing;
     let with_packages = configuration.source.includes.first().is_some_and(|vendor| root.join(vendor).is_dir());
-    let code = compile_into(install, root, &executable, "app/Commands.sharp", server, configuration, color_choice)?;
+    let file = if is_web_project(root) { WEB_PROGRAM } else { "app/Commands.sharp" };
+    let code = compile_into(install, root, &executable, file, server, configuration, color_choice)?;
     if code != ExitCode::SUCCESS {
         return Ok(code);
     }
@@ -470,7 +490,7 @@ pub(crate) fn compile_into(
     configuration: Configuration,
     color_choice: ColorChoice,
 ) -> Result<ExitCode, Error> {
-    let (runtime, system) = install.native();
+    let (runtime, system) = install.native(file == WEB_PROGRAM);
     for held in [&runtime, &system] {
         if !held.exists() {
             eprintln!("error: {} is missing, so this install can't build a program.", held.display());
@@ -495,6 +515,7 @@ pub(crate) fn compile_into(
         tests: false,
         host: None,
         answers_php: true,
+        fresh: file == WEB_PROGRAM,
     };
 
     compile.execute_from(server, configuration, color_choice)
