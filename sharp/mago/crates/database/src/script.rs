@@ -6,6 +6,7 @@
 //! writes a class that takes what the use gives, as the package's types say, so the checker checks it as any call.
 
 use crate::markup::is_name_part;
+use crate::remote::is_remote;
 
 /// The endings of a file of the app that holds JavaScript.
 pub const ENDINGS: [&str; 6] = [".tsx", ".jsx", ".svelte", ".vue", ".ts", ".js"];
@@ -28,6 +29,8 @@ pub struct Scripts {
     files: Vec<(Vec<u8>, String)>,
     /// The classes of the app whose own code calls JavaScript, or calls one that does.
     callers: Vec<String>,
+    /// The classes of the app whose methods a page calls on the server.
+    remotes: Vec<String>,
 }
 
 /// What a tag gives a component under one name.
@@ -113,13 +116,17 @@ impl Scripts {
             packages: packages.map(|name| (compared(&namespace_of(name)), name.to_owned())).collect(),
             files: files.collect(),
             callers: Vec::new(),
+            remotes: Vec::new(),
         }
     }
 
-    /// As `self`, knowing which of the app's classes call JavaScript, each given with its name and its source.
+    /// As `self`, knowing which of the app's classes call JavaScript and which a page calls on the server, each given
+    /// with its name and its source.
     #[must_use]
     pub fn with_callers(&self, classes: &[(String, &[u8])]) -> Self {
         let mut scripts = self.clone();
+        scripts.remotes =
+            classes.iter().filter(|(_, source)| is_remote(source)).map(|(class, _)| class.clone()).collect();
         if self.is_empty() {
             return scripts;
         }
@@ -132,6 +139,12 @@ impl Scripts {
             }
             scripts.callers.extend(found);
         }
+    }
+
+    /// Whether a page calls the methods of the class on the server.
+    #[must_use]
+    pub fn is_remote(&self, class: &[u8]) -> bool {
+        self.remotes.iter().any(|remote| remote.as_bytes() == class)
     }
 
     /// Whether the code of `source` may need JavaScript to run.

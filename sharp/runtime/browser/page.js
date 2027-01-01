@@ -9,6 +9,20 @@ const FIRST_CHILD = 0, NEXT = 1, PARENT = 2, KEEP = 3
 // The events that don't reach what is around their element.
 const STAYS = /^(focus|blur|load|error|scroll|mouseenter|mouseleave|pointerenter|pointerleave|toggle|invalid)$/
 
+// What the form holds, as JSON: each text by its field's name, a list for a name that ends in `[]`, and whether a
+// checkbox with no value of its own is checked.
+const fields = (form) => {
+  const given = {}
+  for (const [name, value] of new FormData(form)) {
+    if (name.endsWith('[]')) (given[name.slice(0, -2)] ??= []).push(value)
+    else if (typeof value === 'string') given[name] = value
+  }
+  for (const { type, name, checked, attributes } of form.elements) {
+    if (type === 'checkbox' && name && !attributes.value) given[name] = `${checked}`
+  }
+  return JSON.stringify(given)
+}
+
 export async function start(source, root = document, more = {}) {
   let page, memory, bytes, fixed
   const nodes = [], free = [], plans = new Map(), known = new Map(), heard = new Set()
@@ -294,9 +308,19 @@ export async function start(source, root = document, more = {}) {
     },
     event(at, length) {
       const name = text(at, length)
-      const value = now?.node[name] ?? now?.event[name] ?? ''
+      const value = name === '@form' ? fields(now.node) : now?.node[name] ?? now?.event[name] ?? ''
       held = writer.encode(value)
       return held.length
+    },
+    // The browser says at a field what is wrong with it, and lets the form be sent again once it changed.
+    refuse(at, length) {
+      const form = now.node
+      for (const [name, problem] of Object.entries(JSON.parse(decode(at, length)))) {
+        const named = form.elements[name] ?? form.elements[0], field = named.length && !named.form ? named[0] : named
+        field.setCustomValidity(problem)
+        field.addEventListener('input', () => field.setCustomValidity(''), { once: true })
+      }
+      form.reportValidity()
     },
     read: (into) => view().set(held, into),
     digits(value, precision) {

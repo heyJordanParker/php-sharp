@@ -191,6 +191,8 @@ thread_local! {
     static CHANGES: Kept<u32> = const { Kept::new(0) };
     /// Whether the call that runs now sent anything to the server.
     static CALLED: Kept<bool> = const { Kept::new(false) };
+    /// What every page of the tab shares.
+    static SHARED: RefCell<Vec<Reference>> = const { RefCell::new(Vec::new()) };
     /// The soonest time a paused call asked for, in milliseconds.
     static SOONEST: Kept<f64> = const { Kept::new(f64::INFINITY) };
 }
@@ -569,6 +571,20 @@ pub extern "C" fn sharp_page_held(at: i64, cell: i64) -> Words {
         Some(Cell::Held(held)) => Words::new(Mixed::Object(held.clone())),
         _ => Words::new(Mixed::Null),
     }
+}
+
+/// The object at the place among those every page of the tab shares, or null past the last one.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_shared(at: i64) -> Words {
+    SHARED.with_borrow(|shared| match shared.get(at as usize) {
+        Some(held) => Words::new(Mixed::Object(held.clone())),
+        None => Words::new(Mixed::Null),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_share(held: ManuallyDrop<Reference>) {
+    SHARED.with_borrow_mut(|shared| shared.push(Reference::clone(&held)));
 }
 
 #[unsafe(no_mangle)]
@@ -982,6 +998,18 @@ unsafe extern "C" {
     /// How many bytes what the event holds under the name takes, which the browser keeps for `read`.
     fn event(name: *const u8, length: usize) -> usize;
     fn read(into: *mut u8);
+}
+
+#[link(wasm_import_module = "sharp")]
+unsafe extern "C" {
+    fn refuse(problems: *const u8, length: usize);
+}
+
+/// Says at the fields of the form that was sent what is wrong with each.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_refuse(problems: ManuallyDrop<Text>) {
+    // SAFETY: the browser reads the text before the call returns.
+    unsafe { refuse(problems.as_ptr(), problems.len()) };
 }
 
 /// What the event that runs now holds: `value`, the text of its element, or another property of either by its name.

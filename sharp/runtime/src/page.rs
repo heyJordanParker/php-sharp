@@ -437,6 +437,22 @@ pub extern "C" fn sharp_page_read(_: *const c_void, _: bool) -> bool {
     true
 }
 
+/// The server draws a page for everyone, so nothing is shared there.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_shared(_: i64) -> Words {
+    Words::default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_share(_: ManuallyDrop<Reference>) -> bool {
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_refuse(_: ManuallyDrop<Text>) -> bool {
+    true
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_changes() -> i64 {
     0

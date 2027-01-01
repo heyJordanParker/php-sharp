@@ -1290,6 +1290,18 @@ function pageRead(mixed $run): void {}
 function pageChanges(): int {}
 
 /**
+ * Says at the fields of the form that was sent what is wrong with each, from a JSON object of their names.
+ */
+function pageRefuse(string $problems): void {}
+
+/**
+ * The object at the place among those every page of the tab shares, or null past the last one.
+ */
+function pageShared(int $at): mixed {}
+
+function pageShare(object $held): void {}
+
+/**
  * Makes a node of a page the place of a package's component, gives it a value, and a function it may run.
  */
 function jsTag(int $block, int $cell, int $node, string $name): void {}

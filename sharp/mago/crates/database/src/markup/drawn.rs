@@ -216,6 +216,12 @@ impl Block<'_> {
     }
 }
 
+/// What the function that a form runs takes.
+struct Sent {
+    kind: Vec<u8>,
+    waits: bool,
+}
+
 /// A node with its white space as the page holds it.
 enum Child<'nodes> {
     Text(Vec<u8>),
@@ -230,6 +236,15 @@ pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, sid
     let mut emitter = Emitter::new(source);
     emitter.side = Some(side);
     emitter.script_imports(&nodes, scripts);
+    emitter.remotes = nodes
+        .iter()
+        .filter_map(|node| match node {
+            Node::Inject { kind, .. } => Some(&source[kind.0..kind.1]),
+            _ => None,
+        })
+        .filter(|class| scripts.is_remote(class))
+        .map(<[u8]>::to_vec)
+        .collect();
     emitter.has_packages = !scripts.is_empty();
     emitter.lacks_packages = side == Side::Server && scripts.reached(source);
     emitter.drawn_file(class_name, namespace.unwrap_or_default(), &nodes, &parser.problems, side);
@@ -478,6 +493,18 @@ impl Emitter<'_> {
         self.copy(kind.0, kind.1);
         self.scaffold(name.0, " ");
         self.copy(name.0, name.1);
+        // What is no class of the server's is the page's own, and one object for as long as the tab is open. The server
+        // draws the page for everyone, so it makes one for each drawing.
+        if !self.remotes.iter().any(|remote| *remote == self.source[kind.0..kind.1]) {
+            let (before, after) = match side {
+                Side::Server => ("", "()"),
+                Side::Browser => ("Drawing.shared(() => ", "())"),
+            };
+            self.scaffold(name.1, &format!(" {{ get; }} = {before}new "));
+            self.copy(kind.0, kind.1);
+            self.scaffold(kind.1, &format!("{after};\n"));
+            return;
+        }
         match side {
             Side::Server => {
                 self.scaffold(name.1, " => Drawing.injected<");
@@ -856,6 +883,12 @@ impl Emitter<'_> {
                 self.value(start, end);
                 self.scaffold(end, &format!("{after});\n"));
             }
+            Step::Listen { event, value, cell, node }
+                if event == "submit"
+                    && let Some(sent) = self.sent(value) =>
+            {
+                self.submitted(value, &sent, (number, cell, node));
+            }
             Step::Listen { event, value: (start, end), cell, node } => {
                 // A method of the view's own runs on the view, and a parameter is the function itself.
                 let method = self.source[start..end].strip_prefix(b"this.").is_some_and(|name| {
@@ -968,6 +1001,55 @@ impl Emitter<'_> {
         let inner = self.branch(at, outer, cell, node, branch);
         self.block(body, parent, inner);
         self.scaffold(at, &format!("        Drawing.place(sharpB{inner});\n"));
+    }
+
+    /// What the function a form's `@onsubmit` names takes, and whether it waits, or none where it takes nothing.
+    fn sent(&self, (start, end): Range) -> Option<Sent> {
+        let written = &self.source[start..end];
+        let (head, from) = match written.strip_prefix(b"this.") {
+            Some(name) if name.iter().all(|&byte| super::is_name_part(byte)) => {
+                // The method of the view's that is declared with the name.
+                let (code, last) = self.code;
+                let declared = (code..last.saturating_sub(name.len())).find(|&at| {
+                    self.source[at..].starts_with(name)
+                        && self.source[at - 1].is_ascii_whitespace()
+                        && self.source.get(at + name.len()) == Some(&b'(')
+                })?;
+                let line =
+                    self.source[..declared].iter().rposition(|byte| matches!(byte, b'\n' | b';' | b'}' | b'{'))?;
+
+                (&self.source[line + 1..declared], declared + name.len())
+            }
+            Some(_) => return None,
+            None => {
+                let open = written.iter().position(|&byte| byte == b'(')?;
+
+                (&written[..open], start + open)
+            }
+        };
+        let parser = Parser { source: self.source, position: 0, block_depth: 0, problems: Vec::new() };
+        let close = parser.balanced(from)?;
+        let (name, _) = named(self.source, from + 1, close);
+        let kind = self.source[from + 1..name.0].trim_ascii();
+
+        (!kind.is_empty()).then(|| Sent { kind: kind.to_vec(), waits: contains(head, b"async") })
+    }
+
+    /// Hears a form that is sent: its function gets what the fields hold, once all of them hold what it takes.
+    fn submitted(&mut self, (start, end): Range, sent: &Sent, (number, cell, node): (usize, usize, usize)) {
+        let kind = String::from_utf8_lossy(&sent.kind).into_owned();
+        let (starts, waits) = if sent.waits { ("async ", "await ") } else { ("", "") };
+        self.scaffold(
+            start,
+            &format!(
+                "        Drawing.listen(sharpB{number}, {cell}, {node}, \"submit\", {starts}() => {{ if (Drawing.form<{kind}>() is {kind} sharpGiven) {{ "
+            ),
+        );
+        let method = self.source[start..end].starts_with(b"this.");
+        self.scaffold(start, if method { waits } else { "const sharpRun = " });
+        self.copy(start, end);
+        let run = if method { String::new() } else { format!("; {waits}sharpRun") };
+        self.scaffold(end, &format!("{run}(sharpGiven); }} }});\n"));
     }
 
     /// Draws what an `@await` shows now: what its call asks with says when the call is made again.
@@ -1513,6 +1595,31 @@ mod tests {
         );
         assert!(!drawn(view, Side::Browser).contains("PackageException"));
         assert!(!drawn("<p>@this.name</p>", Side::Server).contains("PackageException"));
+    }
+
+    #[test]
+    fn a_form_gives_its_function_what_the_fields_hold() {
+        let page = "<form @onsubmit=@this.add></form>\n\n@code {\n    private async void add(NewOrder order)\n    {\n        this.added(order);\n    }\n}";
+        let text = text(&drawn(page, &[]));
+
+        assert!(
+            text.contains(
+                "async () => { if (Drawing.form<NewOrder>() is NewOrder sharpGiven) { await this.add(sharpGiven); } });"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_class_that_is_not_the_server_s_is_one_object_for_the_tab() {
+        let view = b"@rendermode InteractiveWebAssembly\n@inject Picked picked\n<p>@this.picked.count</p>";
+        let scripts = Scripts::default();
+
+        let browser = text(&lower_drawn(view, "Shop", Some("App"), Side::Browser, &scripts));
+        let server = text(&lower_drawn(view, "Shop", Some("App"), Side::Server, &scripts));
+
+        assert!(browser.contains("private Picked picked { get; } = Drawing.shared(() => new Picked());"), "{browser}");
+        assert!(server.contains("private Picked picked { get; } = new Picked();"), "{server}");
     }
 
     #[test]

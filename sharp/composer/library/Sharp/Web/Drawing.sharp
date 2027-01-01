@@ -2,6 +2,7 @@ namespace Sharp.Web;
 
 import Sharp.Encoding.Json;
 import Sharp.Internal;
+import Sharp.Internal.ParsesTypeArgument;
 
 extern Internal.pageOpen uses none;
 extern Internal.pageText uses none;
@@ -17,6 +18,9 @@ extern Internal.pageRow uses none;
 extern Internal.pageRowsEnd uses none;
 extern Internal.pageEvent uses none;
 extern Internal.pageRun uses none;
+extern Internal.pageRefuse uses none;
+extern Internal.pageShared uses none;
+extern Internal.pageShare uses none;
 extern Internal.pageRead uses none;
 
 // What the compiler draws a view that runs in the browser with. On the server each call writes the view's HTML. In the
@@ -89,6 +93,42 @@ public static class Drawing
     }
 
     public static string event(string name) => Internal.pageEvent(name);
+
+    // What the form that was sent holds, read as `Form.parse` reads one, or null once its fields say what is wrong.
+    [ParsesTypeArgument]
+    public static T? form<T>()
+    {
+        const fields = Json.parse<Map<string, Any?>>(Internal.pageEvent("@form")).ok() ?? [:];
+        const Result<T, ParseError> read = Internal.parseAs(typeof(T), fields, true);
+
+        return match (read) {
+            Result.Ok(T value) => value,
+            Result.Err(ParseError error) => Drawing.refused<T>(error),
+        };
+    }
+
+    private static T? refused<T>(ParseError error)
+    {
+        Internal.pageRefuse(Json.encode(error.fields));
+
+        return null;
+    }
+
+    // The one object of the class that every page of a tab shares.
+    public static T shared<T : Object>(Function<T()> make)
+    {
+        let at = 0;
+        while (Internal.pageShared(at) is Object held) {
+            if (held is T found) {
+                return found;
+            }
+            at++;
+        }
+        const made = make();
+        Internal.pageShare(made);
+
+        return made;
+    }
 
     // The parameter the server drew the page that starts with, by its place in their order.
     public static T given<T>(int place)
