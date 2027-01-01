@@ -1,8 +1,0 @@
-namespace Sharp.Analysis.Linter;
-
-public interface Rule
-{
-    RuleDefinition definition { get; }
-
-    void lint(LintContext context);
-}
