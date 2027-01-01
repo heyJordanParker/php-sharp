@@ -23,10 +23,10 @@ use std::time::Instant;
 
 use hashbrown::HashMap;
 use libsqlite3_sys as ffi;
-use tokio::sync::AcquireError;
-use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 
+use self::gate::Gate;
+use self::gate::Turn;
 use super::answer;
 use super::answer::Answer;
 use super::answer::Names;
@@ -40,6 +40,7 @@ use crate::mixed::Mixed;
 use crate::value::Held;
 use crate::value::Text;
 
+mod gate;
 mod memory;
 
 /// How many statements a connection keeps prepared.
@@ -75,6 +76,7 @@ pub(super) struct File {
 
 /// The one connection of a database in memory, or none while it runs a statement.
 struct Kept {
+    /// The turn to use it.
     gate: Arc<Semaphore>,
     connection: Mutex<Option<Connection>>,
 }
@@ -546,7 +548,7 @@ struct Session {
     /// Whether something may be left on the connection.
     is_used: bool,
     /// The turn to write, which its transaction has.
-    turn: Option<OwnedSemaphorePermit>,
+    turn: Option<Turn>,
     /// Whether a step of it runs or waits for its turn.
     is_busy: bool,
 }
@@ -554,6 +556,7 @@ struct Session {
 /// The connections of one file on one thread.
 pub(super) struct Files {
     file: Arc<File>,
+    gate: Rc<Gate>,
     idle: RefCell<Vec<Connection>>,
     sessions: RefCell<Vec<Session>>,
     /// The names of the columns each text gives, as the program's values.
@@ -579,6 +582,7 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Files {
     pub fn new(file: Arc<File>) -> Self {
         Self {
+            gate: Gate::new(Arc::clone(&file.gate)),
             file,
             idle: RefCell::default(),
             sessions: RefCell::default(),
@@ -676,18 +680,17 @@ impl Files {
 
     /// Runs a statement that writes and is a transaction of its own, once it is its turn.
     fn write(self: &Rc<Self>, step: Step) {
-        if let Ok(turn) = Arc::clone(&self.file.gate).try_acquire_owned() {
+        if let Some(turn) = self.gate.try_take() {
             return self.alone(step, Some(turn));
         }
-        let files = Rc::clone(self);
+        let (files, turn) = (Rc::clone(self), self.gate.take());
         spawn(async move {
-            let turn = Arc::clone(&files.file.gate).acquire_owned().await;
-            files.alone(step, turn.ok());
+            files.alone(step, turn.await);
         });
     }
 
     /// Runs a statement on a connection no one has, and keeps the turn to write until it ended.
-    fn alone(self: &Rc<Self>, step: Step, turn: Option<OwnedSemaphorePermit>) {
+    fn alone(self: &Rc<Self>, step: Step, turn: Option<Turn>) {
         let mut connection = match self.open() {
             Ok(connection) => connection,
             Err(failure) => return calls::end(step.call, Err(failure)),
@@ -829,18 +832,18 @@ impl Files {
             };
             let gate = match &kept {
                 _ if session.turn.is_some() => None,
-                Some(kept) => Some(&kept.gate),
-                None => writes.then_some(&self.file.gate),
+                // The turn to use a database in memory is its owner's alone.
+                Some(kept) => Some(Gate::new(Arc::clone(&kept.gate))),
+                None => writes.then(|| Rc::clone(&self.gate)),
             };
             if let Some(gate) = gate {
-                match Arc::clone(gate).try_acquire_owned() {
-                    Ok(turn) => session.turn = Some(turn),
-                    Err(_) => {
+                match gate.try_take() {
+                    Some(turn) => session.turn = Some(turn),
+                    None => {
                         session.is_busy = true;
-                        let waits = Arc::clone(gate).acquire_owned();
                         drop(sessions);
 
-                        return self.wait(owner, waits);
+                        return self.wait(owner, gate.take());
                     }
                 }
             }
@@ -882,14 +885,10 @@ impl Files {
     }
 
     /// Goes on with the owner's session once it is its turn to write.
-    fn wait(
-        self: &Rc<Self>,
-        owner: i64,
-        waits: impl Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + 'static,
-    ) {
+    fn wait(self: &Rc<Self>, owner: i64, waits: impl Future<Output = Option<Turn>> + 'static) {
         let files = Rc::clone(self);
         spawn(async move {
-            let turn = waits.await.ok();
+            let turn = waits.await;
             if let Some(session) = files.sessions.borrow_mut().iter_mut().find(|session| session.owner == owner) {
                 session.turn = turn;
                 session.is_busy = false;

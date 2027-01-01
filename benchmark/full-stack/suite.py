@@ -134,9 +134,6 @@ def main():
     url = os.environ.get("SUITE_POSTGRES", "postgres://suite:suite@127.0.0.1:54329/suite")
     # In memory, so no app waits for a disk. Each of them has SQLite make a commit last as SQLite's own default does.
     data = tempfile.mkdtemp(prefix="suite-", dir="/dev/shm")
-    if kind == "sqlite":
-        shutil.copy(f"{folder}/suite.db", data)
-    source = url if kind == "postgres" else f"{data}/suite.db"
     wrk = shlex.split(os.environ.get("WRK", "wrk"))
     cores = os.cpu_count() // 2
     near = f"0-{asked.workers - 1}"
@@ -157,6 +154,12 @@ def main():
         os.chmod(scripts, 0o755)
         for number, name in enumerate(names):
             port = str(8600 + number)
+            # A database of its own, since SQLite has one app's writes wait for another's.
+            own = f"{data}/{name}"
+            os.mkdir(own)
+            if kind == "sqlite":
+                shutil.copy(f"{folder}/suite.db", own)
+            source = url if kind == "postgres" else f"{own}/suite.db"
             command = {
                 "sharp": [f"{folder}/sharp-{kind}", "--listen", f"127.0.0.1:{port}"],
                 "rust": [f"{folder}/rust", kind, source, port, str(asked.pool)],
@@ -165,7 +168,7 @@ def main():
             if "-" in name:
                 command[0] = f"{folder}/{name}"
             # Started on its processors, so a runtime makes a thread for each of them and no more.
-            running[name] = (started(["taskset", "-c", near, *command], data, quiet), port)
+            running[name] = (started(["taskset", "-c", near, *command], own, quiet), port)
             while running[name][0].poll() is None:
                 try:
                     socket.create_connection(("127.0.0.1", int(port)), 1).close()
