@@ -3,49 +3,83 @@ namespace Sharp.Data;
 import PDOException;
 import Sharp.Internal;
 
-extern Internal.databaseOpen uses any;
+extern Internal.databasePool uses none;
+extern Internal.databaseSetsUp uses none;
 extern Internal.databaseQuery uses any;
 extern Internal.databaseBatch uses any;
+extern Internal.databaseTake uses any;
+extern Internal.databaseTaken uses any;
+extern Internal.databaseGiveBack uses any;
+extern Internal.databaseFresh uses any;
+extern Internal.databaseSetUp uses any;
 extern Internal.databaseClose uses any;
 extern Internal.databaseAwait uses any;
+extern Internal.databaseFailed uses any;
 extern Internal.databaseFailure uses any;
-extern Internal.databaseOpened uses any;
 extern Internal.databaseAffected uses any;
 extern Internal.databaseRows uses any;
 extern Internal.databaseAnswer uses any;
 extern Internal.databaseFirst uses any;
 extern Internal.databaseScalar uses any;
-extern Internal.databaseHeld uses none;
-extern Internal.databaseHold uses none;
 
+/// The connections of each thread to one database. A statement shares one with others, and those of a transaction have
+/// one alone, its lane.
 internal class DriverConnection
 {
+    /// The number of its connections, or 0 from when they are closed to the next statement.
+    private int pool;
+    /// The name of the scope value that holds the lane of the calls in it.
+    private string lane;
+
+    /// `settingUp` runs on each connection before its first statement.
     public DriverConnection(
         private string driver,
         private string settings,
         private string? user,
         private string? password,
-    ) {}
-
-    public void close()
-    {
-        if (Internal.databaseHeld(this.key("opened")) is int id) {
-            Internal.databaseClose(id);
-            Internal.databaseHold(this.key("opened"), null);
-        }
-        Internal.databaseHold(this.key("turn"), null);
+        private Function<Async<void>() uses Database>? settingUp = null,
+    ) {
+        this.pool = this.opened();
+        this.lane = `lane.${this.pool}`;
     }
 
-    // Each thread has a connection of its own, so its statements take turns with each other alone.
-    public DatabaseTurn turn()
+    private int opened()
     {
-        if (Internal.databaseHeld(this.key("turn")) is DatabaseTurn turn) {
-            return turn;
+        const pool = Internal.databasePool(this.driver, this.settings, this.user ?? "", this.password ?? "");
+        if (this.settingUp != null) {
+            Internal.databaseSetsUp(pool);
         }
-        const turn = new DatabaseTurn();
-        Internal.databaseHold(this.key("turn"), turn);
 
-        return turn;
+        return pool;
+    }
+
+    /// A statement after it opens another connection.
+    public void close()
+    {
+        Internal.databaseClose(this.pool);
+        this.pool = 0;
+    }
+
+    public DatabaseTurn turn() => new DatabaseTurn();
+
+    public bool hasLanes() => true;
+
+    /// Runs `work`, whose statements have a connection no other gets.
+    public async T alone<T>(Async<T> work)
+    {
+        int call = Internal.databaseTake(this.shared());
+        Internal.databaseAwait(call);
+        while (await this.setUp(call)) {
+            call = Internal.databaseTake(this.shared());
+            Internal.databaseAwait(call);
+        }
+        DriverConnection.checked(call);
+        const lane = Internal.databaseTaken(call);
+        try {
+            return await Internal.scoped(this.lane, lane, work);
+        } finally {
+            Internal.databaseGiveBack(lane);
+        }
     }
 
     public async List<Map<string, Any?>> query(string sql, List<Any?> parameters) =>
@@ -68,10 +102,14 @@ internal class DriverConnection
 
     public async void batch(string sql)
     {
-        const connection = await this.connected();
-        const call = Internal.databaseBatch(connection, sql);
+        int call = Internal.databaseBatch(this.at(), sql);
         Internal.databaseAwait(call);
-        DriverConnection.checked(Internal.databaseFailure(call));
+        while (await this.setUp(call)) {
+            call = Internal.databaseBatch(this.at(), sql);
+            Internal.databaseAwait(call);
+        }
+        DriverConnection.checked(call);
+        Internal.databaseAffected(call);
     }
 
     public async List<Any?>? wait(int? milliseconds)
@@ -81,39 +119,59 @@ internal class DriverConnection
 
     private async int answered(string sql, List<Any?> parameters)
     {
-        const connection = await this.connected();
-        const call = Internal.databaseQuery(connection, sql, parameters);
+        int call = Internal.databaseQuery(this.at(), sql, parameters);
         Internal.databaseAwait(call);
-        DriverConnection.checked(Internal.databaseFailure(call));
+        while (await this.setUp(call)) {
+            call = Internal.databaseQuery(this.at(), sql, parameters);
+            Internal.databaseAwait(call);
+        }
+        DriverConnection.checked(call);
 
         return call;
     }
 
-    private async int connected()
-    {
-        if (Internal.databaseHeld(this.key("opened")) is int id) {
-            return id;
-        }
-        const call = Internal.databaseOpen(this.driver, this.settings, this.user ?? "", this.password ?? "");
-        Internal.databaseAwait(call);
-        try {
-            DriverConnection.checked(Internal.databaseFailure(call));
-        } catch (PDOException failure) {
-            throw new IOException(`Database: cannot connect: ${failure.getMessage()}`, failure);
-        }
-        const id = Internal.databaseOpened(call);
-        Internal.databaseHold(this.key("opened"), id);
+    private int at() => Internal.scopeValue(this.lane) is int lane ? lane : this.shared();
 
-        return id;
+    private int shared()
+    {
+        if (this.pool == 0) {
+            this.pool = this.opened();
+        }
+
+        return this.pool;
     }
 
-    private string key(string what) => `${what}.${global.spl_object_id(this)}`;
-
-    private static void checked(List<Any?> failure)
+    /// Sets up the connection that was opened for the call, and gives whether the call has to be made again on it.
+    private async bool setUp(int call)
     {
-        if (failure.count() == 0) {
+        if (this.settingUp is not Function<Async<void>() uses Database> settingUp) {
+            return false;
+        }
+        const lane = Internal.databaseFresh(call);
+        if (lane == 0) {
+            return false;
+        }
+        bool done = false;
+        try {
+            await Internal.scoped(this.lane, lane, settingUp());
+            done = true;
+        } finally {
+            Internal.databaseSetUp(lane, done);
+        }
+
+        return true;
+    }
+
+    private static void checked(int call)
+    {
+        if (!Internal.databaseFailed(call)) {
             return;
         }
-        throw new PDOException(failure[2] as string ?? "");
+        const failure = Internal.databaseFailure(call);
+        const refused = new PDOException(failure[2] as string ?? "");
+        if (failure[3] == true) {
+            throw new IOException(`Database: cannot connect: ${refused.getMessage()}`, refused);
+        }
+        throw refused;
     }
 }

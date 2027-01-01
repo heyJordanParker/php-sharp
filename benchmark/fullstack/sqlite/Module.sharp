@@ -6,7 +6,10 @@ import Sharp.System.Environment;
 
 module
 {
-    singleton Database(Environment environment) = new SystemSqliteDatabase(environment.require("DATABASE"));
+    singleton Database(Environment environment) = new SystemSqliteDatabase(
+        environment.require("DATABASE"),
+        [new WriteAheadLog()],
+    );
     scoped Shop = Shop;
     scoped ShopRoutes = ShopRoutes;
 }

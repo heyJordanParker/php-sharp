@@ -46,12 +46,15 @@ md-5 = { workspace = true }
 memchr = { workspace = true }
 num-bigint = "0.4"
 rand = { workspace = true }
+regex = { workspace = true }
 ring = { workspace = true }
 roxmltree = "0.21"
+rusqlite = { version = "0.44", default-features = false, features = ["cache", "functions"] }
 serde = { workspace = true }
 serde-saphyr = { workspace = true }
 sha2 = { workspace = true }
 sharp-yaml = { workspace = true }
+socket2 = { version = "0.6", features = ["all"] }
 toml = { workspace = true }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
@@ -75,7 +78,6 @@ indexmap = { workspace = true }
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 pcre2 = "0.2"
 percent-encoding = "2.3"
-regex = { workspace = true }
 serde_json = { workspace = true }
 subtle = "2.6"
 url = "2.5"

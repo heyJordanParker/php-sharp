@@ -6,17 +6,35 @@ public effect class SystemSqliteDatabase : Database, Disposable
 {
     private DriverConnection database;
 
-    public SystemSqliteDatabase(string path)
-    {
-        this.database = new DriverConnection("sqlite", path, null, null);
+    public SystemSqliteDatabase(
+        string path,
+        private List<DbConnectionInterceptor> interceptors = [],
+    ) {
+        this.database = new DriverConnection(
+            "sqlite",
+            path,
+            null,
+            null,
+            interceptors.isEmpty() ? null : () => this.connectionTaken(),
+        );
     }
 
     public void dispose()
     {
         this.database.close();
+        this.connectionGiven();
+    }
+
+    protected override async void connectionTaken()
+    {
+        for (const interceptor of this.interceptors) {
+            await interceptor.connectionOpened(this);
+        }
     }
 
     internal override DatabaseTurn turn() => this.database.turn();
+
+    internal override DriverConnection? lanes() => this.database.hasLanes() ? this.database : null;
 
     public override async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.query(sql, parameters));
@@ -56,5 +74,5 @@ public effect class SystemSqliteDatabase : Database, Disposable
     }
 
     protected override bool conflicted(Throwable failure) =>
-        failure is PDOException refused && refused.errorInfo is Map<int|string, Any?> info && info.get(1) == 5;
+        failure is PDOException refused && refused.getMessage().startsWith("SQLSTATE[HY000]: General error: 5 ");
 }

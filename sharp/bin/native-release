@@ -19,7 +19,8 @@ export root sharp build triple libraries RUSTUP_HOME="$root/sharp/build/rustup" 
 channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$root/rust-toolchain.toml")"
 "$root/sharp/bin/network" rustup toolchain install "$channel" --profile minimal --target "$triple"
 sqlite="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$build-engine/install}")"
-export SQLITE3_LIB_DIR="$sqlite/lib" SQLITE3_INCLUDE_DIR="$sqlite/include"
+# A program holds SQLite itself, so the library carries the archive.
+export SQLITE3_LIB_DIR="$sqlite/lib" SQLITE3_INCLUDE_DIR="$sqlite/include" SQLITE3_STATIC=1
 mkdir -p "$libraries"
 cd "$root/sharp/mago"
 

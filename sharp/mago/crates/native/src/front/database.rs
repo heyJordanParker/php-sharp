@@ -20,15 +20,19 @@ impl Front<'_, '_> {
     ) -> Result<Option<mir::Expression>, Unsupported> {
         let strings = Type::List(Element::Mixed);
         let (symbol, gives, parameters): (_, _, &[Type]) = match name {
-            b"databaseOpen" => ("sharp_database_open", Type::Int, &[Type::Text; 4]),
+            b"databasePool" => ("sharp_database_pool", Type::Int, &[Type::Text; 4]),
+            b"databaseSetsUp" => ("sharp_database_sets_up", Type::Bool, &[Type::Int]),
             b"databaseQuery" => ("sharp_database_query", Type::Int, &[Type::Int, Type::Text, strings]),
             b"databaseBatch" => ("sharp_database_batch", Type::Int, &[Type::Int, Type::Text]),
-            b"databaseHeld" => ("sharp_database_held", Type::Mixed, &[Type::Text]),
-            b"databaseHold" => ("sharp_database_hold", Type::Bool, &[Type::Text, Type::Mixed]),
+            b"databaseTake" => ("sharp_database_take", Type::Int, &[Type::Int]),
+            b"databaseTaken" => ("sharp_database_taken", Type::Int, &[Type::Int]),
+            b"databaseGiveBack" => ("sharp_database_give_back", Type::Bool, &[Type::Int]),
+            b"databaseFresh" => ("sharp_database_fresh", Type::Int, &[Type::Int]),
+            b"databaseSetUp" => ("sharp_database_set_up", Type::Bool, &[Type::Int, Type::Bool]),
             b"databaseClose" => ("sharp_database_close", Type::Bool, &[Type::Int]),
             b"databaseAwait" => ("sharp_database_over", Type::Bool, &[Type::Int]),
+            b"databaseFailed" => ("sharp_database_failed", Type::Bool, &[Type::Int]),
             b"databaseFailure" => ("sharp_database_failure", strings, &[Type::Int]),
-            b"databaseOpened" => ("sharp_database_opened", Type::Int, &[Type::Int]),
             b"databaseAffected" => ("sharp_database_affected", Type::Int, &[Type::Int]),
             b"databaseRows" => ("sharp_database_rows", Type::List(Element::Counted), &[Type::Int]),
             b"databaseAnswer" => ("sharp_database_answer", Type::Text, &[Type::Int]),

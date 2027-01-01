@@ -58,7 +58,7 @@ public effect abstract class Database
         for (int attempt = 1;; attempt += 1) {
             const scope = new TransactionScope(isolation ?? IsolationLevel.Serializable);
             try {
-                const result = await this.turn().run<T>(this.attempt<T>(body, scope));
+                const result = await this.alone<T>(this.attempt<T>(body, scope));
                 if (scope.emitted is HeldDispatches emitted) {
                     await emitted.run();
                 }
@@ -96,7 +96,7 @@ public effect abstract class Database
             return await body();
         }
 
-        return await this.turn().run<T>(this.moment<T>(body));
+        return await this.alone<T>(this.moment<T>(body));
     }
 
     private async T moment<T>(Function<Async<T>()> body)
@@ -154,7 +154,7 @@ public effect abstract class Database
 
     internal async T inTurn<T>(Async<T> statement)
     {
-        if (this.inTransaction()) {
+        if (this.lanes() != null || this.inTransaction()) {
             return await statement;
         }
 
@@ -168,7 +168,22 @@ public effect abstract class Database
         return await statement;
     }
 
-    private async void opening() => await this.turn().once(() => this.connectionTaken());
+    private async void opening()
+    {
+        if (this.lanes() == null) {
+            await this.turn().once(() => this.connectionTaken());
+        }
+    }
+
+    /// Runs `work`, whose statements no other comes between.
+    private async T alone<T>(Async<T> work)
+    {
+        if (this.lanes() is DriverConnection driver) {
+            return await driver.alone<T>(work);
+        }
+
+        return await this.turn().run<T>(work);
+    }
 
     protected virtual async void connectionTaken() {}
 
@@ -177,6 +192,9 @@ public effect abstract class Database
     {
         this.held = null;
     }
+
+    /// The driver that gives each transaction a connection of its own, so no statement takes a turn.
+    internal virtual DriverConnection? lanes() => null;
 
     // The library's own databases give each thread the turn on its own connection.
     internal virtual DatabaseTurn turn() => this.held ??= new DatabaseTurn();

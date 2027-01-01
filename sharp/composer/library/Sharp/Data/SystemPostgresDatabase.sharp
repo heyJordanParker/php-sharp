@@ -13,7 +13,13 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
         string? password = null,
         private List<DbConnectionInterceptor> interceptors = [],
     ) {
-        this.database = new DriverConnection("postgres", connection, user, password);
+        this.database = new DriverConnection(
+            "postgres",
+            connection,
+            user,
+            password,
+            interceptors.isEmpty() ? null : () => this.connectionTaken(),
+        );
     }
 
     public void dispose()
@@ -30,6 +36,8 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
     }
 
     internal override DatabaseTurn turn() => this.database.turn();
+
+    internal override DriverConnection? lanes() => this.database.hasLanes() ? this.database : null;
 
     public override async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.query(sql, parameters));
@@ -106,5 +114,7 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
     }
 
     protected override bool conflicted(Throwable failure) =>
-        failure is PDOException refused && (refused.getCode() == "40001" || refused.getCode() == "40P01");
+        failure is PDOException refused
+            && (refused.getMessage().startsWith("SQLSTATE[40001]")
+                || refused.getMessage().startsWith("SQLSTATE[40P01]"));
 }

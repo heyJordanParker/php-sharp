@@ -118,6 +118,7 @@ fn main() {
     multibyte();
     memory();
     handles();
+    large_files();
     fibers();
     globbing();
     crypts();
@@ -369,6 +370,14 @@ fn memory() {
 fn handles() {
     println!("cargo::rerun-if-changed=src/handles.c");
     cc::Build::new().file("src/handles.c").compile("sharp_handles");
+}
+
+/// The names of glibc's that SQLite's archive calls, for a program on musl, which has each under another.
+fn large_files() {
+    println!("cargo::rerun-if-changed=src/large_files.c");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl") {
+        cc::Build::new().file("src/large_files.c").compile("sharp_large_files");
+    }
 }
 
 /// The hashes PHP's `crypt` compiles, ext/standard/crypt_*.c, over the header of src/engine in place of the engine's.

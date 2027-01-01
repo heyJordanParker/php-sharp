@@ -1229,39 +1229,42 @@ function responseFlush(): void {}
 function responseFinish(): void {}
 
 /**
- * The database calls a native program's `DriverConnection` makes. Each of `databaseOpen`, `databaseQuery` and
- * `databaseBatch` starts a call and gives its number, `databaseAwait` pauses until it ends, and the rest read its
- * answer.
+ * The database calls a native program's `DriverConnection` makes. `databasePool` gives the number of a thread's
+ * connections to one database, and `databaseTaken` that of a lane, which is one of them alone. `databaseQuery` and
+ * `databaseBatch` start a statement on either, and `databaseTake` takes a lane. Each gives the number of its call,
+ * `databaseAwait` pauses until it ends, and the rest read its answer.
  */
-function databaseOpen(string $driver, string $settings, string $user, string $password): int {}
+function databasePool(string $driver, string $settings, string $user, string $password): int {}
 
-/**
- * What `databaseHold` keeps under `$key` for the calling thread, null when it keeps nothing.
- */
-function databaseHeld(string $key): mixed {}
-
-/**
- * Keeps `$value` under `$key` for the calling thread alone, and nothing for null.
- */
-function databaseHold(string $key, mixed $value): void {}
+function databaseSetsUp(int $pool): void {}
 
 /**
  * @param list<mixed> $parameters
  */
-function databaseQuery(int $connection, string $sql, array $parameters): int {}
+function databaseQuery(int $at, string $sql, array $parameters): int {}
 
-function databaseBatch(int $connection, string $sql): int {}
+function databaseBatch(int $at, string $sql): int {}
 
-function databaseClose(int $connection): void {}
+function databaseTake(int $pool): int {}
+
+function databaseTaken(int $call): int {}
+
+function databaseGiveBack(int $lane): void {}
+
+function databaseFresh(int $call): int {}
+
+function databaseSetUp(int $lane, bool $isDone): void {}
+
+function databaseClose(int $pool): void {}
 
 function databaseAwait(int $call): void {}
 
+function databaseFailed(int $call): bool {}
+
 /**
- * @return list<mixed> the SQLSTATE, the driver's code and the message of a failed call, or nothing.
+ * @return list<mixed> the SQLSTATE, the driver's code and the message of a failed call, and whether none connected.
  */
 function databaseFailure(int $call): array {}
-
-function databaseOpened(int $call): int {}
 
 function databaseAffected(int $call): int {}
 

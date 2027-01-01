@@ -13,6 +13,8 @@ internal class DriverConnection
         private string settings,
         private string? user,
         private string? password,
+        // `Database` sets up this one connection itself, in the turn of its first statement.
+        Function<Async<void>() uses Database>? settingUp = null,
     ) {}
 
     public void close()
@@ -26,6 +28,11 @@ internal class DriverConnection
 
     // Under this engine an app runs on one thread, so the connection has one turn.
     public DatabaseTurn turn() => this.held ??= new DatabaseTurn();
+
+    // A native program's driver has one connection for each transaction that runs, and this one takes turns.
+    public bool hasLanes() => false;
+
+    public async T alone<T>(Async<T> work) => await this.turn().run<T>(work);
 
     public async List<Map<string, Any?>> query(string sql, List<Any?> parameters) =>
         await this.statement("query", sql, parameters) as List<Map<string, Any?>> ?? [];

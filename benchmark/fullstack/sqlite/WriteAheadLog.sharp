@@ -1,0 +1,13 @@
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbConnectionInterceptor;
+
+/// Has SQLite write its log to the disk at a checkpoint and not at each commit, as the other servers do.
+internal class WriteAheadLog : DbConnectionInterceptor
+{
+    public async void connectionOpened(Database database)
+    {
+        await database.execute("PRAGMA synchronous = NORMAL");
+    }
+}

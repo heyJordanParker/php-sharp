@@ -31,7 +31,10 @@ cd "$root/sharp/mago"
 # Builds one library a native program links into $2: the runtime, the interpreter with the runtime, which a program that
 # evals links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program.
 build_library() {
-  local target=$2 archive cargo
+  local target=$2 archive cargo sqlite
+  # A program holds the engine's SQLite, so each library carries the copy build-mago's builds read.
+  sqlite="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$build-engine/install}")"
+  local -x SQLITE3_LIB_DIR="$sqlite/lib" SQLITE3_INCLUDE_DIR="$sqlite/include" SQLITE3_STATIC=1
   case $1 in
     runtime)
       cargo=(cargo rustc --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p sharp-runtime --lib
@@ -61,7 +64,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres sqlite timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -133,11 +136,9 @@ if [[ $mode != section ]]; then
   # The libraries build into the compiler's folder, from the same place and for the same macOS as the bin, so each crate
   # the bin's build holds compiles once.
   if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
-    # The interpreter links the engine's SQLite, so its library reads the copy build-mago's builds read.
-    sqlite="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$build-engine/install}")"
     for library in runtime interpreter web; do
-      (export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 SQLITE3_LIB_DIR="$sqlite/lib" \
-        SQLITE3_INCLUDE_DIR="$sqlite/include" && build_library "$library" "$build/mago-native")
+      (export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 && \
+        build_library "$library" "$build/mago-native")
     done
   fi
 fi
@@ -2448,7 +2449,8 @@ for ((request = 0; request < 64; request++)); do
   fi
 done
 echo "The native web program queried PostgreSQL for 64 requests at once."
-# The requests of every thread share a `singleton` database, and each thread takes a connection of its own for it.
+# The requests of every thread share a `singleton` database. The statements of a transaction run on one connection, also
+# while other requests read beside it, and one that throws takes back what it wrote.
 cd "$project"
 "$sharp" new web pooled-app
 cd pooled-app
@@ -2468,6 +2470,7 @@ cat > app/Web.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Data.Database;
+import Sharp.InvalidOperationException;
 import Sharp.Net.HttpContext;
 
 public class Web
@@ -2476,30 +2479,65 @@ public class Web
 
     public async void main(HttpContext context)
     {
-        const connection = await this.database.scalar("SELECT pg_backend_pid()");
-        const committed = await this.database.transaction(
-            () => this.database.scalar("SELECT pg_backend_pid()"));
-        const asked = connection as int ?? 0;
-        context.response.write(`${committed as int == asked} ${asked}`);
+        const url = context.request.url;
+        if (url.endsWith("make")) {
+            await this.database.execute("DROP TABLE IF EXISTS pooled");
+            await this.database.execute("CREATE TABLE pooled (id serial PRIMARY KEY, backend int)");
+        }
+        if (url.endsWith("add")) {
+            const before = await this.database.scalar("SELECT 1") as int ?? 0;
+            context.response.write(`${before} ${await this.database.transaction(() => this.added())}`);
+
+            return;
+        }
+        if (url.endsWith("fail")) {
+            try {
+                await this.database.transaction(() => this.failed());
+            } catch (InvalidOperationException failure) {
+                context.response.write(failure.getMessage());
+            }
+
+            return;
+        }
+        context.response.write(`${await this.database.scalar("SELECT count(*) FROM pooled") as int ?? 0}`);
+    }
+
+    private async string added()
+    {
+        const first = await this.database.scalar("SELECT pg_backend_pid()") as int ?? 0;
+        await this.database.execute("INSERT INTO pooled (backend) VALUES (?::int)", [first]);
+        const second = await this.database.scalar("SELECT pg_backend_pid()") as int ?? 0;
+
+        return `${first == second} ${first}`;
+    }
+
+    private async int failed()
+    {
+        await this.database.execute("INSERT INTO pooled (backend) VALUES (0)");
+
+        throw new InvalidOperationException("taken back");
     }
 }
 SHARP
 "$sharp" debug native "$project/pooled" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
 mkfifo pooled-address
 "$project/pooled" --listen 127.0.0.1:0 > pooled-address &
-local server=$! address
+local server=$! address counted turn
 read -r -t 30 _ _ _ address < pooled-address
+counted="$(curl --silent --show-error --max-time 20 "$address/make")"
 # Each answer is written by one call, so those of 64 clients never mix.
-seq 2000 | xargs -P 64 -I{} bash -c 'printf "%s\n" "$(curl --silent --show-error --max-time 20 \
-  --write-out " %{http_code}" "$0")"' "$address" > answers
+for turn in {1..1000}; do printf 'add\nfail\n'; done | xargs -P 64 -I{} bash -c 'printf "%s\n" "$(curl --silent \
+  --show-error --max-time 20 --write-out " %{http_code}" "$0/$1")"' "$address" {} > answers
+counted+=" $(curl --silent --show-error --max-time 20 "$address")"
 kill "$server"
 wait "$server"
 local answered connections
-answered="$(grep -c '^true [0-9]* 200$' answers || true)"
-connections="$(awk '{print $2}' answers | sort -u | wc -l)"
-if ((answered != 2000 || connections < 2)); then
-  echo "The native web program with a singleton database answered $answered of 2000 on $connections connections:" >&2
-  grep -v '^true [0-9]* 200$' answers | sort | uniq -c | sort -rn | head -5 >&2
+answered="$(grep -cE '^(1 true [0-9]*|taken back) 200$' answers || true)"
+connections="$(awk '/^1 true/ {print $3}' answers | sort -u | wc -l)"
+if [[ $counted != "0 1000" ]] || ((answered != 2000 || connections < 2)); then
+  echo "The native web program with a singleton database counted $counted, and answered $answered of 2000 on" \
+    "$connections connections:" >&2
+  grep -vE '^(1 true [0-9]*|taken back) 200$' answers | sort | uniq -c | sort -rn | head -5 >&2
   exit 1
 fi
 echo "The native web program answered 2000 requests from one singleton database."
@@ -3179,6 +3217,220 @@ for ((request = 0; request < 64; request++)); do
   fi
 done
 echo "Package code of the native web program read each request's own superglobals."
+}
+
+sqlite() {
+# `Database` on SQLite, which a native program holds itself: in memory for a console program, and in a file that every
+# thread of a web program writes to at once.
+cd "$project"
+"$sharp" new console sqlite-app
+cd sqlite-app
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemSqliteDatabase;
+
+module
+{
+    singleton Database = new SystemSqliteDatabase(":memory:", [new Quick()]);
+}
+SHARP
+cat > app/Quick.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbConnectionInterceptor;
+
+internal class Quick : DbConnectionInterceptor
+{
+    public async void connectionOpened(Database database)
+    {
+        await database.execute("PRAGMA synchronous = OFF");
+    }
+}
+SHARP
+cat > app/Order.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("orders")]
+internal class Order
+{
+    [Key]
+    public late int id { get; private set; }
+    public string customer { get; set; } = "";
+    public int cents { get; set; } = 0;
+    public bool paid { get; set; } = false;
+    public float? weight { get; set; } = null;
+}
+SHARP
+cat > app/Shop.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+
+internal class Shop : DbContext
+{
+    public Shop(Database database) : super(database) {}
+
+    internal DbSet<Order> orders => this.set<Order>();
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import PDOException;
+import Sharp.Async;
+import Sharp.Data.Database;
+import Sharp.InvalidOperationException;
+import Sharp.IO.Console;
+import Sharp.Text.Regex;
+
+public class Commands
+{
+    public Commands(private Database database, private Console console) {}
+
+    public async void main()
+    {
+        await this.database.execute(
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT UNIQUE, cents INTEGER, paid INTEGER, weight REAL)",
+        );
+        const added =
+            await this.database.execute(
+                "INSERT INTO orders (customer, cents, paid, weight) VALUES (?, ?, ?, ?), (?, ?, ?, ?)",
+                ["a", 1, true, 1.5, "b", 2, false, null],
+            );
+        this.console.writeLine(`added ${added}, synchronous ${await this.database.scalar("PRAGMA synchronous") as int ?? -1}`);
+        const row = await this.database.queryFirst("SELECT customer, weight, cents FROM orders WHERE id = ?", [1]);
+        if (row != null) {
+            for (const [name, value] of row) {
+                this.console.writeLine(`${name} ${value is string} ${value is float} ${value is int}`);
+            }
+        }
+        this.console.writeLine(`${(await this.database.queryFirst("SELECT 1 WHERE 0")) == null}`);
+        for (const sql of ["SELECT colour FROM orders", "INSERT INTO orders (customer) VALUES ('a')"]) {
+            try {
+                await this.database.query(sql);
+            } catch (PDOException failure) {
+                this.console.writeLine(failure.getMessage());
+            }
+        }
+        const shop = new Shop(this.database);
+        const named = Regex.parse("/^B$/i").unwrap();
+        for (const order of await shop.orders.filter(o => named.matches(o.customer)).toList()) {
+            this.console.writeLine(`${order.id} ${order.customer} ${order.cents} ${order.paid} ${order.weight == null}`);
+            order.paid = true;
+            order.weight = 0.25;
+        }
+        shop.orders.add(new Order { customer: "c", cents: 3 });
+        this.console.writeLine(`saved ${await shop.saveChanges()}`);
+        const paid = await new Shop(this.database).orders.filter(o => o.paid).sortedBy(o => o.id).toList();
+        this.console.writeLine(paid.map(o => `${o.id} ${o.weight ?? 0.0}`).join(", "));
+        try {
+            await this.database.transaction(() => this.fails());
+        } catch (InvalidOperationException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        // Each waits for the one before it, since a database in memory has one connection here.
+        await Async.parallel(...[1, 2, 3, 4].map(more => this.database.transaction(() => this.raise(more))));
+        this.console.writeLine(`${await this.database.scalar("SELECT cents FROM orders WHERE id = 1") as int ?? 0}`);
+    }
+
+    private async int fails()
+    {
+        await this.database.execute("UPDATE orders SET cents = 0");
+
+        throw new InvalidOperationException("taken back");
+    }
+
+    private async int raise(int more)
+    {
+        const cents = await this.database.scalar("SELECT cents FROM orders WHERE id = 1") as int ?? 0;
+
+        return await this.database.execute("UPDATE orders SET cents = ? WHERE id = 1", [cents + more]);
+    }
+}
+SHARP
+"$sharp" debug native "$project/sqlite" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/sqlite" 2>&1) - <<'OUTPUT'
+added 2, synchronous 0
+customer true false false
+weight false true false
+cents false false true
+true
+SQLSTATE[HY000]: General error: 1 no such column: colour
+SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: orders.customer
+2 b 2 false true
+saved 2
+1 1.5, 2 0.25
+taken back
+11
+OUTPUT
+echo "The native program read and wrote SQLite as the engine does."
+cd "$project"
+"$sharp" new web sqlite-web
+cd sqlite-web
+rm -r app/Home tests
+cp ../sqlite-app/app/Quick.sharp app/Quick.sharp
+cat > app/Module.sharp <<SHARP
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemSqliteDatabase;
+
+module
+{
+    singleton Database = new SystemSqliteDatabase("$project/counted.sqlite", [new Quick()]);
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Database database) {}
+
+    public async void main(HttpContext context)
+    {
+        if (context.request.url.endsWith("make")) {
+            await this.database.query("PRAGMA journal_mode = WAL");
+            await this.database.execute("CREATE TABLE counted (id INTEGER PRIMARY KEY, number INTEGER)");
+            await this.database.execute("INSERT INTO counted VALUES (1, 0)");
+        }
+        const counted = context.request.url.endsWith("add") ? await this.database.transaction(() => this.add()) : 0;
+        const number = await this.database.scalar("SELECT number FROM counted") as int ?? -1;
+        context.response.write(context.request.url.endsWith("add") ? `${number >= counted}` : `${number}`);
+    }
+
+    private async int add() =>
+        await this.database.scalar("UPDATE counted SET number = number + 1 RETURNING number") as int ?? 0;
+}
+SHARP
+"$sharp" debug native "$project/counting" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo counting-address
+"$project/counting" --listen 127.0.0.1:0 > counting-address &
+local server=$! address counted
+read -r -t 30 _ _ _ address < counting-address
+counted="$(curl --silent --show-error --max-time 20 "$address/make")"
+seq 1000 | xargs -P 32 -I{} bash -c 'printf "%s\n" "$(curl --silent --show-error --max-time 60 \
+  --write-out " %{http_code}" "$0")"' "$address/add" > answers
+counted+=" $(curl --silent --show-error --max-time 20 "$address")"
+kill "$server"
+wait "$server"
+if [[ $counted != "0 1000" || $(sort -u answers) != "true 200" ]]; then
+  echo "The native web program counted $counted in SQLite, and answered:" >&2
+  sort answers | uniq -c | sort -rn | head -5 >&2
+  exit 1
+fi
+echo "The native web program wrote 1000 times to one SQLite file from all its threads."
 }
 
 timeouts() {
