@@ -26,6 +26,7 @@ use mago_objects::Objects;
 use mago_objects::read_ref;
 use mago_sharp_bridge::unit;
 
+use crate::commands::build::BuildCommand;
 use crate::commands::compile::AUTOLOAD;
 use crate::commands::compile::CLASSES;
 use crate::commands::compile::CompileCommand;
@@ -88,6 +89,20 @@ impl PublishCommand {
     pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         configuration.publishing = true;
         let workspace = configuration.source.workspace.clone();
+        #[cfg(feature = "native")]
+        if !self.container && crate::commands::native::is_console_project(&workspace) {
+            let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace, error))?;
+            let mut outcome = BuildCommand { writes_executable: true, ..BuildCommand::default() }
+                .execute(configuration, color_choice)?;
+            if outcome.exit_code == ExitCode::SUCCESS
+                && let Err(message) = packages::leave_out_features(&root, this_platform())
+            {
+                eprintln!("error: {message}");
+                outcome.exit_code = ExitCode::FAILURE;
+            }
+
+            return Ok(outcome);
+        }
         let mut outcome = CompileCommand::default().execute(configuration, color_choice)?;
         if outcome.exit_code != std::process::ExitCode::SUCCESS {
             return Ok(outcome);
