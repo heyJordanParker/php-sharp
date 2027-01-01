@@ -1,3 +1,0 @@
-namespace Demo;
-
-public interface Comparable<T> {}
