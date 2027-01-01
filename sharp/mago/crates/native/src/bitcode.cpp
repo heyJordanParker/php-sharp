@@ -575,6 +575,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
     builder.registerOptimizerLastEPCallback([](ModulePassManager &passes, OptimizationLevel, ThinOrFullLTOPhase) {
       FunctionPassManager last;
       last.addPass(Divisions());
+      last.addPass(ShortFactors());
       last.addPass(EarlyCSEPass());
       last.addPass(SplitExits());
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(last)));

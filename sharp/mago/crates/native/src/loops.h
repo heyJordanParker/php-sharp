@@ -50,6 +50,11 @@ struct Divisions : llvm::PassInfoMixin<Divisions> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
 };
 
+// Has a product with a small factor checked by the number it multiplies.
+struct ShortFactors : llvm::PassInfoMixin<ShortFactors> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
 // Has a `match` over all cases of an enum end in its last case.
 struct WholeCases : llvm::PassInfoMixin<WholeCases> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);

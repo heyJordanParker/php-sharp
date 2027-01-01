@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -9270,6 +9270,112 @@ diff - formatted-numbers.out <<'OUTPUT'
 OUTPUT
 echo "Numbers are written with their places"
 }
+
+products_by_small_factors() {
+# A product with 3, 5 or 9 asks the number itself whether it goes past an int, so the last numbers it takes are tried.
+cd "$project"
+"$sharp" new console products-by-small-factors-app
+cd products-by-small-factors-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int three(int number) => number * 3;
+
+    private int five(int number) => number * 5 + 1;
+
+    private int nine(int number) => 9 * number;
+
+    private string tried(Function<int()> product)
+    {
+        try {
+            return `${product()}`;
+        } catch (OverflowException) {
+            return "over";
+        }
+    }
+
+    public ExitCode main()
+    {
+        // The last number each factor takes, and the one after it, on both sides of 0.
+        for (const number of [0, 7, -7, 3074457345618258602, 3074457345618258603, -3074457345618258602, -3074457345618258603]) {
+            this.console.writeLine(`3 ${number} ${this.tried(() => this.three(number))}`);
+        }
+        for (const number of [1, -1, 1844674407370955161, 1844674407370955162, -1844674407370955161, -1844674407370955162]) {
+            this.console.writeLine(`5 ${number} ${this.tried(() => this.five(number))}`);
+        }
+        for (const number of [1, -1, 1024819115206086200, 1024819115206086201, -1024819115206086200, -1024819115206086201]) {
+            this.console.writeLine(`9 ${number} ${this.tried(() => this.nine(number))}`);
+        }
+        for (const number of [Int.MAX, Int.MIN]) {
+            const all = [
+                this.tried(() => this.three(number)),
+                this.tried(() => this.five(number)),
+                this.tried(() => this.nine(number)),
+            ];
+            this.console.writeLine(all.join(" "));
+        }
+        let longest = 0;
+        for (let start = 1; start < 3000; start++) {
+            let number = start;
+            let steps = 0;
+            while (number != 1) {
+                number = number % 2 == 0 ? number / 2 : number * 3 + 1;
+                steps++;
+            }
+            longest = Math.max(longest, steps);
+        }
+        this.console.writeLine(`${longest}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/products-by-small-factors" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/products-by-small-factors" > products-by-small-factors.out
+diff - products-by-small-factors.out <<'OUTPUT'
+3 0 0
+3 7 21
+3 -7 -21
+3 3074457345618258602 9223372036854775806
+3 3074457345618258603 over
+3 -3074457345618258602 -9223372036854775806
+3 -3074457345618258603 over
+5 1 6
+5 -1 -4
+5 1844674407370955161 9223372036854775806
+5 1844674407370955162 over
+5 -1844674407370955161 -9223372036854775804
+5 -1844674407370955162 over
+9 1 9
+9 -1 -9
+9 1024819115206086200 9223372036854775800
+9 1024819115206086201 over
+9 -1024819115206086200 -9223372036854775800
+9 -1024819115206086201 over
+over over over
+over over over
+216
+OUTPUT
+echo "A product with a small factor throws only past the last number it takes."
+}
+
+
+
 
 cut_texts() {
 # Loops over the letters of texts, and what hashes, files and the clock give, in a native build.
