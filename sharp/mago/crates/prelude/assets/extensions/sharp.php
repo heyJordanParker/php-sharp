@@ -1229,6 +1229,15 @@ function responseFlush(): void {}
 function responseFinish(): void {}
 
 /**
+ * A random int from `$min` to `$max`, which are in order, from sharp/runtime's secure generator. A native program's
+ * `SystemRandom` draws from it.
+ */
+function randomInt(int $min, int $max): int {}
+
+/** `$length` random bytes from the same generator, for a length of 1 or more. */
+function randomBytes(int $length): string {}
+
+/**
  * The database calls a native program's `DriverConnection` makes. Each of `databaseOpen`, `databaseQuery` and
  * `databaseBatch` starts a call and gives its number, `databaseAwait` pauses until it ends, and the rest read its
  * answer.

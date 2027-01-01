@@ -408,6 +408,7 @@ pub(crate) mod text {
     use crate::number;
     use crate::pack;
     use crate::pcre;
+    use crate::random;
     use crate::secret;
     use crate::secret::Refusal;
     use crate::string;
@@ -1132,6 +1133,18 @@ pub(crate) mod text {
         let found = if part == 4 { file::pathinfo_extension(&path) } else { file::pathinfo_filename(&path) };
 
         Text::new(found.to_vec())
+    }
+
+    /// `Internal.randomBytes`: PHP's `random_bytes` of 1 byte or more.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_random_bytes(length: i64) -> Text {
+        Text::new(random::random_bytes(length).unwrap_or_default())
+    }
+
+    /// `Internal.randomInt`: PHP's `random_int`, whose bounds are in order.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_random_int(min: i64, max: i64) -> i64 {
+        random::random_int(min, max).unwrap_or(min)
     }
 
     /// PHP's `htmlspecialchars` with its default flags, `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`.

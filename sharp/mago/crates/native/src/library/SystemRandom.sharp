@@ -1,0 +1,49 @@
+namespace Sharp;
+
+import Sharp.Internal;
+
+extern Internal.randomInt uses any;
+extern Internal.randomBytes uses any;
+
+public effect class SystemRandom : Random
+{
+    public SystemRandom() {}
+
+    public override int nextInt(int min, int max)
+    {
+        if (max < min) {
+            throw new ArgumentException(`Random.nextInt: max ${max} is less than min ${min}`);
+        }
+
+        return max == min ? min : Internal.randomInt(min, max - 1);
+    }
+
+    // The 53 bits a `float` holds, as PHP's `Randomizer` takes them.
+    public override float nextFloat() =>
+        (float) Internal.randomInt(0, 9_007_199_254_740_991) / 9_007_199_254_740_992.0;
+
+    public override Bytes nextBytes(int length)
+    {
+        if (length < 1) {
+            throw new ArgumentException(`Random.nextBytes: the length ${length} is less than 1`);
+        }
+
+        return Bytes.held(Internal.randomBytes(length));
+    }
+
+    public override List<T> shuffle<T>(List<T> items)
+    {
+        List<T> shuffled = items;
+        for (int last = shuffled.count() - 1; last > 0; last--) {
+            const taken = Internal.randomInt(0, last);
+            const held = shuffled[last];
+            shuffled[last] = shuffled[taken];
+            shuffled[taken] = held;
+        }
+
+        return shuffled;
+    }
+
+    public override T? pick<T>(List<T> items) =>
+        items.count() == 0 ? null : items[Internal.randomInt(0, items.count() - 1)];
+}

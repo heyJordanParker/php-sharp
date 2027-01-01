@@ -129,6 +129,10 @@ pub const ENTITY_CODE: &[u8] = include_bytes!("library/EntityCode.sharp");
 /// sharp/runtime/web's request and response.
 pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFeature.sharp");
 
+/// The `Sharp.SystemRandom` a native program compiles in place of the library's, which draws from sharp/runtime's secure
+/// generator where the library's holds PHP's `Randomizer`.
+pub const SYSTEM_RANDOM: &[u8] = include_bytes!("library/SystemRandom.sharp");
+
 mod any;
 mod assignable;
 mod attributes;
@@ -2543,15 +2547,16 @@ impl Tables {
                 if exits {
                     exit_with_code(&mut start, &classes)?;
                 }
-                let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
-                let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
-                start.body = disposing(std::mem::take(&mut start.body), disposed);
-                start.locals = std::mem::take(&mut container.locals);
                 if let (Some((dispatch, gives)), Some(context), Some(mir::Expression::Local(held))) =
                     (dispatched, context, asked)
                 {
                     dispatching(&mut start, held, context, dispatch, gives);
                 }
+                // The route runs inside the request's scope, so its services are disposed after it.
+                let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
+                let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
+                start.body = disposing(std::mem::take(&mut start.body), disposed);
+                start.locals = std::mem::take(&mut container.locals);
                 if container.kept.is_some() {
                     // A thread that answers requests builds every singleton when it starts, spec section 7.
                     container.starting = true;
@@ -2604,15 +2609,15 @@ impl Tables {
                 Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
                 None => start_of(call, returns),
             };
+            if let Some((dispatch, gives)) = dispatched {
+                dispatching(&mut function, context, mir::Expression::Local(context), dispatch, gives);
+            }
             let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
             let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
             function.body = disposing(std::mem::take(&mut function.body), disposed);
             function.locals = std::mem::take(&mut container.locals);
             function.parameters = 1;
             function.name = b"front".to_vec();
-            if let Some((dispatch, gives)) = dispatched {
-                dispatching(&mut function, context, mir::Expression::Local(context), dispatch, gives);
-            }
             let id = mir::FunctionId(next);
             next += 1;
             equality_functions.push((id, function));
@@ -11322,6 +11327,11 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 return Ok(value);
             }
+            if let Expression::Access(Access::Property(access)) = expression.unparenthesized()
+                && let Some(value) = self.method_value(body, expression, access, Some(kind))?
+            {
+                return Ok(value);
+            }
             if let Expression::ConstantAccess(name) = expression.unparenthesized()
                 && body.read(name.name.value()).is_some_and(|(_, held)| held != kind)
             {
@@ -11698,6 +11708,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     return Ok(value);
                 }
                 if let Some(value) = self.built_constant(body, expression, access)? {
+                    return Ok(value);
+                }
+                if let Some(value) = self.method_value(body, expression, access, None)? {
                     return Ok(value);
                 }
                 let value = self.case(body, expression, access).or_else(|| match self.static_field(body, access) {
@@ -14679,6 +14692,20 @@ impl<'program, 'check> Front<'program, 'check> {
                 _ => mir::Expression::ExceptionPrevious(Box::new(exception)),
             });
         }
+        // The driver writes a `PDOException`'s SQLSTATE into its message, as PDO does, and its code is that state.
+        if name.value == b"getCode"
+            && let Some(object) = object
+            && self.class_of(body, object).is_some_and(|instance| {
+                exception_of(&instance.class) == Some(mir::Exception::Database)
+            })
+        {
+            let exception = match receiver {
+                Some(receiver) => receiver,
+                None => self.expression(body, object)?,
+            };
+
+            return Ok(mir::Expression::Runtime("sharp_database_state", Type::Mixed, vec![exception]));
+        }
         // A tuple's element that holds a function is called by its name.
         if let Some(object) = object
             && let Some((class, index, kind @ Type::Function(_))) = self.element_member(body, object, name.value)
@@ -15695,6 +15722,78 @@ impl<'program, 'check> Front<'program, 'check> {
         let run = self.expression_as(body, value, Some(Type::Async))?;
 
         Ok(mir::Expression::Await(Box::new(run), body.returns))
+    }
+
+    /// The function value of a method of an object written without a call, or none for any other member.
+    fn method_value(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        access: &PropertyAccess<'_>,
+        expected: Option<Type>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Ok(None);
+        };
+        let Some(instance) = self.class_of(body, access.object) else {
+            return Ok(None);
+        };
+        let is_field = self.info(body.tables, &instance).is_none_or(|class| class.fields.contains_key(name.value));
+        let found = (!is_field).then(|| self.method_of(body.tables, &instance, name.value, Vec::new())).flatten();
+        let (Some(signature), Some((called, ..))) = (found, self.accessor(body.tables, &instance, name.value)) else {
+            return Ok(None);
+        };
+        if signature.is_static {
+            return self.refuse(expression, "A static method as a value of an object");
+        }
+        let kind = match expected {
+            Some(kind) => kind,
+            None => self.type_of(body, expression)?,
+        };
+        let Some((taken, mut returns)) = function_of(kind) else {
+            return self.refuse(expression, "A method as a value that is no function");
+        };
+        // A method that gives a value where its `Async` is taken runs as an `async` function.
+        let converted = returns == Some(Type::Async) && signature.returns != Some(Type::Async);
+        if converted {
+            returns = signature.returns;
+        }
+        if taken != signature.parameters || returns != signature.returns {
+            return self.refuse(expression, "A method as a value of another type");
+        }
+
+        let number = body.tables.number_function();
+        let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+        let value = found
+            .filter(|found| matches!(found, Concrete::Function(..)))
+            .and_then(|found| type_of::type_text(&body.tables.templates, &body.tables.interfaces, &found));
+        let class = body.tables.add_valued_class(b"lambda", vec![Type::Object], Some(number), value);
+        let closure = mir::Local(0);
+        let mut locals = vec![Type::Object];
+        locals.extend(&taken);
+        let mut values = vec![mir::Expression::Field(Box::new(mir::Expression::Local(closure)), class, 0)];
+        values.extend((1..locals.len()).map(|index| mir::Expression::Local(mir::Local(index))));
+        let call = called.call(values);
+        let statement = match returns {
+            Some(_) => mir::Statement::Return(Some(call)),
+            None => mir::Statement::Evaluate(call),
+        };
+        body.tables.write_function(
+            number,
+            mir::Function {
+                name: b"lambda".to_vec(),
+                parameters: locals.len(),
+                locals,
+                returns,
+                asynchronous: converted,
+                yields: None,
+                body: vec![statement],
+            },
+        );
+        let object = self.expression(body, access.object)?;
+        let allocated = mir::Expression::Allocate(class);
+
+        Ok(Some(mir::Expression::Initialize(Box::new(allocated), class, vec![(0, object)])))
     }
 
     /// The function value of a lambda written at `expression`, which holds the locals that code captures.

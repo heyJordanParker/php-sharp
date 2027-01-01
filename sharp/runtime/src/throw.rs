@@ -130,6 +130,12 @@ pub unsafe extern "C" fn sharp_exception_class(exception: *const Exception) -> v
     value::Text::new(format!("{namespace}{name}").into_bytes())
 }
 
+impl Exception {
+    pub(crate) fn message(&self) -> &[u8] {
+        &self.message
+    }
+}
+
 /// The file an exception object was thrown in.
 ///
 /// # Safety

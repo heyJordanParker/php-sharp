@@ -37,6 +37,7 @@ use tokio_postgres::types::to_sql_checked;
 
 use crate::compiled::Words;
 use crate::mixed::Mixed;
+use crate::throw::Exception;
 use crate::value::Held;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -446,6 +447,23 @@ pub extern "C" fn sharp_database_failure(call: i64) -> List<Held> {
         return List::new(Vec::new());
     };
     list([Mixed::text(failure.state.as_bytes()), Mixed::Int(failure.code), Mixed::text(failure.message.as_bytes())])
+}
+
+/// The code of a `PDOException`, the SQLSTATE its message starts with, or 0 as an exception with no code has.
+///
+/// # Safety
+///
+/// `exception` points at an exception object whose message is a `string`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_database_state(exception: *const Exception) -> Words {
+    // SAFETY: the caller's contract above.
+    let message = unsafe { &*exception }.message();
+    let state = message.strip_prefix(b"SQLSTATE[").and_then(|rest| rest.split_at_checked(5));
+
+    Words::of(match state {
+        Some((state, rest)) if rest.first() == Some(&b']') => Mixed::text(state),
+        _ => Mixed::Int(0),
+    })
 }
 
 /// A `List<Any?>` of `values`.

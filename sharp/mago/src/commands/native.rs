@@ -85,6 +85,10 @@ pub struct NativeCommand {
     /// `--runtime`.
     #[arg(long)]
     pub answers_php: bool,
+
+    /// Writes the program's LLVM IR to the file too, as it is before LLVM optimizes it.
+    #[arg(long, value_name = "FILE")]
+    pub ir: Option<PathBuf>,
 }
 
 /// `sharp debug native-runtime`, which a build of the runtime runs once.
@@ -325,16 +329,15 @@ impl NativeCommand {
             System::Musl { libraries: self.system }
         };
         let object = self.executable.with_extension("o");
-        let written = if mago_native::web::serves(&program) {
-            mago_native::llvm::write_web_object(
-                &program,
-                &serde_json::to_vec(&configuration.server)?,
-                &self.runtime,
-                &object,
-            )
-        } else {
-            mago_native::llvm::write_object(&program, &self.runtime, &object)
-        };
+        let settings = mago_native::web::serves(&program).then(|| serde_json::to_vec(&configuration.server));
+        let settings = settings.transpose()?;
+        let written = mago_native::llvm::write_program(
+            &program,
+            settings.as_deref(),
+            &self.runtime,
+            &object,
+            self.ir.as_deref(),
+        );
         // The program exits or becomes another next, so the analysis is not freed piece by piece.
         server.leak();
         let linked = written.and_then(|ending| {
@@ -515,6 +518,7 @@ pub(crate) fn compile_into(
         tests: false,
         host: None,
         answers_php: true,
+        ir: None,
     };
 
     compile.execute_from(server, configuration, color_choice)
@@ -885,10 +889,11 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> bool
     let mut read = BTreeSet::new();
     let mut binds = false;
     // The library's files a native program compiles its own version of.
-    let replaced: [(&[u8], &[u8]); 3] = [
+    let replaced: [(&[u8], &[u8]); 4] = [
         (b"/sharp/data/driverconnection.sharp", front::DRIVER_CONNECTION),
         (b"/sharp/data/entitycode.sharp", front::ENTITY_CODE),
         (b"/sharp/net/systemhttpresponsefeature.sharp", front::RESPONSE_FEATURE),
+        (b"/sharp/systemrandom.sharp", front::SYSTEM_RANDOM),
     ];
     let own: Vec<_> = database
         .files()

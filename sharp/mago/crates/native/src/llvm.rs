@@ -179,7 +179,7 @@ const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a nega
 ///
 /// Returns LLVM's message when it refuses the module or can't write the file.
 pub fn write_object(program: &Program, runtime: &Path, object: &Path) -> Result<bool, String> {
-    write(program, None, runtime, object)
+    write_program(program, None, runtime, object, None)
 }
 
 /// Writes the object of a web program, which serves with `settings`, the bytes of its `server.json`.
@@ -188,7 +188,7 @@ pub fn write_object(program: &Program, runtime: &Path, object: &Path) -> Result<
 ///
 /// As [`write_object`].
 pub fn write_web_object(program: &Program, settings: &[u8], runtime: &Path, object: &Path) -> Result<bool, String> {
-    write(program, Some(settings), runtime, object)
+    write_program(program, Some(settings), runtime, object, None)
 }
 
 /// The machine the executable runs on, and its target triple.
@@ -281,7 +281,19 @@ fn shows_fields(program: &Program) -> bool {
     shows
 }
 
-fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Path) -> Result<bool, String> {
+/// As [`write_object`], or [`write_web_object`] for a program with `settings`, and writes the module's LLVM IR to `ir`
+/// too, as it is before LLVM checks or optimizes it.
+///
+/// # Errors
+///
+/// As [`write_object`].
+pub fn write_program(
+    program: &Program,
+    settings: Option<&[u8]>,
+    runtime: &Path,
+    object: &Path,
+    ir: Option<&Path>,
+) -> Result<bool, String> {
     let (triple, machine) = machine()?;
     let context = Context::create();
     let module = context.create_module("program");
@@ -319,6 +331,9 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     let traces = emit(&context, &module, &program, (&ranges, &presence), settings).map_err(|failure| failure.0)?;
     let destructs = program.classes.iter().any(|class| class.destructs);
     memory::leave_alone(&context, &module, destructs).map_err(|failure| failure.0)?;
+    if let Some(ir) = ir {
+        module.print_to_file(ir).map_err(|message| message.to_string())?;
+    }
 
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
