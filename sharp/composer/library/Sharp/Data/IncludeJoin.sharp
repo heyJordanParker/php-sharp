@@ -7,24 +7,36 @@ internal final class IncludeJoin
         internal bool isNullable { get; },
         internal EntityModel target { get; },
         internal bool isList { get; },
-        internal string prefix { get; },
         internal string alias { get; },
         internal string on { get; },
-    ) {}
+        /// Where the target's columns stand in a row of the answer.
+        internal int start { get; },
+    ) {
+        const place =
+            target.columnNames.indexOf(target.key.name) ?? throw new InvalidOperationException(
+                `${DbContext.shortName(target.type)}: the table ${target.table} has no column ${target.key.name}.`,
+            );
+        this.keyAt = start + place;
+    }
 
-    internal string columns => `${this.alias}.*`;
+    /// Where the target's key stands there, which is null in a row that joins none.
+    internal int keyAt { get; }
+
+    internal string key => `${this.alias}.${this.target.key.name}`;
+
+    /// The target's columns, each by a name no other column of the row has, since a database may give a row by name.
+    internal string columns => this.target.columnNames.map(
+        name => `${this.alias}.${name} AS ${this.alias}_${name}`,
+    ).join(", ");
 
     internal string clause(QueryWriter writer)
     {
-        const columns =
-            this
-                .target
-                .columnNames()
-                .map(name => `${name} AS ${this.prefix}${name}`)
-                .join(", ");
         const filters = writer.filters(this.target, this.target.table);
-        const where = filters.isEmpty() ? "" : ` WHERE ${filters.join(" AND ")}`;
+        const table =
+            filters.isEmpty()
+                ? this.target.table
+                : `(SELECT ${this.target.selected} FROM ${this.target.table} WHERE ${filters.join(" AND ")})`;
 
-        return ` LEFT JOIN (SELECT ${columns} FROM ${this.target.table}${where}) AS ${this.alias} ON ${this.on}`;
+        return ` LEFT JOIN ${table} AS ${this.alias} ON ${this.on}`;
     }
 }

@@ -113,7 +113,11 @@ internal final class Query
 
     internal Query firstRow() => this.limit == 0 ? this : this.withLimit(1);
 
-    internal string select(string columns, EntityModel model, QueryWriter writer)
+    internal string select(string columns, EntityModel model, QueryWriter writer) =>
+        `${this.selected(columns, model, writer)}${this.window(writer.dialect)}`;
+
+    /// The query with no limit and no offset.
+    private string selected(string columns, EntityModel model, QueryWriter writer)
     {
         const from = this.from(model, writer);
         string statement = `SELECT ${columns} FROM ${from}${this.where(model, writer)}`;
@@ -121,22 +125,69 @@ internal final class Query
             statement = `${statement} ORDER BY ${this.orderKeys(model, model.table, writer).join(", ")}`;
         }
 
-        return `${statement}${this.window(writer.dialect)}`;
+        return statement;
     }
 
-    internal string selectJoined(EntityModel model, List<IncludeJoin> joins, QueryWriter writer)
+    /// The query of the objects, as the SQL before its limit and its offset and the SQL after them.
+    internal List<string> parts(EntityModel model, List<IncludeJoin> joins, QueryWriter writer)
     {
-        const inner = this.select(model.selected, model, writer);
+        const inner = this.selected(model.selected, model, writer);
+        if (joins.isEmpty()) {
+            return [inner, ""];
+        }
         const clauses = joins.map(join => join.clause(writer)).join("");
         const order =
             [
                 ...this.orderKeys(model, "u", writer),
                 ...model.keys.flatMap(column => column.columnNames()).map(name => `u.${name}`),
-                ...joins.map(join => `${join.alias}.${join.prefix}${join.target.key.name}`),
+                ...joins.map(join => join.key),
             ];
         const outer = "u.*" + joins.map(join => `, ${join.columns}`).join("");
 
-        return `SELECT ${outer} FROM (${inner}) AS u${clauses} ORDER BY ${order.join(", ")}`;
+        return [`SELECT ${outer} FROM (${inner}`, `) AS u${clauses} ORDER BY ${order.join(", ")}`];
+    }
+
+    /// The text that names the SQL of this query among those of its class, or null for one whose SQL follows from more
+    /// than its text.
+    internal string? name(Dialect dialect)
+    {
+        if (this.sql != null || !this.ignored.isEmpty()) {
+            return null;
+        }
+        string name = "";
+        for (const filter of this.filters) {
+            name = `${name}${filter.template(dialect)}\0`;
+        }
+        for (let index = 0; index < this.orders.count(); index++) {
+            name = `${name}${this.descending[index] ? "-" : "+"}${this.orders[index].template(dialect)}\0`;
+        }
+        for (const relation of this.includes) {
+            name = `${name}.${relation}\0`;
+        }
+
+        return name;
+    }
+
+    /// This query, with the place of each value in place of it.
+    internal Query placed()
+    {
+        const query = this.copy();
+        for (int index = 0; index < query.filters.count(); index++) {
+            query.filters[index] = query.filters[index].placed(index);
+        }
+        for (int index = 0; index < query.orders.count(); index++) {
+            query.orders[index] = query.orders[index].placed(query.filters.count() + index);
+        }
+
+        return query;
+    }
+
+    internal Any? valueAt(ValuePlace place)
+    {
+        const filters = this.filters.count();
+        const text = place.text < filters ? this.filters[place.text] : this.orders[place.text - filters];
+
+        return text.values[place.value];
     }
 
     internal string count(EntityModel model, QueryWriter writer)
@@ -216,7 +267,7 @@ internal final class Query
         return conditions.isEmpty() ? "" : ` WHERE ${conditions.join(" AND ")}`;
     }
 
-    private string window(Dialect dialect)
+    internal string window(Dialect dialect)
     {
         const limit = this.limit;
         if (limit == null && this.offset == 0) {

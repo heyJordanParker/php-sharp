@@ -13876,7 +13876,18 @@ impl<'program, 'check> Front<'program, 'check> {
                 && let [Argument::Positional(class), Argument::Positional(answer), Argument::Positional(row)] =
                     arguments.arguments.as_slice()
             {
-                return self.entity_row_at(body, [class.value, answer.value, row.value]);
+                return self.entity_row_at(body, [class.value, answer.value, row.value, from.value]);
+            }
+            if self.names_internal(object)
+                && name.value == b"entityFillList"
+                && let [
+                    Argument::Positional(class),
+                    Argument::Positional(property),
+                    Argument::Positional(entity),
+                    Argument::Positional(related),
+                ] = arguments.arguments.as_slice()
+            {
+                return self.entity_fill_list(body, [class.value, property.value, entity.value, related.value]);
             }
             if self.names_internal(object)
                 && name.value == b"createInstance"

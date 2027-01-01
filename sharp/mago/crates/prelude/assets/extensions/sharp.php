@@ -1171,7 +1171,15 @@ function keepForGood(object $kept): void {}
  */
 function entityRow(string $class, array $values): mixed {}
 
-function entityRowAt(string $class, string $answer, int $row): mixed {}
+function entityRowAt(string $class, string $answer, int $row, int $from): mixed {}
+
+/**
+ * Writes `$related` into the list `$property` of `$entity`, an object of the entity class PHP names `$class`. Only the
+ * native build's `Sharp.Data.EntityCode` calls it.
+ *
+ * @param list<object> $related
+ */
+function entityFillList(string $class, string $property, object $entity, array $related): void {}
 
 /**
  * The value of the instance property `$property` that `$class` declares on `$receiver`, a column of an entity, read as

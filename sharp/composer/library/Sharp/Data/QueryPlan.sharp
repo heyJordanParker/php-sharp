@@ -1,0 +1,61 @@
+namespace Sharp.Data;
+
+/// The SQL of each query with one text, which its class keeps, as Entity Framework Core does: a query that runs again
+/// gives it its values alone.
+internal final class QueryPlan
+{
+    private static Map<string, QueryPlan> kept = [:];
+
+    /// How many plans are kept, as Entity Framework Core's cache holds them, so an app that writes the text of its
+    /// queries anew each time doesn't fill the memory. Each one is kept for good.
+    private const int LIMIT = 10_000;
+
+    internal QueryPlan(
+        /// The SQL before the limit and the offset, and the SQL after them.
+        private List<string> parts,
+        /// The place of each value the SQL takes, or null for a query whose SQL follows from its values.
+        private List<ValuePlace>? places,
+        internal List<IncludeJoin> joins { get; },
+    ) {}
+
+    internal bool isKept => this.places != null;
+
+    internal static QueryPlan? named(string name) => QueryPlan.kept.get(name);
+
+    internal static void keep(string name, QueryPlan plan)
+    {
+        if (QueryPlan.kept.count() < QueryPlan.LIMIT) {
+            EntityCode.keep(plan);
+            QueryPlan.kept.set(name, plan);
+        }
+    }
+
+    /// Whether each marker of a query's text stands for a value's place or for the query's own table. Every other marker
+    /// writes SQL that a value, or the model of another table, changes.
+    internal static bool isPlain(string text)
+    {
+        int at = 0;
+        while (true) {
+            at += global.strcspn(text, "\u{1}\u{2}\u{5}\u{8}\u{11}\u{12}\u{13}\u{15}\u{17}", at);
+            if (at >= global.strlen(text)) {
+                return true;
+            }
+            if (global.substr(text, at, 2) != "\u{1}v") {
+                return false;
+            }
+            at += 2;
+        }
+    }
+
+    internal string sql(Query query, Dialect dialect) => `${this.parts[0]}${query.window(dialect)}${this.parts[1]}`;
+
+    internal List<Any?> values(Query query, Dialect dialect)
+    {
+        List<Any?> values = [];
+        for (const place of this.places ?? []) {
+            values.add(QueryWriter.cell(query.valueAt(place), dialect));
+        }
+
+        return values;
+    }
+}

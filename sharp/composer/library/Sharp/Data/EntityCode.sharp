@@ -17,15 +17,30 @@ internal static class EntityCode
     internal static Any? row(string written, List<Any?> values) =>
         global.call_user_func(global.sprintf("%s::__sharpRow", written), values);
 
+    /// Says that the program keeps the object for good, so the threads of a native one read it without counting who holds
+    /// it. PHP#'s engine keeps it in the thread that made it, and has nothing to do.
+    internal static void keep(Object kept) {}
+
     /// How many rows an answer of `Database.answer` holds.
     internal static int count(Any answer) => EntityCode.listed(answer).count();
 
     /// The column of a row of the answer, by its place.
     internal static Any? column(Any answer, int row, int at) => EntityCode.listed(answer)[row][at];
 
-    /// An object of that class, from a row of the answer whose columns are each a property's value as it arrives.
-    internal static Any? rowAt(string written, Any answer, int row) =>
-        EntityCode.row(written, EntityCode.listed(answer)[row]);
+    /// An object of that class, from the columns of a row of the answer that stand from `from`, each a property's value
+    /// as it arrives.
+    internal static Any? rowAt(string written, Any answer, int row, int from)
+    {
+        const values = EntityCode.listed(answer)[row];
+
+        return EntityCode.row(written, from == 0 ? values : values.slice(from, values.count()));
+    }
+
+    /// Writes `related` into a list of related entities that the class PHP names `written` declares.
+    internal static void fillList(string written, Object entity, EntityProperty property, List<Object> related)
+    {
+        property.fill(entity, related);
+    }
 
     private static List<List<Any?>> listed(Any answer) =>
         answer is ListRows rows ? rows.all : throw new InvalidOperationException("Database: an answer with no rows.");

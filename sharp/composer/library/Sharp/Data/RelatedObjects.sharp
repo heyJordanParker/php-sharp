@@ -1,0 +1,15 @@
+namespace Sharp.Data;
+
+/// The objects that the rows of one parent gave for one of its lists.
+internal final class RelatedObjects
+{
+    internal List<Object> all {
+        get;
+        private set;
+    } = [];
+
+    internal void add(Object entity)
+    {
+        this.all.add(entity);
+    }
+}

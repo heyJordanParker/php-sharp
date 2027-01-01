@@ -104,5 +104,5 @@ public effect class SystemMySqlDatabase : Database, Disposable
     }
 
     protected override bool conflicted(Throwable failure) =>
-        failure is PDOException refused && refused.getCode() == "40001";
+        failure is PDOException refused && DriverConnection.isConflict(refused);
 }

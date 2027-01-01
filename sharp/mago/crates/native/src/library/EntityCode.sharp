@@ -2,9 +2,11 @@ namespace Sharp.Data;
 
 import Sharp.Internal;
 
+extern Internal.keepForGood uses none;
 extern Internal.entityMapping uses none;
 extern Internal.entityRow uses none;
 extern Internal.entityRowAt uses none;
+extern Internal.entityFillList uses none;
 extern Internal.databaseCount uses none;
 extern Internal.databaseColumn uses none;
 
@@ -14,6 +16,11 @@ internal static class EntityCode
 
     internal static Any? row(string written, List<Any?> values) => Internal.entityRow(written, values);
 
+    internal static void keep(Object kept)
+    {
+        Internal.keepForGood(kept);
+    }
+
     // The driver keeps a query's rows as one `string`, and another database gives `ListRows`.
     internal static int count(Any answer) =>
         answer is string held ? Internal.databaseCount(held) : EntityCode.listed(answer).count();
@@ -21,10 +28,18 @@ internal static class EntityCode
     internal static Any? column(Any answer, int row, int at) =>
         answer is string held ? Internal.databaseColumn(held, row, at) : EntityCode.listed(answer)[row][at];
 
-    internal static Any? rowAt(string written, Any answer, int row) =>
+    internal static Any? rowAt(string written, Any answer, int row, int from) =>
         answer is string held
-            ? Internal.entityRowAt(written, held, row)
-            : Internal.entityRow(written, EntityCode.listed(answer)[row]);
+            ? Internal.entityRowAt(written, held, row, from)
+            : Internal.entityRow(written, EntityCode.partOf(EntityCode.listed(answer)[row], from));
+
+    private static List<Any?> partOf(List<Any?> values, int from) =>
+        from == 0 ? values : values.slice(from, values.count());
+
+    internal static void fillList(string written, Object entity, EntityProperty property, List<Object> related)
+    {
+        Internal.entityFillList(written, property.name, entity, related);
+    }
 
     private static List<List<Any?>> listed(Any answer) =>
         answer is ListRows rows ? rows.all : throw new InvalidOperationException("Database: an answer with no rows.");

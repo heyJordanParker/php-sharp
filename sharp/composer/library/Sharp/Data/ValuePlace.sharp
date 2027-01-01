@@ -1,0 +1,10 @@
+namespace Sharp.Data;
+
+/// Where a query holds a value its SQL takes: the text, its filters first and then its orders, and the value's place.
+internal final class ValuePlace
+{
+    internal ValuePlace(
+        internal int text { get; },
+        internal int value { get; },
+    ) {}
+}

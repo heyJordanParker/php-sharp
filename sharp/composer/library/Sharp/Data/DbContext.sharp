@@ -22,6 +22,7 @@ public class DbContext
     /// The answers whose new objects get their `TrackedEntry` once one is asked for, as at a save.
     private List<PendingRows> pending = [];
     private ContextTransaction? open = null;
+    private bool? filtered = null;
 
     public DbContext(
         private Database database,
@@ -229,116 +230,158 @@ public class DbContext
     internal async List<T> load<T : Object>(Class<T> type, Query query)
     {
         this.participate();
-        if (!query.includes.isEmpty()) {
-            return await this.loadIncluding(type, query);
-        }
         const model = this.modelOf(type);
-        const writer = this.writer(query);
-        const sql = query.select(model.selected, model, writer);
-        const answer = await this.database.answer(sql, writer.values());
-        const count = EntityCode.count(answer);
-        List<T> loaded = [];
-        for (int row = 0; row < count; row++) {
-            loaded.add(this.entityAt(model, type, answer, row, writer.dialect));
-        }
-        this.awaitEntries(model, answer);
+        const dialect = this.dialect();
+        const plan = this.planOf(model, query, dialect);
+        if (plan != null) {
+            const answer = await this.database.answer(plan.sql(query, dialect), plan.values(query, dialect));
 
-        return loaded;
+            return this.loaded(model, type, plan.joins, answer, dialect);
+        }
+        const writer = this.writer(query);
+        const joins = this.joinsOf(model, query);
+        const sql = new QueryPlan(query.parts(model, joins, writer), null, joins).sql(query, dialect);
+
+        return this.loaded(model, type, joins, await this.database.answer(sql, writer.values()), dialect);
     }
 
-    private async List<T> loadIncluding<T : Object>(Class<T> type, Query query)
+    /// The plan of a query whose SQL follows from its text alone, or null for any other.
+    private QueryPlan? planOf(EntityModel model, Query query, Dialect dialect)
     {
-        const model = this.modelOf(type);
+        const text = query.name(dialect);
+        if (text == null || this.isFiltered()) {
+            return null;
+        }
+        const name = `${model.name} ${dialect == Dialect.Postgres ? "p" : dialect == Dialect.MySql ? "m" : "s"}${text}`;
+        const known = QueryPlan.named(name);
+        if (known != null) {
+            return known.isKept ? known : null;
+        }
+        const joins = this.joinsOf(model, query);
+        // A table that a family of classes shares is filtered by the class.
+        if (model.tagColumn != null || joins.any(join => join.target.tagColumn != null) || !QueryPlan.isPlain(text)) {
+            QueryPlan.keep(name, new QueryPlan([], null, []));
+
+            return null;
+        }
         const writer = this.writer(query);
-        List<IncludeJoin> joins = [];
-        for (let position = 0; position < query.includes.count(); position++) {
-            joins.add(this.joinOf(model, query.includes[position], position));
+        const parts = query.placed().parts(model, joins, writer);
+        List<ValuePlace> places = [];
+        for (const value of writer.values()) {
+            if (value is ValuePlace place) {
+                places.add(place);
+            }
         }
-        const sql = query.selectJoined(model, joins, writer);
+        const plan = new QueryPlan(parts, places, joins);
+        QueryPlan.keep(name, plan);
 
-        const answer = await this.database.answer(sql, writer.values());
-        int width = model.columnNames().count();
-        for (const join of joins) {
-            width += join.target.columnNames().count();
-        }
-        const count = EntityCode.count(answer);
-        List<List<Any?>> rows = [];
-        for (int row = 0; row < count; row++) {
-            rows.add(DbContext.valuesAt(answer, row, width));
-        }
-
-        return this.included(model, type, joins, rows, writer.dialect);
+        return plan;
     }
 
-    private List<T> included<T : Object>(
+    /// Whether a query of the context may take a filter of its model.
+    private bool isFiltered()
+    {
+        const known = this.filtered;
+        if (known != null) {
+            return known;
+        }
+        const filtered = !this.model().filters.isEmpty();
+        this.filtered = filtered;
+
+        return filtered;
+    }
+
+    private List<IncludeJoin> joinsOf(EntityModel model, Query query)
+    {
+        List<IncludeJoin> joins = [];
+        int start = model.columnNames.count();
+        for (let position = 0; position < query.includes.count(); position++) {
+            const join = this.joinOf(model, query.includes[position], position, start);
+            joins.add(join);
+            start += join.target.columnNames.count();
+        }
+
+        return joins;
+    }
+
+    /// The objects of an answer, whose rows each hold the columns of `model` and then those of each join's target.
+    private List<T> loaded<T : Object>(
         EntityModel model,
         Class<T> type,
         List<IncludeJoin> joins,
-        List<List<Any?>> rows,
+        Any answer,
         Dialect dialect,
     ) {
-        // A row holds the parent's columns, then each join's, each in the order of its model's `columnNames()`.
-        const names = model.columnNames();
-        const keyedAt =
-            model.keys.flatMap(column => column.columnNames()).map(name => DbContext.placeOf(model, names, name));
-        List<int> starts = [];
-        List<int> widths = [];
-        List<int> present = [];
-        int start = names.count();
-        for (const join of joins) {
-            const own = join.target.columnNames();
-            starts.add(start);
-            widths.add(own.count());
-            present.add(start + DbContext.placeOf(join.target, own, join.target.key.name));
-            start += own.count();
-        }
+        // Entries stand in the order their objects were read, so they wait only when those of each class do.
+        const waits = model.defersEntries && joins.all(join => join.target.defersEntries);
+        const count = EntityCode.count(answer);
         List<T> loaded = [];
-        List<string> identities = [];
-        Map<string, T> parents = [:];
-        Map<string, List<Object>> lists = [:];
-        for (const row of rows) {
-            // The cells as the database gave them name the parent within this result, and serialize takes any bytes.
-            const identity = global.serialize(keyedAt.map(at => row[at]));
-            const seen = parents.get(identity);
-            const parent = seen ?? this.entityOf(model, type, row, dialect);
-            if (seen == null) {
-                parents.set(identity, parent);
-                identities.add(identity);
-                loaded.add(parent);
+        if (joins.isEmpty()) {
+            for (int row = 0; row < count; row++) {
+                loaded.add(this.entityAt(model, type, answer, row, 0, waits, dialect));
             }
-            for (let position = 0; position < joins.count(); position++) {
-                const join = joins[position];
-                const child =
-                    row[present[position]] == null
-                        ? null
-                        : this.entityOf(
-                            join.target,
-                            join.target.type,
-                            row.slice(starts[position], starts[position] + widths[position]),
-                            dialect,
-                        );
-                if (join.isList) {
-                    const known = lists.get(`${position}#${identity}`) ?? [];
-                    lists.set(`${position}#${identity}`, child == null ? known : [...known, child]);
-                } else if (child != null || join.isNullable) {
-                    join.property.fill(parent, child);
+        } else {
+            const hasLists = joins.any(join => join.isList);
+            // A parent has a row for each object of a list. Most keys are one `int`, and the cells of any other, as the
+            // database gave them, are written as text, which serialize takes any bytes in.
+            Map<int, int> numbered = [:];
+            Map<string, int> written = [:];
+            // What each list of each parent holds: those of the first parent, one for each join, then the next one's.
+            List<RelatedObjects> lists = [];
+            for (int row = 0; row < count; row++) {
+                const key = model.isPlain && model.keyAt >= 0 ? EntityCode.column(answer, row, model.keyAt) : null;
+                const identity = key is int ? "" : global.serialize(this.cellsAt(model, answer, row));
+                const known = key is int number ? numbered.get(number) : written.get(identity);
+                const at = known ?? loaded.count();
+                if (known == null) {
+                    if (key is int number) {
+                        numbered.set(number, at);
+                    } else {
+                        written.set(identity, at);
+                    }
+                    loaded.add(this.entityAt(model, type, answer, row, 0, waits, dialect));
+                    if (hasLists) {
+                        for (let position = 0; position < joins.count(); position++) {
+                            lists.add(new RelatedObjects());
+                        }
+                    }
+                }
+                for (let position = 0; position < joins.count(); position++) {
+                    const join = joins[position];
+                    const child =
+                        EntityCode.column(answer, row, join.keyAt) == null
+                            ? null
+                            : this.entityAt(join.target, join.target.type, answer, row, join.start, waits, dialect);
+                    if (join.isList) {
+                        if (child != null) {
+                            lists[at * joins.count() + position].add(child);
+                        }
+                    } else if (child != null || join.isNullable) {
+                        join.property.fill(loaded[at], child);
+                    }
                 }
             }
-        }
-        for (let index = 0; index < loaded.count(); index++) {
             for (let position = 0; position < joins.count(); position++) {
                 if (joins[position].isList) {
-                    joins[position].property.fill(loaded[index], lists.get(`${position}#${identities[index]}`) ?? []);
+                    for (let index = 0; index < loaded.count(); index++) {
+                        model.fillList(
+                            loaded[index],
+                            joins[position].property,
+                            lists[index * joins.count() + position].all,
+                        );
+                    }
                 }
             }
+        }
+        if (waits && count > 0) {
+            this.pending.add(new PendingRows(model, joins, answer));
         }
 
         return loaded;
     }
 
-    private IncludeJoin joinOf(EntityModel model, string name, int position)
+    private IncludeJoin joinOf(EntityModel model, string name, int position, int start)
     {
-        const prefix = `i${position}_`;
         const alias = `j${position}`;
         const list = model.lists.firstOrNull(candidate => candidate.property.name == name);
         if (list != null) {
@@ -350,9 +393,9 @@ public class DbContext
                 false,
                 target,
                 true,
-                prefix,
                 alias,
-                `${alias}.${prefix}${inverse.foreignKey.name} = u.${model.key.name}`,
+                `${alias}.${inverse.foreignKey.name} = u.${model.key.name}`,
+                start,
             );
         }
         const relation =
@@ -366,9 +409,9 @@ public class DbContext
             relation.isNullable,
             target,
             false,
-            prefix,
             alias,
-            `${alias}.${prefix}${target.key.name} = u.${relation.foreignKey.name}`,
+            `${alias}.${target.key.name} = u.${relation.foreignKey.name}`,
+            start,
         );
     }
 
@@ -379,7 +422,7 @@ public class DbContext
             `${DbContext.shortName(model.type)}.${list.property.name}: [InverseProperty] names ${DbContext.shortName(target.type)}.${list.inverse}, which is no relation.`,
         );
 
-    /// The object of a row whose values stand in the order of `model.columnNames()`, more after them allowed: the one
+    /// The object of a row whose values stand in the order of `model.columnNames`, more after them allowed: the one
     /// tracked for its key, or else a new one.
     /// The row of `variant` that stands in the row `row` of `model`.
     private List<Any?> rowOf(EntityModel model, EntityModel variant, List<Any?> row)
@@ -387,8 +430,8 @@ public class DbContext
         const name = `${model.type.name()} ${variant.type.name()}`;
         let found = this.places.get(name);
         if (found == null) {
-            const names = model.columnNames();
-            found = variant.columnNames().map(column => global.array_search(column, names) as int ?? 0);
+            const names = model.columnNames;
+            found = variant.columnNames.map(column => global.array_search(column, names) as int ?? 0);
             this.places.set(name, found);
         }
 
@@ -433,73 +476,95 @@ public class DbContext
         return entity;
     }
 
-    /// The object of a row of the answer, as `entityOf` gives it. Where each column is a property's value as it
-    /// arrives, only the key's columns are read before the object is known to be new, no list of the row is made, and
-    /// a new object's entry waits until one is asked for.
-    private T entityAt<T : Object>(EntityModel model, Class<T> type, Any answer, int row, Dialect dialect)
-    {
+    /// The object of the columns of a row of the answer that stand from `from`, as `entityOf` gives it. Where each
+    /// column is a property's value as it arrives, only the key's columns are read before the object is known to be new,
+    /// and no list of the row is made. A new object's entry `waits` until one is asked for.
+    private T entityAt<T : Object>(
+        EntityModel model,
+        Class<T> type,
+        Any answer,
+        int row,
+        int from,
+        bool waits,
+        Dialect dialect,
+    ) {
         if (model.isFamily || !model.isPlain) {
             const width = model.isFamily ? model.width + 1 : model.width;
 
-            return this.entityOf(model, type, DbContext.valuesAt(answer, row, width), dialect);
+            return this.entityOf(model, type, DbContext.valuesAt(answer, row, from, width), dialect);
         }
         // One `int` key is read once, and the table's objects are found once, for each row of a long answer.
-        const key = model.keyAt >= 0 ? EntityCode.column(answer, row, model.keyAt) : null;
+        const key = model.keyAt >= 0 ? EntityCode.column(answer, row, from + model.keyAt) : null;
         const numbered = key is int ? this.identity.numberedFor(model.table) : null;
         const known =
             key is int number && numbered != null
                 ? numbered.get(number)
-                : this.identity.get(model.table, DbContext.keyAt(model, answer, row));
+                : this.identity.get(model.table, DbContext.keyAt(model, answer, row, from));
         if (known is T held) {
             return held;
         }
         const entity =
-            model.makeAt(answer, row) as T ?? throw new InvalidOperationException(
+            model.makeAt(answer, row, from) as T ?? throw new InvalidOperationException(
                 "A row function made an object of another class.",
             );
         if (key is int number && numbered != null) {
             numbered.set(number, entity);
         } else {
-            this.identity.set(model.table, DbContext.keyAt(model, answer, row), entity);
+            this.identity.set(model.table, DbContext.keyAt(model, answer, row, from), entity);
         }
-        if (!model.keepsRow) {
+        if (!waits) {
             this.makeEntries();
             const entry = new TrackedEntry(entity, model, EntityState.Unchanged);
-            entry.original = this.cellsOf(model, entity, dialect);
+            if (model.keepsRow) {
+                entry.answer = answer;
+                entry.at = row;
+                entry.from = from;
+            } else {
+                entry.original = this.cellsOf(model, entity, dialect);
+            }
             this.tracked.set(entry.id, entry);
         }
 
         return entity;
     }
 
-    /// The object the context holds for the key of a row of the answer, or null.
-    private Object? knownAt(EntityModel model, Any answer, int row)
+    /// The object the context holds for the key in the columns of a row of the answer that stand from `from`, or null.
+    private Object? knownAt(EntityModel model, Any answer, int row, int from)
     {
-        if (model.keyAt >= 0 && EntityCode.column(answer, row, model.keyAt) is int number) {
+        if (model.keyAt >= 0 && EntityCode.column(answer, row, from + model.keyAt) is int number) {
             return this.identity.number(model.table, number);
         }
 
-        return this.identity.get(model.table, DbContext.keyAt(model, answer, row));
+        return this.identity.get(model.table, DbContext.keyAt(model, answer, row, from));
     }
 
-    private static List<Any?> keyAt(EntityModel model, Any answer, int row)
+    private static List<Any?> keyAt(EntityModel model, Any answer, int row, int from)
     {
         List<Any?> keys = [];
         for (int position = 0; position < model.keyPlaces.count(); position++) {
             if (model.keyPlaces[position]) {
-                keys.add(EntityCode.column(answer, row, position));
+                keys.add(EntityCode.column(answer, row, from + position));
             }
         }
 
         return keys;
     }
 
-    /// Keeps the answer whose rows `entityAt` read, where their new objects wait for their entries.
-    private void awaitEntries(EntityModel model, Any answer)
+    /// The cells of the key of a row's first object, as the database gave them.
+    private List<Any?> cellsAt(EntityModel model, Any answer, int row)
     {
-        if (model.defersEntries) {
-            this.pending.add(new PendingRows(model, answer));
+        List<Any?> cells = [];
+        int at = 0;
+        for (const column of model.columns) {
+            if (column.isKey) {
+                for (int index = 0; index < column.width; index++) {
+                    cells.add(EntityCode.column(answer, row, at + index));
+                }
+            }
+            at += column.width;
         }
+
+        return cells;
     }
 
     /// Makes the entry of each object a query read that has none yet, in the order the queries gave their rows.
@@ -513,23 +578,34 @@ public class DbContext
         for (const rows of pending) {
             const count = EntityCode.count(rows.answer);
             for (int row = 0; row < count; row++) {
-                const entity = this.knownAt(rows.model, rows.answer, row);
-                if (entity == null || this.tracked.has(global.spl_object_id(entity))) {
-                    continue;
+                this.makeEntry(rows.model, rows.answer, row, 0);
+                for (const join of rows.joins) {
+                    if (EntityCode.column(rows.answer, row, join.keyAt) != null) {
+                        this.makeEntry(join.target, rows.answer, row, join.start);
+                    }
                 }
-                const entry = new TrackedEntry(entity, rows.model, EntityState.Unchanged);
-                entry.answer = rows.answer;
-                entry.at = row;
-                this.tracked.set(entry.id, entry);
             }
         }
     }
 
-    /// The first `width` columns of a row of the answer.
-    private static List<Any?> valuesAt(Any answer, int row, int width)
+    private void makeEntry(EntityModel model, Any answer, int row, int from)
+    {
+        const entity = this.knownAt(model, answer, row, from);
+        if (entity == null || this.tracked.has(global.spl_object_id(entity))) {
+            return;
+        }
+        const entry = new TrackedEntry(entity, model, EntityState.Unchanged);
+        entry.answer = answer;
+        entry.at = row;
+        entry.from = from;
+        this.tracked.set(entry.id, entry);
+    }
+
+    /// The columns of a row of the answer that stand from `from`, `width` of them.
+    private static List<Any?> valuesAt(Any answer, int row, int from, int width)
     {
         List<Any?> values = [];
-        for (int at = 0; at < width; at++) {
+        for (int at = from; at < from + width; at++) {
             values.add(EntityCode.column(answer, row, at));
         }
 
@@ -563,7 +639,7 @@ public class DbContext
     {
         const answer = entry.answer;
         if (answer != null) {
-            const row = DbContext.valuesAt(answer, entry.at, entry.model.width);
+            const row = DbContext.valuesAt(answer, entry.at, entry.from, entry.model.width);
             const dialect = this.dialect();
             const values = entry.model.isPlain ? row : this.valuesOf(entry.model, row, dialect);
             List<List<Any?>> cells = [];
@@ -1439,11 +1515,6 @@ public class DbContext
     }
 
     private static string shownKey(Any? key) => global.json_encode(key) as string ?? "";
-
-    private static int placeOf(EntityModel model, List<string> names, string name) =>
-        names.indexOf(name) ?? throw new InvalidOperationException(
-            `${DbContext.shortName(model.type)}: the table ${model.table} has no column ${name}.`,
-        );
 
     private Any? keyOf(Object entity, EntityRelation relation)
     {

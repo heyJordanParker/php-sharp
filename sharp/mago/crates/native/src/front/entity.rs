@@ -29,19 +29,21 @@ use crate::mir::Type;
 const MAPPING: &str = "entityMapping";
 const ROW: &str = "entityRow";
 const ROW_AT: &str = "entityRowAt";
+const FILL_LIST: &str = "entityFillList";
 
-/// Where a row function reads the value of a column: a list of the row's values, or a row of the driver's answer.
+/// Where a row function reads the value of a column: a list of the row's values, or a row of the driver's answer, in the
+/// columns from one on.
 #[derive(Clone, Copy)]
 enum From {
     Values(mir::Local),
-    Answer(mir::Local, mir::Local),
+    Answer(mir::Local, mir::Local, mir::Local),
 }
 
 impl From {
     /// The column as the `int` or `string` that `kind` names: an answer whose column is of that type gives it straight,
     /// and every other column is read and checked as `general` does.
     fn straight(self, place: usize, kind: &Concrete, general: mir::Expression) -> mir::Expression {
-        let Self::Answer(answer, row) = self else {
+        let Self::Answer(answer, row, _) = self else {
             return general;
         };
         let (is, read, gives) = match kind {
@@ -49,21 +51,33 @@ impl From {
             Concrete::Value(Type::Text) => ("sharp_database_is_text", "sharp_database_text", Type::Text),
             _ => return general,
         };
-        let place = mir::Expression::Int(i64::try_from(place).unwrap_or(i64::MAX));
-        let values = vec![mir::Expression::Local(answer), mir::Expression::Local(row), place];
+        let values = vec![mir::Expression::Local(answer), mir::Expression::Local(row), self.at(place)];
         let holds = mir::Expression::Runtime(is, Type::Bool, values.clone());
         let read = mir::Expression::Runtime(read, gives, values);
 
         mir::Expression::Conditional(Box::new(holds), Box::new(read), Box::new(general))
     }
 
+    /// Where the column `place` of the class stands in the row.
+    fn at(self, place: usize) -> mir::Expression {
+        let place = Box::new(mir::Expression::Int(i64::try_from(place).unwrap_or(i64::MAX)));
+        match self {
+            Self::Values(_) => *place,
+            Self::Answer(_, _, from) => {
+                let from = Box::new(mir::Expression::Local(from));
+
+                mir::Expression::Binary(mir::Binary::Add, Type::Int, from, place)
+            }
+        }
+    }
+
     fn column(self, place: usize) -> mir::Expression {
-        let place = mir::Expression::Int(i64::try_from(place).unwrap_or(i64::MAX));
+        let place = self.at(place);
         match self {
             Self::Values(values) => {
                 mir::Expression::Index(Box::new(mir::Expression::Local(values)), Box::new(place), Type::Mixed)
             }
-            Self::Answer(answer, row) => {
+            Self::Answer(answer, row, _) => {
                 let values = vec![mir::Expression::Local(answer), mir::Expression::Local(row), place];
 
                 mir::Expression::Runtime("sharp_database_column", Type::Mixed, values)
@@ -110,26 +124,77 @@ impl<'program> Front<'program, '_> {
         Ok(mir::Expression::Call(function, vec![class, values]))
     }
 
-    /// What `Internal.entityRowAt` gives for the class PHP names `class` and a row of the driver's answer.
+    /// What `Internal.entityRowAt` gives for the class PHP names `class` and the columns of a row of the driver's answer that
+    /// stand from `from`.
     pub(super) fn entity_row_at(
         &self,
         body: &mut Body<'_>,
-        [class, answer, row]: [&Expression<'program>; 3],
+        [class, answer, row, from]: [&Expression<'program>; 4],
     ) -> Result<mir::Expression, Unsupported> {
         let class = self.expression(body, class)?;
         let answer = self.expression_as(body, answer, Some(Type::Text))?;
         let row = self.expression_as(body, row, Some(Type::Int))?;
+        let from = self.expression_as(body, from, Some(Type::Int))?;
         let function = match body.tables.reflection(ROW_AT) {
             Some(function) => function,
             None => {
-                let [class, answer, row, object, cell] = [0, 1, 2, 3, 4].map(mir::Local);
-                let locals = vec![Type::Text, Type::Text, Type::Int, Type::Object, Type::Mixed];
+                let [class, answer, row, from, object, cell] = [0, 1, 2, 3, 4, 5].map(mir::Local);
+                let locals = vec![Type::Text, Type::Text, Type::Int, Type::Int, Type::Object, Type::Mixed];
+                let from = From::Answer(answer, row, from);
 
-                self.row_function(body.tables, ROW_AT, locals, class, From::Answer(answer, row), [object, cell])
+                self.row_function(body.tables, ROW_AT, locals, class, from, [object, cell])
             }
         };
 
-        Ok(mir::Expression::Call(function, vec![class, answer, row]))
+        Ok(mir::Expression::Call(function, vec![class, answer, row, from]))
+    }
+
+    /// What `Internal.entityFillList` does with a list of related entities, which holds its objects as a `List<Object>`
+    /// does.
+    pub(super) fn entity_fill_list(
+        &self,
+        body: &mut Body<'_>,
+        [class, property, entity, related]: [&Expression<'program>; 4],
+    ) -> Result<mir::Expression, Unsupported> {
+        let objects = Type::List(Element::Counted);
+        let values = vec![
+            self.expression(body, class)?,
+            self.expression(body, property)?,
+            self.expression_as(body, entity, Some(Type::Object))?,
+            self.expression_as(body, related, Some(objects))?,
+        ];
+        let function = match body.tables.reflection(FILL_LIST) {
+            Some(function) => function,
+            None => self.fill_list_function(body.tables, objects),
+        };
+
+        Ok(mir::Expression::Call(function, values))
+    }
+
+    fn fill_list_function(&self, tables: &Tables, objects: Type) -> mir::FunctionId {
+        let [class, property, entity, related] = [0, 1, 2, 3].map(mir::Local);
+        let unread = || thrown("This list of related entities is not compiled yet.", Type::Bool);
+        let mut arms = Vec::new();
+        for (instance, text, _) in self.entities(tables) {
+            let Some((members, bound)) = listed(tables, &instance) else {
+                continue;
+            };
+            let lists = members.iter().filter_map(|(declaring, member)| {
+                let is_list = member.written.as_ref()?.with(&bound)?.kind() == objects;
+                let owner = Instance { class: declaring.to_vec(), arguments: Vec::new() };
+                let owner = self.info(tables, &owner).filter(|_| is_list)?;
+                let (index, _) = owner.fields.get(&member.name)?;
+                let [entity, related] = [entity, related].map(|local| Box::new(mir::Expression::Local(local)));
+                let filled = mir::Expression::SetField(entity, owner.id, *index, related);
+                let done = Box::new(mir::Expression::Bool(true));
+
+                Some((member.name.clone(), mir::Expression::Then(Box::new(filled), done)))
+            });
+            arms.push((text, by_text(lists.collect(), property, &unread())));
+        }
+        let found = by_text(arms, class, &unread());
+
+        tables.reflecting(FILL_LIST, 4, vec![Type::Text, Type::Text, Type::Object, objects], Type::Bool, found)
     }
 
     /// Each entity class the program holds, with its name and what the build knows of it.

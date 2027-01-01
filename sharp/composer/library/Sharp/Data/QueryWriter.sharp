@@ -27,7 +27,7 @@ internal final class QueryWriter
 
     internal string mark(Any? value)
     {
-        this.bound.add(this.cell(value));
+        this.bound.add(QueryWriter.cell(value, this.dialect));
 
         return "?";
     }
@@ -74,16 +74,20 @@ internal final class QueryWriter
         return conditions;
     }
 
-    private Any? cell(Any? value)
+    /// `value` as the database takes it. A `ValuePlace` stands for the value it places.
+    internal static Any? cell(Any? value, Dialect dialect)
     {
         if (value == null) {
             return null;
+        }
+        if (value is int || value is string || value is ValuePlace) {
+            return value;
         }
         if (value is bool flag) {
             return flag ? 1 : 0;
         }
         if (value is Instant instant) {
-            return DbContext.instantText(instant, this.dialect);
+            return DbContext.instantText(instant, dialect);
         }
 
         return Internal.storedValue(value);

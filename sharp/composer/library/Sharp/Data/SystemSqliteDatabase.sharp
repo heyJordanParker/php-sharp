@@ -74,5 +74,5 @@ public effect class SystemSqliteDatabase : Database, Disposable
     }
 
     protected override bool conflicted(Throwable failure) =>
-        failure is PDOException refused && refused.getMessage().startsWith("SQLSTATE[HY000]: General error: 5 ");
+        failure is PDOException refused && DriverConnection.isConflict(refused);
 }

@@ -10,6 +10,17 @@ internal final class QueryText
         private List<string> decimals,
     ) {}
 
+    /// This text, with the place of each value in place of it, as the text `index` of its query.
+    internal QueryText placed(int index)
+    {
+        List<Any?> places = [];
+        for (int at = 0; at < this.values.count(); at++) {
+            places.add(new ValuePlace(index, at));
+        }
+
+        return new QueryText(this.sqlite, this.mysql, this.postgres, places, this.decimals);
+    }
+
     internal string template(Dialect dialect)
     {
         if (dialect == Dialect.Sqlite && !this.decimals.isEmpty()) {

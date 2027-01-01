@@ -82,6 +82,16 @@ internal class DriverConnection
         }
     }
 
+    // The driver writes what refused a statement into the message alone.
+    public static bool isConflict(PDOException refused)
+    {
+        const message = refused.getMessage();
+
+        return message.startsWith("SQLSTATE[40001]")
+        || message.startsWith("SQLSTATE[40P01]")
+        || message.startsWith("SQLSTATE[HY000]: General error: 5 ");
+    }
+
     public async List<Map<string, Any?>> query(string sql, List<Any?> parameters) =>
         Internal.databaseRows(await this.answered(sql, parameters));
 

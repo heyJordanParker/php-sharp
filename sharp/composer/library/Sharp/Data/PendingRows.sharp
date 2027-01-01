@@ -1,10 +1,12 @@
 namespace Sharp.Data;
 
-/// An answer whose rows gave objects that have no `TrackedEntry` yet.
+/// An answer whose rows gave objects that have no `TrackedEntry` yet: one of `model` from each row, then one of each
+/// join's target.
 internal final class PendingRows
 {
     internal PendingRows(
         internal EntityModel model { get; },
+        internal List<IncludeJoin> joins { get; },
         internal Any answer { get; },
     ) {}
 }

@@ -26,7 +26,7 @@ internal final class EntityModel
         /// How many of `columns`, from the first, this class itself stores.
         internal int ownColumns { get; },
         /// The column names as the build wrote them, or null for a class of a family.
-        private string? written,
+        string? written,
     ) {
         this.isFamily = rowClasses.values().any(row => row.name() != type.name());
         this.keyPlaces = columns.map(column => column.isKey);
@@ -43,7 +43,20 @@ internal final class EntityModel
         this.width = width;
         this.keyAt = keyCount == 1 ? keyAt : -1;
         this.isPlain = !columns.any(column => !column.isPlain);
+        this.name = type.name();
+        const names = columns.flatMap(column => column.columnNames());
+        this.columnNames = this.isFamily ? [...names, tagColumn ?? ""] : names;
+        this.selected = written ?? this.columnNames.join(", ");
     }
+
+    /// The name of `type`.
+    internal string name { get; }
+
+    /// The columns a row of this class holds, in order: each column's, then the tag's in a family.
+    internal List<string> columnNames { get; }
+
+    /// Those columns, as a `SELECT` takes them.
+    internal string selected { get; }
 
     /// Whether a row of this class may be read as another class, so a read takes the tag's column too.
     internal bool isFamily { get; }
@@ -75,11 +88,18 @@ internal final class EntityModel
     internal Any? make(List<Any?> values) =>
         EntityCode.row(this.read, values) ?? throw new InvalidOperationException("A row function made no object.");
 
-    /// An object of the class, from a row of an answer whose columns are each a property's value as it arrives.
-    internal Any? makeAt(Any answer, int row) =>
-        EntityCode.rowAt(this.read, answer, row) ?? throw new InvalidOperationException(
+    /// An object of the class, from the columns of a row of an answer that stand from `from`, each a property's value as
+    /// it arrives.
+    internal Any? makeAt(Any answer, int row, int from) =>
+        EntityCode.rowAt(this.read, answer, row, from) ?? throw new InvalidOperationException(
             "A row function made no object.",
         );
+
+    /// Writes the objects of one of `lists` into an object of the class.
+    internal void fillList(Object entity, EntityProperty property, List<Object> related)
+    {
+        EntityCode.fillList(this.read, entity, property, related);
+    }
 
     internal EntityColumn key => this.keys[0];
 
@@ -185,6 +205,7 @@ internal final class EntityModel
                 ownColumns,
                 mapping[7] as string,
             );
+        EntityCode.keep(model);
         EntityModel.built.set(type.name(), model);
 
         return model;
@@ -263,16 +284,6 @@ internal final class EntityModel
         }
 
         return positions;
-    }
-
-    /// The column names of `columnNames()`, as a `SELECT` takes them.
-    internal string selected => this.written ?? this.columnNames().join(", ");
-
-    internal List<string> columnNames()
-    {
-        const names = this.columns.flatMap(column => column.columnNames());
-
-        return this.isFamily ? [...names, this.tagColumn ?? ""] : names;
     }
 
     internal List<EntityProperty> properties() =>

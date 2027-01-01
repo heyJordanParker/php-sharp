@@ -9,9 +9,11 @@ internal final class TrackedEntry
     ) {}
 
     internal List<List<Any?>> original { get; set; } = [];
-    /// The answer the object was read from, until its `original` is asked for, and its row there.
+    /// The answer the object was read from, until its `original` is asked for, its row there, and where its columns
+    /// start in that row.
     internal Any? answer { get; set; } = null;
     internal int at { get; set; } = 0;
+    internal int from { get; set; } = 0;
     internal List<List<Any?>> current { get; set; } = [];
     /// Set to `Modified` by the app, so it stays so though no column differs.
     internal bool isMarked { get; set; } = false;
@@ -24,6 +26,7 @@ internal final class TrackedEntry
         entry.original = this.original;
         entry.answer = this.answer;
         entry.at = this.at;
+        entry.from = this.from;
         entry.current = this.current;
         entry.isMarked = this.isMarked;
 

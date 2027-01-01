@@ -114,7 +114,5 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
     }
 
     protected override bool conflicted(Throwable failure) =>
-        failure is PDOException refused
-            && (refused.getMessage().startsWith("SQLSTATE[40001]")
-                || refused.getMessage().startsWith("SQLSTATE[40P01]"));
+        failure is PDOException refused && DriverConnection.isConflict(refused);
 }
