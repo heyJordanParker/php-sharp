@@ -131,14 +131,9 @@ async fn connection(id: u64) -> Result<MultiplexedConnection, Failure> {
 impl Server {
     /// The connection, unless its socket has ended.
     fn open_connection(&self) -> Option<MultiplexedConnection> {
-        let live = self
-            .live
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let live = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        live.as_ref()
-            .filter(|open| !open.lost.load(Ordering::Acquire))
-            .map(|open| open.connection.clone())
+        live.as_ref().filter(|open| !open.lost.load(Ordering::Acquire)).map(|open| open.connection.clone())
     }
 
     /// A new connection, which the commands that arrive meanwhile share, within the time a command waits.
@@ -162,10 +157,7 @@ impl Server {
     }
 
     fn replace(&self, open: Live) {
-        *self
-            .live
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(open);
+        *self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(open);
     }
 
     /// A new connection to a Redis that answers `PING`. One that can't be reached yet, or is still loading its data, is
@@ -175,9 +167,7 @@ impl Server {
         loop {
             let opened = async {
                 let mut live = self.open().await?;
-                ::redis::cmd("PING")
-                    .query_async::<()>(&mut live.connection)
-                    .await?;
+                ::redis::cmd("PING").query_async::<()>(&mut live.connection).await?;
 
                 Ok::<_, RedisError>(live)
             };
@@ -199,8 +189,7 @@ impl Server {
         tokio::time::timeout(self.connection_timeout, async {
             match self.info.addr() {
                 ConnectionAddr::Tcp(host, port) => {
-                    self.multiplexed(TcpStream::connect((host.as_str(), *port)).await?)
-                        .await
+                    self.multiplexed(TcpStream::connect((host.as_str(), *port)).await?).await
                 }
                 ConnectionAddr::TcpTls { insecure: true, .. } => Err(RedisError::from((
                     ::redis::ErrorKind::InvalidClientConfig,
@@ -214,13 +203,9 @@ impl Server {
                         ))
                     })?;
                     let stream = TcpStream::connect((host.as_str(), *port)).await?;
-                    self.multiplexed(connector()?.connect(name, stream).await?)
-                        .await
+                    self.multiplexed(connector()?.connect(name, stream).await?).await
                 }
-                ConnectionAddr::Unix(path) => {
-                    self.multiplexed(tokio::net::UnixStream::connect(path).await?)
-                        .await
-                }
+                ConnectionAddr::Unix(path) => self.multiplexed(tokio::net::UnixStream::connect(path).await?).await,
                 _ => Err(RedisError::from((
                     ::redis::ErrorKind::InvalidClientConfig,
                     "the URL names a kind of address the driver doesn't open",
@@ -236,14 +221,9 @@ impl Server {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let configuration =
-            AsyncConnectionConfig::new().set_response_timeout(Some(self.response_timeout));
-        let (connection, driver) = MultiplexedConnection::new_with_config(
-            self.info.redis_settings(),
-            stream,
-            configuration,
-        )
-        .await?;
+        let configuration = AsyncConnectionConfig::new().set_response_timeout(Some(self.response_timeout));
+        let (connection, driver) =
+            MultiplexedConnection::new_with_config(self.info.redis_settings(), stream, configuration).await?;
         let lost = Arc::new(AtomicBool::new(false));
         let ended = Arc::clone(&lost);
         tokio::spawn(async move {
@@ -268,17 +248,12 @@ fn connector() -> RedisResult<tokio_rustls::TlsConnector> {
         let _ = roots.add(certificate);
     }
     if roots.is_empty() {
-        return Err(RedisError::from((
-            ::redis::ErrorKind::InvalidClientConfig,
-            "the system has no root certificate",
-        )));
+        return Err(RedisError::from((::redis::ErrorKind::InvalidClientConfig, "the system has no root certificate")));
     }
     // ring, the one provider linked here, has no post-quantum algorithms, which rustls 0.23.49 deprecates it for.
     // sharp/mago's lock holds an older rustls that doesn't, so this is no `expect`.
     #[allow(deprecated)]
-    let configuration = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let configuration = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
 
     Ok(tokio_rustls::TlsConnector::from(Arc::new(configuration)))
 }
@@ -287,19 +262,14 @@ fn connector() -> RedisResult<tokio_rustls::TlsConnector> {
 async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
     let mut rest = payload;
     let operation = line(&mut rest)?;
-    let id: u64 = String::from_utf8_lossy(line(&mut rest)?)
-        .parse()
-        .unwrap_or(0);
+    let id: u64 = String::from_utf8_lossy(line(&mut rest)?).parse().unwrap_or(0);
     let answer = match operation {
         // Boxed for the same reason as `reopened`: it happens once a connection.
         b"open" => Box::pin(open(rest)).await,
         b"command" => command(id, rest).await,
         b"transaction" => transaction(id, rest).await,
         _ => {
-            return Err(format!(
-                "the redis driver has no operation {}",
-                String::from_utf8_lossy(operation)
-            ));
+            return Err(format!("the redis driver has no operation {}", String::from_utf8_lossy(operation)));
         }
     };
 
@@ -316,27 +286,18 @@ struct Failure {
 
 impl From<::redis::RedisError> for Failure {
     fn from(error: ::redis::RedisError) -> Self {
-        Failure {
-            code: error.code().unwrap_or("IO").to_owned(),
-            message: error.to_string(),
-        }
+        Failure { code: error.code().unwrap_or("IO").to_owned(), message: error.to_string() }
     }
 }
 
 impl From<String> for Failure {
     fn from(message: String) -> Self {
-        Failure {
-            code: "ERR".to_owned(),
-            message,
-        }
+        Failure { code: "ERR".to_owned(), message }
     }
 }
 
 fn line<'bytes>(rest: &mut &'bytes [u8]) -> Result<&'bytes [u8], String> {
-    let end = rest
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .ok_or("the call is cut short")?;
+    let end = rest.iter().position(|byte| *byte == b'\n').ok_or("the call is cut short")?;
     let (head, tail) = rest.split_at(end);
     *rest = &tail[1..];
 
@@ -345,13 +306,8 @@ fn line<'bytes>(rest: &mut &'bytes [u8]) -> Result<&'bytes [u8], String> {
 
 /// Reads one `<length>:<bytes>` field.
 fn field<'bytes>(rest: &mut &'bytes [u8]) -> Result<&'bytes [u8], String> {
-    let colon = rest
-        .iter()
-        .position(|byte| *byte == b':')
-        .ok_or("a field has no length")?;
-    let length: usize = String::from_utf8_lossy(&rest[..colon])
-        .parse()
-        .map_err(|_| "a field's length is no number")?;
+    let colon = rest.iter().position(|byte| *byte == b':').ok_or("a field has no length")?;
+    let length: usize = String::from_utf8_lossy(&rest[..colon]).parse().map_err(|_| "a field's length is no number")?;
     let end = colon + 1 + length;
     if end > rest.len() {
         return Err("a field is cut short".to_owned());
@@ -480,9 +436,7 @@ fn serialized(out: &mut Vec<u8>, reply: &Value) -> Result<(), Failure> {
             });
         }
         _ => {
-            return Err(Failure::from(
-                "Redis gave a reply of a kind the driver doesn't read".to_owned(),
-            ));
+            return Err(Failure::from("Redis gave a reply of a kind the driver doesn't read".to_owned()));
         }
     }
 

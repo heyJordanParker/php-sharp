@@ -1651,7 +1651,8 @@ pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words,
 fn allows_no_class(options: &Mixed) -> bool {
     let Mixed::Array(options) = options else { return false };
 
-    options.len() == 1 && matches!(options.get(&Key::Text(Text::copied(b"allowed_classes"))), Some(Mixed::Bool(false)))
+    options.len() == 1
+        && matches!(options.get(&Key::Text(Text::new(b"allowed_classes".to_vec()))), Some(Mixed::Bool(false)))
 }
 
 /// [`sharp_library_row`] for a function that [`reads_caller`], called by code of `class` where `static` means `called`.

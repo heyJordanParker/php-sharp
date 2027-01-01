@@ -6229,8 +6229,7 @@ impl<'program, 'check> Front<'program, 'check> {
         if let Fallback::Static(class, method, arguments) = fallback {
             let instance = Instance { class: class.clone(), arguments: Vec::new() };
             let called = self.method_of(tables, &instance, method, Vec::new())?;
-            let fits =
-                called.is_static && called.parameters.len() == arguments.len() && called.returns == Some(kind);
+            let fits = called.is_static && called.parameters.len() == arguments.len() && called.returns == Some(kind);
             let arguments = self.filled_arguments(tables, arguments, &called.parameters)?;
 
             return fits.then(|| mir::Expression::Call(called.id, arguments));
@@ -6258,11 +6257,7 @@ impl<'program, 'check> Front<'program, 'check> {
         arguments: &[Fallback],
         parameters: &[Type],
     ) -> Option<Vec<mir::Expression>> {
-        arguments
-            .iter()
-            .zip(parameters)
-            .map(|(argument, kind)| self.filled_default(tables, argument, *kind))
-            .collect()
+        arguments.iter().zip(parameters).map(|(argument, kind)| self.filled_default(tables, argument, *kind)).collect()
     }
 
     /// The case `access` names, when it names one.

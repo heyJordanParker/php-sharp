@@ -96,7 +96,12 @@ unsafe extern "C" fn get_bytes(_: *const c_void, arguments: *const Words, count:
     let answer = |values: &[Mixed]| {
         let length = match values {
             [Mixed::Int(length)] => *length,
-            _ => return thrown(b"typeerror", "Random\\Randomizer::getBytes(): Argument #1 ($length) must be of type int"),
+            _ => {
+                return thrown(
+                    b"typeerror",
+                    "Random\\Randomizer::getBytes(): Argument #1 ($length) must be of type int",
+                );
+            }
         };
 
         random_bytes(length).map_or_else(
@@ -113,7 +118,10 @@ unsafe extern "C" fn get_bytes(_: *const c_void, arguments: *const Words, count:
 unsafe extern "C" fn shuffle_array(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     let answer = |values: &[Mixed]| {
         let [Mixed::Array(array)] = values else {
-            return thrown(b"typeerror", "Random\\Randomizer::shuffleArray(): Argument #1 ($array) must be of type array");
+            return thrown(
+                b"typeerror",
+                "Random\\Randomizer::shuffleArray(): Argument #1 ($array) must be of type array",
+            );
         };
         let mut shuffled: Vec<Mixed> = array.iter().map(|(_, value)| value).collect();
         for left in (1..shuffled.len()).rev() {

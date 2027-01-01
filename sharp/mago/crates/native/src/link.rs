@@ -118,7 +118,9 @@ pub fn link(
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 // The system's root certificates, which TLS trusts, are read through these. A program that opens no TLS
                 // loads neither.
-                .chain(["-dead_strip_dylibs", "-framework", "CoreFoundation", "-framework", "Security"].map(str::to_owned))
+                .chain(
+                    ["-dead_strip_dylibs", "-framework", "CoreFoundation", "-framework", "Security"].map(str::to_owned),
+                )
                 .collect()
         }
         // The program names its own functions in a trace, so the executable needs no names beside its code.

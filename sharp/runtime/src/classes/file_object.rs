@@ -202,7 +202,7 @@ impl Open {
 /// PHP's function, called with the value and the others after it.
 fn called(function: &[u8], first: Mixed, values: &[Mixed]) -> Mixed {
     // A program that names none of PHP's functions has not declared them.
-    crate::library::declare();
+    names::declare_library();
 
     names::invoke_function(function, std::iter::once(first).chain(values.iter().cloned()).collect())
 }
