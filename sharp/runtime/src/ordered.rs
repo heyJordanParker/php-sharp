@@ -467,10 +467,11 @@ where
     entries.into_iter().map(|(_, value)| value.cast_signed()).collect()
 }
 
-/// Whether the difference of each two of the `int`s is an `int`, too.
+/// Whether the difference of each two of some `int`s is an `int`, too: of those at `column` in rows of `width`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_ints_are_near(values: ManuallyDrop<List<i64>>) -> bool {
-    let (least, most) = values.iter().fold((0i64, 0i64), |(least, most), &value| (least.min(value), most.max(value)));
+pub extern "C" fn sharp_ints_are_near(rows: ManuallyDrop<List<i64>>, column: usize, width: usize) -> bool {
+    let values = rows.iter().skip(column).step_by(width);
+    let (least, most) = values.fold((0i64, 0i64), |(least, most), &value| (least.min(value), most.max(value)));
 
     most.checked_sub(least).is_some()
 }
@@ -574,7 +575,15 @@ pub unsafe extern "C" fn sharp_list_sorted_with_fields(
     });
     let size = values.size();
     // SAFETY: each place is of an element of the one list, and the first of them is where it starts.
-    let index = |place: *const u64| first.map_or(0, |first| unsafe { place.offset_from_unsigned(first) } / size);
+    let word = |place: *const u64| first.map_or(0, |first| unsafe { place.offset_from_unsigned(first) });
+    // A processor divides by a number the code names in a fraction of the time.
+    let index = |place| match size {
+        1 => word(place),
+        2 => word(place) / 2,
+        3 => word(place) / 3,
+        4 => word(place) / 4,
+        _ => word(place) / size,
+    };
     let order = places.into_iter().map(index).collect();
 
     values.ordered(order)
@@ -585,8 +594,8 @@ mod tests {
     use super::by_rank;
     use super::merge_sort;
     use super::places;
-
     use super::words_by;
+
     /// Numbers that repeat, as xorshift gives them.
     fn numbers(count: usize, most: u64) -> Vec<u64> {
         let mut state = 88_172_645_463_325_252_u64;
@@ -647,7 +656,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn floats_sort_by_themselves() {
         for last in [1.5, -0.0] {
             let mut keys: Vec<f64> = numbers(1000, 100).into_iter().map(|number| number as f64 - 50.0).collect();
@@ -660,6 +668,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn floats_rank_as_they_compare() {
         let mut keys: Vec<f64> = numbers(1000, 100).into_iter().map(|number| number as f64 - 50.0).collect();
         keys.extend([-0.0, 0.0, f64::INFINITY, f64::NEG_INFINITY]);

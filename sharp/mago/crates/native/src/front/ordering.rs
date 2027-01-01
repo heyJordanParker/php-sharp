@@ -54,7 +54,7 @@ impl Tables {
         );
         let sorted = mir::Statement::Return(Some(sorted));
         let itself = key.of == mir::Expression::Local(VALUE) && key.kind == element;
-        let near = mir::Expression::Runtime("sharp_ints_are_near", Type::Bool, vec![*read(keys)]);
+        let near = are_near(keys, 0, 1);
         let gathers = vec![
             mir::Statement::Set(keys, mir::Expression::List(key.kind.element(), Vec::new())),
             mir::Statement::Set(index, *int(0)),
@@ -159,15 +159,34 @@ impl Tables {
         let ties = self.written("order", 3, locals, Type::Int, vec![mir::Statement::Return(Some(asked))]);
         let value = mir::Expression::Index(read(list), read(index), element);
         let mut keying = vec![mir::Statement::Set(VALUE, value)];
-        let ranks = keys.into_iter().flat_map(|key| ranks_of(key.of, key.kind, key.descending));
-        keying.extend(ranks.map(|rank| mir::Statement::Append(mir::Place::Local(numbers), rank)));
+        let mut subtracted = Vec::new();
+        for key in keys {
+            if key.subtracts {
+                subtracted.push(keying.len() - 1);
+            }
+            let ranks = ranks_of(key.of, key.kind, key.descending);
+            keying.extend(ranks.into_iter().map(|rank| mir::Statement::Append(mir::Place::Local(numbers), rank)));
+        }
         let width = keying.len() - 1;
-        let body = vec![
+        let mut body = vec![
             mir::Statement::Set(numbers, mir::Expression::List(Type::Int.element(), Vec::new())),
             mir::Statement::Set(index, mir::Expression::Int(0)),
             each_index(list, index, keying),
-            placed(element, *read(list), mir::Expression::Ranked(ties, width, read(numbers), read(list))),
         ];
+        // The order throws where it subtracts two numbers that are too far apart.
+        if !subtracted.is_empty() {
+            let merge = self.merge_sort(element, kind);
+            let far = subtracted.into_iter().map(|column| mir::Statement::If {
+                condition: mir::Expression::Unary(mir::Unary::Not, Box::new(are_near(numbers, column, width))),
+                then: vec![mir::Statement::Return(Some(mir::Expression::Call(
+                    merge,
+                    vec![*read(list), *read(mir::Local(1))],
+                )))],
+                otherwise: Vec::new(),
+            });
+            body.extend(far);
+        }
+        body.push(placed(element, *read(list), mir::Expression::Ranked(ties, width, read(numbers), read(list))));
         let locals = vec![whole, kind, element, Type::List(Type::Int.element()), Type::Int];
 
         self.written("sortedWith", 2, locals, whole, body)
@@ -277,7 +296,7 @@ impl Tables {
         is_exact
     }
 
-    /// What `<=>` or the `compareTo` of a `string` compares of each of the two values.
+    /// What `-`, `<=>` or the `compareTo` of a `string` compares of each of the two values.
     fn compared_key(&self, compared: &mir::Expression) -> Option<Key> {
         let (kind, left, right) = match bare(compared) {
             mir::Expression::Binary(
@@ -286,6 +305,9 @@ impl Tables {
                 left,
                 right,
             ) => (*kind, &**left, &**right),
+            mir::Expression::Binary(mir::Binary::Subtract, Type::Int, left, right) => {
+                return key_between((**left).clone(), (**right).clone(), Type::Int, true);
+            }
             mir::Expression::Call(called, sides) if self.compares_texts(*called) => match sides.as_slice() {
                 [left, right, mir::Expression::Bool(false)] => (Type::Text, left, right),
                 _ => return None,
@@ -425,6 +447,14 @@ fn ranks_of(value: mir::Expression, kind: Type, descending: bool) -> Vec<mir::Ex
     let turned = |rank| mir::Expression::Unary(mir::Unary::BitwiseNot, Box::new(rank));
 
     if descending { ranks.into_iter().map(turned).collect() } else { ranks }
+}
+
+/// Whether the differences of the numbers at `column` in the list's rows of `width` are numbers, too.
+fn are_near(list: mir::Local, column: usize, width: usize) -> mir::Expression {
+    let place = [column, width].map(|place| mir::Expression::Int(place as i64));
+    let given = std::iter::once(mir::Expression::Local(list)).chain(place).collect();
+
+    mir::Expression::Runtime("sharp_ints_are_near", Type::Bool, given)
 }
 
 /// The loop that runs the statements for each index of the list, which the local `index` starts at 0 for.
