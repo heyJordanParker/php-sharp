@@ -16,7 +16,7 @@ WebAssembly compiler target: `docs/designs/compile-php-sharp-to-webassembly/desi
 
 ## Related requests
 - "reimplementing shadcn sounds like a pain" (2025-12-24): ~12 thin native primitives + real npm/React/Svelte/shadcn packages instead of hand-porting 59 ARIA widgets.
-- "formal screen verification sounds fantastic" (2025-12-25): `page.fits()` sweeps 320 to 2560 px in headless Chrome (honestly scoped as responsive-width overflow testing).
+- Formal UI verification is tracked in its own thread (never reduced to a width sweep like `page.fits()`, which was explicitly rejected on 12-26).
 
 ## Problem
 `.sharphtml` views render static HTML only (`@onclick` is a compile error). Rev 13 stitched Blazor syntax with Svelte implicit reactivity, which breaks in compiled Wasm (no JS `Proxy` for nested/shared mutations), hydrates static layouts via page-only `@rendermode`, and proposed hand-porting 59 shadcn widgets.
@@ -41,7 +41,7 @@ Adopt SvelteKit + Svelte 5's fine-grained reactive model compiled to WebAssembly
 3. **Minimal `.sharphtml` syntax (in `examples.md`):** `@client`, `@on*`, `@bind`, `@key`, `@attributes`, `@attach` (DOM mount + cleanup for npm widgets), and `@await (let x = ...)` with required `loading { }` / `catch { }` and optimistic rollback.
 4. **Effect-checked boundary & payload pruning:** browser code allows only `Clock`, `Random`, `Console`; `Database`/`Files`/secrets fail at compile time unless calling a mapped route from the approved server design. Initial SSR payloads prune unread fields.
 5. **Tailwind + ~12 native primitives + real npm/shadcn:** pinned Tailwind (`app/Web.css`), ~12 thin `.sharphtml` primitives (`Button`, `Input`, `Label`, `Badge`, `Card`, `Table`, `Field`, `Skeleton`, native `<dialog>`/`popover`), and real React/Svelte/shadcn packages via `@attach` and the npm-package thread.
-6. **Testing:** `TestBrowser` in pinned headless Chrome + `page.fits()` sweeping 320 to 2560 px.
+6. **Testing:** `TestBrowser` in pinned headless Chrome for real click/form/navigation tests. (Formal UI verification stays in its own dedicated thread, not reduced to a width sweep.)
 
 ## Ways
 | Requirement | CURRENT | Rev 13 Hybrid | Blazor 10 | SvelteKit + Signals + `@client` |
@@ -67,7 +67,7 @@ Five questions:
 2. Module precedents hold (`sharp/mago`, `sharp/runtime`).
 3. First principles: static HTML default, explicit `@client` island boundary, explicit `State<T>` handles, effect-checked RPCs, zero VDOM.
 4. Supported directly on top of `docs/designs/compile-php-sharp-to-webassembly/design.md` and the approved server design.
-5. One directive (`@client`), one reactive primitive (`State<T>`/`Computed<T>`), one DOM hook (`@attach`), one layout sweep (`page.fits()`).
+5. One directive (`@client`), one reactive primitive (`State<T>`/`Computed<T>`), one DOM hook (`@attach`), one browser test runner (`TestBrowser`).
 
 ### Breadboard
 none
@@ -111,13 +111,14 @@ none
 ## Verification
 - Interactive examples pass identically in headless Chrome, Firefox, and Safari (including shared `scoped` `State<T>` updates and island-only hydration).
 - Browser benchmark beats Svelte (<= 30 KB download, <= 1.1 ms dialog, <= 6 ms search over 100k orders, <= 1.18 public benchmark, <= 1 KB extra in a 200-page app).
-- Missing/unused `@client` and server-only effects in `@client` units fail at compile time; `page.fits()` catches overflows within 5 s for 1,000 elements.
+- Missing/unused `@client` and server-only effects in `@client` units fail at compile time; `TestBrowser` clicks, submits forms, and navigates in headless Chrome.
 
 ## Done when
-- Order Desk builds and passes `sharp test` (static sign-in ships 0 B JS/Wasm; `@client` islands/pages hydrate, update via `State<T>`, roll back optimistic errors, and navigate without reload).
-- Browser benchmark beats Svelte; Tailwind, ~12 native primitives, `@attach` npm bridge, `TestBrowser`, and `page.fits()` pass.
+- Order Desk builds and passes `sharp test` (static sign-in ships 0 B JS/Wasm; `@client` components/pages hydrate, update via `State<T>`, roll back optimistic errors, and navigate without reload).
+- Browser benchmark beats Svelte; Tailwind, ~12 native primitives, `@attach` npm bridge, and `TestBrowser` pass.
 
 ## Revisions
-- rev 15: Ground-up `/shift-left` + `/shaping` redesign: `@client` islands, Proxy-free `State<T>`/`Computed<T>` Wasm signals, ~12 thin primitives + real npm/shadcn packages, honest `page.fits()` responsive sweep, and 5-language `examples.md`.
+- rev 16: Drop `page.fits()` (explicitly rejected on 12-26 as a reduction of formal UI verification) and keep SvelteKit + Svelte 5 as the single precedent (no Astro islands terminology).
+- rev 15: Ground-up `/shift-left` + `/shaping` redesign: `@client`, Proxy-free `State<T>`/`Computed<T>` Wasm signals, ~12 thin primitives + real npm/shadcn packages, and 5-language `examples.md`.
 - rev 14: Split server work out to the approved server design.
 - rev 13: Combined frontend and server proposal.
