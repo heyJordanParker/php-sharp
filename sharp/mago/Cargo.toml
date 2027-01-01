@@ -303,6 +303,7 @@ mago-hash = { workspace = true }
 mago-bytes = { workspace = true }
 mago-syntax = { workspace = true, features = ["serde"] }
 mago-syntax-core = { workspace = true }
+mago-tables = { workspace = true }
 mago-reporting = { workspace = true, features = ["renderers", "serde"] }
 mago-database = { workspace = true, features = ["loader", "watcher"] }
 mago-linter = { workspace = true, features = ["serde"] }
