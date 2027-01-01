@@ -5891,11 +5891,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 };
                 self.next_byte(place, text)?
             }
-            Expression::Mutate(symbol, place, arguments, _) if *symbol == letters::NEXT => {
+            Expression::Mutate(symbol, place, arguments, _)
+                if [letters::NEXT, letters::NEXT_POINT].contains(symbol) =>
+            {
                 let [text] = arguments.as_slice() else {
                     return Err(Failure::new("a walk over other than one text"));
                 };
-                self.next_letter(place, text)?
+                self.next_letter(symbol, place, text)?
             }
             Expression::Mutate(symbol, place, given, returns) => {
                 let arguments = given;

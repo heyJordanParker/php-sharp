@@ -42,6 +42,7 @@ use crate::walk::Change;
 
 const NEXT_TEXT: &str = "sharp_text_next_character";
 pub(super) const NEXT: &str = "sharp_letter_next";
+pub(super) const NEXT_POINT: &str = "sharp_text_next_point";
 const NEXT_BYTE: &str = "sharp_text_next_byte";
 pub(super) const POINT: &str = "sharp_letter_point";
 pub(super) const TEXT: &str = "sharp_letter_text";
@@ -878,7 +879,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         turns.each(&mut |node| {
             each_named(node, &mut |local| named += usize::from(local == *place));
             if let Node::Expression(Expression::Mutate(symbol, at, values, _)) = node
-                && [NEXT, NEXT_BYTE].contains(symbol)
+                && [NEXT, NEXT_BYTE, NEXT_POINT].contains(symbol)
                 && **at == Place::Local(*place)
                 && let [Expression::Local(local)] = values.as_slice()
                 && !written.contains(local)
@@ -962,9 +963,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(self.builder.build_int_z_extend(read, integer, "")?.into())
     }
 
-    /// The next character of the text at the place, which one of one byte is read as where it lies.
+    /// The next character of the text at the place, or its code point, as the function `symbol` gives it. One of one byte
+    /// is read where it lies.
     pub(super) fn next_letter(
         &mut self,
+        symbol: &'static str,
         place: &'body Place,
         text: &'body Expression,
     ) -> Result<BasicValueEnum<'context>, Failure> {
@@ -991,13 +994,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let next = self.place_after(at, length.into_int_value(), walk.is_some())?;
         self.store(self.locals[local.0], next.into())?;
         let bytes = self.builder.build_int_z_extend(first, integer, "")?;
-        let whole = self.builder.build_or(bytes, integer.const_int(1 << LENGTH, false), "")?;
+        let size = if symbol == NEXT { 1 << LENGTH } else { 0 };
+        let whole = self.builder.build_or(bytes, integer.const_int(size, false), "")?;
         self.builder.build_unconditional_branch(after)?;
 
         self.builder.position_at_end(more);
         let slot = self.locals[local.0];
         let moved = self.give_slot(slot)?;
-        let function = self.letter_function(NEXT, &[moved.into(), text], Some(Type::Int));
+        let function = self.letter_function(symbol, &[moved.into(), text], Some(Type::Int));
         let read = self.called(function, &[moved.into(), text.into()])?.into_int_value();
         self.take_slot(slot, moved)?;
         if let Some(walk) = walk {

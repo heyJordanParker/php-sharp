@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -7475,6 +7475,108 @@ node 4 2 3 0; missing; node 1 1 2 1; node 3 1 2 2
 node 50 new node 50 third
 OUTPUT
 echo "The native program's walks came as expected."
+}
+
+# The code points of a text in a loop, where one of one byte is read where it lies.
+walked_points() {
+cd "$project"
+"$sharp" new console walkedpoints-app
+cd walkedpoints-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string hashed(string text)
+    {
+        let hash = 7;
+        let count = 0;
+        for (const point of text.codePoints()) {
+            hash = (hash * 31 + point) % 1000003;
+            count++;
+        }
+
+        return `${hash} ${count}`;
+    }
+
+    private static int first(string text, int wanted)
+    {
+        let at = 0;
+        for (const point of text.codePoints()) {
+            if (point == wanted) {
+                return at;
+            }
+            at++;
+        }
+
+        return -1;
+    }
+
+    private static int wide(string text)
+    {
+        let sum = 0;
+        for (const point of text.codePoints()) {
+            if (point < 128) {
+                continue;
+            }
+            sum += point;
+        }
+
+        return sum;
+    }
+
+    public ExitCode main()
+    {
+        const texts = ["", "a", "zebra", "é", "naïve café", "€5", "😀 ok", "a😀", "日本語"];
+        for (const text of texts) {
+            this.console.writeLine(Commands.hashed(text));
+        }
+        this.console.writeLine(texts.map((text) => `${Commands.first(text, 98)}`).join(" "));
+        this.console.writeLine(texts.map((text) => `${Commands.wide(text)}`).join(" "));
+        let grows = "abé";
+        List<string> seen = [];
+        for (const point of grows.codePoints()) {
+            grows += "!";
+            seen.add(`${point}`);
+        }
+        this.console.writeLine(`${seen.join(" ")} ${grows}`);
+        let sum = 0;
+        for (const one of "aé€".codePoints()) {
+            for (const two of "x😀".codePoints()) {
+                sum = (sum * 7 + one * two) % 1000003;
+            }
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/walkedpoints" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/walkedpoints" > walkedpoints.out
+diff - walkedpoints.out <<'OUTPUT'
+7 0
+314 1
+179371 5
+450 1
+89417 10
+266064 2
+988437 4
+138246 2
+130402 3
+-1 -1 2 -1 -1 -1 -1 -1 -1
+0 0 0 233 472 8364 128512 128512 87983
+97 98 233 abé!!!
+306604
+OUTPUT
+echo "The native program's code points of a text ran as expected."
 }
 
 # A character that moves between locals, is asked what it is, is made from its number or repeated reads as its text does.
