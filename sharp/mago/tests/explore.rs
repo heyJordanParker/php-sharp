@@ -432,6 +432,8 @@ fn trace_prints_what_a_call_runs_through_the_bound_class_and_the_listeners_and_n
          4\t{\n\
          5\t    private void send(OrderPaid paid) on OrderPaid {}\n\
          6\t}\n\
+         === app/Module.sharp ===\n\
+         8\t    singleton Payments = StripePayments;\n\
          ===\n\
          Complete: every method of the project the code above calls is printed.\n"
     );
@@ -466,6 +468,12 @@ fn trace_of_an_unknown_name_fails() {
         "{}",
         printed(&output)
     );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("The project starts at App.Commands.main.\n"),
+        "{}",
+        printed(&output)
+    );
+    assert_eq!(stdout(&output), "");
 }
 
 #[test]
@@ -628,5 +636,16 @@ fn trace_prints_the_data_the_code_names_and_lists_no_helper_of_a_library() {
     let shown = stdout(&sharp(project.path(), &["trace", "Stop3.at"]));
 
     assert!(shown.contains("5\t    public static string home { get; } = \"/home\";\n"), "{shown}");
+    assert!(shown.contains("Complete:"), "{shown}");
+}
+
+#[test]
+fn trace_of_no_name_prints_the_code_from_the_projects_main() {
+    let project = shop();
+
+    let shown = stdout(&sharp(project.path(), &["trace"]));
+
+    assert!(shown.starts_with("# App.Commands.main\n"), "{shown}");
+    assert!(shown.contains("=== app/Shop/StripePayments.sharp ===\n"), "{shown}");
     assert!(shown.contains("Complete:"), "{shown}");
 }
