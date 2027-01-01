@@ -101,6 +101,7 @@ pub fn link(
         tables.insert(0, "--whole-archive".to_owned());
         tables.push("--no-whole-archive".to_owned());
     }
+    // The program names its own functions in a trace, so the executable needs no names beside its code.
     let arguments: Vec<String> = match system {
         System::MacOs { sdk } => {
             let architecture = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
@@ -113,12 +114,13 @@ pub fn link(
                     text(sdk),
                     "-dead_strip".to_owned(),
                     "-no_exported_symbols".to_owned(),
+                    "-x".to_owned(),
+                    "-S".to_owned(),
                 ])
                 .chain(["-o".to_owned(), text(executable), text(object), text(archive)])
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 .collect()
         }
-        // The program names its own functions in a trace, so the executable needs no names beside its code.
         System::Musl { libraries: musl } => {
             ["ld.lld", "-static", "--gc-sections", "--strip-all", "--eh-frame-hdr", "-o"]
                 .into_iter()

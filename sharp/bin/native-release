@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds the libraries a native program links for release into sharp/build/<os>-<arch>/native-release, on Linux:
+# Builds the libraries a native program links for release into sharp/build/<os>-<arch>/native-release, on a Mac, and for
+# Linux in its image:
 #
 #   sharp/docker/run sharp/bin/native-release <sharp> [runtime|web|interpreter]...
 #
@@ -12,12 +13,18 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 sharp=$1
 shift
-build="$root/sharp/build/linux-$(uname -m)"
-triple="$(uname -m)-unknown-linux-musl"
+build="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 libraries="$build/native-release"
-export root sharp build triple libraries RUSTUP_HOME="$root/sharp/build/rustup" "CC_${triple//-/_}=gcc"
-channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$root/rust-toolchain.toml")"
-"$root/sharp/bin/network" rustup toolchain install "$channel" --profile minimal --target "$triple"
+if [[ "$(uname -s)" == Linux ]]; then
+  triple="$(uname -m)-unknown-linux-musl"
+  export RUSTUP_HOME="$root/sharp/build/rustup" "CC_${triple//-/_}=gcc"
+  channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$root/rust-toolchain.toml")"
+  "$root/sharp/bin/network" rustup toolchain install "$channel" --profile minimal --target "$triple"
+else
+  triple="$(rustc --print host-tuple)"
+  export MACOSX_DEPLOYMENT_TARGET=12.0
+fi
+export root sharp build triple libraries
 sqlite="$("$root/sharp/bin/engine-sqlite" "${MAGO_ENGINE:-$build-engine/install}")"
 export SQLITE3_LIB_DIR="$sqlite/lib" SQLITE3_INCLUDE_DIR="$sqlite/include"
 mkdir -p "$libraries"
