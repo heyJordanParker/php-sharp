@@ -286,11 +286,15 @@ impl<'s> Trace<'s> {
         signatures.insert(start, on_one_line(&signature(&source[from..end as usize])));
     }
 
-    /// Prints the line that declares `class`, over its members.
+    /// Prints the line that declares `class` over its members, with its bindings, whose code runs when it is built.
     fn head(&mut self, class: Word) {
         if !self.members.contains_key(&class) {
             self.classes.push(class);
             self.members.insert(class, BTreeMap::new());
+            for binding in bindings(self.server, class, |kind| kind != ModuleKind::Test) {
+                let (file, start, end) = (binding.span.file_id, binding.span.start.offset, binding.span.end.offset);
+                self.next.push_back(Piece { file, start, end });
+            }
         }
     }
 

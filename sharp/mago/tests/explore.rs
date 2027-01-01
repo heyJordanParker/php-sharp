@@ -800,3 +800,28 @@ fn trace_of_the_standard_library_prints_its_code_and_of_a_php_function_fails() {
         printed(&function)
     );
 }
+
+#[test]
+fn trace_follows_the_code_a_binding_builds_a_service_with() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/StripePayments.sharp",
+        "namespace App.Shop;
+
+public class StripePayments : Payments
+{
+    public static StripePayments opened() => new StripePayments();
+
+    public void charge(int amount) {}
+}
+",
+    );
+    let module = std::fs::read_to_string(project.path().join("app/Module.sharp")).unwrap();
+    write(project.path(), "app/Module.sharp", &module.replace("= StripePayments;", "= StripePayments.opened();"));
+    compile(project.path());
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Checkout.pay"]));
+
+    assert!(shown.contains("5 public static StripePayments opened() => new StripePayments();\n"), "{shown}");
+}
