@@ -25,13 +25,13 @@ public class Report
     {
         const fields = typeof(Product).fields();
         return [
-            fields.getOrNull(0)?.type == typeof(List<string>),
-            fields.getOrNull(1)?.type == typeof(int?),
-            fields.getOrNull(0)?.type.typeArguments() == [typeof(string)],
-            fields.getOrNull(1)?.type.typeArguments() == [],
+            fields[0].type == typeof(List<string>),
+            fields[1].type == typeof(int?),
+            fields[0].type.typeArguments() == [typeof(string)],
+            fields[1].type.typeArguments() == [],
             typeof(Map<string, int>).typeArguments() == [typeof(string), typeof(int)],
             typeof(Product).typeArguments() == [],
-            fields.getOrNull(1)?.attributes<Object>().count() == 1,
+            fields[1].attributes<Object>().count() == 1,
         ];
     }
 }

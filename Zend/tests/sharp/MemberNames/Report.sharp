@@ -3,7 +3,7 @@ namespace App.Names;
 public static class Report
 {
     // The method `Class<T>.method` gives, and the one `methods()` holds at its place.
-    internal static List<Any?> method() => [typeof(Billing).method("resume"), typeof(Billing).methods().getOrNull(1)];
+    internal static List<Any?> method() => [typeof(Billing).method("resume"), typeof(Billing).methods()[1]];
 
     // The property and the field `Class<T>.property` and `Class<T>.field` give, by name.
     public static List<string> named() =>

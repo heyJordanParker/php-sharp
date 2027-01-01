@@ -31,10 +31,10 @@ plans.remove(planName);                       // compiles; runs: removes the key
 lines.filter(l => !l.refunded);               // compiles; a List<Line>, renumbered
 plans.filter(p => p.active);                  // compiles; a Map<string, Plan>, keys kept
 
-const first = lines[0];                       // compile error: lines may be empty; write lines.getOrNull(0)
-lines[0] = line;                              // compile error: lines may be empty; check lines.count() first
+const first = lines[0];                       // compiles; runs: throws OutOfRangeException when lines is empty
+lines[0] = line;                              // compiles; runs: replaces the element; throws OutOfRangeException when lines is empty
 Line? maybe = lines.getOrNull(5);             // compiles; runs: null when index 5 is missing
-lines[5] ?? line;                             // compile error: a List read never gives null; write lines.getOrNull(5) ?? line
+lines[5] ?? line;                             // compile error: a List read throws when the index is missing; write lines.getOrNull(5) ?? line
 int price = prices[planName];                 // compile error: handle a missing planName with ??, or read it with get
 int? maybe = prices.get(planName);            // compiles; runs: null when planName is missing
 plans[planName] = pro;                        // compiles; runs: inserts or replaces

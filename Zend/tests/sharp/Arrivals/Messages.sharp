@@ -17,7 +17,7 @@ public class Messages
         List<string> lines = [Json.encode(messages), cast == null ? "null" : "map"];
         for (const given of messages.values()) {
             if (given is List<string> list) {
-                lines.add((list.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0.")));
+                lines.add(list[0]);
             }
         }
 

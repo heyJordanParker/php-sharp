@@ -248,27 +248,13 @@ public class Commands
         if (result.exitCode != 0) {
             throw new InvalidOperationException(`sharp run ended with ${result.exitCode}:\n${result.errorOutput}`);
         }
-        Expect.that((table.getOrNull(0) ?? "").contains("all cores   slowest core   waits    time"));
-        Expect.that(
-            (table.getOrNull(1) ?? "").startsWith("sharp run, on 4 cores ")
-            && (table.getOrNull(1) ?? "").endsWith("3.0s    5.0s"),
-        );
-        Expect.that(
-            (table.getOrNull(2) ?? "").startsWith("  restore, 2 times ")
-            && (table.getOrNull(2) ?? "").endsWith("2.0s    2.0s"),
-        );
-        Expect.that(
-            (table.getOrNull(3) ?? "").startsWith("  send ") && (table.getOrNull(3) ?? "").endsWith("1.0s    1.0s"),
-        );
-        Expect.that(
-            (table.getOrNull(4) ?? "").startsWith("    mail, 3 times ")
-            && (table.getOrNull(4) ?? "").endsWith("1.0s    1.0s"),
-        );
-        Expect.that((table.getOrNull(5) ?? "").startsWith("  release "));
-        Expect.that(
-            (table.getOrNull(6) ?? "").startsWith("    copy ")
-            && (table.getOrNull(6) ?? "").contains("3.0s           2.0s    0.0s    2.0s"),
-        );
+        Expect.that(table[0].contains("all cores   slowest core   waits    time"));
+        Expect.that(table[1].startsWith("sharp run, on 4 cores ") && table[1].endsWith("3.0s    5.0s"));
+        Expect.that(table[2].startsWith("  restore, 2 times ") && table[2].endsWith("2.0s    2.0s"));
+        Expect.that(table[3].startsWith("  send ") && table[3].endsWith("1.0s    1.0s"));
+        Expect.that(table[4].startsWith("    mail, 3 times ") && table[4].endsWith("1.0s    1.0s"));
+        Expect.that(table[5].startsWith("  release "));
+        Expect.that(table[6].startsWith("    copy ") && table[6].contains("3.0s           2.0s    0.0s    2.0s"));
         await project.remove();
     }
 
@@ -321,11 +307,8 @@ public class Commands
         }
         Expect.that(table.filter(line => line.contains("all cores")).count() == 1);
         // The step holds the second each program added, and the little its own programs took to start.
-        Expect.that((table.getOrNull(2) ?? "").startsWith("  restore ") && (table.getOrNull(2) ?? "").contains(" 2."));
-        Expect.that(
-            (table.getOrNull(3) ?? "").startsWith("    fetch, 2 times ")
-            && (table.getOrNull(3) ?? "").endsWith("2.0s    0.0s    2.0s"),
-        );
+        Expect.that(table[2].startsWith("  restore ") && table[2].contains(" 2."));
+        Expect.that(table[3].startsWith("    fetch, 2 times ") && table[3].endsWith("2.0s    0.0s    2.0s"));
         await project.remove();
     }
 
@@ -679,16 +662,8 @@ module
 
         for (const each of cases) {
             const result =
-                await hello.under([
-                    "-u",
-                    "GITHUB_ACTIONS",
-                    "-u",
-                    "GITLAB_CI",
-                    "-u",
-                    "MAGO_REPORTING_FORMAT",
-                    each.getOrNull(0) ?? "",
-                ], [
-                    each.getOrNull(1) ?? "",
+                await hello.under(["-u", "GITHUB_ACTIONS", "-u", "GITLAB_CI", "-u", "MAGO_REPORTING_FORMAT", each[0]], [
+                    each[1],
                 ]);
             const shown = `${result.output}\n${result.errorOutput}`;
 

@@ -22,9 +22,7 @@ internal static class Splitter
     internal static string guarded(string text, int parts)
     {
         try {
-            const pieces = Splitter.split(text, parts);
-
-            return pieces.getOrNull(0) ?? "";
+            return Splitter.split(text, parts)[0];
         } catch (Throwable e) {
             return `PHP# caught: ${e.getMessage()}`;
         }

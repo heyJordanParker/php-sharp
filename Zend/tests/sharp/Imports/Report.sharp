@@ -18,10 +18,7 @@ public static class Report
         [
             Words.serialized([["id": "a"]]),
             Words.printed([["id": "a"]], true),
-            Words.column([["id": "a"]], "id").getOrNull(0) ?? throw new ArgumentOutOfRangeException(
-                "index",
-                "No element at 0.",
-            ),
+            Words.column([["id": "a"]], "id")[0],
         ];
 
     // Arr::wrap documents mixed, and gives back an array it takes as it is.

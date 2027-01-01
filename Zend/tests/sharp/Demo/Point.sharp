@@ -14,27 +14,27 @@ public class Point
         this.near = points;
         this.far = points;
         return [
-            points.getOrNull(0)?.x,
-            points.getOrNull(1)?.x,
-            this.near.getOrNull(1)?.x,
-            this.far.getOrNull(0)?.x,
-            this.far.getOrNull(1)?.x,
-            points.getOrNull(0)?.doubled(),
-            points.getOrNull(1)?.doubled(),
+            points[0]?.x,
+            points[1]?.x,
+            this.near[1]?.x,
+            this.far[0]?.x,
+            this.far[1]?.x,
+            points[0]?.doubled(),
+            points[1]?.doubled(),
         ];
     }
 
-    public static int? readPast(List<Point?> points) => points.getOrNull(5)?.x;
+    public static int? readPast(List<Point?> points) => points[5]?.x;
 
     public int? farPast(List<Point?> points)
     {
         this.far = points;
-        return this.far.getOrNull(5)?.x;
+        return this.far[5]?.x;
     }
 
     public int doubled() => this.x * 2;
 
-    public static List<Point> moved(List<Point> points, int row) when 0 <= row && row < points.count()
+    public static List<Point> moved(List<Point> points, int row)
     {
         points[row].x = 5;
         points[row].x += 2;

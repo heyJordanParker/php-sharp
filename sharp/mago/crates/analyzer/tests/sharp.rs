@@ -180,19 +180,14 @@ fn located(code: &str, issue: &Issue) -> String {
     format!("{line}:{column} {}", issue.code.as_deref().unwrap_or("none"))
 }
 
-/// Analyzes `analyzed` together with `others` under `settings` and the plugins of `registry`, and returns its issues,
-/// but for the conditions a list index or a call still has to show: those have their own tests, which read them with
-/// `facts_errors`, and the code of a test about something else reads lists the way its subject needs.
+/// Analyzes `analyzed` together with `others` under `settings` and the plugins of `registry`, and returns its issues.
 fn analyze(
     registry: &PluginRegistry,
     settings: Settings,
     analyzed: (&'static str, &'static str),
     others: &[(&'static str, &'static str)],
 ) -> Vec<Issue> {
-    let mut found = analyze_with_artifacts(registry, settings, analyzed, others).0;
-    found.retain(|issue| issue.code.as_deref() != Some("unshown-condition"));
-
-    found
+    analyze_with_artifacts(registry, settings, analyzed, others).0
 }
 
 /// Analyzes `analyzed` together with `others` under `settings` and the plugins of `registry`, and returns its issues
@@ -634,7 +629,7 @@ fn project_errors(
 /// private one's are exempt, and an override keeps its parent's types, as a plain PHP parent's `mixed` is `Any?`.
 #[test]
 fn a_public_member_names_its_types() {
-    let store = "namespace App.Shop;\n\nimport Lib.Base;\n\npublic class Store : Base\n{\n    public Any label { get; init; } = 1;\n\n    public Store(public Object owner { get; }) { }\n\n    public Map<string, Any> checkoutPayload() => [:];\n\n    public void take(List<Map<string, Any?>> rows) { }\n\n    public void pair(Feed & Holder<Any> both) { }\n\n    public T? first<T>(List<T> items) => items.getOrNull(0);\n\n    public void each(Iterable<string> names, Set<string> tags, Function<int(int)> step) { }\n\n    public Iterable<Object> owners()\n    {\n        yield this.owner;\n    }\n\n    public Any? find(string key) => null;\n\n    public override Any? load(Any? key) => key;\n\n    internal Any hidden() => 1;\n\n    private Any secret() => 1;\n\n    internal bool use() => this.secret() is int;\n}\n";
+    let store = "namespace App.Shop;\n\nimport Lib.Base;\n\npublic class Store : Base\n{\n    public Any label { get; init; } = 1;\n\n    public Store(public Object owner { get; }) { }\n\n    public Map<string, Any> checkoutPayload() => [:];\n\n    public void take(List<Map<string, Any?>> rows) { }\n\n    public void pair(Feed & Holder<Any> both) { }\n\n    public T first<T>(List<T> items) => items[0];\n\n    public void each(Iterable<string> names, Set<string> tags, Function<int(int)> step) { }\n\n    public Iterable<Object> owners()\n    {\n        yield this.owner;\n    }\n\n    public Any? find(string key) => null;\n\n    public override Any? load(Any? key) => key;\n\n    internal Any hidden() => 1;\n\n    private Any secret() => 1;\n\n    internal bool use() => this.secret() is int;\n}\n";
     let base =
         "<?php\n\nnamespace Lib;\n\nabstract class Base\n{\n    abstract public function load(mixed $key): mixed;\n}\n";
     let feed = "namespace App.Shop;\n\npublic interface Feed\n{\n    List<Object> next();\n}\n";
@@ -29434,8 +29429,7 @@ fn a_dropped_scope_run_in_a_sharp_file_is_refused() {
 
 /// The messages of the errors in `file`, analyzed beside `others`, where spec section 7's `when` rules refuse.
 fn facts_errors(file: (&'static str, &'static str), others: &[(&'static str, &'static str)]) -> Vec<String> {
-    analyze_with_artifacts(&PLUGIN_REGISTRY, settings(), file, others)
-        .0
+    analyze(&PLUGIN_REGISTRY, settings(), file, others)
         .into_iter()
         .filter(|issue| issue.level == Level::Error)
         .map(|issue| issue.message)
@@ -29474,160 +29468,6 @@ fn facts_a_call_prints_what_is_still_to_show() {
         facts_errors(desk, &[FACTS_ROOM]),
         [
             "still to show for the call room.book(first, last, adults, children):\n       adults + children <= room.capacity"
-        ]
-    );
-}
-
-/// A `List` read or write compiles where its index is shown to be in range, spec section 12, and the error names what
-/// is still to show.
-#[test]
-fn facts_a_list_read_with_no_count_check_is_refused() {
-    let desk = desk!(
-        "    public List<string> names() => [];\n\n    public string second() => this.names()[1];\n\n    public int at(List<int> items, int i) => items[i];\n\n    public int last(List<int> items) => items[-1];\n"
-    );
-
-    assert_eq!(
-        facts_errors(desk, &[]),
-        [
-            "still to show for the list read this.names()[1]:\n       1 < this.names().count()",
-            "still to show for the list read items[i]:\n       0 <= i && i < items.count()",
-            "still to show for the list read items[-1]:\n       0 <= -1",
-        ]
-    );
-}
-
-#[test]
-fn facts_a_list_read_names_getornull_in_its_help() {
-    let desk = desk!(
-        "    public List<string> names()\n    {\n        return [];\n    }\n\n    public string second() => this.names()[1];\n\n    public int at(List<int> items, int i) => items[i];\n"
-    );
-    let helps: Vec<String> = analyze_with_artifacts(&PLUGIN_REGISTRY, settings(), desk, &[])
-        .0
-        .into_iter()
-        .filter(|issue| issue.level == Level::Error)
-        .filter_map(|issue| issue.help)
-        .collect();
-
-    assert_eq!(
-        helps,
-        [
-            "Read it with `this.names().getOrNull(1)`, or put `this.names()` in a local and check its `count()` first.",
-            "Read it with `items.getOrNull(i)`, or check it first: `if (0 <= i && i < items.count()) { … }`",
-        ]
-    );
-}
-
-#[test]
-fn facts_a_list_read_the_path_proved_in_range_compiles() {
-    let desk = desk!(
-        "    public int guarded(List<int> items, int i)\n    {\n        if (i >= 0 && i < items.count()) { return items[i]; }\n        return 0;\n    }\n\n    public int filled(List<int> items)\n    {\n        if (items.isNotEmpty()) { return items[0]; }\n        return 0;\n    }\n\n    public int notEmpty(List<int> items)\n    {\n        if (!items.isEmpty()) { return items[0]; }\n        return 0;\n    }\n\n    public int up(List<int> items)\n    {\n        let total = 0;\n        for (let i = 0; i < items.count(); i++) { total += items[i]; }\n        return total;\n    }\n\n    public int down(List<int> items)\n    {\n        let total = 0;\n        for (let i = items.count() - 1; i >= 0; i--) { total += items[i]; }\n        return total;\n    }\n\n    public int named(List<int> items)\n    {\n        const n = items.count();\n        let total = 0;\n        for (let i = 0; i < n; i++) { total += items[i]; }\n        return total;\n    }\n\n    public int taken(List<int> items, int i) when i >= 0 && i < items.count() => items[i];\n\n    public int literal()\n    {\n        const pair = [1, 2];\n        return pair[1];\n    }\n\n    public string tuple([string, float] pair) => pair[0];\n"
-    );
-
-    assert_eq!(facts_errors(desk, &[]), Vec::<String>::new());
-}
-
-#[test]
-fn facts_a_list_write_needs_its_index_in_range() {
-    let desk = desk!(
-        "    public List<int> numbers() => [];\n\n    public int set(int i)\n    {\n        let items = this.numbers();\n        items[i] = 1;\n        return items.count();\n    }\n\n    public int bump(int i)\n    {\n        let items = this.numbers();\n        items[i] += 1;\n        return items.count();\n    }\n\n    public int safe()\n    {\n        let bytes = this.numbers();\n        if (bytes.count() >= 16)\n        {\n            bytes[6] = 1;\n            bytes[8] = 2;\n        }\n        return bytes.count();\n    }\n"
-    );
-
-    assert_eq!(
-        facts_errors(desk, &[]),
-        [
-            "still to show for the list write items[i]:\n       0 <= i && i < items.count()",
-            "still to show for the list write items[i]:\n       0 <= i && i < items.count()",
-        ]
-    );
-}
-
-#[test]
-fn facts_a_list_that_changed_size_is_read_again() {
-    let desk = desk!(
-        "    public List<int> numbers() => [];\n\n    public int emptied()\n    {\n        let items = this.numbers();\n        if (items.isEmpty()) { return 0; }\n        items.clear();\n        return items[0];\n    }\n"
-    );
-
-    assert_eq!(facts_errors(desk, &[]), ["still to show for the list read items[0]:\n       0 < items.count()"]);
-}
-
-#[test]
-fn facts_a_change_to_one_list_property_keeps_what_is_known_of_another() {
-    let desk = desk!(
-        "    private List<int> keys = [];\n    private List<int> values = [];\n\n    private int position() => 0;\n\n    public void both(int x)\n    {\n        const at = this.position();\n        if (at < 0 || at > this.keys.count() || at > this.values.count()) { return; }\n        this.keys.insert(at, x);\n        this.values.insert(at, x);\n    }\n"
-    );
-
-    assert_eq!(facts_errors(desk, &[]), Vec::<String>::new());
-}
-
-#[test]
-fn facts_a_guard_on_two_lists_holds_for_the_second_after_the_first_changes() {
-    let desk = desk!(
-        "    private List<int> keys = [];\n    private List<int> values = [];\n\n    private int position() => 0;\n\n    public void both(int x)\n    {\n        const at = this.position();\n        if (at < 0 || at >= this.keys.count() || at >= this.values.count()) { return; }\n        this.keys.insert(at, x);\n        this.values.removeAt(at);\n    }\n"
-    );
-
-    assert_eq!(facts_errors(desk, &[]), Vec::<String>::new());
-}
-
-#[test]
-fn facts_a_literal_written_to_a_typed_local_has_its_size() {
-    let desk = desk!(
-        "    public int smallest()\n    {\n        List<int> lines = [3, 4];\n        lines.filter(l => l > 0);\n        return lines.minBy(l => l);\n    }\n\n    public int emptied()\n    {\n        List<int> lines = [3, 4];\n        lines.clear();\n        return lines.minBy(l => l);\n    }\n"
-    );
-
-    assert_eq!(facts_errors(desk, &[]), ["still to show for the call lines.minBy(l => l):\n       lines.isNotEmpty()"]);
-}
-
-#[test]
-fn facts_a_loop_index_is_in_range_only_while_nothing_else_moves_it() {
-    let desk = desk!(
-        "    public int skipped(List<int> items)\n    {\n        let total = 0;\n        for (let i = 0; i < items.count(); i += 2) { total += items[i]; }\n        return total;\n    }\n\n    public int jumped(List<int> items)\n    {\n        let total = 0;\n        for (let i = 0; i < items.count(); i++) { i -= 5; total += items[i]; }\n        return total;\n    }\n\n    public int shrunk(List<int> items)\n    {\n        let copy = items.slice(0);\n        let total = 0;\n        for (let i = 0; i < copy.count(); i++) { copy.clear(); total += copy[i]; }\n        return total;\n    }\n"
-    );
-
-    assert_eq!(
-        facts_errors(desk, &[]),
-        [
-            "still to show for the list read items[i]:\n       0 <= i && i < items.count()",
-            "still to show for the list read copy[i]:\n       i < copy.count()",
-        ]
-    );
-}
-
-#[test]
-fn facts_a_list_index_read_with_a_fallback_is_refused_once() {
-    let desk = desk!("    public int at(List<int> items, int i) => items[i] ?? 0;\n");
-
-    assert_eq!(
-        facts_errors(desk, &[]),
-        ["A `List` index never reads null: it throws past either end, so `??` never reads a missing index."]
-    );
-}
-
-#[test]
-fn facts_a_list_of_lists_is_read_at_both_indexes() {
-    let desk = desk!(
-        "    public int cell(List<List<int>> grid, int row, int column)\n    {\n        if (row >= 0 && row < grid.count() && column >= 0 && column < grid[row].count()) { return grid[row][column]; }\n        return 0;\n    }\n\n    public int corner(List<List<int>> grid)\n    {\n        return grid[0][0];\n    }\n"
-    );
-
-    assert_eq!(
-        facts_errors(desk, &[]),
-        [
-            "still to show for the list read grid[0]:\n       0 < grid.count()",
-            "still to show for the list read grid[0][0]:\n       0 < grid[0].count()",
-        ]
-    );
-}
-
-#[test]
-fn facts_a_written_list_has_the_size_it_is_written_with() {
-    let desk = desk!(
-        "    public int inside()\n    {\n        let pair = [1, 2];\n        pair[1] = 5;\n        return pair[0];\n    }\n\n    public int outside()\n    {\n        let pair = [1, 2];\n        pair[2] = 5;\n        return pair[0];\n    }\n\n    public int grown()\n    {\n        let pair = [1, 2];\n        pair.add(3);\n        return pair[2];\n    }\n\n    public int smallest()\n    {\n        const prices = [4, 2];\n        return prices.min();\n    }\n"
-    );
-
-    assert_eq!(
-        facts_errors(desk, &[]),
-        [
-            "still to show for the list write pair[2]:\n       2 < pair.count()",
-            "still to show for the list read pair[2]:\n       2 < pair.count()"
         ]
     );
 }
@@ -30701,22 +30541,4 @@ fn two_long_equal_methods_are_one_same_method_error() {
             "src/App/Shop/Refunds.sharp 5:16 `Refunds.total` has the same code as `Orders.total`. | Keep one of them, and call it from both places."
         ]
     );
-}
-
-#[test]
-fn facts_a_copy_of_a_list_holds_what_was_known_of_the_list() {
-    let desk = desk!(
-        "    public int copied(List<int> items) when items.count() >= 3\n    {\n        let rows = items;\n        rows[2] = 1;\n        return rows[0] + rows[2];\n    }\n\n    public int grown(List<int> items) when items.count() >= 3\n    {\n        let rows = items;\n        rows.clear();\n        return rows[0];\n    }\n"
-    );
-
-    assert_eq!(facts_errors(desk, &[]), ["still to show for the list read rows[0]:\n       0 < rows.count()"]);
-}
-
-#[test]
-fn facts_a_change_to_an_element_keeps_the_size_of_the_list_and_forgets_the_size_of_the_element() {
-    let desk = desk!(
-        "    public int kept(List<List<int>> items) when items.count() >= 2\n    {\n        let rows = items;\n        rows[0].add(1);\n        rows[1].clear();\n        return rows[1].count();\n    }\n\n    public int lost(List<List<int>> items) when items.count() >= 1\n    {\n        let rows = items;\n        if (rows[0].isEmpty()) { return 0; }\n        rows[0].clear();\n        return rows[0][0];\n    }\n"
-    );
-
-    assert_eq!(facts_errors(desk, &[]), ["still to show for the list read rows[0][0]:\n       0 < rows[0].count()"]);
 }

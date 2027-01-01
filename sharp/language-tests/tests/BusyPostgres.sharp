@@ -17,11 +17,11 @@ public static class BusyPostgres
     {
         const named = server.split("|");
         const database =
-            (named.getOrNull(0) ?? "")
+            named[0]
                 .split(";")
                 .filter(setting => setting.startsWith("dbname="))
                 .join("");
-        const login = `${database} user=${(named.getOrNull(1) ?? "")} password=${(named.getOrNull(2) ?? "")}`;
+        const login = `${database} user=${named[1]} password=${named[2]}`;
         const loop =
             "DO $d$ DECLARE till timestamptz := clock_timestamp() + interval '30 seconds'; "
                 + "BEGIN WHILE clock_timestamp() < till LOOP END LOOP; END $d$";

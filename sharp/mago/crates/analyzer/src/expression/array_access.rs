@@ -250,7 +250,6 @@ pub(crate) fn check_sharp_map_read<'arena>(
     artifacts: &mut AnalysisArtifacts,
 ) {
     let kinds = get_indexed_kinds(access, context, block_context, artifacts);
-    artifacts.has_list_index |= kinds.list;
     if !kinds.map {
         return;
     }

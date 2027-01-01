@@ -17,7 +17,7 @@ public class Words
 
     public void main()
     {
-        this.console.writeLine(this.environment.arguments().getOrNull(1) ?? throw new ArgumentOutOfRangeException("index", "Undefined array key 1"));
+        this.console.writeLine(this.environment.arguments()[1]);
     }
 }
 

@@ -5,18 +5,10 @@ use std::collections::BTreeMap;
 use mago_codex::condition::Term;
 use mago_codex::condition::takes;
 use mago_codex::metadata::flags::MetadataFlags;
-use mago_codex::ttype::atomic::TAtomic;
-use mago_codex::ttype::atomic::array::TArray;
-use mago_names::binding::Binding;
-use mago_names::binding::LocalKind;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
-use mago_span::HasSpan;
 use mago_span::Span;
-use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
-use mago_syntax::cst::ArrayAccess;
-use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::Expression;
 use mago_word::Word;
 use mago_word::word;
@@ -141,12 +133,6 @@ impl Path<'_, '_, '_> {
             }
             _ => None,
         }
-    }
-
-    /// Whether `term` is a lambda, or a value of a type that holds no `null`.
-    fn never_null(&self, term: &Term) -> bool {
-        matches!(term, Term::Lambda { .. })
-            || self.type_of(term).is_some_and(|found| !found.is_nullable() && !found.is_mixed())
     }
 
     fn is_int(&self, term: &Term) -> bool {
@@ -515,14 +501,6 @@ impl Path<'_, '_, '_> {
             b"<" | b"<=" | b">" | b">=" => None,
             _ => return None,
         };
-        // What is never null is never equal to `null`.
-        let is_null = |term: &Term| matches!(term, Term::Literal(written) if written.as_bytes() == b"null");
-        if let Some(equal) = equality
-            && is_null(left) != is_null(right)
-            && self.never_null(if is_null(right) { left } else { right })
-        {
-            return Some(Some(if equal { Vec::new() } else { vec![Vec::new()] }));
-        }
         let sides = self.sum(left, variables).zip(self.sum(right, variables));
         let Some((left_sum, right_sum)) = sides else {
             let equal = equality?;
@@ -777,112 +755,10 @@ impl Path<'_, '_, '_> {
     }
 }
 
-impl Path<'_, '_, '_> {
-    /// Refuses the read or the write of an element of a `List` at `access`, unless `facts` show its index is from 0 to
-    /// the size of the `List` less one, spec section 12. A tuple has a type for each index, so a wrong one is refused as a
-    /// type, and a `Map` has no index that a size bounds.
-    pub(super) fn check_list_index<'arena>(&mut self, access: &ArrayAccess<'arena>, is_write: bool, facts: &Facts)
-    where
-        Self: TermOf<'arena>,
-    {
-        let artifacts = self.artifacts;
-        let Some(index_type) = artifacts.get_expression_type(access.index) else {
-            return;
-        };
-        // Without the standard library a `List` has no `count`, which the missing library refuses on its own.
-        if !self.is_list(access.array)
-            || !index_type.is_int()
-            || !self.context.codebase.extensions.contains_key(&word(b"count"))
-        {
-            return;
-        }
-        if let Some(count) = self.fixed_size(access.array)
-            && let Some(index) = index_type.get_single_literal_int_value()
-            && usize::try_from(index).is_ok_and(|index| index < count)
-        {
-            return;
-        }
-
-        let array = self.term_of(access.array);
-        let index = self.term_of(access.index);
-        let size =
-            Term::Call { object: Some(Box::new(array.clone())), class: None, name: word(b"count"), arguments: vec![] };
-        let below = binary(b"<", index.clone(), size);
-        let goal = if matches!(index, Term::Int(value) if value >= 0) {
-            below
-        } else {
-            binary(b"&&", binary(b"<=", Term::Int(0), index), below)
-        };
-        // A call may give another list each time, so no test of its result shows anything of the next.
-        let unreadable = self.writes(&self.normal(&array));
-        let mut known = facts.clone();
-        let mut unshown = Vec::new();
-        for part in joined(&goal) {
-            if unreadable || !self.gives(&known, &part) {
-                unshown.push(part.clone());
-            }
-            known.learn(&part, true);
-        }
-        let Some(unshown) = unshown.into_iter().reduce(|left, right| binary(b"&&", left, right)) else {
-            return;
-        };
-
-        let written = unshown.written(&[]);
-        let call = self.source(access.span());
-        let list = self.source(value_span(access.array));
-        let help = if is_write {
-            format!("Check it before the write: `if ({written}) {{ … }}`, or append with `{list}.add(…)`.")
-        } else if unreadable {
-            let index = self.source(value_span(access.index));
-
-            format!(
-                "Read it with `{list}.getOrNull({index})`, or put `{list}` in a local and check its `count()` first."
-            )
-        } else {
-            let index = self.source(value_span(access.index));
-
-            format!("Read it with `{list}.getOrNull({index})`, or check it first: `if ({written}) {{ … }}`")
-        };
-        let (kind, place) = if is_write { ("write", "Written here.") } else { ("read", "Read here.") };
-        self.context.collector.report_with_code(
-            IssueCode::UnshownCondition,
-            Issue::error(format!("still to show for the list {kind} {call}:\n       {written}"))
-                .with_annotation(Annotation::primary(access.span()).with_message(place))
-                .with_help(help),
-        );
-    }
-
-    /// How many elements `list` holds, where its type says, and nothing that runs can change it: a written list, a
-    /// constant local, or a constant of a class.
-    pub(super) fn fixed_size(&self, list: &Expression<'_>) -> Option<usize> {
-        // A literal of plain elements holds as many as it lists, whatever type its place declares for it.
-        if let Expression::Array(array) = list.unparenthesized()
-            && array.colon.is_none()
-            && array.elements.iter().all(|element| matches!(element, ArrayElement::Value(_)))
-        {
-            return Some(array.elements.len());
-        }
-        let fixed = match list.unparenthesized() {
-            Expression::Array(_)
-            | Expression::LegacyArray(_)
-            | Expression::Access(Access::Property(_) | Access::ClassConstant(_)) => true,
-            Expression::ConstantAccess(access) => matches!(
-                self.context.resolved_names.binding(&access.name),
-                Some(Binding::Local(local)) if local.kind == LocalKind::Const
-            ),
-            _ => false,
-        };
-        let found = self.artifacts.get_expression_type(list).filter(|_| fixed)?;
-        let (Some(TAtomic::Array(TArray::List(known))), 1) = (found.types.first(), found.types.len()) else {
-            return None;
-        };
-
-        known.known_count.filter(|_| known.element_type.is_never())
-    }
-}
-
 /// The span of an expression.
 fn value_span(expression: &Expression<'_>) -> Span {
+    use mago_span::HasSpan;
+
     expression.span()
 }
 

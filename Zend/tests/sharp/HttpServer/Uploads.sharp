@@ -21,8 +21,7 @@ public class Uploads
         const action = UploadsAction.tryFrom(Uploads.get(request, "do"));
         if (action == UploadsAction.Upload) {
             const form = Form.parse<Upload>(request).unwrap();
-            const file =
-                request.files.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0.");
+            const file = request.files[0];
             const start = (await this.files.readBytes(file.path))?.slice(0, 4).toText() ?? "-";
             response.write(
                 `title=${form.title};${file.name}|${file.fileName}|${file.contentType}|${file.size}|${start}`,
@@ -34,12 +33,7 @@ public class Uploads
             const title = Uploads.form(request, "title") is string text ? text : "-";
             response.write(`fields=${request.form.count()};title=${title}`);
         } else if (action == UploadsAction.Size) {
-            response.write(
-                `size=${(request.files.getOrNull(0) ?? throw new ArgumentOutOfRangeException(
-                    "index",
-                    "No element at 0.",
-                )).size}`,
-            );
+            response.write(`size=${request.files[0].size}`);
         } else {
             response.write(`files=${request.files.count()}`);
         }

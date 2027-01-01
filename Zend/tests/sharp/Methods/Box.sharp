@@ -5,8 +5,7 @@ import Lib.Field;
 
 public class Box<TItem : Order> : Crate
 {
-    public TItem first(List<TItem> items, int|string key, (int|string)? note = null) =>
-        (items.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0."));
+    public TItem first(List<TItem> items, int|string key, (int|string)? note = null) => items[0];
 
     public List<TItem>? all() => null;
 

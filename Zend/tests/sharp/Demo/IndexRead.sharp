@@ -4,17 +4,13 @@ import Illuminate.Support.Collection as SupportCollection;
 
 public class IndexRead
 {
-    public static int at(List<int> values, int index) when 0 <= index && index < values.count()
+    public static int at(List<int> values, int index)
     {
         return values[index];
     }
 
-    public static int nested(List<List<int>> rows, int row, int column) when 0 <= row && row < rows.count()
+    public static int nested(List<List<int>> rows, int row, int column)
     {
-        if (column < 0 || column >= rows[row].count()) {
-            throw new ArgumentOutOfRangeException("column", `There is no column ${column}.`);
-        }
-
         return rows[row][column];
     }
 
@@ -31,18 +27,13 @@ public class IndexRead
     public static int literal(int index)
     {
         const values = [10, 20];
-        if (index < 0 || index >= values.count()) {
-            throw new ArgumentOutOfRangeException("index", `There is no element ${index}.`);
-        }
-
         return values[index];
     }
 
-    public static bool passed(List<int> values, int index) when 0 <= index && index < values.count()
+    public static bool passed(List<int> values, int index)
     {
-        const given = values[index];
         const empty = new SupportCollection<int, int>();
-        return empty.offsetExists(given);
+        return empty.offsetExists(values[index]);
     }
 
     public static int? size(Map<string, SupportCollection<int, int>> collections, string key)

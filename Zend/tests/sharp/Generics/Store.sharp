@@ -18,8 +18,7 @@ public class Store
         return null;
     }
 
-    public T first<T>(List<T> items) =>
-        (items.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0."));
+    public T first<T>(List<T> items) => items[0];
 
     public string share<TItem : DatabaseEntity & Shareable>(TItem item) => item.link();
 

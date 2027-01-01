@@ -26,7 +26,7 @@ public class Forms
         };
     }
 
-    public static bool first(string plan) => Billing.PLANS.getOrNull(0) == plan;
+    public static bool first(string plan) => plan is Billing.PLANS[0];
 
     public static bool label(string text, string expectedTrial) => text == expectedTrial;
 

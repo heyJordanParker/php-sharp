@@ -34,13 +34,7 @@ public class Ledger
         let mapped = maps;
         sets[0].add(2);
         maps[0][keyB] = 2;
-        if (sets.count() == 0 || maps.count() == 0 || copied.count() == 0 || mapped.count() == 0) {
-            throw new InvalidOperationException("A List is empty.");
-        }
         maps[0][keyA] ??= 9;
-        if (sets.count() == 0 || maps.count() == 0 || copied.count() == 0 || mapped.count() == 0) {
-            throw new InvalidOperationException("A List is empty.");
-        }
         return [sets[0].count(), copied[0].count(), maps[0].count(), mapped[0].count(), maps[0][keyA] ?? 0];
     }
 

@@ -37,11 +37,7 @@ public class Report
             .toList()
             .count();
 
-    public string first(Bag<Order> bag) =>
-        bag.map(o => o.number).take(1).toList().getOrNull(0) ?? throw new ArgumentOutOfRangeException(
-            "index",
-            "No element at 0.",
-        );
+    public string first(Bag<Order> bag) => bag.map(o => o.number).take(1).toList()[0];
 
     public int counted(Tally tally)
     {

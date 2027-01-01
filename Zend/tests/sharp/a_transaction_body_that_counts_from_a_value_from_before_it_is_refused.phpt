@@ -100,9 +100,6 @@ class Page
     public async void listElement()
     {
         await this.db.transaction(async () => {
-            if (this.items.isEmpty()) {
-                return 0;
-            }
             this.items.last().sold += 1;
             return 0;
         });
@@ -166,9 +163,6 @@ class Page
     public async void removed()
     {
         await this.db.transaction(async () => {
-            if (this.sales.isEmpty()) {
-                return 0;
-            }
             this.sales.removeLast();
             return 0;
         });
@@ -310,9 +304,6 @@ public synchronized class Shop
     {
         return await this.db.transaction(async () => {
             const rows = await this.rows();
-            if (rows.isEmpty()) {
-                return 0;
-            }
             rows.last().sold += 1;
             return rows.last().sold;
         });

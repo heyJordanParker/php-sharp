@@ -25,12 +25,7 @@ public class Answers : Model
         List<string> started = ["first"];
         row.lines = started;
         row.lines.add("second");
-        read.add(
-            `lines: ${row.lines.count()}, last ${(row.lines.getOrNull(1) ?? throw new ArgumentOutOfRangeException(
-                "index",
-                "No element at 1.",
-            ))}`,
-        );
+        read.add(`lines: ${row.lines.count()}, last ${row.lines[1]}`);
         row.answers.remove(key);
         read.add(`${key}: ${row.answers.get(key) ?? "none"}`);
 

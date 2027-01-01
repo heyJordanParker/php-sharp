@@ -30,13 +30,13 @@ public class Shelf
     {
         const methods = typeof(Shelf).methods();
         return [
-            methods.getOrNull(0)?.type.genericDefinition() == typeof(Box),
-            methods.getOrNull(0)?.type.typeArguments() == [typeof(Order)],
-            methods.getOrNull(1)?.parameters().getOrNull(0)?.type.genericDefinition() == typeof(Box),
-            methods.getOrNull(1)?.parameters().getOrNull(0)?.type.typeArguments() == [typeof(Order)],
-            methods.getOrNull(0)?.type == typeof(Box<Order>),
-            methods.getOrNull(2)?.type.genericDefinition() == typeof(Collection),
-            methods.getOrNull(2)?.type.typeArguments() == [typeof(int), typeof(string)],
+            methods[0].type.genericDefinition() == typeof(Box),
+            methods[0].type.typeArguments() == [typeof(Order)],
+            methods[1].parameters()[0].type.genericDefinition() == typeof(Box),
+            methods[1].parameters()[0].type.typeArguments() == [typeof(Order)],
+            methods[0].type == typeof(Box<Order>),
+            methods[2].type.genericDefinition() == typeof(Collection),
+            methods[2].type.typeArguments() == [typeof(int), typeof(string)],
         ];
     }
 

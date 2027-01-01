@@ -10,12 +10,12 @@ public class Editor
         roster.names.add("cy");
     }
 
-    public void set(Roster roster) when roster.names.isNotEmpty()
+    public void set(Roster roster)
     {
         roster.names[0] = "zed";
     }
 
-    public int bump(Roster roster) when roster.scores.count() >= 2 => roster.scores[1]++;
+    public int bump(Roster roster) => roster.scores[1]++;
 
     public void remove(Roster roster, string expectedAda)
     {

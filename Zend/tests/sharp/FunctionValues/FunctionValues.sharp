@@ -32,14 +32,12 @@ public class FunctionValues
         FunctionShelf<int>.keep(21);
         FunctionShelf<string>.keep("hi!");
         return [
-            (steps.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0."))(5),
-            (steps.getOrNull(1) ?? throw new ArgumentOutOfRangeException("index", "No element at 1."))(5),
+            steps[0](5),
+            steps[1](5),
             named.get(keyNegate)?.(5),
             named.get(keyMissing)?.(5),
             this.times(4)(5),
-            (doubles
-                ? (steps.getOrNull(1) ?? throw new ArgumentOutOfRangeException("index", "No element at 1."))
-                : (steps.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0.")))(5),
+            (doubles ? steps[1] : steps[0])(5),
             ((int n) => n * n)(5),
             adder(2)(3),
             (this.step)(5),

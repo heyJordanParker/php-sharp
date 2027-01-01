@@ -33,11 +33,7 @@ public class PhpForms
 
     public string setting(string name) => this.environment.variable(name) ?? "unset";
 
-    public string target() =>
-        (this.environment.arguments().getOrNull(1) ?? throw new ArgumentOutOfRangeException(
-            "index",
-            "No element at 1.",
-        ));
+    public string target() => this.environment.arguments()[1];
 
     public string folder() => this.environment.currentDirectory();
 

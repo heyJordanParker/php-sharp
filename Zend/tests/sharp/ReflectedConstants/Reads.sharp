@@ -15,12 +15,12 @@ public static class Reads
         const constants = typeof(Limits).constants();
 
         return [
-            constants.getOrNull(0)?.value(),
-            constants.getOrNull(1)?.value() is Map<string, int> map ? map.get(keyLarge) : null,
-            constants.getOrNull(1)?.value() == Limits.PER_SIZE,
-            constants.getOrNull(0)?.attributes<Field>().count(),
-            constants.getOrNull(0) == typeof(Limits).constants().getOrNull(0),
-            constants.getOrNull(0)?.hash() == typeof(Limits).constants().getOrNull(0)?.hash(),
+            constants[0].value(),
+            constants[1].value() is Map<string, int> map ? map.get(keyLarge) : null,
+            constants[1].value() == Limits.PER_SIZE,
+            constants[0].attributes<Field>().count(),
+            constants[0] == typeof(Limits).constants()[0],
+            constants[0].hash() == typeof(Limits).constants()[0].hash(),
             Limits.code(),
         ];
     }
@@ -28,7 +28,7 @@ public static class Reads
     public static string refused()
     {
         try {
-            typeof(Limits).constants().getOrNull(2)?.value();
+            typeof(Limits).constants()[2].value();
         } catch (Throwable error) {
             return error.getMessage();
         }

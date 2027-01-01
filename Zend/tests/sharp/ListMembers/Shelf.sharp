@@ -26,11 +26,9 @@ public class Shelf
 
     public static List<[string, int]> fromMap(Map<string, int> counts) => counts.toList();
 
-    public static List<[string, int]> fromFirstMap(List<Map<string, int>> shelves) =>
-        (shelves.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0.")).toList();
+    public static List<[string, int]> fromFirstMap(List<Map<string, int>> shelves) => shelves[0].toList();
 
-    public static List<string> fromFirstSet(List<Set<string>> groups) =>
-        (groups.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0.")).toList();
+    public static List<string> fromFirstSet(List<Set<string>> groups) => groups[0].toList();
 
     public static List<int> copied(List<int> items)
     {

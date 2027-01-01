@@ -31,11 +31,7 @@ public class Repository
 
     public static Box<T> gather<T>(T first, T ...rest) => new Box<T>();
 
-    public static Box<Order> spread(List<Order> orders) =>
-        Repository.gather<Order>(
-            (orders.getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0.")),
-            ...orders,
-        );
+    public static Box<Order> spread(List<Order> orders) => Repository.gather<Order>(orders[0], ...orders);
 
     public static Box<T> pick<T>(T item, bool paused) => new Box<T>();
 

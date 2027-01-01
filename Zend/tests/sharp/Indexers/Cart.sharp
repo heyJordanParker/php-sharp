@@ -6,20 +6,8 @@ public class Cart
 
     public string this[int index]
     {
-        get {
-            if (index < 0 || index >= this.lines.count()) {
-                throw new ArgumentOutOfRangeException("index", `There is no line ${index}.`);
-            }
-
-            return this.lines[index];
-        }
-        set {
-            if (index < 0 || index >= this.lines.count()) {
-                throw new ArgumentOutOfRangeException("index", `There is no line ${index}.`);
-            }
-
-            this.lines[index] = value;
-        }
+        get => this.lines[index];
+        set => this.lines[index] = value;
     }
 
     public static List<string> run()

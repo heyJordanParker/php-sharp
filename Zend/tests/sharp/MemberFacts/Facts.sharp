@@ -69,9 +69,7 @@ public static class Facts
                 type
                     .methods()
                     .first(method => method.name == "total")
-                    .parameters()
-                    .getOrNull(1)
-                    ?.defaultValue();
+                    .parameters()[1].defaultValue();
             } catch (ArgumentException failure) {
                 facts.add(failure.getMessage());
             }
@@ -85,8 +83,7 @@ public static class Facts
         typeof(Ledger)
             .methods()
             .first(method => method.name == "reset")
-            .parameters()
-            .getOrNull(0) ?? throw new ArgumentOutOfRangeException("index", "No element at 0.");
+            .parameters()[0];
 
     private static string parameter(Parameter parameter)
     {

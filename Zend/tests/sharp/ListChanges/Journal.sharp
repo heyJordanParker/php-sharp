@@ -12,5 +12,5 @@ public class Journal
         }
     } = [];
 
-    public string dropAudited() when this.audited.isNotEmpty() => this.audited.removeLast();
+    public string dropAudited() => this.audited.removeLast();
 }

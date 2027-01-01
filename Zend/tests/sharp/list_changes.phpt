@@ -101,7 +101,7 @@ int(1)
 [1,2,3]
 TypeError: Reference held by property ListChanges\Ledger::$counts of type List<int> holds array: [3] expected int, got string 'z'
 [1,2,3]
-Sharp\ArgumentException: `Ledger.removedFirst` takes items.isNotEmpty(), and got items = array.
-Sharp\ArgumentException: `Ledger.left` takes index < items.count(), and got items = array, index = 0.
-Sharp\ArgumentException: `Ledger.left` takes index < items.count(), and got items = array, index = 3.
-Sharp\ArgumentException: `Ledger.dropLine` takes this.lines.isNotEmpty().
+Sharp\InvalidOperationException: The list is empty.
+Sharp\InvalidOperationException: The list is empty.
+Sharp\ArgumentOutOfRangeException: Undefined array key 3
+Sharp\InvalidOperationException: The list is empty.

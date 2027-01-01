@@ -123,9 +123,6 @@ pub(crate) fn analyze<'ctx, 'arena>(
         report_null_array_access(context, &root_array_type, root_array_expression.span());
     }
 
-    artifacts.has_list_index |= context.dialect.is_sharp()
-        && root_array_type.types.iter().any(|atomic| matches!(atomic, TAtomic::Array(TArray::List(_))));
-
     let root_is_array_access_object =
         root_array_type.types.iter().all(|atomic| atomic.extends_or_implements(context.codebase, word("ArrayAccess")));
 

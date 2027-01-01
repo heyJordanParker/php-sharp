@@ -1,5 +1,5 @@
 --TEST--
-A PHP# index read that the compiler proved in range reads the element, a method that states its index in `when` throws ArgumentException for a caller outside it, and getOrNull reads a missing index as null
+A bare PHP# index read throws ArgumentOutOfRangeException on a missing key, and ?? and ?. read it as null
 --FILE--
 <?php
 
@@ -44,17 +44,17 @@ var_dump(@$plain[0][0], error_get_last()['message']);
 ?>
 --EXPECT--
 int(20)
-Sharp\ArgumentException: `IndexRead.at` takes index < values.count(), and got values = array, index = 2. in IndexRead.sharp on line 7
-Sharp\ArgumentException: `IndexRead.at` takes 0 <= index, and got index = -1. in IndexRead.sharp on line 7
+Sharp\ArgumentOutOfRangeException: Undefined array key 2 in IndexRead.sharp on line 9
+Sharp\ArgumentOutOfRangeException: Undefined array key -1 in IndexRead.sharp on line 9
 int(2)
-Sharp\ArgumentOutOfRangeException: There is no column 2. in IndexRead.sharp on line 15
-Sharp\ArgumentException: `IndexRead.nested` takes row < rows.count(), and got rows = array, row = 1. in IndexRead.sharp on line 12
+Sharp\ArgumentOutOfRangeException: Undefined array key 2 in IndexRead.sharp on line 14
+Sharp\ArgumentOutOfRangeException: Undefined array key 1 in IndexRead.sharp on line 14
 int(0)
 int(5)
 int(0)
-Sharp\ArgumentOutOfRangeException: There is no element 2. in IndexRead.sharp on line 35
+Sharp\ArgumentOutOfRangeException: Undefined array key 2 in IndexRead.sharp on line 30
 bool(false)
-Sharp\ArgumentException: `IndexRead.passed` takes index < values.count(), and got values = array, index = 2. in IndexRead.sharp on line 41
+Sharp\ArgumentOutOfRangeException: Undefined array key 2 in IndexRead.sharp on line 36
 int(4)
 NULL
 int(2)
