@@ -34,12 +34,15 @@ public_version() {
 }
 
 # Sets `version` to the newest trailer, empty when there is none, and `titles` to the title of each commit after it,
-# newest first.
+# newest first. With a commit named, as the public release's, it stops there, and counts nothing from it down.
 read_history() {
-  local hash trailer title
+  local stop=${1:-} hash trailer title
   version=
   titles=()
   while IFS=$'\x1f' read -r hash trailer title; do
+    if [[ -n $stop && $hash == "$stop" ]]; then
+      return
+    fi
     if [[ -n $trailer ]]; then
       version=${trailer%% *}
       return
@@ -60,7 +63,9 @@ if [[ -z $version && $(git rev-parse --is-shallow-repository) == true ]]; then
 fi
 if [[ -z $version ]]; then
   found=$(public_version)
-  read -r version _ <<< "$found"
+  read -r public released <<< "$found"
+  read_history "$released"
+  version=$public
 fi
 IFS=. read -r major minor patch <<< "$version"
 for ((at = ${#titles[@]} - 1; at >= 0; at--)); do

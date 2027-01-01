@@ -2551,7 +2551,7 @@ submit_refuses_an_unpublished_image() {
     return 1
   fi
   : > "$folder/bin/unpublished"
-  submit_in "$folder" imaged "chore: one"
+  submit_in "$folder" imaged "chore: one" > /dev/null
 }
 # sharp/bin/submit takes only a commit that passed sharp/bin/check pre-land, which its note says, since BUILD_LINUX's step
 # that verifies the generated files would fail the run of master 15 minutes after its jobs started. A commit with no
@@ -2660,7 +2660,7 @@ submit_takes_a_branch_only_on_a_master_it_checked() {
     return 1
   fi
   not_pushed "$folder" behind
-  if [[ $printed != *"git rebase --force-rebase --no-keep-empty origin/master"*"sharp/bin/check pre-land"* ]]; then
+  if [[ $printed != *"sharp/bin/check pre-land"*"git rebase --force-rebase --no-keep-empty origin/master"* ]]; then
     echo "sharp/bin/submit refused a branch behind master without saying how to rebase it: $printed" >&2
     return 1
   fi
