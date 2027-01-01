@@ -101,7 +101,7 @@ fn event_loop() -> Handle {
             own.get_or_insert_with(|| {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
                 let Ok(runtime) = runtime else {
-                    crate::console::end("error: the database driver cannot start its event loop");
+                    crate::console::end("error: the program cannot start its event loop");
                 };
 
                 runtime
@@ -112,23 +112,29 @@ fn event_loop() -> Handle {
     })
 }
 
+/// Runs `work` on the thread's event loop, where its end wakes the calls that wait.
+pub(crate) fn run(work: impl Future<Output = ()> + Send + 'static) {
+    let here = here();
+    lock(&here.calls).running += 1;
+    event_loop().spawn(async move {
+        work.await;
+        lock(&here.calls).running -= 1;
+        here.ended.notify_waiters();
+    });
+}
+
 /// Starts `work`, and gives the number its answer is kept under.
 fn start(work: impl Future<Output = Result<Answer, Failure>> + Send + 'static) -> i64 {
     let here = here();
     let number = {
         let mut calls = lock(&here.calls);
         calls.last += 1;
-        calls.running += 1;
 
         calls.last
     };
-    event_loop().spawn(async move {
+    run(async move {
         let answer = work.await;
-        let mut calls = lock(&here.calls);
-        calls.running -= 1;
-        calls.answers.insert(number, answer);
-        drop(calls);
-        here.ended.notify_waiters();
+        lock(&here.calls).answers.insert(number, answer);
     });
 
     number

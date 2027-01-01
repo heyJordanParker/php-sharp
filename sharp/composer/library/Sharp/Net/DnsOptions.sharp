@@ -1,0 +1,22 @@
+namespace Sharp.Net;
+
+import Sharp.Time.Duration;
+
+public struct DnsOptions
+{
+    internal static DnsOptions system { get; } = new DnsOptions();
+
+    public DnsOptions(
+        public List<IpAddress>? nameservers { get; } = null,
+        public Duration? timeout { get; } = null,
+    ) {
+        if (nameservers != null && nameservers.isEmpty()) {
+            throw new ArgumentException(
+                "DnsOptions: `nameservers` is empty. Name a server, or leave it out to ask the system's.",
+            );
+        }
+        if (timeout != null && timeout.nanoseconds <= 0) {
+            throw new ArgumentException(`DnsOptions: \`timeout\` is ${timeout}, and it must be longer than zero`);
+        }
+    }
+}

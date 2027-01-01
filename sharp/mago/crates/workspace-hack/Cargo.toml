@@ -27,8 +27,10 @@ clap = { version = "4", features = ["cargo", "derive", "unicode", "wrap_help"] }
 clap_builder = { version = "4", default-features = false, features = ["cargo", "color", "std", "suggestions", "unicode", "usage", "wrap_help"] }
 console = { version = "0.16" }
 crc32fast = { version = "1" }
+crossbeam-epoch = { version = "0.9" }
+crossbeam-utils = { version = "0.8" }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
-either = { version = "1", default-features = false, features = ["use_std"] }
+either = { version = "1", features = ["use_std"] }
 event-listener = { version = "5" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 foldhash = { version = "0.2" }
@@ -50,9 +52,11 @@ libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["i128"] }
-once_cell = { version = "1" }
+once_cell = { version = "1", features = ["critical-section"] }
 ordered-float = { version = "5", default-features = false, features = ["serde"] }
+percent-encoding = { version = "2" }
 phf_shared = { version = "0.11" }
+portable-atomic = { version = "1" }
 ppv-lite86 = { version = "0.2", default-features = false, features = ["simd", "std"] }
 rand-274715c4dabd11b0 = { package = "rand", version = "0.9" }
 rand-c38e5c1d305a1b54 = { package = "rand", version = "0.8", features = ["small_rng"] }
@@ -78,6 +82,8 @@ toml_writer = { version = "1" }
 tracing = { version = "0.1" }
 tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
+url = { version = "2" }
+uuid = { version = "1", features = ["v4"] }
 winnow-ca01ad9e24f5d932 = { package = "winnow", version = "0.7" }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zeroize = { version = "1", features = ["derive"] }
@@ -92,8 +98,10 @@ clap = { version = "4", features = ["cargo", "derive", "unicode", "wrap_help"] }
 clap_builder = { version = "4", default-features = false, features = ["cargo", "color", "std", "suggestions", "unicode", "usage", "wrap_help"] }
 console = { version = "0.16" }
 crc32fast = { version = "1" }
+crossbeam-epoch = { version = "0.9" }
+crossbeam-utils = { version = "0.8" }
 digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
-either = { version = "1", default-features = false, features = ["use_std"] }
+either = { version = "1", features = ["use_std"] }
 event-listener = { version = "5" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 foldhash = { version = "0.2" }
@@ -115,9 +123,11 @@ libc = { version = "0.2", features = ["extra_traits"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
 memchr = { version = "2" }
 num-traits = { version = "0.2", features = ["i128"] }
-once_cell = { version = "1" }
+once_cell = { version = "1", features = ["critical-section"] }
 ordered-float = { version = "5", default-features = false, features = ["serde"] }
+percent-encoding = { version = "2" }
 phf_shared = { version = "0.11" }
+portable-atomic = { version = "1" }
 ppv-lite86 = { version = "0.2", default-features = false, features = ["simd", "std"] }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
@@ -147,6 +157,8 @@ toml_writer = { version = "1" }
 tracing = { version = "0.1" }
 tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
+url = { version = "2" }
+uuid = { version = "1", features = ["v4"] }
 winnow-ca01ad9e24f5d932 = { package = "winnow", version = "0.7" }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 zeroize = { version = "1", features = ["derive"] }
@@ -176,7 +188,7 @@ proc-macro2 = { version = "1" }
 quote = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit-mut"] }
-uuid = { version = "1", features = ["serde"] }
+uuid = { version = "1", default-features = false, features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
 zbus_utils = { version = "6" }
 
@@ -189,7 +201,7 @@ mio = { version = "1", features = ["net", "os-ext"] }
 num-bigint = { version = "0.4" }
 rustix = { version = "1", features = ["fs", "termios"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", default-features = false, features = ["extra-traits"] }
-uuid = { version = "1", features = ["serde"] }
+uuid = { version = "1", default-features = false, features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
 zbus_utils = { version = "6" }
 
@@ -204,7 +216,7 @@ proc-macro2 = { version = "1" }
 quote = { version = "1" }
 rustix = { version = "1", features = ["fs", "termios"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit-mut"] }
-uuid = { version = "1", features = ["serde"] }
+uuid = { version = "1", default-features = false, features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
 zbus_utils = { version = "6" }
 
@@ -217,7 +229,7 @@ mio = { version = "1", features = ["net", "os-ext"] }
 num-bigint = { version = "0.4" }
 rustix = { version = "1", features = ["fs", "termios"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", default-features = false, features = ["extra-traits"] }
-uuid = { version = "1", features = ["serde"] }
+uuid = { version = "1", default-features = false, features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
 zbus_utils = { version = "6" }
 

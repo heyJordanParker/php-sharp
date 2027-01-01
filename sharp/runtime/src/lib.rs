@@ -28,6 +28,7 @@ pub mod date;
 mod decimal;
 pub mod defined;
 pub mod destructors;
+pub mod dns;
 pub mod document;
 mod email;
 pub mod ending;

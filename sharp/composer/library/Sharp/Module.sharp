@@ -10,6 +10,7 @@ import Sharp.Logging.Logger;
 import Sharp.Logging.OtlpExport;
 import Sharp.Logging.SystemLogger;
 import Sharp.Net.Dns;
+import Sharp.Net.DnsOptions;
 import Sharp.Net.Http;
 import Sharp.Net.HttpContext;
 import Sharp.Net.Mail;
@@ -34,6 +35,7 @@ module
     singleton Http = SystemHttp;
     singleton Mail = SystemMail;
     singleton Dns = SystemDns;
+    singleton DnsOptions = new DnsOptions();
     singleton PhpGlobals = SystemPhpGlobals;
     singleton Logger(Environment environment) = new SystemLogger(
         SystemLogger.level(environment.variable("LOG_LEVEL") ?? "Information"),

@@ -1,7 +1,11 @@
 namespace Sharp.Testing;
 
 import Sharp.Net.Dns;
+import Sharp.Net.DnsError;
+import Sharp.Net.DnsOptions;
 import Sharp.Net.IpAddress;
+import Sharp.Net.MxRecord;
+import Sharp.Net.SoaRecord;
 
 public class FakeDns : Dns
 {
@@ -10,18 +14,61 @@ public class FakeDns : Dns
         private set;
     } = [];
 
+    private int answered = 0;
+
     public FakeDns(
-        private List<List<IpAddress>> answers,
+        private List<List<IpAddress>> answers = [],
+        private Map<string, List<IpAddress>> a = [:],
+        private Map<string, List<IpAddress>> aaaa = [:],
+        private Map<string, List<string>> cname = [:],
+        private Map<string, List<string>> txt = [:],
+        private Map<string, List<MxRecord>> mx = [:],
+        private Map<string, List<string>> ns = [:],
+        private Map<string, List<SoaRecord>> soa = [:],
+        private Map<string, DnsError> errors = [:],
     ) {}
 
     public override async List<IpAddress> addresses(string host)
     {
-        const answered = this.asked.count();
-        if (answered >= this.answers.count()) {
+        if (this.answered >= this.answers.count()) {
             throw new InvalidOperationException(`FakeDns.addresses: no answer is left for "${host}"`);
         }
         this.asked.add(host);
+        this.answered += 1;
 
-        return this.answers[answered];
+        return this.answers[this.answered - 1];
+    }
+
+    public override async Result<List<IpAddress>, DnsError> lookupA(string host, DnsOptions? options = null) =>
+        this.found(this.a, host);
+
+    public override async Result<List<IpAddress>, DnsError> lookupAaaa(string host, DnsOptions? options = null) =>
+        this.found(this.aaaa, host);
+
+    public override async Result<List<string>, DnsError> lookupCname(string host, DnsOptions? options = null) =>
+        this.found(this.cname, host);
+
+    public override async Result<List<string>, DnsError> lookupTxt(string host, DnsOptions? options = null) =>
+        this.found(this.txt, host);
+
+    public override async Result<List<MxRecord>, DnsError> lookupMx(string host, DnsOptions? options = null) =>
+        this.found(this.mx, host);
+
+    public override async Result<List<string>, DnsError> lookupNs(string host, DnsOptions? options = null) =>
+        this.found(this.ns, host);
+
+    public override async Result<List<SoaRecord>, DnsError> lookupSoa(string host, DnsOptions? options = null) =>
+        this.found(this.soa, host);
+
+    private Result<List<T>, DnsError> found<T>(Map<string, List<T>> records, string host)
+    {
+        this.asked.add(host);
+        if (this.errors.get(host) is DnsError error) {
+            return Result.Err(error);
+        }
+
+        const found = records.get(host) ?? [];
+
+        return found.isEmpty() ? Result.Err(DnsError.NotFound) : Result.Ok(found);
     }
 }

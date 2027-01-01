@@ -1,0 +1,9 @@
+namespace Sharp.Net;
+
+public struct MxRecord
+{
+    public MxRecord(
+        public int preference { get; },
+        public string exchange { get; },
+    ) {}
+}

@@ -1,11 +1,16 @@
 namespace Sharp.Net;
 
 import Sharp.Internal;
+import Sharp.Time.Duration;
 
 extern Internal.resolve uses Dns;
 
 public effect class SystemDns : Dns
 {
+    public SystemDns(
+        private DnsOptions options = DnsOptions.system,
+    ) {}
+
     public override async List<IpAddress> addresses(string host)
     {
         if (global.filter_var(host, global.FILTER_VALIDATE_DOMAIN, global.FILTER_FLAG_HOSTNAME) is not string) {
@@ -13,5 +18,85 @@ public effect class SystemDns : Dns
         }
 
         return Internal.resolve(host).map((string address) => IpAddress.parse(address).unwrap());
+    }
+
+    public override async Result<List<IpAddress>, DnsError> lookupA(string host, DnsOptions? options = null) =>
+        Result.Ok(SystemDns.toAddresses(try await this.fields("lookupA", "A", host, options)));
+
+    public override async Result<List<IpAddress>, DnsError> lookupAaaa(string host, DnsOptions? options = null) =>
+        Result.Ok(SystemDns.toAddresses(try await this.fields("lookupAaaa", "AAAA", host, options)));
+
+    public override async Result<List<string>, DnsError> lookupCname(string host, DnsOptions? options = null) =>
+        await this.fields("lookupCname", "CNAME", host, options);
+
+    public override async Result<List<string>, DnsError> lookupTxt(string host, DnsOptions? options = null) =>
+        await this.fields("lookupTxt", "TXT", host, options);
+
+    public override async Result<List<MxRecord>, DnsError> lookupMx(string host, DnsOptions? options = null)
+    {
+        const fields = try await this.fields("lookupMx", "MX", host, options);
+        List<MxRecord> records = [];
+        for (int at = 0; at < fields.count(); at += 2) {
+            records.add(new MxRecord(global.intval(fields[at]), fields[at + 1]));
+        }
+
+        return Result.Ok(records);
+    }
+
+    public override async Result<List<string>, DnsError> lookupNs(string host, DnsOptions? options = null) =>
+        await this.fields("lookupNs", "NS", host, options);
+
+    public override async Result<List<SoaRecord>, DnsError> lookupSoa(string host, DnsOptions? options = null)
+    {
+        const fields = try await this.fields("lookupSoa", "SOA", host, options);
+        List<SoaRecord> records = [];
+        for (int at = 0; at < fields.count(); at += 7) {
+            records.add(
+                new SoaRecord(
+                    fields[at],
+                    fields[at + 1],
+                    global.intval(fields[at + 2]),
+                    Duration.ofSeconds(global.intval(fields[at + 3])),
+                    Duration.ofSeconds(global.intval(fields[at + 4])),
+                    Duration.ofSeconds(global.intval(fields[at + 5])),
+                    Duration.ofSeconds(global.intval(fields[at + 6])),
+                ),
+            );
+        }
+
+        return Result.Ok(records);
+    }
+
+    private static List<IpAddress> toAddresses(List<string> fields) =>
+        fields.map(address => IpAddress.parse(address).unwrap());
+
+    // The fields of every record of the type, one after the other, as sharp/runtime's `dns` writes them.
+    private async Result<List<string>, DnsError> fields(string member, string kind, string host, DnsOptions? options)
+    {
+        const timeout = options?.timeout ?? this.options.timeout;
+        const limit = timeout is Duration longest ? `${global.intdiv(longest.nanoseconds + 999_999, 1_000_000)}` : "";
+        const servers = (options?.nameservers ?? this.options.nameservers ?? []).map(server => server.toString());
+        const answer = Internal.suspend(`dns\n${kind}\n${limit}\n${servers.join(",")}\n${host}`);
+        if (answer == "!") {
+            throw new ArgumentException(`Dns.${member}: "${host}" is not a valid domain name`);
+        }
+        if (!global.str_starts_with(answer, "+")) {
+            return Result.Err(match (answer) {
+                "-NotFound" => DnsError.NotFound,
+                "-Timeout" => DnsError.Timeout,
+                default => DnsError.ServerFailure,
+            });
+        }
+        List<string> fields = [];
+        for (int at = 1; at < global.strlen(answer);) {
+            if (global.strpos(answer, ":", at) is not int colon) {
+                break;
+            }
+            const length = global.intval(global.substr(answer, at, colon - at));
+            fields.add(global.substr(answer, colon + 1, length));
+            at = colon + 1 + length;
+        }
+
+        return Result.Ok(fields);
     }
 }

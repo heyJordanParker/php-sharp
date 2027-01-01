@@ -1,0 +1,64 @@
+namespace Sharp.Tests.Net;
+
+import Sharp.Net.DnsOptions;
+import Sharp.Net.IpAddress;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Time.Duration;
+
+public final class DnsOptionsTests
+{
+    [Test]
+    public void optionsLeftOutAreTheSystems()
+    {
+        const options = new DnsOptions();
+
+        Expect.that(options.nameservers == null);
+        Expect.that(options.timeout == null);
+    }
+
+    [Test]
+    public void optionsHoldTheirServersAndTimeout()
+    {
+        const server = IpAddress.parse("1.1.1.1").unwrap();
+        const options = new DnsOptions(nameservers: [server], timeout: Duration.ofSeconds(3));
+
+        Expect.that(options.nameservers == [server]);
+        Expect.that(options.timeout == Duration.ofSeconds(3));
+    }
+
+    [Test]
+    public void anEmptyListOfServersIsRefused()
+    {
+        string refused = "";
+
+        try {
+            new DnsOptions(nameservers: []);
+        } catch (ArgumentException failure) {
+            refused = failure.getMessage();
+        }
+
+        Expect.that(refused
+        == "DnsOptions: `nameservers` is empty. Name a server, or leave it out to ask the system's.");
+    }
+
+    [Test]
+    public void aTimeoutOfZeroOrLessIsRefused()
+    {
+        List<string> refused = [];
+        for (const timeout of [Duration.zero, Duration.ofSeconds(-1)]) {
+            try {
+                new DnsOptions(timeout: timeout);
+            } catch (ArgumentException failure) {
+                refused.add(failure.getMessage());
+            }
+        }
+
+        Expect.that(
+            refused == [
+                "DnsOptions: `timeout` is PT0S, and it must be longer than zero",
+                "DnsOptions: `timeout` is -PT1S, and it must be longer than zero",
+            ],
+        );
+    }
+}

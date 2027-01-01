@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes dns files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5341,6 +5341,311 @@ signalled sent 0
 OUTPUT
 )
 echo "The native program ran its processes as expected."
+}
+
+# `SystemDns` asks the name servers the section starts on this computer, over UDP and TCP, and the library's tests of
+# `FakeDns` and `DnsOptions` run as a native program.
+dns() {
+cd "$project"
+"$sharp" new console dns-app
+cd dns-app
+# Two name servers with a token each. They share the other records. An address with no port gets a free one, and the
+# line they write once they listen names the port of each.
+cat > ../name-servers.php <<'PHP'
+<?php
+$named = fn (string $name): string => implode('', array_map(
+    fn (string $label): string => chr(strlen($label)) . $label,
+    explode('.', $name),
+)) . "\0";
+$text = fn (string ...$parts): string => implode('', array_map(fn ($part) => chr(strlen($part)) . $part, $parts));
+$records = [
+    'shop.test' => [
+        1 => [inet_pton('192.0.2.1'), inet_pton('192.0.2.2')],
+        2 => [$named('ns1.host.test'), $named('ns2.host.test')],
+        6 => [$named('ns1.host.test') . $named('admin.host.test') . pack('N5', 2027010101, 7200, 900, 1209600, 300)],
+        15 => [pack('n', 10) . $named('mx1.host.test'), pack('n', 20) . $named('mx2.host.test')],
+        16 => [$text('v=spf1 -all'), $text(str_repeat('k', 255), 'end')],
+        28 => [inet_pton('2001:db8::1')],
+    ],
+    'www.shop.test' => [5 => [$named('shop.test')]],
+    'large.test' => [16 => array_map(fn (int $number) => $text("$number " . str_repeat('x', 200)), range(1, 40))],
+];
+$answer = function (string $query, string $token, bool $whole) use ($records, $text): ?string {
+    // A packet that is no query with one question comes from another program.
+    if (substr($query, 2, 4) !== "\x01\x00\x00\x01") {
+        return null;
+    }
+    $name = [];
+    for ($at = 12; ($length = ord($query[$at])) > 0; $at += $length + 1) {
+        $name[] = substr($query, $at + 1, $length);
+    }
+    $name = implode('.', $name);
+    $type = unpack('n', $query, $at + 1)[1];
+    if ($name === 'silent.test') {
+        return null;
+    }
+    $found = $name === '_verify.shop.test' ? [16 => [$text($token)]] : $records[$name] ?? [];
+    $found = $found[$type] ?? [];
+    $cut = !$whole && $name === 'large.test';
+    $code = match (true) {
+        $name === 'refused.test' => 5,
+        $name !== '_verify.shop.test' && !isset($records[$name]) => 3,
+        default => 0,
+    };
+    $message = substr($query, 0, 2) . pack('n5', 0x8180 | ($cut ? 0x200 : 0) | $code, 1, $cut ? 0 : count($found), 0, 0)
+        . substr($query, 12, $at + 5 - 12);
+    foreach ($cut ? [] : $found as $data) {
+        $message .= "\xc0\x0c" . pack('nnNn', $type, 1, 60, strlen($data)) . $data;
+    }
+
+    return $message;
+};
+$sockets = $tokens = $ports = [];
+foreach (array_slice($argv, 1) as $number => $address) {
+    [$host, $port] = explode(':', $address);
+    do {
+        $udp = stream_socket_server("udp://$host:$port", $code, $why, STREAM_SERVER_BIND);
+        $name = $udp ? stream_socket_get_name($udp, false) : '';
+        // Another program may hold the free port over TCP.
+        $tcp = $udp ? @stream_socket_server("tcp://$name", $code, $why) : false;
+    } while (!$tcp && $udp && $port === '0');
+    if (!$tcp) {
+        fwrite(STDERR, "The name server can't listen on $address: $why\n");
+        exit(1);
+    }
+    foreach (['udp' => $udp, 'tcp' => $tcp] as $way => $socket) {
+        $sockets[] = $socket;
+        $tokens[(int) $socket] = [$way, ['first', 'second'][$number]];
+    }
+    $ports[] = substr(strrchr($name, ':'), 1);
+}
+echo implode(' ', $ports), "\n";
+while (true) {
+    $read = $sockets;
+    $none = null;
+    stream_select($read, $none, $none, null);
+    foreach ($read as $socket) {
+        [$way, $token] = $tokens[(int) $socket];
+        if ($way === 'udp') {
+            $query = stream_socket_recvfrom($socket, 4096, 0, $client);
+            $message = $answer($query, $token, false);
+            $message === null || stream_socket_sendto($socket, $message, 0, $client);
+            continue;
+        }
+        $client = stream_socket_accept($socket);
+        $length = unpack('n', stream_get_contents($client, 2))[1];
+        $message = (string) $answer(stream_get_contents($client, $length), $token, true);
+        fwrite($client, pack('n', strlen($message)) . $message);
+        fclose($client);
+    }
+}
+PHP
+local servers=(127.0.0.1:53 127.0.0.2:53) through=()
+if [[ "$(uname -s)" == Darwin ]]; then
+  # macOS keeps port 53 for root, so the program's calls for 127.0.0.1:53 and 127.0.0.2:53 go to free ports.
+  servers=(127.0.0.1:0 127.0.0.1:0)
+  cat > ../port.c <<'C'
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+
+#define INTERPOSE(ours, theirs) \
+  __attribute__((used, section("__DATA,__interpose"))) static const void *theirs##_pair[] = {(void *)ours, (void *)theirs}
+
+// The port that stands for 127.0.0.<number>:53.
+static in_port_t port(int number) { return htons(atoi(getenv(number == 1 ? "DNS_FIRST" : "DNS_SECOND"))); }
+
+static const struct sockaddr *there(const struct sockaddr *to, struct sockaddr_in *held) {
+  if (to == NULL || to->sa_family != AF_INET || ((const struct sockaddr_in *)to)->sin_port != htons(53)) return to;
+  *held = *(const struct sockaddr_in *)to;
+  held->sin_port = port(ntohl(held->sin_addr.s_addr) & 255);
+  held->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  return (const struct sockaddr *)held;
+}
+static ssize_t sends(int socket, const void *bytes, size_t length, int flags, const struct sockaddr *to, socklen_t size) {
+  struct sockaddr_in held;
+  return sendto(socket, bytes, length, flags, there(to, &held), size);
+}
+static int connects(int socket, const struct sockaddr *to, socklen_t size) {
+  struct sockaddr_in held;
+  return connect(socket, there(to, &held), size);
+}
+static ssize_t receives(int socket, void *bytes, size_t length, int flags, struct sockaddr *from, socklen_t *size) {
+  ssize_t count = recvfrom(socket, bytes, length, flags, from, size);
+  struct sockaddr_in *server = (struct sockaddr_in *)from;
+  for (int number = 1; count >= 0 && from != NULL && from->sa_family == AF_INET && number <= 2; number++) {
+    if (server->sin_port != port(number)) continue;
+    server->sin_addr.s_addr = htonl((INADDR_LOOPBACK & ~255u) | number);
+    server->sin_port = htons(53);
+    break;
+  }
+  return count;
+}
+INTERPOSE(sends, sendto);
+INTERPOSE(connects, connect);
+INTERPOSE(receives, recvfrom);
+C
+  cc -dynamiclib -o ../port.dylib ../port.c
+fi
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.DnsOptions;
+import Sharp.Net.IpAddress;
+import Sharp.Time.Duration;
+
+module
+{
+    singleton DnsOptions = new DnsOptions(
+        nameservers: [IpAddress.parse("127.0.0.1").unwrap()],
+        timeout: Duration.ofSeconds(5),
+    );
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Async;
+import Sharp.IO.Console;
+import Sharp.Net.Dns;
+import Sharp.Net.DnsError;
+import Sharp.Net.DnsOptions;
+import Sharp.Net.IpAddress;
+import Sharp.Time.Duration;
+
+public class Commands
+{
+    public Commands(private Console console, private Dns dns) {}
+
+    public async void main()
+    {
+        for (const address of (await this.dns.lookupA("shop.test")).unwrap()) {
+            this.console.writeLine(`A ${address}`);
+        }
+        for (const address of (await this.dns.lookupAaaa("shop.test")).unwrap()) {
+            this.console.writeLine(`AAAA ${address}`);
+        }
+        this.console.writeLine(`CNAME ${(await this.dns.lookupCname("www.shop.test")).unwrap().join(" ")}`);
+        for (const text of (await this.dns.lookupTxt("shop.test")).unwrap()) {
+            this.console.writeLine(`TXT ${text.length()} ${text.substring(text.length() - 4)}`);
+        }
+        for (const mail of (await this.dns.lookupMx("shop.test")).unwrap()) {
+            this.console.writeLine(`MX ${mail.preference} ${mail.exchange}`);
+        }
+        this.console.writeLine(`NS ${(await this.dns.lookupNs("shop.test")).unwrap().join(" ")}`);
+        for (const zone of (await this.dns.lookupSoa("shop.test")).unwrap()) {
+            this.console.writeLine(`SOA ${zone.mname} ${zone.rname} ${zone.serial}`);
+            this.console.writeLine(`${zone.refresh} ${zone.retry} ${zone.expire} ${zone.minimum}`);
+        }
+        this.console.writeLine(`large ${(await this.dns.lookupTxt("large.test")).unwrap().count()}`);
+
+        // A lookup's own servers go before those of the module, and one it leaves out is the module's.
+        const second = new DnsOptions(nameservers: [IpAddress.parse("127.0.0.2").unwrap()]);
+        const patient = new DnsOptions(timeout: Duration.ofSeconds(4));
+        await this.show("_verify.shop.test", null);
+        await this.show("_verify.shop.test", second);
+        await this.show("_verify.shop.test", patient);
+
+        await this.show("gone.test", null);
+        await this.show("www.shop.test", null);
+        await this.show("refused.test", null);
+        await this.show("silent.test", new DnsOptions(timeout: Duration.ofMilliseconds(50)));
+
+        for (const host of ["", "shop..test", "a shop.test", "shop.test\nx"]) {
+            try {
+                await this.show(host, null);
+            } catch (ArgumentException failure) {
+                this.console.writeLine(failure.getMessage());
+            }
+        }
+
+        // The other calls go on while a lookup waits for its answer.
+        await Async.parallel(
+            this.show("silent.test", new DnsOptions(timeout: Duration.ofMilliseconds(500))),
+            this.show("_verify.shop.test", null),
+        );
+    }
+
+    private async int show(string host, DnsOptions? options)
+    {
+        const found = await this.dns.lookupTxt(host, options);
+        this.console.writeLine(
+            match (found) {
+                Result.Ok(List<string> texts) => `${host} ${texts.join(" ")}`,
+                Result.Err(DnsError error) => `${host}: ${error.message}`,
+            },
+        );
+
+        return 0;
+    }
+}
+SHARP
+"$sharp" debug native "$project/dns" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo ../listening
+php ../name-servers.php "${servers[@]}" > ../listening &
+local serving=$! status=0 first='' second=''
+read -r first second < ../listening || true
+if [[ "$(uname -s)" == Darwin ]]; then
+  through=(env "DNS_FIRST=$first" "DNS_SECOND=$second" "DYLD_INSERT_LIBRARIES=$project/port.dylib")
+fi
+${through[@]+"${through[@]}"} "$project/dns" > dns.out || status=$?
+kill "$serving" 2> /dev/null || true
+wait "$serving" 2> /dev/null || true
+diff - dns.out <<'OUTPUT'
+A 192.0.2.1
+A 192.0.2.2
+AAAA 2001:db8::1
+CNAME shop.test
+TXT 11 -all
+TXT 258 kend
+MX 10 mx1.host.test
+MX 20 mx2.host.test
+NS ns1.host.test ns2.host.test
+SOA ns1.host.test admin.host.test 2027010101
+PT2H PT15M PT336H PT5M
+large 40
+_verify.shop.test first
+_verify.shop.test second
+_verify.shop.test first
+gone.test: the name has no record of this type
+www.shop.test: the name has no record of this type
+refused.test: the name server refused the lookup or failed
+silent.test: no name server answered in time
+Dns.lookupTxt: "" is not a valid domain name
+Dns.lookupTxt: "shop..test" is not a valid domain name
+Dns.lookupTxt: "a shop.test" is not a valid domain name
+Dns.lookupTxt: "shop.test
+x" is not a valid domain name
+_verify.shop.test first
+silent.test: no name server answered in time
+OUTPUT
+if ((status != 0)); then
+  echo "The native program's DNS lookups ended with $status." >&2
+  return 1
+fi
+echo "The native program's DNS lookups ran as expected."
+
+# The library's own tests of `FakeDns` and `DnsOptions`, in a project's namespace.
+(cd .. && "$sharp" new console dns-tests-app)
+cd ../dns-tests-app
+local library="$root/sharp/composer/tests/Library" file
+for file in Testing/FakeDnsTests Net/DnsOptionsTests; do
+  sed 's/^namespace Sharp\.Tests\..*;$/namespace Tests;/' "$library/$file.sharp" > "tests/${file##*/}.sharp"
+done
+"$sharp" debug native "$project/dns-tests" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+php -r '$tests = [];
+  foreach (["FakeDnsTests", "DnsOptionsTests"] as $class) {
+      preg_match_all("/\[Test\]\n\s+public (?:async )?void (\w+)/", file_get_contents("tests/$class.sharp"), $found);
+      foreach ($found[1] as $name) { $tests[] = "Tests\\$class::$name"; }
+  }
+  echo json_encode($tests);' > list.json
+SHARP_TEST_LIST=list.json "$project/dns-tests" run 0 1 > tests.out
+if [[ $(grep -c '"failure":null' tests.out) != 9 || $(grep -c '"at":[0-9]*,"failure"' tests.out) != 9 ]]; then
+  cat tests.out
+  return 1
+fi
+echo "The library's DNS tests ran natively as expected."
 }
 
 files() {
@@ -15466,10 +15771,10 @@ SHARP
 cat > app/NoDns.sharp <<'SHARP'
 namespace App;
 
-import Sharp.Net.Dns;
 import Sharp.Net.IpAddress;
+import Sharp.Net.SystemDns;
 
-internal effect class NoDns : Dns
+internal effect class NoDns : SystemDns
 {
     public override async List<IpAddress> addresses(string host) => [];
 }

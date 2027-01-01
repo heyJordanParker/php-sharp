@@ -7377,7 +7377,7 @@ Import a standard library class from its domain under `Sharp`, as `import Sharp.
 - `Sharp.Time` holds `Clock`, `Instant`, `Duration`, `Date`, `DateTime`, `TimeZone`, `Weekday` and `Month`.
 - `Sharp.IO` holds `Files`, `Path`, `Console` and `ZipArchive`.
 - `Sharp.System` holds `Process`, `ProcessResult`, `ChildProcess`, `PosixSignal` and `Environment`.
-- `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage`, `MailAddress` and `SignedLinks`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
+- `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `DnsOptions`, `DnsError`, `MxRecord`, `SoaRecord`, `Mail`, `MailMessage`, `MailAddress` and `SignedLinks`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
 - `Http.send` takes an `HttpRequest`, whose last three arguments are optional. `connectTo`, an `IpAddress`, is where it connects in place of looking up the URL's host: TLS still checks the certificate against the URL's host, `Host` still names it, and the request opens a connection of its own. `connectTimeout` limits the connection alone, the name lookup, TCP and TLS, each redirect's from the start again, and counts a limit under 1 ms as 1 ms. A request on a kept connection connects to nothing, so the limit doesn't apply. `timeout` still limits the whole call. With `allowAutoRedirect`, `send` follows 300, 301, 302, 303, 307 and 308 with a `location`, which may be relative, up to 50 times, then returns the last answer. 300, 301 and 302 turn a POST into a GET, and 303 turns every method but HEAD into one, each with no body and no `Content-` header. 307 and 308 send the same method and body again. `Authorization` is dropped at the first redirect, and a redirect from https to http is returned, not followed. Without it, a 3xx is returned. `connectTo` with `allowAutoRedirect` throws `ArgumentException`, since it would follow a redirect to an address nobody checked.
 - `Sharp.Collections` holds `SortedMap`, `SortedSet` and `PriorityQueue`.
 - `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page`, `Cache`, `Locks` and `LockTakenError`, the providers of `Locks`, `SystemLocks` and `RedisLocks`, the providers of `Cache`, `SystemCache` and `RedisCache`, the `RedisConnection` the Redis providers take, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
@@ -11098,6 +11098,43 @@ await this.target.isPublic("localhost");          // false
 await this.target.isPublic("nothing.invalid");    // throws IOException
 await this.target.isPublic("not a host");         // throws ArgumentException
 -->
+
+**`Dns` looks up each type of record by a method of its own.** `lookupA` and `lookupAaaa` give a `List<IpAddress>`, `lookupCname`, `lookupTxt` and `lookupNs` a `List<string>`, `lookupMx` a `List<MxRecord>` and `lookupSoa` a `List<SoaRecord>`, each with one value or more in the order the name server gives them. A `TXT` record sent in parts is one `string`, and a name in a record has no dot at its end, but for the root, `"."`. An `MxRecord` holds its `preference` and `exchange`, and a `SoaRecord` its `mname`, `rname` and `serial`, and its `refresh`, `retry`, `expire` and `minimum` as `Duration`s. The name is looked up whole, with no search domain added, and may hold a label such as `_dmarc`. A text that is no domain name throws `ArgumentException`.
+
+A lookup gives a `Result` (section 31), whose `DnsError` is `NotFound` for a name that doesn't exist or has no record of the type, `Timeout` when no name server answered in time, and `ServerFailure` when the name server refused the lookup or failed.
+
+**`DnsOptions` says which name servers a lookup asks, and how long it takes at most.** Its `nameservers` are asked directly, past the hosts file, and no answer is kept, so a record that just changed is seen at once. With none, the lookup asks the name servers of `/etc/resolv.conf`. Its `timeout` ends the whole lookup. An empty `nameservers` and a `timeout` of zero or less throw `ArgumentException`. An app sets the options of every lookup in its module, as in `singleton DnsOptions = new DnsOptions(timeout: Duration.ofSeconds(3));`, and a lookup's own option goes before them. `addresses` always asks the system resolver. The lookups are in the native build alone:
+
+<!-- example dns-records -->
+```csharp
+// app/DomainCheck.sharp
+namespace App;
+
+import Sharp.Net.Dns;
+import Sharp.Net.DnsError;
+import Sharp.Net.DnsOptions;
+import Sharp.Net.IpAddress;
+import Sharp.Time.Duration;
+
+public class DomainCheck
+{
+    private DnsOptions options = new DnsOptions(
+        nameservers: [IpAddress.parse("1.1.1.1").unwrap(), IpAddress.parse("8.8.8.8").unwrap()],
+        timeout: Duration.ofSeconds(3),
+    );
+
+    public DomainCheck(private Dns dns) { }
+
+    public async Result<bool, DnsError> isVerified(string domain, string token)
+    {
+        const texts = try await this.dns.lookupTxt(`_verify.${domain}`, this.options);
+
+        return Result.Ok(texts.contains(token));
+    }
+}
+```
+
+**`FakeDns`, in `Sharp.Testing`, answers from the records a test gives it,** each type a `Map` from a name to its records, as in `new FakeDns(txt: ["_verify.example.com": ["token"]])`. A name with no record of the type gives `NotFound`, and a name in `errors` the `DnsError` it maps to. `asked` holds each name looked up, in order.
 
 **`IpAddress`, in `Sharp.Net`, is an IPv4 or IPv6 address.** `IpAddress.parse(text)` reads either family into a `Result`, and `family` gives `IpFamily.V4` or `IpFamily.V6`. `isLoopback()` is true for `127.0.0.0/8` and `::1`, and `isPrivate()` for RFC 1918's `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` and IPv6's unique local `fc00::/7`. `toString()` writes RFC 5952's form, and two addresses are `==` when they are one address, however each was written:
 

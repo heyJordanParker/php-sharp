@@ -3,4 +3,18 @@ namespace Sharp.Net;
 public effect abstract class Dns
 {
     public abstract async List<IpAddress> addresses(string host);
+
+    public abstract async Result<List<IpAddress>, DnsError> lookupA(string host, DnsOptions? options = null);
+
+    public abstract async Result<List<IpAddress>, DnsError> lookupAaaa(string host, DnsOptions? options = null);
+
+    public abstract async Result<List<string>, DnsError> lookupCname(string host, DnsOptions? options = null);
+
+    public abstract async Result<List<string>, DnsError> lookupTxt(string host, DnsOptions? options = null);
+
+    public abstract async Result<List<MxRecord>, DnsError> lookupMx(string host, DnsOptions? options = null);
+
+    public abstract async Result<List<string>, DnsError> lookupNs(string host, DnsOptions? options = null);
+
+    public abstract async Result<List<SoaRecord>, DnsError> lookupSoa(string host, DnsOptions? options = null);
 }

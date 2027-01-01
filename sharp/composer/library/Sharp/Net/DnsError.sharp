@@ -1,0 +1,16 @@
+namespace Sharp.Net;
+
+import Sharp.Error;
+
+public enum DnsError : Error
+{
+    case NotFound;
+    case Timeout;
+    case ServerFailure;
+
+    public string message => match (this) {
+        DnsError.NotFound => "the name has no record of this type",
+        DnsError.Timeout => "no name server answered in time",
+        DnsError.ServerFailure => "the name server refused the lookup or failed",
+    };
+}

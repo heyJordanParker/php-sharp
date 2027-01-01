@@ -1,0 +1,106 @@
+namespace Sharp.Tests.Testing;
+
+import Sharp.Net.DnsError;
+import Sharp.Net.DnsOptions;
+import Sharp.Net.IpAddress;
+import Sharp.Net.MxRecord;
+import Sharp.Net.SoaRecord;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeDns;
+import Sharp.Testing.Test;
+import Sharp.Time.Duration;
+
+public final class FakeDnsTests
+{
+    [Test]
+    public async void aFakeDnsGivesTheRecordsOfEachType()
+    {
+        const four = IpAddress.parse("192.0.2.1").unwrap();
+        const six = IpAddress.parse("2001:db8::1").unwrap();
+        const mail = [new MxRecord(10, "mx1.host.test"), new MxRecord(20, "mx2.host.test")];
+        const zone =
+            new SoaRecord(
+                "ns1.host.test",
+                "admin.host.test",
+                2_027_010_101,
+                Duration.ofHours(2),
+                Duration.ofMinutes(15),
+                Duration.ofDays(14),
+                Duration.ofMinutes(5),
+            );
+        const dns =
+            new FakeDns(
+                a: ["shop.test" : [four]],
+                aaaa: ["shop.test" : [six]],
+                cname: ["www.shop.test" : ["shop.test"]],
+                txt: ["_verify.shop.test" : ["token=1", "v=spf1 -all"]],
+                mx: ["shop.test": mail],
+                ns: ["shop.test" : ["ns1.host.test"]],
+                soa: ["shop.test" : [zone]],
+            );
+
+        Expect.that((await dns.lookupA("shop.test")).unwrap() == [four]);
+        Expect.that((await dns.lookupAaaa("shop.test")).unwrap() == [six]);
+        Expect.that((await dns.lookupCname("www.shop.test")).unwrap() == ["shop.test"]);
+        Expect.that((await dns.lookupTxt("_verify.shop.test")).unwrap() == ["token=1", "v=spf1 -all"]);
+        Expect.that((await dns.lookupMx("shop.test")).unwrap() == mail);
+        Expect.that((await dns.lookupNs("shop.test")).unwrap() == ["ns1.host.test"]);
+        Expect.that((await dns.lookupSoa("shop.test")).unwrap() == [zone]);
+    }
+
+    [Test]
+    public async void aFakeDnsGivesTheSameRecordsForEachLookupAndKeepsTheNames()
+    {
+        const dns = new FakeDns(txt: ["shop.test" : ["token"]]);
+        const options =
+            new DnsOptions(nameservers: [IpAddress.parse("1.1.1.1").unwrap()], timeout: Duration.ofSeconds(3));
+
+        Expect.that((await dns.lookupTxt("shop.test")).unwrap() == ["token"]);
+        Expect.that((await dns.lookupTxt("shop.test", options)).unwrap() == ["token"]);
+        Expect.that((await dns.lookupMx("other.test")).ok() == null);
+        Expect.that(dns.asked == ["shop.test", "shop.test", "other.test"]);
+    }
+
+    [Test]
+    public async void aFakeDnsFindsNoRecordItWasNotGiven()
+    {
+        const dns = new FakeDns(txt: ["shop.test": ["token"], "empty.test": []]);
+
+        Expect.that(FakeDnsTests.error(await dns.lookupTxt("gone.test")) == DnsError.NotFound);
+        Expect.that(FakeDnsTests.error(await dns.lookupTxt("empty.test")) == DnsError.NotFound);
+        Expect.that(FakeDnsTests.error(await dns.lookupCname("shop.test")) == DnsError.NotFound);
+    }
+
+    [Test]
+    public async void aFakeDnsGivesTheErrorOfAName()
+    {
+        const dns =
+            new FakeDns(txt: ["slow.test" : ["token"]], errors: [
+                "slow.test": DnsError.Timeout,
+                "broken.test": DnsError.ServerFailure,
+            ]);
+
+        Expect.that(FakeDnsTests.error(await dns.lookupTxt("slow.test")) == DnsError.Timeout);
+        Expect.that(FakeDnsTests.error(await dns.lookupTxt("broken.test")) == DnsError.ServerFailure);
+        Expect.that(DnsError.NotFound.message == "the name has no record of this type");
+        Expect.that(DnsError.Timeout.message == "no name server answered in time");
+        Expect.that(DnsError.ServerFailure.message == "the name server refused the lookup or failed");
+    }
+
+    [Test]
+    public async void aFakeDnsGivesItsAddressesInCallOrderBesideItsRecords()
+    {
+        const four = IpAddress.parse("192.0.2.1").unwrap();
+        const dns = new FakeDns([[four], []], txt: ["shop.test" : ["token"]]);
+
+        Expect.that(await dns.addresses("a.test") == [four]);
+        Expect.that((await dns.lookupTxt("shop.test")).unwrap() == ["token"]);
+        Expect.that((await dns.addresses("b.test")).isEmpty());
+        Expect.that(dns.asked == ["a.test", "shop.test", "b.test"]);
+    }
+
+    private static DnsError? error(Result<List<string>, DnsError> result) => match (result) {
+            Result.Ok(List<string> records) => null,
+            Result.Err(DnsError error) => error,
+        };
+}

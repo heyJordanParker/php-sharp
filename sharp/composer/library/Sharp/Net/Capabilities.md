@@ -38,5 +38,5 @@
 - A PHP# developer can limit how long a request takes to connect.
 - A PHP# developer can choose whether a request follows redirects.
 - A PHP# developer can send an email.
-- A PHP# developer can look up a name in DNS.
+- A PHP# developer can look up A, AAAA, CNAME, TXT, MX, NS, and SOA records in DNS with custom nameservers, explicit timeouts, and FakeDns testing.
 - A PHP# developer can read and build a URL, an IP address and an email address.

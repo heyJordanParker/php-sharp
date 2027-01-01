@@ -163,8 +163,8 @@ impl Front<'_, '_> {
         Ok(mir::Expression::Call(whole, vec![items, function]))
     }
 
-    /// A request to sleep, `sleep\n{milliseconds}`, to wait for a signal, `signal\n{number}\nwait`, to run a
-    /// program, or to use the disk, the requests a native program makes.
+    /// A request to sleep, `sleep\n{milliseconds}`, to wait for a signal, `signal\n{number}\nwait`, to look a name up
+    /// in DNS, to run a program, or to use the disk, the requests a native program makes.
     fn slept(
         &self,
         body: &mut Body<'_>,
@@ -215,6 +215,26 @@ impl Front<'_, '_> {
                         return Ok(mir::Expression::Around(before, answer, Vec::new()));
                     }
                 }
+                // `dns\n…`, the request of `SystemDns`. The lookup runs on the thread's event loop, whose end of it wakes
+                // the calls that wait, as a database call's does.
+                [StringPart::Literal(kind), ..] if kind.value == Some(b"dns\n".as_slice()) => {
+                    let request = self.expression(body, request)?;
+                    let lookup = body.temporary(Type::Int);
+                    let asked =
+                        |native, gives| mir::Expression::Runtime(native, gives, vec![mir::Expression::Local(lookup)]);
+                    let over = Box::new(asked("sharp_dns_over", Type::Bool));
+                    let turns = mir::Statement::Loop {
+                        condition: mir::Expression::Unary(mir::Unary::Not, over),
+                        body: vec![mir::Statement::Evaluate(mir::Expression::Pause)],
+                        step: Vec::new(),
+                        test_first: true,
+                    };
+                    let start = mir::Expression::Runtime("sharp_dns_start", Type::Int, vec![request]);
+                    let before = vec![mir::Statement::Set(lookup, start), turns];
+                    let answer = Box::new(asked("sharp_dns_answer", Type::Text));
+
+                    return Ok(mir::Expression::Around(before, answer, Vec::new()));
+                }
                 _ => {}
             }
         }
@@ -256,7 +276,7 @@ impl Front<'_, '_> {
             return Ok(mir::Expression::Around(before, Box::new(answer), Vec::new()));
         }
 
-        self.refuse(expression, "A wait for other than a time, a signal, a process or the disk")
+        self.refuse(expression, "A wait for other than a time, a signal, a name in DNS, a process or the disk")
     }
 
     /// The kind of what each `Async` of the type gives.

@@ -138,6 +138,7 @@ The standard library covers what modern standard libraries cover (decision 96). 
 | Mail | `Mail.send(message)`, `MailMessage`, `MailAddress` | `mail` |
 | TCP and UDP sockets | **missing** | |
 | Name lookup | `Dns.addresses(host)`, a `List<IpAddress>` | `getaddrinfo`, through the engine's `Sharp\Internal\resolve` |
+| DNS records | `Dns.lookupA`, `lookupAaaa`, `lookupCname`, `lookupTxt`, `lookupMx`, `lookupNs` and `lookupSoa`, each a `Result` of a `List` or a `DnsError`, with `DnsOptions` for the name servers and the timeout | hickory-resolver, through `sharp/runtime`'s `dns`, in the native build alone |
 | An HTTP server | **missing**, the web framework serves | |
 
 ## Processes and environment

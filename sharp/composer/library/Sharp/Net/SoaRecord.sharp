@@ -1,0 +1,16 @@
+namespace Sharp.Net;
+
+import Sharp.Time.Duration;
+
+public struct SoaRecord
+{
+    public SoaRecord(
+        public string mname { get; },
+        public string rname { get; },
+        public int serial { get; },
+        public Duration refresh { get; },
+        public Duration retry { get; },
+        public Duration expire { get; },
+        public Duration minimum { get; },
+    ) {}
+}
