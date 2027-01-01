@@ -51,6 +51,7 @@ use mago_word::word;
 
 use crate::code::IssueCode;
 use crate::context::Context;
+use crate::reach::called_by_the_library;
 use crate::statement::class_like::r#struct::data_cases;
 use crate::utils::names::display_property_name;
 use crate::utils::names::sharp_class_like_name;
@@ -1284,18 +1285,6 @@ impl Finding {
 /// when PHP runs the class's file as its script.
 fn is_program_entry(class: &ClassLikeMetadata, method: &FunctionLikeMetadata) -> bool {
     class.kind.is_class() && !class.flags.is_struct() && method.original_name.as_bytes() == PROGRAM_ENTRY.as_bytes()
-}
-
-/// Whether the standard library may call the method `name` of `class` for code that names no call of it: the
-/// `elements()` of a class passed as an `Iterable<T>`, spec section 12, and the operators and the `hash()` a collection
-/// compares, keys and sorts values by, spec section 19.
-fn called_by_the_library(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, name: Word) -> bool {
-    match name.as_bytes() {
-        b"elements" => codebase.class_implements(class.name, word("Traversable")),
-        b"hash" => class.methods.contains(&word("op_Equality")),
-        b"op_Equality" | b"op_Comparison" => true,
-        _ => false,
-    }
 }
 
 /// The `public` members `class` declares that [`too_wide_members`] checks, each as its key in `references`, its name

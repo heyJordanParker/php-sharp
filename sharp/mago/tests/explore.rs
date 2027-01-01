@@ -754,3 +754,37 @@ fn trace_past_the_limit_names_the_methods_to_ask_for_and_not_their_whole_class()
     assert!(shown.contains("7\t    public int serve() => this.till.ring();\n"), "{shown}");
     assert!(shown.contains("prints them by name: Till.count\n"), "{shown}");
 }
+
+#[test]
+fn trace_prints_the_hash_a_map_keys_by_and_the_full_name_of_a_class_two_namespaces_have() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Spot.sharp",
+        "namespace App.Shop;\n\npublic class Spot\n{\n    public Spot(public int row) {}\n\n    public static bool operator ==(Spot a, Spot b) => a.row == b.row;\n\n    public int hash() => this.row;\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Board.sharp",
+        "namespace App.Shop;\n\npublic class Board\n{\n    public Map<Spot, int> first() => [new Spot(1): 1];\n}\n",
+    );
+    for space in ["Shop", "Depot"] {
+        write(
+            project.path(),
+            &format!("app/{space}/Shelf.sharp"),
+            &format!("namespace App.{space};\n\npublic class Shelf\n{{\n    public int count() => 1;\n}}\n"),
+        );
+    }
+    write(
+        project.path(),
+        "app/Shop/Desk.sharp",
+        "namespace App.Shop;\n\npublic class Desk\n{\n    public Desk(private Shelf shelf) {}\n\n    public int serve() => this.shelf.count();\n}\n",
+    );
+
+    let board = stdout(&sharp(project.path(), &["trace", "Board.first"]));
+    let desk = stdout(&sharp(project.path(), &["trace", "Desk.serve", "--limit", "210"]));
+
+    assert!(board.contains("9\t    public int hash() => this.row;\n"), "{board}");
+    assert!(board.contains("Complete:"), "{board}");
+    assert!(desk.contains("prints them by name: App.Shop.Shelf.count\n"), "{desk}");
+}

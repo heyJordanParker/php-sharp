@@ -11,6 +11,7 @@ use clap::ColorChoice;
 use clap::Parser;
 
 use mago_analyzer::artifacts::CallTarget;
+use mago_analyzer::reach::called_by_the_library;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
@@ -311,6 +312,8 @@ struct Trace<'s> {
     /// How many characters the printed code takes.
     size: usize,
     helpers: Helpers,
+    /// The last names several classes have.
+    shared: HashSet<String>,
     /// The files to print, in the order the calls reach them.
     order: Vec<FileId>,
     printed: HashMap<FileId, Vec<Span>>,
@@ -347,6 +350,14 @@ impl<'s> Trace<'s> {
             classes.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         }
 
+        let (mut met, mut shared) = (HashSet::default(), HashSet::default());
+        for class in server.codebase().class_likes.values().filter(|class| is_own(server, class.span)) {
+            let name = last(class.original_name);
+            if !met.insert(name.clone()) {
+                shared.insert(name);
+            }
+        }
+
         Self {
             server,
             heard_by: heard_by(server),
@@ -359,6 +370,7 @@ impl<'s> Trace<'s> {
             within: None,
             size: 0,
             helpers: Helpers::of(server),
+            shared,
             order: Vec::new(),
             printed: HashMap::default(),
             left: Vec::new(),
@@ -439,8 +451,15 @@ impl<'s> Trace<'s> {
     /// Prints the code every call runs, then the data that code names, when all of the code fits.
     fn follow(&mut self, limit: usize) {
         self.follow_calls(limit);
-        self.end_scope();
-        self.follow_calls(limit);
+        loop {
+            let reached = self.seen.len();
+            self.end_scope();
+            self.reach_library_calls();
+            self.follow_calls(limit);
+            if self.seen.len() == reached {
+                break;
+            }
+        }
         if self.left.is_empty() {
             self.print_data(limit);
             self.follow_calls(limit);
@@ -486,6 +505,29 @@ impl<'s> Trace<'s> {
             for class in bound(self.server, service.name, |module| module.kind != ModuleKind::Test) {
                 if codebase.class_implements(class, word(DISPOSABLE)) {
                     self.call(codebase.get_declaring_method_class(class, dispose).unwrap_or(class), dispose);
+                }
+            }
+        }
+    }
+
+    /// Reaches the methods the standard library may run on the values of each printed class, as the `hash` a `Map` keys
+    /// them by.
+    fn reach_library_calls(&mut self) {
+        let codebase = self.server.codebase();
+        let mut classes: Vec<&ClassLikeMetadata> = self
+            .seen
+            .iter()
+            .filter_map(|part| match part {
+                Part::Class(class) => codebase.get_class_like(*class),
+                Part::Method(..) => None,
+            })
+            .filter(|class| is_printed(self.server, class))
+            .collect();
+        classes.sort_unstable_by_key(|class| (class.span.file_id, class.span.start.offset));
+        for class in classes {
+            for method in &class.methods {
+                if called_by_the_library(codebase, class, *method) {
+                    self.reach(Part::Method(class.name, *method));
                 }
             }
         }
@@ -857,19 +899,25 @@ impl<'s> Trace<'s> {
         let codebase = self.server.codebase();
         let (Part::Method(class, _) | Part::Class(class)) = part;
         let class = codebase.get_class_like(class);
+        // A last name two classes have would name both.
+        let class_name = |class: &ClassLikeMetadata| {
+            let name = last(class.original_name);
+
+            if self.shared.contains(&name) { dotted(class.original_name.as_bytes()) } else { name }
+        };
 
         Some(match (part, class) {
             (Part::Method(_, method), Some(class)) => {
                 let method = codebase.get_method(class.name, method)?;
 
-                (format!("{}.{}", last(class.original_name), last(method.original_name)), method.name_span?)
+                (format!("{}.{}", class_name(class), last(method.original_name)), method.name_span?)
             }
             (Part::Method(_, function), None) => {
                 let function = codebase.get_function(function)?;
 
                 (last(function.original_name), function.name_span?)
             }
-            (Part::Class(_), class) => (last(class?.original_name), class?.name_span?),
+            (Part::Class(_), class) => (class_name(class?), class?.name_span?),
         })
     }
 

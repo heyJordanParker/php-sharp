@@ -916,3 +916,17 @@ fn class_names(r#type: &TUnion) -> impl Iterator<Item = Word> {
         _ => None,
     })
 }
+
+/// Whether the standard library may call the method `name` of `class` for code that names no call of it.
+///
+/// Those are the `elements()` of a class passed as an `Iterable<T>`, spec section 12, and the operators and the
+/// `hash()` a collection compares, keys and sorts values by, spec section 19.
+#[must_use]
+pub fn called_by_the_library(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, name: Word) -> bool {
+    match name.as_bytes() {
+        b"elements" => codebase.class_implements(class.name, word("Traversable")),
+        b"hash" => class.methods.contains(&word("op_Equality")),
+        b"op_Equality" | b"op_Comparison" => true,
+        _ => false,
+    }
+}
