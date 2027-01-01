@@ -64,6 +64,11 @@ pub(super) const FIRST_POINT: &str = "sharp_text_first_point";
 /// The number of the character that a text is.
 const OF_TEXT: &str = "sharp_letter_of";
 
+/// The number of the character that a text is which stays as it is, or of none for any other text and null.
+pub(super) const OF_SHORT: &str = "sharp_letter_of_short";
+/// The most bytes of such a text.
+const SHORT: u64 = 4;
+
 /// Where the number says how many bytes the character takes.
 const LENGTH: u64 = 32;
 
@@ -535,19 +540,39 @@ fn point_of(found: &Expression, letters: &Letters) -> Option<Local> {
     letter(source, letters).filter(|_| reads)
 }
 
-/// The numbers of the two sides of a comparison, when one is a letter and the other a letter or a character the source
-/// writes.
+/// The numbers of the two sides of a comparison, when one is a letter and the other a letter, a text the source writes, or
+/// one that can be read where it stands.
 fn compared(found: &Expression, letters: &Letters) -> Option<[Expression; 2]> {
     let Expression::Binary(Binary::Equal | Binary::NotEqual, Type::Text, left, right) = found else {
         return None;
     };
     let side = |value: &Expression| match without_site(value) {
         Expression::Text(text) => number(text).map(Expression::Int),
-        value => letter(value, letters).map(Expression::Local),
+        value if let Some(letter) = letter(value, letters) => Some(Expression::Local(letter)),
+        value if names_letter(value, letters) => None,
+        value if let Some(number) = part(value) => is_quiet(number).then(|| number.clone()),
+        value => reads_again(value).then(|| Expression::Runtime(OF_SHORT, Type::Int, vec![value.clone()])),
     };
     letter(left, letters).or_else(|| letter(right, letters))?;
 
     Some([side(left)?, side(right)?])
+}
+
+fn names_letter(value: &Expression, letters: &Letters) -> bool {
+    let mut names = false;
+    each(value, &mut |node| {
+        names |= matches!(node, Node::Expression(Expression::Local(local)) if letters.contains_key(local));
+    });
+
+    names
+}
+
+/// The letter whose number the expression asks of its text.
+fn number_of(found: &Expression, letters: &Letters) -> Option<Local> {
+    match found {
+        Expression::Runtime(OF_SHORT, _, given) => letter(given.first()?, letters),
+        _ => None,
+    }
 }
 
 struct Count<'letters>(&'letters mut Letters, &'letters Known);
@@ -562,7 +587,7 @@ impl Count<'_> {
 
 impl Change for Count<'_> {
     fn replaces(&mut self, found: &mut Expression) -> bool {
-        if let Some(local) = point_of(found, self.0) {
+        if let Some(local) = point_of(found, self.0).or_else(|| number_of(found, self.0)) {
             self.cheap(local);
             return true;
         }
@@ -705,6 +730,11 @@ impl Change for Numbers<'_> {
             && let Expression::Binary(operator, ..) = found
         {
             *found = Expression::Binary(*operator, Type::Int, Box::new(left), Box::new(right));
+
+            return true;
+        }
+        if let Some(local) = number_of(found, self.letters) {
+            *found = Expression::Local(local);
 
             return true;
         }
@@ -1029,6 +1059,46 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.let_go(text, lent)?;
 
         Ok(phi.as_basic_value())
+    }
+
+    /// The number of the character that a text of few bytes is, or -1 for any other text.
+    pub(super) fn letter_of(&mut self, text: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let (text, lent) = self.lend_beside(text, &[], false)?;
+        let object = text.into_pointer_value();
+        let (asks, short, reads, calls, after) =
+            (self.block("asks"), self.block("short"), self.block("reads"), self.block("calls"), self.block("after"));
+        let there = self.builder.build_is_not_null(object, "")?;
+        let from = self.current()?;
+        self.expect(there, asks, after)?;
+        self.builder.position_at_end(asks);
+        let [start, length] = self.held_text(object)?;
+        let length = length.into_int_value();
+        let is_short =
+            self.builder.build_int_compare(IntPredicate::ULE, length, integer.const_int(SHORT, false), "")?;
+        self.expect(is_short, short, after)?;
+        self.builder.position_at_end(short);
+        // The word of such a text has no byte past its end.
+        let table = super::measured::inline_text(self.context, self.module).as_pointer_value();
+        let is_beside = self.builder.build_int_compare(IntPredicate::EQ, self.table_of(object)?, table, "")?;
+        self.expect(is_beside, reads, calls)?;
+        self.builder.position_at_end(reads);
+        let word = self.builder.build_load(integer, start.into_pointer_value(), "")?.into_int_value();
+        let size = self.builder.build_left_shift(length, integer.const_int(LENGTH, false), "")?;
+        let read = self.builder.build_or(word, size, "")?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(calls);
+        let function = self.letter_function(OF_SHORT, &[text], Some(Type::Int));
+        let called = self.called(function, &[text.into()])?.into_int_value();
+        let called_in = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let none = integer.const_all_ones();
+        let number = self.builder.build_phi(integer, "")?;
+        number.add_incoming(&[(&none, from), (&none, asks), (&read, reads), (&called, called_in)]);
+        self.let_go(text, lent)?;
+
+        Ok(number.as_basic_value())
     }
 
     /// The code point of the character that is one number, or below 0 for one that is not UTF-8.

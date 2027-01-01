@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys both_ends roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters both_ends roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10174,6 +10174,95 @@ outside
 outside
 OUTPUT
 echo "The native program's sorts by keys ran as expected."
+}
+
+compared_letters() {
+cd "$project"
+"$sharp" new console comparedletters-app
+cd comparedletters-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private string mark = "";
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int counted(string line, string? other)
+    {
+        let count = 0;
+        for (const letter of line.characters()) {
+            count += letter == other ? 1 : 0;
+        }
+
+        return count;
+    }
+
+    private static int others(string line, List<string> marks)
+    {
+        let count = 0;
+        for (const letter of line.characters()) {
+            count += letter != marks[0] && marks[1] != letter ? 1 : 0;
+        }
+
+        return count;
+    }
+
+    private int marked(string line)
+    {
+        let count = 0;
+        for (const letter of line.characters()) {
+            if (letter == this.mark) {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    public ExitCode main()
+    {
+        const List<string> texts = ["", "a", "é", "日", "😀", "ab", "abcd", "ééé", "a long text that is none"];
+        List<string> counts = [];
+        for (const line of ["abcé日😀", "aaéab", ""]) {
+            for (const text of texts) {
+                counts.add(`${Commands.counted(line, text)}`);
+            }
+        }
+        this.console.writeLine(counts.join(" "));
+        const cut = "xaé日😀y";
+        counts.clear();
+        for (let i = 0; i < cut.length(); i++) {
+            counts.add(`${Commands.counted("aaé日日😀x", cut.substring(i, i + 1))}`);
+        }
+        this.console.writeLine(counts.join(" "));
+        this.console.writeLine(`${Commands.others("abcdeé", ["c", "é, and more"])} ${Commands.counted("abc", null)} ${Commands.others("aéabé", ["a", "zz"])}`);
+        counts.clear();
+        for (const at of [1, 2, 5]) {
+            this.mark = at == 2 ? this.mark.substring(1) + texts[at] : texts[at];
+            counts.add(`${this.marked("aaaéé")}`);
+        }
+        this.console.writeLine(counts.join(" "));
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/comparedletters" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/comparedletters" > comparedletters.out
+diff - comparedletters.out <<'OUTPUT'
+0 1 1 1 1 0 0 0 0 0 3 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+1 2 1 2 1 0
+5 0 3
+3 2 0
+OUTPUT
+echo "The native program's letters beside texts ran as expected."
 }
 
 both_ends() {

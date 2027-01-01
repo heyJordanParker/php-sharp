@@ -5735,6 +5735,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
                 self.holds_bytes(text, bytes, is_start)?.into()
             }
+            Expression::Runtime(letters::OF_SHORT, _, arguments) => {
+                let text = arguments.first().ok_or(Failure::new("no text has a number"))?;
+
+                self.letter_of(text)?
+            }
             Expression::Runtime(letters::POINT, _, arguments) => {
                 let [letter] = arguments.as_slice() else {
                     return Err(Failure::new("the code point of other than one character"));

@@ -965,6 +965,15 @@ mod text {
         if text.is_empty() { 0 } else { sharp_letter_next(&mut place, ManuallyDrop::new(text)) }
     }
 
+    /// The number of the character that the text is, or one that no character has for null and a text of more bytes.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_letter_of_short(text: ManuallyDrop<Option<Text>>) -> i64 {
+        match &*text {
+            Some(text) if text.len() <= 4 => value::word_of(text, 0) as i64 | ((text.len() as i64) << 32),
+            _ => -1,
+        }
+    }
+
     /// The character that is one number as often as `times`, from 0 to 255, says.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_letter_repeat(character: i64, times: i64) -> Text {
