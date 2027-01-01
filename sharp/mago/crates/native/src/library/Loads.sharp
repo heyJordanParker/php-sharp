@@ -1,0 +1,25 @@
+namespace Sharp.Browser;
+
+import Sharp.Async;
+
+public static class Loads
+{
+    public static Load<T> at<T>(int slot, string asked, Async<T> call)
+    {
+        const load = Loads.in<T>(slot);
+        load.ask(asked, call);
+
+        return load;
+    }
+
+    private static Load<T> in<T>(int slot)
+    {
+        if (Dom.load(slot) is Load<T> held) {
+            return held;
+        }
+        const load = new Load<T>();
+        Dom.keepLoad(slot, load);
+
+        return load;
+    }
+}

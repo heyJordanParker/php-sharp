@@ -342,6 +342,51 @@ pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
     }
 }
 
+/// The function of `Dom.name`, which changes the page a browser shows.
+pub(crate) fn page(name: &[u8]) -> Option<&'static str> {
+    Some(match name {
+        b"open" => "sharp_page_open",
+        b"openIn" => "sharp_page_open_in",
+        b"close" => "sharp_page_close",
+        b"none" => "sharp_page_none",
+        b"component" => "sharp_page_component",
+        b"hold" => "sharp_page_hold",
+        b"rows" => "sharp_page_rows",
+        b"row" => "sharp_page_row",
+        b"rowOf" => "sharp_page_row_of",
+        b"nextRow" => "sharp_page_next_row",
+        b"endRows" => "sharp_page_end_rows",
+        b"text" => "sharp_page_text",
+        b"number" => "sharp_page_number",
+        b"attribute" => "sharp_page_attribute",
+        b"noAttribute" => "sharp_page_no_attribute",
+        b"property" => "sharp_page_property",
+        b"flag" => "sharp_page_flag",
+        b"toggle" => "sharp_page_switch",
+        b"wants" => "sharp_page_wants",
+        b"on" => "sharp_page_on",
+        b"start" => "sharp_page_start",
+        b"show" => "sharp_page_show",
+        b"markup" => "sharp_page_html",
+        b"load" => "sharp_page_load",
+        b"keepLoad" => "sharp_page_keep_load",
+        b"page" => "sharp_page_page",
+        b"keepPage" => "sharp_page_keep_page",
+        b"saved" => "sharp_page_saved",
+        b"address" => "sharp_page_address",
+        b"leave" => "sharp_page_leave",
+        b"request" => "sharp_request_start",
+        b"answered" => "sharp_request_over",
+        b"answer" => "sharp_request_answer",
+        b"keep" => "sharp_page_keep",
+        b"run" => "sharp_page_run",
+        b"event" => "sharp_page_event",
+        b"eventNumber" => "sharp_page_event_number",
+        b"stopEvent" => "sharp_page_stop",
+        _ => return None,
+    })
+}
+
 pub(crate) fn constant(name: &[u8]) -> Option<Expression> {
     Some(match name {
         b"M_PI" => Expression::Float(std::f64::consts::PI),

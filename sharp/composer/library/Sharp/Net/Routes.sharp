@@ -4,6 +4,7 @@ import Sharp.Encoding.Json;
 import Sharp.Encoding.JsonValue;
 import Sharp.Async;
 import Sharp.Internal;
+import Sharp.Text.Component;
 
 extern Internal.endpoint uses none;
 extern Internal.openGroup uses none;
@@ -28,6 +29,39 @@ public final class Routes
         this.requestPath = Url.parse(context.request.url).ok()?.path ?? "";
         this.requestSegments = this.requestPath.split("/");
     }
+
+    public Routes page<TRoute : Object>(
+        RoutePath<TRoute> path,
+        Function<Component|Async<Component>(TRoute)> handler,
+        Map<string, Any?> defaults = [:],
+    ) => this.route(
+        [HttpMethod.Get],
+        path,
+        (HttpContext context, TRoute route) => Routes.shown(handler(route)),
+        defaults,
+    );
+
+    public Routes query<TRoute : Object, TAnswer>(
+        RoutePath<TRoute> path,
+        Function<Async<TAnswer>(TRoute)> handler,
+        Map<string, Any?> defaults = [:],
+    ) => this.route(
+        [HttpMethod.Get],
+        path,
+        (HttpContext context, TRoute route) => Routes.answer(handler(route)),
+        defaults,
+    );
+
+    public Routes command<TRoute : Object, TAnswer>(
+        RoutePath<TRoute> path,
+        Function<Async<TAnswer>(TRoute)> handler,
+        Map<string, Any?> defaults = [:],
+    ) => this.route(
+        [HttpMethod.Post],
+        path,
+        (HttpContext context, TRoute route) => Routes.answer(handler(route)),
+        defaults,
+    );
 
     public Routes get<TRoute : Object>(
         RoutePath<TRoute> path,
@@ -114,6 +148,26 @@ public final class Routes
         }
 
         return this;
+    }
+
+    private static async HttpResponse shown(Component|Async<Component> page)
+    {
+        const view = page is Async<Component> coming ? await coming : page;
+
+        return new HttpResponse(
+            200,
+            ["content-type" : ["text/html; charset=utf-8"]],
+            (await view.render().page()).toBytes(),
+        );
+    }
+
+    private static async HttpResponse answer<TAnswer>(Async<TAnswer> call)
+    {
+        const value = await call;
+
+        return value is null
+            ? HttpResponse.statusCode(204)
+            : new HttpResponse(200, ["content-type" : ["application/json"]], Json.encode(value).toBytes());
     }
 
     private Routes route<TRoute : Object>(

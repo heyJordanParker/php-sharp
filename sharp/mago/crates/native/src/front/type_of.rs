@@ -177,6 +177,7 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
     };
 
     match found {
+        Concrete::Void => Some(b"void".to_vec()),
         Concrete::Value(Type::Int) => Some(b"int".to_vec()),
         Concrete::Value(Type::Float) => Some(b"float".to_vec()),
         Concrete::Value(Type::Bool) => Some(b"bool".to_vec()),

@@ -1,0 +1,20 @@
+namespace Sharp.Browser;
+
+public final class KeyboardEvent : Event
+{
+    internal KeyboardEvent() : super() {}
+
+    public string key => Dom.read("key");
+
+    public string code => Dom.read("code");
+
+    public bool repeat => Dom.read("repeat") == "true";
+
+    public bool altKey => Dom.read("altKey") == "true";
+
+    public bool ctrlKey => Dom.read("ctrlKey") == "true";
+
+    public bool metaKey => Dom.read("metaKey") == "true";
+
+    public bool shiftKey => Dom.read("shiftKey") == "true";
+}

@@ -1,9 +1,14 @@
 namespace Sharp.Text;
 
+import Sharp.Async;
+
 public final class Html
 {
     internal Html(
         public string markup { get; },
+        internal List<LoadingHtml> loading { get; } = [],
+        internal List<string> answers { get; } = [],
+        internal bool runs { get; } = false,
     ) {}
 
     public static Html raw(string html) => new Html(html);
@@ -15,4 +20,45 @@ public final class Html
     public static string decodeEntities(string text) => global.html_entity_decode(text);
 
     public static string stripTags(string text) => global.strip_tags(text);
+
+    internal async Html loaded()
+    {
+        if (this.loading.isEmpty()) {
+            return this;
+        }
+        const loaded = await Async.parallel(...this.loading.map((LoadingHtml each) => each.html));
+        let page = "";
+        let from = 0;
+        let runs = this.runs;
+        let answers = this.answers;
+        for (let index = 0; index < loaded.count(); index++) {
+            const html = loaded[index];
+            const place = this.loading[index];
+            page += this.markup.substring(from, place.at) + html.markup;
+            from = place.at;
+            runs = runs || html.runs;
+            answers = [...answers, ...html.answers];
+        }
+
+        return new Html(page + this.markup.substring(from), [], answers, runs);
+    }
+
+    public async string page()
+    {
+        const html = await this.loaded();
+
+        return html.runs ? html.withProgram() : html.markup;
+    }
+
+    private string withProgram()
+    {
+        const answers = this.answers.join("\n").replace("<", "\\u003c");
+        const program =
+            `<link rel="preload" href="/_sharp/app.wasm" as="fetch" crossorigin><script type="text/plain" id="sharp">${answers}</script><script type="module" src="/_sharp/app.js"></script>`;
+        const head = this.markup.indexOf("</head>");
+
+        return head is int at
+            ? this.markup.substring(0, at) + program + this.markup.substring(at)
+            : this.markup + program;
+    }
 }

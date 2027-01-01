@@ -1,0 +1,11 @@
+namespace Sharp.Text;
+
+import Sharp.Async;
+
+internal final class LoadingHtml
+{
+    internal LoadingHtml(
+        internal int at { get; },
+        internal Async<Html> html { get; },
+    ) {}
+}

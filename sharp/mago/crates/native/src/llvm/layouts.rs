@@ -20,7 +20,7 @@ pub struct Measured {
 /// Returns LLVM's message when it has no machine for this target.
 pub fn measured() -> Result<Vec<Measured>, String> {
     let context = Context::create();
-    let (_, machine) = super::machine()?;
+    let (_, machine) = super::machine(super::Platform::Native)?;
     let target = machine.get_target_data();
     let exception = context.struct_type(&exception(&context), false);
     let objects: [(&'static str, BasicTypeEnum<'_>); 10] = [
@@ -63,7 +63,7 @@ pub(super) fn table(context: &Context) -> StructType<'_> {
         &[
             pointer.into(),
             pointer.into(),
-            context.i64_type().into(),
+            pointer.into(),
             pointer.into(),
             pointer.into(),
             pointer.into(),
@@ -86,23 +86,24 @@ pub(super) fn handles(context: &Context) -> StructType<'_> {
 /// Where [`table`] holds the class value.
 pub(super) const CLASS_VALUE: u32 = 5;
 
-/// A `string`: its bytes, their length, the `string` whose buffer it views, and its hash as a key.
+/// A `string`: the number of its bytes, where they are, the `string` whose buffer it views, and its hash as a key.
 pub(super) fn string(context: &Context) -> StructType<'_> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
 
     context.struct_type(
-        &[integer.into(), pointer.into(), pointer.into(), integer.into(), pointer.into(), integer.into()],
+        &[integer.into(), pointer.into(), integer.into(), pointer.into(), pointer.into(), integer.into()],
         false,
     )
 }
 
-/// The start of a `List`, which compiled code reads: its elements and their number.
+/// The start of a `List`, which compiled code reads: the number of its elements and where they are. A word of 64 bits
+/// comes first after the header in every object both sides read, since Rust starts what follows the header at one.
 pub(super) fn list(context: &Context) -> StructType<'_> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[integer.into(), pointer.into(), pointer.into(), integer.into()], false)
+    context.struct_type(&[integer.into(), pointer.into(), integer.into(), pointer.into()], false)
 }
 
 /// The start of a `Map` or a `Set`, which compiled code reads: the number of its entries.

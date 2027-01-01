@@ -1,0 +1,78 @@
+namespace Sharp.Browser;
+
+import Sharp.Async;
+import Sharp.Encoding.Json;
+
+public final class Load<T>
+{
+    private string? asked = null;
+
+    private int seen = 0;
+
+    private List<T> held = [];
+
+    private Object? keeping = null;
+
+    public bool failed { get; private set; } = false;
+
+    public bool done => this.held.isNotEmpty();
+
+    public T value => this.held[0];
+
+    internal Load() {}
+
+    internal void ask(string asked, Async<T> call)
+    {
+        this.sync();
+        if (this.asked == asked && this.seen == Changes.count) {
+            return;
+        }
+        this.asked = asked;
+        this.seen = Changes.count;
+        const saved = Dom.saved();
+        if (saved == "!") {
+            this.failed = true;
+        } else if (saved is string json) {
+            this.held = [Json.parse<T>(json).unwrap()];
+        } else {
+            Dom.start(this.run(asked, Changes.count, call));
+        }
+    }
+
+    public void put(T value)
+    {
+        this.held = [value];
+    }
+
+    public void keep(Object writes)
+    {
+        this.keeping = writes;
+    }
+
+    private void sync()
+    {
+        if (this.keeping is Object writes) {
+            this.keeping = null;
+            Dom.run(writes);
+        }
+    }
+
+    private async void run(string asked, int seen, Async<T> call)
+    {
+        try {
+            const value = await call;
+            this.take(asked, seen, [value]);
+        } catch (Throwable thrown) {
+            this.take(asked, seen, []);
+        }
+    }
+
+    private void take(string asked, int seen, List<T> given)
+    {
+        if (this.asked == asked && this.seen == seen) {
+            this.sync();
+            this.held = given;
+            this.failed = given.isEmpty();
+        }
+    }
+}

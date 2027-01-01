@@ -40,6 +40,7 @@ use mago_syntax::parser::parse_file;
 
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
+use crate::commands::page::draw_views;
 use crate::commands::restore::Install;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -59,8 +60,20 @@ pub struct NativeCommand {
     pub runtime: PathBuf,
 
     /// The macOS SDK, or the folder of musl's `libc.a` and start files.
-    #[arg(long, value_name = "FOLDER")]
-    pub system: PathBuf,
+    #[arg(long, value_name = "FOLDER", required_unless_present = "browser")]
+    pub system: Option<PathBuf>,
+
+    /// Writes the WebAssembly a browser runs, from sharp/runtime's library for it and the bitcode of the same name.
+    #[arg(long, conflicts_with_all = ["system", "tests", "host"])]
+    pub browser: bool,
+
+    /// Keeps each function's name in the WebAssembly, for a browser's profiler.
+    #[arg(long, requires = "browser")]
+    pub names: bool,
+
+    /// Writes the classes the browser runs in place of the app's into the folder.
+    #[arg(long, value_name = "FOLDER", requires = "browser")]
+    pub sources: Option<PathBuf>,
 
     /// The class whose `value(line, value)` calls write the value, for `sharp/bin/spec`.
     #[arg(long, value_name = "CLASS")]
@@ -102,7 +115,10 @@ impl NativeCommand {
             Some(server) => server,
             None => restored_server(&configuration, &orchestrator, None)?.0,
         };
-        compile_library(server.database_mut(), self.tests, self.host.is_some());
+        if self.browser {
+            self.program = Some(draw_views(&mut server, self.sources.as_deref())?);
+        }
+        compile_library(server.database_mut(), self.tests, self.host.is_some(), self.browser);
         let database = server.database();
         // A host's file declares the classes its program runs, so they compile ahead though no PHP# code names them,
         // with each method and property hook the file's statements may run by name.
@@ -118,7 +134,7 @@ impl NativeCommand {
         // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
         let libraries: Vec<Library> = Library::ALL
             .into_iter()
-            .filter(|library| cfg!(target_os = "linux") && names_one_of(database, library.functions()))
+            .filter(|library| cfg!(target_os = "linux") && !self.browser && names_one_of(database, library.functions()))
             .collect();
         // The packages the project installs, which the PHP compiler writes for each class the program names.
         let packages: Vec<(String, Vec<u8>)> = database
@@ -273,13 +289,15 @@ impl NativeCommand {
             };
         };
 
-        let system = if cfg!(target_os = "macos") {
-            System::MacOs { sdk: self.system }
-        } else {
-            System::Musl { libraries: self.system }
+        let system = match self.system {
+            None => System::Browser { named: self.names },
+            Some(sdk) if cfg!(target_os = "macos") => System::MacOs { sdk },
+            Some(libraries) => System::Musl { libraries },
         };
         let object = self.executable.with_extension("o");
-        let written = if mago_native::web::serves(&program) {
+        let written = if self.browser {
+            mago_native::llvm::write_page_object(&program, &self.runtime.with_extension("bc"), &object)
+        } else if mago_native::web::serves(&program) {
             mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &object)
         } else {
             mago_native::llvm::write_object(&program, &object)
@@ -411,7 +429,10 @@ pub(crate) fn compile_into(
     let compile = NativeCommand {
         executable: executable.to_path_buf(),
         runtime,
-        system,
+        system: Some(system),
+        browser: false,
+        names: false,
+        sources: None,
         records: None,
         program: Some(program.to_string_lossy().into_owned()),
         tests: false,
@@ -488,6 +509,15 @@ impl Named {
             });
             self.bound.extend(bound);
         }
+        // A binding of a library class makes it.
+        let given = Node::Program(program).filter_map(|node| match node {
+            Node::Binding(binding) => match &binding.value {
+                BindingValue::Class(class) => Some(names.get(class).to_ascii_lowercase()),
+                _ => None,
+            },
+            _ => None,
+        });
+        self.made.extend(given);
         // What a class names after `:`, which the program compiles with it, its base class included.
         let heritage = Node::Program(program).filter_map(|node| match node {
             Node::Inheritance(inheritance) => Some(
@@ -741,7 +771,7 @@ impl Named {
 }
 
 /// Whether the program holds the project's file: each under `app/`, and in a test program each under `tests/`.
-fn is_compiled(file: &File, tests: bool) -> bool {
+pub(crate) fn is_compiled(file: &File, tests: bool) -> bool {
     file.name.starts_with(b"app/") || tests && file.name.starts_with(b"tests/")
 }
 
@@ -750,6 +780,9 @@ const SDK: &[u8] = b"/sharp/analysis/";
 
 /// The file of the class whose `main` a host's program runs.
 const HOST_PROGRAM: &[u8] = b"/Sharp/Analysis/HostProgram.sharp";
+
+/// The library's file of the page.
+const DOM: &[u8] = b"/Sharp/Browser/Dom.sharp";
 
 /// The class the type names.
 fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
@@ -761,7 +794,7 @@ fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
 
 /// Makes each file of the standard library whose class the program names a source file, so it compiles into the
 /// program as the app's own do.
-fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
+fn compile_library(database: &mut Database<'_>, tests: bool, host: bool, browser: bool) {
     let module = database
         .files()
         .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/sharp/module.sharp"))
@@ -796,13 +829,36 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
         .filter(|file| file.is_standard_library)
         .filter_map(|file| {
             let name = file.name.to_ascii_lowercase();
-            let (_, contents) = replaced.iter().find(|(path, _)| name.ends_with(path))?;
+            let page = if browser { front::PAGE.as_slice() } else { &[] };
+            let (_, contents) =
+                replaced.iter().chain(page).find(|(path, _)| name.ends_with(&path.to_ascii_lowercase()))?;
 
             Some((file.id, *contents))
         })
         .collect();
     for (id, contents) in own {
         database.update(id, Cow::Borrowed(contents));
+    }
+    // What only a page's program uses stands beside the library's file of the page.
+    let dom = database.files().find(|file| file.is_standard_library && file.name.ends_with(DOM));
+    if browser && let Some(dom) = dom {
+        let root = &dom.name[..dom.name.len() - DOM.len()];
+        let names: BTreeSet<Vec<u8>> = database.files().map(|file| file.name.to_ascii_lowercase()).collect();
+        let added: Vec<File> = front::PAGE
+            .iter()
+            .map(|(path, contents)| ([root, path].concat(), *contents))
+            .filter(|(name, _)| !names.contains(&name.to_ascii_lowercase()))
+            .map(|(name, contents)| {
+                let mut file = File::new(Cow::Owned(name), dom.file_type, None, Cow::Borrowed(contents));
+                file.is_standard_library = true;
+                file.folder_namespace.clone_from(&dom.folder_namespace);
+
+                file
+            })
+            .collect();
+        for file in added {
+            database.add(file);
+        }
     }
     // A host's file is plain PHP that may name any class of the analysis SDK.
     if host {
@@ -815,7 +871,9 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
         });
         named.called.extend(analysis);
     }
-    if database.files().any(|file| file.name.as_ref() == mago_native::web::ENTRY.as_bytes()) {
+    if browser {
+        named.called.extend(front::PAGE.iter().map(|(path, _)| class_of(&path.to_ascii_lowercase())));
+    } else if database.files().any(|file| file.name.as_ref() == mago_native::web::ENTRY.as_bytes()) {
         // The start of each request calls the first, which no code of the app writes. The app reads the body it made
         // without naming `Bytes`, and the response's cookies read a `Duration`.
         let requested: [&[u8]; 3] = [mago_native::web::FEATURE.as_bytes(), b"sharp\\bytes", b"sharp\\time\\duration"];
@@ -862,6 +920,14 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) {
     }
 }
 
+/// The class of a file of the library, from its path in lowercase.
+fn class_of(path: &[u8]) -> Vec<u8> {
+    let name = path.strip_prefix(b"/").unwrap_or(path);
+    let name = name.strip_suffix(b".sharp").unwrap_or(name);
+
+    name.iter().map(|&byte| if byte == b'/' { b'\\' } else { byte }).collect()
+}
+
 /// Each class the host's file declares, as the program makes it, and each method and `get` hook it declares.
 fn hosted_calls(file: &File) -> Vec<(Vec<u8>, Vec<u8>)> {
     let arena = LocalArena::new();
@@ -894,7 +960,7 @@ fn hosted_calls(file: &File) -> Vec<(Vec<u8>, Vec<u8>)> {
 }
 
 /// The full name of each class-like the file declares.
-fn declared_classes(file: &File) -> Vec<Vec<u8>> {
+pub(crate) fn declared_classes(file: &File) -> Vec<Vec<u8>> {
     let arena = LocalArena::new();
     let program = parse_file(&arena, file);
     let names = NameResolver::new(&arena).resolve(program);

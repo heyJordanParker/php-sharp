@@ -25,7 +25,22 @@ pub enum System {
     MacOs { sdk: PathBuf },
     /// musl, linked in whole, from the folder that holds its `libc.a` and start files.
     Musl { libraries: PathBuf },
+    /// Nothing: a browser's page gives a program what it imports. `named` says whether the program keeps the names of
+    /// its functions.
+    Browser { named: bool },
 }
+
+/// The functions a page calls in its program, where the program holds them.
+pub(crate) const EXPORTS: [&str; 8] = [
+    "sharp_main",
+    "sharp_event",
+    "sharp_answer",
+    "sharp_wake",
+    "sharp_reserve",
+    "sharp_saved",
+    "sharp_go",
+    "sharp_left",
+];
 
 /// A library only the programs that call its functions link, from its folder beside the runtime. Only a musl program
 /// links one.
@@ -69,7 +84,7 @@ impl Library {
 }
 
 /// Links `object` with the `runtime` archive and each of `libraries` into `executable`, for the processor type this
-/// build runs on.
+/// build runs on, or for a browser.
 ///
 /// # Errors
 ///
@@ -112,6 +127,23 @@ pub fn link(
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 .collect()
         }
+        System::Browser { named } => [
+            "wasm-ld",
+            "--no-entry",
+            "--gc-sections",
+            "--error-limit=0",
+            if *named { "--strip-debug" } else { "--strip-all" },
+            "-O2",
+            "-z",
+            "stack-size=262144",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(EXPORTS.map(|name| format!("--export-if-defined={name}")))
+        // A function of the runtime whose types differ from the call's traps as it is called.
+        .chain(["--fatal-warnings".to_owned(), "--allow-undefined-file=/dev/null".to_owned()])
+        .chain(["-o".to_owned(), text(executable), text(object), text(runtime)])
+        .collect(),
         System::Musl { libraries: musl } => ["ld.lld", "-static", "--gc-sections", "--eh-frame-hdr", "-o"]
             .into_iter()
             .map(str::to_owned)

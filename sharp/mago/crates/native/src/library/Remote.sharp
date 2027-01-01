@@ -1,0 +1,44 @@
+namespace Sharp.Browser;
+
+import Sharp.Encoding.Json;
+import Sharp.IOException;
+
+public static class Remote
+{
+    public static async T ask<T>(string method, string address, string body)
+    {
+        const answer = await Remote.sent(method, address, body);
+
+        return Json.parse<T>(answer == "" ? "null" : answer).unwrap();
+    }
+
+    public static async void tell(string method, string address, string body)
+    {
+        await Remote.sent(method, address, body);
+    }
+
+    private static async string sent(string method, string address, string body)
+    {
+        const path = method == "GET" ? address : address.split("?")[0];
+        const number = Dom.request(`${method} ${path}\n${method == "GET" ? "" : body}`);
+        while (!Dom.answered(number)) {
+            await Dom.pause();
+        }
+        const [status, text] = Remote.parts(Dom.answer(number));
+        if (!status.startsWith("2")) {
+            throw new IOException(`${method} ${path} answered ${status}: ${text}`);
+        }
+        if (method != "GET") {
+            Changes.count++;
+        }
+
+        return text;
+    }
+
+    private static [string, string] parts(string answer)
+    {
+        const at = answer.indexOf("\n") ?? answer.length();
+
+        return [answer.substring(0, at), at < answer.length() ? answer.substring(at + 1) : ""];
+    }
+}

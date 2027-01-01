@@ -1,0 +1,12 @@
+namespace Sharp.Browser;
+
+internal static class Dom
+{
+    internal static string read(string name) => "";
+
+    internal static float decimal(string name) => 0.0;
+
+    internal static void prevent() {}
+
+    internal static void stop() {}
+}

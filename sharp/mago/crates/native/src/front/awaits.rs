@@ -25,6 +25,14 @@ impl Front<'_, '_> {
 
         Ok(match gives {
             Some(kind) => self.narrowed(body, expression, kind, awaited),
+            // A generic method reads what a call of a `void` method gives as null.
+            None if self.concrete(self.checked.types().expression_type(expression), body.arguments)
+                == Some(Concrete::Void) =>
+            {
+                let none = Box::new(mir::Expression::Null(mir::Type::Mixed));
+
+                mir::Expression::Around(vec![mir::Statement::Evaluate(awaited)], none, Vec::new())
+            }
             None => awaited,
         })
     }

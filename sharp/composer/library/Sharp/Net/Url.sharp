@@ -59,6 +59,17 @@ public struct Url : string
     private static int? number(Map<string, int|string> parts, string name) =>
         parts.get(name) is int number ? number : null;
 
+    internal static Url ofPath(string path)
+    {
+        const [before, fragment] = Url.cut(path, "#");
+        const [name, query] = Url.cut(before, "?");
+
+        return new Url("", "", path: name, query: query, fragment: fragment);
+    }
+
+    private static [string, string?] cut(string text, string at) =>
+        text.indexOf(at) is int place ? [text.substring(0, place), text.substring(place + 1)] : [text, null];
+
     public Map<int|string, Any?> queryValues() => Query.values(this.query ?? "");
 
     public string toString()
@@ -68,6 +79,10 @@ public struct Url : string
         const port = this.port is int number ? `:${number}` : "";
         const query = this.query is string pairs ? "?" + pairs : "";
         const fragment = this.fragment is string anchor ? "#" + anchor : "";
+
+        if (this.host == "" && this.scheme == "") {
+            return `${this.path}${query}${fragment}`;
+        }
 
         return `${this.scheme}://${credentials}${this.host}${port}${this.path}${query}${fragment}`;
     }

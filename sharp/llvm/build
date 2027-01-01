@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds LLVM and lld's libraries, static, for X86 and AArch64, into sharp/build/<os>-<arch>-llvm/install, with
+# Builds LLVM and lld's libraries, static, for X86, AArch64 and WebAssembly, into sharp/build/<os>-<arch>-llvm/install, with
 # llvm-config, which names them to the build that links them. No library it builds needs one outside the platform's C and
 # C++ libraries. Each version of this file builds once for each platform, as a library of sharp/bin/build-mago does: a
 # run installs the package its name names from the prerelease of the same name, and builds from the pinned source release
@@ -71,8 +71,8 @@ cmake -S "$source/llvm" -B "$build/cmake" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$install" \
   -DLLVM_ENABLE_PROJECTS=lld \
-  "-DLLVM_TARGETS_TO_BUILD=X86;AArch64" \
-  "-DLLVM_DISTRIBUTION_COMPONENTS=llvm-libraries;llvm-headers;llvm-config;lldCommon;lldELF;lldMachO;lld-headers" \
+  "-DLLVM_TARGETS_TO_BUILD=X86;AArch64;WebAssembly" \
+  "-DLLVM_DISTRIBUTION_COMPONENTS=llvm-libraries;llvm-headers;llvm-config;lldCommon;lldELF;lldMachO;lldWasm;lld-headers" \
   -DLLVM_ENABLE_ZLIB=OFF \
   -DLLVM_ENABLE_ZSTD=OFF \
   -DLLVM_ENABLE_LIBXML2=OFF \

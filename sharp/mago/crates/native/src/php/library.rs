@@ -68,6 +68,13 @@ pub(crate) fn row_number(name: &[u8], arguments: usize) -> Option<(i64, u32)> {
     Some((place * 2 + i64::from(written != 0), written))
 }
 
+/// The name of the function that the number [`row_number`] gave runs.
+pub(crate) fn row_name(number: u64) -> &'static str {
+    let line = usize::try_from(number / 2).ok().and_then(|place| ROWS.lines().nth(place));
+
+    line.and_then(|line| line.split(' ').next()).unwrap_or_default()
+}
+
 /// The functions that give an object's properties by their names.
 const DUMPS: [&[u8]; 10] = [
     b"serialize",

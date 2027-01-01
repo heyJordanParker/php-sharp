@@ -4181,6 +4181,11 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         };
         let hint_index = match element {
             Some(element) => self.hint(element),
+            // A field that is never written again needs a type, which a parameter that takes an `Async` has none of.
+            None if parameter.is_promoted_property() && self.is_async_hint(hint) => {
+                let line = self.line(hint);
+                self.php_type(&PhpType::Mixed, line)
+            }
             None => self.parameter_hint(hint),
         };
         let service = service.and_then(|service| dropped_service(hint, service, self.types.codebase()));

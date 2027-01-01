@@ -35,6 +35,8 @@ pub mod native;
 mod outcome;
 pub mod outline;
 pub mod packages;
+#[cfg(feature = "native")]
+mod page;
 pub mod project;
 pub mod project_shape;
 pub mod publish;

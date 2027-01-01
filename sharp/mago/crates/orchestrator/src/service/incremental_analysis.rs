@@ -477,6 +477,12 @@ const REACH: &[u8] = b"reach";
 /// over the analysis named by the state's `use_findings`.
 const USE_FINDINGS: &[u8] = b"use-findings";
 
+/// Takes out of `codebase` what the standard library's codex says of the declarations of `scan`, a file of the library a
+/// native program compiles its own version of.
+fn replace_library_file(codebase: &mut CodebaseMetadata, scan: &CodebaseMetadata) {
+    codebase.remove_entries_by_keys(&scan.extract_owned_keys(scan));
+}
+
 /// The name of the tree of an analysis's tree that holds the files the cascade walk reaches from each file, over the
 /// analysis named by the state's `reached_files`.
 const REACHED_FILES: &[u8] = b"reached-files";
@@ -2762,6 +2768,9 @@ impl IncrementalAnalysisService {
     ) {
         let mut has_patch_in_scans = false;
         for (fid, codebase) in new_file_scans {
+            if self.database.get(fid).is_ok_and(|file| file.is_standard_library) {
+                replace_library_file(merged_codebase, codebase);
+            }
             merged_codebase.extend_ref(codebase);
             if !has_patch_in_scans && self.database.get(fid).is_ok_and(|f| f.file_type.is_patch()) {
                 has_patch_in_scans = true;
@@ -3420,6 +3429,9 @@ impl IncrementalAnalysisService {
                 let declared_keys = metadata.extract_owned_keys(&metadata);
                 let declared = declared_in(&metadata);
                 let bounds = named_in_bounds(&metadata);
+                if file.is_standard_library {
+                    replace_library_file(&mut merged_codebase, &metadata);
+                }
                 merged_codebase.extend(metadata);
                 (file.id, content_hash, declared_keys, named, declared, bounds)
             })

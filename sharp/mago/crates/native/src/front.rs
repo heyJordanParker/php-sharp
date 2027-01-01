@@ -128,6 +128,21 @@ pub const ENTITY_CODE: &[u8] = include_bytes!("library/EntityCode.sharp");
 /// sharp/runtime/web's request and response.
 pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFeature.sharp");
 
+/// The files of the standard library a page's program compiles in place of the library's own, each by the end of its
+/// path: views draw the page there, and print none.
+pub const PAGE: [(&[u8], &[u8]); 10] = [
+    (b"/Sharp/Browser/Dom.sharp", include_bytes!("library/Dom.sharp")),
+    (b"/Sharp/Browser/Changes.sharp", include_bytes!("library/Changes.sharp")),
+    (b"/Sharp/Browser/Loads.sharp", include_bytes!("library/Loads.sharp")),
+    (b"/Sharp/Browser/Load.sharp", include_bytes!("library/Load.sharp")),
+    (b"/Sharp/Browser/PageHost.sharp", include_bytes!("library/PageHost.sharp")),
+    (b"/Sharp/Browser/Remote.sharp", include_bytes!("library/Remote.sharp")),
+    (b"/Sharp/Net/RoutePath.sharp", include_bytes!("library/RoutePath.sharp")),
+    (b"/Sharp/Net/Routes.sharp", include_bytes!("library/Routes.sharp")),
+    (b"/Sharp/Text/Component.sharp", include_bytes!("library/Component.sharp")),
+    (b"/Sharp/Text/Html.sharp", include_bytes!("library/Html.sharp")),
+];
+
 mod any;
 mod assignable;
 mod attributes;
@@ -158,6 +173,9 @@ mod request;
 mod tasks;
 mod type_of;
 mod values;
+mod views;
+
+pub use views::view_facts;
 
 /// The class that matches a request's route.
 const ROUTES: &[u8] = b"sharp\\net\\routes";
@@ -581,6 +599,21 @@ fn function_of(kind: Type) -> Option<FunctionType> {
     FUNCTION_TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(number as usize).cloned()
 }
 
+/// Whether the type and the atomic are the same class without type arguments.
+fn same_class(found: &TUnion, other: &TAtomic) -> bool {
+    match (found.types.as_ref(), other) {
+        ([TAtomic::Object(TObject::Named(found))], TAtomic::Object(TObject::Named(other))) => {
+            found.name == other.name && found.type_parameters.is_none() && other.type_parameters.is_none()
+        }
+        _ => false,
+    }
+}
+
+/// The `Async` of what a call gives.
+fn async_of(gives: Concrete) -> Concrete {
+    Concrete::Async(Some(gives).filter(|gives| *gives != Concrete::Void).map(Box::new))
+}
+
 /// The type a declaration writes: a value, a class by its full name in lowercase with its type arguments, or a type
 /// parameter by its name.
 #[derive(Debug, Clone, PartialEq)]
@@ -635,7 +668,7 @@ impl Written {
             Written::Tuple(elements) => {
                 elements.iter().map(|element| element.with(arguments)).collect::<Option<_>>().map(Concrete::Tuple)
             }
-            Written::Async(Some(gives)) => Some(Concrete::Async(Some(Box::new(gives.with(arguments)?)))),
+            Written::Async(Some(gives)) => Some(async_of(gives.with(arguments)?)),
             Written::Async(None) => Some(Concrete::Async(None)),
             Written::Iterable(element) => Some(Concrete::Iterable(Box::new(element.with(arguments)?))),
             Written::Either(parts) => {
@@ -663,6 +696,8 @@ impl Written {
 /// A type with no type parameter left in it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Concrete {
+    /// The `void` a type parameter stands for, whose value is null.
+    Void,
     Value(Type),
     Object(Instance),
     List(Box<Concrete>),
@@ -693,6 +728,7 @@ impl Concrete {
 
     fn kind(&self) -> Type {
         match self {
+            Concrete::Void => Type::Mixed,
             Concrete::Value(kind) => *kind,
             Concrete::Object(_) | Concrete::Both(_) | Concrete::Either(_) => Type::Object,
             Concrete::List(element) => Type::List(element.slot().element()),
@@ -4953,6 +4989,22 @@ impl Body<'_> {
 }
 
 impl<'program, 'check> Front<'program, 'check> {
+    /// The front that reads the types of a file, and lowers none of it.
+    fn reading(checked: &'check CheckedProgram<'program>, codebase: &'check CodebaseMetadata) -> Self {
+        Self {
+            checked,
+            codebase,
+            used: RefCell::default(),
+            tests: false,
+            changing: HashSet::default(),
+            received: HashSet::default(),
+            effects: None,
+            any_items: Cell::default(),
+            plain: RefCell::default(),
+            late_self: RefCell::default(),
+        }
+    }
+
     fn unsupported(&self, offset: u32, construct: &'static str) -> Unsupported {
         Unsupported { file: String::from_utf8_lossy(&self.checked.file().name).into_owned(), offset, construct }
     }
@@ -5861,9 +5913,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 if let TAtomic::Object(TObject::Named(object)) = waited
                     && object.name.as_bytes().eq_ignore_ascii_case(ASYNC)
                     && let Some([gives]) = object.type_parameters.as_deref()
-                    && gives.types.as_ref() == std::slice::from_ref(given)
+                    && (gives.types.as_ref() == std::slice::from_ref(given) || same_class(gives, given))
                 {
-                    return Some(Concrete::Async(Some(Box::new(self.concrete(gives, arguments)?))));
+                    return Some(async_of(self.concrete(gives, arguments)?));
                 }
             }
         }
@@ -5871,11 +5923,11 @@ impl<'program, 'check> Front<'program, 'check> {
             && object.name.as_bytes().eq_ignore_ascii_case(ASYNC)
         {
             let gives = match object.type_parameters.as_deref().and_then(<[TUnion]>::first) {
-                Some(gives) if !gives.is_void() => Some(Box::new(self.concrete(gives, arguments)?)),
-                _ => None,
+                Some(gives) if !gives.is_void() => async_of(self.concrete(gives, arguments)?),
+                _ => Concrete::Async(None),
             };
 
-            return Some(Concrete::Async(gives));
+            return Some(gives);
         }
         if let Some(object) = found.get_single_named_object() {
             if object.name.as_bytes().eq_ignore_ascii_case(number::NUMBER) {
@@ -5962,6 +6014,16 @@ impl<'program, 'check> Front<'program, 'check> {
         let first = owners.next()??;
 
         owners.all(|other| other.as_ref() == Some(&first)).then_some(Concrete::Object(first))
+    }
+
+    /// Whether the condition is the `runs` of a view's `Markup`.
+    fn is_in_browser(&self, body: &Body<'_>, condition: &Expression<'_>) -> bool {
+        let Expression::Access(Access::Property(access)) = condition else {
+            return false;
+        };
+
+        matches!(&access.property, ClassLikeMemberSelector::Identifier(name) if name.value == b"runs")
+            && self.class_of(body, access.object).is_some_and(|instance| instance.class == b"sharp\\text\\markup")
     }
 
     /// The class the checker found `expression` to be an object of, or the enum it found it a case of.
@@ -8482,6 +8544,25 @@ impl<'program, 'check> Front<'program, 'check> {
 
                     vec![mir::Statement::Return(Some(called))]
                 }
+                MethodBody::Abstract(_)
+                    if self.checked.file().is_standard_library && owner == b"Dom" && method.name == b"pause" =>
+                {
+                    vec![mir::Statement::Evaluate(mir::Expression::Pause)]
+                }
+                // The methods of the page, which sharp/runtime has in the browser.
+                MethodBody::Abstract(_)
+                    if self.checked.file().is_standard_library
+                        && owner == b"Dom"
+                        && let Some(symbol) = builtins::page(method.name) =>
+                {
+                    let values = (0..parameters).map(|at| mir::Expression::Local(mir::Local(at))).collect();
+                    let called = mir::Expression::Runtime(symbol, returns.unwrap_or(Type::Bool), values);
+
+                    vec![match returns {
+                        Some(_) => mir::Statement::Return(Some(called)),
+                        None => mir::Statement::Evaluate(called),
+                    }]
+                }
                 MethodBody::Abstract(_) => match (self.imported(method.name_span), method.parameters) {
                     (Some(function), Some(parameters)) => {
                         vec![mir::Statement::Return(Some(self.import(&body, &function, parameters, code)?))]
@@ -9520,6 +9601,8 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             Statement::Try(r#try) => written.push(self.attempt(body, r#try)?),
             Statement::Noop(_) => {}
+            // What a page runs in the browser, which the server only checks.
+            Statement::If(r#if) if self.is_in_browser(body, r#if.condition) => {}
             Statement::If(r#if) => {
                 let IfBody::Statement(if_body) = &r#if.body else {
                     return self.refuse(statement, "This `if`");
@@ -11185,6 +11268,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 {
                     return Ok(value);
                 }
+                if let Some(value) = self.method_value(body, expression, access)? {
+                    return Ok(value);
+                }
                 if let Some(value) = self.built_constant(body, expression, access)? {
                     return Ok(value);
                 }
@@ -11912,6 +11998,18 @@ impl<'program, 'check> Front<'program, 'check> {
         let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = inner else {
             return self.refuse(expression, "An `is` of other than an `Any`");
         };
+        // The library awaits either of a `T|Async<T>`, so the value it asks to be an `Async` is one.
+        if kind == Type::Async
+            && self.checked.file().is_standard_library
+            && matches!(hint, Hint::Generic(generic) if generic.name.value == b"Async")
+            && let Some(variable) = variable
+        {
+            let held = body.declare(variable.value, kind);
+            let source = Box::new(self.expression(body, value)?);
+            let assigned = Box::new(mir::Expression::Assign(held, source));
+
+            return Ok(mir::Expression::Then(assigned, Box::new(mir::Expression::Bool(true))));
+        }
         // An `Iterable` made of a `List` or a `Map` is asked as the one it was made of, and any other is none of them.
         if kind == Type::Async && !self.may_be_null(body, value) {
             let origin = body.temporary(Type::Object);
@@ -11987,7 +12085,11 @@ impl<'program, 'check> Front<'program, 'check> {
             && let Some(Concrete::Object(instance)) = self.written(hint, &scope)?.with(body.arguments)
             && !body.tables.interfaces.contains_key(&instance.class)
         {
-            let classes = self.classes_of(body, hint, &instance.class)?;
+            // No class extends a generic one of the library here, so its objects are of the one specialization.
+            let classes = match self.info(body.tables, &instance).filter(|_| !instance.arguments.is_empty()) {
+                Some(info) if !inheritance::is_extended(&body.tables.templates, &instance.class) => vec![info.id],
+                _ => self.classes_of(body, hint, &instance.class)?,
+            };
             let held = body.temporary(kind);
             let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
             let read = || mir::Expression::Local(held);
@@ -14102,7 +14204,7 @@ impl<'program, 'check> Front<'program, 'check> {
             .inferred_type_arguments(expression)
             .unwrap_or_default()
             .iter()
-            .map(|found| self.concrete(found, body.arguments))
+            .map(|found| if found.is_void() { Some(Concrete::Void) } else { self.concrete(found, body.arguments) })
             .collect::<Option<Vec<_>>>();
         let type_argument = object.filter(|object| {
             matches!(object, Expression::ConstantAccess(name)
@@ -15103,6 +15205,62 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok(mir::Expression::Initialize(Box::new(allocated), class, values))
     }
 
+    /// `object.name` as a value, where the object has a method of the name: a function that holds the object and calls
+    /// it. None for another member.
+    fn method_value(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        access: &PropertyAccess<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let tables = body.tables;
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Ok(None);
+        };
+        let Some(instance) = self.class_of(body, access.object) else {
+            return Ok(None);
+        };
+        if self.info(tables, &instance).is_some_and(|class| class.fields.contains_key(name.value)) {
+            return Ok(None);
+        }
+        let Some((method, parameters, returns)) = self.accessor(tables, &instance, name.value) else {
+            return Ok(None);
+        };
+        let kind = self.type_of(body, expression)?;
+        if function_of(kind).is_none_or(|(taken, _)| taken != parameters) {
+            return self.refuse(expression, "A method value of another type than the method's");
+        }
+        let number = tables.number_function();
+        let value = self
+            .concrete(self.checked.types().expression_type(expression), body.arguments)
+            .and_then(|found| type_of::type_text(&tables.templates, &tables.interfaces, &found));
+        let class = tables.add_valued_class(b"lambda", vec![Type::Object], Some(number), value);
+        let local = |index| mir::Expression::Local(mir::Local(index));
+        let mut values = vec![mir::Expression::Field(Box::new(local(0)), class, 0)];
+        values.extend((1..=parameters.len()).map(local));
+        let called = method.call(values);
+        let statement = match returns {
+            Some(_) => mir::Statement::Return(Some(called)),
+            None => mir::Statement::Evaluate(called),
+        };
+        tables.write_function(
+            number,
+            mir::Function {
+                name: b"lambda".to_vec(),
+                parameters: parameters.len() + 1,
+                locals: std::iter::once(Type::Object).chain(parameters).collect(),
+                returns,
+                asynchronous: false,
+                yields: None,
+                body: vec![statement],
+            },
+        );
+        let object = self.expression(body, access.object)?;
+        let allocated = Box::new(mir::Expression::Allocate(class));
+
+        Ok(Some(mir::Expression::Initialize(allocated, class, vec![(0, object)])))
+    }
+
     /// `list.contains` as a value, which tests the `List` as it is when the value is made, or none for another member.
     fn contains_value(
         &self,
@@ -15532,7 +15690,8 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
         Concrete::Value(Type::Float) => return Some(b"f".to_vec()),
         Concrete::Value(Type::Bool) => return Some(b"b".to_vec()),
         Concrete::Value(Type::Text) => return Some(b"s".to_vec()),
-        Concrete::Value(_)
+        Concrete::Void
+        | Concrete::Value(_)
         | Concrete::Object(_)
         | Concrete::Function(..)
         | Concrete::Tuple(_)

@@ -11,8 +11,13 @@
 use self::elements::Attribute;
 use self::elements::attribute_kind;
 use self::elements::element;
+pub use self::page::Facts;
+pub use self::page::Handler;
+pub use self::page::Printed;
 
 mod elements;
+mod page;
+mod tidy;
 
 /// Whether the file named `name` is markup, a view that lowers to a PHP# class.
 #[inline]
@@ -88,11 +93,22 @@ impl Lowered {
     }
 }
 
+/// Lowers the markup of a file to the class the browser runs, which draws the page in place of printing it.
+///
+/// `facts` is what the compiler knows of each expression of the file, from the class [`lower`] gives.
+#[must_use]
+pub fn lower_page(source: &[u8], class_name: &str, namespace: Option<&str>, facts: &Facts) -> Vec<u8> {
+    let mut parser = Parser { source, position: 0, block_depth: 0, problems: Vec::new() };
+    let nodes = tidy::tidied(parser.nodes(&mut Vec::new()));
+
+    page::written(source, class_name, namespace, &nodes, facts)
+}
+
 /// Lowers the markup of a file named `class_name`, in `namespace`, to a PHP# class.
 #[must_use]
 pub fn lower(source: &[u8], class_name: &str, namespace: Option<&str>) -> Lowered {
     let mut parser = Parser { source, position: 0, block_depth: 0, problems: Vec::new() };
-    let nodes = parser.nodes(&mut Vec::new());
+    let nodes = tidy::tidied(parser.nodes(&mut Vec::new()));
     let mut emitter = Emitter {
         source,
         text: Vec::new(),
@@ -113,8 +129,10 @@ type Range = (usize, usize);
 /// A part of the markup.
 #[derive(Debug)]
 enum Node {
-    /// Text that prints as it is.
-    Text(Range),
+    /// Text that prints as it is, and the offset it starts at.
+    Text(usize, Vec<u8>),
+    /// A comment of HTML or a doctype, which prints as it is and shows nothing.
+    Hidden(Range),
     /// `@expr`, the expression.
     Expression(Range),
     /// `@if`, with each of its conditions and the block each one chooses, then the block of the `else`.
@@ -123,20 +141,35 @@ enum Node {
     For { at: usize, header: Range, body: Vec<Node> },
     /// `@match`, with its subject and each arm's pattern and block.
     Match { at: usize, subject: Range, arms: Vec<(Range, Vec<Node>)> },
+    /// `@await`, which shows its block once what it waits for is there.
+    Await(Await),
     /// A tag, an HTML element or, when its name starts with a capital letter, a component.
     Element(Element),
     /// The `@code { }` block, its members.
     Code(Range),
     /// `@import Name.Space;`, the name it imports.
     Import(Range),
+    /// `@rendermode`, and the mode it names.
+    RenderMode(Range),
     /// A mistake in the structure, at the place of `at`.
     Problem { at: usize, message: String },
 }
 
 #[derive(Debug)]
+struct Await {
+    at: usize,
+    /// The name the block reads the value by, and whether the page may write it.
+    name: Option<(Range, bool)>,
+    value: Range,
+    body: Vec<Node>,
+    loading: Option<Vec<Node>>,
+    catch: Option<Vec<Node>>,
+}
+
+#[derive(Debug)]
 struct Element {
     at: usize,
-    name: Range,
+    name: String,
     attributes: Vec<Attr>,
     children: Vec<Node>,
 }
@@ -213,17 +246,21 @@ impl Parser<'_> {
             };
 
             if text_start < before {
-                nodes.push(Node::Text((text_start, before)));
+                nodes.push(self.text(text_start, before));
             }
             nodes.extend(found);
             text_start = self.position;
         }
 
         if text_start < self.position {
-            nodes.push(Node::Text((text_start, self.position)));
+            nodes.push(self.text(text_start, self.position));
         }
 
         nodes
+    }
+
+    fn text(&self, start: usize, end: usize) -> Node {
+        Node::Text(start, self.source[start..end].to_vec())
     }
 
     fn closes_open_element(&self, open: &[Vec<u8>]) -> bool {
@@ -256,7 +293,7 @@ impl Parser<'_> {
 
         if self.peek(1) == Some(b'@') {
             self.position += 2;
-            return Some(vec![Node::Text((at, at + 1))]);
+            return Some(vec![self.text(at, at + 1)]);
         }
 
         if self.peek(1) == Some(b'*') {
@@ -288,7 +325,14 @@ impl Parser<'_> {
             b"if" => self.if_block(at, word_end, open).map(|node| vec![node]),
             b"for" => self.for_block(at, word_end, open).map(|node| vec![node]),
             b"match" => self.match_block(at, word_end, open).map(|node| vec![node]),
+            b"await" => self.await_block(at, word_end, open).map(|node| vec![node]),
             b"code" => self.code_block(at, word_end).map(|node| vec![node]),
+            b"rendermode" => {
+                let end = find(self.source, word_end, b"\n").unwrap_or(self.source.len());
+                self.position = end;
+
+                Some(vec![Node::RenderMode((at, end))])
+            }
             b"import" => {
                 let end = find(self.source, word_end, b";")?;
                 self.position = end + 1;
@@ -516,6 +560,53 @@ impl Parser<'_> {
         Some(Node::Match { at, subject, arms })
     }
 
+    fn await_block(&mut self, at: usize, word_end: usize, open: &mut Vec<Vec<u8>>) -> Option<Node> {
+        self.position = word_end;
+        let (start, end) = self.parenthesized(at, "await")?;
+        let (name, value) = self.named_value(start, end);
+        let body = self.block(at, "await", open)?;
+        let mut node = Await { at, name, value, body, loading: None, catch: None };
+        loop {
+            let after = self.position;
+            self.skip_whitespace();
+            let start = self.position;
+            let word = &self.source[start..self.name_end(start)];
+            let (word, held) = match word {
+                b"loading" if node.loading.is_none() => ("loading", &mut node.loading),
+                b"catch" if node.catch.is_none() => ("catch", &mut node.catch),
+                _ => {
+                    self.position = after;
+                    break;
+                }
+            };
+            self.position += word.len();
+            *held = Some(self.block(at, word, open)?);
+        }
+
+        Some(Node::Await(node))
+    }
+
+    /// The name of `const name = value` and whether it is `let`, then the value, which may stand alone.
+    fn named_value(&self, start: usize, end: usize) -> (Option<(Range, bool)>, Range) {
+        let blank =
+            |from: usize| from + self.source[from..end].iter().take_while(|byte| byte.is_ascii_whitespace()).count();
+        let first = blank(start);
+        let word = self.name_end(first).min(end);
+        let writes = match &self.source[first..word] {
+            b"const" => false,
+            b"let" => true,
+            _ => return (None, (first, end)),
+        };
+        let name = blank(word);
+        let after = self.name_end(name).min(end);
+        let equals = blank(after);
+        if after == name || self.source.get(equals) != Some(&b'=') {
+            return (None, (first, end));
+        }
+
+        (Some(((name, after), writes)), (blank(equals + 1), end))
+    }
+
     fn code_block(&mut self, at: usize, word_end: usize) -> Option<Node> {
         self.position = word_end;
         self.skip_whitespace();
@@ -541,12 +632,12 @@ impl Parser<'_> {
         if self.starts_with(b"<!--") {
             let end = find(self.source, at + 4, b"-->").map_or(self.source.len(), |end| end + 3);
             self.position = end;
-            return Some(vec![Node::Text((at, end))]);
+            return Some(vec![Node::Hidden((at, end))]);
         }
         if self.peek(1) == Some(b'!') {
             let end = find(self.source, at, b">").map_or(self.source.len(), |end| end + 1);
             self.position = end;
-            return Some(vec![Node::Text((at, end))]);
+            return Some(vec![Node::Hidden((at, end))]);
         }
 
         let name_start = at + 1;
@@ -582,10 +673,9 @@ impl Parser<'_> {
             }
         }
 
-        let name = (name_start, name_end);
         let written = self.source[name_start..name_end].to_vec();
         let shown = String::from_utf8_lossy(&written).into_owned();
-        let mut element = Element { at, name, attributes, children: Vec::new() };
+        let mut element = Element { at, name: shown.clone(), attributes, children: Vec::new() };
 
         if !closed {
             self.problems.push((at, format!("The tag `<{shown}` is never closed by a `>`.")));
@@ -600,7 +690,7 @@ impl Parser<'_> {
         open.push(written.clone());
         if !component && (written == b"script" || written == b"style") {
             let end = find_closing(self.source, self.position, &written).unwrap_or(self.source.len());
-            element.children.push(Node::Text((self.position, end)));
+            element.children.push(self.text(self.position, end));
             self.position = end;
         } else {
             element.children = self.nodes(open);
@@ -884,7 +974,8 @@ impl Emitter<'_> {
 
     fn node(&mut self, node: &Node, builder: &str) {
         match node {
-            Node::Text((start, end)) => {
+            Node::Text(at, text) => self.literal(*at, text),
+            Node::Hidden((start, end)) => {
                 let text = self.source[*start..*end].to_vec();
                 self.literal(*start, &text);
             }
@@ -936,14 +1027,68 @@ impl Emitter<'_> {
                 }
                 self.scaffold(*at, "        }\n");
             }
+            Node::Await(waited) => self.awaited(waited, builder),
             Node::Element(element) => self.element(element, builder),
+            Node::RenderMode((at, _)) => {
+                self.flush(builder);
+                self.scaffold(*at, &format!("        {builder}.inBrowser();\n"));
+            }
             Node::Code(_) | Node::Import(_) => {}
             Node::Problem { at, message } => self.error(*at, message.clone()),
         }
     }
 
+    /// Writes the block as what it gives once the value is there, which the response waits for.
+    fn awaited(&mut self, waited: &Await, builder: &str) {
+        let at = waited.at;
+        self.flush(builder);
+        if let Some(loading) = &waited.loading {
+            self.scaffold(at, &format!("        if ({builder}.runs) {{\n"));
+            self.nodes(loading, builder);
+            self.flush(builder);
+            self.scaffold(at, "        }\n");
+        }
+        self.builders += 1;
+        let (load, held) = (format!("load{}", self.builders), format!("loaded{}", self.builders));
+        let catches = waited.catch.is_some();
+        self.scaffold(
+            at,
+            &format!("        const {load} = async () => {{\n            const {held} = new Markup();\n"),
+        );
+        if catches {
+            self.scaffold(at, "            try {\n");
+        }
+        if let Some(((start, end), writes)) = waited.name {
+            self.scaffold(at, if writes { "            let " } else { "            const " });
+            self.copy(start, end);
+            self.scaffold(at, " = await (");
+            self.copy(waited.value.0, waited.value.1);
+            self.scaffold(at, &format!(");\n            {held}.answer("));
+            self.copy(start, end);
+            self.scaffold(at, ");\n");
+        } else {
+            self.scaffold(at, "            await (");
+            self.copy(waited.value.0, waited.value.1);
+            self.scaffold(at, &format!(");\n            {held}.answer(null);\n"));
+        }
+        self.nodes(&waited.body, &held);
+        self.flush(&held);
+        self.scaffold(at, &format!("\n            return await {held}.loaded();\n"));
+        if let Some(catch) = &waited.catch {
+            let failed = format!("failed{}", self.builders);
+            self.scaffold(
+                at,
+                &format!("            }} catch (Throwable {failed}Cause) {{\n            const {failed} = new Markup();\n            {failed}.failed();\n"),
+            );
+            self.nodes(catch, &failed);
+            self.flush(&failed);
+            self.scaffold(at, &format!("\n            return await {failed}.loaded();\n            }}\n"));
+        }
+        self.scaffold(at, &format!("        }};\n        {builder}.load({load}());\n"));
+    }
+
     fn element(&mut self, element: &Element, builder: &str) {
-        let name = String::from_utf8_lossy(&self.source[element.name.0..element.name.1]).into_owned();
+        let name = element.name.clone();
 
         if name.chars().next().is_some_and(|first| first.is_ascii_uppercase()) {
             self.component(element, &name, builder);
@@ -974,8 +1119,8 @@ impl Emitter<'_> {
         let name = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
         let at = attribute.name.0;
 
-        if name.starts_with("@on") {
-            self.error(at, EVENT_HANDLER.into());
+        if name.starts_with('@') {
+            self.directive(&name, attribute, builder);
             return;
         }
 
@@ -1026,8 +1171,85 @@ impl Emitter<'_> {
         }
     }
 
+    /// An attribute that starts with `@`, which says what the page does with the element in the browser. The server
+    /// checks what it holds and prints none of it, but for the value a field is bound to.
+    fn directive(&mut self, name: &str, attribute: &Attr, builder: &str) {
+        let at = attribute.name.0;
+        let Value::Expression((start, end)) = attribute.value else {
+            self.error(at, format!("`{name}` takes an expression: write `{name}=@this.…`."));
+            return;
+        };
+        let call = match name {
+            "@key" => "key",
+            "@bind" => {
+                self.flush(builder);
+                self.scaffold(at, &format!("        {builder}.bound("));
+                self.copy(start, end);
+                self.scaffold(end, ");\n");
+
+                return;
+            }
+            _ if let Some(check) = elements::event_check(name) => {
+                if self.takes_event((start, end)) {
+                    check
+                } else {
+                    "onAny"
+                }
+            }
+            _ => {
+                self.error(
+                    at,
+                    format!("`{name}` is no directive: write `@key`, `@bind`, or an event of HTML, as `@onclick`."),
+                );
+
+                return;
+            }
+        };
+        self.scaffold(at, &format!("        if ({builder}.runs) {{\n            {builder}.{call}("));
+        self.copy(start, end);
+        self.scaffold(end, ");\n        }\n");
+    }
+
+    /// Whether the function takes the event, as it is written in the tag or in the `@code` block.
+    fn takes_event(&self, (start, end): Range) -> bool {
+        let value = self.source[start..end].trim_ascii();
+        let value = value.strip_prefix(b"async").map_or(value, <[u8]>::trim_ascii_start);
+        if value.starts_with(b"(") {
+            return !value[1..].trim_ascii_start().starts_with(b")");
+        }
+        if find(value, 0, b"=>").is_some() {
+            return true;
+        }
+        let Some(name) = value.strip_prefix(b"this.") else {
+            return false;
+        };
+        let mut from = 0;
+        while let Some(at) = find(self.source, from, name) {
+            from = at + name.len();
+            let after = self.source[from..].trim_ascii_start();
+            let before = self.source[..at].trim_ascii_end();
+            if at + name.len() != end && before.len() < at && before.last() != Some(&b'.') {
+                if let Some(taken) = after.strip_prefix(b"(") {
+                    return !taken.trim_ascii_start().starts_with(b")");
+                }
+                // A property that holds a function, whose type ends in what it takes.
+                if let Some(held) = before.strip_suffix(b">") {
+                    return !held.trim_ascii_end().ends_with(b"()");
+                }
+            }
+        }
+
+        false
+    }
+
     fn component(&mut self, element: &Element, name: &str, builder: &str) {
         self.flush(builder);
+        for attribute in &element.attributes {
+            let directive = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
+            if directive.starts_with('@') {
+                self.directive(&directive, attribute, builder);
+            }
+        }
 
         let content = if element.children.is_empty() {
             None
@@ -1044,8 +1266,7 @@ impl Emitter<'_> {
         let mut first = true;
         for attribute in &element.attributes {
             let argument = String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
-            if argument.starts_with("@on") {
-                self.error(attribute.name.0, EVENT_HANDLER.into());
+            if argument.starts_with('@') {
                 continue;
             }
             if !first {
@@ -1071,8 +1292,6 @@ impl Emitter<'_> {
         self.scaffold(element.at, "));\n");
     }
 }
-
-const EVENT_HANDLER: &str = "an event handler runs in the browser, which PHP# does not compile for yet (#2472)";
 
 fn capitalized(name: &str) -> String {
     let mut characters = name.chars();

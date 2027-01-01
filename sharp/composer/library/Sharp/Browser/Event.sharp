@@ -1,0 +1,20 @@
+namespace Sharp.Browser;
+
+public class Event
+{
+    internal Event() {}
+
+    public string value => Dom.read("target.value");
+
+    public bool checked => Dom.read("target.checked") == "true";
+
+    public void preventDefault()
+    {
+        Dom.prevent();
+    }
+
+    public void stopPropagation()
+    {
+        Dom.stop();
+    }
+}

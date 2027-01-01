@@ -1,14 +1,27 @@
 namespace Sharp.Text;
 
+import Sharp.Async;
+import Sharp.Browser.Event;
+import Sharp.Browser.KeyboardEvent;
+import Sharp.Browser.MouseEvent;
+import Sharp.Encoding.Json;
+import Sharp.Internal.Encoded;
 import Sharp.Net.Url;
 
 public final class Markup
 {
     private string page = "";
+    private List<LoadingHtml> loading = [];
+    private List<string> answers = [];
+    private bool browser = false;
 
     public void text(string|int|float|Html value)
     {
-        this.page += value is Html html ? html.markup : Html.escape(value is string text ? text : `${value}`);
+        if (value is Html html) {
+            this.html(html);
+        } else {
+            this.page += Html.escape(value is string text ? text : `${value}`);
+        }
     }
 
     public void attribute(Html name, string|int|float value)
@@ -30,8 +43,65 @@ public final class Markup
 
     public void component(Component view)
     {
-        this.page += view.render().markup;
+        this.html(view.render());
     }
 
-    public Html build() => new Html(this.page);
+    public bool runs => false;
+
+    public void onAny<TResult>(Function<TResult()> handler) {}
+
+    public void on<TResult>(Function<TResult(Event)> handler) {}
+
+    public void onMouse<TResult>(Function<TResult(MouseEvent)> handler) {}
+
+    public void onKey<TResult>(Function<TResult(KeyboardEvent)> handler) {}
+
+    public void onSubmit<TForm : Object, TResult>(Function<TResult(TForm)> handler) {}
+
+    public void key(string|int value) {}
+
+    public void bound(string|int|bool value)
+    {
+        if (value is bool checked) {
+            this.flag(Html.raw("checked"), checked);
+        } else {
+            this.attribute(Html.raw("value"), value is string text ? text : `${value}`);
+        }
+    }
+
+    public void inBrowser()
+    {
+        this.browser = true;
+    }
+
+    public void answer([Encoded] Any? value)
+    {
+        this.answers.add(Json.encode(value));
+    }
+
+    public void failed()
+    {
+        this.answers.add("!");
+    }
+
+    public void load(Async<Html> html)
+    {
+        this.loading.add(new LoadingHtml(this.page.length(), html));
+    }
+
+    public Html build() => new Html(this.page, this.loading, this.answers, this.browser);
+
+    public async Html loaded() => await this.build().loaded();
+
+    private void html(Html html)
+    {
+        if (html.loading.isNotEmpty()) {
+            const start = this.page.length();
+            for (const each of html.loading) {
+                this.loading.add(new LoadingHtml(start + each.at, each.html));
+            }
+        }
+        this.page += html.markup;
+        this.browser = this.browser || html.runs;
+    }
 }

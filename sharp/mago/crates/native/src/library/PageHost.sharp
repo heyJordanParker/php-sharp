@@ -1,0 +1,47 @@
+namespace Sharp.Browser;
+
+import Sharp.Async;
+import Sharp.Text.Component;
+
+public static class PageHost
+{
+    private static string shown { get; set; } = "";
+
+    private static bool found { get; set; } = false;
+
+    public static void start(Function<void(string)> find)
+    {
+        Dom.show(() => PageHost.draw(find), true);
+    }
+
+    public static void open(Async<Component> coming)
+    {
+        PageHost.found = true;
+        Dom.start(PageHost.opened(PageHost.shown, coming));
+    }
+
+    private static void draw(Function<void(string)> find)
+    {
+        const address = Dom.address();
+        if (address != PageHost.shown) {
+            PageHost.shown = address;
+            PageHost.found = false;
+            find(address);
+            if (!PageHost.found) {
+                Dom.keepPage(null);
+                Dom.leave();
+            }
+        }
+        if (Dom.page() is Component page) {
+            page.draw();
+        }
+    }
+
+    private static async void opened(string address, Async<Component> coming)
+    {
+        const page = await coming;
+        if (PageHost.shown == address) {
+            Dom.keepPage(page);
+        }
+    }
+}

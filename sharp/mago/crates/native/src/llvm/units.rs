@@ -19,6 +19,7 @@ use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::FileType;
 use mago_hash::HashMap;
 
+use super::Platform;
 use super::machine;
 use super::trace;
 
@@ -74,7 +75,7 @@ unsafe extern "C" fn start(user: *mut c_void, index: usize, bytes: *const c_char
 
 /// Optimizes the unit, and writes its object.
 fn compile(bitcode: &[u8]) -> Result<Written, String> {
-    let (_, machine) = machine()?;
+    let (_, machine) = machine(Platform::Native)?;
     let context = Context::create();
     let buffer = MemoryBuffer::create_from_memory_range(bitcode, "unit");
     let module = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|message| message.to_string())?;
@@ -122,7 +123,7 @@ pub(super) fn write(module: Module<'_>, listed: &HashMap<String, trace::Listed>,
             .collect()
     })?;
 
-    let (triple, machine) = machine()?;
+    let (triple, machine) = machine(Platform::Native)?;
     let context = Context::create();
     let table = context.create_module("trace");
     table.set_triple(&triple);

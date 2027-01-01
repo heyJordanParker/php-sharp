@@ -79,6 +79,7 @@ mod facts;
 mod goto;
 mod keys;
 mod layouts;
+mod page;
 mod parse;
 mod trace;
 mod units;
@@ -115,7 +116,7 @@ const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a nega
 ///
 /// Returns LLVM's message when it refuses the module or can't write the file.
 pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
-    write(program, None, object)
+    write(program, Kind::Console, object)
 }
 
 /// Writes the object of a web program, which serves with `settings`, the bytes of its `server.json`.
@@ -124,15 +125,57 @@ pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
 ///
 /// As [`write_object`].
 pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Result<(), String> {
-    write(program, Some(settings), object)
+    write(program, Kind::Web(settings), object)
 }
 
-/// The machine the executable runs on, and its target triple.
+/// Writes the object of the part of a web app that runs in the browser, whose exported `sharp_main` starts it. It holds
+/// what the app uses of the runtime, whose bitcode `runtime` is.
+///
+/// # Errors
+///
+/// As [`write_object`].
+pub fn write_page_object(program: &Program, runtime: &Path, object: &Path) -> Result<(), String> {
+    write(program, Kind::Page(runtime), object)
+}
+
+/// What a program is, which says how it starts and where it runs.
+#[derive(Clone, Copy)]
+enum Kind<'settings> {
+    Console,
+    /// A server, with the bytes of its `server.json`.
+    Web(&'settings [u8]),
+    /// WebAssembly in a browser, with the runtime's bitcode.
+    Page(&'settings Path),
+}
+
+impl<'settings> Kind<'settings> {
+    fn platform(self) -> Platform {
+        if matches!(self, Self::Page(_)) { Platform::Browser } else { Platform::Native }
+    }
+
+    fn settings(self) -> Option<&'settings [u8]> {
+        if let Self::Web(settings) = self { Some(settings) } else { None }
+    }
+}
+
+/// Where code runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Platform {
+    /// The processor and system this build runs on.
+    Native,
+    /// WebAssembly, whose addresses have 32 bits.
+    Browser,
+}
+
 /// Sets LLVM's own options once, before any code is written.
 static OPTIONS: std::sync::Once = std::sync::Once::new();
 
-fn machine() -> Result<(TargetTriple, TargetMachine), String> {
-    Target::initialize_native(&InitializationConfig::default())?;
+/// The machine the executable runs on, and its target triple.
+fn machine(platform: Platform) -> Result<(TargetTriple, TargetMachine), String> {
+    match platform {
+        Platform::Native => Target::initialize_native(&InitializationConfig::default())?,
+        Platform::Browser => Target::initialize_webassembly(&InitializationConfig::default()),
+    }
     OPTIONS.call_once(|| {
         let options = [c"sharp", c"-enable-tail-merge=false", c"-enable-misched=false", c"-enable-post-misched=false"]
             .map(CStr::as_ptr);
@@ -140,7 +183,9 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
         unsafe { LLVMParseCommandLineOptions(4, options.as_ptr(), std::ptr::null()) };
     });
     // The executable runs on this macOS and each later one, or on any Linux, as musl is linked in whole.
-    let triple = if cfg!(target_os = "macos") {
+    let triple = if platform == Platform::Browser {
+        TargetTriple::create("wasm32-unknown-unknown")
+    } else if cfg!(target_os = "macos") {
         let architecture = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
 
         TargetTriple::create(&format!("{architecture}-apple-macosx{MACOS}.0"))
@@ -149,24 +194,32 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     };
     let target = Target::from_triple(&triple).map_err(|message| message.to_string())?;
     let level = OptimizationLevel::Default;
+    let (features, placed) = match platform {
+        Platform::Native => ("", RelocMode::PIC),
+        Platform::Browser => (page::FEATURES, RelocMode::Static),
+    };
     let machine = target
-        .create_target_machine(&triple, "generic", "", level, RelocMode::PIC, CodeModel::Default)
+        .create_target_machine(&triple, "generic", features, level, placed, CodeModel::Default)
         .ok_or_else(|| format!("LLVM has no target machine for {triple}."))?;
 
     Ok((triple, machine))
 }
 
-fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<(), String> {
-    let (triple, machine) = machine()?;
+fn write(program: &Program, kind: Kind<'_>, object: &Path) -> Result<(), String> {
+    let (triple, machine) = machine(kind.platform())?;
     let context = Context::create();
     let module = context.create_module("program");
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
-    let traces = emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
+    let traces = emit(&context, &module, program, kind).map_err(|failure| failure.0)?;
 
     // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
     if cfg!(debug_assertions) {
         module.verify().map_err(|message| message.to_string())?;
+    }
+
+    if let Kind::Page(runtime) = kind {
+        return page::write(&context, &module, &machine, runtime, object);
     }
 
     units::write(module, &traces.into_listed(), object)
@@ -326,8 +379,9 @@ fn emit<'context>(
     context: &'context Context,
     module: &Module<'context>,
     program: &Program,
-    settings: Option<&[u8]>,
+    kind: Kind<'_>,
 ) -> Result<trace::Traces<'context>, Failure> {
+    let settings = kind.settings();
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
@@ -356,8 +410,11 @@ fn emit<'context>(
         module.add_function(name, nothing.fn_type(&[pointer.into(), integer.into(), value], false), None)
     });
     // A web program counts what it holds against its heap-hard-limit.
-    let (calloc, free) =
-        if settings.is_some() { ("sharp_budget_calloc", "sharp_budget_free") } else { ("calloc", "free") };
+    let (calloc, free) = match kind {
+        Kind::Console => ("calloc", "free"),
+        Kind::Web(_) => ("sharp_budget_calloc", "sharp_budget_free"),
+        Kind::Page(_) => ("sharp_allocate", "sharp_free"),
+    };
     let slots = |name| module.add_function(name, nothing.fn_type(&[pointer.into()], false), None);
     let runtime = Runtime {
         statics_read: slots("sharp_statics_read"),
@@ -929,10 +986,18 @@ fn emit<'context>(
 
     let status = context.i32_type();
     let pointer = context.ptr_type(AddressSpace::default());
-    let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
+    // A page's program is started by the page, with no arguments and no exit code.
+    let page = matches!(kind, Kind::Page(_));
+    let main = if page {
+        module.add_function("sharp_main", nothing.fn_type(&[], false), None)
+    } else {
+        module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None)
+    };
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(main, "entry"));
-    keep_arguments(context, module, &builder, main)?;
+    if !page {
+        keep_arguments(context, module, &builder, main)?;
+    }
     if let Some(declare) = names_declared {
         builder.build_call(declare, &[], "")?;
     }
@@ -967,6 +1032,12 @@ fn emit<'context>(
         builder.build_call(runtime.uncaught, &[thrown.into()], "")?;
         builder.build_unreachable()?;
         builder.position_at_end(fine);
+    }
+    if page {
+        builder.build_return(None)?;
+        traces.finish();
+
+        return Ok(traces);
     }
     builder.build_call(runtime.shutdown, &[], "")?;
     let code = match code {
@@ -1195,8 +1266,8 @@ fn literal_object<'context>(
     let object = layouts::string(context).const_named_struct(&[
         integer.const_int(1 << 62, false).into(),
         table.into(),
-        bytes.into_pointer_value().into(),
         length.into_int_value().into(),
+        bytes.into_pointer_value().into(),
         pointer.const_null().into(),
         // The hash, which the runtime writes once a `Map` asks for it.
         integer.const_zero().into(),
@@ -2570,9 +2641,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
         let layout = layouts::string(self.context);
-        let start = self.builder.build_struct_gep(layout, object, 2, "")?;
+        let start = self.builder.build_struct_gep(layout, object, 3, "")?;
         let start = self.builder.build_load(pointer, start, "")?;
-        let length = self.builder.build_struct_gep(layout, object, 3, "")?;
+        let length = self.builder.build_struct_gep(layout, object, 2, "")?;
         let length = self.builder.build_load(integer, length, "")?;
 
         Ok([start.into(), length.into()])
@@ -2703,9 +2774,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
         let layout = layouts::list(self.context);
-        let start = self.builder.build_struct_gep(layout, object, 2, "")?;
+        let start = self.builder.build_struct_gep(layout, object, 3, "")?;
         let start = self.builder.build_load(pointer, start, "")?.into_pointer_value();
-        let length = self.builder.build_struct_gep(layout, object, 3, "")?;
+        let length = self.builder.build_struct_gep(layout, object, 2, "")?;
         let length = self.builder.build_load(integer, length, "")?.into_int_value();
 
         Ok((start, length))
@@ -4455,6 +4526,24 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let number = u64::try_from(*number).map_err(|_| Failure::new("a row's number is below zero"))?;
         let mark = self.kept.len();
         let values = self.values(arguments)?;
+        // The browser's runtime has the functions of the table one by one, and a page holds those it calls.
+        if self.module.get_triple().as_str().to_bytes().starts_with(b"wasm32") {
+            let name = crate::php::library::row_name(number);
+            let kind = value_type(self.context, Type::Mixed);
+            let taken: Vec<BasicMetadataTypeEnum<'context>> =
+                values.iter().map(|value| value.get_type().into()).collect();
+            let symbol = format!("sharp_php_{name}_{}", values.len());
+            let function = self
+                .module
+                .get_function(&symbol)
+                .unwrap_or_else(|| self.module.add_function(&symbol, kind.fn_type(&taken, false), None));
+            self.kept.truncate(mark);
+            let passed: Vec<BasicMetadataValueEnum<'context>> = values.into_iter().map(Into::into).collect();
+            let result = self.called(function, &passed)?;
+            self.crossed()?;
+
+            return Ok(result);
+        }
         self.kept.truncate(mark);
         let (held, count) = self.held(values)?;
         // The classes are texts of the program, which nothing releases.

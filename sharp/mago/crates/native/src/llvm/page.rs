@@ -1,0 +1,165 @@
+//! Writes the program of a page: one module of the app's code and the runtime's, which is optimized as a whole, so the
+//! browser loads what the page uses and no more, and a call into the runtime costs what a call in it does.
+
+use std::path::Path;
+
+use inkwell::attributes::Attribute;
+use inkwell::attributes::AttributeLoc;
+use inkwell::builder::Builder;
+use inkwell::builder::BuilderError;
+use inkwell::context::Context;
+use inkwell::memory_buffer::MemoryBuffer;
+use inkwell::module::Linkage;
+use inkwell::module::Module;
+use inkwell::passes::PassBuilderOptions;
+use inkwell::targets::FileType;
+use inkwell::targets::TargetMachine;
+use inkwell::types::BasicMetadataTypeEnum;
+use inkwell::types::BasicTypeEnum;
+use inkwell::types::IntType;
+use inkwell::values::BasicMetadataValueEnum;
+use inkwell::values::BasicValueEnum;
+use inkwell::values::IntValue;
+
+use crate::link::EXPORTS;
+
+/// What the processor of every browser that runs the page has: what Rust's own target names, and vectors.
+pub(super) const FEATURES: &str = "+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,\
+    +nontrapping-fptoint,+reference-types,+sign-ext,+simd128";
+
+/// Gives each call of the runtime the types its function has, through a function in between where the two differ. A
+/// count is a word of 64 bits in compiled code and of 32 in WebAssembly, and C gives a result of two words in registers on
+/// a processor and through an address in WebAssembly.
+fn fit_calls<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    runtime: &Module<'context>,
+) -> Result<(), String> {
+    let declared: Vec<_> = module.get_functions().filter(|function| function.count_basic_blocks() == 0).collect();
+    for called in declared {
+        let name = called.get_name().to_string_lossy().into_owned();
+        let Some(defined) = runtime.get_function(&name) else {
+            continue;
+        };
+        let (wanted, held) = (called.get_type(), defined.get_type());
+        if wanted == held {
+            continue;
+        }
+        let differs = || format!("the program calls {name} as {wanted}, and the runtime has {held}");
+        let (given, taken) = (wanted.get_return_type(), held.get_return_type());
+        // The address the result is written at comes before the values.
+        let through = given.is_some_and(BasicTypeEnum::is_struct_type) && taken.is_none();
+        let parameters = &held.get_param_types()[usize::from(through)..];
+        let fits =
+            |one: BasicTypeEnum<'_>, other: BasicTypeEnum<'_>| one == other || one.is_int_type() && other.is_int_type();
+        let all = wanted.get_param_types().iter().zip(parameters).all(|(one, other)| match (*one, *other) {
+            (BasicMetadataTypeEnum::IntType(_), BasicMetadataTypeEnum::IntType(_))
+            | (BasicMetadataTypeEnum::StructType(_), BasicMetadataTypeEnum::PointerType(_)) => true,
+            (one, other) => one == other,
+        });
+        let returned = match (given, taken) {
+            (Some(given), Some(taken)) => fits(given, taken),
+            _ => true,
+        };
+        if !all || !returned || parameters.len() != wanted.count_param_types() as usize {
+            return Err(differs());
+        }
+
+        called.as_global_value().set_name(&format!("{name}.given"));
+        called.set_linkage(Linkage::Internal);
+        let function = module.add_function(&name, held, None);
+        let builder = context.create_builder();
+        builder.position_at_end(context.append_basic_block(called, "entry"));
+        let write = || -> Result<(), BuilderError> {
+            let mut values: Vec<BasicMetadataValueEnum<'context>> = Vec::new();
+            let slot = given.filter(|_| through).map(|given| builder.build_alloca(given, "")).transpose()?;
+            values.extend(slot.map(BasicMetadataValueEnum::from));
+            for (value, kind) in called.get_param_iter().zip(parameters) {
+                values.push(match (value, *kind) {
+                    (BasicValueEnum::IntValue(value), BasicMetadataTypeEnum::IntType(kind)) => {
+                        fitted(&builder, value, kind)?.into()
+                    }
+                    // A value of several words is read at an address.
+                    (BasicValueEnum::StructValue(value), BasicMetadataTypeEnum::PointerType(_)) => {
+                        let slot = builder.build_alloca(value.get_type(), "")?;
+                        builder.build_store(slot, value)?;
+
+                        slot.into()
+                    }
+                    (value, _) => value.into(),
+                });
+            }
+            let call = builder.build_call(function, &values, "")?.try_as_basic_value().basic();
+            let result = match (given, call, slot) {
+                (Some(given), _, Some(slot)) => Some(builder.build_load(given, slot, "")?),
+                (Some(BasicTypeEnum::IntType(given)), Some(BasicValueEnum::IntValue(value)), _) => {
+                    Some(fitted(&builder, value, given)?.into())
+                }
+                (Some(_), Some(value), _) => Some(value),
+                // A function that gives nothing is called for its effect, and what the call gives is never read.
+                (Some(given), None, None) => Some(given.const_zero()),
+                (None, ..) => None,
+            };
+            match &result {
+                Some(result) => builder.build_return(Some(result))?,
+                None => builder.build_return(None)?,
+            };
+
+            Ok(())
+        };
+        write().map_err(|error| error.to_string())?;
+    }
+
+    Ok(())
+}
+
+/// The whole number in as many bits as `kind` has. A count is never below 0.
+fn fitted<'context>(
+    builder: &Builder<'context>,
+    value: IntValue<'context>,
+    kind: IntType<'context>,
+) -> Result<IntValue<'context>, BuilderError> {
+    if value.get_type().get_bit_width() > kind.get_bit_width() {
+        builder.build_int_truncate(value, kind, "")
+    } else {
+        builder.build_int_z_extend_or_bit_cast(value, kind, "")
+    }
+}
+
+/// Writes `module` with the runtime, whose bitcode `runtime` holds, as the object `object`.
+pub(super) fn write<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    machine: &TargetMachine,
+    runtime: &Path,
+    object: &Path,
+) -> Result<(), String> {
+    let failed = |message: &str| format!("LLVM can't read {}: {message}", runtime.display());
+    let bitcode = MemoryBuffer::create_from_file(runtime).map_err(|message| failed(&message.to_string()))?;
+    let held = Module::parse_bitcode_from_buffer(&bitcode, context).map_err(|message| failed(&message.to_string()))?;
+    // No page asks for a trace, so no download holds where its code came from.
+    module.strip_debug_info();
+    held.strip_debug_info();
+    fit_calls(context, module, &held)?;
+    module.link_in_module(held).map_err(|message| failed(&message.to_string()))?;
+
+    for function in module.get_functions().filter(|function| function.count_basic_blocks() > 0) {
+        let name = function.get_name().to_string_lossy();
+        if !EXPORTS.contains(&name.as_ref()) {
+            function.set_linkage(Linkage::Internal);
+        }
+    }
+    for global in module.get_globals().filter(|global| global.get_initializer().is_some()) {
+        if !global.get_name().to_string_lossy().starts_with("llvm.") {
+            global.set_linkage(Linkage::Internal);
+        }
+    }
+    // A page is downloaded before it runs, and what it waits on is the browser's own work, so the smaller code is taken.
+    let small = context.create_enum_attribute(Attribute::get_named_enum_kind_id("optsize"), 0);
+    for function in module.get_functions().filter(|function| function.count_basic_blocks() > 0) {
+        function.add_attribute(AttributeLoc::Function, small);
+    }
+    module.run_passes("default<O2>", machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
+
+    machine.write_to_file(module, FileType::Object, object).map_err(|message| message.to_string())
+}

@@ -222,6 +222,11 @@ pub(super) fn only_implementation(
     bodies.all(|other| other == first).then_some(first)
 }
 
+/// Whether another class extends `class`.
+pub(super) fn is_extended(templates: &HashMap<Vec<u8>, Declared>, class: &[u8]) -> bool {
+    templates.keys().any(|key| key != class && is_a(templates, key, class))
+}
+
 /// Whether `key` is `class` or extends it.
 pub(super) fn is_a(templates: &HashMap<Vec<u8>, Declared>, key: &[u8], class: &[u8]) -> bool {
     lineage(templates, key).iter().any(|found| found.key == class)

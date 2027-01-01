@@ -1,0 +1,28 @@
+namespace Sharp.Browser;
+
+public class MouseEvent : Event
+{
+    internal MouseEvent() : super() {}
+
+    public float clientX => Dom.decimal("clientX");
+
+    public float clientY => Dom.decimal("clientY");
+
+    public float offsetX => Dom.decimal("offsetX");
+
+    public float offsetY => Dom.decimal("offsetY");
+
+    public int button => (int) Dom.decimal("button");
+
+    public int buttons => (int) Dom.decimal("buttons");
+
+    public int detail => (int) Dom.decimal("detail");
+
+    public bool altKey => Dom.read("altKey") == "true";
+
+    public bool ctrlKey => Dom.read("ctrlKey") == "true";
+
+    public bool metaKey => Dom.read("metaKey") == "true";
+
+    public bool shiftKey => Dom.read("shiftKey") == "true";
+}

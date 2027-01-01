@@ -89,6 +89,174 @@ const FLAGS: &[&str] = &[
 
 const LINKS: &[&str] = &["href", "src", "action"];
 
+/// The events of the HTML standard and of the standards of its pointers, its input and its animations.
+const EVENTS: &[&str] = &[
+    "abort",
+    "animationcancel",
+    "animationend",
+    "animationiteration",
+    "animationstart",
+    "auxclick",
+    "beforeinput",
+    "beforetoggle",
+    "blur",
+    "cancel",
+    "canplay",
+    "canplaythrough",
+    "change",
+    "click",
+    "close",
+    "compositionend",
+    "compositionstart",
+    "compositionupdate",
+    "contextmenu",
+    "copy",
+    "cut",
+    "dblclick",
+    "drag",
+    "dragend",
+    "dragenter",
+    "dragleave",
+    "dragover",
+    "dragstart",
+    "drop",
+    "durationchange",
+    "emptied",
+    "ended",
+    "error",
+    "focus",
+    "focusin",
+    "focusout",
+    "formdata",
+    "input",
+    "invalid",
+    "keydown",
+    "keyup",
+    "load",
+    "loadeddata",
+    "loadedmetadata",
+    "loadstart",
+    "mousedown",
+    "mouseenter",
+    "mouseleave",
+    "mousemove",
+    "mouseout",
+    "mouseover",
+    "mouseup",
+    "paste",
+    "pause",
+    "play",
+    "playing",
+    "pointercancel",
+    "pointerdown",
+    "pointerenter",
+    "pointerleave",
+    "pointermove",
+    "pointerout",
+    "pointerover",
+    "pointerup",
+    "progress",
+    "ratechange",
+    "reset",
+    "scroll",
+    "scrollend",
+    "seeked",
+    "seeking",
+    "select",
+    "slotchange",
+    "submit",
+    "timeupdate",
+    "toggle",
+    "touchcancel",
+    "touchend",
+    "touchmove",
+    "touchstart",
+    "transitioncancel",
+    "transitionend",
+    "transitionrun",
+    "transitionstart",
+    "volumechange",
+    "waiting",
+    "wheel",
+];
+
+/// The method of `Markup` that checks the function of `directive`, which is `@on` and an event's name, by what the event
+/// gives the function.
+pub fn event_check(directive: &str) -> Option<&'static str> {
+    let event = directive.strip_prefix("@on").filter(|event| EVENTS.contains(event))?;
+    let mouse = ["mouse", "pointer", "drag"].iter().any(|start| event.starts_with(start))
+        || matches!(event, "click" | "auxclick" | "dblclick" | "contextmenu" | "drop" | "wheel");
+
+    Some(match event {
+        "submit" => "onSubmit",
+        "keydown" | "keyup" | "keypress" => "onKey",
+        _ if mouse => "onMouse",
+        _ => "on",
+    })
+}
+
+/// The elements a browser starts a new line for, as the HTML standard's rendering section lists them. White space beside
+/// one shows nothing.
+const BLOCKS: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "body",
+    "caption",
+    "dd",
+    "details",
+    "dialog",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hgroup",
+    "hr",
+    "legend",
+    "li",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "search",
+    "section",
+    "summary",
+    "td",
+    "th",
+    "ul",
+];
+
+/// The elements that hold elements alone, where white space shows nothing.
+const FRAMES: &[&str] = &[
+    "html", "head", "table", "colgroup", "thead", "tbody", "tfoot", "tr", "select", "optgroup", "datalist", "picture",
+    "video", "audio", "svg",
+];
+
+/// Whether white space beside `name` shows nothing.
+pub fn is_block(name: &str) -> bool {
+    BLOCKS.contains(&name)
+        || FRAMES.contains(&name) && !matches!(name, "select" | "picture" | "video" | "audio" | "svg")
+}
+
+/// Whether white space between the children of `name` shows nothing.
+pub fn is_frame(name: &str) -> bool {
+    FRAMES.contains(&name)
+}
+
 const fn tag(name: &'static str, attributes: &'static [&'static str]) -> Element {
     Element { name, void: false, attributes }
 }

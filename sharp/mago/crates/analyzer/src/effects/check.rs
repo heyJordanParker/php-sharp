@@ -618,6 +618,8 @@ pub(crate) fn implementations_must_fit_their_declarations(
 ) -> IssueCollection {
     effects
         .unfit_implementations(codebase)
+        // What a view's `@await` loads runs for the response that waits for it, past the `render` that lists it.
+        .filter(|(_, ancestor, ..)| !ancestor.as_bytes().eq_ignore_ascii_case(b"Sharp\\Text\\Component"))
         .map(|((class, member), ancestor, declaration, imports, scope, impurity)| {
             let class_name = |class| sharp_class_like_name(codebase, imports, class);
             let effect_name = |effect| sharp_effect_name(codebase, imports, effect);

@@ -1,0 +1,117 @@
+namespace Sharp.Browser;
+
+import Sharp.Async;
+import Sharp.Int;
+import Sharp.Text.Component;
+import Sharp.Text.Html;
+
+public static class Dom
+{
+    public static extern void open(string template);
+
+    public static extern void openIn(int slot, string template);
+
+    public static extern void close();
+
+    public static extern void none(int slot);
+
+    public static extern Component? component(int slot);
+
+    public static extern void hold(Component component);
+
+    public static extern void rows(int slot);
+
+    public static extern void row(string template, int key);
+
+    public static extern void rowOf(string template, string key);
+
+    public static extern void nextRow(string template);
+
+    public static extern void endRows();
+
+    public static extern void text(int slot, string text);
+
+    public static extern void number(int slot, int number);
+
+    public static extern void attribute(int slot, string value);
+
+    public static extern void noAttribute(int slot);
+
+    public static extern void property(int slot, string value);
+
+    public static extern void flag(int slot, bool on);
+
+    public static extern void toggle(int slot, bool on);
+
+    public static extern bool wants(int slot);
+
+    public static extern void on(int slot, Function<void()> handler);
+
+    public static extern void start(Async<void> call);
+
+    public static extern Object? load(int slot);
+
+    public static extern void keepLoad(int slot, Object load);
+
+    public static extern Component? page();
+
+    public static extern void keepPage(Component? page);
+
+    public static extern string? saved();
+
+    public static extern string address();
+
+    public static extern void leave();
+
+    public static extern int request(string text);
+
+    public static extern bool answered(int number);
+
+    public static extern string answer(int number);
+
+    public static extern async void pause();
+
+    public static extern void show(Function<void()> draw, bool adopting);
+
+    public static extern Object keep(Function<void()> draw);
+
+    public static extern void run(Object draw);
+
+    private static extern void markup(int slot, string html);
+
+    private static extern string event(string name);
+
+    private static extern float eventNumber(string name);
+
+    private static extern void stopEvent();
+
+    public static void html(int slot, Html html)
+    {
+        if (html.draw is Object draw) {
+            Dom.component(slot);
+            Dom.run(draw);
+        } else {
+            Dom.markup(slot, html.markup);
+        }
+    }
+
+    public static string typed() => Dom.event("target.value");
+
+    public static int? typedInt() => Int.parse(Dom.typed()).ok();
+
+    public static bool checked() => Dom.event("target.checked") == "true";
+
+    internal static string read(string name) => Dom.event(name);
+
+    internal static float decimal(string name) => Dom.eventNumber(name);
+
+    internal static void prevent()
+    {
+        Dom.event("prevent");
+    }
+
+    internal static void stop()
+    {
+        Dom.stopEvent();
+    }
+}

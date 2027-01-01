@@ -1,0 +1,45 @@
+namespace Sharp.Net;
+
+import Sharp.Async;
+import Sharp.Browser.PageHost;
+import Sharp.Encoding.Query;
+import Sharp.Text.Component;
+
+public final class Routes
+{
+    private List<string> segments;
+
+    private Map<int|string, Any?> query;
+
+    private bool answered = false;
+
+    public Routes(string address)
+    {
+        const at = address.indexOf("?") ?? address.length();
+        this.segments = address.substring(0, at).split("/");
+        this.query = at < address.length() ? Query.values(address.substring(at + 1)) : [:];
+    }
+
+    public Routes page<TRoute : Object>(
+        RoutePath<TRoute> path,
+        Function<Component|Async<Component>(TRoute)> handler,
+        Map<string, Any?> defaults = [:],
+    ) {
+        if (!this.answered && path.read(this.segments, this.query) is TRoute route) {
+            this.answered = true;
+            // A page that waits for nothing is an `Async` that gives it at once.
+            if (handler(route) is Async<Component> coming) {
+                PageHost.open(coming);
+            }
+        }
+
+        return this;
+    }
+
+    public Routes group(string prefix, Function<void(Routes)> map)
+    {
+        map(this);
+
+        return this;
+    }
+}

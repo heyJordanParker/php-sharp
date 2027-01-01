@@ -29,7 +29,7 @@ pub(super) fn reaching_themselves(holds: &[Vec<Concrete>], made: impl Fn(&Instan
                 | Concrete::Value(Type::Mixed | Type::Object) => {
                     function = true;
                 }
-                Concrete::Value(_) | Concrete::Set(_) => {}
+                Concrete::Void | Concrete::Value(_) | Concrete::Set(_) => {}
             }
         }
         edges.push((held, function));

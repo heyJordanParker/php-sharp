@@ -1,0 +1,6 @@
+namespace Sharp.Browser;
+
+internal static class Changes
+{
+    internal static int count { get; set; } = 0;
+}
