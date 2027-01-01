@@ -1,6 +1,0 @@
-namespace Sharp.Analysis;
-
-public class ProtocolViolationException : InvalidOperationException
-{
-    public ProtocolViolationException(string message, Throwable? previous = null) : super(message, previous) {}
-}
