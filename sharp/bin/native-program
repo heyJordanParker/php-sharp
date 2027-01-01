@@ -17967,6 +17967,30 @@ typed to the end
 killed -1
 told to stop
 OUTPUT
+# An app that never names `TerminalSize` still starts a program in a terminal.
+cd "$project"
+"$sharp" new console unsized-app
+cd unsized-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.System.ExitCode;
+import Sharp.System.Process;
+
+public class Commands
+{
+    public Commands(private Process process) {}
+
+    public async ExitCode main()
+    {
+        const shell = await this.process.startInTerminal("true");
+
+        return new ExitCode(await shell.wait());
+    }
+}
+SHARP
+"$sharp" debug native "$project/unsized" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/unsized"
 # A test gives a fake of processes what each program says.
 cd "$project"
 "$sharp" new console fakes-app

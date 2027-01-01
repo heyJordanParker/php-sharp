@@ -969,6 +969,10 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> bool
             if file.name.ends_with(b"/SystemProcess.sharp") {
                 named.called.insert(b"sharp\\time\\duration".to_vec());
             }
+            // `TerminalProcess.resize` takes a `TerminalSize`, which an app that never resizes leaves unnamed.
+            if file.name.ends_with(b"/TerminalProcess.sharp") {
+                named.called.insert(b"sharp\\system\\terminalsize".to_vec());
+            }
             // Help lists an enum's values through `EnumCase`, which no app names.
             if file.name.ends_with(b"/CommandOption.sharp") {
                 named.called.insert(b"sharp\\enumcase".to_vec());
