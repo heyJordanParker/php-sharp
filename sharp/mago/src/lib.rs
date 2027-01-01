@@ -291,6 +291,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         SharpCommand::Read(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Search(cmd) => cmd.execute(configuration),
         SharpCommand::Graph(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Trace(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Rename(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Test(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Run(cmd) => cmd.execute(configuration, arguments.colors),
