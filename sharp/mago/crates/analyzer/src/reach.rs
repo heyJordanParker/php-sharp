@@ -193,6 +193,77 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
     walked
 }
 
+/// The method of a view that draws it in the browser too, where a package runs.
+const DRAWS: &str = "sharpDraw";
+
+/// The error of each method that a program's `main` reaches on the server and that calls a package from npm, whose
+/// classes the files `of_a_package` knows declare. A view a page shows draws in the browser what it needs a package for,
+/// so what it calls is no call of the server's.
+#[must_use]
+pub fn packages_on_the_server(
+    codebase: &CodebaseMetadata,
+    parts: SymbolReferenceParts<'_>,
+    of_a_package: impl Fn(FileId) -> bool,
+) -> Vec<Issue> {
+    let packages: WordSet = codebase
+        .class_likes
+        .keys()
+        .copied()
+        .filter(|class| codebase.get_class_like(*class).is_some_and(|class| of_a_package(class.span.file_id)))
+        .collect();
+    if packages.is_empty() {
+        return Vec::new();
+    }
+    let graph = ReferenceGraph::new(codebase, parts);
+    let programs = codebase.class_likes.keys().filter_map(|class| codebase.get_class_like(*class)).filter(|class| {
+        class.declaring_method_ids.contains_key(&word(PROGRAM_ENTRY))
+            && !class.kind.is_interface()
+            && !is_of_the_library(codebase.class_key(class.name))
+    });
+    let mut issues = Vec::new();
+    let mut told = HashSet::default();
+    for program in programs {
+        let services = Served { services: TestServices::new(codebase, None), module: None };
+        let reach = graph.walk_to(&services, codebase.class_key(program.name), word(PROGRAM_ENTRY), true);
+        for declaration in reach.declarations.iter() {
+            let from = &graph.declarations[declaration as usize];
+            let server = from.class.is_some_and(|class| {
+                let name = graph.classes[class as usize].name;
+
+                !is_of_the_library(name) && !packages.contains(&name) && !graph.is_drawn(class)
+            });
+            if !server || !told.insert(declaration) {
+                continue;
+            }
+            let called = from.references.iter().map(|edge| graph.declarations[edge.target as usize].name);
+            let called = called.into_iter().find(|(class, member)| packages.contains(class) && *member != empty_word());
+            let (Some(called), Some(caller)) = (called, codebase.get_method(from.name.0, from.name.1)) else {
+                continue;
+            };
+            let shown = |(class, member): SymbolIdentifier| {
+                let class = codebase.get_class_like(class).map_or(class, |class| class.original_name);
+                let member = codebase.get_method(class, member).map_or(member, |method| method.original_name);
+
+                format!("{}.{member}", short_name(class))
+            };
+            let (caller_name, called) = (shown(from.name), shown(called));
+            issues.push(
+                Issue::error(format!("`{caller_name}` runs on the server, and `{called}` runs in the browser alone."))
+                    .with_code(IssueCode::PackageOnTheServer.as_str())
+                    .with_annotation(
+                        Annotation::primary(caller.name_span.unwrap_or(caller.span))
+                            .with_message(format!("It calls `{called}`, of a package from npm.")),
+                    )
+                    .with_note("The server runs no JavaScript.")
+                    .with_help("Call it in a page that runs in the browser, in its markup or in what an event runs."),
+            );
+        }
+    }
+    issues.sort_by(|left, right| left.message.cmp(&right.message));
+
+    issues
+}
+
 /// The test `method` of `class`, which `metadata` declares, with the hash of what it reaches and its refusals.
 fn test_of<'codebase>(
     graph: &ReferenceGraph<'codebase>,
@@ -517,8 +588,21 @@ impl<'codebase> ReferenceGraph<'codebase> {
 
     /// [`Self::reach`] with the services of the class's file.
     fn walk(&self, services: &Served<'codebase>, class: Word, method: Word) -> Reach {
+        self.walk_to(services, class, method, false)
+    }
+
+    /// Whether the class-like is a view a page shows, which its page draws in the browser too.
+    fn is_drawn(&self, class: u32) -> bool {
+        let class = self.codebase.get_class_like(self.classes[class as usize].name);
+
+        class.is_some_and(|class| class.declaring_method_ids.contains_key(&word(DRAWS)))
+    }
+
+    /// [`Self::walk`], which goes no further at a view a page shows when `server` is set.
+    fn walk_to(&self, services: &Served<'codebase>, class: Word, method: Word, server: bool) -> Reach {
         let mut walk = Walk {
             graph: self,
+            server,
             services,
             reach: Reach {
                 declarations: Bits::new(self.declarations.len()),
@@ -649,6 +733,8 @@ fn edges(
 
 struct Walk<'graph, 'codebase> {
     graph: &'graph ReferenceGraph<'codebase>,
+    /// Whether it follows only what the server runs.
+    server: bool,
     services: &'graph Served<'codebase>,
     reach: Reach,
     pending: Vec<u32>,
@@ -680,6 +766,9 @@ impl Walk<'_, '_> {
 
     fn follow(&mut self, declaration: u32) {
         let graph = self.graph;
+        if self.server && graph.declarations[declaration as usize].class.is_some_and(|class| graph.is_drawn(class)) {
+            return;
+        }
         for edge in &graph.declarations[declaration as usize].references {
             self.visit(edge.target);
             let Some(class) = graph.declarations[edge.target as usize].class else {

@@ -312,6 +312,7 @@ impl IssueCode {
             | Self::OverrideFinalMethod
             | Self::OverrideFinalProperty
             | Self::OverrideFinalPropertyHook
+            | Self::PackageOnTheServer
             | Self::ParadoxicalCondition
             | Self::ParallelEffect
             | Self::ParallelNotCopied

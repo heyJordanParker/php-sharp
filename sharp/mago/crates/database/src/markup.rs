@@ -188,7 +188,7 @@ fn is_name_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_'
 }
 
-fn is_name_part(byte: u8) -> bool {
+pub(crate) fn is_name_part(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
@@ -826,6 +826,8 @@ struct Emitter<'source> {
     html_members: Vec<Vec<u8>>,
     /// The names of the view's parameters.
     members: Vec<Vec<u8>>,
+    /// Whether the view is drawn where no package runs, and may need one.
+    lacks_packages: bool,
     /// The names of the view's own properties that work their value out, which a drawing does once.
     derived: Vec<Vec<u8>>,
     /// What the view imports of JavaScript, each by its short name.
@@ -856,6 +858,7 @@ impl<'source> Emitter<'source> {
             builders: 0,
             html_members: Vec::new(),
             members: Vec::new(),
+            lacks_packages: false,
             derived: Vec::new(),
             scripts: Vec::new(),
             code: (0, 0),

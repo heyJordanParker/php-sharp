@@ -16,6 +16,7 @@ use mago_database::markup::Side;
 use mago_database::markup::is_drawn;
 use mago_database::markup::is_markup_name;
 use mago_database::markup::script_tags;
+use mago_database::script::CLASSES;
 use mago_database::script::ENDINGS;
 use mago_database::script::Given;
 use mago_database::script::Scripts;
@@ -34,9 +35,6 @@ const PACKAGES: &str = include_str!("../../../runtime/browser/packages.js");
 
 /// Where `sharp` keeps what it writes for the packages, from the project's folder.
 const WORK: &str = ".sharp";
-
-/// Where the classes of the packages stand, as the files of the app do.
-const CLASSES: &str = "app/.packages";
 
 /// The app's style sheet, which each of its pages loads.
 const STYLE: &str = "app/Web.css";

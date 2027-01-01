@@ -5,16 +5,29 @@
 //! `react-day-picker`, and `App.Orders.WeekChart` is the component of `app/Orders/WeekChart.tsx`. For each use `sharp`
 //! writes a class that takes what the use gives, as the package's types say, so the checker checks it as any call.
 
+use crate::markup::is_name_part;
+
 /// The endings of a file of the app that holds JavaScript.
 pub const ENDINGS: [&str; 6] = [".tsx", ".jsx", ".svelte", ".vue", ".ts", ".js"];
 
+/// Where the classes `sharp` writes for what the app uses of JavaScript stand, as the files of the app do.
+pub const CLASSES: &str = "app/.packages";
+
+/// Whether the file of the name holds such a class.
+#[must_use]
+pub fn is_of_a_package(name: &[u8]) -> bool {
+    name.strip_prefix(CLASSES.as_bytes()).is_some_and(|rest| rest.starts_with(b"/"))
+}
+
 /// What the app's imports can name that is JavaScript.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Scripts {
     /// The namespace of each package, as an import is compared, and the package.
     packages: Vec<(Vec<u8>, String)>,
     /// The name of each of the app's own files, as an import is compared, and its path from the project.
     files: Vec<(Vec<u8>, String)>,
+    /// The classes of the app whose own code calls JavaScript, or calls one that does.
+    callers: Vec<String>,
 }
 
 /// What a tag gives a component under one name.
@@ -99,7 +112,39 @@ impl Scripts {
         Self {
             packages: packages.map(|name| (compared(&namespace_of(name)), name.to_owned())).collect(),
             files: files.collect(),
+            callers: Vec::new(),
         }
+    }
+
+    /// As `self`, knowing which of the app's classes call JavaScript, each given with its name and its source.
+    #[must_use]
+    pub fn with_callers(&self, classes: &[(String, &[u8])]) -> Self {
+        let mut scripts = self.clone();
+        if self.is_empty() {
+            return scripts;
+        }
+        loop {
+            let found =
+                classes.iter().filter(|(class, source)| !scripts.callers.contains(class) && scripts.reached(source));
+            let found: Vec<String> = found.map(|(class, _)| class.clone()).collect();
+            if found.is_empty() {
+                return scripts;
+            }
+            scripts.callers.extend(found);
+        }
+    }
+
+    /// Whether the code of `source` may need JavaScript to run.
+    #[must_use]
+    pub fn reached(&self, source: &[u8]) -> bool {
+        !self.called(source).is_empty()
+            || self.callers.iter().any(|class| {
+                source.windows(class.len()).enumerate().any(|(at, word)| {
+                    word == class.as_bytes()
+                        && !source[..at].last().is_some_and(|&before| is_name_part(before))
+                        && !source.get(at + class.len()).is_some_and(|&after| is_name_part(after))
+                })
+            })
     }
 
     #[must_use]

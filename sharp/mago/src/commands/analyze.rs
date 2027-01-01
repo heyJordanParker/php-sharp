@@ -43,6 +43,7 @@ use clap::ColorChoice;
 use clap::Parser;
 
 use mago_analyzer::code::IssueCode;
+use mago_analyzer::reach::packages_on_the_server;
 use mago_analyzer::reach::walk_tests;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferences;
@@ -57,6 +58,7 @@ use mago_database::file::FolderNamespace;
 use mago_database::loader::mark_sharp_file;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
+use mago_database::script::is_of_a_package;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_orchestrator::Orchestrator;
@@ -505,6 +507,9 @@ impl AnalyzeCommand {
         // A test refused for what it reaches is found by walking every test, which also hashes each.
         let walked = walk_tests(server.codebase(), server.symbol_references());
         issues.extend(walked.refusals);
+        issues.extend(packages_on_the_server(server.codebase(), server.symbol_references(), |file| {
+            server.database().get_ref(&file).is_ok_and(|file| is_of_a_package(&file.name))
+        }));
         issues.extend(failed_host);
         // The runner runs the tests that a PHP# file of the project's test folders declares.
         let mut tests = walked.tests;

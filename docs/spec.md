@@ -12681,7 +12681,7 @@ Add a package with `sharp add npm:<name>`, and import it as a class.
 - **A function that gives an element gives a view:** `itemContent=@((int index, Sale sale) => new SaleRow(sale: sale))`.
 - **`@attach` gives an element to a function,** once it stands in the page: `<canvas @attach=@((JsValue place) => this.chart(place))></canvas>`.
 - **What crosses is checked.** A text, a number, a `bool`, a list and an object with only data come as the type the code names. A `Date` of JavaScript's is a `Date` or an `Instant`. Any other value is a `JsValue`, whose `get`, `call` and `to<T>` read it. What a package throws is a `PackageException`.
-- **A package runs in the browser alone.** The server runs no JavaScript, so the first HTML leaves an empty place for a component.
+- **A package runs in the browser alone,** since the server runs no JavaScript. What a page's markup needs a package for is left out of the first HTML, and stands there once the page has loaded. Other code the server runs that calls one is a compile error at the method: `` `Titles.shown` runs on the server, and `LodashEs.startCase` runs in the browser alone. ``
 - **`sharp add shadcn:<name>` writes a component of shadcn's into `app/Components/Ui/`,** with what it imports and the theme in `app/Web.css`. It is the app's own file from then on.
 
 ## 34. `async`

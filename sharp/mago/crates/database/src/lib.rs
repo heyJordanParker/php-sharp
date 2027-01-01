@@ -363,6 +363,17 @@ impl<'config> Database<'config> {
     /// Makes each view a page's drawing reaches the one drawn on `side`, and each class a page calls on the server the
     /// one that answers there, or sends the call in the browser.
     pub fn draw_pages(&mut self, side: markup::Side, scripts: &script::Scripts) {
+        let classes: Vec<(String, &[u8])> = self
+            .files
+            .values()
+            .filter(|file| !file.is_standard_library && file.name.ends_with(b".sharp"))
+            .filter_map(|file| {
+                let name = std::path::Path::new(std::str::from_utf8(&file.name).ok()?).file_stem()?.to_str()?;
+
+                Some((name.to_owned(), file.contents()))
+            })
+            .collect();
+        let scripts = &scripts.with_callers(&classes);
         for view in self.page_views() {
             self.add(view.drawn(side, scripts));
         }

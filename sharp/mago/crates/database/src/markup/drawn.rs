@@ -230,6 +230,7 @@ pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, sid
     let mut emitter = Emitter::new(source);
     emitter.side = Some(side);
     emitter.script_imports(&nodes, scripts);
+    emitter.lacks_packages = side == Side::Server && scripts.reached(source);
     emitter.drawn_file(class_name, namespace.unwrap_or_default(), &nodes, &parser.problems, side);
 
     Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors, tags: emitter.tags }
@@ -318,6 +319,10 @@ impl Emitter<'_> {
                     self.scaffold(0, &format!("import {name};\n"));
                 }
             }
+        }
+        let failure = "import Sharp.Web.PackageException;";
+        if self.lacks_packages && !contains(self.source, failure.as_bytes()) {
+            self.scaffold(0, &format!("{failure}\n"));
         }
         let imported = self.text.len();
         self.scaffold(0, &format!("\n[View]\npublic final class {class_name} : Component\n{{\n"));
@@ -583,7 +588,29 @@ impl Emitter<'_> {
         let (nodes, cells) = (block.nodes, block.cells);
         self.scaffold(0, &format!("        Drawing.open(sharpB{number}, \"{html}\", {nodes}, {cells});\n"));
         for step in block.steps {
+            // A package runs in the browser alone, so the first HTML leaves out what needs one.
+            let (may_lack, otherwise) = match (self.lacks_packages, &step) {
+                (true, Step::Text { cell, node, .. } | Step::Joined { cell, node, .. }) => {
+                    (true, format!("Drawing.text(sharpB{number}, {cell}, {node}, \"\"); "))
+                }
+                (
+                    true,
+                    Step::If { cell, node, .. }
+                    | Step::For { cell, node, .. }
+                    | Step::Match { cell, node, .. }
+                    | Step::Html { cell, node, .. }
+                    | Step::Component { cell, node, .. },
+                ) => (true, format!("Drawing.branch(sharpB{number}, {cell}, {node}, -1); ")),
+                (true, Step::Attribute { .. } | Step::Bind { .. } | Step::Script { .. }) => (true, String::new()),
+                _ => (false, String::new()),
+            };
+            if may_lack {
+                self.scaffold(0, "        try {\n");
+            }
             self.step(step, number);
+            if may_lack {
+                self.scaffold(0, &format!("        }} catch (PackageException) {{ {otherwise}}}\n"));
+            }
         }
     }
 
@@ -998,11 +1025,25 @@ impl Emitter<'_> {
             );
             return;
         };
+        // The list is worked out before the rows start, so nothing of them stands where it needs a package.
+        let list = self.source[header.0..header.1].windows(4).position(|word| word == b" of ");
+        let list = list.filter(|_| self.lacks_packages).map(|found| header.0 + found + 4);
+        if let Some(start) = list {
+            self.scaffold(at, &format!("        const sharpL{inner} = "));
+            self.value(start, header.1);
+            self.scaffold(at, ";\n");
+        }
         self.scaffold(
             at,
             &format!("        const sharpR{inner} = Drawing.rows(sharpB{outer}, {cell}, {node});\n        for ("),
         );
-        self.value(header.0, header.1);
+        match list {
+            Some(start) => {
+                self.copy(header.0, start);
+                self.scaffold(start, &format!("sharpL{inner}"));
+            }
+            None => self.value(header.0, header.1),
+        }
         self.scaffold(header.1, &format!(") {{\n        const sharpB{inner} = Drawing.row(sharpR{inner}, "));
         self.copy(start, end);
         self.scaffold(end, ");\n");
@@ -1431,6 +1472,21 @@ mod tests {
                 .iter()
                 .any(|error| error.message.contains("names what a call gives"))
         );
+    }
+
+    #[test]
+    fn what_needs_a_package_is_left_out_on_the_server() {
+        let titles: &[u8] = b"namespace App;\n\nimport LodashEs;\n\nclass Titles\n{\n    string shown() => LodashEs.startCase(\"a\");\n}\n";
+        let scripts = Scripts::new(["lodash-es"].into_iter(), std::iter::empty());
+        let scripts = scripts.with_callers(&[("Titles".to_owned(), titles)]);
+        let drawn = |source: &str, side| text(&lower_drawn(source.as_bytes(), "Shop", Some("App"), side, &scripts));
+        let view = "<p>@new Titles().shown()</p>";
+
+        assert!(
+            drawn(view, Side::Server).contains("} catch (PackageException) { Drawing.text(sharpB0, 0, 0, \"\"); }")
+        );
+        assert!(!drawn(view, Side::Browser).contains("PackageException"));
+        assert!(!drawn("<p>@this.name</p>", Side::Server).contains("PackageException"));
     }
 
     #[test]
