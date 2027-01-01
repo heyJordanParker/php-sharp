@@ -128,20 +128,26 @@ pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, J
 /// What `Sharp.Encoding.Json.encode` writes: `json_encode` with `flags`, a NaN or infinite float as null, and each
 /// nested value on its own line, `indent` spaces deeper than its parent, when `indent` is above 0.
 pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<Vec<u8>, JsonError> {
-    let out = Vec::with_capacity(128);
-    let mut encoder = Encoder {
-        out,
-        flags,
-        indent,
-        depth: DEPTH,
-        level: 0,
-        nonfinite_null: true,
-        seal: None,
-        open: Vec::new(),
-        keys: Vec::new(),
-        last: None,
-    };
+    let mut encoder = Encoder::of_library(flags, indent);
     encoder.value(value)?;
+
+    Ok(encoder.out)
+}
+
+/// [`json_written`] of the value of the shape at `at`, which it reads where it lies.
+///
+/// # Safety
+///
+/// As [`boxed`].
+pub(crate) unsafe fn json_of_held(
+    at: *const u8,
+    shape: &[u8],
+    flags: u32,
+    indent: usize,
+) -> Result<Vec<u8>, JsonError> {
+    let mut encoder = Encoder::of_library(flags, indent);
+    // SAFETY: the caller's contract above.
+    unsafe { encoder.shaped(at, shape) }?;
 
     Ok(encoder.out)
 }
@@ -488,6 +494,21 @@ struct Encoder {
 }
 
 impl Encoder {
+    fn of_library(flags: u32, indent: usize) -> Self {
+        Self {
+            out: Vec::with_capacity(128),
+            flags,
+            indent,
+            depth: DEPTH,
+            level: 0,
+            nonfinite_null: true,
+            seal: None,
+            open: Vec::new(),
+            keys: Vec::new(),
+            last: None,
+        }
+    }
+
     fn stored(&mut self, value: &Mixed) -> Result<Mixed, JsonError> {
         match value {
             Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) => Ok(value.clone()),
@@ -709,6 +730,16 @@ impl Encoder {
                     self.line();
                 }
                 self.out.push(b']');
+            }
+            // A `bool?` has its flag elsewhere in a table than in an object.
+            [b'M', _, value @ ..] if value != b"?b" => {
+                // SAFETY: a `Map` is a `Keyed`, which the caller holds.
+                let table = unsafe { at.cast::<ManuallyDrop<Keyed>>().read() };
+                let entries = table.iter().map(|(key, slot)| (InPlace(key.held()), slot));
+                // SAFETY: each slot holds a value of the shape.
+                self.members(entries, table.len(), |encoder, slot| unsafe {
+                    encoder.shaped(slot.as_ptr().cast(), value)
+                })?;
             }
             // SAFETY: the caller's contract above.
             _ => return self.value(&unsafe { boxed(at, shape) }),
@@ -1037,13 +1068,49 @@ impl Encoder {
         Name: Borrow<Key>,
         Held: Borrow<Mixed>,
     {
-        let (open, close) = if list { (b'[', b']') } else { (b'{', b'}') };
+        if !list {
+            return self.members(entries, count, |encoder, value| encoder.value(value.borrow()));
+        }
         if self.level >= self.depth {
             return Err(JsonError::Depth);
         }
-        self.out.push(open);
+        self.out.push(b'[');
         if count == 0 {
-            self.out.push(close);
+            self.out.push(b']');
+
+            return Ok(());
+        }
+        self.level += 1;
+        for (position, (_, value)) in entries.enumerate() {
+            if position > 0 {
+                self.out.push(b',');
+            }
+            self.line();
+            self.value(value.borrow())?;
+        }
+        self.level -= 1;
+        self.line();
+        self.out.push(b']');
+
+        Ok(())
+    }
+
+    /// Writes a JSON object of the `count` entries, each of whose values `write` writes.
+    fn members<Name, Held>(
+        &mut self,
+        entries: impl Iterator<Item = (Name, Held)>,
+        count: usize,
+        write: impl Fn(&mut Self, Held) -> Result<(), JsonError>,
+    ) -> Result<(), JsonError>
+    where
+        Name: Borrow<Key>,
+    {
+        if self.level >= self.depth {
+            return Err(JsonError::Depth);
+        }
+        self.out.push(b'{');
+        if count == 0 {
+            self.out.push(b'}');
 
             return Ok(());
         }
@@ -1053,26 +1120,24 @@ impl Encoder {
                 self.out.push(b',');
             }
             self.line();
-            if !list {
-                match key.borrow() {
-                    Key::Word(word) => {
-                        self.out.push(b'"');
-                        self.out.extend_from_slice(itoa::Buffer::new().format(*word).as_bytes());
-                        self.out.push(b'"');
-                    }
-                    Key::Text(text) => self.string(text)?,
-                    Key::Object(_) => no_object_key(),
+            match key.borrow() {
+                Key::Word(word) => {
+                    self.out.push(b'"');
+                    self.int(*word);
+                    self.out.push(b'"');
                 }
-                self.out.push(b':');
-                if self.indent > 0 {
-                    self.out.push(b' ');
-                }
+                Key::Text(text) => self.string(text)?,
+                Key::Object(_) => no_object_key(),
             }
-            self.value(value.borrow())?;
+            self.out.push(b':');
+            if self.indent > 0 {
+                self.out.push(b' ');
+            }
+            write(self, value)?;
         }
         self.level -= 1;
         self.line();
-        self.out.push(close);
+        self.out.push(b'}');
 
         Ok(())
     }

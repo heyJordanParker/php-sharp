@@ -462,6 +462,28 @@ mod text {
         }
     }
 
+    /// [`sharp_json_encode`] of the collection of the shape at `at`, which it reads where it lies.
+    ///
+    /// # Safety
+    ///
+    /// As [`crate::any::sharp_box`], and the collection keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_json_encode_held(
+        at: *const u8,
+        shape: *const u8,
+        length: usize,
+        flags: i64,
+        indent: i64,
+    ) -> Option<Text> {
+        // SAFETY: the caller's contract above.
+        let shape = unsafe { std::slice::from_raw_parts(shape, length) };
+        let flags = u32::try_from(flags).unwrap_or_default();
+        // SAFETY: the caller's contract above.
+        let written = unsafe { json::json_of_held(at, shape, flags, usize::try_from(indent).unwrap_or_default()) };
+
+        written.map(Text::new).map_err(|error| JSON_FAILURE.set(Some(error))).ok()
+    }
+
     /// `Internal.hashValue`: the Argon2id hash of a `Hashed` value's stored text.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_hash_value(stored: Taken) -> Text {

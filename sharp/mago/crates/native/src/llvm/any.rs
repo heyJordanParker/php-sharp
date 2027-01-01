@@ -48,6 +48,29 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(self.builder.build_load(mixed, written, "")?)
     }
 
+    /// The collection of the shape as JSON, or null where it has none, as the runtime writes it with `how`.
+    pub(super) fn encoded(
+        &mut self,
+        shape: &[u8],
+        held: &'body Expression,
+        how: [&'body Expression; 2],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let integer = self.context.i64_type();
+        let (held, lent) = self.lend(held)?;
+        let read = self.array(held.get_type(), &[held])?;
+        let [flags, indent] = [self.value(how[0])?, self.value(how[1])?];
+        let [shape, length] = self.text(shape);
+        let signature =
+            pointer.fn_type(&[pointer.into(), pointer.into(), integer.into(), integer.into(), integer.into()], false);
+        let encode = self.runtime_function("sharp_json_encode_held", signature);
+        let given = [read.into(), shape, length, flags.into(), indent.into()];
+        let written = self.called(encode, &given)?;
+        self.let_go(held, lent)?;
+
+        Ok(written)
+    }
+
     /// Whether the value of any type is of the type, which releases the value.
     pub(super) fn is_kind(&mut self, kind: Type, value: &'body Expression) -> Result<IntValue<'context>, Failure> {
         let tag = match kind {

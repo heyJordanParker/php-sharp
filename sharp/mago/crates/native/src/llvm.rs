@@ -54,6 +54,7 @@ use crate::characters;
 use crate::choices;
 use crate::chosen;
 use crate::compact;
+use crate::encoded;
 use crate::extend;
 use crate::fixed;
 use crate::flat;
@@ -288,6 +289,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     }
     given::give(&mut program);
     paused::unpause(&mut program);
+    encoded::encode(&mut program);
     slices::slice(&mut program);
     asked::branch(&mut program);
     points::read(&mut program);
@@ -4372,6 +4374,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.square_root(operand)?.into()
             }
             Expression::Runtime(symbol, _, taken) if let Some(value) = self.cut_measured(symbol, taken)? => value,
+            Expression::Runtime(encoded::ENCODE, _, taken)
+                if let [Expression::Collected(shape, held), flags, indent] = taken.as_slice() =>
+            {
+                self.encoded(shape, held, [flags, indent])?
+            }
             Expression::Runtime("sharp_mb_strlen", _, taken)
                 if let [text, Expression::Text(encoding)] = taken.as_slice()
                     && encoding == b"UTF-8" =>

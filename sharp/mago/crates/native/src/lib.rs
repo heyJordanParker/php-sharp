@@ -15,6 +15,8 @@ mod chosen;
 #[cfg(feature = "llvm")]
 mod compact;
 #[cfg(feature = "llvm")]
+mod encoded;
+#[cfg(feature = "llvm")]
 mod extend;
 // The list sharp/runtime reads too, which `mago` reads without linking the runtime.
 #[path = "../../../../runtime/src/constants.rs"]
