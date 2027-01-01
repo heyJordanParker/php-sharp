@@ -236,7 +236,10 @@ fn look_at(index: usize) {
         let mut close = |list: *const Free| {
             let second = (*list).next.cast_mut();
             if std::ptr::eq(second, &raw const END) {
-                // One piece alone makes no list, so this thread keeps it.
+                // One piece alone makes no list, so this thread keeps it. What its chunk counts starts anew with the next
+                // look, as that of the listed pieces does below: a count left here would have that one take a chunk out
+                // of use while a piece of it is used.
+                (*head_of(list)).free = 0;
                 BINS.with(|bins| {
                     let next = bins[index].free.get();
                     list.cast_mut().write(Free { next, count: (*next).count + 1 });
