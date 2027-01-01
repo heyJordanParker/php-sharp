@@ -1232,6 +1232,22 @@ network_retries() {
     return 1
   fi
 }
+# A builder whose change breaks one PHP# test fixture learns of no .phpt test from that run, as in run 52162704343,
+# because sharp/bin/test ends the run with `exit` when `sharp test --no-run` refuses a fixture, before the pool that runs
+# the tests starts. A refusal is recorded in `failed`, as a failed test is, and the run goes on.
+test_goes_on_after_a_refused_fixture() {
+  local refusal
+  refusal="$(sed -n '/^part "sharp test --no-run/,/^fi$/p' "$root/sharp/bin/test")"
+  if [[ -z $refusal ]]; then
+    echo "sharp/bin/test has no part that runs sharp test --no-run." >&2
+    return 1
+  fi
+  if [[ $refusal == *$'\n  exit '* ]] || [[ $refusal != *'failed+='* ]]; then
+    echo "sharp/bin/test ends the run when sharp test --no-run refuses a fixture, and does not record it in failed:" >&2
+    echo "$refusal" >&2
+    return 1
+  fi
+}
 # Every network read CI runs goes through sharp/bin/network, so one HTTP 502, timeout or reset connection never fails a
 # job: COMPLETES' bare gh api read of the pull request's commits failed run 47772417208 on "gh: Server Error (HTTP
 # 502)", the fourth job a bare read failed after #1111, #1476 and #1635 (#2063). A read is gh api with no --method or
@@ -2227,6 +2243,7 @@ gate_workflows() {
   step image_leaves_sharp_as_given
   step versions_follow_history
   step network_retries
+  step test_goes_on_after_a_refused_fixture
   step artifact_uploads_retry
   step publish_package_makes_no_draft
   step network_reads
