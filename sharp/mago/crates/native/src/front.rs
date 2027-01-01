@@ -2584,9 +2584,9 @@ impl Tables {
                 }
                 let asked = receiver.last().cloned();
                 let call = mir::Expression::Call(main, receiver);
-                let (mut called, mut kind) = match gives {
-                    Some(gives) => (mir::Expression::Await(Box::new(call), gives), gives),
-                    None => (call, returns),
+                let mut start = match gives {
+                    Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
+                    None => start_of(call, returns),
                 };
                 // An `ExitCode`, or a `Result` of one, ends the program with its status.
                 if exits {
@@ -5871,7 +5871,6 @@ impl<'program, 'check> Front<'program, 'check> {
             yields: false,
             variadic: constructor.parameter_list.parameters.iter().any(|parameter| parameter.ellipsis.is_some()),
             optional: self.optional_of(&constructor.parameter_list)?,
-            takes_console: false,
             when_used: false,
             receives: false,
             by_ref: false,
@@ -9064,7 +9063,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let MethodBody::Concrete(block) = &named.body else {
             return self.refuse(named, "A named constructor with no body");
         };
-        if initializer.is_super() || constructor.takes_console || constructor.variadic.is_some() {
+        if initializer.is_super() || constructor.variadic.is_some() {
             return self.refuse(named, "A named constructor that does not call the main constructor with `this(…)`");
         }
         if !Node::Block(block).filter_map(|node| matches!(node, Node::Return(_)).then_some(())).is_empty() {
@@ -15855,7 +15854,6 @@ impl<'program, 'check> Front<'program, 'check> {
             };
             match *found {
                 Concrete::Async(gives) => gives.as_deref().map(Concrete::kind),
-                value if converted => Some(value.kind()),
                 _ => return self.refuse(expression, "An `async` lambda that gives no `Async`"),
             }
         } else {
