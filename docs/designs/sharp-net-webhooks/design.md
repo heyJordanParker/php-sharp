@@ -36,7 +36,7 @@ Webhook signing and verification were previously delegated to Composer packages.
 Add `Sharp.Net.Webhooks` (copying the Standard Webhooks specification whole) in pure PHP# over `Sharp.Security.Hmac` and `Sharp.Time.Clock`:
 - `Webhooks.sign(WebhookSecret secret, string id, Instant timestamp, Bytes|string payload) -> WebhookHeaders` (refuses empty `id`, `id` containing `.`, and timestamp before 1970; computes `HMAC-SHA256` over `${id}.${unixSeconds}.` + payload bytes, base64-encodes as `v1,<sig>`).
 - `Webhooks.verify(WebhookSecret secret, HttpHeaders|Map<string, string> headers, Bytes|string payload, Duration tolerance, Clock clock) -> Result<VerifiedWebhook, WebhookError>` (case-insensitive header lookup for `webhook-id`, `webhook-timestamp`, `webhook-signature`, replay-window check against `clock`, single HMAC + constant-time `Hash.equals` across space-separated multi-signatures for key rotation, supports arbitrary non-UTF-8 `Bytes` payloads).
-- `WebhookSecret.parse(string raw) -> Result<WebhookSecret, WebhookError>` supporting `whsec_<base64>` and raw base64 secrets (accepting any non-empty decoded byte length to match reference libraries).
+- `WebhookSecret.parse(string raw) -> Result<WebhookSecret, ParseError>` supporting `whsec_<base64>` and raw base64 secrets (accepting any non-empty decoded byte length, matching Spec §31).
 
 ## Ways
 
@@ -54,7 +54,7 @@ Developers parse a `whsec_` secret once and call `Webhooks.sign` or `Webhooks.ve
 
 ```sharp
 const secret = WebhookSecret.parse(env.get("WEBHOOK_SECRET")).unwrap();
-const result = Webhooks.verify(secret, request.headers, request.body, Duration.ofMinutes(5), this.clock);
+const result = Webhooks.verify(secret, request.headers, request.body ?? "".toBytes(), Duration.ofMinutes(5), this.clock);
 ```
 
 No `UX.md` changes.
@@ -97,7 +97,7 @@ none
 ```diff
 + - `Webhooks.sign(secret, id, timestamp, Bytes|string payload) -> WebhookHeaders`
 + - `Webhooks.verify(secret, HttpHeaders|Map<string, string> headers, Bytes|string payload, tolerance, clock) -> Result<VerifiedWebhook, WebhookError>`
-+ - `WebhookSecret.parse(raw) -> Result<WebhookSecret, WebhookError>`, `WebhookHeaders`, `VerifiedWebhook`, `WebhookError`
++ - `WebhookSecret.parse(raw) -> Result<WebhookSecret, ParseError>`, `WebhookHeaders`, `VerifiedWebhook` (`payload: Bytes`), `WebhookError`
 ```
 
 ### Depends on
@@ -125,5 +125,6 @@ Standard Webhooks conformance vectors and negative security tests pass natively 
 
 ## Revisions
 
+- 3: Aligned `WebhookSecret.parse` with Spec §31 (`Result<WebhookSecret, ParseError>`), documented `VerifiedWebhook.payload: Bytes`, and updated UX snippet for nullable `request.body`.
 - 2: Accepted `HttpHeaders|Map<string, string>` and `Bytes|string` on `verify`/`sign` (enabling zero-copy route usage and non-UTF-8 payloads), `WebhookSecret.parse -> Result` accepting any non-empty decoded secret, single-HMAC `Hash.equals`, and `sign` id/timestamp validation.
 - 1: Initial design for Workstream 1 native stdlib build.
