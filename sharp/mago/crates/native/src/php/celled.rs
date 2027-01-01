@@ -2,6 +2,7 @@
 //! while the write runs, and the shared value is then given what the local holds.
 
 use mago_span::HasSpan;
+use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
@@ -155,7 +156,7 @@ impl Front<'_> {
 }
 
 /// The place of each access of the same property of `$this`, or of the same static property, inside the node.
-fn reaches(node: Node<'_, '_>, held: &Access<'_>, found: &mut Vec<(u32, u32)>) {
+fn reaches(node: Node<'_, '_>, held: &Access<'_>, found: &mut Vec<Span>) {
     let same = match (node, held) {
         (Node::PropertyAccess(access), Access::Property(wanted)) => {
             matches!((&access.property, &wanted.property), (ClassLikeMemberSelector::Identifier(one), ClassLikeMemberSelector::Identifier(other))
@@ -168,8 +169,7 @@ fn reaches(node: Node<'_, '_>, held: &Access<'_>, found: &mut Vec<(u32, u32)>) {
         _ => false,
     };
     if same {
-        let span = node.span();
-        found.push((span.start.offset, span.end.offset));
+        found.push(node.span());
     }
     node.visit_children(&mut |child| reaches(child, held, found));
 }

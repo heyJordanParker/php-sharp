@@ -2,6 +2,7 @@
 //! its targets, and what a destructuring takes apart.
 
 use mago_span::HasSpan;
+use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::ArrayElement;
@@ -139,7 +140,7 @@ impl Front<'_> {
         body: &mut Body,
         expression: &Expression<'_>,
         ran: &mut Vec<mir::Statement>,
-    ) -> Result<(u32, u32), Unsupported> {
+    ) -> Result<Span, Unsupported> {
         let (value, kind) = self.value(body, expression)?;
         let class = self.class_of(body, &value);
         let local = body.temporary((kind, class));
@@ -155,7 +156,7 @@ impl Front<'_> {
         body: &mut Body,
         target: &Expression<'_>,
         ran: &mut Vec<mir::Statement>,
-    ) -> Result<Vec<(u32, u32)>, Unsupported> {
+    ) -> Result<Vec<Span>, Unsupported> {
         match target {
             Expression::ArrayAccess(access) => {
                 let mut held = self.hold_indexes(body, access.array, ran)?;
@@ -390,10 +391,8 @@ impl Front<'_> {
 }
 
 /// Where the expression stands in its file.
-pub(super) fn place_of(expression: &Expression<'_>) -> (u32, u32) {
-    let span = expression.span();
-
-    (span.start.offset, span.end.offset)
+pub(super) fn place_of(expression: &Expression<'_>) -> Span {
+    expression.span()
 }
 
 /// Whether an assignment to the target gives the value assigned, with no read of the target.

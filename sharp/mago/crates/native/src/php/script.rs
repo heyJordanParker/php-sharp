@@ -256,6 +256,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let mut newlines = Vec::new();
     let mut statements: &[Statement<'_>] = &[];
     let mut nested = Vec::new();
+    let mut names_arguments = false;
     let mut read = vec![(name, source), (BUILT_IN, THROWABLE)];
     let mut place = 0;
     while let Some((file, source)) = read.get(place).copied() {
@@ -275,6 +276,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         if place == 0 {
             statements = program.statements.as_slice();
+            names_arguments = super::parameters::names_some(Node::Program(program));
             read.extend(extended::sources(&classes, &[(name, source)]).into_iter().map(|source| (BUILT_IN, source)));
         }
         place += 1;
@@ -385,6 +387,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         caught: Vec::new(),
         lambdas: Vec::new(),
         free: Vec::new(),
+        signatures: if names_arguments { super::library::signatures(&arena) } else { HashMap::default() },
         writing_hook: None,
         late: HashSet::default(),
         compiled_declarations,

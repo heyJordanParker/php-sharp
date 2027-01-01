@@ -14,6 +14,7 @@ use mago_hash::HashSet;
 use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
+use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::AnonymousClass;
 use mago_syntax::cst::Argument;
@@ -259,6 +260,7 @@ fn lower_reached(
     let mut place = 0;
     let mut traced = false;
     let mut unsets = HashSet::default();
+    let mut names_arguments = false;
     let mut constants = constant::Declared::default();
     let mut places = Vec::new();
     // For each file, whether it does more than declare.
@@ -284,6 +286,7 @@ fn lower_reached(
         names.push(resolved);
         traced = traced || arguments::reads_traces(Node::Program(program));
         unset::names(Node::Program(program), &mut unsets);
+        names_arguments = names_arguments || parameters::names_some(Node::Program(program));
         constant::declared(Node::Program(program), &mut constants);
         constant::literals(program.statements.as_slice(), b"", &mut constants);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
@@ -369,6 +372,7 @@ fn lower_reached(
         caught: Vec::new(),
         lambdas: Vec::new(),
         free,
+        signatures: if names_arguments { library::signatures(&arena) } else { HashMap::default() },
         writing_hook: None,
         late,
         compiled_declarations: HashMap::default(),
@@ -748,7 +752,7 @@ struct Front<'program> {
     /// The variables of the function being written that hold values of more than one type.
     widened: HashSet<Vec<u8>>,
     /// The flag a chain with `?->` in it sets when one of its `?->` found null, by the place of that `?->`.
-    ending: HashMap<(u32, u32), mir::Local>,
+    ending: HashMap<Span, mir::Local>,
     /// The variables of the function being written that may hold nothing where they are read.
     unsettled: Vec<Vec<u8>>,
     /// The variables of the function being written that it passes where the call keeps the reference.
@@ -836,6 +840,8 @@ struct Front<'program> {
     lambdas: Vec<lambda::Lambda>,
     /// The functions the files declare outside a class.
     free: Vec<free::Free<'program>>,
+    /// The parameters of each function of PHP's, where a call of the files names an argument.
+    signatures: library::Signatures<'program>,
     /// The names, in lower case, that stand for a class only once a statement ran.
     late: HashSet<Vec<u8>>,
     /// The hash of each declaration of a text that the program compiled, by the place of its left brace.
@@ -916,7 +922,7 @@ struct Body {
     /// Where a method that runs text holds its variables for it.
     scope: Option<scope::Scope>,
     /// The expressions already in a local, by where they stand, which run once however often they are read.
-    held: HashMap<(u32, u32), (mir::Local, Type)>,
+    held: HashMap<Span, (mir::Local, Type)>,
     /// The local that holds the shared value of each variable held by reference.
     shared: HashMap<Vec<u8>, mir::Local>,
     /// The field of a closure's own object that keeps each of its `static` variables, by where the variable stands.
@@ -6232,9 +6238,6 @@ impl<'program> Front<'program> {
             let callee = self.value_of(body, callee.value, Type::Mixed)?;
             return Ok((self.spread_call(body, callee, rest)?, Type::Mixed));
         }
-        if let Some(called) = self.named_library_call(body, expression, &name, written)? {
-            return Ok(called);
-        }
         let arguments = match written {
             // `assert` is no function of the library's, so what it names its second argument stands here.
             [Argument::Positional(holds), Argument::Named(told)]
@@ -6242,49 +6245,64 @@ impl<'program> Front<'program> {
             {
                 vec![holds.value, told.value]
             }
+            _ if parameters::names_one(written) => {
+                return self.named_library_call(body, expression, &name, written);
+            }
             _ => self.arguments(call.argument_list.arguments.as_slice())?,
         };
+
+        self.function_called(body, expression, &name, &arguments)
+    }
+
+    /// A call of the function of PHP's with the arguments in the order of its parameters.
+    fn function_called(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        name: &[u8],
+        arguments: &[&Expression<'_>],
+    ) -> Result<Value, Unsupported> {
         if let Some(scope) = body.scope.filter(|_| name == b"extract") {
-            return self.extract(body, expression, &arguments, scope);
+            return self.extract(body, expression, arguments, scope);
         }
         if !self.script && name == b"extract" {
-            return self.extract_variables(body, expression, &arguments);
+            return self.extract_variables(body, expression, arguments);
         }
         if !self.scoped && name == b"compact" {
-            return self.compact_variables(body, expression, &arguments);
+            return self.compact_variables(body, expression, arguments);
         }
-        if let ([object, held, value, class], b"sharp_write_property") = (arguments.as_slice(), name.as_slice()) {
+        if let ([object, held, value, class], b"sharp_write_property") = (arguments, name) {
             return self.private_written(body, &[object, held, value, class]);
         }
         if self.script && name.eq_ignore_ascii_case(b"get_defined_vars") && arguments.is_empty() {
             return Ok((self.defined_variables(body), Type::Mixed));
         }
-        if let Some(called) = self.script_call(body, expression, &name, &arguments)? {
+        if let Some(called) = self.script_call(body, expression, name, arguments)? {
             return Ok(called);
         }
         // A script calls PHP's functions and the program's by their names.
         if self.script {
-            let (written, read) = (self.writes)(&name);
+            let (written, read) = (self.writes)(name);
             if written != 0 && arguments.len() > written.trailing_zeros() as usize {
-                return self.writing_call(body, expression, &name, &arguments, (written, read), None);
+                return self.writing_call(body, expression, name, arguments, (written, read), None);
             }
-            if written == 0 && writes_argument(&name) {
+            if written == 0 && writes_argument(name) {
                 return self.refuse(expression, "A call of a function that writes its argument");
             }
             let line = self.line_of(expression).to_string();
-            let site = [&name, self.file.as_bytes(), line.as_bytes()];
-            return self.named_call(body, "sharp_call_function", &site, &arguments);
+            let site = [name, self.file.as_bytes(), line.as_bytes()];
+            return self.named_call(body, "sharp_call_function", &site, arguments);
         }
-        if constant::names_constants(&name) {
-            return self.constant_call(body, expression, &name, &arguments);
+        if constant::names_constants(name) {
+            return self.constant_call(body, expression, name, arguments);
         }
-        if let Some(over) = closures::Over::named(&name) {
-            return self.over(body, expression, &name, &arguments, over);
+        if let Some(over) = closures::Over::named(name) {
+            return self.over(body, expression, name, arguments, over);
         }
-        if let Some(asked) = self.arguments_call(body, expression, &name, &arguments)? {
+        if let Some(asked) = self.arguments_call(body, expression, name, arguments)? {
             return Ok(asked);
         }
-        match (name.as_slice(), arguments.as_slice()) {
+        match (name, arguments) {
             (b"call_user_func", [callee, passed @ ..]) => return self.value_call(body, callee, passed),
             (b"sqrt", [argument]) => {
                 let value = self.value_of(body, argument, Type::Float)?;
@@ -6300,9 +6318,9 @@ impl<'program> Front<'program> {
                 return Ok((mir::Expression::Binary(mir::Binary::Divide, Type::Int, lhs, rhs), Type::Int));
             }
             // A `ctype_` function of a `string` needs no value of any type.
-            (_, [text]) if of_a_string(&name).is_some() => {
+            (_, [text]) if of_a_string(name).is_some() => {
                 let (value, found) = self.value(body, text)?;
-                if let (Type::Text, Some(symbol)) = (found, of_a_string(&name)) {
+                if let (Type::Text, Some(symbol)) = (found, of_a_string(name)) {
                     return Ok((mir::Expression::Given(symbol, Type::Bool, vec![value]), Type::Bool));
                 }
             }
@@ -6333,19 +6351,19 @@ impl<'program> Front<'program> {
             }
             _ => {}
         }
-        if let ([value], Some(mask)) = (arguments.as_slice(), type_test(&name)) {
+        if let ([value], Some(mask)) = (arguments, type_test(name)) {
             let value = self.value_of(body, value, Type::Mixed)?;
             let arguments = vec![value, mir::Expression::Int(mask)];
             return Ok((mir::Expression::Given("sharp_is_type", Type::Bool, arguments), Type::Bool));
         }
         if name == b"assert" && matches!(arguments.len(), 1 | 2) {
             if !self.script {
-                return self.asserted(body, expression, &arguments);
+                return self.asserted(body, expression, arguments);
             }
             let holds = self.truth(body, arguments[0])?;
             return Ok((mir::Expression::Given("sharp_assert", Type::Bool, vec![holds]), Type::Bool));
         }
-        match (name.as_slice(), arguments.as_slice()) {
+        match (name, arguments) {
             // The text of the calls an exception keeps, which no code but PHP's own classes names.
             (b"__sharptracetext", [trace]) => {
                 let trace = self.value_of(body, trace, Type::Array)?;
@@ -6353,11 +6371,11 @@ impl<'program> Front<'program> {
             }
             _ => {}
         }
-        if let Some(traced) = self.trace_call(body, &name, &arguments)? {
+        if let Some(traced) = self.trace_call(body, name, arguments)? {
             return Ok(traced);
         }
         // The functions that take any count of values get them as one array.
-        let spread = match name.as_slice() {
+        let spread = match name {
             b"max" => Some(("sharp_php_max", Type::Mixed, 0)),
             b"min" => Some(("sharp_php_min", Type::Mixed, 0)),
             b"array_merge" => Some(("sharp_array_merge", Type::Array, 0)),
@@ -6379,8 +6397,8 @@ impl<'program> Front<'program> {
             passed.push(mir::Expression::ArrayOf(rest.into_iter().map(mir::Item::Next).collect()));
             return Ok((mir::Expression::Given(symbol, returns, passed), returns));
         }
-        let Some((symbol, parameters, returns)) = builtin(&name, arguments.len()) else {
-            return self.library_call(body, expression, &name, &arguments);
+        let Some((symbol, parameters, returns)) = builtin(name, arguments.len()) else {
+            return self.library_call(body, expression, name, arguments);
         };
         let mut passed = arguments
             .iter()
@@ -6407,7 +6425,9 @@ impl<'program> Front<'program> {
         (written, read): (u32, u32),
         row: Option<i64>,
     ) -> Result<Value, Unsupported> {
-        let writes = |place: usize| place < 32 && written & (1 << place) != 0;
+        // A call gives `null` in the place of a variable only where it names a later argument, so nothing is written.
+        let left_out = |place: usize| matches!(arguments.get(place), Some(Expression::Literal(Literal::Null(_))));
+        let writes = |place: usize| place < 32 && written & (1 << place) != 0 && !left_out(place);
         // These take the array out of its variable while they change it, so it isn't copied on every call.
         let takes: &[&[u8]] = &[
             b"array_pop",

@@ -1,8 +1,14 @@
 //! PHP's functions that sharp/runtime answers from its table, which compiled code calls by the number of the row.
 
+use mago_allocator::LocalArena;
+use mago_database::file::FileId;
+use mago_hash::HashMap;
 use mago_span::HasSpan;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::FunctionLikeParameterList;
+use mago_syntax::cst::Statement;
+use mago_syntax::parser::parse_file_content;
 
 use super::Body;
 use super::Front;
@@ -14,6 +20,23 @@ use crate::mir;
 /// Each row of the table: the function's name, the arguments it writes and reads first, `caller` where its answer
 /// depends on the class that calls it, and `alone` where the runtime has a function that runs it with no table.
 const ROWS: &str = include_str!("../../../../../runtime/rows.txt");
+
+/// Each function of the table as PHP declares it, which a call that names its arguments reads.
+const SIGNATURES: &[u8] = include_bytes!("../../../../../runtime/signatures.php");
+
+/// The parameters of each function of [`SIGNATURES`], by its name.
+pub(super) type Signatures<'program> = HashMap<&'program [u8], &'program FunctionLikeParameterList<'program>>;
+
+/// Reads the parameters of each function of the library, as PHP declares them.
+pub(super) fn signatures(arena: &LocalArena) -> Signatures<'_> {
+    let program = parse_file_content(arena, FileId::new(b"signatures.php"), SIGNATURES);
+    let functions = program.statements.iter().filter_map(|statement| match statement {
+        Statement::Function(function) => Some((function.name.value, &function.parameter_list)),
+        _ => None,
+    });
+
+    functions.collect()
+}
 
 /// The functions that find a class or a function by its name, which the program then declares.
 const FINDS: &[&[u8]] = &[
@@ -91,65 +114,90 @@ const DUMPS: [&[u8]; 10] = [
     b"array_walk",
 ];
 
-impl Front<'_> {
-    /// A call of one of PHP's functions that names an argument, or nothing for a call this does not place: one that
-    /// names a parameter the function writes, or names the arguments out of the order of its parameters.
+impl<'program> Front<'program> {
+    /// What a call of one of PHP's functions that names an argument gives each of its parameters, in their order, up
+    /// to the last it gives: the default of each it leaves out. It says too whether the call wrote them in that order.
+    fn named_arguments<'argument>(
+        &self,
+        node: &Expression<'_>,
+        name: &[u8],
+        arguments: &'argument [Argument<'argument>],
+    ) -> Result<(Vec<&'argument Expression<'argument>>, bool), Unsupported>
+    where
+        'program: 'argument,
+    {
+        let Some(list) = self.signatures.get(name).copied() else {
+            return self.refuse(node, "A named argument of this function");
+        };
+        let mut placed: Vec<Option<&'argument Expression<'argument>>> = Vec::with_capacity(arguments.len());
+        let mut reached = 0;
+        let mut ordered = true;
+        for argument in arguments {
+            let one = match argument {
+                Argument::Positional(one) => {
+                    placed.push(Some(one.value));
+                    continue;
+                }
+                Argument::Named(one) => one,
+            };
+            let at = list.parameters.iter().position(|parameter| {
+                parameter.ellipsis.is_none() && parameter.variable.name.strip_prefix(b"$") == Some(one.name.value)
+            });
+            let Some(at) = at else {
+                return self.refuse(argument, "A named argument of no parameter");
+            };
+            if placed.len() <= at {
+                placed.resize(at + 1, None);
+            }
+            if placed[at].replace(one.value).is_some() {
+                return self.refuse(argument, "An argument given twice");
+            }
+            ordered &= at >= reached;
+            reached = at;
+        }
+        let mut given = Vec::with_capacity(placed.len());
+        for (at, value) in placed.into_iter().enumerate() {
+            let default = || Some(list.parameters.iter().nth(at)?.default_value.as_ref()?.value);
+            match value.or_else(default) {
+                // PHP has no value for one of these that a call leaves out.
+                Some(Expression::ConstantAccess(held)) if held.name.value() == b"UNKNOWN" => {
+                    return self.refuse(node, "A call that leaves out an argument with no default");
+                }
+                Some(value) => given.push(value),
+                None => return self.refuse(node, "A call with fewer arguments than parameters"),
+            }
+        }
+
+        Ok((given, ordered))
+    }
+
+    /// A call of one of PHP's functions that names an argument. Those written out of their order are worked out in the
+    /// order the call wrote them.
     pub(super) fn named_library_call(
         &mut self,
         body: &mut Body,
         expression: &Expression<'_>,
         name: &[u8],
         arguments: &[Argument<'_>],
-    ) -> Result<Option<Value>, Unsupported> {
-        let named = arguments.iter().any(|argument| matches!(argument, Argument::Named(_)));
-        let found = NAMED.iter().find(|(function, ..)| *function == name);
-        let (Some((_, parameters, required, left)), Some((place, (written, _), reads_caller))) = (found, row(name))
-        else {
-            return Ok(None);
-        };
-        if !named {
-            return Ok(None);
+    ) -> Result<Value, Unsupported> {
+        let (given, ordered) = self.named_arguments(expression, name, arguments)?;
+        if ordered {
+            return self.function_called(body, expression, name, &given);
         }
-        let mut placed = vec![None; parameters.len()];
-        let mut next = 0;
-        for argument in arguments {
-            let (position, value) = match argument {
-                Argument::Positional(one) if one.ellipsis.is_none() => (next, one.value),
-                Argument::Named(one) => {
-                    let position = parameters.iter().position(|parameter| *parameter == one.name.value);
-                    let Some(position) = position.filter(|position| *position >= next) else {
-                        return Ok(None);
-                    };
+        let mut ran = Vec::new();
+        let mut held = Vec::new();
+        for argument in arguments.iter().map(Argument::value) {
+            if !matches!(argument, Expression::Literal(_) | Expression::Variable(_)) {
+                held.push(self.hold(body, argument, &mut ran)?);
+            }
+        }
+        let called = self.function_called(body, expression, name, &given);
+        for place in held {
+            body.held.remove(&place);
+        }
+        let (value, kind) = called?;
 
-                    (position, one.value)
-                }
-                Argument::Positional(_) => return Ok(None),
-            };
-            let Some(slot) = placed.get_mut(position).filter(|_| written & (1 << position) == 0) else {
-                return Ok(None);
-            };
-            *slot = Some(value);
-            next = position + 1;
-        }
-        if placed.iter().take(*required).any(Option::is_none) {
-            return Ok(None);
-        }
-        if FINDS.contains(&name) {
-            self.runs_text = true;
-        }
-        let (symbol, mut passed) = self.row_start(place, reads_caller);
-        for (position, value) in placed.into_iter().take(next).enumerate() {
-            passed.push(match value {
-                Some(value) => self.value_of(body, value, mir::Type::Mixed)?,
-                None => match position.checked_sub(*required).and_then(|at| left.get(at).copied().flatten()) {
-                    Some(held) => super::boxed(mir::Type::Int, mir::Expression::Int(held)),
-                    None => mir::Expression::Null(mir::Type::Mixed),
-                },
-            });
-        }
-        let called = self.located(expression, mir::Expression::Runtime(symbol, mir::Type::Mixed, passed));
-
-        Ok(Some((called, mir::Type::Mixed)))
+        Ok((mir::Expression::Around(ran, Box::new(value), Vec::new()), kind))
     }
 
     /// What a call of the row at `place` calls, with what it passes before the arguments.
@@ -228,27 +276,3 @@ impl Front<'_> {
         mir::Expression::Called(site, Box::new(call))
     }
 }
-
-/// The functions a call may name the arguments of: their parameters, how many a call must give, and what each
-/// other holds where the call leaves it out, none for one the function only writes.
-type Named = (&'static [u8], &'static [&'static [u8]], usize, &'static [Option<i64>]);
-
-const NAMED: &[Named] = &[
-    (b"array_slice", &[b"array", b"offset", b"length", b"preserve_keys"], 2, &[None, Some(0)]),
-    (b"preg_match", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
-    (b"preg_match_all", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
-    (b"preg_split", &[b"pattern", b"subject", b"limit", b"flags"], 2, &[Some(-1), Some(0)]),
-    (b"preg_replace", &[b"pattern", b"replacement", b"subject", b"limit", b"count"], 3, &[Some(-1), None]),
-    (
-        b"preg_replace_callback",
-        &[b"pattern", b"callback", b"subject", b"limit", b"count", b"flags"],
-        3,
-        &[Some(-1), None, Some(0)],
-    ),
-    (
-        b"preg_replace_callback_array",
-        &[b"pattern", b"subject", b"limit", b"count", b"flags"],
-        2,
-        &[Some(-1), None, Some(0)],
-    ),
-];

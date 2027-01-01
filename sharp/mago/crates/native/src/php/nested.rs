@@ -1,5 +1,6 @@
 //! A write into an array that another array holds, and `+=` and its like on an entry.
 
+use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Expression;
@@ -295,7 +296,7 @@ impl Front<'_> {
         body: &mut Body,
         parts: impl Iterator<Item = &'part Expression<'arena>>,
         ran: &mut Vec<mir::Statement>,
-    ) -> Result<Vec<(u32, u32)>, Unsupported>
+    ) -> Result<Vec<Span>, Unsupported>
     where
         'arena: 'part,
     {
@@ -315,7 +316,7 @@ impl Front<'_> {
         body: &mut Body,
         levels: &Levels<'write, 'arena>,
         ran: &mut Vec<mir::Statement>,
-        held: &mut Vec<(u32, u32)>,
+        held: &mut Vec<Span>,
     ) -> Result<Vec<Taken<'write, 'arena>>, Unsupported> {
         let mut taken = Vec::new();
         for &(entry, array, index) in levels {

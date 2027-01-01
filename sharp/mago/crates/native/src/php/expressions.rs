@@ -118,7 +118,7 @@ impl Front<'_> {
     /// What a `?->` gives where its object is null: null, and the end of the chain it stands in.
     pub(super) fn skipped(&self, span: Span) -> mir::Expression {
         let null = mir::Expression::Null(Type::Mixed);
-        match self.ending.get(&(span.start.offset, span.end.offset)) {
+        match self.ending.get(&span) {
             Some(&ended) => {
                 let set = mir::Statement::Set(ended, mir::Expression::Bool(true));
                 mir::Expression::Around(vec![set], Box::new(null), Vec::new())
@@ -174,15 +174,14 @@ impl Front<'_> {
 }
 
 /// The places of the `?->` in the chain that gives the object.
-fn ends_in(expression: &Expression<'_>, nodes: &mut Vec<(u32, u32)>) {
-    let place = |span: Span| (span.start.offset, span.end.offset);
+fn ends_in(expression: &Expression<'_>, nodes: &mut Vec<Span>) {
     match expression {
         Expression::Call(Call::NullSafeMethod(call)) => {
-            nodes.push(place(call.span()));
+            nodes.push(call.span());
             ends_in(call.object, nodes);
         }
         Expression::Access(Access::NullSafeProperty(access)) => {
-            nodes.push(place(access.span()));
+            nodes.push(access.span());
             ends_in(access.object, nodes);
         }
         Expression::Call(Call::Method(call)) => ends_in(call.object, nodes),

@@ -145,6 +145,109 @@ final class Main
 }
 
 #[test]
+fn a_call_names_the_arguments_of_php_s_functions() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+final class Main
+{
+    private static function told(string $name, mixed $value): mixed
+    {
+        echo $name, ' ';
+
+        return $value;
+    }
+
+    public static function run(): int
+    {
+        var_dump(json_decode('{"a":1}', flags: JSON_OBJECT_AS_ARRAY));
+        echo json_encode(array_slice([1, 2, 3], offset: 1, preserve_keys: true)), "\n";
+        echo json_encode(array_keys(['a' => 1, 'b' => '1'], filter_value: 1, strict: true)), "\n";
+        echo implode(separator: '-', array: explode(string: 'a,b', separator: ',')), "\n";
+        echo number_format(num: 1234.5, decimals: 2, thousands_separator: ' '), "\n";
+        echo htmlspecialchars('<"é">', double_encode: false), "\n";
+        var_dump(in_array('1', [1, 2], strict: true), strlen(string: 'four'), count(value: [1, 2]));
+        // The values are worked out in the order the call writes them.
+        echo str_replace(subject: self::told('subject', 'abc'), replace: self::told('replace', 'x'), search: 'b'), "\n";
+        // A variable the call names is written, and one it leaves out is not.
+        echo preg_match(subject: 'k=v', pattern: '/(\w)=(\w)/', matches: $found), $found[2], "\n";
+        echo preg_replace('/a/', 'b', 'aaa', limit: 2, count: $count), $count, "\n";
+        echo preg_replace_callback('/a/', fn (array $m): string => '[' . $m[0][1] . ']', 'ba', flags: PREG_OFFSET_CAPTURE), "\n";
+
+        return 0;
+    }
+}
+"#;
+    let expected = "array(1) {\n  [\"a\"]=>\n  int(1)\n}\n{\"1\":2,\"2\":3}\n[\"a\"]\na-b\n1 234.50\n&lt;&quot;é&quot;&gt;\n\
+                    bool(false)\nint(4)\nint(2)\nsubject replace axc\n1v\nbba2\nb[1]\n";
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+/// The names of the parameters of the function that `declared` starts the list of, each with whether it has a default.
+fn parameters(declared: &str) -> Vec<(String, bool)> {
+    let (mut depth, mut quote) = (0, None);
+    let mut list = vec![String::new()];
+    let mut letters = declared.chars();
+    while let Some(letter) = letters.next() {
+        match (quote, letter) {
+            (Some(_), '\\') => drop(letters.next()),
+            (Some(opened), closed) if opened == closed => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(letter),
+            (None, ')' | ']') if depth == 0 => break,
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth -= 1,
+            (None, ',') if depth == 0 => list.push(String::new()),
+            (None, _) => {
+                if let Some(last) = list.last_mut() {
+                    last.push(letter);
+                }
+            }
+        }
+    }
+
+    list.iter()
+        .filter_map(|one| {
+            let name = one.split_once('$')?.1;
+
+            Some((name.split([' ', '=']).next().unwrap_or(name).to_owned(), name.contains('=')))
+        })
+        .collect()
+}
+
+#[test]
+fn signatures_php_holds_each_library_function_as_php_declares_it() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let mut stubs = std::fs::read_to_string(root.join("Zend/zend_builtin_functions.stub.php"))?;
+    for folder in std::fs::read_dir(root.join("ext"))? {
+        let folder = folder?.path();
+        if !folder.is_dir() || folder.ends_with("sharp") {
+            continue;
+        }
+        for file in std::fs::read_dir(folder)? {
+            let file = file?.path();
+            if file.to_string_lossy().ends_with(".stub.php") {
+                stubs.push_str(&std::fs::read_to_string(file)?);
+            }
+        }
+    }
+    let signatures = std::fs::read_to_string(root.join("sharp/runtime/signatures.php"))?;
+    for row in std::fs::read_to_string(root.join("sharp/runtime/rows.txt"))?.lines() {
+        let name = row.split(' ').next().unwrap_or(row);
+        let declared = |text: &str| {
+            let found = [format!("\nfunction {name}("), format!("\n    function {name}(")];
+            let list = found.iter().find_map(|start| Some(text.split_once(start.as_str())?.1))?;
+
+            Some(parameters(list))
+        };
+        assert_eq!(declared(&signatures), declared(&stubs), "write {name} into sharp/runtime/signatures.php");
+    }
+
+    Ok(())
+}
+
+#[test]
 fn a_function_that_is_not_compiled_yet_names_its_own_line() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 final class Main

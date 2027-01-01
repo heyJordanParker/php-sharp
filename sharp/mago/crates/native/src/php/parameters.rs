@@ -6,6 +6,7 @@ use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::FunctionLikeParameterList;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::Variable;
 
 use super::Body;
@@ -25,6 +26,14 @@ type Placed<'argument> = (Vec<Option<&'argument Expression<'argument>>>, Vec<usi
 /// Whether a call names an argument.
 pub(super) fn names_one(arguments: &[Argument<'_>]) -> bool {
     arguments.iter().any(|argument| matches!(argument, Argument::Named(_)))
+}
+
+/// Whether some call in the node names an argument.
+pub(super) fn names_some(node: Node<'_, '_>) -> bool {
+    let mut names = matches!(node, Node::NamedArgument(_));
+    node.visit_children(&mut |child| names = names || names_some(child));
+
+    names
 }
 
 /// What is called, then a line for each parameter: its name, and whether a call may give it nothing, as
