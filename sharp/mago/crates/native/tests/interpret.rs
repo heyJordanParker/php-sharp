@@ -680,7 +680,7 @@ abstract class Printer
     }
 }
 
-final class Loud extends Printer
+final class PrintedLoud extends Printer
 {
     protected function suffix(): string
     {
@@ -727,7 +727,7 @@ class Printing
         $out = '';
         for ($i = 0; $i < $turns; $i++) {
             $number = new Number($i);
-            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number) . self::narrowed($number) . self::emptiness($number) . self::named($number);
+            $out = (new PrintedLoud())->print($number) . ' ' . self::read($number) . self::unit($number, $number) . self::narrowed($number) . self::emptiness($number) . self::named($number);
         }
 
         return $out;
@@ -6151,9 +6151,9 @@ function held($say) { try { $self = yield 1; yield 2; } finally { echo $say; } }
 function leave($say) { $g = held($say); $g->current(); $g->send($g); }
 for ($i = 0; $i < 20000; $i++) { leave($i == 0 ? "closed " : ""); }
 echo "end", PHP_EOL;
-class Bag implements IteratorAggregate { public function getIterator(): Iterator { return new Counted(); } }
+class LoopedBag implements IteratorAggregate { public function getIterator(): Iterator { return new Counted(); } }
 class Deferred implements IteratorAggregate { public function getIterator(): Generator { yield 'x' => 3; } }
-function bags() { yield from new Bag(); yield from new Deferred(); }
+function bags() { yield from new LoopedBag(); yield from new Deferred(); }
 foreach (bags() as $k => $v) { echo "$k=$v "; }
 echo PHP_EOL;
 "#;
@@ -7823,7 +7823,7 @@ echo Tally::run(4);
 fn a_write_of_a_property_with_a_set_hook_calls_the_hook() -> Result<(), Box<dyn std::error::Error>> {
     let source: &[u8] = b"<?php
 
-class Bag
+class HookedBag
 {
     public int $writes = 0;
 
@@ -7840,7 +7840,7 @@ class Bag
 
     public static function run(int $turns): string
     {
-        $bag = new Bag();
+        $bag = new HookedBag();
         $said = $bag->name . $bag->writes;
         $bag->name = 'ada';
         $bag->name .= '?';
@@ -7860,7 +7860,7 @@ class Bag
         yields: None,
         body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
     };
-    let (classes, mut functions) = mago_native::php::lower(&[("Bag.php", source)], b"Bag", b"run", 1)?;
+    let (classes, mut functions) = mago_native::php::lower(&[("HookedBag.php", source)], b"HookedBag", b"run", 1)?;
     functions.insert(0, main);
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
@@ -8235,7 +8235,7 @@ fn a_text_declares_a_function_as_its_statement_runs() -> Result<(), Box<dyn std:
 #[test]
 fn a_text_extends_php_s_classes_and_uses_their_entries() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
-class Bag extends ArrayObject
+class ExtendedBag extends ArrayObject
 {
     public function sum(): int
     {
@@ -8246,7 +8246,7 @@ class Bag extends ArrayObject
         return $sum;
     }
 }
-class Loud extends ArrayIterator
+class ExtendedLoud extends ArrayIterator
 {
     public int $moves = 0;
 
@@ -8256,30 +8256,30 @@ class Loud extends ArrayIterator
         ArrayIterator::next();
     }
 }
-class Fixed extends SplFixedArray
+class ExtendedFixed extends SplFixedArray
 {
 }
-class Longest extends SplMaxHeap
+class ExtendedLongest extends SplMaxHeap
 {
     protected function compare($one, $other): int
     {
         return strlen($one) - strlen($other);
     }
 }
-$bag = new Bag([1, 2]);
+$bag = new ExtendedBag([1, 2]);
 $bag[] = 3;
 $bag['last'] = 4;
 echo $bag->count(), ' ', $bag['last'], ' ', $bag->sum(), ' ';
 echo isset($bag['last']) ? 'set ' : 'unset ', isset($bag['none']) ? 'set ' : 'unset ';
-$loud = new Loud(['a' => 'b', 'c' => 'd']);
+$loud = new ExtendedLoud(['a' => 'b', 'c' => 'd']);
 foreach ($loud as $key => $value) {
     echo $key, '=', $value, ' ';
 }
 echo $loud->moves, ' ';
-$fixed = new Fixed(2);
+$fixed = new ExtendedFixed(2);
 $fixed[0] = 'x';
 echo $fixed[0], ' ', $fixed->getSize(), ' ', $bag instanceof ArrayObject ? 'yes ' : 'no ';
-$heap = new Longest();
+$heap = new ExtendedLongest();
 $heap->insert('aa');
 $heap->insert('a');
 $heap->insert('aaaa');
@@ -8297,9 +8297,9 @@ echo $heap->extract(), ' ', $heap->top(), ' ', $heap->count();
 #[test]
 fn a_text_reads_the_constants_of_php_s_classes() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
-class Bag extends ArrayIterator { static function read() { return self::STD_PROP_LIST + parent::ARRAY_AS_PROPS; } }
+class ConstantBag extends ArrayIterator { static function read() { return self::STD_PROP_LIST + parent::ARRAY_AS_PROPS; } }
 echo ReflectionClass::IS_FINAL, ' ', ReflectionProperty::IS_PRIVATE, ' ', ArrayObject::ARRAY_AS_PROPS, ' ';
-echo constant('SplStack::IT_MODE_LIFO'), ' ', Bag::read(), ' ', Bag::ARRAY_AS_PROPS;
+echo constant('SplStack::IT_MODE_LIFO'), ' ', ConstantBag::read(), ' ', ConstantBag::ARRAY_AS_PROPS;
 echo ' ', Attribute::TARGET_ALL, ' ', DateTimeZone::ALL, ' ', ReflectionAttribute::IS_INSTANCEOF;
 ";
     let mut output = Vec::new();
@@ -8467,7 +8467,7 @@ class Day extends DateTime
     public function tomorrow() { return (clone $this)->modify('+1 day'); }
     public function format(string $format): string { return 'day ' . parent::format($format); }
 }
-class Fixed extends DateTimeImmutable
+class DatedFixed extends DateTimeImmutable
 {
     public function plain() { return $this->format('Y-m-d H:i'); }
 }
@@ -8478,7 +8478,7 @@ echo $day->format('d'), ',', $next->format('d'), ',', get_class($next), '|';
 echo $day instanceof DateTime ? 'y' : 'n', $day instanceof DateTimeInterface ? 'y' : 'n', '|';
 echo $day->modify('+2 days') === $day ? 'same ' : 'other ', $day->format('d'), '|';
 echo $day->diff($next)->format('%R%a'), ' ', $day > $next ? '>' : '<=', '|';
-$fixed = new Fixed('2024-03-05 10:00', $utc);
+$fixed = new DatedFixed('2024-03-05 10:00', $utc);
 $later = $fixed->add(new DateInterval('P1D'))->setTime(12, 30)->setDate(2025, 1, 2);
 echo $fixed->plain(), ',', $later->plain(), ',', get_class($later), '|';
 echo $later->getTimestamp(), ' ', $later->getTimezone()->getName(), ' ', $later->setTimestamp(0)->plain(), '|';
@@ -8504,7 +8504,7 @@ echo ' ', $there->add($span)->format('m-d'), ' ', $span->note, ' ', get_class(Sp
     mago_native::eval::run(text, &mut output)?;
 
     let printed = [
-        "day 05,day 06,Day|yy|same day 07|-1 >|2024-03-05 10:00,2025-01-02 12:30,Fixed|",
+        "day 05,day 06,Day|yy|same day 07|-1 >|2024-03-05 10:00,2025-01-02 12:30,DatedFixed|",
         "1735821000 UTC 1970-01-01 00:00|2025|",
         "europe/sofia +02:00 EET y|2 (unknown) 2 y 03-10 kept DateInterval",
     ];
@@ -9575,7 +9575,7 @@ if (!class_exists(Base::class, false)) {
 
 require PHP_VERSION_ID < 80000 ? __DIR__ . '/none.php' : __DIR__ . '/base.php';
 
-final class Loud extends Base
+final class FiledLoud extends Base
 {
     protected function mark($word)
     {
@@ -9589,16 +9589,16 @@ class Made
 {
     public static function run(): string
     {
-        return (new Loud())->format('a') . (new Loud())->format('b');
+        return (new FiledLoud())->format('a') . (new FiledLoud())->format('b');
     }
 }
 ";
     std::fs::write(folder.path().join("base.php"), parent)?;
-    std::fs::write(folder.path().join("Loud.php"), child)?;
+    std::fs::write(folder.path().join("FiledLoud.php"), child)?;
     let file = |name: &str| -> Result<String, Box<dyn std::error::Error>> {
         Ok(folder.path().join(name).to_str().ok_or("the folder is not text")?.to_owned())
     };
-    let (base, loud) = (file("base.php")?, file("Loud.php")?);
+    let (base, loud) = (file("base.php")?, file("FiledLoud.php")?);
     let main = Function {
         name: b"App\\Commands::main".to_vec(),
         parameters: 0,
@@ -9743,7 +9743,7 @@ class Made
 fn a_compiled_class_takes_its_traits_methods_as_use_adapts_them() -> Result<(), Box<dyn std::error::Error>> {
     let source: &[u8] = b"<?php
 
-trait Loud
+trait AdaptedLoud
 {
     public function say(): string
     {
@@ -9773,8 +9773,8 @@ trait Soft
 
 class Voice
 {
-    use Loud, Soft {
-        Loud::say insteadof Soft;
+    use AdaptedLoud, Soft {
+        AdaptedLoud::say insteadof Soft;
         Soft::say as protected whisper;
         hidden as public shown;
     }
@@ -9787,7 +9787,7 @@ class Voice
 
 class Echoed
 {
-    use Loud;
+    use AdaptedLoud;
 }
 
 class Made
@@ -9816,7 +9816,7 @@ class Made
     let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
     functions.insert(0, main);
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
-    assert_eq!(compiled(&program)?, "LOUD say Loud, soft say Voice, hidden, 121\n");
+    assert_eq!(compiled(&program)?, "LOUD say AdaptedLoud, soft say Voice, hidden, 121\n");
 
     Ok(())
 }
@@ -11133,14 +11133,14 @@ class Unit
 
     public static function run(): string
     {
-        $made = [new self(), new Fixed()];
+        $made = [new self(), new CalledFixed()];
 
-        return $made[0]->describe() . ';' . $made[1]->describe() . ';' . (new Fixed())->isMutable()
+        return $made[0]->describe() . ';' . $made[1]->describe() . ';' . (new CalledFixed())->isMutable()
             . ';' . (new self())->isMutable();
     }
 }
 
-class Fixed extends Unit
+class CalledFixed extends Unit
 {
     public static function isMutable(): bool
     {
@@ -11163,7 +11163,7 @@ class Fixed extends Unit
     let (classes, mut functions) = mago_native::php::lower(&[("Unit.php", source)], b"Unit", b"run", 1)?;
     functions.insert(0, main);
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
-    assert_eq!(compiled(&program)?, "m,Unit,s;i,Fixed,s;;1\n");
+    assert_eq!(compiled(&program)?, "m,Unit,s;i,CalledFixed,s;;1\n");
 
     Ok(())
 }
@@ -12250,7 +12250,7 @@ fn a_compiled_write_into_a_property_s_array_of_an_unknown_object_reaches_the_pro
 -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
-class Bag
+class FilledBag
 {
     public array $items = [];
     public $later;
@@ -12272,7 +12272,7 @@ class Held
 
     public static function start(int $none): int
     {
-        self::fill(new Bag());
+        self::fill(new FilledBag());
 
         return $none;
     }
@@ -12979,13 +12979,13 @@ class Page
 
     public static function start(int $none): int
     {
-        echo (new Page('plain'))->show(), ', ', (new Loud('quiet'))->show(), PHP_EOL;
+        echo (new Page('plain'))->show(), ', ', (new RedeclaredLoud('quiet'))->show(), PHP_EOL;
 
         return $none;
     }
 }
 
-class Loud extends Page
+class RedeclaredLoud extends Page
 {
     public function label(string $title): static
     {
@@ -13131,7 +13131,7 @@ fn a_compiled_constructor_calls_a_method_that_goes_on_once_the_properties_are_se
 -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
-class Bag
+class ResumedBag
 {
     protected array $items;
 
@@ -13146,7 +13146,7 @@ class Bag
     }
 }
 
-class Files extends Bag
+class Files extends ResumedBag
 {
     public function __construct(array $items = [])
     {
@@ -13417,7 +13417,7 @@ interface Maker
     public function make(string $name): string;
 }
 
-class Loud implements Maker
+class OverridingLoud implements Maker
 {
     public function make(string $name, ?string $mark = null): string
     {
@@ -13429,7 +13429,7 @@ class Shop
 {
     public static function start(int $none): int
     {
-        $maker = new Loud();
+        $maker = new OverridingLoud();
         if ($maker instanceof Maker) {
             echo self::run($maker), \"\\n\";
         }
@@ -13901,7 +13901,7 @@ class Chain
 fn an_assignment_to_a_computed_property_or_a_list_gives_its_value() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
-class Bag
+class AssignedBag
 {
     public string $first = '';
     public string $second = '';
@@ -13924,7 +13924,7 @@ class Bag
 
     public static function start(int $none): int
     {
-        $bag = new Bag();
+        $bag = new AssignedBag();
         $copy = $bag->set('first', 'a');
         echo $copy, $bag->first, \"\\n\";
         while (list($index, $row) = $bag->take()) {
@@ -13936,7 +13936,8 @@ class Bag
 }
 ";
     let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
-    let (classes, mut functions) = mago_native::php::lower(&[("Bag.php", source)], b"Bag", b"start", 1)?;
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("AssignedBag.php", source)], b"AssignedBag", b"start", 1)?;
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
@@ -14202,7 +14203,7 @@ class Queue
 fn a_property_holds_the_reference_of_a_by_reference_parameter() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
-class Bag
+class ReferredBag
 {
     private array $attributes = [];
 
@@ -14244,7 +14245,7 @@ class Bag
     public static function start(int $none): int
     {
         $data = ['a' => 'x'];
-        $bag = new Bag();
+        $bag = new ReferredBag();
         $bag->initialize($data);
         echo $bag->get('a'), $bag->size(), \"\\n\";
         $bag->replace(['a' => 'y', 'b' => 'z']);
@@ -14259,7 +14260,8 @@ class Bag
 }
 ";
     let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
-    let (classes, mut functions) = mago_native::php::lower(&[("Bag.php", source)], b"Bag", b"start", 1)?;
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("ReferredBag.php", source)], b"ReferredBag", b"start", 1)?;
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
@@ -15213,7 +15215,7 @@ class Runner
 fn a_constructor_that_assigns_a_property_with_a_set_hook_has_set_it() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
-class Bag
+class ConstructedBag
 {
     public string $name {
         set {
@@ -15236,7 +15238,7 @@ class Runner
 {
     public static function start(int $none): int
     {
-        echo (new Bag('ab'))->read(), \"\\n\";
+        echo (new ConstructedBag('ab'))->read(), \"\\n\";
 
         return $none;
     }
@@ -15490,7 +15492,7 @@ echo json_encode(f());
 #[test]
 fn a_text_writes_and_references_properties_and_spreads_arguments() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
-class Bag {
+class SpreadBag {
     public array $items = [];
     public int $count = 0;
     public function fill() {
@@ -15502,7 +15504,7 @@ class Bag {
         return json_encode($this->items) . json_encode($kept);
     }
 }
-$bag = new Bag();
+$bag = new SpreadBag();
 echo $bag->fill(), ';';
 $count = &$bag->count;
 $count = 7;

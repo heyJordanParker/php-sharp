@@ -387,8 +387,6 @@ struct Names {
     /// What each compiled function and method takes of a call by name, by its folded `class::method`, with no class
     /// for a function. The first line is its name, and each other one a parameter.
     signatures: HashMap<Vec<u8>, Vec<u8>>,
-    /// The traits each class or trait uses itself, by the folded name, as `class_uses` gives them.
-    uses: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
 }
 
 /// One of PHP's built-in classes that Rust writes, which every program's names hold from its start.
@@ -437,52 +435,14 @@ const BUILT_IN_INTERFACES: [(&str, &[&str]); 18] = [
     ("UnitEnum", &[]),
 ];
 
-/// The names of a program that has just started, which hold PHP's own classes.
-fn started() -> RwLock<Names> {
+static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
     if let Some(built_ins) = built_ins() {
         (built_ins.classes)(&mut names);
     }
 
     RwLock::new(names)
-}
-
-static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(started);
-
-thread_local! {
-    /// The names of the run this thread makes of a text, or none where the program's own stand.
-    static RUN: Cell<Option<&'static RwLock<Names>>> = const { Cell::new(None) };
-}
-
-/// The names this thread reads and declares.
-fn current() -> &'static RwLock<Names> {
-    RUN.get().unwrap_or(&NAMES)
-}
-
-/// A run of a text whose every declaration stays in names of its own, for as long as it lives.
-///
-/// Runs of texts that hold one class name do not meet in one table, as the tests of the interpreter, which share a
-/// process, would.
-pub struct Run {
-    outer: Option<&'static RwLock<Names>>,
-}
-
-impl Run {
-    /// Starts a run on this thread, whose names hold PHP's own classes and nothing else. They live as long as the
-    /// process, because what the run gave still names its classes there.
-    #[must_use]
-    pub fn start() -> Self {
-        let own: &'static RwLock<Names> = Box::leak(Box::new(started()));
-
-        Self { outer: RUN.replace(Some(own)) }
-    }
-}
-
-impl Drop for Run {
-    fn drop(&mut self) {
-        RUN.set(self.outer);
-    }
-}
+});
 
 /// What declares the names of the program's own code, which most runs of it never ask for.
 static PROGRAM: OnceLock<extern "C" fn()> = OnceLock::new();
@@ -515,13 +475,13 @@ fn declare_program() {
 fn known() -> RwLockReadGuard<'static, Names> {
     declare_program();
 
-    current().read().unwrap_or_else(PoisonError::into_inner)
+    NAMES.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn changing() -> RwLockWriteGuard<'static, Names> {
     declare_program();
 
-    current().write().unwrap_or_else(PoisonError::into_inner)
+    NAMES.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// PHP's own classes and functions, which a program links where it can ask for one by name.
@@ -3572,17 +3532,23 @@ pub extern "C" fn sharp_declare_function(name: Text, call: Call, context: *const
     declare_function(&std::mem::ManuallyDrop::new(name), call, context);
 }
 
+/// The traits each class or trait uses itself, by the folded name, as `class_uses` gives them.
+static USES: RwLock<BTreeMap<Vec<u8>, Vec<Vec<u8>>>> = RwLock::new(BTreeMap::new());
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_declare_uses(name: Text, traits: Text) {
     let (name, traits) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(traits));
 
-    changing().uses.insert(folded(&name), parted(&traits));
+    USES.write().unwrap_or_else(PoisonError::into_inner).insert(folded(&name), parted(&traits));
 }
 
 /// The traits the class or trait of the name uses itself, as each declares its name.
 #[must_use]
 pub fn uses_of(class: &[u8]) -> Vec<Vec<u8>> {
-    known().uses.get(&folded(class)).cloned().unwrap_or_default()
+    declare_program();
+    let uses = USES.read().unwrap_or_else(PoisonError::into_inner);
+
+    uses.get(&folded(class)).cloned().unwrap_or_default()
 }
 
 #[unsafe(no_mangle)]
@@ -3801,7 +3767,7 @@ pub fn invoke_new_spread(class: &[u8], arguments: &Array) -> Mixed {
     } else {
         // The constructor's signature is kept under the class's declared name, which a file it runs declares.
         handlers::load_class(class);
-        let declared = known().named(class);
+        let declared = NAMES.read().unwrap_or_else(PoisonError::into_inner).named(class);
         // A compiled class's signature is kept as its maker's, and any other's as its constructor's.
         let method = if signature_of(&declared, MAKES).is_some() { MAKES } else { b"__construct" };
         let mut constructor = Array::new();
