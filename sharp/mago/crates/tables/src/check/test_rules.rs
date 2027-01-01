@@ -24,7 +24,8 @@ impl Checker<'_> {
                 NodeKind::Return if row >= nested => self.found("test-early-return", one),
                 NodeKind::MethodCall => {
                     let parts = self.parts(one);
-                    let &[before, called, arguments] = parts.as_slice() else {
+                    // Written type arguments stand between the method's name and its arguments.
+                    let &[before, called, .., arguments] = parts.as_slice() else {
                         continue;
                     };
                     let called = self.text(self.name(called));

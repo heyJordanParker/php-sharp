@@ -146,7 +146,7 @@ impl Checker<'_> {
                 let name = self.child(at, NodeKind::LocalIdentifier).unwrap_or(at);
                 self.found("too-wide-member", name);
             }
-            if kind != NodeKind::Interface && !self.open(class) {
+            if !matches!(kind, NodeKind::Interface | NodeKind::Event) && !self.open(class) {
                 self.too_wide_members(class, &used, plain);
             }
         }

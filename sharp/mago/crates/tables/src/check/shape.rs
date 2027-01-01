@@ -30,6 +30,10 @@ impl Checker<'_> {
     }
 
     fn class_shape(&mut self, class: u32, at: At) {
+        // A library's code stands where the library keeps it.
+        if (at.file as usize) < self.tables.files.len() && (self.tables.library || self.library(at.file)) {
+            return;
+        }
         // A class of the prelude is in no file.
         let Some(&held) = self.tables.places.get(at.file as usize).filter(|&&place| place != Place::Outside) else {
             return;

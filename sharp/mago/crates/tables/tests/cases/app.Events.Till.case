@@ -1,0 +1,12 @@
+namespace App.Events;
+
+public class Till
+{
+    public void main()
+    {
+        const one = new Placed(1);
+        const two = new Placed("two"); // expect: invalid-argument
+        const three = new Placed(); // expect: too-few-arguments
+        one.orderId = 2; // expect: invalid-property-write
+    }
+}

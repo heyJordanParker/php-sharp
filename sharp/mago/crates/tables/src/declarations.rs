@@ -210,7 +210,7 @@ impl Declarations {
                     namespace = name(tables, one);
                     self.namespaces.insert(one.file, namespace);
                 }
-                NodeKind::Class | NodeKind::Interface | NodeKind::Struct | NodeKind::Enum => {
+                NodeKind::Class | NodeKind::Interface | NodeKind::Struct | NodeKind::Enum | NodeKind::Event => {
                     self.class(tables, one, namespace)
                 }
                 NodeKind::Namespace | NodeKind::NamespaceBody | NodeKind::NamespaceImplicitBody => {
@@ -298,6 +298,9 @@ impl Declarations {
         let parts: Vec<At> = children(tables, at).collect();
         for part in parts {
             match kind(tables, part) {
+                NodeKind::FunctionLikeParameterList if what == NodeKind::Event => {
+                    self.event(tables, part, number, short, &mut class);
+                }
                 NodeKind::TypeParameterList => class.parameters = type_parameters(tables, part),
                 NodeKind::AttributeList => class.attributes.extend(children(tables, part)),
                 NodeKind::Extension => {
@@ -511,6 +514,20 @@ impl Declarations {
         }
 
         added
+    }
+
+    /// The constructor and the properties an event's parameters declare, each set once, by `new`.
+    fn event(&mut self, tables: &mut Tables, list: At, number: u32, short: Name, class: &mut Class) {
+        let mut constructor = Self::blank(number, short, Sort::Method, class.at);
+        constructor.parameters = parameters(tables, list);
+        class.members.insert(short, self.add(constructor));
+        let all: Vec<At> = children(tables, list).collect();
+        for one in all {
+            let mut member = Self::blank(number, variable(tables, one), Sort::Property, one);
+            member.hint = child(tables, one, NodeKind::Hint);
+            member.set = Access::Private;
+            class.members.insert(member.name, self.add(member));
+        }
     }
 
     /// The properties a constructor's parameters declare.
