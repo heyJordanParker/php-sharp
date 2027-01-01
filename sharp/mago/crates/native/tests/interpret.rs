@@ -4511,7 +4511,8 @@ class Made
         $refused = self::said('$a = ;');
         $stopped = self::said('$a = [1]; $b = $a + 1;');
         $twice = self::said('function declaring() { class Twice {} } declaring(); declaring();');
-        $all = $refused . ' ' . $stopped . ' ' . $twice;
+        $keyed = self::said('$a[[]] = 1;');
+        $all = $refused . ' ' . $stopped . ' ' . $twice . ' ' . $keyed;
         eval('echo $all, PHP_EOL;');
         return 0;
     }
@@ -4522,7 +4523,7 @@ class Made
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
-    assert_eq!(compiled(&program)?, "error type error\n0\n");
+    assert_eq!(compiled(&program)?, "error type error type\n0\n");
 
     Ok(())
 }
