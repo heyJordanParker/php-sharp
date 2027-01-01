@@ -29,6 +29,11 @@ unsafe extern "C" {
     /// is: a field of the event, or after `target.`, of the element it happened to. `prevent` keeps the browser from what
     /// it does on the event.
     safe fn event(name: *const u8, length: usize) -> usize;
+    /// Gives the fields of an address that fits a pattern, as JSON, or nothing. The text is the pattern and the address,
+    /// each a line.
+    safe fn route(text: *const u8, length: usize) -> usize;
+    /// Gives the address of a pattern and its fields as JSON, each a line.
+    safe fn written(text: *const u8, length: usize) -> usize;
     /// The number the event holds under a name.
     safe fn event_number(name: *const u8, length: usize) -> f64;
 }
@@ -243,6 +248,20 @@ pub extern "C" fn sharp_page_keep_page(page: ManuallyDrop<Option<Reference>>) {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_address() -> Text {
     ADDRESS.with_borrow(Clone::clone).unwrap_or_else(|| Text::new(Vec::new()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_route(text: ManuallyDrop<Text>) -> Text {
+    route(text.as_ptr(), text.len());
+
+    Text::new(RESERVED.take())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_written(text: ManuallyDrop<Text>) -> Text {
+    written(text.as_ptr(), text.len());
+
+    Text::new(RESERVED.take())
 }
 
 #[unsafe(no_mangle)]

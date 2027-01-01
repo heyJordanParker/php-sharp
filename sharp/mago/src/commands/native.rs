@@ -325,7 +325,9 @@ impl NativeCommand {
         };
         let object = self.executable.with_extension("o");
         let written = if self.browser {
-            mago_native::llvm::write_page_object(&program, &self.runtime.with_extension("bc"), &object)
+            let runtime = self.runtime.with_extension("bc");
+
+            mago_native::llvm::write_page_object(&program, &runtime, configuration.publishing, &object)
         } else if mago_native::web::serves(&program) {
             mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &object)
         } else {
@@ -517,6 +519,7 @@ fn inputs(database: &Database<'_>, runtime: &Path, configuration: &Configuration
         hasher.update(file.contents());
     }
     hasher.update(serde_json::to_vec(&configuration.server).unwrap_or_default());
+    hasher.update([u8::from(configuration.publishing)]);
     let sharp = std::env::current_exe().unwrap_or_default();
     for path in [runtime, sharp.as_path()] {
         let modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();

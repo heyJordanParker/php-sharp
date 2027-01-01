@@ -10,6 +10,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::ffi::c_int;
 
+#[cfg(target_arch = "wasm32")]
+extern crate sharp_memchr as memchr;
+
 pub mod any;
 pub mod array;
 pub mod base64;

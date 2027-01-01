@@ -12,6 +12,28 @@ pub fn strval(value: Scalar<'_>, warn: &mut Warn<'_>) -> Vec<u8> {
     value.to_text(warn)
 }
 
+/// The digits of a whole number.
+pub(crate) fn int_text(value: i64) -> Vec<u8> {
+    itoa::Buffer::new().format(value).as_bytes().to_vec()
+}
+
+/// The whole number a text is, with no space and no `+`, or none where it is another or has more digits than an `int`.
+pub(crate) fn read_int(text: &[u8]) -> Option<i64> {
+    let (negative, digits) = match text {
+        [b'-', digits @ ..] => (true, digits),
+        digits => (false, digits),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    digits.iter().try_fold(0_i64, |value, digit| {
+        let digit = i64::from(digit.checked_sub(b'0').filter(|digit| *digit < 10)?);
+        let value = value.checked_mul(10)?;
+
+        if negative { value.checked_sub(digit) } else { value.checked_add(digit) }
+    })
+}
+
 impl Scalar<'_> {
     /// zval_get_string.
     #[inline]
@@ -19,7 +41,7 @@ impl Scalar<'_> {
         match self {
             Scalar::Null | Scalar::Bool(false) => Vec::new(),
             Scalar::Bool(true) => b"1".to_vec(),
-            Scalar::Int(value) => value.to_string().into_bytes(),
+            Scalar::Int(value) => int_text(value),
             Scalar::Float(value) => {
                 if value.is_nan() {
                     warn("unexpected NAN value was coerced to string");
@@ -76,6 +98,7 @@ fn float_to_int(value: f64, warn: &mut Warn<'_>) -> i64 {
 /// The `precision` digits of `value`, rounded half to even, and its decimal exponent, in one exact integer: the
 /// value's 53 bits times a power of ten, then shifted down. None for a value that doesn't fit, such as one of 2^52 or more,
 /// which Rust's formatter writes. The formatter alone takes longer than Rust takes to write a whole float.
+#[cfg(not(target_arch = "wasm32"))]
 fn exact_digits(value: f64, precision: usize) -> Option<(u64, i32)> {
     let bits = value.to_bits();
     let biased = i32::try_from((bits >> 52) & 0x7FF).ok()?;
@@ -129,10 +152,11 @@ pub(crate) fn read_float(text: &str) -> Option<f64> {
 
 /// The browser writes and reads a float itself, whose tables are more than the rest of a page.
 #[cfg(target_arch = "wasm32")]
-pub(crate) use crate::browser::numbers::{read_float, scientific};
+pub(crate) use crate::browser::numbers::{float_text, read_float, scientific};
 
 /// The digits of `value` as [`scientific`] writes them, moved together in `written`, with where they start and end
 /// and the decimal exponent.
+#[cfg(not(target_arch = "wasm32"))]
 fn written_digits(value: f64, precision: Option<usize>, written: &mut [u8; 64]) -> (usize, usize, i32) {
     // `d.ddde-7`, which is read back as its digits and the exponent.
     let length = scientific(value.abs(), precision, written);
@@ -151,6 +175,7 @@ fn written_digits(value: f64, precision: Option<usize>, written: &mut [u8; 64]) 
 }
 
 /// zend_gcvt: `value` in `precision` digits, or in the fewest that read back as it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
     if value.is_nan() {
         return b"NAN".to_vec();
@@ -261,7 +286,7 @@ fn leading_number(text: &[u8]) -> i64 {
     let Some((number, float)) = numeric_prefix(text) else {
         return 0;
     };
-    if !float && let Ok(whole) = number.parse::<i64>() {
+    if !float && let Some(whole) = read_int(number.strip_prefix('+').unwrap_or(number).as_bytes()) {
         return whole;
     }
 

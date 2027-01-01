@@ -402,6 +402,57 @@ export const start = async (module, root = document, extend = undefined) => {
     return made;
   };
 
+  // The fields of a query, where `a[]` is a list and `a[b]` a map, as PHP reads one.
+  const read_query = (query) => {
+    const fields = {};
+    for (const [name, value] of new URLSearchParams(query)) {
+      const keys = [name.replace(/\[.*/s, ''), ...[...name.matchAll(/\[([^\]]*)\]/g)].map(([, key]) => key)];
+      const last = keys.pop();
+      const at = keys.reduce((held, key) => (held[key || Object.keys(held).length] ??= {}), fields);
+      at[last || Object.keys(at).length] = value;
+    }
+    return fields;
+  };
+  const decoded = (text) => {
+    try {
+      return decodeURIComponent(text.replace(/\+/g, ' '));
+    } catch {
+      return text;
+    }
+  };
+  const encoded = (text) => encodeURIComponent(text).replace(/[!'()*]/g, (one) => `%${one.charCodeAt().toString(16).toUpperCase()}`);
+  // The parts of a route's pattern: text, or the name of the field that stands there.
+  const parts = (pattern) =>
+    pattern.split('/').map((part) => {
+      const [, rest, name] = part.match(/^\{(\*\*)?([^:?}]+)/) ?? [];
+      return { part, rest, name, optional: part.includes('?') };
+    });
+  const routed = (pattern, address) => {
+    const [path, query] = address.split(/\?(.*)/s);
+    const given = path.split('/');
+    const fields = read_query(query);
+    for (const { part, rest, name, optional } of parts(pattern)) {
+      if (!name) {
+        if (given.shift() !== part) return '';
+      } else if (rest) fields[name] = decoded(given.splice(0).join('/'));
+      else if (given.length) fields[name] = decoded(given.shift());
+      else if (!optional) return '';
+    }
+    return given.length ? '' : JSON.stringify(fields);
+  };
+  const addressed = (pattern, fields) => {
+    const text = (value) => (value === true ? '1' : value === false ? '0' : `${value}`);
+    const path = [];
+    for (const { part, rest, name } of parts(pattern)) {
+      const value = fields[name] ?? undefined;
+      if (!name) path.push(part);
+      else if (value !== undefined) path.push(rest ? text(value).split('/').map(encoded).join('/') : encoded(text(value)));
+      delete fields[name];
+    }
+    const query = new URLSearchParams(Object.entries(fields).filter(([, value]) => value !== null).map(([name, value]) => [name, text(value)]));
+    return `${path.join('/') || '/'}${query.size ? `?${query}` : ''}`;
+  };
+
   const forms = [];
   const told = new WeakSet();
   // What the visitor wrote in the form, as a query. A checkbox with no value of its own is true or false, and a number
@@ -500,6 +551,28 @@ export const start = async (module, root = document, extend = undefined) => {
       new Uint8Array(memory.buffer, out, text.length).set(text);
       return text.length;
     },
+    write_float: (number, digits, out) => {
+      let text = Number.isNaN(number) ? 'NAN' : number < 0 ? '-INF' : 'INF';
+      if (Number.isFinite(number)) {
+        const size = Math.abs(number);
+        let [figures, exponent] = size.toExponential(digits ? digits - 1 : undefined).split('e');
+        figures = figures.replace('.', '');
+        // PHP rounds a tie to the even digit, and JavaScript away from zero.
+        const [whole, held] = size.toExponential(60).split('e');
+        const tie = digits && /^[02468]50*$/.test(whole.replace('.', '').slice(digits - 1));
+        if (tie) [figures, exponent] = [whole.replace('.', '').slice(0, digits), held];
+        if (!tie || held !== '+14' || size % 20 !== 5) figures = figures.replace(/(?!^)0+$/, '');
+        const point = Number(exponent) + 1;
+        text = number < 0 || Object.is(number, -0) ? '-' : '';
+        if (point < -3 || point > (digits || 17)) {
+          text += `${figures[0]}.${figures.slice(1) || 0}E${exponent}`;
+        } else if (point < 1) text += `0.${'0'.repeat(-point)}${figures}`;
+        else text += figures.padEnd(point, '0').slice(0, point) + (figures.length > point ? `.${figures.slice(point)}` : '');
+      }
+      const bytes = encoder.encode(text);
+      new Uint8Array(memory.buffer, out, bytes.length).set(bytes);
+      return bytes.length;
+    },
     read_number: (at, length) => Number(read(at, length)),
     find: (at, length, from, size, all) => {
       const regex = expression(read(at, length));
@@ -554,10 +627,13 @@ export const start = async (module, root = document, extend = undefined) => {
         return give(new Uint8Array());
       }
       if (name === 'form') {
-        return give(encoder.encode(`${forms.push(current.target) - 1}\n${written(current.target, current.submitter)}`));
+        return give(encoder.encode(`${forms.push(current.target) - 1}`));
       }
       if (name.startsWith('form ')) {
         const [, number, problems] = name.match(/^form (\d+) ?(.*)$/s);
+        if (problems === 'fields') {
+          return give(encoder.encode(JSON.stringify(read_query(written(forms[number], current.submitter)))));
+        }
         if (problems) tell(forms[number], JSON.parse(problems));
         // The page is drawn before its form is emptied.
         else queueMicrotask(() => empty(forms[number]));
@@ -565,6 +641,11 @@ export const start = async (module, root = document, extend = undefined) => {
       }
       const value = name.startsWith('target.') ? current.target[name.slice(7)] : current[name];
       return give(encoder.encode(value === undefined || value === null || value === false ? '' : `${value}`));
+    },
+    route: (at, length) => give(encoder.encode(routed(...read(at, length).split('\n')))),
+    written: (at, length) => {
+      const [pattern, fields] = read(at, length).split('\n');
+      return give(encoder.encode(addressed(pattern, JSON.parse(fields))));
     },
     event_number: (at, length) => {
       const name = read(at, length);
@@ -576,7 +657,8 @@ export const start = async (module, root = document, extend = undefined) => {
     request: async (number, at, length) => {
       const text = read(at, length);
       const line = text.indexOf('\n');
-      const [method, path] = text.slice(0, line).split(' ');
+      const [method, address] = text.slice(0, line).split(' ');
+      const path = method === 'GET' ? address : address.split('?')[0];
       const headers = { accept: 'application/json' };
       let body;
       if (method !== 'GET') {
@@ -588,7 +670,7 @@ export const start = async (module, root = document, extend = undefined) => {
         const response = await fetch(path, { method, headers, body });
         answer = `${response.status}\n${await response.text()}`;
       } catch (error) {
-        answer = `0\n${error.message}`;
+        answer = `000\n${error.message}`;
       }
       give(encoder.encode(answer));
       program.sharp_answer(number);

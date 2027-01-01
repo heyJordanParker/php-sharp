@@ -6,9 +6,11 @@ use std::mem::ManuallyDrop;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::number::float_text;
+use crate::number::int_text;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
 use crate::number::read_float;
+use crate::number::read_int;
 use crate::url::parse_str;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -249,8 +251,12 @@ fn name(shape: &[u8]) -> (String, &[u8]) {
 fn describe(value: &Mixed, out: &mut Vec<u8>) {
     match value {
         Mixed::Null => out.extend_from_slice(b"null"),
-        Mixed::Bool(bool) => out.extend_from_slice(format!("bool {bool}").as_bytes()),
-        Mixed::Int(int) => out.extend_from_slice(format!("int {int}").as_bytes()),
+        Mixed::Bool(true) => out.extend_from_slice(b"bool true"),
+        Mixed::Bool(false) => out.extend_from_slice(b"bool false"),
+        Mixed::Int(int) => {
+            out.extend_from_slice(b"int ");
+            out.extend(int_text(*int));
+        }
         Mixed::Float(float) => {
             out.extend_from_slice(b"float ");
             out.extend(float_text(*float, None));
@@ -399,8 +405,7 @@ fn field(value: *const Slot, name: &[u8]) -> Option<Mixed> {
     // SAFETY: each caller passes a value of any type.
     match Mixed::of_slot(&unsafe { value.read() }) {
         Mixed::Array(array) => {
-            let number = std::str::from_utf8(name).ok().and_then(|name| name.parse::<i64>().ok());
-            let number = number.filter(|number| number.to_string().as_bytes() == name);
+            let number = read_int(name).filter(|number| int_text(*number) == name);
 
             array.get(&number.map_or_else(text, Key::Word))
         }
@@ -500,7 +505,7 @@ fn scalar(text: &[u8], read_as: i64) -> Option<Mixed> {
     }
     let (number, float) = numeric_prefix(text)?;
     // A whole number past an int's range is a float, as PHP reads it.
-    let whole = if float { None } else { number.parse::<i64>().ok() };
+    let whole = if float { None } else { read_int(number.strip_prefix('+').unwrap_or(number).as_bytes()) };
     match (read_as, whole) {
         (0, whole) => whole.map(Mixed::Int),
         (_, Some(whole)) => Some(Mixed::Float(whole as f64)),
@@ -546,7 +551,7 @@ pub unsafe extern "C" fn sharp_parse_keys(value: *const Slot) -> List<Reference>
         .into_iter()
         .map(|(key, _)| match key {
             Key::Text(text) => text,
-            Key::Word(word) => Text::new(word.to_string().into_bytes()),
+            Key::Word(word) => Text::new(int_text(word)),
             Key::Object(_) => no_object_key(),
         })
         .collect();

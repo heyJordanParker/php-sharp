@@ -5,6 +5,7 @@ use std::path::Path;
 
 use inkwell::attributes::Attribute;
 use inkwell::attributes::AttributeLoc;
+use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::builder::BuilderError;
 use inkwell::context::Context;
@@ -19,13 +20,17 @@ use inkwell::types::BasicTypeEnum;
 use inkwell::types::IntType;
 use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValueEnum;
+use inkwell::values::InstructionOpcode;
+use inkwell::values::InstructionValue;
 use inkwell::values::IntValue;
+use inkwell::values::Operand;
+use inkwell::values::PointerValue;
 
 use crate::link::EXPORTS;
 
-/// What the processor of every browser that runs the page has: what Rust's own target names, and vectors.
+/// What the processor of every browser that runs the page has: what Rust's own target names.
 pub(super) const FEATURES: &str = "+bulk-memory,+bulk-memory-opt,+call-indirect-overlong,+multivalue,+mutable-globals,\
-    +nontrapping-fptoint,+reference-types,+sign-ext,+simd128";
+    +nontrapping-fptoint,+reference-types,+sign-ext";
 
 /// Gives each call of the runtime the types its function has, through a function in between where the two differ. A
 /// count is a word of 64 bits in compiled code and of 32 in WebAssembly, and C gives a result of two words in registers on
@@ -164,7 +169,97 @@ pub(super) fn write<'context>(
         let called = context.create_enum_attribute(Attribute::get_named_enum_kind_id("noinline"), 0);
         retain.add_attribute(AttributeLoc::Function, called);
     }
-    module.run_passes("default<O2>", machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
+    let run = |passes: &str| {
+        module.run_passes(passes, machine, PassBuilderOptions::create()).map_err(|message| message.to_string())
+    };
+    run("default<O2>")?;
+    for function in module.get_functions() {
+        for block in function.get_basic_block_iter() {
+            drop_needless_holds(block);
+        }
+    }
+    run("function(instcombine,adce,simplifycfg)")?;
 
     machine.write_to_file(module, FileType::Object, object).map_err(|message| message.to_string())
+}
+
+/// Takes out of the block each hold of a value that ends in it while something else holds the value too, which inlining
+/// leaves many of, and each hold of a literal, which is never freed.
+///
+/// Something else holds the value as the block starts to, so the hold is needless where nothing that runs before its end
+/// can let the value go.
+fn drop_needless_holds(block: BasicBlock<'_>) {
+    let mut held: Vec<(PointerValue<'_>, InstructionValue<'_>, bool)> = Vec::new();
+    let mut next = block.get_first_instruction();
+    while let Some(instruction) = next {
+        next = instruction.get_next_instruction();
+        match instruction.get_opcode() {
+            InstructionOpcode::Call => {}
+            // A read of a value's own count asks whether anything else holds it.
+            InstructionOpcode::Load => {
+                let read = instruction.get_operand(0).and_then(Operand::value);
+                for (value, _, sure) in &mut held {
+                    *sure &= read != Some((*value).into());
+                }
+                continue;
+            }
+            _ => continue,
+        }
+        let Some((name, value)) = counted(instruction) else {
+            if !is_harmless(instruction) {
+                for (_, _, sure) in &mut held {
+                    *sure = false;
+                }
+            }
+            continue;
+        };
+        if value.is_const() {
+            instruction.erase_from_basic_block();
+            continue;
+        }
+        if name == "retain" {
+            held.push((value, instruction, true));
+            continue;
+        }
+        let last = held.iter().rposition(|(other, ..)| *other == value);
+        match last {
+            Some(last) if held[last].2 => {
+                held.remove(last).1.erase_from_basic_block();
+                instruction.erase_from_basic_block();
+            }
+            _ => {
+                if let Some(last) = last {
+                    held.remove(last);
+                }
+                for (_, _, sure) in &mut held {
+                    *sure = false;
+                }
+            }
+        }
+    }
+}
+
+/// The name and the value of a call of `retain` or `release`.
+fn counted(instruction: InstructionValue<'_>) -> Option<(&'static str, PointerValue<'_>)> {
+    let callee = instruction.get_operand(instruction.get_num_operands().checked_sub(1)?)?.value()?;
+    let BasicValueEnum::PointerValue(callee) = callee else {
+        return None;
+    };
+    let name = ["retain", "release"].into_iter().find(|name| callee.get_name().to_bytes() == name.as_bytes())?;
+    let BasicValueEnum::PointerValue(value) = instruction.get_operand(0)?.value()? else {
+        return None;
+    };
+
+    Some((name, value))
+}
+
+/// Whether the call runs none of the program's code, and frees nothing.
+fn is_harmless(instruction: InstructionValue<'_>) -> bool {
+    let callee = instruction
+        .get_num_operands()
+        .checked_sub(1)
+        .and_then(|last| instruction.get_operand(last)?.value())
+        .filter(|callee| callee.is_pointer_value());
+
+    callee.is_some_and(|callee| callee.into_pointer_value().get_name().to_bytes().starts_with(b"llvm."))
 }

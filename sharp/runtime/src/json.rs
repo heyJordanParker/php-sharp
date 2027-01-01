@@ -179,7 +179,7 @@ where
     entries().find_map(|(key, value)| {
         let (path, held) = json_problem(&value)?;
         let key = match key {
-            Key::Word(word) => word.to_string().into_bytes(),
+            Key::Word(word) => number::int_text(word),
             Key::Text(text) => text.to_vec(),
             Key::Object(_) => no_object_key(),
         };

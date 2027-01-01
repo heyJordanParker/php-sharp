@@ -75,7 +75,7 @@ pub fn mb_substr<T: Chars + ?Sized>(
 }
 
 fn refused(function: &str) -> ValueError {
-    ValueError(format!("{function}(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"))
+    ValueError([function, "(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"].concat())
 }
 
 /// # Errors

@@ -79,6 +79,10 @@ public static class Dom
 
     public static extern string address();
 
+    public static extern string route(string text);
+
+    public static extern string written(string text);
+
     public static extern void leave();
 
     public static extern bool attaches(int slot);

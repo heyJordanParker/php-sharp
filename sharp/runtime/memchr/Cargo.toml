@@ -1,0 +1,14 @@
+[package]
+name = "sharp-memchr"
+description = "memchr's functions in the least code, for a page's program, which is downloaded before it runs."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+workspace = "../../mago"
+
+[lints]
+workspace = true

@@ -322,9 +322,11 @@ unsafe fn report(exception: &Exception) -> String {
     let message = String::from_utf8_lossy(&exception.message);
     // SAFETY: the caller's contract above.
     let file = unsafe { exception.file.read() };
-    let line = exception.line;
+    let line = String::from_utf8_lossy(&crate::number::int_text(exception.line)).into_owned();
+    // A page that is published says no place.
+    let place = if file.is_empty() { Vec::new() } else { vec!["\n  at ", &file, ":", &line] };
 
-    format!("{name}: {message}\n  at {file}:{line}")
+    [vec![&*name, ": ", &message], place].concat().concat()
 }
 
 /// Gives an exception with no place of its own the file and line of a call it left.

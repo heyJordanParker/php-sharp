@@ -128,15 +128,20 @@ pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Re
     write(program, Kind::Web(settings), object)
 }
 
-/// Writes the object of the part of a web app that runs in the browser, whose exported `sharp_main` starts it. It holds
-/// what the app uses of the runtime, whose bitcode `runtime` is.
+/// Writes the object of the part of a web app that runs in the browser, whose exported `sharp_main` starts it.
+///
+/// It holds what the app uses of the runtime, whose bitcode `runtime` is. A `published` one says of what it throws no file and no
+/// line, which would be more to download than the code.
 ///
 /// # Errors
 ///
 /// As [`write_object`].
-pub fn write_page_object(program: &Program, runtime: &Path, object: &Path) -> Result<(), String> {
-    write(program, Kind::Page(runtime), object)
+pub fn write_page_object(program: &Program, runtime: &Path, published: bool, object: &Path) -> Result<(), String> {
+    write(program, Kind::Page { runtime, published }, object)
 }
+
+/// The name of the module of a page that is published.
+const PUBLISHED_PAGE: &str = "published page";
 
 /// What a program is, which says how it starts and where it runs.
 #[derive(Clone, Copy)]
@@ -145,12 +150,15 @@ enum Kind<'settings> {
     /// A server, with the bytes of its `server.json`.
     Web(&'settings [u8]),
     /// WebAssembly in a browser, with the runtime's bitcode.
-    Page(&'settings Path),
+    Page {
+        runtime: &'settings Path,
+        published: bool,
+    },
 }
 
 impl<'settings> Kind<'settings> {
     fn platform(self) -> Platform {
-        if matches!(self, Self::Page(_)) { Platform::Browser } else { Platform::Native }
+        if matches!(self, Self::Page { .. }) { Platform::Browser } else { Platform::Native }
     }
 
     fn settings(self) -> Option<&'settings [u8]> {
@@ -208,7 +216,8 @@ fn machine(platform: Platform) -> Result<(TargetTriple, TargetMachine), String> 
 fn write(program: &Program, kind: Kind<'_>, object: &Path) -> Result<(), String> {
     let (triple, machine) = machine(kind.platform())?;
     let context = Context::create();
-    let module = context.create_module("program");
+    let published = matches!(kind, Kind::Page { published: true, .. });
+    let module = context.create_module(if published { PUBLISHED_PAGE } else { "program" });
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     let traces = emit(&context, &module, program, kind).map_err(|failure| failure.0)?;
@@ -218,7 +227,7 @@ fn write(program: &Program, kind: Kind<'_>, object: &Path) -> Result<(), String>
         module.verify().map_err(|message| message.to_string())?;
     }
 
-    if let Kind::Page(runtime) = kind {
+    if let Kind::Page { runtime, .. } = kind {
         return page::write(&context, &module, &machine, runtime, object);
     }
 
@@ -413,7 +422,7 @@ fn emit<'context>(
     let (calloc, free) = match kind {
         Kind::Console => ("calloc", "free"),
         Kind::Web(_) => ("sharp_budget_calloc", "sharp_budget_free"),
-        Kind::Page(_) => ("sharp_allocate", "sharp_free"),
+        Kind::Page { .. } => ("sharp_allocate", "sharp_free"),
     };
     let slots = |name| module.add_function(name, nothing.fn_type(&[pointer.into()], false), None);
     let runtime = Runtime {
@@ -998,7 +1007,7 @@ fn emit<'context>(
     let status = context.i32_type();
     let pointer = context.ptr_type(AddressSpace::default());
     // A page's program is started by the page, with no arguments and no exit code.
-    let page = matches!(kind, Kind::Page(_));
+    let page = matches!(kind, Kind::Page { .. });
     let main = if page {
         module.add_function("sharp_main", nothing.fn_type(&[], false), None)
     } else {
@@ -2130,6 +2139,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.module.get_triple().as_str().to_bytes().starts_with(b"wasm32")
     }
 
+    fn is_published_page(&self) -> bool {
+        self.module.get_name().to_bytes() == PUBLISHED_PAGE.as_bytes()
+    }
+
     fn located(&self, line: u32) {
         let Some(scope) = self.function.get_subprogram() else {
             return;
@@ -2513,8 +2526,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Gives what a sited call threw with no place of its own, as reflection does, the line of the call.
     fn placed(&self, thrown: PointerValue<'context>) -> Result<(), Failure> {
-        // The places of every call are more to download than the page they are of.
-        let Some(site) = self.site.filter(|_| !self.in_browser()) else {
+        // The places of every call are more to download than the page that is published.
+        let Some(site) = self.site.filter(|_| !self.is_published_page()) else {
             return Ok(());
         };
         let function = self.module.get_function("sharp_thrown_at").unwrap_or_else(|| {
@@ -3551,6 +3564,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         message: PointerValue<'context>,
     ) -> Result<PointerValue<'context>, Failure> {
         let layout = *self.exception;
+        if self.in_browser() {
+            let object = self.exception_in_browser(tag, name, message)?;
+            if self.declared.iter().any(|class| class.numbered) {
+                self.number(layout.object, object)?;
+            }
+
+            return Ok(object);
+        }
         let size = layout.object.size_of().ok_or(Failure::new("an exception has no size"))?;
         let object = self.memory(size)?;
         self.builder.build_store(object, self.context.i64_type().const_int(1, false))?;
@@ -3564,6 +3585,82 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_store(slot, message)?;
 
         Ok(object)
+    }
+
+    /// A new exception object, which one function of a page makes for every place that throws.
+    fn exception_in_browser(
+        &self,
+        tag: u64,
+        name: &[u8],
+        message: PointerValue<'context>,
+    ) -> Result<PointerValue<'context>, Failure> {
+        let maker = match self.module.get_function("exception") {
+            Some(maker) => maker,
+            None => self.exception_maker()?,
+        };
+        let (file, line) = self.thrown_from();
+        let integer = self.context.i64_type();
+        let [name, name_length] = self.text(name);
+        let [file, file_length] = self.text(file.as_bytes());
+        let tag = integer.const_int(tag, false).into();
+        let line = integer.const_int(u64::from(line), false).into();
+        let made = self.called(maker, &[tag, name, name_length, file, file_length, line, message.into()])?;
+
+        Ok(made.into_pointer_value())
+    }
+
+    /// The function that makes an exception object of a tag, a name, a file, a line and a message.
+    fn exception_maker(&self) -> Result<FunctionValue<'context>, Failure> {
+        let (integer, pointer) = (self.context.i64_type(), self.context.ptr_type(AddressSpace::default()));
+        let taken = [
+            integer.into(),
+            pointer.into(),
+            integer.into(),
+            pointer.into(),
+            integer.into(),
+            integer.into(),
+            pointer.into(),
+        ];
+        let maker = self.module.add_function("exception", pointer.fn_type(&taken, false), Some(Linkage::Internal));
+        for attribute in ["noinline", "cold"] {
+            let attribute = self.context.create_enum_attribute(Attribute::get_named_enum_kind_id(attribute), 0);
+            maker.add_attribute(AttributeLoc::Function, attribute);
+        }
+        let layout = *self.exception;
+        let builder = self.context.create_builder();
+        builder.position_at_end(self.context.append_basic_block(maker, "entry"));
+        let size = layout.object.size_of().ok_or(Failure::new("an exception has no size"))?;
+        let one = integer.const_int(1, false);
+        let object = builder.build_call(self.runtime.allocate, &[one.into(), size.into()], "")?;
+        let object = object.try_as_basic_value().unwrap_basic().into_pointer_value();
+        builder.build_store(object, one)?;
+        let table = builder.build_struct_gep(layout.object, object, 1, "")?;
+        builder.build_store(table, layout.table)?;
+        let given: Vec<_> = maker.get_param_iter().collect();
+        let text = layouts::text(self.context);
+        for (slot, part, value) in [
+            (ExceptionLayout::KIND, None, given[0]),
+            (ExceptionLayout::NAME, Some(0), given[1]),
+            (ExceptionLayout::NAME, Some(1), given[2]),
+            (ExceptionLayout::FILE, Some(0), given[3]),
+            (ExceptionLayout::FILE, Some(1), given[4]),
+            (ExceptionLayout::LINE, None, given[5]),
+            (ExceptionLayout::MESSAGE, None, given[6]),
+        ] {
+            let mut slot = builder.build_struct_gep(layout.object, object, slot, "")?;
+            if let Some(part) = part {
+                slot = builder.build_struct_gep(text, slot, part, "")?;
+            }
+            builder.build_store(slot, value)?;
+        }
+        builder.build_return(Some(&object))?;
+
+        Ok(maker)
+    }
+
+    /// The file and the line of the site being written, and neither in a page that is published.
+    fn thrown_from(&self) -> (&str, u32) {
+        self.site.filter(|_| !self.is_published_page()).map_or(("", 0), |site| (site.file.as_str(), site.line))
     }
 
     /// The slot of an exception object that holds its message.
@@ -3580,7 +3677,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn describe(&self, object: PointerValue<'context>, tag: u64, name: &[u8]) -> Result<(), Failure> {
         let integer = self.context.i64_type();
         let layout = self.exception.object;
-        let (file, line) = self.site.map_or(("", 0), |site| (site.file.as_str(), site.line));
+        let (file, line) = self.thrown_from();
         let slot = self.builder.build_struct_gep(layout, object, ExceptionLayout::KIND, "")?;
         self.builder.build_store(slot, integer.const_int(tag, false))?;
         self.write_text(object, ExceptionLayout::NAME, name)?;
@@ -5381,6 +5478,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_conditional_branch(unset, throws, goes_on)?;
         self.builder.position_at_end(throws);
         self.let_go(object, lent)?;
+        let message = if self.is_published_page() { "A property is read before its first value." } else { message };
         let exception = self.thrown(exception, self.literal(message.as_bytes()))?;
         self.raise(exception)?;
         self.builder.position_at_end(goes_on);

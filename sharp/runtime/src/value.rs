@@ -880,7 +880,7 @@ pub unsafe extern "C" fn sharp_text_join(parts: *const Text, count: Size) -> Tex
 /// `value` in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_int(value: i64) -> Text {
-    Text::new(value.to_string().into_bytes())
+    Text::new(crate::number::int_text(value))
 }
 
 /// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.
@@ -2758,7 +2758,7 @@ pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: Size) -> 
 /// The message of a read or a write of a `List` at an index it does not have.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_undefined_key(index: i64) -> Text {
-    Text::new(format!("Undefined array key {index}").into_bytes())
+    Text::new([&b"Undefined array key "[..], &crate::number::int_text(index)].concat())
 }
 
 /// `$text[$at] = $byte`.

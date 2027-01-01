@@ -40,7 +40,6 @@ base64-simd = "0.8"
 foldhash = { workspace = true }
 hashbrown = { workspace = true }
 itoa = { workspace = true }
-memchr = { workspace = true }
 zmij = { workspace = true }
 
 # A program in the browser has no files, no network, no processes and no threads, so nothing that needs one.
@@ -51,6 +50,7 @@ chacha20 = { workspace = true }
 crc-fast = "1"
 futures-core = "0.3"
 libc = { workspace = true }
+memchr = { workspace = true }
 md-5 = { workspace = true }
 mimalloc = { workspace = true }
 rand = { workspace = true }
@@ -66,6 +66,10 @@ tokio-postgres = { version = "0.7", default-features = false, features = ["runti
 unicode-normalization = { workspace = true }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
 workspace-hack = { version = "0.1", path = "../mago/crates/workspace-hack" }
+
+# Its code is downloaded, so it searches with the least.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sharp-memchr = { path = "memchr" }
 
 # The Rust twin benches/theirs.rs times beside each of PHP's functions.
 [dev-dependencies]

@@ -9,6 +9,7 @@ use sharp_runtime::value::sharp_list_extend_mixed;
 use sharp_runtime::value::sharp_text_equals;
 use sharp_runtime::value::sharp_text_int;
 use sharp_runtime::value::sharp_text_join;
+use sharp_runtime::words::Size;
 use std::mem::ManuallyDrop;
 
 #[test]
@@ -27,7 +28,7 @@ fn a_view_shares_the_buffer_and_keeps_it() {
 fn texts_join_into_one_of_their_own() {
     let parts = [Text::new(b"a".to_vec()), sharp_text_int(i64::MIN)];
     // SAFETY: the array holds its two texts.
-    let joined = unsafe { sharp_text_join(parts.as_ptr(), parts.len()) };
+    let joined = unsafe { sharp_text_join(parts.as_ptr(), Size::of(parts.len())) };
     assert_eq!(&*joined, b"a-9223372036854775808");
     assert_eq!((parts[0].holders(), joined.holders()), (1, 1));
     let same = Text::new(joined.to_vec());

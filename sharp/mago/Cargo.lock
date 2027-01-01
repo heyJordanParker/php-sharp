@@ -4571,6 +4571,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharp-memchr"
+version = "0.0.0"
+
+[[package]]
 name = "sharp-runtime"
 version = "0.0.0"
 dependencies = [
@@ -4609,6 +4613,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2 0.11.0",
+ "sharp-memchr",
  "sharp-yaml",
  "subtle",
  "tokio",

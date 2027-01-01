@@ -19,26 +19,20 @@ public static class Remote
 
     private static async string sent(string method, string address, string body)
     {
-        const path = method == "GET" ? address : address.split("?")[0];
-        const number = Dom.request(`${method} ${path}\n${method == "GET" ? "" : body}`);
+        const number = Dom.request(`${method} ${address}\n${body}`);
         while (!Dom.answered(number)) {
             await Dom.pause();
         }
-        const [status, text] = Remote.parts(Dom.answer(number));
-        if (!status.startsWith("2")) {
-            throw new IOException(`${method} ${path} answered ${status}: ${text}`);
+        const answer = Dom.answer(number);
+        // The status has three digits.
+        const text = answer.substring(4);
+        if (!answer.startsWith("2")) {
+            throw new IOException(`${method} ${address} answered ${answer.substring(0, 3)}: ${text}`);
         }
         if (method != "GET") {
             Changes.count++;
         }
 
         return text;
-    }
-
-    private static [string, string] parts(string answer)
-    {
-        const at = answer.indexOf("\n") ?? answer.length();
-
-        return [answer.substring(0, at), at < answer.length() ? answer.substring(at + 1) : ""];
     }
 }

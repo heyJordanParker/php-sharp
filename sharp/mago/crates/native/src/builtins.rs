@@ -383,6 +383,8 @@ pub(crate) fn page(name: &[u8]) -> Option<&'static str> {
         b"keepPage" => "sharp_page_keep_page",
         b"saved" => "sharp_page_saved",
         b"address" => "sharp_page_address",
+        b"route" => "sharp_page_route",
+        b"written" => "sharp_page_written",
         b"leave" => "sharp_page_leave",
         b"attaches" => "sharp_page_attaches",
         b"attach" => "sharp_page_attach",

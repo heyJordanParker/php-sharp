@@ -1,23 +1,25 @@
 namespace Sharp.Net;
 
 import Sharp.Browser.Dom;
+import Sharp.Encoding.Json;
 import Sharp.Internal;
 
 public final class RoutePath<TRoute : Object> : Endpoint
 {
     public RoutePath(public string pattern { get; }) {}
 
-    public string path(TRoute? route = null) => RoutePattern.path(this.pattern, route is null ? [:] : Dom.fields(route));
+    public string path(TRoute? route = null) =>
+        Dom.written(`${this.pattern}\n${route is null ? "{}" : Json.encode(Dom.fields(route))}`);
 
     public Url link(TRoute? route = null) => Url.ofPath(this.path(route));
 
-    internal TRoute? read(List<string> given, Map<int|string, Any?> query)
+    internal TRoute? read(string address)
     {
-        const values = RoutePattern.read(this.pattern, given, query);
+        const found = Dom.route(`${this.pattern}\n${address}`);
 
-        return values is null ? null : RoutePath<TRoute>.parsed(values).ok();
+        return found == "" ? null : RoutePath<TRoute>.parsed(found).ok();
     }
 
-    private static Result<TRoute, ParseError> parsed(Map<int|string, Any?> values) =>
-        Internal.parseAs(typeof(TRoute), values, true);
+    private static Result<TRoute, ParseError> parsed(string json) =>
+        Internal.parseAs(typeof(TRoute), Internal.jsonDecode(json), true);
 }
