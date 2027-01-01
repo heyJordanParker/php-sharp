@@ -2815,6 +2815,15 @@ fn fatal(class: &str, exception: &Mixed) -> Option<String> {
         given.map_or_else(String::new, |given| String::from_utf8_lossy(&crate::compiled::text(&given)).into_owned())
     };
     let (file, line, message) = (read("file"), read("line"), read("message"));
+    // An error of the text itself is reported as PHP reports it where it reads the text, with no stack.
+    let unread = match class {
+        "ParseError" => Some("Parse error"),
+        "CompileError" => Some("Fatal error"),
+        _ => None,
+    };
+    if let Some(kind) = unread {
+        return Some(format!("\n{kind}: {message} in {file} on line {line}\n"));
+    }
     let said = if message.is_empty() { class.to_owned() } else { format!("{class}: {message}") };
 
     // The calls it keeps are private to the one of PHP's two classes it is of.
