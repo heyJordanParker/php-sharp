@@ -94,6 +94,7 @@ use crate::mir::Width;
 use crate::numbers;
 use crate::paused;
 use crate::php::library::row_alone;
+use crate::php::library::row_finds;
 use crate::presence::Presence;
 use crate::ranges::Ranges;
 use crate::ranges::Sure;
@@ -225,13 +226,17 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
 }
 
 /// Whether code that only knows a name may read or write a field, or call a method.
+///
+/// Plain PHP takes what a row of the library throws by the name of its class, and its objects have a `__toString` a row
+/// calls by its name.
 pub(crate) fn finds_by_name(program: &Program) -> bool {
+    let plain = program.classes.iter().any(|class| class.numbered);
     let mut finds = false;
     for function in &program.functions {
         each_in(&function.body, &mut |node| {
             finds |= match node {
                 Node::Expression(Expression::Runtime("sharp_library_row", _, arguments)) => {
-                    !matches!(arguments.first(), Some(Expression::Int(number)) if row_alone(*number).is_some())
+                    plain || row_finds(arguments)
                 }
                 Node::Expression(Expression::Runtime(symbol, ..) | Expression::Given(symbol, ..)) => {
                     BY_NAME.contains(symbol)
@@ -772,7 +777,7 @@ fn emit<'context>(
         let held = module.get_function(name);
         held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
     });
-    if checks_classes || BY_NAME.iter().any(|name| module.get_function(name).is_some()) {
+    if checks_classes || finds_by_name(program) || BY_NAME.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let mut declaring = Declarations::new(context);
         let names = writer(constructor);

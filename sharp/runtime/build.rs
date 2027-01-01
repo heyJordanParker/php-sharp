@@ -101,7 +101,28 @@ fn timezones() {
     assert!(std::fs::write(format!("{out}/timezones.rs"), written).is_ok(), "the build writes its output folder");
 }
 
+/// Writes a function of its own for each row of the library's table that rows.txt says `alone` of.
+fn rows() {
+    let file = "rows.txt";
+    println!("cargo::rerun-if-changed={file}");
+    let rows = std::fs::read_to_string(file).unwrap_or_else(|error| panic!("{file}: {error}"));
+    let alone = rows.lines().enumerate().filter_map(|(place, line)| {
+        let mut parts = line.split(' ');
+        let (Some(name), Some(writes), _, Some("alone")) = (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return None;
+        };
+        let writing = if writes == "0" { String::new() } else { format!(" \"sharp_row_{name}_writing\"") };
+
+        Some(format!("row!({place} row_{place} \"sharp_row_{name}\"{writing});\n"))
+    });
+    let written: String = alone.collect();
+    let out = std::env::var("OUT_DIR").unwrap_or_default();
+    assert!(std::fs::write(format!("{out}/rows.rs"), written).is_ok(), "the build writes its output folder");
+}
+
 fn main() {
+    rows();
     timezones();
     let folder = "../../ext/pcre/pcre2lib";
     println!("cargo::rerun-if-changed={folder}");

@@ -24,6 +24,11 @@ use mago_native::mir::Type;
 use sharp_runtime::layout;
 
 fn run(program: &Program) -> Result<Output, Box<dyn std::error::Error>> {
+    Ok(run_linked(program)?.0)
+}
+
+/// What the program of the middle form prints and how it ends, and the executable.
+fn run_linked(program: &Program) -> Result<(Output, Vec<u8>), Box<dyn std::error::Error>> {
     let runtime = PathBuf::from(std::env::var("SHARP_RUNTIME_ARCHIVE")?);
     let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
     let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
@@ -35,7 +40,7 @@ fn run(program: &Program) -> Result<Output, Box<dyn std::error::Error>> {
     mago_native::link::link(&object, &runtime, ending, &[], &system, &executable)?;
 
     // The locale of C, so no program answers by the locale of the machine that tests it.
-    Ok(process::output(Command::new(&executable).env("LC_ALL", "C"))?)
+    Ok((process::output(Command::new(&executable).env("LC_ALL", "C"))?, std::fs::read(&executable)?))
 }
 
 fn int(value: i64) -> Expression {
@@ -3604,6 +3609,51 @@ fn a_call_of_a_runtime_function_gives_its_value() -> Result<(), Box<dyn std::err
     })?;
 
     assert_eq!(output.status.code(), Some(42));
+
+    Ok(())
+}
+
+/// A call of PHP's function of the name through the library's table, `&` before the name for what it wrote.
+fn library(name: &[u8], arguments: Vec<Expression>) -> Expression {
+    let row = sharp_runtime::library::row(name).map_or(-1, i64::from);
+
+    Expression::Runtime("sharp_library_row", Type::Mixed, [vec![int(row)], arguments].concat())
+}
+
+fn boxed(kind: Type, value: Expression) -> Expression {
+    Expression::Boxed(kind, Box::new(value))
+}
+
+#[test]
+fn a_program_links_the_library_functions_it_calls_and_no_class_of_php() -> Result<(), Box<dyn std::error::Error>> {
+    let text = |value: &[u8]| boxed(Type::Text, Expression::Text(value.to_vec()));
+    let turned = library(b"str_rot13", vec![text(b"uryyb")]);
+    let replaced =
+        library(b"&str_ireplace", vec![text(b"L"), text(b"_"), text(b"hello"), Expression::Null(Type::Mixed)]);
+    let entry = |at: i64| {
+        let array = Expression::Cast(Type::Array, Box::new(replaced.clone()));
+
+        Expression::ArrayGet(Box::new(array), Box::new(boxed(Type::Int, int(at))))
+    };
+    let text_of = |value: Expression| Part::Value(Expression::Unboxed(Type::Text, Box::new(value)));
+    let count = Part::Int(Expression::Unboxed(Type::Int, Box::new(entry(4))));
+    let line = |parts: Vec<Part>| Statement::WriteLine(parts);
+    let body = vec![line(vec![text_of(turned)]), line(vec![text_of(entry(0)), Part::Text(b" ".to_vec()), count])];
+
+    let (output, executable) = run_linked(&Program {
+        classes: Vec::new(),
+        functions: vec![main_of([body, vec![Statement::Return(Some(int(0)))]].concat(), Vec::new())],
+        main: FunctionId(0),
+        worker: None,
+        facts: Vec::new(),
+        acyclic: true,
+    })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "hello\nhe__o 2\n");
+    let holds = |name: &[u8]| executable.windows(name.len()).any(|bytes| bytes == name);
+    assert!(holds(b"str_rot13"), "the program holds the row it calls");
+    assert!(!holds(b"quotemeta("), "the program holds no other row");
+    assert!(!holds(b"RecursiveDirectoryIterator"), "the program holds no class of PHP");
 
     Ok(())
 }

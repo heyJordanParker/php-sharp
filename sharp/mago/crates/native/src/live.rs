@@ -8,6 +8,7 @@ use crate::mir::Function;
 use crate::mir::FunctionId;
 use crate::mir::Json;
 use crate::mir::JsonRead;
+use crate::php::library::row_finds;
 use crate::walk::Node;
 use crate::walk::each_in;
 
@@ -149,6 +150,7 @@ impl Live {
                     | Expression::Copy(class, _)
                     | Expression::Statics(class) => made.push(*class),
                     Expression::Named(..) | Expression::Called(..) => by_name = true,
+                    Expression::Runtime("sharp_library_row", _, arguments) => by_name |= row_finds(arguments),
                     Expression::Runtime(symbol, ..)
                     | Expression::Given(symbol, ..)
                     | Expression::Mutate(symbol, ..) => {

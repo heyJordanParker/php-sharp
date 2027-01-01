@@ -147,13 +147,6 @@ pub extern "C" fn sharp_signal_count(signal: i64) -> i64 {
     counted.load(Ordering::SeqCst)
 }
 
-/// PHP's `posix_kill`: sends the signal to the process.
-#[must_use]
-pub fn kill(process: i32, signal: i32) -> bool {
-    // SAFETY: the call takes two numbers.
-    unsafe { libc::kill(process, signal) == 0 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::sharp_signal_count;

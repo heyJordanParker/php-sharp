@@ -1,28 +1,5 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
-/// Each function compiled code calls with no table, so a program that calls it links no other of the table: the row,
-/// and what runs it. None of them asks for a class or a function by its name.
-macro_rules! alone {
-    ($($row:ident $symbol:ident $signature:literal $function:expr;)*) => { $(
-        pub(super) const $row: (&str, super::Function) = ($signature, $function);
-
-        /// As [`super::sharp_library_row`] runs it.
-        ///
-        /// # Safety
-        ///
-        /// As there.
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $symbol(arguments: *const crate::names::Words, count: usize) -> crate::names::Words {
-            static ROW: std::sync::LazyLock<super::Row> =
-                std::sync::LazyLock::new(|| super::Row::read($row.0, super::Run::Reads($row.1)));
-
-            // SAFETY: the caller's contract.
-            unsafe { super::ran(&ROW, arguments, count, false) }
-        }
-    )* };
-}
-
-mod alone;
 pub mod arguments;
 mod contexts;
 pub(crate) mod curl;
@@ -164,7 +141,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         }))
     }),
     ("intval(mixed $value, int $base=)", |a| Ok(Mixed::Int(int(at(a, 0))))),
-    alone::FLOATVAL,
+    ("floatval(mixed $value)", |a| Ok(Mixed::Float(float(at(a, 0))))),
     ("doubleval(mixed $value)", |a| Ok(Mixed::Float(float(at(a, 0))))),
     ("boolval(mixed $value)", |a| Ok(Mixed::Bool(at(a, 0).to_bool()))),
     ("strval(mixed $value)", |a| Ok(written(bytes(at(a, 0))))),
@@ -229,7 +206,11 @@ const FUNCTIONS: &[(&str, Function)] = &[
         let found = string::strpos(&bytes(at(a, 0)), &bytes(at(a, 1)), a.get(2).map_or(0, int)).map_err(value_error)?;
         Ok(found.map_or(Mixed::Bool(false), Mixed::Int))
     }),
-    alone::STRRPOS,
+    ("strrpos(string $haystack, string $needle, int $offset=)", |a| {
+        let found =
+            string::strrpos(&bytes(at(a, 0)), &bytes(at(a, 1)), a.get(2).map_or(0, int)).map_err(value_error)?;
+        Ok(found.map_or(Mixed::Bool(false), Mixed::Int))
+    }),
     ("strcmp(string $string1, string $string2)", |a| Ok(Mixed::Int(bytes(at(a, 0)).cmp(&bytes(at(a, 1))) as i64))),
     ("strcasecmp(string $string1, string $string2)", |a| {
         Ok(Mixed::Int(string::strcasecmp(&bytes(at(a, 0)), &bytes(at(a, 1)))))
@@ -262,12 +243,12 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("pi()", |_| Ok(Mixed::Float(std::f64::consts::PI))),
     ("decbin(int $num)", |a| Ok(written(math::decbin(int(at(a, 0)))))),
     ("decoct(int $num)", |a| Ok(written(math::decoct(int(at(a, 0)))))),
-    alone::DECHEX,
+    ("dechex(int $num)", |a| Ok(written(math::dechex(int(at(a, 0)))))),
     ("crc32(string $string)", |a| Ok(Mixed::Int(string::crc32(&bytes(at(a, 0)))))),
     ("md5(string $string, bool $binary=)", |a| {
         Ok(written(hash::md5(&bytes(at(a, 0)), a.get(1).is_some_and(Mixed::to_bool))))
     }),
-    alone::URLENCODE,
+    ("urlencode(string $string)", |a| Ok(written(url::urlencode(&bytes(at(a, 0)))))),
     ("rawurlencode(string $string)", |a| Ok(written(url::rawurlencode(&bytes(at(a, 0)))))),
     ("htmlspecialchars(string $string, int $flags=, ?string $encoding=, bool $double_encode=)", htmlspecialchars),
     ("array_keys(array $array, mixed $filter_value=, bool $strict=)", |a| {
@@ -324,7 +305,13 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("floor(int|float $num)", |a| Ok(Mixed::Float(float(at(a, 0)).floor()))),
     ("ceil(int|float $num)", |a| Ok(Mixed::Float(float(at(a, 0)).ceil()))),
-    alone::INTDIV,
+    ("intdiv(int $num1, int $num2)", |a| {
+        let divided = math::intdiv(int(at(a, 0)), int(at(a, 1)));
+        divided.map(Mixed::Int).map_err(|error| match error {
+            math::DivisionError::ByZero => (b"DivisionByZeroError".as_slice(), "Division by zero".to_owned()),
+            _ => (b"ArithmeticError".as_slice(), "Division of PHP_INT_MIN by -1 is not an integer".to_owned()),
+        })
+    }),
     ("fdiv(float $num1, float $num2)", |a| Ok(Mixed::Float(float(at(a, 0)) / float(at(a, 1))))),
     ("pow(mixed $num, mixed $exponent)", |a| {
         let whole = match (at(a, 0), at(a, 1)) {
@@ -471,13 +458,13 @@ const FUNCTIONS: &[(&str, Function)] = &[
         };
         Ok(or_false(process::getenv(&bytes(name)).map(written)))
     }),
-    alone::HEXDEC,
+    ("hexdec(string $hex_string)", |a| Ok(scalar(math::hexdec(&bytes(at(a, 0)), &mut names::warn)))),
     ("ini_get(string $option)", |a| Ok(or_false(ini::ini_get(&bytes(at(a, 0))).map(written)))),
     ("ini_set(string $option, string|int|float|bool|null $value)", |a| {
         Ok(or_false(ini::ini_set(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
     }),
-    alone::IS_DIR,
-    alone::IS_FILE,
+    ("is_dir(string $filename)", |a| Ok(Mixed::Bool(file::is_dir(&bytes(at(a, 0)))))),
+    ("is_file(string $filename)", |a| Ok(Mixed::Bool(file::is_file(&bytes(at(a, 0)))))),
     ("is_finite(float $num)", |a| Ok(Mixed::Bool(math::is_finite(float(at(a, 0)))))),
     ("is_link(string $filename)", |a| Ok(Mixed::Bool(file::is_link(&bytes(at(a, 0)))))),
     ("is_nan(float $num)", |a| Ok(Mixed::Bool(math::is_nan(float(at(a, 0)))))),
@@ -529,7 +516,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         let before = a.get(2).is_some_and(Mixed::to_bool);
         Ok(or_false(string::strstr(&bytes(at(a, 0)), &bytes(at(a, 1)), before).map(Mixed::text)))
     }),
-    alone::TIME,
+    ("time()", |_| Ok(Mixed::Int(clock::time()))),
     ("unlink(path $filename, $context=)", |a| Ok(Mixed::Bool(file::unlink(&bytes(at(a, 0)), &mut names::warn)))),
     ("set_error_handler(?callable $callback, int $error_levels=)", |a| {
         // `E_ALL`.
@@ -554,7 +541,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         }
         var::unserialize(&bytes(at(a, 0)), &mut names::warn)
     }),
-    alone::STRREV,
+    ("strrev(string $string)", |a| Ok(written(string::strrev(&bytes(at(a, 0)))))),
     ("ob_start(?callable $callback=, int $chunk_size=, int $flags=)", |a| {
         if given(a, 0).is_some() || a.get(1).map_or(0, int) != 0 {
             let why = "ob_start() with a callback or a chunk size is not answered yet";
@@ -609,14 +596,34 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
-    alone::FOPEN,
+    ("fopen(opened $filename, string $mode, bool $use_include_path=, $context=)", |a| {
+        if a.get(2).is_some_and(Mixed::to_bool) {
+            let why = "fopen() with the include path is not answered yet";
+
+            return Err((b"Error", why.to_owned()));
+        }
+        let mut opened = stream::fopen(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn);
+        // A file takes no option of a context, which the stream keeps.
+        if let (Some(opened), Some(Mixed::Resource(context))) = (&mut opened, given(a, 3)) {
+            opened.context = Some(context.clone());
+        }
+
+        Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
+    }),
     // `STDIN`, `STDOUT` and `STDERR`, which a script reads as constants.
     ("__stdin()", |_| Ok(or_false(Resource::standard(1).map(Mixed::Resource)))),
     ("__stdout()", |_| Ok(or_false(Resource::standard(2).map(Mixed::Resource)))),
     ("__stderr()", |_| Ok(or_false(Resource::standard(3).map(Mixed::Resource)))),
     ("tmpfile()", |_| Ok(or_false(stream::tmpfile().map(|opened| Mixed::Resource(Resource::new(opened)))))),
     ("is_resource(mixed $value)", |a| Ok(Mixed::Bool(resource::is_resource(at(a, 0))))),
-    alone::FCLOSE,
+    ("fclose($stream)", |a| {
+        streamed(a, "fclose", |_| ())?;
+        if let Mixed::Resource(open) = at(a, 0) {
+            open.close();
+        }
+
+        Ok(Mixed::Bool(true))
+    }),
     ("fread($stream, int $length)", |a| {
         let length = usize::try_from(int(at(a, 1))).ok().filter(|&length| length > 0);
         let read = streamed(a, "fread", |open| {
@@ -754,7 +761,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("constant(string $name)", |a| unthrown(defined::read(&bytes(at(a, 0))))),
     ("class_alias(string $class, string $alias, bool $autoload=)", class_alias),
     ("getmypid()", |_| Ok(Mixed::Int(process::getmypid()))),
-    alone::SYS_GET_TEMP_DIR,
+    ("sys_get_temp_dir()", |_| Ok(written(file::sys_get_temp_dir()))),
     ("escapeshellarg(path $arg)", |a| Ok(written(process::escapeshellarg(&bytes(at(a, 0)))))),
     ("shell_exec(path $command)", |a| {
         let command = bytes(at(a, 0));
@@ -785,7 +792,11 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("ctype_space(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_space(at(a, 0))))),
     ("ctype_upper(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_upper(at(a, 0))))),
     ("ctype_xdigit(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_xdigit(at(a, 0))))),
-    alone::GMDATE,
+    ("gmdate(string $format, ?int $timestamp=)", |a| {
+        let timestamp = given(a, 1).map_or_else(clock::time, int);
+
+        Ok(written(date::gmdate(&bytes(at(a, 0)), timestamp)))
+    }),
     ("preg_split(string $pattern, string $subject, int $limit=, int $flags=)", writers::preg_split),
     ("preg_last_error()", |_| Ok(Mixed::Int(pcre::preg_last_error().map_or(0, |error| error as i64)))),
     ("preg_last_error_msg()", |_| Ok(written(pcre::preg_last_error_msg(pcre::preg_last_error()).as_bytes().to_vec()))),
@@ -824,8 +835,22 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("random_int(int $min, int $max)", |a| {
         random::random_int(int(at(a, 0)), int(at(a, 1))).map(Mixed::Int).map_err(value_error)
     }),
-    alone::HRTIME,
-    alone::NUMBER_FORMAT,
+    ("hrtime(bool $as_number=)", |a| {
+        let now = clock::hrtime();
+        if a.first().is_some_and(Mixed::to_bool) {
+            return Ok(Mixed::Int(now));
+        }
+        let parts = [now.div_euclid(1_000_000_000), now.rem_euclid(1_000_000_000)];
+
+        Ok(Mixed::Array(Array::list(parts.into_iter().map(Mixed::Int))))
+    }),
+    ("number_format(float $num, int $decimals=, ?string $decimal_separator=, ?string $thousands_separator=)", |a| {
+        let places = a.get(1).map_or(0, int);
+        let point = given(a, 2).map_or_else(|| b".".to_vec(), bytes);
+        let separator = given(a, 3).map_or_else(|| b",".to_vec(), bytes);
+
+        Ok(written(math::number_format(float(at(a, 0)), places, &point, &separator)))
+    }),
     ("wordwrap(string $string, int $width=, string $break=, bool $cut_long_words=)", |a| {
         let width = a.get(1).map_or(75, int);
         let line_break = optional(a, 2).unwrap_or_else(|| b"\n".to_vec());
@@ -1072,7 +1097,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("is_writeable(string $filename)", |a| Ok(Mixed::Bool(file::is_writable(&bytes(at(a, 0)))))),
     ("is_readable(string $filename)", |a| Ok(Mixed::Bool(file::is_readable(&bytes(at(a, 0)))))),
     ("str_getcsv(string $string, string $separator=, string $enclosure=, string $escape=)", str_getcsv),
-    alone::URLDECODE,
+    ("urldecode(string $string)", |a| Ok(written(url::urldecode(&bytes(at(a, 0)))))),
     ("rawurldecode(string $string)", |a| Ok(written(url::rawurldecode(&bytes(at(a, 0)))))),
     ("atan2(float $y, float $x)", |a| Ok(Mixed::Float(math::atan2(float(at(a, 0)), float(at(a, 1)))))),
     ("is_infinite(float $num)", |a| Ok(Mixed::Bool(math::is_infinite(float(at(a, 0)))))),
@@ -1480,48 +1505,122 @@ pub fn reads_caller(name: &[u8]) -> bool {
     READ_CALLER.iter().any(|held| held.as_bytes().eq_ignore_ascii_case(name))
 }
 
-/// The functions `alone!` writes.
-const ALONE: &[&str] = &[
-    "dechex",
-    "fclose",
-    "floatval",
-    "fopen",
-    "gmdate",
-    "hash",
-    "hash_hmac",
-    "hexdec",
-    "hrtime",
-    "intdiv",
-    "is_dir",
-    "is_file",
-    "number_format",
-    "strrev",
-    "strrpos",
-    "sys_get_temp_dir",
-    "time",
-    "urldecode",
-    "urlencode",
+/// The functions that find a class, a function or a constant of the program by its name, or call what they are given.
+/// Beside them stand those that [`READ_CALLER`]. A program that calls any of them declares its names. Each other
+/// function has a function of its own, `sharp_row_` and its name, which build.rs writes, so a program that calls it links
+/// no other row.
+const FIND: &[&str] = &[
+    "array_find",
+    "array_find_key",
+    "array_walk",
+    "array_walk_recursive",
+    "class_alias",
+    "class_exists",
+    "class_implements",
+    "class_parents",
+    "class_uses",
+    "curl_close",
+    "curl_copy_handle",
+    "curl_errno",
+    "curl_error",
+    "curl_escape",
+    "curl_getinfo",
+    "curl_init",
+    "curl_reset",
+    "curl_setopt",
+    "curl_setopt_array",
+    "curl_unescape",
+    "debug_backtrace",
+    "debug_print_backtrace",
+    "define",
+    "enum_exists",
+    "filter_var",
+    "filter_var_array",
+    "function_exists",
+    "get_class",
+    "get_debug_type",
+    "get_error_handler",
+    "get_exception_handler",
+    "get_mangled_object_vars",
+    "hash_copy",
+    "hash_final",
+    "hash_init",
+    "hash_update",
+    "hash_update_file",
+    "hash_update_stream",
+    "interface_exists",
+    "is_a",
+    "is_subclass_of",
+    "iterator_count",
+    "iterator_to_array",
+    "json_encode",
+    "method_exists",
+    "ob_start",
+    "parse_ini_file",
+    "parse_ini_string",
+    "pcntl_signal_dispatch",
+    "pcntl_signal_get_handler",
+    "print_r",
+    "restore_error_handler",
+    "restore_exception_handler",
+    "serialize",
+    "set_error_handler",
+    "set_exception_handler",
+    "spl_autoload_call",
+    "spl_autoload_functions",
+    "spl_autoload_unregister",
+    "stream_context_create",
+    "stream_context_get_params",
+    "stream_context_set_params",
+    "trait_exists",
+    "uasort",
+    "uksort",
+    "unserialize",
+    "usort",
+    "var_dump",
+    "var_export",
+];
+
+/// The functions that ask of a value of any type what type it is, so an object of no name is as good as any.
+const TELL: &[&str] = &[
+    "get_resource_id",
+    "get_resource_type",
+    "gettype",
+    "is_array",
+    "is_bool",
+    "is_float",
+    "is_int",
+    "is_integer",
+    "is_null",
+    "is_object",
+    "is_resource",
+    "is_scalar",
+    "is_string",
+    "spl_object_id",
+];
+
+/// The functions that only read their arguments, in the order of their rows.
+const READERS: [&[(&str, Function)]; 13] = [
+    FUNCTIONS,
+    multibyte::MULTIBYTE,
+    program::PROGRAM,
+    filtering::FILTERING,
+    hashing::HASHING,
+    curl::CURL,
+    openssl::OPENSSL,
+    standard::STANDARD,
+    system::SYSTEM,
+    signals::SIGNALS,
+    contexts::CONTEXTS,
+    traces::TRACES,
+    dates::DATES,
 ];
 
 /// Each function's signature, and what runs it.
 fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
-    let reading = FUNCTIONS
-        .iter()
-        .chain(multibyte::MULTIBYTE)
-        .chain(program::PROGRAM)
-        .chain(filtering::FILTERING)
-        .chain(hashing::HASHING)
-        .chain(curl::CURL)
-        .chain(openssl::OPENSSL)
-        .chain(standard::STANDARD)
-        .chain(system::SYSTEM)
-        .chain(signals::SIGNALS)
-        .chain(contexts::CONTEXTS)
-        .chain(traces::TRACES)
-        .chain(dates::DATES)
-        .map(|(signature, function)| (*signature, Run::Reads(*function)));
+    let reading =
+        READERS.iter().flat_map(|held| held.iter()).map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
-
     // Last, so every other row keeps its number whether or not the program links ICU.
     let linked = if crate::icu::linked().is_some() { intl::INTL } else { &[] };
     let linked = linked.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
@@ -1531,23 +1630,88 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
     reading.chain(writing).chain(linked).chain(linked_writing)
 }
 
+/// How many rows there are where the program does not link ICU.
+const ALWAYS: usize = {
+    let (mut rows, mut held) = (writers::WRITERS.len(), 0);
+    while held < READERS.len() {
+        rows += READERS[held].len();
+        held += 1;
+    }
+
+    rows
+};
+
 /// How many rows there are where the program links ICU.
-const MOST: usize = FUNCTIONS.len()
-    + multibyte::MULTIBYTE.len()
-    + program::PROGRAM.len()
-    + filtering::FILTERING.len()
-    + hashing::HASHING.len()
-    + curl::CURL.len()
-    + openssl::OPENSSL.len()
-    + standard::STANDARD.len()
-    + system::SYSTEM.len()
-    + signals::SIGNALS.len()
-    + contexts::CONTEXTS.len()
-    + traces::TRACES.len()
-    + dates::DATES.len()
-    + writers::WRITERS.len()
-    + intl::INTL.len()
-    + intl::WRITERS.len();
+const MOST: usize = ALWAYS + intl::INTL.len() + intl::WRITERS.len();
+
+/// The signature of the row at the place and what runs it, worked out as the runtime compiles, so a function of its own
+/// for the row holds on to no other.
+const fn signature_at(mut place: usize) -> (&'static str, Run) {
+    let mut held = 0;
+    while held < READERS.len() {
+        if place < READERS[held].len() {
+            let (signature, function) = READERS[held][place];
+
+            return (signature, Run::Reads(function));
+        }
+        place -= READERS[held].len();
+        held += 1;
+    }
+    let (signature, function) = writers::WRITERS[place];
+
+    (signature, Run::Writes(function))
+}
+
+/// The function of its own of each row that finds nothing by a name.
+mod alone {
+    use std::sync::LazyLock;
+
+    use super::Row;
+    use super::ran;
+    use super::signature_at;
+    use crate::names::Words;
+
+    /// The function of the row at the place, and where the row writes an argument, the one that also gives what it wrote.
+    macro_rules! row {
+        ($place:literal $module:ident $symbol:literal $($writing:literal)?) => {
+            mod $module {
+                use super::*;
+
+                static ROW: LazyLock<Row> = LazyLock::new(|| {
+                    const ROW: (&str, super::super::Run) = signature_at($place);
+
+                    Row::read(ROW.0, ROW.1)
+                });
+
+                /// As [`super::super::sharp_library_row`] runs the row.
+                ///
+                /// # Safety
+                ///
+                /// As there.
+                #[unsafe(export_name = $symbol)]
+                pub unsafe extern "C" fn row(arguments: *const Words, count: usize) -> Words {
+                    // SAFETY: the caller's contract.
+                    unsafe { ran(&ROW, arguments, count, false) }
+                }
+
+                $(
+                    /// As [`row`], with what the row wrote.
+                    ///
+                    /// # Safety
+                    ///
+                    /// As there.
+                    #[unsafe(export_name = $writing)]
+                    pub unsafe extern "C" fn writing(arguments: *const Words, count: usize) -> Words {
+                        // SAFETY: the caller's contract.
+                        unsafe { ran(&ROW, arguments, count, true) }
+                    }
+                )?
+            }
+        };
+    }
+
+    include!(concat!(env!("OUT_DIR"), "/rows.rs"));
+}
 
 /// The row at the place, which the first call of its function reads: a program calls few of them.
 fn row_at(place: usize) -> &'static Row {
@@ -1568,26 +1732,40 @@ fn rows() -> impl Iterator<Item = &'static Row> {
     (0..signatures().count()).map(row_at)
 }
 
+/// A bit for each argument of the function that an object of a class with no name is as good for as one with: a resource,
+/// whose parameter PHP gives no type, or a value the function only tells the type of.
+fn takes_objects(signature: &str) -> u32 {
+    let (name, listed) = signature.split_once('(').unwrap_or((signature, ""));
+    let places = (0..).zip(listed.split(", "));
+
+    places.filter(|(_, held)| held.starts_with('$') || TELL.contains(&name)).map(|(place, _)| 1 << place).sum()
+}
+
 /// Each function's name in the order of its row.
 ///
-/// Beside each stand the arguments it writes, those of them it reads first, `caller` where it [`reads_caller`],
-/// and `alone` where it has a function of its own. The compiler reads them as it builds, from `rows.txt`.
+/// Beside each stand the arguments it writes, those of them it reads first, `caller` where it [`reads_caller`], and where
+/// it has a function of its own, `alone` and the arguments that may be an object of a class with no name. The compiler
+/// reads them as it builds, from `rows.txt`.
 #[must_use]
 pub fn row_table() -> String {
-    let line = |row: &'static Row| {
+    let line = |(signature, row): (&'static str, &'static Row)| {
         let (written, read) = writes(row.name.as_bytes());
 
         let caller = if reads_caller(row.name.as_bytes()) { " caller" } else { "" };
-        let alone = if ALONE.contains(&row.name) { " alone" } else { "" };
+        let alone = if caller.is_empty() && !FIND.contains(&row.name) {
+            format!(" alone {}", takes_objects(signature))
+        } else {
+            String::new()
+        };
 
-        [row.name, " ", &written.to_string(), " ", &read.to_string(), caller, alone, "\n"].concat()
+        [row.name, " ", &written.to_string(), " ", &read.to_string(), caller, &alone, "\n"].concat()
     };
 
     // ICU's rows come last, and only a program that links it has them.
     let icu: Vec<&str> = intl::INTL.iter().map(|(of, _)| *of).chain(intl::WRITERS.iter().map(|(of, _)| *of)).collect();
-    let linked_always = |row: &&'static Row| !icu.iter().any(|of| of.split('(').next() == Some(row.name));
+    let linked_always = |(_, row): &(&str, &'static Row)| !icu.iter().any(|of| of.split('(').next() == Some(row.name));
 
-    rows().filter(linked_always).map(line).collect()
+    signatures().map(|(signature, _)| signature).zip(rows()).filter(linked_always).map(line).collect()
 }
 
 /// The name and the parameters of PHP's function of the name.

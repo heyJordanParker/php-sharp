@@ -35,12 +35,6 @@ pub(super) const SIGNALS: &[(&str, Function)] = &[
     ("pcntl_signal_dispatch()", |_| pcntl_signal_dispatch()),
     ("pcntl_get_last_error()", |_| Ok(Mixed::Int(LAST_ERROR.get()))),
     ("pcntl_errno()", |_| Ok(Mixed::Int(LAST_ERROR.get()))),
-    ("posix_kill(int $process_id, int $signal)", |a| {
-        let (process, sent) = (i32::try_from(int(at(a, 0))), i32::try_from(int(at(a, 1))));
-        let done = process.ok().zip(sent.ok()).is_some_and(|(process, sent)| signal::kill(process, sent));
-
-        Ok(Mixed::Bool(done))
-    }),
 ];
 
 thread_local! {

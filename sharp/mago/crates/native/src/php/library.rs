@@ -12,8 +12,13 @@ use crate::front::Unsupported;
 use crate::mir;
 
 /// Each row of the table: the function's name, the arguments it writes and reads first, `caller` where its answer
-/// depends on the class that calls it, and `alone` where the runtime has a function that runs it with no table.
+/// depends on the class that calls it, and where the runtime has a function that runs it with no table, `alone` and the
+/// arguments that may be an object of a class with no name.
 const ROWS: &str = include_str!("../../../../../runtime/rows.txt");
+
+/// The starts of the names of the functions that take an encoding.
+#[cfg(feature = "llvm")]
+const ENCODED: [&str; 4] = ["html", "iconv", "mb_", "utf8_"];
 
 /// The functions that find a class or a function by its name, which the program then declares.
 const FINDS: &[&[u8]] = &[
@@ -50,13 +55,52 @@ fn row(name: &[u8]) -> Option<(i64, (u32, u32), bool)> {
     })
 }
 
+/// The line of the row the number names, and whether the call asks for what the row wrote.
+fn line(number: i64) -> Option<(&'static str, bool)> {
+    Some((ROWS.lines().nth(usize::try_from(number / 2).ok()?)?, number.rem_euclid(2) == 1))
+}
+
 /// The runtime's function that runs the row of the number with no table, so the program links no other row.
 #[cfg(feature = "llvm")]
 pub(crate) fn row_alone(number: i64) -> Option<String> {
-    let line = ROWS.lines().nth(usize::try_from(number / 2).ok()?)?;
+    let (line, writing) = line(number)?;
     let (name, said) = line.split_once(' ')?;
+    let writing = if writing { "_writing" } else { "" };
 
-    said.ends_with(" alone").then(|| format!("sharp_row_{name}"))
+    said.contains(" alone ").then(|| format!("sharp_row_{name}{writing}"))
+}
+
+/// Whether the call of a row, with these arguments after its number, finds a class or a function of the program by its
+/// name. One with a function of its own does so only for an object it is given, of which it says or asks something.
+pub(crate) fn row_finds(arguments: &[mir::Expression]) -> bool {
+    let [mir::Expression::Int(number), arguments @ ..] = arguments else {
+        return true;
+    };
+    let Some(taken) = line(*number).and_then(|(line, _)| line.rsplit_once(" alone ")?.1.parse::<u32>().ok()) else {
+        return true;
+    };
+
+    (0..).zip(arguments).any(|(place, argument)| taken & (1 << place) == 0 && may_be_an_object(argument))
+}
+
+/// Whether the row the call names reads an encoding by a name.
+#[cfg(feature = "llvm")]
+pub(crate) fn row_names_encodings(arguments: &[mir::Expression]) -> bool {
+    let Some(mir::Expression::Int(number)) = arguments.first() else {
+        return true;
+    };
+
+    line(*number).is_none_or(|(line, _)| ENCODED.iter().any(|start| line.starts_with(start)))
+}
+
+/// Whether the value may be an object, or an array that holds one.
+fn may_be_an_object(argument: &mir::Expression) -> bool {
+    match argument {
+        mir::Expression::Boxed(kind, _) => matches!(kind, mir::Type::Object | mir::Type::Array | mir::Type::Mixed),
+        mir::Expression::Null(_) => false,
+        mir::Expression::At(_, inner) => may_be_an_object(inner),
+        _ => true,
+    }
 }
 
 /// Whether PHP's own function of the name is one of the table's.

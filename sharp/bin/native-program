@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program linked hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -17375,6 +17375,48 @@ import: 2 data.csv
 status 3
 OUTPUT
 echo "The native program ran the program its first argument named."
+}
+
+# A program links the functions of PHP it can reach, and no class of PHP it does not name, so a command line tool stays
+# small. The names of PHP's classes are in every program that links them all.
+linked() {
+cd "$project"
+for program in deploy tickets; do
+  "$sharp" new console "linked-$program"
+  rm -r "linked-$program/app"
+  cp -R "$root/benchmark/cli/$program/app" "linked-$program/app"
+  (cd "linked-$program" && "$sharp" debug native "$project/linked-$program.out" --runtime "$SHARP_EVAL_ARCHIVE" \
+    --system "$SHARP_SYSTEM_LIBRARIES")
+  if grep -q RecursiveDirectoryIterator "linked-$program.out"; then
+    echo "The native $program links every class of PHP." >&2
+    return 1
+  fi
+done
+"$project/linked-deploy.out" > linked.out
+sed 's/"sha256": ".*"/"sha256": ""/' linked.out | diff - <(cat <<'OUTPUT'
+shop goes to a.example, b.example with 5 retries
+{
+  "version": "v1",
+  "entries": [
+    {
+      "name": "deploy.log",
+      "extension": "log",
+      "sha256": ""
+    },
+    {
+      "name": "deploy.toml",
+      "extension": "toml",
+      "sha256": ""
+    }
+  ]
+}
+info     2
+warn     1
+deployed
+0, took time: true
+OUTPUT
+)
+echo "The native command line tools link no class of PHP."
 }
 
 # An example that yields calls the interpreter's generator, so the spec links the interpreter with the runtime, which
