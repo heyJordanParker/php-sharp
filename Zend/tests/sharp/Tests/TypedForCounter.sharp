@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Nulls;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# for loops declare their counter with its type written.
 public class TypedForCounter

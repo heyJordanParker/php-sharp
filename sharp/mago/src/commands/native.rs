@@ -855,9 +855,9 @@ fn is_compiled(file: &File, tests: bool) -> bool {
     file.name.starts_with(b"app/") || tests && file.name.starts_with(b"tests/")
 }
 
-/// The library's file `name` with `contents`, beside `child_process` in its `System` folder.
+/// The library's file `name` with `contents`, beside `child_process` in its `CommandLine` folder.
 fn added(child_process: &File, name: &str, contents: &'static [u8]) -> File {
-    let folder = child_process.name.len().saturating_sub("System/ChildProcess.sharp".len());
+    let folder = child_process.name.len().saturating_sub("CommandLine/ChildProcess.sharp".len());
     let mut path = child_process.name.get(..folder).unwrap_or_default().to_vec();
     path.extend_from_slice(name.as_bytes());
     let mut file = File::new(Cow::Owned(path), child_process.file_type, None, Cow::Borrowed(contents));
@@ -908,19 +908,13 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> bool
     let mut read = BTreeSet::new();
     let mut binds = false;
     // The library's files a native program compiles its own version of.
-    let replaced: [(&[u8], &[u8]); 12] = [
+    let replaced: [(&[u8], &[u8]); 6] = [
         (b"/sharp/data/driverconnection.sharp", front::DRIVER_CONNECTION),
         (b"/sharp/data/entitycode.sharp", front::ENTITY_CODE),
         (b"/sharp/net/systemhttpresponsefeature.sharp", front::RESPONSE_FEATURE),
-        (b"/sharp/system/process.sharp", front::PROCESS),
-        (b"/sharp/system/systemprocess.sharp", front::SYSTEM_PROCESS),
-        (b"/sharp/system/childprocess.sharp", front::CHILD_PROCESS),
-        (b"/sharp/testing/fakeprocess.sharp", front::FAKE_PROCESS),
-        (b"/sharp/io/console.sharp", front::CONSOLE_CLASS),
-        (b"/sharp/io/systemconsole.sharp", front::SYSTEM_CONSOLE_CLASS),
-        (b"/sharp/testing/fakeconsole.sharp", front::FAKE_CONSOLE),
-        (b"/sharp/system/commands.sharp", front::COMMANDS),
-        (b"/sharp/system/argument.sharp", front::ARGUMENT),
+        (b"/sharp/commandline/systemprocess.sharp", front::SYSTEM_PROCESS),
+        (b"/sharp/commandline/systemchildprocess.sharp", front::SYSTEM_CHILD_PROCESS),
+        (b"/sharp/commandline/systemconsole.sharp", front::SYSTEM_CONSOLE_CLASS),
     ];
     let own: Vec<_> = database
         .files()
@@ -937,7 +931,7 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> bool
     }
     // The classes only a native program's library has, each beside `ChildProcess`.
     let beside = database.files().find(|file| {
-        file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/system/childprocess.sharp")
+        file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/commandline/childprocess.sharp")
     });
     if let Some(beside) = beside.map(|file| file.clone()) {
         for (name, contents) in front::ADDED {
@@ -983,7 +977,7 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> bool
             }
             // `TerminalProcess.resize` takes a `TerminalSize`, which an app that never resizes leaves unnamed.
             if file.name.ends_with(b"/TerminalProcess.sharp") {
-                named.called.insert(b"sharp\\system\\terminalsize".to_vec());
+                named.called.insert(b"sharp\\commandline\\terminalsize".to_vec());
             }
             // Help lists an enum's values through `EnumCase`, which no app names.
             if file.name.ends_with(b"/CommandOption.sharp") {

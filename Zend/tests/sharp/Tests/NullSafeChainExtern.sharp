@@ -3,7 +3,7 @@ namespace Tests;
 import Repro.Email;
 import Repro.Inner;
 import Repro.Outer;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import TypeError;
 
 // A null-safe chain through extern properties skips its rest when its receiver is null, spec section 14.4, and a

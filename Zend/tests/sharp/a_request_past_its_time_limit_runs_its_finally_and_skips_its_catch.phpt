@@ -17,7 +17,7 @@ $root = program_project('async-time-limit', 'vendor', [
     'app/Console/Probe.sharp' => str_replace('BASE', $base, <<<'SHARP'
 namespace App.Console;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.Http;
 
 public class Probe

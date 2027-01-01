@@ -9,8 +9,8 @@ $root = program_project('async-twice-at-run-time', 'vendor', [
 namespace App.Console;
 
 import Sharp.Async;
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
 
 public class Probe
 {

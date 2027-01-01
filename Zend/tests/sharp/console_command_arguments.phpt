@@ -9,10 +9,10 @@ $root = program_project('console-arguments', 'vendor', [
     'app/DesignCommands.sharp' => <<<'SHARP'
 namespace Demo;
 
-import Sharp.IO.Console;
-import Sharp.System.Commands;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.Commands;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class DesignCommands
 {
@@ -35,7 +35,7 @@ SHARP,
     'app/AddDesign.sharp' => <<<'SHARP'
 namespace Demo;
 
-import Sharp.System.Argument;
+import Sharp.CommandLine.Argument;
 
 internal struct AddDesign
 {

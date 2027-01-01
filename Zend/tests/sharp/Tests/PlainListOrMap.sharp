@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Arrivals.Messages;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A plain PHP array arrives as a List or a Map by its keys, spec section 12: each line Messages.read() gives.
 public class PlainListOrMap

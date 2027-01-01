@@ -1,7 +1,7 @@
 namespace Tests;
 
 import App.Probe.PlainParents;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // parse and createInstance build a PHP# class whose plain PHP parent's extern line says uses none, and createInstance
 // still refuses one whose parent's line declares an effect.

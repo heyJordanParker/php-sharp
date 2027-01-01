@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Disposals;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A `using` local's value is disposed when its block ends, by a return, by falling off the end or by a throw, and
 // several are disposed newest first.

@@ -1,4 +1,4 @@
-namespace Sharp.System;
+namespace Sharp.CommandLine;
 
 import Sharp.Bytes;
 import Sharp.Time.Duration;

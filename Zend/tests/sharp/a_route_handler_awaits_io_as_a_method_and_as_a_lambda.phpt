@@ -85,8 +85,8 @@ SHARP,
 namespace App.Console;
 
 import App.Web;
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
 import Sharp.Testing.TestServer;
 
 public class Probe

@@ -7,7 +7,7 @@ require __DIR__ . '/program.inc';
 $program = static fn (string $name, string $body) => <<<SHARP
 namespace App.Console;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class $name
 {

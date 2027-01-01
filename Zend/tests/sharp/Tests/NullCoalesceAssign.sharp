@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Nulls;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# `a ??= b` assigns b only when a is null.
 public class NullCoalesceAssign

@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.JoinedBytes;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // a + b joins two Bytes, spec section 18: the bytes of a followed by those of b.
 public class BytesJoin

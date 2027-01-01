@@ -1,9 +1,9 @@
 namespace Demo;
 
-import Sharp.IO.Console;
-import Sharp.System.Commands;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.Commands;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 // A program that maps one console command, as a Laravel app maps an Artisan command.
 public class OrdersCommands

@@ -1,7 +1,6 @@
-namespace Sharp.IO;
+namespace Sharp.CommandLine;
 
 import Sharp.Internal;
-import Sharp.System.TerminalSize;
 
 extern Internal.consoleDraw uses Console;
 extern Internal.consoleResized uses Console;

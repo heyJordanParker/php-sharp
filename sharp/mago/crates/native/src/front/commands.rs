@@ -10,7 +10,7 @@ use super::function_type;
 use crate::mir;
 use crate::mir::Type;
 
-pub(super) const COMMANDS: &[u8] = b"sharp\\system\\commands";
+pub(super) const COMMANDS: &[u8] = b"sharp\\commandline\\commands";
 
 /// The captured values of the recorded command: the handler, then the options it takes.
 const HANDLER: usize = 0;

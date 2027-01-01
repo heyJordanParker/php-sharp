@@ -1,7 +1,7 @@
 namespace Demo.Tests;
 
 import Demo.SetReads;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A parse that reads a PHP array into a Set returns that Set, each element once in first order, as a List or a Map
 // does: for Set<string> itself and for a struct's Set<string> field, a Map<int, string> keeps its int keys, a Set and a

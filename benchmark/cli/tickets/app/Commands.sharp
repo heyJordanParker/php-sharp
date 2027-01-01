@@ -2,7 +2,7 @@ namespace App;
 
 import Sharp.Collections.SortedMap;
 import Sharp.Collections.SortedSet;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {

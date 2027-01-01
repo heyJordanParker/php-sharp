@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Fields.Restore;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // Field.set writes an `init` property's storage that holds no value, as the object's creation would, and refuses a
 // second write and a value of another type.

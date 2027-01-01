@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Nulls;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // Locals declared with their type written run as plain PHP variables.
 public class TypedLocals

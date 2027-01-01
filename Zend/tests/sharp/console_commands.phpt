@@ -1,5 +1,5 @@
 --TEST--
-A PHP# program maps console commands with Sharp.System.Commands: each command's options are read into a struct, a kebab-case option binds the camelCase parameter, a missing option takes its default, --help prints the commands and a command's options, and an unknown command, an unknown option and a value the struct can't read write their problem to standard error and exit 1
+A PHP# program maps console commands with Sharp.CommandLine.Commands: each command's options are read into a struct, a kebab-case option binds the camelCase parameter, a missing option takes its default, --help prints the commands and a command's options, and an unknown command, an unknown option and a value the struct can't read write their problem to standard error and exit 1
 --FILE--
 <?php
 require __DIR__ . '/program.inc';

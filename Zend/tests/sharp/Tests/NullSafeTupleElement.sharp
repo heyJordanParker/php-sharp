@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.NullableTuples;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // `?.` reads a nullable named tuple's element by its name when the tuple is present, as `.` does, spec sections 14.4
 // and 30: from a parameter, a field, a method's result, a local after `??=` and a nested `a?.b?.c`, and it calls the

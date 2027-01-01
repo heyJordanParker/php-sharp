@@ -1,4 +1,4 @@
-namespace Sharp.IO;
+namespace Sharp.CommandLine;
 
 // How far a piece of work is, shown to the person until it is disposed.
 public abstract class Progress : Disposable

@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.ControlFlow;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# runs for loops with a let counter or with expressions.
 public class For

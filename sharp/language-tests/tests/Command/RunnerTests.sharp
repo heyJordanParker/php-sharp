@@ -3,10 +3,10 @@ namespace Tests.Command;
 import Sharp.IO.Files;
 import Sharp.IO.SystemFiles;
 import Sharp.System.Environment;
-import Sharp.System.Process;
-import Sharp.System.ProcessResult;
+import Sharp.CommandLine.Process;
+import Sharp.CommandLine.ProcessResult;
 import Sharp.System.SystemEnvironment;
-import Sharp.System.SystemProcess;
+import Sharp.CommandLine.SystemProcess;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 import Tests.Project;
@@ -97,9 +97,9 @@ public final class CountTests
                 "tests/Count.sharp": RunnerTests.count(),
                 "tests/EndsTests.sharp": `namespace Tests;
 
-import Sharp.System.ExitCode;
-import Sharp.System.Process;
-import Sharp.System.SystemProcess;
+import Sharp.CommandLine.ExitCode;
+import Sharp.CommandLine.Process;
+import Sharp.CommandLine.SystemProcess;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 
@@ -363,8 +363,8 @@ final class PlainTests
                 "tests/Count.sharp": RunnerTests.count(),
                 "tests/LoopTests.sharp": `namespace Tests;
 
-import Sharp.IO.Console;
-import Sharp.IO.SystemConsole;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.SystemConsole;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 
@@ -451,8 +451,8 @@ public final class CountTests
             await this.projects.create("long", [
                 "tests/LongTests.sharp": `namespace Tests;
 
-import Sharp.IO.Console;
-import Sharp.IO.SystemConsole;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.SystemConsole;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 

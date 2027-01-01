@@ -99,7 +99,7 @@ $root = container_project('case-columns', [
         namespace App.Data;
 
         import Sharp.Data.Database;
-        import Sharp.IO.Console;
+        import Sharp.CommandLine.Console;
 
         public class Queries
         {
@@ -167,7 +167,7 @@ foreach ($connections as $driver => $connect) {
         [$id, $complaints] = $types[$driver];
         Sharp\Internal\drive($database->execute('DROP TABLE IF EXISTS deliveries'));
         Sharp\Internal\drive($database->execute("CREATE TABLE deliveries (id $id, name VARCHAR(20) NOT NULL UNIQUE, status VARCHAR(20) NOT NULL, complaints $complaints, address VARCHAR(20) NOT NULL)"));
-        $queries = new App\Data\Queries($database, new Sharp\IO\SystemConsole());
+        $queries = new App\Data\Queries($database, new Sharp\CommandLine\SystemConsole());
         $show = function () use ($database): void {
             foreach (Sharp\Internal\drive($database->query('SELECT name, status, complaints, address FROM deliveries ORDER BY name')) as $row) {
                 echo implode(' ', $row), "\n";

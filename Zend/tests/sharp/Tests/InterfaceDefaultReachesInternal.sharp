@@ -1,7 +1,7 @@
 namespace Tests;
 
 import InterfaceReachOutside.Run;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // An interface's default body reaches the internal members of the namespace it is written in, when a class of another
 // namespace implements the interface and runs it.

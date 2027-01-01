@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Unions.Counts;
 
 // List, Map and Set share a union as every other type does, and is tells them apart.

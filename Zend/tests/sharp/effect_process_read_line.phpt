@@ -4,7 +4,7 @@ PHP# ChildProcess.readOutputLine reads a running program's output line by line: 
 <?php
 require __DIR__ . '/vendor/autoload.php';
 
-$process = new Sharp\System\SystemProcess();
+$process = new Sharp\CommandLine\SystemProcess();
 
 $cat = $process->start('cat');
 Sharp\Internal\drive($cat->writeInput("one\n"));

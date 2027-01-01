@@ -1,0 +1,94 @@
+namespace Sharp.CommandLine;
+
+import Sharp.Bytes;
+import SplFileObject;
+
+public effect class SystemConsole : Console
+{
+    private SplFileObject? input = null;
+    private SplFileObject? output = null;
+    private SplFileObject? error = null;
+
+    public override void write(string text)
+    {
+        SystemConsole.put(this.output ??= new SplFileObject("php://output", "w"), text, "write", "standard output");
+    }
+
+    public override void writeLine(string text)
+    {
+        this.write(text + "\n");
+    }
+
+    public override void writeError(string text)
+    {
+        SystemConsole.put(this.error ??= new SplFileObject("php://stderr", "w"), text, "writeError", "standard error");
+    }
+
+    public override async string? readLine()
+    {
+        const input = this.input ??= new SplFileObject("php://stdin", "r");
+        const line = input.fgets();
+
+        return line == "" ? null : global.rtrim(line, "\r\n");
+    }
+
+    public override void writeBytes(Bytes bytes)
+    {
+        this.write(bytes.data);
+    }
+
+    public override async Bytes? readChunk()
+    {
+        const line = await this.readLine();
+
+        return line is string text ? Bytes.held(text + "\n") : null;
+    }
+
+    public override TerminalSize? size() => null;
+
+    public override async bool confirm(string question, bool defaultValue = false)
+    {
+        throw SystemConsole.native("Console.confirm");
+    }
+
+    public override async string input(string question, string? defaultValue = null)
+    {
+        throw SystemConsole.native("Console.input");
+    }
+
+    public override async string password(string question)
+    {
+        throw SystemConsole.native("Console.password");
+    }
+
+    protected override async int choose(string question, List<string> labels)
+    {
+        throw SystemConsole.native("Console.select");
+    }
+
+    public override Progress progress(string label, int? total = null)
+    {
+        throw SystemConsole.native("Console.progress");
+    }
+
+    public override Screen openScreen()
+    {
+        throw SystemConsole.native("Console.openScreen");
+    }
+
+    public override bool isInputRedirected() => !global.posix_isatty(0);
+
+    public override bool isOutputRedirected() => !global.posix_isatty(1);
+
+    public override bool isErrorRedirected() => !global.posix_isatty(2);
+
+    private static InvalidOperationException native(string call) =>
+        new InvalidOperationException(`${call}: this PHP build has no terminal. Publish the app natively.`);
+
+    private static void put(SplFileObject stream, string text, string member, string name)
+    {
+        if (stream.fwrite(text) != global.strlen(text)) {
+            throw new IOException(`Console.${member}: ${name} is closed`);
+        }
+    }
+}

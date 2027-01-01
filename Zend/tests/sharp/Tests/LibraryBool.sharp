@@ -1,6 +1,6 @@
 namespace Tests;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // Bool.parse gives an Ok of true or false for what filter_var reads as a boolean, whose ok() is null for anything else.
 public class LibraryBool

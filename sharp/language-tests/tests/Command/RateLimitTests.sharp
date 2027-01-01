@@ -3,9 +3,9 @@ namespace Tests.Command;
 import Sharp.IO.Files;
 import Sharp.IO.SystemFiles;
 import Sharp.System.Environment;
-import Sharp.System.Process;
+import Sharp.CommandLine.Process;
 import Sharp.System.SystemEnvironment;
-import Sharp.System.SystemProcess;
+import Sharp.CommandLine.SystemProcess;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 import Tests.Projects;
@@ -23,7 +23,7 @@ public class RateLimitTests
 {
     private const string LIMITS = `namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.RateLimits;
 import Sharp.Time.Duration;
 
@@ -151,9 +151,9 @@ ${server}}
     private static string commands(bool redis) =>
         `namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.SystemRateLimits;
-${redis ? "import Sharp.Net.RedisRateLimits;\n" : ""}import Sharp.System.ExitCode;
+${redis ? "import Sharp.Net.RedisRateLimits;\n" : ""}import Sharp.CommandLine.ExitCode;
 import Sharp.Testing.FakeRateLimits;
 import Sharp.Time.Instant;
 
@@ -182,10 +182,10 @@ public class Commands
         `namespace App;
 
 import Sharp.Data.RedisConnection;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.RedisRateLimits;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 import Sharp.Time.Duration;
 
 public class Commands

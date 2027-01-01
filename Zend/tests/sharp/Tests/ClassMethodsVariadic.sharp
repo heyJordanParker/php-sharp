@@ -1,7 +1,7 @@
 namespace Tests;
 
 import App.Rest.Rest;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // Class<T>.methods() reads a method whose last parameter is variadic, which PHP keeps after its other parameters, and
 // gives that parameter by its name.

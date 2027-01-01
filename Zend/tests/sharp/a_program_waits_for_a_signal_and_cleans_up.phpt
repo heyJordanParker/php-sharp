@@ -8,10 +8,10 @@ $root = program_project('a-program-waits-for-a-signal', 'vendor', [
     'app/Console/Waits.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
-import Sharp.System.PosixSignal;
-import Sharp.System.Process;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
+import Sharp.CommandLine.PosixSignal;
+import Sharp.CommandLine.Process;
 
 public class Waits
 {
@@ -39,8 +39,8 @@ SHARP,
     'app/Console/Ignores.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import Sharp.IO.Console;
-import Sharp.System.Process;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.Process;
 
 public class Ignores
 {

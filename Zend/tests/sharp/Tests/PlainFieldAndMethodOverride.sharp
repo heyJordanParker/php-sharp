@@ -2,7 +2,7 @@ namespace App.Casts.Tests;
 
 import App.Casts.Invoice;
 import App.Casts.Order;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A PHP# class overrides the method or the field of Eloquent's Model, which declares both with one name as $casts and
 // casts(), and a call runs the method and a read reads the field, from the parent's code and from PHP# code.

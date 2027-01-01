@@ -1,7 +1,7 @@
 namespace Matched.Tests;
 
 import Matched.Checks;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // x is int? matches an int or null, not binds tighter than or, and a match statement takes expression arms.
 public class PatternRulings

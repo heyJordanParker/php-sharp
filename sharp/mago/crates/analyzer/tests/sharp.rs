@@ -12000,7 +12000,7 @@ fn never_is_a_method_return_type() {
     );
 
     // The standard library's `Process.exit` is a `never` method too.
-    let stopper = "namespace App.Probe;\n\nimport Sharp.System.ExitCode;\nimport Sharp.System.Process;\n\npublic class Stopper\n{\n    public Stopper(private Process process) { }\n\n    public int ends() { this.process.exit(ExitCode.failure); }\n\n    public int after()\n    {\n        this.process.exit(ExitCode.failure);\n        return 0;\n    }\n}\n";
+    let stopper = "namespace App.Probe;\n\nimport Sharp.CommandLine.ExitCode;\nimport Sharp.CommandLine.Process;\n\npublic class Stopper\n{\n    public Stopper(private Process process) { }\n\n    public int ends() { this.process.exit(ExitCode.failure); }\n\n    public int after()\n    {\n        this.process.exit(ExitCode.failure);\n        return 0;\n    }\n}\n";
     assert_eq!(
         issues(
             ("src/App/Probe/Stopper.sharp", stopper),
@@ -19996,7 +19996,7 @@ fn a_class_of_the_files_namespace_wins_over_a_default_class() {
 fn the_result_of_a_process_is_imported_from_its_namespace() {
     let runner = (
         "app/App/Runner.sharp",
-        "namespace App;\n\nimport Sharp.System.ProcessResult;\n\npublic class Runner\n{\n    public int code(ProcessResult result) => result.exitCode;\n}\n",
+        "namespace App;\n\nimport Sharp.CommandLine.ProcessResult;\n\npublic class Runner\n{\n    public int code(ProcessResult result) => result.exitCode;\n}\n",
     );
 
     assert_eq!(issues(runner, &[]), Vec::<String>::new());
@@ -20008,8 +20008,8 @@ fn sharp_effects() -> [(&'static str, &'static str); 12] {
         ("Database", "Sharp.Data.Database"),
         ("Http", "Sharp.Net.Http"),
         ("Files", "Sharp.IO.Files"),
-        ("Console", "Sharp.IO.Console"),
-        ("Process", "Sharp.System.Process"),
+        ("Console", "Sharp.CommandLine.Console"),
+        ("Process", "Sharp.CommandLine.Process"),
         ("Clock", "Sharp.Time.Clock"),
         ("Random", "Sharp.Random"),
         ("Cache", "Sharp.Data.Cache"),

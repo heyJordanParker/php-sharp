@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.PathCalls;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A PHP# class calls every method of Sharp.IO.Path, none of which can fail.
 public class LibraryPath

@@ -30,7 +30,7 @@ namespace App.$folder;
 import Acme.Kit.Journal;
 import Sharp.Data.LockTakenError;
 import Sharp.Data.Locks;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Time.Duration;
 
 public class {$folder}Report

@@ -1,4 +1,4 @@
-namespace Sharp.IO;
+namespace Sharp.CommandLine;
 
 // One line on standard error, drawn again at each step. Nothing is drawn where that is no terminal.
 internal class SystemProgress : Progress

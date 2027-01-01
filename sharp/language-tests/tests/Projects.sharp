@@ -2,7 +2,7 @@ namespace Tests;
 
 import Sharp.IO.Files;
 import Sharp.System.Environment;
-import Sharp.System.Process;
+import Sharp.CommandLine.Process;
 
 // Writes the small project of one test in a folder of its own. A test module of the test's file binds the three effects
 // to their real classes, so the project is real files and the `sharp` under test is a real program.

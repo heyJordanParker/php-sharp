@@ -7856,7 +7856,7 @@ fn check_program_entry(method: &Method, context: &mut Context<'_, '_, '_>) {
 }
 
 /// The `ExitCode` a program's `main` returns, spec section 27.
-const EXIT_CODE: &[u8] = b"Sharp\\System\\ExitCode";
+const EXIT_CODE: &[u8] = b"Sharp\\CommandLine\\ExitCode";
 
 /// The request a web front controller's `main` takes under php-http, spec section 27.
 const HTTP_CONTEXT: &[u8] = b"Sharp\\Net\\HttpContext";

@@ -8,10 +8,10 @@ $root = program_project('a-program-blocked-in-wait-for-signal', 'vendor', [
     'app/Console/Blocked.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
-import Sharp.System.PosixSignal;
-import Sharp.System.Process;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
+import Sharp.CommandLine.PosixSignal;
+import Sharp.CommandLine.Process;
 
 public class Blocked
 {

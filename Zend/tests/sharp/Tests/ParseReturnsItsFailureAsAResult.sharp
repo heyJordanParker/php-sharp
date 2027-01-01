@@ -1,7 +1,7 @@
 namespace Demo.Tests;
 
 import Demo.Parsing;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A parse returns its failure as a Result: a struct's parse gives an Err whose ParseError lists every bad field,
 // Int.parse gives an Ok or an Err, ok() gives null for an Err and unwrap() throws InvalidOperationException with the problem.

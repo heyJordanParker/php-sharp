@@ -1705,7 +1705,7 @@ check_node_growth() {
     mkdir -p "$project/app/Checks"
     printf '[workspace]\nname = "app/growth"\nnamespace = "App"\n\n[extension-hosts.checks]\nfile = "app/Checks/host.php"\n' \
       > "$project/sharp.toml"
-    printf 'namespace App;\n\nimport Sharp.IO.Console;\n\npublic class Commands\n{\n    public Commands(\n        private Console console,\n    ) {}\n\n    public void main()\n    {\n        this.console.writeLine(`${Totals.all().count()}`);\n    }\n}\n' \
+    printf 'namespace App;\n\nimport Sharp.CommandLine.Console;\n\npublic class Commands\n{\n    public Commands(\n        private Console console,\n    ) {}\n\n    public void main()\n    {\n        this.console.writeLine(`${Totals.all().count()}`);\n    }\n}\n' \
       > "$project/app/Commands.sharp"
     printf 'namespace App;\n\nmodule\n{}\n' > "$project/app/Module.sharp"
     { printf 'namespace App;\n\ninternal class Totals\n{\n    internal static List<int> all() => [\n'

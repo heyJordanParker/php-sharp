@@ -1,7 +1,7 @@
 namespace Tests;
 
 import App.Probe.TypeParameterTests;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // `value is T` on a type parameter tests the value against the call's type argument: an int is an int and no string, a
 // List<int> is no List<string>, and null is an int? but no int.

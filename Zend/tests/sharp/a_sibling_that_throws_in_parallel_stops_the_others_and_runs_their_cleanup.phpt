@@ -8,8 +8,8 @@ $root = program_project('parallel-sibling-throws', 'vendor', [
     'app/Console/Probe.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 

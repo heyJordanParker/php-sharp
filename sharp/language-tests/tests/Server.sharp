@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Sharp.Net.Http;
-import Sharp.System.Process;
+import Sharp.CommandLine.Process;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 

@@ -1,7 +1,7 @@
 namespace Tests;
 
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
 
 // A `main` that gives an `ExitCode` ends the program with its status, spec section 27.
 public class ExitCodeMain

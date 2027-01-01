@@ -108,8 +108,8 @@ namespace App.Console;
 
 import App.Legacy;
 import App.Slow;
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 import Sharp.Time.TimedOut;

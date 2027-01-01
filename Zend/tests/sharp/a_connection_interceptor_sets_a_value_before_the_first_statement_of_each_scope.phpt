@@ -30,7 +30,7 @@ $root = container_project('connection-opened', [
         namespace App.Data;
 
         import Sharp.Data.Database;
-        import Sharp.IO.Console;
+        import Sharp.CommandLine.Console;
 
         public class Queries
         {
@@ -63,7 +63,7 @@ $drivers = [
     'postgres' => ['SHARP_TEST_POSTGRES', Sharp\Data\SystemPostgresDatabase::class, "SELECT set_config('app.tenant', (COALESCE(NULLIF(current_setting('app.tenant', true), '')::int, 0) + 1)::text, false)", "SELECT NULLIF(current_setting('app.tenant', true), '')"],
     'mysql' => ['SHARP_TEST_MYSQL', Sharp\Data\SystemMySqlDatabase::class, 'SET @tenant = IFNULL(@tenant, 0) + 1', 'SELECT CAST(@tenant AS CHAR)'],
 ];
-$console = new Sharp\IO\SystemConsole();
+$console = new Sharp\CommandLine\SystemConsole();
 $reports = [];
 foreach ($drivers as $driver => [$variable, $class, $set, $read]) {
     if (!is_string($named = getenv($variable))) {

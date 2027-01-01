@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Equatables.Failures;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // Two values of an interface that extends Equatable are equal when they are the same type and that type's == holds:
 // one enum's cases by case, two enums never, a struct by value, so a List compares them element by element, a Set

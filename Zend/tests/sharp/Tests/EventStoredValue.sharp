@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Paid;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // An event is stored with `encode` and read back with `parse`, as a class or a struct is.
 public class EventStoredValue

@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.HtmlCalls;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A PHP# class calls every method of Sharp.Text.Html, none of which can fail.
 public class LibraryHtml

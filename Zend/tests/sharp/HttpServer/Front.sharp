@@ -6,8 +6,8 @@ import Sharp.Interop.PhpGlobals;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpRequest;
 import Sharp.Net.HttpResponseWriter;
-import Sharp.System.ExitCode;
-import Sharp.System.Process;
+import Sharp.CommandLine.ExitCode;
+import Sharp.CommandLine.Process;
 import Sharp.Time.Clock;
 
 extern Shutdowns uses any;

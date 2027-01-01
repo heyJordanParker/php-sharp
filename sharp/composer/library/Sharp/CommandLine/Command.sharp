@@ -1,4 +1,4 @@
-namespace Sharp.System;
+namespace Sharp.CommandLine;
 
 // A command of the app: what names it, what it takes, and what reads its words into its handler's struct.
 internal class Command

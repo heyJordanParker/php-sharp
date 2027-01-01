@@ -8,7 +8,7 @@ $root = program_project('singletons-at-start', 'vendor', [
     'app/Delivery/Courier.sharp' => <<<'SHARP'
 namespace App.Delivery;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Courier
 {
@@ -30,7 +30,7 @@ namespace App;
 
 import App.Delivery.Courier;
 import App.Delivery.Dispatch;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.System.Environment;
 
 module
@@ -53,7 +53,7 @@ SHARP,
     'app/Console/Hello.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Hello
 {
@@ -70,7 +70,7 @@ SHARP,
 namespace App.Console;
 
 import App.Delivery.Dispatch;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Report
 {

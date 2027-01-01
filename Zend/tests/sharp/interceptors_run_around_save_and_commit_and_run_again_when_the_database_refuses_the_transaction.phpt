@@ -81,7 +81,7 @@ $root = container_project('interceptors', shop_files(<<<'SHARP'
     'app/Data/Listener.sharp' => <<<'SHARP'
         namespace App.Data;
 
-        import Sharp.IO.Console;
+        import Sharp.CommandLine.Console;
 
         public class Listener
         {

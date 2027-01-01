@@ -1,9 +1,9 @@
 namespace Sharp.Testing;
 
 import Sharp.Bytes;
-import Sharp.System.PosixSignal;
-import Sharp.System.TerminalProcess;
-import Sharp.System.TerminalSize;
+import Sharp.CommandLine.PosixSignal;
+import Sharp.CommandLine.TerminalProcess;
+import Sharp.CommandLine.TerminalSize;
 import Sharp.Time.Duration;
 
 public class FakeTerminalProcess : TerminalProcess

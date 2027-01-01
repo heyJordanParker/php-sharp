@@ -1,6 +1,6 @@
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Time.DateTime;
 import Sharp.Time.Duration;
 import Sharp.Time.Instant;

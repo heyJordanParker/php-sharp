@@ -92,7 +92,7 @@ SHARP,
 namespace App.Console;
 
 import App.Web;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Testing.TestServer;
 
 public class Probe

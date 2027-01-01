@@ -9,7 +9,7 @@ $root = program_project('transaction-per-chain', 'vendor', [
 namespace App;
 
 import Sharp.Data.Database;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 
@@ -65,8 +65,8 @@ SHARP,
 namespace App.Console;
 
 import Sharp.Data.Database;
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
 
 public class Probe
 {

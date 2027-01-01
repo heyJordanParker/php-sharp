@@ -1,7 +1,7 @@
 namespace Tests;
 
 import App.Probe.TaggedParse;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // parse through a Class<Object> gives a Result<Object, ParseError>, so a family's variant that withTag finds parses.
 public class ClassObjectParseResult

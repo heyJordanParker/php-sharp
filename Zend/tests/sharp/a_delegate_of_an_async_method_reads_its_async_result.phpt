@@ -8,7 +8,7 @@ $root = program_project('delegate-async-result', 'vendor', [
     'app/Commands.sharp' => <<<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {

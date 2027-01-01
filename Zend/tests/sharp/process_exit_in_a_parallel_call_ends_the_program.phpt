@@ -8,9 +8,9 @@ $root = program_project('process-exit-in-a-parallel-call', 'vendor', [
     'app/Console/Quits.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
-import Sharp.System.Process;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
+import Sharp.CommandLine.Process;
 
 public class Quits
 {

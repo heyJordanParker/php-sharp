@@ -14,7 +14,7 @@ function identity_project(string $name, string $imports, string $body): string
 namespace App.Console;
 
 import Sharp.Async;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 __IMPORTS__
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpMethod;

@@ -1,7 +1,7 @@
-namespace Sharp.System;
+namespace Sharp.CommandLine;
 
+import Sharp.System.Environment;
 import Sharp.Async;
-import Sharp.IO.Console;
 import Sharp.Internal;
 
 extern Internal.runCommand uses none;

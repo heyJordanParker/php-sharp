@@ -1,7 +1,7 @@
 namespace Served;
 
-import Sharp.IO.Console;
-import Sharp.IO.SystemConsole;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.SystemConsole;
 
 module
 {

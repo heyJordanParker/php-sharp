@@ -1569,7 +1569,7 @@ function drive(mixed $async): mixed {}
  * Runs the command `Commands` recorded by `endpoint`, its handler to its end when it is `async`, and gives the
  * `ExitCode` the handler returns. `Commands.run` calls it.
  */
-function runCommand(): \Sharp\System\ExitCode {}
+function runCommand(): \Sharp\CommandLine\ExitCode {}
 
 /**
  * Runs the Async a `Clock.timeout` was given under its limit, `$nanoseconds` of the machine's clock, or under the limit

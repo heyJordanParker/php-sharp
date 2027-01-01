@@ -75,7 +75,7 @@ SHARP);
 $write('Reader', <<<SHARP
 namespace Bench.Reflection;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // Reads what an ORM or a serializer reads of each class at start-up, and prints how many attributes it found.
 public class Reader

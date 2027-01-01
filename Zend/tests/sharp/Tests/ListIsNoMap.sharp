@@ -1,7 +1,7 @@
 namespace Demo.Tests;
 
 import Demo.ListsAsMaps;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // An array keyed by int alone arrives as a List, as spec section 12 says, so a non-empty list is a Map only where the
 // key type takes int, while ["42": true], whose key PHP stores as an int but which is no list, is a Map<string, bool>:

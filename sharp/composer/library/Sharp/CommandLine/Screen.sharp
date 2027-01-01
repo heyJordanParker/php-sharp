@@ -1,6 +1,4 @@
-namespace Sharp.IO;
-
-import Sharp.System.TerminalSize;
+namespace Sharp.CommandLine;
 
 // The whole window, until it is disposed.
 public abstract class Screen : Disposable

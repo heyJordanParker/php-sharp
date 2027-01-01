@@ -4,7 +4,7 @@ import Equalities.Point;
 import Equalities.Suit;
 import Equalities.Ticket;
 import Equalities.Unchecked;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# compares an unchecked Any? by value with a string, a number, a bool, a collection, an enum case and a struct, and
 // an object only with ===.

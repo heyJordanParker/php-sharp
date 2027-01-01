@@ -1,7 +1,7 @@
 namespace Demo.Tests;
 
 import Demo.StoredCalls;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // Class<T>.encode(value), spec section 10, gives the stored form Class<T>.decode reads back: a storage layer outside a
 // class's namespace reads its internal property into a Map, a struct holding a machine, a Map keyed by ints and a List

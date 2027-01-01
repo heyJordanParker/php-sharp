@@ -8,7 +8,7 @@ $root = program_project('awaited-command', 'vendor', [
     'app/Module.sharp' => <<<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.Http;
 import Sharp.Net.HttpResponse;
 import Sharp.Testing.FakeHttp;
@@ -23,7 +23,7 @@ SHARP,
     'app/ShowProfile.sharp' => <<<'SHARP'
 namespace App;
 
-import Sharp.System.Argument;
+import Sharp.CommandLine.Argument;
 
 internal struct ShowProfile
 {
@@ -37,9 +37,9 @@ SHARP,
     'app/Profiles.sharp' => <<<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.Http;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Profiles
 {
@@ -58,10 +58,10 @@ SHARP,
     'app/Tool.sharp' => <<<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
-import Sharp.System.Commands;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.Commands;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Tool
 {

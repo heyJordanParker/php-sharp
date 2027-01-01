@@ -1,4 +1,4 @@
-namespace Sharp.System;
+namespace Sharp.CommandLine;
 
 // A program in a terminal of its own.
 public abstract class TerminalProcess : ChildProcess

@@ -67,7 +67,7 @@ $root = container_project('empty-json', [
         namespace App.Data;
 
         import Sharp.Data.Database;
-        import Sharp.IO.Console;
+        import Sharp.CommandLine.Console;
 
         public class Queries
         {
@@ -136,7 +136,7 @@ foreach ($connections as $driver => $connect) {
         foreach ([['1', '{}', '{"a":{}}'], ['2', '[]', '{"a":[]}'], ['3', '{"a":{}}', '{"a":{}}'], ['4', '{"a":[]}', '{"a":[]}']] as $row) {
             Sharp\Internal\drive($database->execute('INSERT INTO docs (name, value, bag) VALUES (?, ?, ?)', $row));
         }
-        Sharp\Internal\drive(new App\Data\Queries($database, new Sharp\IO\SystemConsole())->run());
+        Sharp\Internal\drive(new App\Data\Queries($database, new Sharp\CommandLine\SystemConsole())->run());
         foreach (Sharp\Internal\drive($database->query('SELECT name, value, bag FROM docs ORDER BY id')) as $row) {
             echo $row['name'], ' ', str_replace(' ', '', $row['value']), ' ', str_replace(' ', '', $row['bag']), "\n";
         }

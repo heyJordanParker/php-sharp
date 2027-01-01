@@ -3,9 +3,9 @@ namespace Tests.Command;
 import Sharp.IO.Files;
 import Sharp.IO.SystemFiles;
 import Sharp.System.Environment;
-import Sharp.System.Process;
+import Sharp.CommandLine.Process;
 import Sharp.System.SystemEnvironment;
-import Sharp.System.SystemProcess;
+import Sharp.CommandLine.SystemProcess;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 import Tests.Project;
@@ -150,7 +150,7 @@ public effect class Loud : Greeter
 `);
         await hello.write("app/Shop/Price.sharp", `namespace App.Shop;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Price
 {
@@ -165,8 +165,8 @@ public class Price
 
 import App.Shop.Greeter;
 import App.Shop.Price;
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
 
 public class Commands
 {

@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Backing;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A struct backed by a built-in type is stored as its value, and reading it back runs its constructor, which may refuse
 // it.

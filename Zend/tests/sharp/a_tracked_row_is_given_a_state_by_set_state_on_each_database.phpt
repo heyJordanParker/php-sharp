@@ -14,7 +14,7 @@ $root = container_project('entry-set-state', query_files(<<<'SHARP'
 
     import Sharp.Data.Database;
     import Sharp.Data.EntityState;
-    import Sharp.IO.Console;
+    import Sharp.CommandLine.Console;
 
     public class Queries
     {
@@ -117,7 +117,7 @@ foreach (query_connections() as $driver => $connect) {
     BlockOn::run($database->execute("INSERT INTO users (email, created_at) VALUES ('ada@x.com', '2026-01-01 00:00:00'), ('mia@x.com', '2026-01-01 00:00:00')"));
     BlockOn::run($database->execute("INSERT INTO posts (title, author_id) SELECT 'first', min(id) FROM users"));
     ob_start();
-    BlockOn::run(new App\Data\Queries($database, new Sharp\IO\SystemConsole())->run());
+    BlockOn::run(new App\Data\Queries($database, new Sharp\CommandLine\SystemConsole())->run());
     $reports[$driver] = ob_get_clean();
 }
 echo reset($reports);

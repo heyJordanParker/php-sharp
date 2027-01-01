@@ -1,8 +1,8 @@
 namespace Sharp.Tests.Testing;
 
-import Sharp.System.ExitCode;
-import Sharp.System.PosixSignal;
-import Sharp.System.ProcessResult;
+import Sharp.CommandLine.ExitCode;
+import Sharp.CommandLine.PosixSignal;
+import Sharp.CommandLine.ProcessResult;
 import Sharp.Testing.Expect;
 import Sharp.Testing.FakeDns;
 import Sharp.Testing.FakeProcess;

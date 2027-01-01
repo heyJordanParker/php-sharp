@@ -1,8 +1,8 @@
 namespace Sharp.Data;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.IO.Files;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public final class MigrationsScaffolder
 {

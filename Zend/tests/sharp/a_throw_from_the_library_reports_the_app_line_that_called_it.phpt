@@ -12,7 +12,7 @@ $root = program_project('a-throw-from-the-library', 'vendor', [
 namespace App.Console;
 
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Status
 {

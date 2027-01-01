@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Nulls;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# `== null` and `!= null` hold for null alone, never for 0, "", "0" or false.
 public class NullEquality

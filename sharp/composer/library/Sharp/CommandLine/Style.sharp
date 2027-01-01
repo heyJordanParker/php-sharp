@@ -1,4 +1,4 @@
-namespace Sharp.IO;
+namespace Sharp.CommandLine;
 
 // Each gives the text with the style. A stream that is no terminal drops it.
 public static class Style

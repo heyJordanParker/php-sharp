@@ -135,37 +135,15 @@ pub const RESPONSE_FEATURE: &[u8] = include_bytes!("library/SystemHttpResponseFe
 pub const PROCESS: &[u8] = include_bytes!("library/Process.sharp");
 
 /// The classes only a native program's library has, each with its file under the library's folder.
-pub const ADDED: [(&str, &[u8]); 19] = [
-    ("System/TerminalSize.sharp", include_bytes!("library/TerminalSize.sharp")),
-    ("System/TerminalProcess.sharp", include_bytes!("library/TerminalProcess.sharp")),
-    ("System/SystemChildProcess.sharp", include_bytes!("library/SystemChildProcess.sharp")),
-    ("System/SystemTerminalProcess.sharp", include_bytes!("library/SystemTerminalProcess.sharp")),
-    ("Testing/FakeChildProcess.sharp", include_bytes!("library/FakeChildProcess.sharp")),
-    ("Testing/FakeTerminalProcess.sharp", include_bytes!("library/FakeTerminalProcess.sharp")),
-    ("IO/Screen.sharp", include_bytes!("library/Screen.sharp")),
-    ("IO/Progress.sharp", include_bytes!("library/Progress.sharp")),
-    ("IO/KeyEvent.sharp", include_bytes!("library/KeyEvent.sharp")),
-    ("IO/Style.sharp", include_bytes!("library/Style.sharp")),
-    ("IO/SystemScreen.sharp", include_bytes!("library/SystemScreen.sharp")),
-    ("IO/SystemProgress.sharp", include_bytes!("library/SystemProgress.sharp")),
-    ("Testing/FakeScreen.sharp", include_bytes!("library/FakeScreen.sharp")),
-    ("Testing/FakeProgress.sharp", include_bytes!("library/FakeProgress.sharp")),
-    ("System/Option.sharp", include_bytes!("library/Option.sharp")),
-    ("System/Command.sharp", include_bytes!("library/Command.sharp")),
-    ("System/CommandOption.sharp", include_bytes!("library/CommandOption.sharp")),
-    ("System/CommandWords.sharp", include_bytes!("library/CommandWords.sharp")),
-    ("System/CommandCompletions.sharp", include_bytes!("library/CommandCompletions.sharp")),
+pub const ADDED: [(&str, &[u8]); 3] = [
+    ("CommandLine/SystemTerminalProcess.sharp", include_bytes!("library/SystemTerminalProcess.sharp")),
+    ("CommandLine/SystemScreen.sharp", include_bytes!("library/SystemScreen.sharp")),
+    ("CommandLine/SystemProgress.sharp", include_bytes!("library/SystemProgress.sharp")),
 ];
 
-/// The library's fake of processes, as a native program compiles it.
-pub const FAKE_PROCESS: &[u8] = include_bytes!("library/FakeProcess.sharp");
 pub const SYSTEM_PROCESS: &[u8] = include_bytes!("library/SystemProcess.sharp");
-pub const CHILD_PROCESS: &[u8] = include_bytes!("library/ChildProcess.sharp");
-pub const CONSOLE_CLASS: &[u8] = include_bytes!("library/Console.sharp");
+pub const SYSTEM_CHILD_PROCESS: &[u8] = include_bytes!("library/SystemChildProcess.sharp");
 pub const SYSTEM_CONSOLE_CLASS: &[u8] = include_bytes!("library/SystemConsole.sharp");
-pub const FAKE_CONSOLE: &[u8] = include_bytes!("library/FakeConsole.sharp");
-pub const COMMANDS: &[u8] = include_bytes!("library/Commands.sharp");
-pub const ARGUMENT: &[u8] = include_bytes!("library/Argument.sharp");
 
 mod any;
 mod assignable;
@@ -208,16 +186,16 @@ mod values;
 /// The class that matches a request's route.
 const ROUTES: &[u8] = b"sharp\\net\\routes";
 /// The status a program ends with, which a `main` may give.
-const EXIT_CODE: &[u8] = b"sharp\\system\\exitcode";
+const EXIT_CODE: &[u8] = b"sharp\\commandline\\exitcode";
 /// PHP's `WeakMap`, which compiled code holds as the object sharp/runtime makes.
 const WEAK_MAP: &[u8] = b"weakmap";
 /// The class of PHP#'s that holds one, whose keys compiled code numbers.
 const SHARP_WEAK_MAP: &[u8] = b"sharp\\weakmap";
 const ASYNC: &[u8] = b"Sharp\\Async";
-const CONSOLE: &str = "Sharp\\IO\\Console";
+const CONSOLE: &str = "Sharp\\CommandLine\\Console";
 /// The cases of `Sharp.Result`, which a `main` may give.
 const RESULT_CASES: [&[u8]; 2] = [b"sharp\\result\\ok", b"sharp\\result\\err"];
-const SYSTEM_CONSOLE: &str = "Sharp\\IO\\SystemConsole";
+const SYSTEM_CONSOLE: &str = "Sharp\\CommandLine\\SystemConsole";
 const DISPOSABLE: &[u8] = b"sharp\\disposable";
 /// The interface the engine declares for a type that states what `==` means.
 const EQUATABLE: &[u8] = b"sharp\\equatable";

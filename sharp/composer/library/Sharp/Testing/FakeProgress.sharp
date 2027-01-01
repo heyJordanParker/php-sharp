@@ -1,6 +1,6 @@
 namespace Sharp.Testing;
 
-import Sharp.IO.Progress;
+import Sharp.CommandLine.Progress;
 
 internal class FakeProgress : Progress
 {

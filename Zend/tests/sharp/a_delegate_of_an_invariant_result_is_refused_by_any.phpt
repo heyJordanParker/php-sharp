@@ -26,7 +26,7 @@ SHARP,
     'app/Service.sharp' => <<<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Service
 {

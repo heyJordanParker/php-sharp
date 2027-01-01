@@ -9899,7 +9899,7 @@ fn numbered_class(n: usize) -> String {
     let parent = if n == 9 { " : Base" } else { "" };
 
     format!(
-        "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class C{n}{parent}\n{{\n    public static int \
+        "namespace App;\n\nimport Sharp.CommandLine.Console;\n\npublic class C{n}{parent}\n{{\n    public static int \
          value(int extra) => {value};\n\n    public static void print(Console console) => {print};\n}}\n"
     )
 }

@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Gateway;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A Result's ok() gives the Ok value or null, and its unwrap() gives the Ok value or throws InvalidOperationException with the
 // error's message.

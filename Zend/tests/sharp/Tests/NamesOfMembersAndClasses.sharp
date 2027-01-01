@@ -1,6 +1,6 @@
 namespace Tests;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Titles.Report;
 
 // nameof gives a method's name and a class's own name, and Class<T>.name() gives a type's full name as PHP# writes it,

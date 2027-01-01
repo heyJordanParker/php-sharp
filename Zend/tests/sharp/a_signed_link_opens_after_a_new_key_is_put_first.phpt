@@ -12,7 +12,7 @@ namespace App.Console;
 import App.Pages.Routes.FileRoute;
 import App.Web;
 import App.Pages.Paths;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.SignedLinks;
 import Sharp.System.Environment;
 import Sharp.Testing.TestServer;

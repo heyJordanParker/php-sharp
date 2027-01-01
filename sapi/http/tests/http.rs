@@ -1353,7 +1353,7 @@ fn an_async_handler_awaits_an_https_call_through_php_http() {
 /// each of the three starts before any of them ends, and gives each call's result at its own place.
 #[test]
 fn a_dashboard_handler_awaits_three_slow_calls_at_once_through_parallel() {
-    let upstream = "namespace App;\n\nimport Sharp.IO.Console;\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
+    let upstream = "namespace App;\n\nimport Sharp.CommandLine.Console;\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
                     public class Web\n{\n    public Web(private Clock clock, private Console console) {}\n\n    public async void main(HttpContext context)\n    {\n        \
                     this.console.writeLine(`hit ${context.request.url}`);\n        await this.clock.sleep(Duration.ofMilliseconds(300));\n        \
                     this.console.writeLine(`done ${context.request.url}`);\n        \
@@ -1399,7 +1399,7 @@ fn a_dashboard_handler_awaits_three_slow_calls_at_once_through_parallel() {
 /// turn and reads its page.
 #[test]
 fn a_synchronized_page_cache_fetches_two_urls_at_once_and_one_url_once() {
-    let upstream = "namespace App;\n\nimport Sharp.IO.Console;\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
+    let upstream = "namespace App;\n\nimport Sharp.CommandLine.Console;\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
                     public class Web\n{\n    public Web(private Clock clock, private Console console) {}\n\n    public async void main(HttpContext context)\n    {\n        \
                     this.console.writeLine(`hit ${context.request.url}`);\n        await this.clock.sleep(Duration.ofMilliseconds(300));\n        \
                     this.console.writeLine(`done ${context.request.url}`);\n        \
@@ -1477,7 +1477,7 @@ fn a_request_after_one_that_included_a_php_file_declaring_a_class_answers_200() 
 /// A front controller that prints "logged", then answers with its request's url.
 const ECHOING: &str = r#"namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.HttpContext;
 
 public class Web
@@ -2864,7 +2864,7 @@ module
 
 const REPORTER: &str = r#"namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Logging.Logger;
 
 public effect class Reporter : Logger
@@ -3637,7 +3637,7 @@ const ORDER_ROUTE: &str =
 /// A front controller whose handlers each write a console line before they return their response.
 const PRINTING_WEB: &str = r#"namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.RoutePath;

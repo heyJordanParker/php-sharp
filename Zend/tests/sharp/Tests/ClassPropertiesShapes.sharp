@@ -2,7 +2,7 @@ namespace App.Probe.Tests;
 
 import App.Probe.Printer;
 import App.Probe.Shapes;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // Class<T>.properties() gives every property a class declares, one of a union of scalars and of a nullable union
 // included, with the class value of its type, and a generic type keeps its type arguments.

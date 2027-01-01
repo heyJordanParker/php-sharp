@@ -2,7 +2,7 @@ namespace Tests;
 
 import RootBound.Members;
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // The class value of a type that is no class, as the root bound Object, int and List<int>, has no properties(),
 // methods() or attributes<Object>().

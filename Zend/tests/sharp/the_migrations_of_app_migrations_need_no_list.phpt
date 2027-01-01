@@ -15,7 +15,7 @@ $root = compile_project('migrations-folder', install_library('vendor') + [
         import Sharp.Data.Migration;
         import Sharp.Data.Migrations;
         import Sharp.Data.SystemSqliteDatabase;
-        import Sharp.IO.Console;
+        import Sharp.CommandLine.Console;
 
         module
         {
@@ -30,7 +30,7 @@ $root = compile_project('migrations-folder', install_library('vendor') + [
 
         import Sharp.Data.MigrateOptions;
         import Sharp.Data.Migrations;
-        import Sharp.System.ExitCode;
+        import Sharp.CommandLine.ExitCode;
 
         public class Commands
         {

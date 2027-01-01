@@ -1,8 +1,8 @@
 namespace Sharp.Testing;
 
-import Sharp.IO.KeyEvent;
-import Sharp.IO.Screen;
-import Sharp.System.TerminalSize;
+import Sharp.CommandLine.KeyEvent;
+import Sharp.CommandLine.Screen;
+import Sharp.CommandLine.TerminalSize;
 
 internal class FakeScreen : Screen
 {

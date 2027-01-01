@@ -1,4 +1,4 @@
-namespace Sharp.System;
+namespace Sharp.CommandLine;
 
 // The script that has a shell complete the app's commands and options.
 internal static class CommandCompletions

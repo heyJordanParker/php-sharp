@@ -3,9 +3,9 @@ namespace Tests.Command;
 import Sharp.IO.Files;
 import Sharp.IO.SystemFiles;
 import Sharp.System.Environment;
-import Sharp.System.Process;
+import Sharp.CommandLine.Process;
 import Sharp.System.SystemEnvironment;
-import Sharp.System.SystemProcess;
+import Sharp.CommandLine.SystemProcess;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 import Tests.Project;
@@ -39,9 +39,9 @@ module
     private const string QUERY = `namespace App;
 
 import Sharp.Data.Database;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Query
 {
@@ -185,8 +185,8 @@ public class AppData : DbContext
                 "app/Console/Commands.sharp": `namespace App.Console;
 
 import App.Seeding.Seed;
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
 
 public class Commands
 {
@@ -229,7 +229,7 @@ import Sharp.Data.Database;
 import Sharp.Data.Migration;
 import Sharp.Data.Migrations;
 import Sharp.Data.SystemSqliteDatabase;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 module
 {
@@ -458,8 +458,8 @@ module
                 "app/Words.sharp": `namespace App;
 
 import App.Data.AppData;
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
 
 public class Words
 {

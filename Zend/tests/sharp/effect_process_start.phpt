@@ -4,7 +4,7 @@ PHP# Process.start runs a program while the code goes on, as .NET's Process.Star
 <?php
 require __DIR__ . '/vendor/autoload.php';
 
-$process = new Sharp\System\SystemProcess();
+$process = new Sharp\CommandLine\SystemProcess();
 
 $cat = $process->start('cat');
 Sharp\Internal\drive($cat->writeInput("one line\n"));

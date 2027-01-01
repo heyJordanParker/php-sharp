@@ -3,7 +3,7 @@ namespace Tests;
 import Equatables.Generic;
 import Equatables.Order;
 import Equatables.Point;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A value of a type parameter bounded by Equatable runs its type's ==: a struct compares by value, a class by its
 // operator ==.

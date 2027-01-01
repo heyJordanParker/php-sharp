@@ -8,7 +8,7 @@ const IMPORT = <<<'SHARP'
 namespace App.Console;
 
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Import
 {

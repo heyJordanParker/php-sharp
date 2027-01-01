@@ -17158,7 +17158,7 @@ static bool sharp_program_status(zval *returned, int *status)
 		}
 		object = Z_OBJ_P(value);
 	}
-	if (!zend_string_equals_literal(object->ce->name, "Sharp\\System\\ExitCode")) {
+	if (!zend_string_equals_literal(object->ce->name, "Sharp\\CommandLine\\ExitCode")) {
 		return false;
 	}
 	*status = (int) zval_get_long(zend_read_property(object->ce, object, ZEND_STRL("code"), true, &read));

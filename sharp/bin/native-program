@@ -182,7 +182,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Commands
 {
@@ -215,7 +215,7 @@ cd "$project/cli"
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Math;
 
 public class Commands
@@ -298,7 +298,7 @@ echo "The native program of a native ran as expected."
 cat > ../lists/app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -395,7 +395,7 @@ echo "The native program of lists ran as expected."
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.ByteOrder;
 import Sharp.Encoding.Json;
 import Sharp.Encoding.JsonValue;
@@ -1219,7 +1219,7 @@ cd tasks-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -1332,7 +1332,7 @@ cd atonce-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Time.TimedOut;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
@@ -1488,7 +1488,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -1611,7 +1611,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Async;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Time.Clock;
 
 public class Commands
@@ -1961,7 +1961,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import App.Shop.Vault;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -2020,7 +2020,7 @@ cd given-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -2108,7 +2108,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import App.Shop.Vault;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import TypeError;
 
 public class Commands
@@ -2368,7 +2368,7 @@ namespace App;
 import Sharp.Data.Database;
 import PDOException;
 import Sharp.InvalidOperationException;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Text.Regex;
 
 public class Commands
@@ -2564,7 +2564,7 @@ cd cycles-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -2725,7 +2725,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 [Label("commands")]
 public class Commands
@@ -3214,7 +3214,7 @@ for work in 'context.response.write(`${Web.slow(60)}`);' 'while (true) {}'; do
   cat > app/Web.sharp <<SHARP
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.HttpContext;
 
 public class Web
@@ -3282,7 +3282,7 @@ for case in 'Node|new Node()|40000000|500' 'string|"x"|40000000|500' 'Node|new N
   cat > app/Web.sharp <<SHARP
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.HttpContext;
 
 public class Web
@@ -3347,7 +3347,7 @@ cd inherit-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -3529,7 +3529,7 @@ cd any-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -3722,7 +3722,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -3765,7 +3765,7 @@ cd values-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -3849,7 +3849,7 @@ cd tuples-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -4060,7 +4060,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -4138,7 +4138,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -4188,7 +4188,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -4221,7 +4221,7 @@ cd power-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -4274,7 +4274,7 @@ cd numbers-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -4317,7 +4317,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Query;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.Url;
 import Sharp.Text.Html;
 import Sharp.WeakMap;
@@ -4413,7 +4413,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -4543,7 +4543,7 @@ namespace App;
 
 import Sharp.Encoding.Json;
 import Sharp.Encoding.JsonValue;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -4671,7 +4671,7 @@ namespace App;
 
 import Sharp.Encoding.Toml;
 import Sharp.Encoding.Yaml;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -4840,7 +4840,7 @@ cd keys-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -4907,7 +4907,7 @@ cd regex-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Text.Regex;
 
 public class Commands
@@ -4944,7 +4944,7 @@ OUTPUT
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Text.Regex;
 
 public class Commands
@@ -4996,7 +4996,7 @@ cd mixed-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -5135,7 +5135,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -5202,7 +5202,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Bool;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.IO.Path;
 import Sharp.Interop.Import;
 import Sharp.Text.Html;
@@ -5306,9 +5306,9 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Async;
-import Sharp.IO.Console;
-import Sharp.System.PosixSignal;
-import Sharp.System.Process;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.PosixSignal;
+import Sharp.CommandLine.Process;
 import Sharp.Time.Duration;
 
 public class Commands
@@ -5376,7 +5376,7 @@ cd files-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.IO.Files;
 
 public class Commands
@@ -5429,7 +5429,7 @@ cd exchanges-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -5558,7 +5558,7 @@ cd read-once-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -5671,7 +5671,7 @@ cd pieces-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -5724,7 +5724,7 @@ cd letters-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -5851,7 +5851,7 @@ cd spreads-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -5931,7 +5931,7 @@ cd spent-lists-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -6062,7 +6062,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -6213,7 +6213,7 @@ cd map-of-shared-structs-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -6405,7 +6405,7 @@ cd growing-lists-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -6526,7 +6526,7 @@ cd taken-lists-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -6650,7 +6650,7 @@ namespace App;
 
 import Sharp.Collections.SortedMap;
 import Sharp.Collections.SortedSet;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -6792,7 +6792,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -6863,7 +6863,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -6996,7 +6996,7 @@ cd lists-of-classes-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -7078,7 +7078,7 @@ cd fixed-lambdas-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -7273,7 +7273,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -7336,7 +7336,7 @@ cd number-ranges-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -7533,7 +7533,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -7747,7 +7747,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -7883,7 +7883,7 @@ cd compact-numbers-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -8046,7 +8046,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -8204,7 +8204,7 @@ cd regex-walks-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Text.Regex;
 
 public class Commands
@@ -8398,7 +8398,7 @@ cd small-maps-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -8597,7 +8597,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -8753,7 +8753,7 @@ cd cut-texts-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.IO.Files;
 import Sharp.Security.Hash;
 import Sharp.Security.Hmac;
@@ -8885,7 +8885,7 @@ cd cases-or-null-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -9041,7 +9041,7 @@ cd matched-or-null-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -9153,7 +9153,7 @@ cd captured-counters-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -9234,7 +9234,7 @@ cd changed-entries-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -9406,7 +9406,7 @@ cd first-elements-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -9593,7 +9593,7 @@ cd wide-characters-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -9723,7 +9723,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -10098,7 +10098,7 @@ cd changed-fields-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -10280,7 +10280,7 @@ cd kept-runs-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -10363,7 +10363,7 @@ cd text-parse-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Encoding.Query;
 
 public class Commands
@@ -10535,7 +10535,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Interop.PhpGlobals;
 import Sharp.Interop.Superglobal;
 
@@ -10792,7 +10792,7 @@ cd getters-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -10884,7 +10884,7 @@ cd accessors-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -11167,7 +11167,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -11252,7 +11252,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Security.Hashed;
 
 public class Commands
@@ -11318,7 +11318,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Security.Secret;
 
 public class Commands
@@ -11446,7 +11446,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -11507,7 +11507,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -11576,7 +11576,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -11625,7 +11625,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -11667,7 +11667,7 @@ cd library-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Jobs.JobId;
 
 public class Commands
@@ -11699,7 +11699,7 @@ cd indexer-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -11811,7 +11811,7 @@ cd yield-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -12016,7 +12016,7 @@ for run in 200000:plain 600000:plain 200000:finally 600000:finally; do
   cat > app/Commands.sharp <<SHARP
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -12087,7 +12087,7 @@ cd closing-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -12365,7 +12365,7 @@ SHARP
 cat > app/Journal.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 internal synchronized class Journal : Disposable
 {
@@ -12388,7 +12388,7 @@ SHARP
 cat > app/Visit.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 internal class Visit : Disposable
 {
@@ -12419,7 +12419,7 @@ SHARP
 cat > app/TaxRule.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 internal class TaxRule : Rule, Disposable
 {
@@ -12538,7 +12538,7 @@ cd headers-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.HttpHeaders;
 
 public class Commands
@@ -12600,7 +12600,7 @@ cd labels-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -12700,7 +12700,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Data.SaveChangesError;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -12856,7 +12856,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13041,7 +13041,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13133,7 +13133,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13196,7 +13196,7 @@ cd numbers-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13237,7 +13237,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13275,7 +13275,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Collections.PriorityQueue;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13342,7 +13342,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13387,7 +13387,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13438,7 +13438,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13486,7 +13486,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13601,7 +13601,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Encoding.Json;
 
 public class Commands
@@ -13727,7 +13727,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13836,7 +13836,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -13904,7 +13904,7 @@ SHARP
 cat > app/Zed.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 internal class Zed
 {
@@ -13916,7 +13916,7 @@ SHARP
 cat > app/Alpha.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 internal class Alpha
 {
@@ -13947,7 +13947,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -14010,7 +14010,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -14047,7 +14047,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -14077,8 +14077,8 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
 
 public class Commands
 {
@@ -14264,7 +14264,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -14309,7 +14309,7 @@ cd causes-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -14544,7 +14544,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import App.Orders.Counted;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -14863,7 +14863,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -14915,7 +14915,7 @@ cd functions-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Encoding.Base64;
 import Sharp.Net.Ip;
 import Sharp.Net.Url;
@@ -14969,7 +14969,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Time.Month;
 
 public class Commands
@@ -15029,7 +15029,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -15067,7 +15067,7 @@ cd nullable-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.IpAddress;
 
 public class Commands
@@ -15190,7 +15190,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Encoding.Hex;
 
 public class Commands
@@ -15288,7 +15288,7 @@ cd leaving-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -15501,7 +15501,7 @@ SHARP
 cat > app/Journal.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 internal class Journal : Disposable
 {
@@ -15515,7 +15515,7 @@ SHARP
 cat > app/Cursor.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 internal class Cursor : Disposable
 {
@@ -15634,7 +15634,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.Dns;
 import Sharp.System.Environment;
 
@@ -15725,7 +15725,7 @@ cd defaults-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -15775,7 +15775,7 @@ cd machine-parse-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Throwable;
 
 public class Commands
@@ -15837,7 +15837,7 @@ cd type-kinds-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.TypeKind;
 
 public class Commands
@@ -15916,7 +15916,7 @@ cd generic-types-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.TypeKind;
 import Throwable;
 
@@ -16015,7 +16015,7 @@ cd definition-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.TypeKind;
 
 public class Commands
@@ -16082,7 +16082,7 @@ cd tuple-names-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.TupleElement;
 
 public class Commands
@@ -16159,7 +16159,7 @@ cd null-lists-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.TupleElement;
 
 public class Commands
@@ -16232,7 +16232,7 @@ cd null-encodings-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Encoding.Json;
 
 public class Commands
@@ -16295,7 +16295,7 @@ cd null-list-methods-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -16346,7 +16346,7 @@ cd null-list-changes-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -16394,7 +16394,7 @@ cd invokers-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -16512,7 +16512,7 @@ cd invoker-effects-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Time.Clock;
 
 public class Commands
@@ -16562,8 +16562,8 @@ diff - invoker-effects.out <<'OUTPUT'
 a
 axt
 b
-`App.Commands.note` has the effect `Sharp.IO.Console`, and `Function<string(Object, List<Any?>)>` allows none.
-`App.Commands.note` has the effect `Sharp.IO.Console`, and `Function<string(Object, List<Any?>) uses Sharp.Time.Clock>` allows only `Sharp.Time.Clock`.
+`App.Commands.note` has the effect `Sharp.CommandLine.Console`, and `Function<string(Object, List<Any?>)>` allows none.
+`App.Commands.note` has the effect `Sharp.CommandLine.Console`, and `Function<string(Object, List<Any?>) uses Sharp.Time.Clock>` allows only `Sharp.Time.Clock`.
 `App.Log.tag` is generic, and was given no type arguments: call makeGenericMethod first.
 `App.Commands.note` takes its arguments as one `List<Any?>` after its receiver, and `Function<string(Object)>` doesn't.
 `App.Commands.note` takes a receiver of `App.Commands` first, and `Function<string()>` passes nothing.
@@ -16579,7 +16579,7 @@ cd invoker-overrides-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -16649,7 +16649,7 @@ cd null-list-places-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -16757,7 +16757,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -16902,7 +16902,7 @@ namespace App;
 
 import Sharp.Encoding.JsonValue;
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -17118,7 +17118,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import App.Shelf.Probe;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -17218,7 +17218,7 @@ namespace App;
 import App.Shelf.Bin;
 import App.Shelf.Draft;
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -17298,7 +17298,7 @@ PHP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -17353,7 +17353,7 @@ mkdir -p app/Console
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.System.Environment;
 
 public class Commands
@@ -17369,9 +17369,9 @@ SHARP
 cat > app/Console/Import.sharp <<'SHARP'
 namespace App.Console;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Import
 {
@@ -17493,7 +17493,7 @@ cd streams-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -17550,11 +17550,11 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
-import Sharp.IO.KeyEvent;
-import Sharp.IO.Style;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.KeyEvent;
+import Sharp.CommandLine.Style;
 import Sharp.InvalidOperationException;
-import Sharp.System.TerminalSize;
+import Sharp.CommandLine.TerminalSize;
 
 public class Commands
 {
@@ -17685,9 +17685,9 @@ OUT
 cat > tests/CommandsTests.sharp <<'SHARP'
 namespace Tests;
 
-import Sharp.IO.KeyEvent;
+import Sharp.CommandLine.KeyEvent;
 import Sharp.InvalidOperationException;
-import Sharp.System.TerminalSize;
+import Sharp.CommandLine.TerminalSize;
 import Sharp.Testing.Expect;
 import Sharp.Testing.FakeConsole;
 import Sharp.Testing.Test;
@@ -17759,7 +17759,7 @@ cat > app/Relay.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Bytes;
-import Sharp.System.ChildProcess;
+import Sharp.CommandLine.ChildProcess;
 
 internal class Relay
 {
@@ -17819,15 +17819,15 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Bytes;
 import Sharp.IOException;
-import Sharp.System.ExitCode;
-import Sharp.System.PosixSignal;
-import Sharp.System.Process;
-import Sharp.System.Stdio;
-import Sharp.System.TerminalProcess;
-import Sharp.System.TerminalSize;
+import Sharp.CommandLine.ExitCode;
+import Sharp.CommandLine.PosixSignal;
+import Sharp.CommandLine.Process;
+import Sharp.CommandLine.Stdio;
+import Sharp.CommandLine.TerminalProcess;
+import Sharp.CommandLine.TerminalSize;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 import Sharp.Time.TimedOut;
@@ -18048,8 +18048,8 @@ cd unsized-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.System.ExitCode;
-import Sharp.System.Process;
+import Sharp.CommandLine.ExitCode;
+import Sharp.CommandLine.Process;
 
 public class Commands
 {
@@ -18082,8 +18082,8 @@ cat > tests/CommandsTests.sharp <<'SHARP'
 namespace Tests;
 
 import Sharp.Bytes;
-import Sharp.System.ProcessResult;
-import Sharp.System.TerminalSize;
+import Sharp.CommandLine.ProcessResult;
+import Sharp.CommandLine.TerminalSize;
 import Sharp.Testing.Expect;
 import Sharp.Testing.FakeChildProcess;
 import Sharp.Testing.FakeProcess;
@@ -18175,7 +18175,7 @@ cd commands-app
 cat > app/Output.sharp <<'SHARP'
 namespace App;
 
-import Sharp.System.Option;
+import Sharp.CommandLine.Option;
 
 internal struct Output
 {
@@ -18197,7 +18197,7 @@ SHARP
 cat > app/Add.sharp <<'SHARP'
 namespace App;
 
-import Sharp.System.Argument;
+import Sharp.CommandLine.Argument;
 
 internal struct Add
 {
@@ -18213,8 +18213,8 @@ SHARP
 cat > app/Listing.sharp <<'SHARP'
 namespace App;
 
-import Sharp.System.Argument;
-import Sharp.System.Option;
+import Sharp.CommandLine.Argument;
+import Sharp.CommandLine.Option;
 
 internal struct Listing
 {
@@ -18236,7 +18236,7 @@ SHARP
 cat > app/Remote.sharp <<'SHARP'
 namespace App;
 
-import Sharp.System.Argument;
+import Sharp.CommandLine.Argument;
 
 internal struct Remote
 {
@@ -18250,10 +18250,10 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
-import Sharp.System.Commands as CommandLine;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.Commands as CommandLine;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Commands
 {
@@ -18484,8 +18484,8 @@ cd lint-app
 cat > app/Lint.sharp <<'SHARP'
 namespace App;
 
-import Sharp.System.Argument;
-import Sharp.System.Option;
+import Sharp.CommandLine.Argument;
+import Sharp.CommandLine.Option;
 
 internal struct Lint
 {
@@ -18500,10 +18500,10 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
-import Sharp.System.Commands as CommandLine;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.Commands as CommandLine;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Commands
 {
@@ -18675,7 +18675,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {

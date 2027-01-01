@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.ControlFlow;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# runs while and do … while, whose body runs at least once.
 public class While

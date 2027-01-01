@@ -91,7 +91,7 @@ const PROGRAM = <<<'SHARP'
 #!/usr/bin/env php
 namespace App.Console;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.Http;
 import Sharp.Net.HttpMethod;
 import Sharp.Net.HttpRequest;

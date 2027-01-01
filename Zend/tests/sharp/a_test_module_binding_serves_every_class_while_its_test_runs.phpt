@@ -9,7 +9,7 @@ $root = container_project('test-module-serves-every-class', [
     'app/Orders/Archive.sharp' => <<<'SHARP'
 namespace App.Orders;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Archive
 {
@@ -39,7 +39,7 @@ namespace Tests.Feature.Orders;
 import App.Orders.Placer;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Testing.FakeConsole;
 
 module : Tests.Feature.Orders

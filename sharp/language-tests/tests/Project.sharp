@@ -1,10 +1,10 @@
 namespace Tests;
 
 import Sharp.IO.Files;
-import Sharp.System.ChildProcess;
+import Sharp.CommandLine.ChildProcess;
 import Sharp.System.Environment;
-import Sharp.System.Process;
-import Sharp.System.ProcessResult;
+import Sharp.CommandLine.Process;
+import Sharp.CommandLine.ProcessResult;
 import Sharp.Time.Duration;
 
 // The folder of the small project one test writes, and the `sharp` under test that runs in it.

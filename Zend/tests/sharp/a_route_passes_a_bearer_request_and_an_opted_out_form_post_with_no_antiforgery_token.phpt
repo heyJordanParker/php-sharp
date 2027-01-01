@@ -71,7 +71,7 @@ SHARP,
 namespace App.Console;
 
 import App.Web;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.HttpMethod;
 import Sharp.Net.HttpRequest;
 import Sharp.Testing.TestServer;

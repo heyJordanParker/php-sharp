@@ -9,7 +9,7 @@ $program = fn (string $namespace, string $class) => <<<SHARP
 namespace $namespace;
 
 import App.Shared.Runtime;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class $class
 {

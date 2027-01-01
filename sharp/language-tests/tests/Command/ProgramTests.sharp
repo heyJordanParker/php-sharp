@@ -4,9 +4,9 @@ import Sharp.InvalidOperationException;
 import Sharp.IO.Files;
 import Sharp.IO.SystemFiles;
 import Sharp.System.Environment;
-import Sharp.System.Process;
+import Sharp.CommandLine.Process;
 import Sharp.System.SystemEnvironment;
-import Sharp.System.SystemProcess;
+import Sharp.CommandLine.SystemProcess;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 import Tests.BusyPostgres;
@@ -26,9 +26,9 @@ public class ProgramTests
     // Writes the GREETING environment variable and its first argument.
     private const string GREETER = `namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Commands
 {
@@ -103,9 +103,9 @@ public class Commands
     private const string LIMITS = `namespace App;
 
 import Sharp.Diagnostics.ActivitySource;
-import Sharp.IO.Console;
-import Sharp.System.ChildProcess;
-import Sharp.System.Process;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ChildProcess;
+import Sharp.CommandLine.Process;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 import Sharp.TimeoutException;
@@ -200,7 +200,7 @@ public class Commands
 
 import Sharp.Diagnostics.ActivitySource;
 import Sharp.System.Environment;
-import Sharp.System.Process;
+import Sharp.CommandLine.Process;
 import Sharp.Time.Duration;
 
 public class Commands
@@ -592,9 +592,9 @@ public class QueryTests
             await this.projects.create("run-rate-limits", [
                 "app/Commands.sharp": `namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.RateLimits;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 import Sharp.Time.Duration;
 
 public class Commands

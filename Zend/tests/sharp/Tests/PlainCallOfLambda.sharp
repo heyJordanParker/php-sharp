@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Illuminate.Support.Timebox;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 extern Timebox uses any;
 

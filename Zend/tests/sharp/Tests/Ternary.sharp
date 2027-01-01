@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Checkout;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# chooses a value with the ternary, which nests to the right in its else branch and in parentheses in its
 // condition.

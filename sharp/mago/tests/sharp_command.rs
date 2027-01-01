@@ -494,7 +494,7 @@ fn test_no_run_compiles_the_tests_folders_and_runs_nothing() {
         ),
         (
             "app/Commands.sharp",
-            "namespace App;\n\nimport Sharp.System.ExitCode;\nimport Support.Fixed;\n\nextern Fixed uses none;\n\npublic class Commands\n{\n    public ExitCode main() => new ExitCode(Fixed.two());\n}\n",
+            "namespace App;\n\nimport Sharp.CommandLine.ExitCode;\nimport Support.Fixed;\n\nextern Fixed uses none;\n\npublic class Commands\n{\n    public ExitCode main() => new ExitCode(Fixed.two());\n}\n",
         ),
     ];
     for (name, contents) in files {
@@ -522,7 +522,7 @@ fn a_test_watch_prints_each_save_s_errors_as_one_round() {
     crate::common::compiling::write(
         root,
         "app/Commands.sharp",
-        "namespace App;\n\nimport Sharp.System.ExitCode;\n\npublic class Commands\n{\n    public ExitCode main() => ExitCode.success;\n}\n",
+        "namespace App;\n\nimport Sharp.CommandLine.ExitCode;\n\npublic class Commands\n{\n    public ExitCode main() => ExitCode.success;\n}\n",
     );
     crate::common::compiling::write(root, "tests/StepTests.sharp", test);
     let watch = crate::common::Watch::start(

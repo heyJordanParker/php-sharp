@@ -61,7 +61,7 @@ $root = container_project('default-values', [
         namespace App.Data;
 
         import Sharp.Data.Database;
-        import Sharp.IO.Console;
+        import Sharp.CommandLine.Console;
 
         public class Queries
         {
@@ -138,7 +138,7 @@ foreach ($connections as $driver => $connect) {
         }
         ob_start();
         Sharp\Internal\drive(new Sharp\Data\Migrations($database, new Sharp\Testing\FakeConsole(), [new App\Migrations\M20261227000000_Create()])->migrate(new Sharp\Data\MigrateOptions()));
-        Sharp\Internal\drive(new App\Data\Queries($database, new Sharp\IO\SystemConsole())->run());
+        Sharp\Internal\drive(new App\Data\Queries($database, new Sharp\CommandLine\SystemConsole())->run());
         $reports[$driver] = ob_get_clean();
     });
 }

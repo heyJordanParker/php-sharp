@@ -1,10 +1,12 @@
 namespace Sharp.Testing;
 
-import Sharp.System.ChildProcess;
-import Sharp.System.ExitCode;
-import Sharp.System.PosixSignal;
-import Sharp.System.Process;
-import Sharp.System.ProcessResult;
+import Sharp.CommandLine.ChildProcess;
+import Sharp.CommandLine.ExitCode;
+import Sharp.CommandLine.PosixSignal;
+import Sharp.CommandLine.Process;
+import Sharp.CommandLine.ProcessResult;
+import Sharp.CommandLine.Stdio;
+import Sharp.CommandLine.TerminalProcess;
 import Sharp.Time.Duration;
 
 public class FakeProcess : Process
@@ -21,9 +23,16 @@ public class FakeProcess : Process
 
     private int delivered = 0;
 
+    private int started = 0;
+
+    private int opened = 0;
+
     public FakeProcess(
         private List<ProcessResult> results = [],
         private List<PosixSignal> signals = [],
+        private List<FakeChildProcess> children = [],
+        private List<FakeTerminalProcess> terminals = [],
+        private Map<string, FakeTerminalProcess> kept = [:],
     ) {}
 
     public override never exit(ExitCode code)
@@ -42,8 +51,14 @@ public class FakeProcess : Process
         this.delivered += 1;
     }
 
-    public override async ProcessResult run(string program, List<string> arguments = [], Duration? timeout = null)
-    {
+    public override async ProcessResult run(
+        string program,
+        List<string> arguments = [],
+        Duration? timeout = null,
+        Stdio stdio = Stdio.Piped,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
         const answered = this.ran.count();
         if (answered >= this.results.count()) {
             throw new InvalidOperationException(`FakeProcess.run: no result is left for ${program}`);
@@ -53,8 +68,58 @@ public class FakeProcess : Process
         return this.results[answered];
     }
 
-    public override ChildProcess start(string program, List<string> arguments = []) =>
-        throw new InvalidOperationException(
-            `FakeProcess.start: ${program} needs a real process, so a test runs it through SystemProcess`,
-        );
+    public override ChildProcess start(
+        string program,
+        List<string> arguments = [],
+        Stdio stdin = Stdio.Piped,
+        Stdio stdout = Stdio.Piped,
+        Stdio stderr = Stdio.Piped,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        if (this.started >= this.children.count()) {
+            throw new InvalidOperationException(`FakeProcess.start: no child is left for ${program}`);
+        }
+        this.ran.add([program, ...arguments]);
+        this.started += 1;
+
+        return this.children[this.started - 1];
+    }
+
+    public override async TerminalProcess startInTerminal(
+        string program,
+        List<string> arguments = [],
+        string? keepAt = null,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        if (this.opened >= this.terminals.count()) {
+            throw new InvalidOperationException(`FakeProcess.startInTerminal: no terminal is left for ${program}`);
+        }
+        this.ran.add([program, ...arguments]);
+        this.opened += 1;
+
+        return this.terminals[this.opened - 1];
+    }
+
+    public override async TerminalProcess? attach(string path)
+    {
+        for (const [at, terminal] of this.kept) {
+            if (at == path) {
+                return terminal;
+            }
+        }
+
+        return null;
+    }
+
+    public override never exec(
+        string program,
+        List<string> arguments = [],
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        this.ran.add([program, ...arguments]);
+        throw new InvalidOperationException(`FakeProcess.exec: the run turned into ${program}`);
+    }
 }

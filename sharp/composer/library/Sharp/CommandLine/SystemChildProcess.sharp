@@ -1,8 +1,9 @@
-namespace Sharp.System;
+namespace Sharp.CommandLine;
 
+import Sharp.Bytes;
 import Sharp.Time.Duration;
 
-public synchronized class ChildProcess
+public synchronized class SystemChildProcess : ChildProcess
 {
     private int? exitCode = null;
 
@@ -10,7 +11,7 @@ public synchronized class ChildProcess
 
     private bool outputEnded = false;
 
-    internal ChildProcess(
+    internal SystemChildProcess(
         private SystemProcess process,
         private Any handle,
         private Any? input,
@@ -18,17 +19,22 @@ public synchronized class ChildProcess
         private Any errorOutput,
     ) {}
 
-    public async void writeInput(string text)
+    public override async void writeInput(string text)
     {
         this.process.write(this.input, text);
     }
 
-    public async void closeInput()
+    public override async void writeInputBytes(Bytes bytes)
+    {
+        this.process.write(this.input, bytes.data);
+    }
+
+    public override async void closeInput()
     {
         this.process.close(this.input);
     }
 
-    public async string? readOutputLine()
+    public override async string? readOutputLine()
     {
         while (true) {
             if (global.strpos(this.received, "\n") is int end) {
@@ -54,7 +60,25 @@ public synchronized class ChildProcess
         }
     }
 
-    public async string readOutput()
+    public override async Bytes? readOutputChunk()
+    {
+        if (this.received == "" && !this.outputEnded) {
+            if (this.process.readLine(this.output) is string line) {
+                this.received = line;
+            } else {
+                this.outputEnded = true;
+            }
+        }
+        if (this.received == "") {
+            return null;
+        }
+        const chunk = this.received;
+        this.received = "";
+
+        return Bytes.held(chunk);
+    }
+
+    public override async string readOutput()
     {
         await this.closeInput();
         this.readRest();
@@ -63,14 +87,14 @@ public synchronized class ChildProcess
         return this.received;
     }
 
-    public async string readError()
+    public override async string readError()
     {
         await this.wait();
 
         return this.process.written(this.errorOutput);
     }
 
-    public async int wait(Duration? timeout = null)
+    public override async int wait(Duration? timeout = null)
     {
         if (this.exitCode is int code) {
             return code;
@@ -105,7 +129,12 @@ public synchronized class ChildProcess
         }
     }
 
-    public async void kill()
+    public override async void signal(PosixSignal signal)
+    {
+        this.process.signal(this.handle, signal);
+    }
+
+    public override async void kill()
     {
         this.process.kill(this.handle);
     }

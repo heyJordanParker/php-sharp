@@ -237,9 +237,9 @@ fn scaffold_source(name: &str, stamp: &str, contexts: &[String], has_snapshot: b
         [
             "Sharp.Data.MigrationBuilder",
             "Sharp.Data.MigrationsScaffolder",
-            "Sharp.IO.Console",
+            "Sharp.CommandLine.Console",
             "Sharp.IO.Files",
-            "Sharp.System.ExitCode",
+            "Sharp.CommandLine.ExitCode",
         ]
         .map(str::to_owned),
     );

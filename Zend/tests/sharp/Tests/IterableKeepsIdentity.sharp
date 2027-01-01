@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Pick;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A List or a Map returned, passed or decoded as an Iterable stays that List or Map, so is List and is Map tell which
 // one it holds, and a loop over it reads a Map's entries.

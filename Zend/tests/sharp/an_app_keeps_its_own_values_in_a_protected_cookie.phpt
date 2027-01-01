@@ -36,7 +36,7 @@ SHARP,
     'app/Console/Probe.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.ProtectedCookie;
 import Sharp.Security.Secret;
 

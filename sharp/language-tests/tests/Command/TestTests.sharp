@@ -3,9 +3,9 @@ namespace Tests.Command;
 import Sharp.IO.Files;
 import Sharp.IO.SystemFiles;
 import Sharp.System.Environment;
-import Sharp.System.Process;
+import Sharp.CommandLine.Process;
 import Sharp.System.SystemEnvironment;
-import Sharp.System.SystemProcess;
+import Sharp.CommandLine.SystemProcess;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 import Tests.Project;
@@ -165,7 +165,7 @@ public class ReadsTests
         const hello = folder.child("hello");
         await hello.write("app/Shop/Asker.sharp", `namespace App.Shop;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Asker
 {
@@ -185,7 +185,7 @@ internal event Paid(int total);
 `);
         await hello.write("app/Shop/Receipts.sharp", `namespace App.Shop;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 internal class Receipts
 {
@@ -213,7 +213,7 @@ public class Till
 
 import App.Shop.Asker;
 import App.Shop.Till;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Commands
 {
@@ -239,7 +239,7 @@ module
         await hello.write("app/Web.sharp", `namespace App;
 
 import App.Home.HomeRoutes;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.HttpContext;
 
 public class Web
@@ -267,14 +267,14 @@ public class Web
         // A test module that binds the fake, or the real effect, lets the same tests run.
         await this.consoleTests(
             hello,
-            "import Sharp.IO.Console;\nimport Sharp.Testing.FakeConsole;\n",
+            "import Sharp.CommandLine.Console;\nimport Sharp.Testing.FakeConsole;\n",
             "module : App\n{\n    singleton Console = new FakeConsole();\n}\n\n",
         );
         const faked = await hello.sharp(["test"]);
         Expect.that(faked.output.contains("3 tests passed"));
         await this.consoleTests(
             hello,
-            "import Sharp.IO.Console;\nimport Sharp.IO.SystemConsole;\n",
+            "import Sharp.CommandLine.Console;\nimport Sharp.CommandLine.SystemConsole;\n",
             "module : App\n{\n    singleton Console = new SystemConsole();\n}\n\n",
         );
         const real = await hello.sharp(["test"]);

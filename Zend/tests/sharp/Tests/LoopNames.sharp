@@ -2,7 +2,7 @@ namespace Tests;
 
 import LoopNames.Walks;
 import Sharp.Encoding.Json;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // `break name` and `continue name` leave or continue the loop of that name from a loop inside it, from `for`,
 // `for`-`of`, `while` and `do` loops, and a plain `break` leaves the innermost loop.

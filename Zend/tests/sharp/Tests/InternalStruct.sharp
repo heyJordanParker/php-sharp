@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.InternalStructs.Checkout;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // An internal struct compiles, and code of its own namespace creates, reads and compares it as any struct, spec
 // sections 5 and 10.

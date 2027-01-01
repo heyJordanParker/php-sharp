@@ -1,7 +1,6 @@
-namespace Sharp.IO;
+namespace Sharp.CommandLine;
 
 import Sharp.Bytes;
-import Sharp.System.TerminalSize;
 
 // The person at the program's streams.
 public effect abstract class Console

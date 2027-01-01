@@ -1,8 +1,8 @@
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 import Sharp.Time.Clock;
 
 public class Commands

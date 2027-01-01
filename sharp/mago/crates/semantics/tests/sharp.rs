@@ -5632,8 +5632,8 @@ fn readonly_that_cannot_matter_is_an_error() {
 /// An `int` is no exit code, so `int main` is refused.
 #[test]
 fn a_class_main_is_public_and_takes_nothing_and_returns_void_an_exit_code_or_a_result_of_one() {
-    let exits = "namespace App.Console;\n\nimport Sharp.System.ExitCode;\n\nclass Import\n{\n    public ExitCode main() => ExitCode.success;\n}\n";
-    let results = "namespace App.Console;\n\nimport Sharp.Result;\nimport Sharp.System.ExitCode;\n\nclass Import\n{\n    public Result<ExitCode, ImportError> main() => Result.Ok(ExitCode.success);\n}\n";
+    let exits = "namespace App.Console;\n\nimport Sharp.CommandLine.ExitCode;\n\nclass Import\n{\n    public ExitCode main() => ExitCode.success;\n}\n";
+    let results = "namespace App.Console;\n\nimport Sharp.Result;\nimport Sharp.CommandLine.ExitCode;\n\nclass Import\n{\n    public Result<ExitCode, ImportError> main() => Result.Ok(ExitCode.success);\n}\n";
     let returns = "namespace App.Http;\n\nclass Boot\n{\n    public void main() { }\n}\n";
     let integer = "namespace App.Console;\n\nclass Import\n{\n    public int main() => 0;\n}\n";
     let result_of_int = "namespace App.Console;\n\nimport Sharp.Result;\n\nclass Import\n{\n    public Result<int, ImportError> main() => Result.Ok(0);\n}\n";
@@ -5659,7 +5659,7 @@ fn a_class_main_is_public_and_takes_nothing_and_returns_void_an_exit_code_or_a_r
 #[test]
 fn a_web_front_controllers_main_takes_only_an_http_context() {
     let web = "namespace App.Http;\n\nimport Sharp.Net.HttpContext;\n\nclass Front\n{\n    public void main(HttpContext context) { }\n}\n";
-    let printing = "namespace App.Http;\n\nimport Sharp.IO.Console;\nimport Sharp.Net.HttpContext;\n\nclass Front\n{\n    public void main(HttpContext context, Console console) { }\n}\n";
+    let printing = "namespace App.Http;\n\nimport Sharp.CommandLine.Console;\nimport Sharp.Net.HttpContext;\n\nclass Front\n{\n    public void main(HttpContext context, Console console) { }\n}\n";
     let code = "namespace App.Http;\n\nclass Front\n{\n    public void main(int code) { }\n}\n";
     let refusal = "A class's `main` runs it as a program: declare it `public void main()`, `public ExitCode main()`, `public Result<ExitCode, TError> main()`, or, for php-http, `public void main(HttpContext context)`.";
 

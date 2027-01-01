@@ -11,7 +11,7 @@ $root = program_project('stale-waits', 'vendor', [
     'app/Run.sharp' => <<<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Run
 {

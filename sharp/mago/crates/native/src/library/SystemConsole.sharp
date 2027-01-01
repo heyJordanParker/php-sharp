@@ -1,9 +1,8 @@
-namespace Sharp.IO;
+namespace Sharp.CommandLine;
 
 import Sharp.Bytes;
 import Sharp.Internal;
 import Sharp.InvalidOperationException;
-import Sharp.System.TerminalSize;
 
 extern Internal.consoleWrite uses Console;
 extern Internal.consoleWriteError uses Console;

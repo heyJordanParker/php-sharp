@@ -1,7 +1,7 @@
 namespace App;
 
 import Sharp.Encoding.Hex;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {

@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Arrivals.Statics;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A static method of a plain PHP class is called with none of its arguments, one and two.
 public class PlainStaticCalls

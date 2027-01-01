@@ -14,7 +14,7 @@ function sign_in_project(string $name, string $body, array $files = []): string
 namespace App.Console;
 
 import Sharp.Data.Cache;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.Authentication;
 import Sharp.Net.AuthenticationOptions;
 import Sharp.Net.AuthenticationProperties;

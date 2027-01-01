@@ -1,4 +1,4 @@
-namespace Sharp.System;
+namespace Sharp.CommandLine;
 
 import Sharp.TimeoutException;
 import Sharp.StepPrograms;
@@ -15,8 +15,17 @@ public effect class SystemProcess : Process
     public override int id() =>
         global.getmypid() is int id ? id : throw new IOException("Process.id: the process id cannot be read");
 
-    public override async ProcessResult run(string program, List<string> arguments = [], Duration? timeout = null)
-    {
+    public override async ProcessResult run(
+        string program,
+        List<string> arguments = [],
+        Duration? timeout = null,
+        Stdio stdio = Stdio.Piped,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        if (stdio != Stdio.Piped || directory != null || !environment.isEmpty()) {
+            throw SystemProcess.native("Process.run with its streams, folder or environment changed");
+        }
         const limit = timeout is Duration after ? `${global.intdiv(after.nanoseconds + 999_999, 1_000_000)}` : "";
         const answer =
             Internal.suspend(
@@ -45,8 +54,19 @@ public effect class SystemProcess : Process
         return new ProcessResult(global.intval(global.substr(answer, 1, end - 1)), outputs[0], outputs[1]);
     }
 
-    public override ChildProcess start(string program, List<string> arguments = [])
-    {
+    public override ChildProcess start(
+        string program,
+        List<string> arguments = [],
+        Stdio stdin = Stdio.Piped,
+        Stdio stdout = Stdio.Piped,
+        Stdio stderr = Stdio.Piped,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        if (stdin != Stdio.Piped || stdout != Stdio.Piped || stderr != Stdio.Piped || directory != null
+            || !environment.isEmpty()) {
+            throw SystemProcess.native("Process.start with its streams, folder or environment changed");
+        }
         const errorOutput = global.tmpfile();
         if (errorOutput is bool) {
             throw new IOException("Process.start: no temporary file can be created");
@@ -77,7 +97,38 @@ public effect class SystemProcess : Process
             StepPrograms.running[pid] = step;
         }
 
-        return new ChildProcess(this, process, pipes.get(0), pipes.get(1), errorOutput);
+        return new SystemChildProcess(this, process, pipes.get(0), pipes.get(1), errorOutput);
+    }
+
+    public override async TerminalProcess startInTerminal(
+        string program,
+        List<string> arguments = [],
+        string? keepAt = null,
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        throw SystemProcess.native("Process.startInTerminal");
+    }
+
+    public override async TerminalProcess? attach(string path)
+    {
+        throw SystemProcess.native("Process.attach");
+    }
+
+    public override never exec(
+        string program,
+        List<string> arguments = [],
+        string? directory = null,
+        Map<string, string?> environment = [:],
+    ) {
+        throw SystemProcess.native("Process.exec");
+    }
+
+    internal void signal(Any process, PosixSignal signal)
+    {
+        if (global.is_resource(process)) {
+            global.proc_terminate(process, SystemProcess.number(signal));
+        }
     }
 
     internal void write(Any? input, string text)
@@ -109,7 +160,7 @@ public effect class SystemProcess : Process
         }
     }
 
-    internal int? waitFor(Any process, Duration? timeout = null, ChildProcess? child = null)
+    internal int? waitFor(Any process, Duration? timeout = null, SystemChildProcess? child = null)
     {
         if (!global.is_resource(process)) {
             throw new IOException("Process: the program was waited for already");
@@ -207,6 +258,9 @@ public effect class SystemProcess : Process
             PosixSignal.SIGHUP => global.SIGHUP,
             PosixSignal.SIGQUIT => global.SIGQUIT,
         };
+
+    private static InvalidOperationException native(string call) =>
+        new InvalidOperationException(`${call}: this PHP build doesn't reach the system that far. Publish the app natively.`);
 
     private static int timestamp() => global.hrtime(true) is int nanoseconds ? nanoseconds : 0;
 }

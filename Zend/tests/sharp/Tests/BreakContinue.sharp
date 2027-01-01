@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.ControlFlow;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# leaves a loop with break and skips to its next pass with continue.
 public class BreakContinue

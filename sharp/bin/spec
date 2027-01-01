@@ -1565,7 +1565,7 @@ function native_entry(array $file, array $claims): ?array
     if ($file['entry'] !== "App\\$class") {
         return null;
     }
-    $contents = preg_replace('~^namespace App;~m', 'namespace App; import Sharp.IO.Console;', $contents, 1);
+    $contents = preg_replace('~^namespace App;~m', 'namespace App; import Sharp.CommandLine.Console;', $contents, 1);
     // The services an example class takes in its constructor come to `Commands`, which a program builds with them.
     $services = '';
     $constructor = '~\bpublic ' . $class . '\(([^()]*)\)\s*\{\s*\}\s*~';
@@ -1648,7 +1648,7 @@ function native_entry_files(?array $class, ?array $script): array
     }
     $runs = $class === null ? '' : "        (new \\{$class['class']}())->run();\n";
     $entry = "<?php\n\n" . implode("\n", $imports[0]) . "\n\nfinal class Entry\n{\n    public static function run(): void\n    {\n$runs$statements\n    }\n}\n";
-    $commands = "namespace App; import Sharp.IO.Console; import Entry;\n\npublic class Commands\n{\n    public Commands(Console console) {}\n\n    public void main()\n    {\n        Entry.run();\n    }\n}\n";
+    $commands = "namespace App; import Sharp.CommandLine.Console; import Entry;\n\npublic class Commands\n{\n    public Commands(Console console) {}\n\n    public void main()\n    {\n        Entry.run();\n    }\n}\n";
 
     return [
         ['path' => 'app/Entry.php', 'contents' => $entry, 'map' => [], 'names' => ['Entry'], 'entry' => null],

@@ -532,7 +532,7 @@ enum KeyCrossing<'class> {
 /// Lowers one checked file. Every node is pushed after its children, and each node's children are contiguous.
 /// The full name of `Routes`, spec section 29, whose handler and filter lambdas lift to methods.
 const ROUTES: &str = "Sharp\\Net\\Routes";
-const COMMANDS: &str = "Sharp\\System\\Commands";
+const COMMANDS: &str = "Sharp\\CommandLine\\Commands";
 
 struct Lowering<'lowering, 'arena> {
     lines: &'lowering Lines,

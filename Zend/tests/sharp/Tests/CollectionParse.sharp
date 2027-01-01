@@ -1,7 +1,7 @@
 namespace Tests;
 
 import CollectionParse.Targets;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# List and Map parse a value as the collection the call names, through the static parse of a nameless extension
 // block.

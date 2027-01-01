@@ -1,7 +1,7 @@
 namespace Sharp.Data;
 
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
 
 public final class Migrations
 {

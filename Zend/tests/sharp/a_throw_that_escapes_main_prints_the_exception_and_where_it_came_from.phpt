@@ -8,7 +8,7 @@ $root = program_project('a-throw-that-escapes-main', 'vendor', [
     'app/Console/Words.sharp' => <<<'SHARP'
 namespace App.Console;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.System.Environment;
 
 public class Words

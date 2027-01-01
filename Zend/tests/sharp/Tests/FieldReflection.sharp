@@ -1,7 +1,7 @@
 namespace Fields.Tests;
 
 import Fields.Report;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // Class<T>.fields() lists each field and each closed accessor-less auto-property's storage, and no other property,
 // properties() lists no field, and a Field reads and writes the storage as a direct use from the calling code would,

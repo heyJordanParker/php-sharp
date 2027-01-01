@@ -1773,9 +1773,9 @@ public class Receipt
 
 <!-- example output-and-exit: statements -->
 ```csharp
-import Sharp.IO.Console;
-import Sharp.System.ExitCode;
-import Sharp.System.Process;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.ExitCode;
+import Sharp.CommandLine.Process;
 
 public class Prune
 {
@@ -4664,7 +4664,7 @@ namespace App;
 
 import Sharp.Data.Database;
 import Sharp.Data.SystemSqliteDatabase;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Jobs.Jobs;
 import Sharp.Random;
 import Sharp.System.Environment;
@@ -4691,12 +4691,12 @@ public event SendReport();
 namespace App.Console;
 
 import App.Reports.SendReport;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Jobs.Cron;
 import Sharp.Jobs.Jobs;
-import Sharp.System.Commands;
+import Sharp.CommandLine.Commands;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 import Sharp.Time.TimeZone;
 
 public class ReportsCommands
@@ -9567,7 +9567,7 @@ Declare `main` on a class to run its file with `sharp run`.
 namespace App.Console;
 
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Import
 {
@@ -9595,7 +9595,7 @@ public class Import
 - A `void` `main` returns to PHP, as a web front controller that names the `.sharp` file as the server's script does, and as a prepend does, so a script exits 0.
 
 <!-- example web-front-controller
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.Url;
 
 public static class Orders
@@ -9863,7 +9863,7 @@ internal struct DraftCookie
 // app/Drafts.sharp
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.Net.ProtectedCookie;
 import Sharp.Security.Secret;
 
@@ -9955,7 +9955,7 @@ public class RowStore
 namespace App.Console;
 
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Load
 {
@@ -9978,7 +9978,7 @@ public class Load
 public int main() { return 0; }          // compile error: main returns void, ExitCode or Result<ExitCode, TError>
 ```
 
-A program maps its console commands with `Sharp.System.Commands`, as System.CommandLine does. A command's handler takes a struct, and the program's options are read into its constructor's parameters: `--dry-run` binds `dryRun`, and a parameter the line leaves out takes its default. `sharp run app.sharp orders:prune --days 7 --dry-run` calls `prune(new PruneOptions(7, true))` and exits with the `ExitCode` it returns. `run` calls the handler, awaits it when it is `async`, and returns its `ExitCode`, so `main` returns what `run` gives, and a test reads it. `--help` lists the commands, and `orders:prune --help` lists that command's options. An unknown command, an unknown option or a value an option can't read writes its problem to standard error and exits 2, and names the command nearest to a mistyped one.
+A program maps its console commands with `Sharp.CommandLine.Commands`, as System.CommandLine does. A command's handler takes a struct, and the program's options are read into its constructor's parameters: `--dry-run` binds `dryRun`, and a parameter the line leaves out takes its default. `sharp run app.sharp orders:prune --days 7 --dry-run` calls `prune(new PruneOptions(7, true))` and exits with the `ExitCode` it returns. `run` calls the handler, awaits it when it is `async`, and returns its `ExitCode`, so `main` returns what `run` gives, and a test reads it. `--help` lists the commands, and `orders:prune --help` lists that command's options. An unknown command, an unknown option or a value an option can't read writes its problem to standard error and exits 2, and names the command nearest to a mistyped one.
 
 The line is read as clap reads it:
 
@@ -10005,7 +10005,7 @@ internal struct PruneOptions
 // app/Console/OrderPruner.sharp
 namespace App.Console;
 
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 internal class OrderPruner
 {
@@ -10018,10 +10018,10 @@ internal class OrderPruner
 // app/Console/OrdersCommands.sharp
 namespace App.Console;
 
-import Sharp.IO.Console;
-import Sharp.System.Commands;
+import Sharp.CommandLine.Console;
+import Sharp.CommandLine.Commands;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class OrdersCommands
 {
@@ -11175,7 +11175,7 @@ Call `Process.run` to wait for a program, and `Process.start` to go on while it 
 // app/Echo.sharp
 namespace App;
 
-import Sharp.System.Process;
+import Sharp.CommandLine.Process;
 import Sharp.Time.Duration;
 
 public class Echo
@@ -12161,7 +12161,7 @@ namespace App.Jobs;
 
 import Sharp.Jobs.Jobs;
 import Sharp.Jobs.WorkOptions;
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Worker
 {

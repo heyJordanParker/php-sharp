@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Odometer;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.IO.Path;
 
 // PHP# throws OverflowException when ++, --, += or **= overflows a property of an object.

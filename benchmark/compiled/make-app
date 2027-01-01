@@ -34,7 +34,7 @@ cat > "$app/Commands.sharp" <<'SHARP'
 namespace App;
 
 import Sharp.Bench.Natives;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {

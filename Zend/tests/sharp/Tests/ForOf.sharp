@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.ControlFlow;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# runs for … of loops over the elements of a List, and the keys and values of a Map, each a PHP array.
 public class ForOf

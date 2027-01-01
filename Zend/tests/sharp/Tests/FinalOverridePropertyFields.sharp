@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Fields.Overrides;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // An override in an open class stays open until `final override` closes it, so fields() gives the storage of a final
 // override only.

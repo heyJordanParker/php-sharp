@@ -1,7 +1,7 @@
 namespace ReflectedMembers.Tests;
 
 import ReflectedMembers.Report;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // Reflection reads and writes a static through its Property and invokes a static method with no receiver, creates an
 // object from a class value and refuses arguments its constructor does not take, reads whether a late property holds a

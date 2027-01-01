@@ -2,7 +2,7 @@ namespace Tests;
 
 import Demo.Box;
 import Demo.Nulls;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# `a?.b`, `a?.m()` and `f?.(x)` give null when a or f is null, and skip the rest of the chain.
 public class NullSafe

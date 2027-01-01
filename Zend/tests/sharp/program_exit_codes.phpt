@@ -11,8 +11,8 @@ namespace App.Console;
 
 import Sharp.Result;
 import Sharp.System.Environment;
-import Sharp.System.ExitCode;
-import Sharp.System.Process;
+import Sharp.CommandLine.ExitCode;
+import Sharp.CommandLine.Process;
 
 public class $name
 {

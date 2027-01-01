@@ -96,7 +96,7 @@ pub(crate) fn check_route_handlers(
             b"fallback" => (None, 0),
             _ => return,
         }
-    } else if class.as_bytes().eq_ignore_ascii_case(b"Sharp\\System\\Commands") && method == b"add" {
+    } else if class.as_bytes().eq_ignore_ascii_case(b"Sharp\\CommandLine\\Commands") && method == b"add" {
         (Some(0), 2)
     } else {
         return;

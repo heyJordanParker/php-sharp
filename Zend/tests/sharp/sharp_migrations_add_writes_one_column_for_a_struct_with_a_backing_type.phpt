@@ -10,9 +10,9 @@ $scaffold = fn (string $class, string $snapshot, string $import = ''): string =>
     namespace App.Data;
 
     import Sharp.Data.MigrationsScaffolder;
-    import Sharp.IO.Console;
+    import Sharp.CommandLine.Console;
     import Sharp.IO.Files;
-    import Sharp.System.ExitCode;
+    import Sharp.CommandLine.ExitCode;
     $import
 
     public class $class
@@ -95,7 +95,7 @@ $root = container_project('backed-migration', [
 ]);
 $files = new Sharp\Testing\FakeFiles();
 $add = function (string $class, string $name) use ($files): void {
-    $scaffold = new $class($files, new Sharp\IO\SystemConsole());
+    $scaffold = new $class($files, new Sharp\CommandLine\SystemConsole());
     Sharp\Internal\drive($scaffold->add($name));
 };
 $add('App\Data\Queries', 'Sites');

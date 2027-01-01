@@ -1,6 +1,6 @@
 namespace Served;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // A request's own service: the module binds it scoped, so each request builds one, which it disposes as it ends.
 public class Visit : Disposable

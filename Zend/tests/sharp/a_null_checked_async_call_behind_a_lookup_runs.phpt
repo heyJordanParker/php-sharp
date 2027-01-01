@@ -8,7 +8,7 @@ $root = program_project('null-checked-async', 'vendor', [
     'app/Cleanup/Item.sharp' => <<<'SHARP'
 namespace App.Cleanup;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 internal class Item
 {
@@ -24,7 +24,7 @@ SHARP,
     'app/Cleanup/Items.sharp' => <<<'SHARP'
 namespace App.Cleanup;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 internal class Items
 {
@@ -46,7 +46,7 @@ SHARP,
     'app/Cleanup/Probe.sharp' => <<<'SHARP'
 namespace App.Cleanup;
 
-import Sharp.System.ExitCode;
+import Sharp.CommandLine.ExitCode;
 
 public class Probe
 {

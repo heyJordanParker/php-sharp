@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Deadlines;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 // PHP# sortedBy puts a null key before every other key, whatever order the keys come in. Each round sorts every list,
 // so the JIT runs compiled code before the last round, whose lines are printed.

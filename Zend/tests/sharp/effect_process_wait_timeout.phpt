@@ -6,7 +6,7 @@ require __DIR__ . '/vendor/autoload.php';
 
 use Sharp\Time\Duration;
 
-$process = new Sharp\System\SystemProcess();
+$process = new Sharp\CommandLine\SystemProcess();
 
 $hung = $process->start('sh', ['-c', 'echo started >&2; sleep 100000']);
 // The program leads a process group of its own, whose id is its pid.

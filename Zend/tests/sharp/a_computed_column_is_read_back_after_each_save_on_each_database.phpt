@@ -49,7 +49,7 @@ $root = container_project('computed-column', [
         namespace App.Data;
 
         import Sharp.Data.Database;
-        import Sharp.IO.Console;
+        import Sharp.CommandLine.Console;
 
         public class Queries
         {
@@ -144,7 +144,7 @@ foreach ($connections as $driver => $connect) {
         ob_start();
         $migrate = fn (array $all) => Sharp\Internal\drive(new Sharp\Data\Migrations($database, new Sharp\Testing\FakeConsole(), $all)->migrate(new Sharp\Data\MigrateOptions()));
         $migrate([new App\Migrations\M20261227000000_CreateSales()]);
-        Sharp\Internal\drive(new App\Data\Queries($database, new Sharp\IO\SystemConsole())->run());
+        Sharp\Internal\drive(new App\Data\Queries($database, new Sharp\CommandLine\SystemConsole())->run());
         $migrate([new App\Migrations\M20261227000000_CreateSales(), new App\Migrations\M20261227000001_AddGross()]);
         Sharp\Internal\drive($database->execute('UPDATE sales SET amount = 200'));
         $row = Sharp\Internal\drive($database->query('SELECT net, gross FROM sales'))[0];

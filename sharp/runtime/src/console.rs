@@ -1,4 +1,4 @@
-//! The process's streams, the body `Sharp.IO.SystemConsole` has in a native executable.
+//! The process's streams, the body `Sharp.CommandLine.SystemConsole` has in a native executable.
 
 use std::borrow::Cow;
 use std::cell::Cell;

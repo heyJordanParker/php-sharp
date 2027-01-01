@@ -1,7 +1,7 @@
 namespace Tests;
 
 import Demo.Overflow;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 import Sharp.IO.Path;
 
 // PHP# throws OverflowException when ++ overflows.

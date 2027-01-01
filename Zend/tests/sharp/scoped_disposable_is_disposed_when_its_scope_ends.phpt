@@ -67,7 +67,7 @@ SHARP,
     'app/Ledger/Bell.sharp' => <<<'SHARP'
 namespace App.Ledger;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Bell : Disposable
 {
@@ -82,7 +82,7 @@ SHARP,
     'app/Ledger/Archive.sharp' => <<<'SHARP'
 namespace App.Ledger;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Archive : Disposable
 {
