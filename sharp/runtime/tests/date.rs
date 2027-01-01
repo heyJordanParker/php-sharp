@@ -1,6 +1,7 @@
 use sharp_runtime::date::gmdate;
 use sharp_runtime::date::timezone_identifiers_list;
 use sharp_runtime::date::zone_of;
+use sharp_runtime::value::Text;
 
 const EVERY_LETTER: &[u8] =
     b"d D j l N S w z W F m M n t L o X x Y y|a A B g G h H i s u v|e I O P p T Z|c|r|U \\Y \\\\ q";
@@ -111,8 +112,31 @@ fn a_zone_answers_as_php_does() {
         ("-18:00", -64800, false, false),
         ("EST", -18000, false, false),
     ] {
-        let zone = zone_of(name.as_bytes(), 1_782_864_000).map(|zone| (zone.offset, zone.rules, zone.changes));
+        let zone = zone_of(&Text::new(name.as_bytes().to_vec()), 1_782_864_000)
+            .map(|zone| (zone.offset, zone.rules, zone.changes));
         assert_eq!(zone, Some((offset, rules, changes)), "{name}");
     }
-    assert_eq!(zone_of(b"Nowhere", 0), None);
+    assert_eq!(zone_of(&Text::new(b"Nowhere".to_vec()), 0), None);
+}
+
+#[test]
+fn a_zone_changes_its_offset_at_the_second_it_does() {
+    let offset = |timestamp| zone_of(&Text::new(b"Europe/Sofia".to_vec()), timestamp).map(|zone| zone.offset);
+    // Summer time starts on 2026-03-29 at 01:00 UTC, and ends on 2026-10-25 at 01:00 UTC.
+    let (starts, ends) = (1_774_746_000, 1_792_890_000);
+    for (timestamp, expected) in [
+        (starts - 40 * 86_400, 7200),
+        (starts - 1, 7200),
+        (starts, 10800),
+        (starts - 1, 7200),
+        (starts + 86_400, 10800),
+        (ends - 1, 10800),
+        (ends, 7200),
+        (ends + 30 * 86_400, 7200),
+        (starts, 10800),
+        (-3_000_000_000, 5596),
+        (4_102_444_800, 7200),
+    ] {
+        assert_eq!(offset(timestamp), Some(expected), "{timestamp}");
+    }
 }

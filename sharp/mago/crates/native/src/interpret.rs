@@ -16,6 +16,9 @@ use std::cell::Cell;
 use std::cell::OnceCell;
 use std::io::Write;
 use std::mem::ManuallyDrop;
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
+use std::panic::resume_unwind;
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 
@@ -472,7 +475,10 @@ enum Instruction {
     LineValue {
         from: Register,
     },
-    EndLine,
+    /// Writes the line, with a newline where it ends one.
+    EndLine {
+        breaks: bool,
+    },
     /// The `string`s of the `count` registers from `first`, one after another.
     Join {
         to: Register,
@@ -769,6 +775,14 @@ enum Instruction {
     Property {
         to: Register,
         held: Register,
+        name: u32,
+        file: u32,
+        line: u32,
+    },
+    /// Reads a variable of a text, which warns and is null where it is unset.
+    Variable {
+        to: Register,
+        from: Register,
         name: u32,
         file: u32,
         line: u32,
@@ -1117,6 +1131,60 @@ pub(crate) fn enters(construct: &'static [u8]) {
     ENTERED.set(construct);
 }
 
+/// What of a run outlives the turns a failure in the runtime leaves, so that a `try` it holds open can take it.
+#[derive(Default)]
+struct Kept {
+    /// The callers of the running function.
+    frames: Vec<Frame>,
+    tries: Vec<Handler>,
+    /// What the runtime failed with, until the run throws it.
+    failed: Option<String>,
+}
+
+/// Notes in the run where its turns stood when a panic leaves them.
+struct Leaving<'run>(&'run Stand);
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // SAFETY: it is declared after the pointer it reads, so it is dropped while that still lives.
+            if let Some(&next) = unsafe { self.0.next.get().as_ref() } {
+                self.0.stopped.set(next);
+            }
+        }
+    }
+}
+
+/// Gives back the globals of each frame an exception leaves, and gives the `try` that takes it, where one is open. The
+/// run stands in that one's frame from then.
+fn taken(
+    written: &Written,
+    (function, base, value_base): &mut (usize, usize, usize),
+    frames: &mut Vec<Frame>,
+    tries: &mut Vec<Handler>,
+    values: &mut [Mixed],
+) -> Option<Handler> {
+    let kept = tries.last().map_or(0, |handler| handler.depth);
+    let catches = !tries.is_empty();
+    let running = (*function, *value_base);
+    let left = frames.iter().skip(kept).map(|frame| (frame.function, frame.values));
+    for (function, first) in std::iter::once(running).chain(left) {
+        if let Some(code) = written.functions.get(function)
+            && !code.globals.is_empty()
+            && let Some(registers) = values.get_mut(first..)
+        {
+            publish(&code.globals, function, registers, NONE, !catches);
+        }
+    }
+    let handler = tries.pop()?;
+    if let Some(frame) = frames.get(handler.depth) {
+        (*function, *base, *value_base) = (frame.function, frame.words, frame.values);
+        frames.truncate(handler.depth);
+    }
+
+    Some(handler)
+}
+
 /// Where a run stands, which a trace taken while it calls out reads.
 struct Stand {
     written: Rc<Written>,
@@ -1132,6 +1200,8 @@ struct Stand {
     values: Cell<*const Mixed>,
     /// The callers of the running function.
     frames: Cell<*const Vec<Frame>>,
+    /// The instruction after the one a panic left the run at.
+    stopped: Cell<*const Instruction>,
     /// How many arguments the call that started the run gave, and those past its function's parameters.
     given: usize,
     /// The parameters a call by names gave nothing, a bit for each place.
@@ -1389,18 +1459,9 @@ fn load(globals: &[(usize, Register)], function: usize, values: &mut [Mixed]) {
 
 const TO_TEXT: &[u8] = b"__toString";
 
-/// The byte of a `string` at an offset, which counts from the end where it is below 0, or `""` past either end.
-fn offset_of(text: &[u8], offset: &Mixed) -> Result<Mixed, Fault> {
-    let Mixed::Int(offset) = *offset else { return Err(Fault::Form) };
-    let at = if offset < 0 { text.len().checked_sub(offset.unsigned_abs() as usize) } else { Some(offset as usize) };
-    let byte = at.and_then(|at| text.get(at));
-
-    Ok(Mixed::String(Text::new(byte.map_or_else(Vec::new, |&byte| vec![byte]))))
-}
-
 /// What the runtime's operator of the number gives two `int`s, or nothing where it has more to do, as for a division
 /// or a result no `int` holds.
-#[inline]
+#[inline(always)]
 fn of_ints(operator: u8, one: i64, two: i64) -> Option<Mixed> {
     Some(match operator {
         0 => Mixed::Int(one.checked_add(two)?),
@@ -1455,17 +1516,30 @@ fn run_frames(
         words: Cell::new(std::ptr::null()),
         values: Cell::new(std::ptr::null()),
         frames: Cell::new(std::ptr::null()),
+        stopped: Cell::new(std::ptr::null()),
         given: arguments.len(),
         gaps: suspension.as_ref().map_or_else(names::take_gaps, |held| held.gaps),
         extra: OnceCell::new(),
     };
 
+    let turns = if written.narrow { turns::<NARROW> } else { turns::<WIDE> };
+    let mut kept = Kept::default();
+    let mut arguments = arguments;
+    let mut suspension = suspension;
     let turned = nesting.on_enough_stack(|| {
         interpreting(&stand, || {
-            if written.narrow {
-                turns::<NARROW>(&stand, main, arguments, values, words, suspension, runs, output)
-            } else {
-                turns::<WIDE>(&stand, main, arguments, values, words, suspension, runs, output)
+            loop {
+                let ran = catch_unwind(AssertUnwindSafe(|| {
+                    let arguments = std::mem::take(&mut arguments);
+                    let suspension = suspension.as_deref_mut();
+                    turns(&stand, main, arguments, values, words, suspension, runs, &mut kept, output)
+                }));
+                match ran {
+                    Ok(ran) => break ran,
+                    // A `try` of this run takes it, so the run goes on to throw it.
+                    Err(failure) if !kept.tries.is_empty() => kept.failed = Some(eval::why(failure.as_ref())),
+                    Err(failure) => resume_unwind(failure),
+                }
             }
         })
     });
@@ -1483,6 +1557,7 @@ fn turns<const WINDOW: usize>(
     mut suspension: Option<&mut generator::Suspension>,
     // The class the first function's code is in, when it is a text a method runs, and that method's object.
     (class, this): (&[u8], &Mixed),
+    kept: &mut Kept,
     output: &mut impl Write,
 ) -> Result<Mixed, Fault> {
     let written = &stand.written;
@@ -1492,15 +1567,18 @@ fn turns<const WINDOW: usize>(
     let mut at = 0;
     let mut next: *const Instruction = std::ptr::null();
     stand.next.set(&raw const next);
+    let _leaving = Leaving(stand);
     let (mut base, mut value_base) = (0, 0);
-    let mut frames: Vec<Frame> = Vec::new();
-    let mut tries: Vec<Handler> = Vec::new();
+    let Kept { frames, tries, failed } = kept;
+    let failed = failed.take();
     // The exception a `try` takes, which its register holds once the window is that function's again.
     let mut held: Option<(Register, Mixed)> = None;
     let returns = code.returns;
     let mut arguments = arguments.into_iter();
     // A generator that goes on holds its parameters in its registers already.
-    let parameters = if suspension.as_ref().is_some_and(|held| held.at > 0) { &[] } else { code.parameters.as_slice() };
+    // So does one whose turns a failure left.
+    let started = failed.is_some() || suspension.as_ref().is_some_and(|held| held.at > 0);
+    let parameters = if started { &[] } else { code.parameters.as_slice() };
     for &(slot, kind) in parameters {
         let given = arguments.next().unwrap_or(Mixed::Null);
         let at = usize::from(slot.at);
@@ -1514,7 +1592,9 @@ fn turns<const WINDOW: usize>(
     if arguments.len() > 0 {
         let _ = stand.extra.set(arguments.by_ref().collect());
     }
-    if let Some(resumed) = suspension.as_deref_mut() {
+    if let Some(resumed) = suspension.as_deref_mut()
+        && failed.is_none()
+    {
         at = resumed.at;
         let open = resumed.tries.drain(..);
         tries.extend(open.map(|(at, exception)| Handler { depth: 0, at, exception }));
@@ -1533,7 +1613,34 @@ fn turns<const WINDOW: usize>(
         }
     }
     let mut line = Vec::new();
-    stand.frames.set(&raw const frames);
+    stand.frames.set(&raw const *frames);
+    if let Some(why) = failed {
+        function = stand.function.get();
+        code = written.functions.get(function).ok_or(Fault::Form)?;
+        (base, value_base) = stand.bases.get();
+        // SAFETY: the run stopped in this function's instructions, or one past them.
+        at = unsafe { stand.stopped.get().offset_from_unsigned(code.instructions.as_ptr()) };
+        // The error's trace is taken where the run stopped.
+        let stopped = stand.stopped.get();
+        stand.next.set(&raw const stopped);
+        stand.words.set(words.get(base..).ok_or(Fault::Form)?.as_ptr());
+        stand.values.set(values.get(value_base..).ok_or(Fault::Form)?.as_ptr());
+        let raised = eval::raise_failure(&why);
+        stand.next.set(&raw const next);
+        if !raised {
+            resume_unwind(Box::new(why));
+        }
+        if ending::exiting() {
+            return Err(Fault::Ended);
+        }
+        let exception = placed(names::thrown().ok_or(Fault::Thrown)?, written, code, at);
+        let mut stands = (function, base, value_base);
+        let handler = taken(written, &mut stands, frames, tries, values).ok_or(Fault::Form)?;
+        (function, base, value_base) = stands;
+        code = written.functions.get(function).ok_or(Fault::Form)?;
+        at = handler.at;
+        held = Some((handler.exception, exception));
+    }
     'functions: loop {
         if words.len() < base + WINDOW {
             // The pages a new allocation never writes take no memory, which growing by `resize` would.
@@ -1586,17 +1693,6 @@ fn turns<const WINDOW: usize>(
                     v[$register as usize]
                 };
             }
-            macro_rules! jump_ints {
-                ($operator:expr, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
-                    let holds = matches!(of_ints($operator, $one, $two), Some(Mixed::Bool(true)));
-                    let target = if holds { $yes } else { $no } as usize;
-                    // Only a loop jumps back.
-                    if target < here!() && ending::asked() {
-                        return Err(Fault::Ended);
-                    }
-                    go!(target);
-                }};
-            }
             macro_rules! enter {
                 ($callee:expr, $first:expr, $first_value:expr, $to:expr) => {{
                     let entered = written.functions.get($callee as usize).ok_or(Fault::Form)?;
@@ -1633,28 +1729,13 @@ fn turns<const WINDOW: usize>(
             macro_rules! throw {
                 ($exception:expr) => {{
                     let exception: Mixed = placed($exception, written, code, here!());
-                    // Each frame the exception leaves gives its globals back.
-                    let kept = tries.last().map_or(0, |handler| handler.depth);
-                    let catches = !tries.is_empty();
-                    if !code.globals.is_empty() {
-                        publish(&code.globals, function, v, NONE, !catches);
-                    }
-                    for frame in frames.iter().skip(kept) {
-                        if let Some(held) = written.functions.get(frame.function)
-                            && let Some(registers) = values.get_mut(frame.values..)
-                        {
-                            publish(&held.globals, frame.function, registers, NONE, !catches);
-                        }
-                    }
-                    let Some(handler) = tries.pop() else {
+                    let mut stands = (function, base, value_base);
+                    let Some(handler) = taken(written, &mut stands, frames, tries, values) else {
                         let thrown = names::throw(exception);
                         return Err(if thrown { Fault::Thrown } else { Fault::Uncatchable });
                     };
-                    if let Some(frame) = frames.get(handler.depth) {
-                        (function, base, value_base) = (frame.function, frame.words, frame.values);
-                        code = written.functions.get(function).ok_or(Fault::Form)?;
-                        frames.truncate(handler.depth);
-                    }
+                    (function, base, value_base) = stands;
+                    code = written.functions.get(function).ok_or(Fault::Form)?;
                     at = handler.at;
                     held = Some((handler.exception, exception));
                     continue 'functions;
@@ -1755,6 +1836,42 @@ fn turns<const WINDOW: usize>(
                     }
                 }};
             }
+            // The words and `int`s after a jump back are run where the next instruction and the window stay in
+            // registers.
+            macro_rules! on_words {
+                () => {{
+                    let (reached, ran) = words::run::<WINDOW>(instructions, next, w, v);
+                    next = reached;
+                    if let Err(fault) = ran {
+                        divided!(Err::<(), Fault>(fault));
+                    }
+                }};
+            }
+            macro_rules! jump_ints {
+                ($operator:expr, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
+                    if let Some(holds) = words::holds($operator, $one, $two) {
+                        let target = if holds { $yes } else { $no } as usize;
+                        // Only a loop jumps back.
+                        if target < here!() {
+                            if ending::asked() {
+                                return Err(Fault::Ended);
+                            }
+                            go!(target);
+                            on_words!();
+                        } else {
+                            go!(target);
+                        }
+                    }
+                }};
+            }
+            macro_rules! answered {
+                ($operator:expr, $to:expr, $one:expr, $two:expr, $done:expr) => {{
+                    let (one, two) = ($one, $two);
+                    if words::answer(v, $operator, $to, one, two) {
+                        go!($done as usize);
+                    }
+                }};
+            }
             macro_rules! loop_if {
                 ($holds:expr, $to:expr) => {{
                     let holds: bool = $holds;
@@ -1763,12 +1880,7 @@ fn turns<const WINDOW: usize>(
                             return Err(Fault::Ended);
                         }
                         go!($to as usize);
-                        // The loop's words are run where the next instruction and the window stay in registers.
-                        let (reached, ran) = words::run::<WINDOW>(instructions, next, w);
-                        next = reached;
-                        if let Err(fault) = ran {
-                            divided!(Err::<(), Fault>(fault));
-                        }
+                        on_words!();
                     }
                 }};
             }
@@ -2271,12 +2383,38 @@ fn turns<const WINDOW: usize>(
                     let found = std_class::property(held, name, &AtomicUsize::new(0), file, || i64::from(line));
                     value!(to) = called!(found);
                 }
+                Instruction::Variable { to, from, name, file, line } => {
+                    if is_unset(&value!(from)) {
+                        let (name, file) = (&written.texts[name as usize], &written.texts[file as usize]);
+                        value!(to) = Mixed::Null;
+                        called!(names::warn_undefined(name, file, i64::from(line)));
+                    } else {
+                        value!(to) = value!(from).clone();
+                    }
+                }
                 Instruction::Defined { to, from } => {
                     value!(to) = if is_unset(&value!(from)) { Mixed::Null } else { value!(from).clone() };
                 }
                 Instruction::ShareEntry { to, array, key } => {
-                    let key = compiled::key(&value!(key));
-                    let shared = array_mut(&mut value!(array))?.share(&key);
+                    // A byte of a string is no variable, which a reference could name.
+                    if matches!(value!(array), Mixed::String(_))
+                        && let Some(error) = names::made(b"Error", "Cannot create references to/from string offsets")
+                    {
+                        throw!(error);
+                    }
+                    // A loop by reference over an object that is no iterator names each property it walks.
+                    let property = walks_properties(&value!(array)).then(|| match &value!(key) {
+                        Mixed::String(name) => shared::of_property(&value!(array), name),
+                        Mixed::Int(name) => shared::of_property(&value!(array), name.to_string().as_bytes()),
+                        _ => None,
+                    });
+                    let shared = match property.flatten() {
+                        Some(shared) => shared,
+                        None => {
+                            let key = compiled::key(&value!(key));
+                            array_mut(&mut value!(array))?.share(&key)
+                        }
+                    };
                     value!(to) = shared.into_value();
                 }
                 Instruction::BindEntry { array, key, shared } => {
@@ -2345,16 +2483,23 @@ fn turns<const WINDOW: usize>(
                     line.extend_from_slice(word!(from).to_string().as_bytes());
                 }
                 Instruction::LineValue { from } => line.extend_from_slice(&compiled::text(&value!(from))),
-                Instruction::EndLine => {
-                    line.push(b'\n');
+                Instruction::EndLine { breaks } => {
+                    if breaks {
+                        line.push(b'\n');
+                    }
                     output.write_all(&line).map_err(|_| Fault::Output)?;
                     line.clear();
                 }
                 Instruction::Join { to, first, count } => {
-                    let parts = &v[first as usize..][..count as usize];
                     let mut joined = Vec::new();
-                    for part in parts {
-                        joined.extend_from_slice(text(part)?);
+                    for at in (first as usize..).take(count as usize) {
+                        // An object joins as what its `__toString` gives.
+                        if matches!(&v[at], held @ Mixed::Object(_) if names::has_method(&names::class_of(held, b""), TO_TEXT))
+                        {
+                            let object = v[at].clone();
+                            v[at] = called!(names::invoke_method(TO_TEXT, vec![object], b""));
+                        }
+                        joined.extend_from_slice(text(&v[at])?);
                     }
                     value!(to) = Mixed::String(Text::new(joined));
                 }
@@ -2384,59 +2529,28 @@ fn turns<const WINDOW: usize>(
                 Instruction::CastFloat { to, from } => word!(to) = bits(compiled::float_of(&value!(from))),
                 Instruction::CastBool { to, from } => word!(to) = i64::from(value!(from).to_bool()),
                 Instruction::Ints { operator, to, left, right, done } => {
-                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right))
-                        && let Some(result) = of_ints(operator, one, two)
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
+                    answered!(operator, to, words::int_in(v, left), words::int_in(v, right), done);
                 }
                 Instruction::IntsImmediate { operator, to, left, right, done } => {
-                    if let &Mixed::Int(one) = &value!(left)
-                        && let Some(result) = of_ints(operator, one, i64::from(right))
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
+                    answered!(operator, to, words::int_in(v, left), Some(i64::from(right)), done);
                 }
                 Instruction::IntsWord { operator, to, left, right, done } => {
-                    if let &Mixed::Int(one) = &value!(left)
-                        && let Some(result) = of_ints(operator, one, word!(right))
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
+                    answered!(operator, to, words::int_in(v, left), Some(word!(right)), done);
                 }
                 Instruction::WordInts { operator, to, left, right, done } => {
-                    if let &Mixed::Int(two) = &value!(right)
-                        && let Some(result) = of_ints(operator, word!(left), two)
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
+                    answered!(operator, to, Some(word!(left)), words::int_in(v, right), done);
                 }
                 Instruction::IntsFrom { operator, to, left, right, done } => {
-                    if let &Mixed::Int(two) = &value!(right)
-                        && let Some(result) = of_ints(operator, i64::from(left), two)
-                    {
-                        value!(to) = result;
-                        go!(done as usize);
-                    }
+                    answered!(operator, to, Some(i64::from(left)), words::int_in(v, right), done);
                 }
                 Instruction::JumpIntsWord { operator, left, right, yes, to } => {
-                    if let &Mixed::Int(one) = &value!(left) {
-                        jump_ints!(operator, one, word!(right), yes, to);
-                    }
+                    jump_ints!(operator, words::int_in(v, left), Some(word!(right)), yes, to);
                 }
                 Instruction::JumpInts { operator, left, right, yes, to } => {
-                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right)) {
-                        jump_ints!(operator, one, two, yes, to);
-                    }
+                    jump_ints!(operator, words::int_in(v, left), words::int_in(v, right), yes, to);
                 }
                 Instruction::JumpIntsImmediate { operator, left, right, yes, to } => {
-                    if let &Mixed::Int(one) = &value!(left) {
-                        jump_ints!(operator, one, i64::from(right), yes, to);
-                    }
+                    jump_ints!(operator, words::int_in(v, left), Some(i64::from(right)), yes, to);
                 }
                 Instruction::Operator { operator, to, left, right } => {
                     // Two `int`s whose answer is in range need none of what follows.
@@ -2638,7 +2752,12 @@ fn turns<const WINDOW: usize>(
                         }
                         // A script reads an entry of any value.
                         None => match &value!(array) {
-                            Mixed::String(text) => offset_of(text, &value!(key))?,
+                            Mixed::String(text) => {
+                                let (text, at) = (text.clone(), value!(key).clone());
+                                let (file, line) = line_of(written, code, here!())
+                                    .map_or((&[][..], 0), |(file, line)| (&**file, i64::from(line)));
+                                called!(names::calling_at(file, line, b"", b"", || offsets::byte_at(&text, &at)))
+                            }
                             Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => Mixed::Null,
                             held => {
                                 let held = array_of(held)?;
@@ -2856,6 +2975,11 @@ fn is_plain(value: &Mixed) -> bool {
     }
 }
 
+/// Whether `&$value[$key]` of the value is its property of the name: an object that is no iterator and answers no `[...]`.
+fn walks_properties(value: &Mixed) -> bool {
+    is_plain(value) && !names::has_method(&names::class_of(value, b""), b"offsetGet")
+}
+
 /// Whether the value is an object that is no iterator and gives one.
 fn is_aggregate(value: &Mixed) -> bool {
     matches!(value, Mixed::Object(_)) && !is_unset(value) && {
@@ -2912,6 +3036,9 @@ fn text(value: &Mixed) -> Result<&[u8], Fault> {
 /// PHP's `isset($array[$key])`.
 #[inline]
 fn isset(array: &Mixed, key: &Mixed) -> Result<bool, Fault> {
+    if let Mixed::String(text) = array {
+        return Ok(offsets::has_byte(text, key));
+    }
     let held = array_of(array)?;
 
     Ok(compiled::with_key(key, |key| held.is_set(key)))

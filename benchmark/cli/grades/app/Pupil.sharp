@@ -1,0 +1,10 @@
+namespace App;
+
+internal struct Pupil
+{
+    internal Pupil(
+        internal int number { get; },
+        internal string name { get; },
+        internal int year { get; },
+    ) {}
+}

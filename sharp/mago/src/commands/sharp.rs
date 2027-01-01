@@ -27,8 +27,10 @@ use crate::commands::extension::ExtensionCommand;
 use crate::commands::fix::FixCommand;
 use crate::commands::format::FormatCommand;
 use crate::commands::generate_key::GenerateKeyCommand;
+use crate::commands::graph::GraphCommand;
 use crate::commands::guide::GuideCommand;
 use crate::commands::init::InitCommand;
+use crate::commands::library_tests::LibraryTestsCommand;
 use crate::commands::list::ListCommand;
 use crate::commands::list_files::ListFilesCommand;
 use crate::commands::machine::MachineCommand;
@@ -43,11 +45,13 @@ use crate::commands::project::NewProjectCommand;
 use crate::commands::project::TestCommand;
 use crate::commands::project::WEB;
 use crate::commands::publish::PublishCommand;
+use crate::commands::read::ReadCommand;
 use crate::commands::remove::RemoveCommand;
 use crate::commands::rename::RenameCommand;
 use crate::commands::restore::RestoreCommand;
 use crate::commands::run::DatabaseCommand;
 use crate::commands::run::RunCommand;
+use crate::commands::search::SearchCommand;
 use crate::commands::show::ShowCommand;
 use crate::commands::task::TaskCommand;
 use crate::commands::update::UpdateCommand;
@@ -277,6 +281,24 @@ pub enum SharpCommand {
     #[command(name = "show")]
     Show(ShowCommand),
 
+    /// Print whole files, of classes by their names or of paths.
+    ///
+    /// **Usage**: `sharp read <target>...`
+    #[command(name = "read")]
+    Read(ReadCommand),
+
+    /// Find every line of the project that holds a pattern.
+    ///
+    /// **Usage**: `sharp search <pattern>...`
+    #[command(name = "search")]
+    Search(SearchCommand),
+
+    /// Show what uses a declaration and what it reaches.
+    ///
+    /// **Usage**: `sharp graph <symbol>...`
+    #[command(name = "graph")]
+    Graph(GraphCommand),
+
     /// Rename a declaration and every use of it.
     ///
     /// **Usage**: `sharp rename <name> <new name>`
@@ -305,6 +327,10 @@ pub enum DebugSubcommand {
     #[command(name = "machine")]
     Machine(MachineCommand),
 
+    /// Record what the standard library's tests call, for PHP#'s build.
+    #[command(name = "library-tests", hide = true)]
+    LibraryTests(LibraryTestsCommand),
+
     /// Check each `extern` line's `uses` against what a test run's calls ran.
     #[command(name = "effects")]
     Effects(EffectsCommand),
@@ -321,6 +347,11 @@ pub enum DebugSubcommand {
     #[cfg(feature = "native")]
     #[command(name = "native")]
     Native(crate::commands::native::NativeCommand),
+
+    /// Split the bitcode of a native runtime into its object and what programs inline of it.
+    #[cfg(feature = "native")]
+    #[command(name = "native-runtime")]
+    NativeRuntime(crate::commands::native::NativeRuntimeCommand),
 }
 
 /// What `sharp new` creates.

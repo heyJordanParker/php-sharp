@@ -283,7 +283,7 @@ fn first_of(name: &[u8]) -> Mixed {
         let arguments = crate::builtin::arguments();
         let program = arguments.first().cloned().unwrap_or_default();
         for key in [b"PHP_SELF".as_slice(), b"SCRIPT_NAME", b"SCRIPT_FILENAME"] {
-            held.insert(Key::Text(Text::copied(key)), text(program.clone()));
+            held.insert(Key::Text(Text::of(key)), text(program.clone()));
         }
         let mut all = Array::new();
         for argument in arguments {

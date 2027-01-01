@@ -30,26 +30,26 @@ public struct BigInteger : string
             : Result.Err(new ParseError(["": `BigInteger.parse: "${text}" is not an integer, such as "-12"`]));
 
     private static BigInteger? read(string text) =>
-        global.preg_match("/\\A[+-]?[0-9]+\\z/", text) == 1 && global.is_numeric(text)
-            ? BigInteger.from(new Number(text))
-            : null;
+        BigInteger.isWritten(text) ? BigInteger.from(BigInteger.numberOf(text)) : null;
+
+    private static bool isWritten(string text) => global.preg_match("/\\A[+-]?[0-9]+\\z/", text) == 1;
 
     public static BigInteger of(int value) => BigInteger.from(new Number(value));
 
     public static BigInteger operator +(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).add(b.number.value));
+        BigInteger.from(BigInteger.numberOf(a.digits).add(BigInteger.numberOf(b.digits)));
 
     public static BigInteger operator -(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).sub(b.number.value));
+        BigInteger.from(BigInteger.numberOf(a.digits).sub(BigInteger.numberOf(b.digits)));
 
     public static BigInteger operator *(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).mul(b.number.value));
+        BigInteger.from(BigInteger.numberOf(a.digits).mul(BigInteger.numberOf(b.digits)));
 
     public static BigInteger operator /(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).div(b.number.value, 0));
+        BigInteger.from(BigInteger.numberOf(a.digits).div(BigInteger.numberOf(b.digits), 0));
 
     public static BigInteger operator %(BigInteger a, BigInteger b) =>
-        BigInteger.from(new Number(a.number.value).mod(b.number.value, 0));
+        BigInteger.from(BigInteger.numberOf(a.digits).mod(BigInteger.numberOf(b.digits), 0));
 
     public static int operator <=>(BigInteger a, BigInteger b) =>
         a.digits == b.digits ? 0 : BigInteger.compared(a.digits, b.digits, 0);

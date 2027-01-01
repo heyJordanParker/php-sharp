@@ -38,6 +38,7 @@ use mago_syntax::cst::Node;
 use mago_syntax::cst::Property;
 use mago_syntax::parser::parse_file;
 
+use crate::commands::compile::project_server;
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
 use crate::commands::restore::Install;
@@ -82,6 +83,29 @@ pub struct NativeCommand {
     /// `--runtime`.
     #[arg(long)]
     pub answers_php: bool,
+
+    /// Analyzes the project again from its files, where the analysis a build kept holds the standard library's files as
+    /// they were before a native web program compiles its own of them.
+    #[arg(skip)]
+    pub fresh: bool,
+}
+
+/// `sharp debug native-runtime`, which a build of the runtime runs once.
+#[derive(Parser, Debug)]
+pub struct NativeRuntimeCommand {
+    /// The runtime's bitcode, as rustc writes it.
+    pub bitcode: PathBuf,
+
+    /// The folder to write into: the runtime's objects, those for the programs a panic ends where it stands, and the
+    /// bitcode of what programs inline.
+    pub folder: PathBuf,
+}
+
+impl NativeRuntimeCommand {
+    pub fn execute(self) -> ExitCode {
+        mago_native::llvm::split(&self.bitcode, &self.folder)
+            .map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS)
+    }
 }
 
 impl NativeCommand {
@@ -104,7 +128,12 @@ impl NativeCommand {
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         // The analysis the last build of the project left is the one this compile starts from, as `sharp build` does.
         let mut server = match server {
-            Some(server) => server,
+            Some(kept) if self.fresh => {
+                kept.leak();
+                project_server(&configuration, &orchestrator)?
+            }
+            Some(kept) => kept,
+            None if self.fresh => project_server(&configuration, &orchestrator)?,
             None => restored_server(&configuration, &orchestrator, None)?.0,
         };
         compile_library(server.database_mut(), self.tests, self.host.is_some());
@@ -211,7 +240,7 @@ impl NativeCommand {
                     let children = tables.plain_children();
                     let interfaces = tables.plain_interfaces();
                     let made = tables.plain_made();
-                    break (tables.program(functions), plain, children, interfaces, made);
+                    break (tables.program(functions, plain.is_empty()), plain, children, interfaces, made);
                 }
                 if found.len() > SPECIALIZATIONS {
                     return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
@@ -299,14 +328,20 @@ impl NativeCommand {
         };
         let object = self.executable.with_extension("o");
         let written = if mago_native::web::serves(&program) {
-            mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &object)
+            mago_native::llvm::write_web_object(
+                &program,
+                &serde_json::to_vec(&configuration.server)?,
+                &self.runtime,
+                &object,
+            )
         } else {
-            mago_native::llvm::write_object(&program, &object)
+            mago_native::llvm::write_object(&program, &self.runtime, &object)
         };
         // The program exits or becomes another next, so the analysis is not freed piece by piece.
         server.leak();
-        let linked = written
-            .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));
+        let linked = written.and_then(|ending| {
+            mago_native::link::link(&object, &self.runtime, ending, &libraries, &system, &self.executable)
+        });
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }
@@ -320,9 +355,17 @@ fn bin_platform() -> &'static str {
     }
 }
 
+/// The file a web app starts in.
+pub(crate) const WEB_PROGRAM: &str = "app/Web.sharp";
+
 /// Whether the project at `root` is a console app: it has `app/Commands.sharp` and no `app/Web.sharp`.
 pub(crate) fn is_console_project(root: &Path) -> bool {
-    root.join("app/Commands.sharp").is_file() && !root.join("app/Web.sharp").is_file()
+    root.join("app/Commands.sharp").is_file() && !root.join(WEB_PROGRAM).is_file()
+}
+
+/// Whether the project at `root` is a web app: it has `app/Web.sharp`.
+pub(crate) fn is_web_project(root: &Path) -> bool {
+    root.join(WEB_PROGRAM).is_file()
 }
 
 /// The project's one executable for this machine, `bin/<platform>/<name>` in the project's folder, named after the project.
@@ -348,7 +391,8 @@ pub(crate) fn write_project_executable(
     let executable = project_executable(root);
     let publishing = configuration.publishing;
     let with_packages = configuration.source.includes.first().is_some_and(|vendor| root.join(vendor).is_dir());
-    let code = compile_into(install, root, &executable, "app/Commands.sharp", server, configuration, color_choice)?;
+    let file = if is_web_project(root) { WEB_PROGRAM } else { "app/Commands.sharp" };
+    let code = compile_into(install, root, &executable, file, server, configuration, color_choice)?;
     if code != ExitCode::SUCCESS {
         return Ok(code);
     }
@@ -446,7 +490,7 @@ pub(crate) fn compile_into(
     configuration: Configuration,
     color_choice: ColorChoice,
 ) -> Result<ExitCode, Error> {
-    let (runtime, system) = install.native();
+    let (runtime, system) = install.native(file == WEB_PROGRAM);
     for held in [&runtime, &system] {
         if !held.exists() {
             eprintln!("error: {} is missing, so this install can't build a program.", held.display());
@@ -471,6 +515,7 @@ pub(crate) fn compile_into(
         tests: false,
         host: None,
         answers_php: true,
+        fresh: file == WEB_PROGRAM,
     };
 
     compile.execute_from(server, configuration, color_choice)

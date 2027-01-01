@@ -15,6 +15,8 @@ use crate::mixed::Mixed;
 use crate::mixed::borrowed;
 use crate::names;
 use crate::names::Words;
+use crate::number::numeric_prefix;
+use crate::number::skip_whitespace;
 use crate::value::Slot;
 use crate::value::Text;
 
@@ -42,6 +44,83 @@ fn refuse(value: &Mixed) {
     assert!(names::raise(b"error", &message), "{message}");
 }
 
+/// Throws PHP's `TypeError` for an offset a string takes none of, which names an object by its class.
+fn refuse_offset(at: &Mixed) {
+    let held = match at {
+        Mixed::Object(_) => String::from_utf8_lossy(&names::class_of(at, b"")).into_owned(),
+        _ => names::type_name(at),
+    };
+    let message = format!("Cannot access offset of type {held} on string");
+    assert!(names::raise(b"typeerror", &message), "{message}");
+}
+
+/// The `int` a text starts with as a string's offset, and whether more than whitespace follows it.
+fn whole_offset(offset: &[u8]) -> Option<(i64, bool)> {
+    let (number, float) = numeric_prefix(offset)?;
+    let index = number.parse().ok().filter(|_| !float)?;
+    let end = number.as_ptr() as usize - offset.as_ptr() as usize + number.len();
+
+    Some((index, !skip_whitespace(&offset[end..]).is_empty()))
+}
+
+/// PHP's `isset($text[$at])` of a string.
+#[must_use]
+pub fn has_byte(text: &[u8], at: &Mixed) -> bool {
+    let index = match at {
+        Mixed::Int(index) => Some(*index),
+        Mixed::Null => Some(0),
+        Mixed::Bool(index) => Some(i64::from(*index)),
+        // `as` cuts the fraction, as PHP's cast does.
+        Mixed::Float(index) => Some(*index as i64),
+        Mixed::String(offset) => whole_offset(offset).and_then(|(index, trailing)| (!trailing).then_some(index)),
+        _ => None,
+    };
+
+    index.is_some_and(|index| string_offset(text.len(), index).is_some())
+}
+
+/// PHP's `$text[$at]` of a string, which is the byte there as a string.
+///
+/// # Panics
+///
+/// Where the offset is none a string takes and the program holds no `TypeError` to throw.
+#[must_use]
+pub fn byte_at(text: &[u8], at: &Mixed) -> Mixed {
+    let refused = || {
+        refuse_offset(at);
+
+        Mixed::Null
+    };
+    let index = match at {
+        Mixed::Int(index) => *index,
+        Mixed::String(offset) => {
+            let Some((index, trailing)) = whole_offset(offset) else { return refused() };
+            if trailing {
+                names::warn(&format!("Illegal string offset \"{}\"", String::from_utf8_lossy(offset)));
+            }
+
+            index
+        }
+        Mixed::Null | Mixed::Bool(_) | Mixed::Float(_) => {
+            names::warn("String offset cast occurred");
+
+            match at {
+                Mixed::Bool(index) => i64::from(*index),
+                // `as` cuts the fraction, as PHP's cast does.
+                Mixed::Float(index) => *index as i64,
+                _ => 0,
+            }
+        }
+        _ => return refused(),
+    };
+    let byte = string_offset(text.len(), index).map(|place| vec![text[place]]);
+    if byte.is_none() {
+        names::warn(&format!("Uninitialized string offset {index}"));
+    }
+
+    Mixed::String(Text::new(byte.unwrap_or_default()))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_offset_get(value: &Slot, key_slot: &Slot) -> Words {
     let (held, at) = (borrowed(value), borrowed(key_slot));
@@ -49,19 +128,7 @@ pub extern "C" fn sharp_offset_get(value: &Slot, key_slot: &Slot) -> Words {
         Mixed::Array(array) => array.get(&key(&at)).unwrap_or(Mixed::Null),
         Mixed::Null => Mixed::Null,
         object @ Mixed::Object(_) => call(object, b"offsetGet", &[&at]),
-        Mixed::String(text) => match *at {
-            Mixed::Int(index) => match string_offset(text.len(), index) {
-                Some(place) => Mixed::String(Text::new(vec![text[place]])),
-                None => {
-                    names::warn(&format!("Uninitialized string offset {index}"));
-                    Mixed::String(Text::new(Vec::new()))
-                }
-            },
-            _ => {
-                refuse(&held);
-                Mixed::Null
-            }
-        },
+        Mixed::String(text) => byte_at(text, &at),
         other => {
             refuse(other);
             Mixed::Null
@@ -81,6 +148,7 @@ pub extern "C" fn sharp_offset_isset(value: &Slot, key_slot: &Slot) -> bool {
             array_object::array_of(object).is_some_and(|array| array.is_set(&key(&at)))
         }
         object @ Mixed::Object(_) => call(object, b"offsetExists", &[&at]).to_bool(),
+        Mixed::String(text) => has_byte(text, &at),
         _ => false,
     }
 }
@@ -164,8 +232,7 @@ pub fn set(held: &mut Mixed, at: &Mixed, value: &Mixed) {
         Mixed::Object(_) => drop(call(held, b"offsetSet", &[at, value])),
         Mixed::String(text) => {
             let Mixed::Int(index) = *at else {
-                let message = format!("Cannot access offset of type {} on string", names::type_name(at));
-                assert!(names::raise(b"error", &message), "{message}");
+                refuse_offset(at);
 
                 return;
             };

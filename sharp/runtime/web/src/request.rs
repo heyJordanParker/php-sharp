@@ -2,14 +2,18 @@
 //!
 //! Each call here runs while [`crate::Program`] answers the request, which outlives them all.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::ptr::NonNull;
 use std::time::SystemTime;
 
 use sharp_runtime::console;
+use sharp_runtime::mixed::Mixed;
 use sharp_runtime::routing;
 use sharp_runtime::upload;
+use sharp_runtime::value::Key;
+use sharp_runtime::value::Keyed;
 use sharp_runtime::value::Text;
 use sharp_server::Request;
 
@@ -130,32 +134,31 @@ pub extern "C" fn sharp_request_url() -> Text {
     text(|request| [request.scheme.to_bytes(), b"://", request.host, request.uri].concat())
 }
 
-/// Each header as `name:value` and a line break, with a lower-case name that comes once: the fields of one name are
-/// joined by ", ", and the Cookie fields by "; " (RFC 9113 section 8.2.3).
+/// Each header by its name in lower case, which comes once: the fields of one name are joined by ", ", and the Cookie
+/// fields by "; " (RFC 9113 section 8.2.3).
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_request_headers() -> Text {
-    text(|request| {
-        let mut lines = Vec::new();
+pub extern "C" fn sharp_request_headers() -> Keyed {
+    let mut headers = Keyed::new(true);
+    read(|request| {
         for (index, field) in request.fields.iter().enumerate() {
             let name = field.name.bytes();
-            let same = |other: &sharp_server::Field| other.name.bytes().eq_ignore_ascii_case(name);
-            if request.fields[..index].iter().any(same) {
+            let same = |other: &&sharp_server::Field| other.name.bytes().eq_ignore_ascii_case(name);
+            if request.fields[..index].iter().any(|other| same(&other)) {
                 continue;
             }
-            lines.extend(name.iter().map(u8::to_ascii_lowercase));
-            lines.push(b':');
+            let mut value = Cow::Borrowed(field.value.bytes());
             let between: &[u8] = if name.eq_ignore_ascii_case(b"cookie") { b"; " } else { b", " };
-            for (at, other) in request.fields[index..].iter().filter(|other| same(other)).enumerate() {
-                if at > 0 {
-                    lines.extend_from_slice(between);
-                }
-                lines.extend_from_slice(other.value.bytes());
+            for other in request.fields[index + 1..].iter().filter(same) {
+                let value = value.to_mut();
+                value.extend_from_slice(between);
+                value.extend_from_slice(other.value.bytes());
             }
-            lines.push(b'\n');
+            let name = Text::new(name.to_ascii_lowercase());
+            headers.put(Key::Text(name), Mixed::String(Text::new(value.into_owned())).into_slot());
         }
+    });
 
-        lines
-    })
+    headers
 }
 
 #[unsafe(no_mangle)]
@@ -184,8 +187,10 @@ pub extern "C" fn sharp_request_host() -> Text {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_response_status(code: i64) {
+pub extern "C" fn sharp_response_status(code: i64) -> bool {
     HEAD.with_borrow_mut(|head| head.status = code);
+
+    true
 }
 
 /// Adds a header. A `content-type` takes the place of the one before it, and a `location` makes a status that is no
@@ -198,7 +203,7 @@ pub extern "C" fn sharp_response_status(code: i64) {
 pub unsafe extern "C" fn sharp_response_header(
     name: std::mem::ManuallyDrop<Text>,
     value: std::mem::ManuallyDrop<Text>,
-) {
+) -> bool {
     HEAD.with_borrow_mut(|head| {
         if name.eq_ignore_ascii_case(b"content-type") {
             let mut kept = Vec::new();
@@ -216,29 +221,37 @@ pub unsafe extern "C" fn sharp_response_header(
             head.headers.extend_from_slice(part);
         }
     });
+
+    true
 }
 
 /// # Safety
 ///
 /// `data` is a `string` compiled code holds during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_response_bytes(data: std::mem::ManuallyDrop<Text>) {
+pub unsafe extern "C" fn sharp_response_bytes(data: std::mem::ManuallyDrop<Text>) -> bool {
     console::write(|output| std::io::Write::write_all(output, &data));
+
+    true
 }
 
 /// Sends what the response holds so far, and the head with the first of it.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_response_flush() {
+pub extern "C" fn sharp_response_flush() -> bool {
     send(sharp_server::flush);
+
+    true
 }
 
 /// Ends the response, whose request runs on, as PHP's `fastcgi_finish_request` does.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_response_finish() {
+pub extern "C" fn sharp_response_finish() -> bool {
     send(|status, headers, body| {
         sharp_server::finish(status, headers, body);
         false
     });
+
+    true
 }
 
 fn send(send: impl FnOnce(i32, &[u8], &[u8]) -> bool) {

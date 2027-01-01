@@ -8,6 +8,7 @@ use addr2line::gimli;
 use addr2line::gimli::Endianity;
 use inkwell::AddressSpace;
 use inkwell::attributes::AttributeLoc;
+use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::debug_info::AsDIScope;
 use inkwell::debug_info::DICompileUnit;
@@ -29,6 +30,7 @@ use object::Object;
 use object::ObjectSection;
 use object::ObjectSymbol;
 
+use super::Failure;
 use crate::mir;
 
 /// The global `main` hands to the runtime, which holds the table once the code is written.
@@ -365,7 +367,19 @@ pub(super) fn shown(function: &mir::Function) -> &[u8] {
     shown.unwrap_or(&function.name)
 }
 
-/// The global `main` loads the table from.
-pub(super) fn table<'context>(module: &Module<'context>) -> Option<GlobalValue<'context>> {
-    module.get_global(TABLE)
+/// Hands the table to the runtime, which reads the calls the program is in from it.
+pub(super) fn hand<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    builder: &Builder<'context>,
+    main: FunctionValue<'context>,
+) -> Result<(), Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let table = module.get_global(TABLE).ok_or(Failure::new("the module holds no place for its trace table"))?;
+    let table = builder.build_load(pointer, table.as_pointer_value(), "")?;
+    let takes = context.void_type().fn_type(&[pointer.into(), pointer.into()], false);
+    let handed = module.add_function("sharp_trace_table", takes, None);
+    builder.build_call(handed, &[table.into(), main.as_global_value().as_pointer_value().into()], "")?;
+
+    Ok(())
 }

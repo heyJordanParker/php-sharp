@@ -37,10 +37,11 @@ pub extern "C" fn sharp_console_begin_line() {
     LINE.set(Some(std::io::stdout().lock()));
 }
 
-/// Writes a newline, and sends the line on.
+/// Writes a newline where the line `breaks`, and sends it on.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_console_end_line() {
-    log(|output| output.write_all(b"\n").and_then(|()| output.flush()));
+pub extern "C" fn sharp_console_end_line(breaks: bool) {
+    let end: &[u8] = if breaks { b"\n" } else { b"" };
+    log(|output| output.write_all(end).and_then(|()| output.flush()));
     LINE.take();
 }
 

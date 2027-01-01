@@ -50,6 +50,7 @@ use mago_codex::metadata::r#extern::extern_namespace_classes;
 use mago_codex::metadata::flags::MetadataFlags;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::scanner::scan_program;
+use mago_codex::signature_builder::build_file_signature;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::get_int;
 use mago_codex::ttype::union::TUnion;
@@ -463,6 +464,7 @@ fn scan_package<'database, 'arena>(
             let names = NameResolver::new(arena).resolve(program);
             assert_compiles(file, program, &names);
             metadata.extend(scan_program(arena, file, program, &names, settings().version));
+            metadata.set_file_signature(file.id, build_file_signature(program, &names));
 
             (file, program, names)
         })
@@ -7530,7 +7532,7 @@ fn a_call_of_a_case_s_name_never_runs_the_name_as_a_function() {
         refusals(("src/App/Shop.sharp", sharp), &[INTERACTION, POPUP_INTERACTION, level]),
         [
             "5:73 ambiguous-object-method-access `audience.name()` calls a method on `Interaction` but a function in a property on `App.Level`, so PHP# cannot tell how to call it. | Narrow `audience` to one class first, as in `if (audience is Interaction interaction)`.",
-            "7:54 non-existent-method Method `App.Level.name` does not exist. | Ensure the method `App.Level.name` is defined.",
+            "7:54 non-existent-method Method `App.Level.name` does not exist. | `App.Level` has `cases`.",
         ]
     );
 }
@@ -12649,7 +12651,7 @@ fn a_collection_property_read_through_a_union_with_a_scalar_is_the_declared_coll
         [
             "7:16 invalid-property-access Attempting to access a property on a non-object type (`int`). | Cannot access property here | This expression has type `int`",
             "7:9 possible-method-access-on-null Attempting to call a method on `null`. | This expression can be `null` | Use the nullsafe operator (`?.`) if `null` is an expected value.",
-            "7:26 invalid-argument Invalid argument type for argument #1 of `Set<string>.add`: expected `string`, but found `int`. | This has type `int` | Arguments to this method are incorrect | The provided type `int` is not compatible with the expected type `string`. | Change the argument value to match `string`, or update the parameter's type declaration.",
+            "7:26 invalid-argument Invalid argument type for argument #1 of `Set<string>.add`: expected `string`, but found `int`. | This has type `int` | Arguments to this method are incorrect | Declared here. | The provided type `int` is not compatible with the expected type `string`. | Change the argument value to match `string`, or update the parameter's type declaration.",
             "8:16 invalid-property-access Attempting to access a property on a non-object type (`int`). | Cannot access property here | This expression has type `int`",
             "8:9 possible-method-access-on-null Attempting to call a method on `null`. | This expression can be `null` | Use the nullsafe operator (`?.`) if `null` is an expected value.",
             "8:22 non-existent-method Method `get` does not exist on `Set<string>`. | This method selection is invalid | This expression has type `Set<string>` | A `Set<string>` has the methods `add`, `any`, `clear`, `contains`, `count`, `filter`, `first`, `firstOrNull`, `intersect`, `isEmpty`, `isNotEmpty`, `isSubsetOf`, `map`, `remove`, `sortedBy`, `subtract`, `sumOf`, `toList`, `union`.",
@@ -21787,7 +21789,7 @@ fn uses_none_warns_on_a_method_and_is_refused_beside_another_effect() {
                 format!("7:22 invalid-effect {beside}"),
                 format!("9:45 invalid-effect {beside}"),
                 format!("11:38 invalid-effect {beside}"),
-                "11:44 invalid-effect `Htp` is not an effect: `uses` takes Cache, Clock, Console, Database, Dns, Environment, Files, Http, HttpResponseFeature, Locks, Logger, Mail, PhpGlobals, PostgresDatabase, Process, Random, RateLimits, SecurityStamps, TenantStore, Events or a class declared `effect abstract class`. | Written here. | An effect is a class declared `effect abstract class`, as the standard library's `Clock` is, or `Events`, the effect of `emit`.".to_owned(),
+                "11:44 invalid-effect `Htp` is not an effect: `uses` takes ActivitySource, Cache, Clock, Console, Database, Dns, Environment, Files, Http, HttpResponseFeature, Locks, Logger, Mail, PhpGlobals, PostgresDatabase, Process, Random, RateLimits, SecurityStamps, TenantStore, Events or a class declared `effect abstract class`. | Written here. | An effect is a class declared `effect abstract class`, as the standard library's `Clock` is, or `Events`, the effect of `emit`.".to_owned(),
             ],
             Vec::<String>::new(),
         )
@@ -28254,35 +28256,6 @@ fn a_nested_list_entry_outside_its_parent_s_list_is_refused() {
     );
 }
 
-/// Spec section 23: a test file's imports are no edges of the namespace graph. So `tests/A/ThingTest.sharp`, which
-/// declares `App.A` to test it, imports `App.B.User` while `App.B` imports `App.A`, and neither file is refused. The
-/// same import in a production file of `App.A` still closes the cycle.
-#[test]
-fn a_test_file_s_imports_close_no_import_cycle() {
-    let account = ("app/A/Account.sharp", "namespace App.A;\n\npublic class Account\n{\n}\n");
-    let user = (
-        "app/B/User.sharp",
-        "namespace App.B;\n\nimport App.A.Account;\n\npublic class User\n{\n    public static int of(Account account) => 1;\n}\n",
-    );
-    let thing_test = (
-        "tests/A/ThingTest.sharp",
-        "namespace App.A;\n\nimport App.B.User;\n\npublic class ThingTest\n{\n    public int testIt() => User.of(new Account());\n}\n",
-    );
-    assert_eq!(compile_errors(thing_test, &[account, user]), Vec::<String>::new());
-    assert_eq!(compile_errors(user, &[account, thing_test]), Vec::<String>::new());
-
-    let thing = (
-        "app/A/Thing.sharp",
-        "namespace App.A;\n\nimport App.B.User;\n\npublic class Thing\n{\n    public int run() => User.of(new Account());\n}\n",
-    );
-    assert_eq!(
-        compile_errors(user, &[account, thing]),
-        [
-            "`App.B` and `App.A` import each other (Thing.sharp imports User). Move the code, or declare an interface in one namespace that the other implements."
-        ]
-    );
-}
-
 /// Spec section 32: a module's `imports` line limits its namespaces' production files, so a test file that declares
 /// `App.Shared.Entitlements` imports `Tests.Lib.TenantTestCase`, which the namespace's list leaves out.
 #[test]
@@ -28514,7 +28487,7 @@ fn a_readonly_value_calls_no_plain_php_method() {
             "7:15 missing-readonly-marker render cannot call order.save: order is readonly. | save is a plain PHP method of Model, which PHP# does not check.",
             "8:15 missing-readonly-marker render cannot call order.touch: order is readonly. | touch is a plain PHP method of Model, which PHP# does not check.",
             "9:15 missing-readonly-marker render cannot call order.publish: order is readonly. | publish is a plain PHP method of Model, which PHP# does not check.",
-            "9:15 non-existent-method Method `Order.publish` does not exist. | This method selection is invalid | This expression has type `Order` | Ensure the method `Order.publish` is defined.",
+            "9:15 non-existent-method Method `Order.publish` does not exist. | This method selection is invalid | This expression has type `Order` | `Order` has `parse`, `save` and `touch`.",
         ]
     );
 }
@@ -29128,7 +29101,7 @@ fn an_internal_move_of_a_case_reaches_the_namespace_its_machine_is_declared_in()
     assert_eq!(
         refusals(outside, &[lamp]),
         [
-            "7:38 internal-access `Off.turnOn` is internal to `App`, and `Web` is outside it. | Make `Off` `public` where it is the API, or move this code under `App`."
+            "7:38 internal-access `Off.turnOn` is internal to `App`, and `Web` is outside it. | Make `Off.turnOn` `public` where it is the API, or move this code under `App`."
         ]
     );
 }
@@ -30335,4 +30308,271 @@ fn a_case_pattern_s_bindings_on_the_right_of_or_are_no_redundant_test() {
     let coin = "namespace App;\n\npublic enum Coin\n{\n    case Gold(int grams, string mint);\n    case Copper;\n\n    public static bool heavy(bool known, Coin a) =>\n        known || a is Coin.Gold(int grams, string mint) && grams > 0;\n}\n";
 
     assert_eq!(issues(("app/Coin.sharp", coin), &[]), Vec::<String>::new());
+}
+
+/// A local that a test narrows and both branches write keeps its type, where the second branch may leave it as it was.
+#[test]
+fn a_bool_that_each_branch_of_its_own_test_writes_stays_a_bool() {
+    let reader = "namespace App;\n\npublic class Reader\n{\n    public int quotes(List<string> signs, string quote)\n    {\n        let isQuoted = false;\n        let quotes = 0;\n        for (const sign of signs) {\n            if (isQuoted) {\n                isQuoted = false;\n            } else if (sign == quote) {\n                isQuoted = true;\n                quotes++;\n            }\n        }\n\n        return isQuoted ? -1 : quotes;\n    }\n}\n";
+
+    assert_eq!(issues(("app/Reader.sharp", reader), &[]), Vec::<String>::new());
+}
+
+/// The errors of code that stands twice in a project of `files`, as [`project_errors`] gives them. A file under `tests/`
+/// is in a test folder and one under `library/` is an installed package's, so neither is read.
+fn repeated(files: &[(&'static str, &'static str)]) -> Vec<String> {
+    let mut read: Vec<&str> = files
+        .iter()
+        .map(|file| file.0)
+        .filter(|name| !name.starts_with("tests/") && !name.starts_with("library/"))
+        .collect();
+    read.sort_unstable();
+    let read: Vec<FileId> = read.iter().map(|name| FileId::new(name.as_bytes())).collect();
+
+    project_errors(
+        files,
+        |codebase, _| {
+            let methods: Vec<_> = read
+                .iter()
+                .filter_map(|file| Some((*file, codebase.get_file_signature(file)?.method_codes())))
+                .collect();
+            let methods = methods.iter().flat_map(|(file, entries)| entries.iter().map(move |entry| (*file, entry)));
+
+            mago_analyzer::repeated_code(codebase, methods)
+        },
+        |issue| format!("{} | {}", issue.message, issue.help.as_deref().unwrap_or_default()),
+    )
+}
+
+/// The file `name` of the namespace `App.Shop` holding `declarations`.
+fn shop(name: &'static str, declarations: &str) -> (&'static str, &'static str) {
+    (name, Box::leak(format!("namespace App.Shop;\n\n{declarations}").into_boxed_str()))
+}
+
+/// The class `name` whose one method `head` holds `lines`, each on a line of its own.
+fn method_of(name: &str, head: &str, lines: &[String]) -> String {
+    let body = lines.join("\n        ");
+
+    format!("public class {name}\n{{\n    public {head}\n    {{\n        {body}\n    }}\n}}\n")
+}
+
+/// Sixteen statements of six tokens each.
+fn sums() -> Vec<String> {
+    (1..=16).map(|number| format!("total = total + {number};")).collect()
+}
+
+/// A class `name` whose method runs `first`, then `shared`, then `last`.
+fn run_of(name: &str, first: &str, shared: &[String], last: &str) -> String {
+    let mut lines = vec![first.to_string()];
+    lines.extend_from_slice(shared);
+    lines.push(last.to_string());
+
+    method_of(name, "int total(int seed)", &lines)
+}
+
+#[test]
+fn a_method_with_another_ones_code_is_refused_whatever_its_parameters_are_named() {
+    let context = shop(
+        "src/App/Shop/Records.sharp",
+        "public class Records\n{\n    private string columnOf(string property) => property.trim().lowercase() + property.uppercase();\n}\n",
+    );
+    let schema = shop(
+        "src/App/Shop/Schema.sharp",
+        "public class Schema\n{\n    public string columnName(string field)\n        => field.trim().lowercase() + field.uppercase(); // a note\n}\n",
+    );
+
+    assert_eq!(
+        repeated(&[schema, context]),
+        [
+            "src/App/Shop/Schema.sharp 5:19 `Schema.columnName` has the same code as `Records.columnOf`. | Keep one of them, and call it from both places. `Records.columnOf` is private, so declare it `internal`, or move it to a class that both use."
+        ]
+    );
+}
+
+/// The methods refused in a project whose two classes each hold one method, `head` with `one` and `head` with `other`.
+fn refused(head: &str, one: &str, other: &str) -> usize {
+    let class = |name: &str, body: &str| format!("public class {name}\n{{\n    public {head}{body}\n}}\n");
+    let files = [
+        shop("src/App/Shop/First.sharp", &class("First", one)),
+        shop("src/App/Shop/Second.sharp", &class("Second", other)),
+    ];
+
+    repeated(&files).len()
+}
+
+#[test]
+fn a_body_of_one_statement_is_one_code_with_the_expression_body_of_it() {
+    let head = "string of(string text)";
+    let expression = " => text.trim().lowercase() + text.uppercase();";
+    let block = " { return text.trim().lowercase() + text.uppercase(); }";
+    assert_eq!(refused(head, expression, block), 1);
+
+    let head = "void add(List<string> lines, string text)";
+    let expression = " => lines.add(text.trim().lowercase() + text.uppercase());";
+    let block = " { lines.add(text.trim().lowercase() + text.uppercase()); }";
+    assert_eq!(refused(head, expression, block), 1);
+
+    let head = "List<string> of(List<string> lines)";
+    let expression = " => lines.map((string line) => line.trim().lowercase() + line.uppercase());";
+    let block = " => lines.map((string line) => { return line.trim().lowercase() + line.uppercase(); });";
+    assert_eq!(refused(head, expression, block), 1);
+}
+
+#[test]
+fn operands_written_in_the_other_order_are_one_code() {
+    let ints = "bool of(int count, int limit, int other)";
+    let holds = |condition: &str| format!(" => {condition};");
+    let pairs = [
+        ("count == limit && limit != other", "limit != other && count == limit"),
+        ("count == limit || limit != other", "other != limit || limit == count"),
+        ("count > limit && limit >= other", "limit < count && other <= limit"),
+        ("count + 1 == limit * other", "other * limit == 1 + count"),
+    ];
+    for (one, other) in pairs {
+        assert_eq!(refused(ints, &holds(one), &holds(other)), 1, "{one}");
+    }
+}
+
+/// Each pair does another thing in the other order: a `+` joins two strings, and a call may act or throw.
+#[test]
+fn operands_whose_order_matters_are_two_codes() {
+    let head = "string of(string first, string last, string between)";
+    assert_eq!(refused(head, " => first + between + last;", " => last + between + first;"), 0);
+
+    let head = "bool of(List<int> counts, List<int> limits)";
+    let one = " => counts.isEmpty() || limits.count() > counts.count();";
+    let other = " => limits.count() > counts.count() || counts.isEmpty();";
+    assert_eq!(refused(head, one, other), 0);
+}
+
+#[test]
+fn two_migrations_that_create_the_same_table_are_not_refused() {
+    let base = (
+        "library/Sharp/Data/Migration.sharp",
+        "namespace Sharp.Data;\n\npublic abstract class Migration\n{\n    public abstract int up(int seed);\n}\n",
+    );
+    let lines = format!("int total = seed;\n        {}\n        return total;", sums().join("\n        "));
+    let migration = |name: &'static str, class: &str| {
+        let source = format!(
+            "import Sharp.Data.Migration;\n\npublic class {class} : Migration\n{{\n    public override int up(int seed)\n    {{\n        {lines}\n    }}\n\n    private string columnOf(string property) => property.trim().lowercase() + property.uppercase();\n}}\n"
+        );
+
+        shop(name, &source)
+    };
+    let first = migration("src/App/Shop/CreateBooks.sharp", "CreateBooks");
+    let second = migration("src/App/Shop/CreateAuthors.sharp", "CreateAuthors");
+
+    assert_eq!(repeated(&[base, first, second]), Vec::<String>::new());
+}
+
+#[test]
+fn a_method_that_differs_or_has_to_be_there_is_not_refused() {
+    let code = "(string text) => text.trim().lowercase() + text.uppercase();";
+    let other_type = shop(
+        "src/App/Shop/Other.sharp",
+        "public class Other\n{\n    public string of(string? text) => text.trim().lowercase() + text.uppercase();\n}\n",
+    );
+    let first = shop(
+        "src/App/Shop/First.sharp",
+        Box::leak(format!("public class First\n{{\n    public string of{code}\n}}\n").into_boxed_str()),
+    );
+    // Each reads its own member.
+    let clock = shop(
+        "src/App/Shop/Clock.sharp",
+        "public class Clock\n{\n    private int now = 0;\n\n    public void advance(int seconds) { this.now = this.now + seconds + seconds; }\n}\n",
+    );
+    let limits = shop(
+        "src/App/Shop/Limits.sharp",
+        "public class Limits\n{\n    private int now = 0;\n\n    public void advance(int seconds) { this.now = this.now + seconds + seconds; }\n}\n",
+    );
+    let feed = shop("src/App/Shop/Feed.sharp", "public interface Feed\n{\n    string of(string text);\n}\n");
+    let http = shop(
+        "src/App/Shop/Http.sharp",
+        Box::leak(format!("public class Http : Feed\n{{\n    public string of{code}\n}}\n").into_boxed_str()),
+    );
+    let short = shop(
+        "src/App/Shop/Short.sharp",
+        "public class Short\n{\n    public string one(string text) => text.trim();\n\n    public string two(string text) => text.trim();\n}\n",
+    );
+    let test = shop(
+        "tests/Shop/FirstTest.sharp",
+        Box::leak(format!("public class FirstTest\n{{\n    public string of{code}\n}}\n").into_boxed_str()),
+    );
+    let package = shop(
+        "library/Copy.sharp",
+        Box::leak(format!("public class Copy\n{{\n    public string of{code}\n}}\n").into_boxed_str()),
+    );
+
+    assert_eq!(repeated(&[first, other_type, clock, limits, feed, http, short, test, package]), Vec::<String>::new());
+}
+
+// A constructor initializes its own class, and a member of an extension block reads the block's receiver.
+#[test]
+fn two_constructors_or_two_receivers_are_not_one_code() {
+    let built = |name: &str| {
+        let head = format!("public {name}(string message, int code, string more)");
+
+        format!("public class {name} : Exception\n{{\n    {head} : super(message + more + message, code) {{}}\n}}\n")
+    };
+    let extended = |name: &str, receiver: &str| {
+        let member = "public bool long() => text.trim().lowercase() != text.uppercase();";
+        let block = format!("extension({receiver} text) {{ {member} }}");
+
+        format!("public static class {name}\n{{\n    {block}\n}}\n")
+    };
+    let files = [
+        shop("src/App/Shop/Closed.sharp", &built("Closed")),
+        shop("src/App/Shop/Full.sharp", &built("Full")),
+        shop("src/App/Shop/Names.sharp", &extended("Names", "string")),
+        shop("src/App/Shop/Codes.sharp", &extended("Codes", "string?")),
+    ];
+
+    assert_eq!(repeated(&files), Vec::<String>::new());
+}
+
+#[test]
+fn a_block_of_a_hundred_tokens_that_another_method_holds_is_refused_once() {
+    // Sixteen statements of six tokens, and one of four.
+    let mut shared = sums();
+    shared.push("total += 7;".to_string());
+    let orders = shop("src/App/Shop/Orders.sharp", &run_of("Orders", "int total = seed;", &shared, "return total;"));
+    let refunds =
+        shop("src/App/Shop/Refunds.sharp", &run_of("Refunds", "int total = seed * 2;", &shared, "throw total;"));
+
+    assert_eq!(
+        repeated(&[orders, refunds]),
+        [
+            "src/App/Shop/Refunds.sharp 8:9 these 17 lines of `Refunds.total` also stand in `Orders.total`. | Move them into one method, and call it from both places."
+        ]
+    );
+}
+
+#[test]
+fn a_block_of_ninety_nine_tokens_or_under_ten_lines_is_not_refused() {
+    let mut shared = sums();
+    shared.push("total++;".to_string());
+    let orders = shop("src/App/Shop/Orders.sharp", &run_of("Orders", "int total = seed;", &shared, "return total;"));
+    let refunds =
+        shop("src/App/Shop/Refunds.sharp", &run_of("Refunds", "int total = seed * 2;", &shared, "throw total;"));
+    assert_eq!(repeated(&[orders, refunds]), Vec::<String>::new());
+
+    let lines: Vec<String> = sums().chunks(2).map(|pair| pair.join(" ")).collect();
+    let narrow = shop("src/App/Shop/Narrow.sharp", &run_of("Narrow", "int total = seed;", &lines, "return total;"));
+    let wide = shop("src/App/Shop/Wide.sharp", &run_of("Wide", "int total = seed * 2;", &lines, "throw total;"));
+    assert_eq!(repeated(&[narrow, wide]), Vec::<String>::new());
+}
+
+#[test]
+fn two_long_equal_methods_are_one_same_method_error() {
+    let mut shared = sums();
+    shared.extend(sums());
+    let orders = shop("src/App/Shop/Orders.sharp", &run_of("Orders", "int total = seed;", &shared, "return total;"));
+    let refunds = shop("src/App/Shop/Refunds.sharp", &run_of("Refunds", "int total = seed;", &shared, "return total;"));
+
+    assert_eq!(
+        repeated(&[orders, refunds]),
+        [
+            "src/App/Shop/Refunds.sharp 5:16 `Refunds.total` has the same code as `Orders.total`. | Keep one of them, and call it from both places."
+        ]
+    );
 }

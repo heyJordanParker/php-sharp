@@ -65,6 +65,8 @@ pub use crate::resolver::extension::collection_member;
 /// The engine's bridge lowers a collection's members as the analyzer resolves them, so both know them by this rule.
 pub use crate::resolver::extension::collection_member_kind;
 pub use crate::resolver::extension::is_collection_member;
+/// The orchestrator reports each import cycle of the project from its whole import graph, which no file's analysis holds.
+pub use crate::statement::module::import_cycle_issues;
 
 mod analyzable;
 mod assertion;
@@ -85,6 +87,7 @@ mod invocation;
 mod readonly;
 mod readonly_types;
 mod reconciler;
+mod repeated_code;
 mod resolver;
 mod sdk_names;
 mod shared_state;
@@ -92,6 +95,7 @@ mod statement;
 mod utils;
 mod visibility;
 
+pub use crate::repeated_code::repeated_code;
 pub use crate::statement::class_like::unused_members::UseFindings;
 pub use crate::statement::class_like::unused_members::too_wide_members;
 pub use crate::statement::class_like::unused_members::types_only_their_namespace_uses;

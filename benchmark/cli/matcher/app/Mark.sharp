@@ -1,0 +1,12 @@
+namespace App;
+
+internal enum Mark : string
+{
+    case Dot = ".";
+    case Star = "*";
+    case Plus = "+";
+    case Question = "?";
+    case Open = "[";
+    case Close = "]";
+    case Not = "^";
+}

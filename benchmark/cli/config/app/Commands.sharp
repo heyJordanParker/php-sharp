@@ -1,0 +1,57 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string source(int sections)
+    {
+        let text = "# settings\n";
+        for (let section = 0; section < sections; section++) {
+            text += `\n[server.${section}]\n`;
+            for (let port = 0; port < 4; port++) {
+                text += `port_${port} = ${8000 + port * section}\n`;
+            }
+            text += `name = "server ${section}"\nactive = ${section % 3 == 0 ? "true" : "false"}\n`;
+            text += `hosts = ["a${section}.test", "b${section}.test", ${section}]\n`;
+        }
+
+        return text;
+    }
+
+    public ExitCode main()
+    {
+        let count = 0;
+        let length = 0;
+        const source = this.source(20000);
+        match (new Reader().read(source)) {
+            Result.Ok(List<Section> sections) => {
+                for (const section of sections) {
+                    for (const [key, setting] of section.settings) {
+                        count++;
+                        length += key.length() + setting.toString().length();
+                    }
+                }
+                this.console.writeLine(`${sections.count()} ${count} ${length}`);
+            },
+            Result.Err(Problem problem) => {
+                this.console.writeLine(problem.message);
+            },
+        }
+        match (new Reader().read(source + "[last]\nbroken = maybe\n")) {
+            Result.Ok(List<Section> sections) => {
+                this.console.writeLine("read");
+            },
+            Result.Err(Problem problem) => {
+                this.console.writeLine(problem.message);
+            },
+        }
+
+        return ExitCode.success;
+    }
+}

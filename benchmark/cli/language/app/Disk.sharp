@@ -1,0 +1,66 @@
+namespace App;
+
+import Sharp.IO.Files;
+
+internal class Disk
+{
+    public Disk(
+        private Files files,
+    ) {}
+
+    internal async int written()
+    {
+        const path = await this.files.temporaryFile();
+        let text = "";
+        for (let line = 0; line < 200000; line++) {
+            text += `${line},name ${line % 1000},${line * 31 % 977}\n`;
+        }
+        await this.files.write(path, text);
+        const size = await this.files.size(path) ?? 0;
+        await this.files.delete(path);
+
+        return size;
+    }
+
+    internal async int read()
+    {
+        const path = await this.files.temporaryFile();
+        let text = "";
+        for (let line = 0; line < 200000; line++) {
+            text += `${line},name ${line % 1000},${line * 31 % 977}\n`;
+        }
+        await this.files.write(path, text);
+        let sum = 0;
+        for (let turn = 0; turn < 5; turn++) {
+            for (const line of await this.files.readLines(path) ?? []) {
+                const fields = line.split(",");
+                sum += (Int.parse(fields[2]).ok() ?? 0) + fields[1].length();
+            }
+        }
+        await this.files.delete(path);
+
+        return sum;
+    }
+
+    internal async int lazily()
+    {
+        const path = await this.files.temporaryFile();
+        let text = "";
+        for (let line = 0; line < 200000; line++) {
+            text += `${line},name ${line % 1000},${line * 31 % 977}\n`;
+        }
+        await this.files.write(path, text);
+        let sum = 0;
+        for (let turn = 0; turn < 5; turn++) {
+            const lines = await this.files.readLinesLazily(path);
+            if (lines != null) {
+                for (const line of lines) {
+                    sum += line.length();
+                }
+            }
+        }
+        await this.files.delete(path);
+
+        return sum;
+    }
+}

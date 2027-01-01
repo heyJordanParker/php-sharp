@@ -5,6 +5,8 @@
 #include <arpa/inet.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#include <mach/mach_time.h>
+#include <libproc.h>
 #endif
 #include <limits.h>
 #include <dirent.h>
@@ -64,6 +66,9 @@ extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
 #include "sharp_build_id.h"
 #include "sharp_native.h"
 #include "sharp_version.h"
+
+/* The I/O thread's, which reads each borrowed database connection. */
+extern sharp_native_str sharp_servers_used(bool switch_on, bool running);
 
 zend_class_entry *sharp_exception_class(const char *name, size_t length, zend_class_entry *host)
 {
@@ -236,6 +241,7 @@ typedef struct {
 	HashTable building;
 	zend_stack effect_calls;
 	struct sharp_task *running_task;
+	zend_long activity;
 } sharp_fiber_scopes;
 
 ZEND_BEGIN_MODULE_GLOBALS(sharp)
@@ -269,8 +275,6 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	zval compile_command_report;
 	/* NULL, or why the request's compile command failed: how it ended and the last lines it wrote to stderr. */
 	zend_string *compile_command_failure;
-	/* The descriptor of the project's compile lock while the request holds it, else -1. See sharp_lock_compiles. */
-	int compile_lock;
 	zval arguments;
 	/* The types and argument lists first read from input this request, NULL until there is one. See sharp_types. */
 	HashTable *request_types;
@@ -2225,10 +2229,6 @@ static zend_string *sharp_command_failure(const char *root, const char *start_ca
 	return failure.s;
 }
 
-/* The file in a project's .sharp folder whose lock a request holds while it checks its file again and runs
- * sharp.compile_command, so the project compiles once at a time. mago compile keeps it. */
-#define SHARP_COMPILE_LOCK "compile.lock"
-
 /* Whether the wait of a request ended because the request did: it timed out, or FrankenPHP stops its worker. Either
  * interrupts a wait on Linux, where the timer and FrankenPHP's stop signal the thread. */
 static bool sharp_request_ending(void)
@@ -2236,68 +2236,46 @@ static bool sharp_request_ending(void)
 	return zend_atomic_bool_load_ex(&EG(timed_out));
 }
 
-static void sharp_unlock_compiles(void)
-{
-	if (SHARP_G(compile_lock) >= 0) {
-		close(SHARP_G(compile_lock));
-		SHARP_G(compile_lock) = -1;
-	}
-}
+/* The folder, in a project's .sharp folder, that holds a file for each compile that runs now, which the compile keeps
+ * locked until it published what it wrote. mago keeps it. */
+#define SHARP_LIVE_RUNS "runs/live"
 
-/* Waits until the request holds the compile lock of the project whose root is the first root_length bytes of path, a
- * compile another request runs there first included, and keeps its descriptor in compile_lock. Returns false, holding
- * nothing, when the request ends while it waits, and the request then runs no compile. A lock that can't be taken, as
- * in a folder the request can't write, leaves the request to run the command, which reports the folder. */
-static bool sharp_lock_compiles(const char *path, size_t root_length)
-{
-	zend_string *lock = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_COMPILE_LOCK, (int) root_length, path);
-	int fd = open(ZSTR_VAL(lock), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-
-	zend_string_release(lock);
-	while (fd >= 0 && flock(fd, LOCK_EX) != 0) {
-		if (errno != EINTR || sharp_request_ending()) {
-			close(fd);
-			fd = -1;
-		}
-	}
-	SHARP_G(compile_lock) = fd;
-	if (sharp_request_ending()) {
-		sharp_unlock_compiles();
-		return false;
-	}
-	/* A compile another request ran while this one waited wrote a newer generation, which the request reads from now. */
-	sharp_forget_generation(path, root_length);
-
-	return true;
-}
-
-#define SHARP_WRITE_LOCK "write.lock"
-
-/* Waits while a compile of the project whose root is the first root_length bytes of path holds .sharp/write.lock, which
- * every mago compile holds while it writes the folder, then lets go of the generation the request reads, so the request
- * reads the one that compile published. Returns false, waiting for nothing, when no compile ever made the lock, the
- * request ends while it waits, or the process runs inside a compile, as mago and every process it starts do, since the
- * compile that holds the lock is its own. */
+/* Waits while a compile of the project whose root is the first root_length bytes of path runs, those that run as the
+ * wait starts, then lets go of the generation the request reads, so the request reads the one they published. Returns
+ * false when no compile ever ran there, the request ends while it waits, or the process runs inside a compile, as mago
+ * and every process it starts do, since the compile that runs is its own. */
 static bool sharp_wait_for_compile(const char *path, size_t root_length)
 {
 	if (getenv(SHARP_COMPILING)) {
 		return false;
 	}
 
-	zend_string *lock = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_WRITE_LOCK, (int) root_length, path);
-	int fd = open(ZSTR_VAL(lock), O_RDONLY | O_CLOEXEC);
+	zend_string *folder = zend_strpprintf(0, "%.*s/" SHARP_COMPILED_FOLDER "/" SHARP_LIVE_RUNS, (int) root_length, path);
+	DIR *runs = opendir(ZSTR_VAL(folder));
+	struct dirent *entry;
 
-	zend_string_release(lock);
-	while (fd >= 0 && flock(fd, LOCK_SH) != 0) {
-		if (errno != EINTR || sharp_request_ending()) {
+	zend_string_release(folder);
+	while (runs && !sharp_request_ending() && (entry = readdir(runs)) != NULL) {
+		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
+			continue;
+		}
+
+		int fd = openat(dirfd(runs), entry->d_name, O_RDONLY | O_CLOEXEC);
+
+		/* The run holds a shared lock, so this one is had once the run ended. */
+		while (fd >= 0 && flock(fd, LOCK_EX) != 0 && errno == EINTR && !sharp_request_ending()) {
+		}
+		if (fd >= 0) {
 			close(fd);
-			fd = -1;
 		}
 	}
-	if (fd < 0) {
+	if (!runs) {
 		return false;
 	}
-	close(fd);
+	closedir(runs);
+	if (sharp_request_ending()) {
+		return false;
+	}
 	sharp_forget_generation(path, root_length);
 
 	return true;
@@ -2489,21 +2467,15 @@ static bool sharp_check_current(sharp_compiled *compiled, const char *filename, 
 
 	sharp_locate(compiled, filename);
 	state = sharp_check(compiled, source, source_length);
-	/* A file with no root has no project to compile, and the current folder is no guess for one. A compile another
-	 * request ran while this one waited for the lock may have compiled the file. */
+	/* A file with no root has no project to compile, and the current folder is no guess for one. A compile that runs
+	 * now may publish the file's edit. */
 	if (state != SHARP_CURRENT && compiled->rooted
-			&& sharp_compiles_on_demand() && Z_ISUNDEF(SHARP_G(compile_command_report))
-			&& sharp_lock_compiles(ZSTR_VAL(compiled->source), compiled->root_length)) {
-		state = sharp_check_again(compiled, filename, source, source_length);
-		if (state != SHARP_CURRENT) {
-			sharp_run_compile_command(ZSTR_VAL(compiled->source), compiled->root_length);
-			state = sharp_check_again(compiled, filename, source, source_length);
-		}
-		sharp_unlock_compiles();
-	}
-	/* A compile that no request started publishes the file's edit before it lets its write lock go. */
-	if (state != SHARP_CURRENT && compiled->rooted && !sharp_compiles_on_demand()
 			&& sharp_wait_for_compile(ZSTR_VAL(compiled->source), compiled->root_length)) {
+		state = sharp_check_again(compiled, filename, source, source_length);
+	}
+	if (state != SHARP_CURRENT && compiled->rooted && !sharp_request_ending()
+			&& sharp_compiles_on_demand() && Z_ISUNDEF(SHARP_G(compile_command_report))) {
+		sharp_run_compile_command(ZSTR_VAL(compiled->source), compiled->root_length);
 		state = sharp_check_again(compiled, filename, source, source_length);
 	}
 	if (state != SHARP_CURRENT && compiled->rooted && Z_ISUNDEF(SHARP_G(compile_command_report))) {
@@ -13053,6 +13025,74 @@ ZEND_FUNCTION(Sharp_Internal_processorCount)
 	RETURN_LONG(online > 0 ? online : 1);
 }
 
+/* Sharp.Diagnostics reads and sets the step its call chain is in. */
+ZEND_FUNCTION(Sharp_Internal_activity)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	RETURN_LONG(sharp_activity_current());
+}
+
+ZEND_FUNCTION(Sharp_Internal_setActivity)
+{
+	zend_long activity;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_LONG(activity)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_activity_set_current(activity);
+}
+
+/* `Sharp\Internal\serversUsed(bool $switchOn, bool $running): string`: what the database servers did for this thread, their work and
+ * their time in line in nanoseconds, then a line for each server that doesn't tell them. Each borrowed connection is
+ * asked first, and with `$running` one a statement runs on through a second connection. `$switchOn` lets a server that keeps its times only once switched on be switched on. */
+ZEND_FUNCTION(Sharp_Internal_serversUsed)
+{
+	bool switch_on;
+	bool running;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_BOOL(switch_on)
+		Z_PARAM_BOOL(running)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_native_str used = sharp_servers_used(switch_on, running);
+	zend_string *text = zend_string_init(used.ptr, used.len, false);
+	sharp_native_str_free(used);
+	RETURN_NEW_STR(text);
+}
+
+/* The nanoseconds this thread has stood in line for a processor, as `sharp test` counts a test's time without them:
+ * Linux's run delay of the thread, and macOS's runnable time of the process less the time it ran, which the runnable
+ * time counts too. The process's tests run on one thread. 0 where the system cannot say. */
+ZEND_FUNCTION(Sharp_Internal_timeInLine)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	uint64_t in_line = 0;
+#ifdef __APPLE__
+	struct rusage_info_v4 usage;
+	mach_timebase_info_data_t base;
+	if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *) &usage) == 0
+			&& mach_timebase_info(&base) == KERN_SUCCESS) {
+		uint64_t ran = usage.ri_user_time + usage.ri_system_time;
+		uint64_t waited = usage.ri_runnable_time > ran ? usage.ri_runnable_time - ran : 0;
+		in_line = waited * base.numer / base.denom;
+	}
+#else
+	FILE *stat = fopen("/proc/thread-self/schedstat", "r");
+	if (stat != NULL) {
+		unsigned long long worked, waited;
+		if (fscanf(stat, "%llu %llu", &worked, &waited) == 2) {
+			in_line = waited;
+		}
+		fclose(stat);
+	}
+#endif
+	RETURN_LONG((zend_long) in_line);
+}
+
 /* An entry of a folder Sharp_Internal_directoryEntries reads: its name, and whether it is a folder that is not a link. */
 typedef struct {
 	zend_string *name;
@@ -15668,6 +15708,137 @@ void sharp_scope_set_current(sharp_scope *scope)
 	sharp_running_fiber_scopes()->current = scope;
 }
 
+zend_long sharp_activity_current(void)
+{
+	return sharp_running_fiber_scopes()->activity;
+}
+
+void sharp_activity_set_current(zend_long activity)
+{
+	sharp_running_fiber_scopes()->activity = activity;
+}
+
+/* A step's limit, spec section 34: a thread of its own interrupts the request's code 40 times a second while a step of
+ * the request has a limit, and the interrupt calls the check Sharp.Diagnostics gave, which counts the steps and throws
+ * once a step is past its limit. So the code stops at its next loop turn or call. */
+typedef struct {
+	pthread_t thread;
+	zend_atomic_bool *interrupt;
+	zend_atomic_bool due;
+	zend_atomic_bool stop;
+	bool running;
+	bool checking;
+	zval check;
+} sharp_ticker;
+
+ZEND_TLS sharp_ticker sharp_activity_ticker;
+
+static void (*sharp_previous_interrupt)(zend_execute_data *execute_data);
+
+static void *sharp_ticker_run(void *argument)
+{
+	sharp_ticker *ticker = argument;
+	const struct timespec pause = {.tv_sec = 0, .tv_nsec = 25 * 1000 * 1000};
+	while (!zend_atomic_bool_load_ex(&ticker->stop)) {
+		nanosleep(&pause, NULL);
+		zend_atomic_bool_store_ex(&ticker->due, true);
+		zend_atomic_bool_store_ex(ticker->interrupt, true);
+	}
+
+	return NULL;
+}
+
+static void sharp_activity_check(void)
+{
+	sharp_ticker *ticker = &sharp_activity_ticker;
+	if (ticker->checking || EG(exception)) {
+		return;
+	}
+	zval returned;
+	ZVAL_UNDEF(&returned);
+	ticker->checking = true;
+	call_user_function(NULL, NULL, &ticker->check, &returned, 0, NULL);
+	ticker->checking = false;
+	zval_ptr_dtor(&returned);
+}
+
+static void sharp_activity_interrupt(zend_execute_data *execute_data)
+{
+	if (sharp_activity_ticker.running && zend_atomic_bool_load_ex(&sharp_activity_ticker.due)) {
+		zend_atomic_bool_store_ex(&sharp_activity_ticker.due, false);
+		sharp_activity_check();
+	}
+	if (sharp_previous_interrupt != NULL) {
+		sharp_previous_interrupt(execute_data);
+	}
+}
+
+bool sharp_activities_watched(void)
+{
+	return sharp_activity_ticker.running;
+}
+
+zend_object *sharp_activity_expired(zend_long activity)
+{
+	if (!sharp_activity_ticker.running) {
+		return NULL;
+	}
+	zend_long running = sharp_activity_current();
+	sharp_activity_set_current(activity);
+	sharp_activity_check();
+	sharp_activity_set_current(running);
+	zend_object *thrown = EG(exception);
+	if (thrown != NULL) {
+		GC_ADDREF(thrown);
+		zend_clear_exception();
+	}
+
+	return thrown;
+}
+
+static void sharp_activity_ticker_end(void)
+{
+	sharp_ticker *ticker = &sharp_activity_ticker;
+	if (!ticker->running) {
+		return;
+	}
+	zend_atomic_bool_store_ex(&ticker->stop, true);
+	pthread_join(ticker->thread, NULL);
+	ticker->running = false;
+	zval_ptr_dtor(&ticker->check);
+}
+
+ZEND_FUNCTION(Sharp_Internal_watchActivities)
+{
+	zend_fcall_info check;
+	zend_fcall_info_cache cache;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_FUNC(check, cache)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_ticker *ticker = &sharp_activity_ticker;
+	if (ticker->running) {
+		return;
+	}
+	ticker->interrupt = &EG(vm_interrupt);
+	ZEND_ATOMIC_BOOL_INIT(&ticker->due, false);
+	ZEND_ATOMIC_BOOL_INIT(&ticker->stop, false);
+	ticker->checking = false;
+	/* The thread takes no signal, so each one still reaches the request's thread. */
+	sigset_t all, kept;
+	sigfillset(&all);
+	pthread_sigmask(SIG_BLOCK, &all, &kept);
+	int failed = pthread_create(&ticker->thread, NULL, sharp_ticker_run, ticker);
+	pthread_sigmask(SIG_SETMASK, &kept, NULL);
+	if (failed != 0) {
+		zend_throw_error(NULL, "A step's limit needs a thread, and the system gave none: %s", strerror(failed));
+		RETURN_THROWS();
+	}
+	ZVAL_COPY(&ticker->check, &check.function_name);
+	ticker->running = true;
+}
+
 struct sharp_task *sharp_task_running(void)
 {
 	return sharp_running_fiber_scopes()->running_task;
@@ -15699,6 +15870,7 @@ static void sharp_fiber_scopes_start(sharp_fiber_scopes *scopes, sharp_scope *st
 {
 	scopes->started_in = scopes->current = started_in;
 	scopes->running_task = NULL;
+	scopes->activity = 0;
 	zend_hash_init(&scopes->building, 8, NULL, NULL, false);
 	zend_stack_init(&scopes->effect_calls, sizeof(struct sharp_effect_run *));
 }
@@ -15719,6 +15891,7 @@ static void sharp_fiber_started(zend_fiber_context *context)
 
 	started_in->references++;
 	sharp_fiber_scopes_start(scopes, started_in);
+	scopes->activity = sharp_activity_current();
 	context->reserved[sharp_fiber_slot] = scopes;
 }
 
@@ -18121,15 +18294,13 @@ static HashTable *sharp_listener_table(const char *path, size_t root_length)
 		return Z_ARRVAL_P(known);
 	}
 	sharp_read_listener_table_of(path, root_length, &table_path, &table);
-	/* A compile another request ran while this one waited for the lock may have written the registry, in a newer
-	 * generation, as the compile the request runs does. */
-	if (sharp_listener_table_stale(path, root_length, &table) && sharp_lock_compiles(path, root_length)) {
+	/* A compile that runs now may write the registry, in a newer generation, as the compile the request runs does. */
+	if (sharp_listener_table_stale(path, root_length, &table) && sharp_wait_for_compile(path, root_length)) {
 		sharp_read_listener_table_of(path, root_length, &table_path, &table);
-		if (sharp_listener_table_stale(path, root_length, &table)) {
-			sharp_run_compile_command(path, root_length);
-			sharp_read_listener_table_of(path, root_length, &table_path, &table);
-		}
-		sharp_unlock_compiles();
+	}
+	if (!sharp_request_ending() && sharp_listener_table_stale(path, root_length, &table)) {
+		sharp_run_compile_command(path, root_length);
+		sharp_read_listener_table_of(path, root_length, &table_path, &table);
 	}
 	if (Z_ISUNDEF(table)) {
 		zval none;
@@ -21082,8 +21253,14 @@ ZEND_FUNCTION(Sharp_Internal_seal)
 	add_property_str_ex(return_value, "encrypted", sizeof("encrypted") - 1, stored);
 }
 
-/* `\Sharp\Internal\hashValue($value)`: the Argon2id hash, as a PHC string, of the stored text of `value`, which a new
- * `Hashed` holds. */
+/* The text a Hashed hashes: a string as it is, as other systems hash a password, and any other value's stored text. */
+static zend_string *sharp_hashed_text(zval *value)
+{
+	return Z_TYPE_P(value) == IS_STRING ? zend_string_copy(Z_STR_P(value)) : sharp_stored_text(value);
+}
+
+/* `\Sharp\Internal\hashValue($value)`: the Argon2id hash, as a PHC string, of `value`'s text, which a new `Hashed`
+ * holds. */
 ZEND_FUNCTION(Sharp_Internal_hashValue)
 {
 	zval *value;
@@ -21092,7 +21269,7 @@ ZEND_FUNCTION(Sharp_Internal_hashValue)
 		Z_PARAM_ZVAL(value)
 	ZEND_PARSE_PARAMETERS_END();
 
-	zend_string *text = sharp_stored_text(value);
+	zend_string *text = sharp_hashed_text(value);
 	if (!text) {
 		RETURN_THROWS();
 	}
@@ -21104,8 +21281,7 @@ ZEND_FUNCTION(Sharp_Internal_hashValue)
 	zval_ptr_dtor(&arguments[1]);
 }
 
-/* `\Sharp\Internal\verifyHash($hash, $value)`: whether `hash`, a Hashed's PHC string, is that of the stored text of
- * `value`. */
+/* `\Sharp\Internal\verifyHash($hash, $value)`: whether `hash`, a Hashed's PHC string, is that of `value`'s text. */
 ZEND_FUNCTION(Sharp_Internal_verifyHash)
 {
 	zend_string *hash;
@@ -21116,7 +21292,7 @@ ZEND_FUNCTION(Sharp_Internal_verifyHash)
 		Z_PARAM_ZVAL(value)
 	ZEND_PARSE_PARAMETERS_END();
 
-	zend_string *text = sharp_stored_text(value);
+	zend_string *text = sharp_hashed_text(value);
 	if (!text) {
 		RETURN_THROWS();
 	}
@@ -23666,6 +23842,8 @@ ZEND_FUNCTION(Sharp_Internal_silencedWarning)
 static PHP_MINIT_FUNCTION(sharp)
 {
 	sharp_pool_startup();
+	sharp_previous_interrupt = zend_interrupt_function;
+	zend_interrupt_function = sharp_activity_interrupt;
 	REGISTER_INI_ENTRIES();
 	sharp_find_executable_library_code();
 	sharp_resolve_library_folder();
@@ -23835,7 +24013,6 @@ static PHP_RINIT_FUNCTION(sharp)
 	SHARP_G(sort) = NULL;
 	ZVAL_UNDEF(&SHARP_G(compile_command_report));
 	SHARP_G(compile_command_failure) = NULL;
-	SHARP_G(compile_lock) = -1;
 	SHARP_G(silenced_warning) = NULL;
 	SHARP_G(seal_path) = NULL;
 	SHARP_G(included_global) = false;
@@ -23872,6 +24049,7 @@ static PHP_RINIT_FUNCTION(sharp)
 /* Runs after the request's destructors and before its objects are freed. */
 static PHP_RSHUTDOWN_FUNCTION(sharp)
 {
+	sharp_activity_ticker_end();
 	sharp_scopes_end();
 	/* A route a call recorded outside a program's run, as a script that calls Internal.endpoint does, ends with the
 	 * request. */
@@ -23929,8 +24107,6 @@ static PHP_RSHUTDOWN_FUNCTION(sharp)
 		zend_string_release(SHARP_G(silenced_warning));
 		SHARP_G(silenced_warning) = NULL;
 	}
-	/* A fatal error while the request held the lock, as one reading the listener table it compiled, ends it here. */
-	sharp_unlock_compiles();
 	sharp_let_generations_go();
 	zend_hash_destroy(&SHARP_G(request_generations));
 	zval_ptr_dtor(&SHARP_G(arguments));

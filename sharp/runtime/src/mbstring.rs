@@ -39,6 +39,8 @@ pub const MB_CASE_UPPER: i64 = 0;
 pub const MB_CASE_LOWER: i64 = 1;
 pub const MB_CASE_TITLE: i64 = 2;
 pub const MB_CASE_FOLD: i64 = 3;
+pub const MB_CASE_UPPER_SIMPLE: i64 = 4;
+pub const MB_CASE_LOWER_SIMPLE: i64 = 5;
 pub const MB_CASE_FOLD_SIMPLE: i64 = 7;
 const CASE_MODES: i64 = 8;
 
@@ -190,6 +192,21 @@ pub(crate) fn lookup(name: &[u8]) -> Option<&'static Encoding> {
 }
 
 fn searched(name: &[u8]) -> Option<&'static Encoding> {
+    // SAFETY: it gives the static below, or none.
+    unsafe { sharp_encodings().cast::<Searches>().as_ref() }.and_then(|searches| searches(name))
+}
+
+type Searches = fn(&[u8]) -> Option<&'static Encoding>;
+
+/// What engine/parts.c gives. A program that names no encoding but UTF-8 links none of the others.
+#[unsafe(export_name = "sharp_every_encoding")]
+static EVERY_ENCODING: Searches = search;
+
+unsafe extern "C" {
+    safe fn sharp_encodings() -> *const c_void;
+}
+
+fn search(name: &[u8]) -> Option<&'static Encoding> {
     let mut ended = [0; 64];
     let name = &name[..memchr::memchr(0, name).unwrap_or(name.len())];
     // No encoding's name is as long as this.
@@ -472,6 +489,10 @@ where
     let text = chars.chars_bytes();
     if encoding.width() != 0 {
         return text.len() / encoding.width();
+    }
+    // Most texts have a byte for each character, which takes no mark to know.
+    if encoding.kind() & UTF8_ITSELF != 0 && text.is_ascii() {
+        return text.len();
     }
     if let Some(valid) = valid_utf8(chars, encoding) {
         return valid.chars().count();
@@ -980,8 +1001,10 @@ where
         // ASCII changes byte by byte.
         if valid.is_ascii() {
             match mode {
-                MB_CASE_UPPER | 4 => return text.to_ascii_uppercase(),
-                MB_CASE_LOWER | 5 | MB_CASE_FOLD | MB_CASE_FOLD_SIMPLE => return text.to_ascii_lowercase(),
+                MB_CASE_UPPER | MB_CASE_UPPER_SIMPLE => return text.to_ascii_uppercase(),
+                MB_CASE_LOWER | MB_CASE_LOWER_SIMPLE | MB_CASE_FOLD | MB_CASE_FOLD_SIMPLE => {
+                    return text.to_ascii_lowercase();
+                }
                 _ => {}
             }
         }

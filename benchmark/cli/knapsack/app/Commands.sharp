@@ -1,0 +1,25 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        List<Item> items = [];
+        let seed = 11;
+        for (let index = 0; index < 300; index++) {
+            seed = seed * 16807 % 2147483647;
+            items.add(new Item(`item ${index}`, seed % 90 + 5, seed / 128 % 500 + 1));
+        }
+        const chosen = new Packer(items, 5000).chosen();
+        this.console.writeLine(`${chosen.count()} items`);
+        this.console.writeLine(`${chosen.sumOf((Item item) => item.weight)} of 5000`);
+        this.console.writeLine(`${chosen.sumOf((Item item) => item.worth)}`);
+        this.console.writeLine(chosen.slice(0, 5).map((Item item) => item.name).join(", "));
+    }
+}

@@ -1,0 +1,35 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Int;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string line(int number) => `${number},item-${number % 1000},${number * 7 % 9973}`;
+
+    public ExitCode main()
+    {
+        List<string> lines = [];
+        for (let number = 0; number < 500000; number++) {
+            lines.add(this.line(number));
+        }
+        const file = lines.join("\n");
+        let total = 0;
+        let longest = "";
+        for (const line of file.split("\n")) {
+            const fields = line.split(",");
+            total += Int.parse(fields[2]).unwrap();
+            if (fields[1].length() > longest.length()) {
+                longest = fields[1].uppercase();
+            }
+        }
+        this.console.writeLine(`${file.length()} ${total} ${longest}`);
+
+        return ExitCode.success;
+    }
+}

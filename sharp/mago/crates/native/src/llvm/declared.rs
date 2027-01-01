@@ -5,6 +5,7 @@
 
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
+use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
@@ -25,6 +26,20 @@ use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Taken;
 use crate::mir::Type;
+
+/// Writes the call that tells the runtime what declares the program's names, which it runs at the first look for one.
+pub(super) fn names<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    builder: &Builder<'context>,
+    declare: FunctionValue<'context>,
+) -> Result<(), Failure> {
+    let takes = context.void_type().fn_type(&[context.ptr_type(AddressSpace::default()).into()], false);
+    let names = module.add_function("sharp_names", takes, None);
+    builder.build_call(names, &[declare.as_global_value().as_pointer_value().into()], "")?;
+
+    Ok(())
+}
 
 /// The method the front names a class's maker, which a `new` of its name runs.
 pub(super) const MAKES: &[u8] = b"new object";

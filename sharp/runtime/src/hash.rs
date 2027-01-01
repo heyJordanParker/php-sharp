@@ -525,6 +525,18 @@ pub fn hash(algorithm: &[u8], data: &[u8]) -> Result<Vec<u8>, ValueError> {
         .ok_or(ValueError("hash(): Argument #1 ($algo) must be a valid hashing algorithm"))
 }
 
+/// PHP's `hash` of `sha256`, in hex digits.
+#[must_use]
+pub fn sha256(data: &[u8]) -> Vec<u8> {
+    bin2hex(&digested::<Sha256>(&[data]))
+}
+
+/// PHP's `hash` of `sha512`, in hex digits.
+#[must_use]
+pub fn sha512(data: &[u8]) -> Vec<u8> {
+    bin2hex(&digested::<Sha512>(&[data]))
+}
+
 /// PHP's `md5`: the digest as 32 lowercase hex digits, or its 16 bytes when `binary`.
 #[must_use]
 pub fn md5(data: &[u8], binary: bool) -> Vec<u8> {
@@ -563,10 +575,14 @@ pub fn password_hash(password: &[u8]) -> String {
     hash.to_string()
 }
 
-/// PHP's `password_verify` of an Argon2 PHC string: false for any other text. The hash is computed with the options
-/// the string names.
+/// PHP's `password_verify` of a bcrypt hash or an Argon2 PHC string: false for any other text. An Argon2 hash is
+/// computed with the options the string names.
 #[must_use]
 pub fn password_verify(password: &[u8], hash: &[u8]) -> bool {
+    if hash.starts_with(b"$2") {
+        return crate::password::verify(password, hash);
+    }
+
     std::str::from_utf8(hash)
         .ok()
         .and_then(|hash| PasswordHash::new(hash).ok())

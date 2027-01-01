@@ -58,6 +58,7 @@ unsafe extern "C" {
     fn http_time_out(timer: *mut c_void);
     fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> bool;
     fn http_response_free();
+    fn http_count(counting: bool);
     fn http_take_build(r#ref: *const c_char, length: usize);
     fn zend_accel_restart_pending() -> bool;
     fn sharp_io_drain(milliseconds: u64);
@@ -124,6 +125,13 @@ extern "C" fn http_rate_limit_reset(key: *const u8, key_length: usize) {
     sharp_server::rate_limit_reset(unsafe { passed(key, key_length) });
 }
 
+/// http_sapi.c's `Sharp\Internal\recordSteps`.
+#[unsafe(no_mangle)]
+extern "C" fn http_record_steps(steps: *const u8, length: usize) {
+    // SAFETY: http_sapi.c passes the steps' bytes with their length, for the call alone.
+    sharp_server::record_steps(unsafe { passed(steps, length) });
+}
+
 /// PHP's engine as the app the server serves.
 struct Engine;
 
@@ -166,6 +174,11 @@ impl App for Engine {
     fn cache_is_full(&self) -> bool {
         // SAFETY: the engine started before the server, and the flag is opcache's shared memory, which any thread reads.
         unsafe { zend_accel_restart_pending() }
+    }
+
+    fn count(&self, counting: bool) {
+        // SAFETY: the call issues Valgrind's client request, which any thread may.
+        unsafe { http_count(counting) };
     }
 
     fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {

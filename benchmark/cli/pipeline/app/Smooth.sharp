@@ -1,0 +1,30 @@
+namespace App;
+
+internal class Smooth : Stage
+{
+    internal Smooth(
+        private int width { get; },
+    ) {}
+
+    public List<Reading> run(List<Reading> readings) =>
+        readings
+            .groupBy((Reading reading) => reading.sensor)
+            .values()
+            .flatMap((List<Reading> group) => this.smoothed(group));
+
+    private List<Reading> smoothed(List<Reading> group)
+    {
+        List<Reading> smoothed = [];
+        let sum = 0.0;
+        for (const [index, reading] of group.entries()) {
+            sum += reading.value;
+            if (index >= this.width) {
+                sum -= group[index - this.width].value;
+            }
+            const count = index < this.width ? index + 1 : this.width;
+            smoothed.add(reading with { value: sum / (float) count });
+        }
+
+        return smoothed;
+    }
+}

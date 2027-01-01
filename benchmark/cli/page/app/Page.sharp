@@ -1,0 +1,21 @@
+namespace App;
+
+internal class Page
+{
+    internal string of(List<Item> items)
+    {
+        let page = "<ul>\n";
+        for (const item of items) {
+            page += `<li id="item-${item.id}"><b>${this.escaped(item.name)}</b> <i>${item.price}</i>`;
+            for (const tag of item.tags) {
+                page += ` <span class="tag">${this.escaped(tag)}</span>`;
+            }
+            page += "</li>\n";
+        }
+
+        return page + "</ul>\n";
+    }
+
+    private string escaped(string text) =>
+        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+}

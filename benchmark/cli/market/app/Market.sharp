@@ -1,0 +1,60 @@
+namespace App;
+
+import Sharp.Collections.PriorityQueue;
+
+internal class Market
+{
+    private PriorityQueue<Order, [int, int]> buyers = new PriorityQueue<Order, [int, int]>();
+
+    private PriorityQueue<Order, [int, int]> sellers = new PriorityQueue<Order, [int, int]>();
+
+    private List<Listener> listeners = [];
+
+    private Map<int, Order> open = [:];
+
+    internal void listen(Listener listener)
+    {
+        this.listeners.add(listener);
+    }
+
+    internal void place(Order order)
+    {
+        this.open[order.id] = order;
+        if (order.side == Side.Buy) {
+            this.buyers.enqueue(order, [-order.price, order.id]);
+        } else {
+            this.sellers.enqueue(order, [order.price, order.id]);
+        }
+        this.match();
+    }
+
+    internal int waiting => this.open.count();
+
+    private void match()
+    {
+        while (!this.buyers.isEmpty() && !this.sellers.isEmpty()) {
+            const buyer = this.buyers.peek();
+            const seller = this.sellers.peek();
+            if (buyer.price < seller.price) {
+                return;
+            }
+            const quantity = Math.min(buyer.left, seller.left);
+            const trade = new Trade(buyer.id, seller.id, buyer.id < seller.id ? buyer.price : seller.price, quantity);
+            for (const order of [buyer, seller]) {
+                order.fill(quantity);
+                if (order.left == 0) {
+                    this.open.remove(order.id);
+                }
+            }
+            if (buyer.left == 0) {
+                this.buyers.dequeue();
+            }
+            if (seller.left == 0) {
+                this.sellers.dequeue();
+            }
+            for (const listener of this.listeners) {
+                listener.traded(trade);
+            }
+        }
+    }
+}

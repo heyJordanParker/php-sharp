@@ -1,0 +1,18 @@
+namespace App;
+
+internal struct Account
+{
+    internal Account(
+        internal string owner { get; },
+        internal int balance { get; },
+        internal List<int> moves { get; },
+    ) {}
+
+    internal Account after(int amount)
+    {
+        let moves = this.moves;
+        moves.add(amount);
+
+        return new Account(this.owner, this.balance + amount, moves);
+    }
+}

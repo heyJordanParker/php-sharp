@@ -140,6 +140,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         value: &'body Expression,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = self.value(value)?;
+
+        self.unboxed_value(kind, value)
+    }
+
+    pub(super) fn unboxed_value(
+        &self,
+        kind: Type,
+        value: BasicValueEnum<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let [word, tag] = self.words(value)?;
         let pointer = self.context.ptr_type(AddressSpace::default());
 

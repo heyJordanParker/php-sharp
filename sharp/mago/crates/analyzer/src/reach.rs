@@ -118,7 +118,7 @@ pub struct Unbound {
 const TEST_SERVER: &str = "Sharp\\Testing\\TestServer";
 
 /// The attribute that marks a method as a test.
-const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
+pub const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
 
 /// What the walk of each test of a codebase found.
 #[derive(Debug, Default)]
@@ -225,14 +225,15 @@ fn refusal(codebase: &CodebaseMetadata, test: &str, at: Span, unbound: &Unbound)
     let class = codebase.get_class_like(unbound.effect);
     let effect = short_name(class.map_or(unbound.effect, |class| class.original_name));
     let binding = &unbound.binding;
+    let module = namespace_as_written(codebase, unbound.module);
+    let written = format!("this file's `module : {module} {{ ... }}`");
     let help = match class.and_then(|class| fake_of(codebase, class)) {
         Some(fake) => {
-            format!("Bind `{fake}` in the test module, or write `{binding}` there to test against the real one.")
+            format!("Bind `{fake}` in {written}, or write `{binding}` there to test against the real one.")
         }
-        None => format!("Write `{binding}` in the test module to test against the real one."),
+        None => format!("Write `{binding}` in {written} to test against the real one."),
     };
     let through = unbound.through.as_ref().map(|through| format!(", through {through}")).unwrap_or_default();
-    let module = namespace_as_written(codebase, unbound.module);
 
     Issue::error(format!("`{test}` reaches the real `{effect}`{through}."))
         .with_code(IssueCode::RealEffectInTest.as_str())

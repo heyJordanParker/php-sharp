@@ -1,0 +1,10 @@
+namespace App;
+
+internal enum Formula
+{
+    case Number(float value);
+    case Reference(string cell);
+    case Sum(List<Formula> parts);
+    case Product(Formula left, Formula right);
+    case Largest(List<Formula> parts);
+}

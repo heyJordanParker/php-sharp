@@ -1,0 +1,33 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const limit = 20000000;
+        List<bool> composite = [];
+        for (let number = 0; number <= limit; number++) {
+            composite.add(false);
+        }
+        let primes = 0;
+        for (let number = 2; number <= limit; number++) {
+            if (composite[number]) {
+                continue;
+            }
+            primes++;
+            for (let multiple = number * number; multiple <= limit; multiple += number) {
+                composite[multiple] = true;
+            }
+        }
+        this.console.writeLine(`${primes}`);
+
+        return ExitCode.success;
+    }
+}

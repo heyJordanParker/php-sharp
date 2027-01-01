@@ -147,17 +147,18 @@ fn date_cases() {
 /// What `Sharp.Time.TimeZone` asks of a zone, one of the shortest name and one of a long one, and every name.
 fn zone_cases() {
     for (size, zone) in [("short", &b"UTC"[..]), ("long", &b"America/Argentina/Buenos_Aires"[..])] {
+        let name = Text::of(zone);
         answered!(
             "timezone_offset_get",
             size,
             |v| text(v.unwrap().offset),
-            date::zone_of(black_box(zone), black_box(1_798_113_600))
+            date::zone_of(black_box(&name), black_box(1_798_113_600))
         );
         answered!(
             "timezone_transitions_get",
             size,
             |v| flag(v.unwrap().changes).to_vec(),
-            date::zone_of(black_box(zone), black_box(1_798_113_600))
+            date::zone_of(black_box(&name), black_box(1_798_113_600))
         );
     }
     let names = || date::timezone_identifiers_list(black_box(false));
@@ -308,7 +309,7 @@ fn main() {
         answered!(
             "preg_replace",
             size,
-            |v| v.unwrap().0,
+            |v| v.unwrap().0.into_owned(),
             pcre::preg_replace(b"/o/", b"0", black_box(data), -1, &mut |_| {})
         );
         answered!(
@@ -321,7 +322,7 @@ fn main() {
             "preg_match_all",
             size,
             |v| joined(&v.unwrap().iter().map(|set| set.groups[1].value.unwrap()).collect::<Vec<_>>()),
-            pcre::preg_match_all(br"/(\w+)!/", black_box(data), &mut |_| {})
+            pcre::preg_match_all(br"/(\w+)!/", black_box(data), &mut |_| {}, |found| found)
         );
         let words: Vec<&[u8]> = data.split(|&byte| byte == b' ').collect();
         answered!(

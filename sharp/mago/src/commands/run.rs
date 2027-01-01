@@ -101,8 +101,14 @@ impl App {
     pub fn command(&self) -> Command {
         let mut command = match &self.program {
             Program::Web => {
-                let mut command = Command::new(&self.install.php_http);
-                command.arg(self.root.join("app/Web.sharp"));
+                #[cfg(feature = "native")]
+                let mut command = Command::new(native::project_executable(&self.root));
+                #[cfg(not(feature = "native"))]
+                let mut command = {
+                    let mut command = Command::new(&self.install.php_http);
+                    command.arg(self.root.join("app/Web.sharp"));
+                    command
+                };
                 if let Some(listen) = &self.listen {
                     command.args(["--listen", listen]);
                 }
@@ -237,7 +243,7 @@ fn lone_project(environment: &Environment, file: &Path) -> Result<PathBuf, Strin
     Ok(root)
 }
 
-/// Builds the project, then runs `app/Web.sharp` under `php-http`, or a program file of the project.
+/// Builds the project, then runs its web app from its one executable, or a program file of the project.
 #[derive(Parser, Debug)]
 #[command(name = "run", about = "Build the project and run it")]
 pub struct RunCommand {
@@ -281,7 +287,7 @@ impl RunCommand {
             }
             _ => App::resolve(&root, &self.arguments, self.urls.as_deref(), !self.no_build),
         };
-        let app = match resolved {
+        let mut app = match resolved {
             Ok(app) => app,
             Err(message) => {
                 eprintln!("{message}");
@@ -289,12 +295,21 @@ impl RunCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
+        // The first line of the table of the program's steps names the command that runs it.
+        app.environment.push(("SHARP_COMMAND".to_owned(), "sharp run".to_owned()));
+        // Lets a database server that keeps its times only once switched on be switched on.
+        app.environment.push(("SHARP_STARTED".to_owned(), "1".to_owned()));
         #[cfg(feature = "native")]
         if let Program::File { file, arguments } = &app.program {
             return native_run(&app, file, arguments, !self.no_build, configuration, color_choice);
         }
         if !self.no_build {
-            let outcome = BuildCommand::default().execute(configuration, color_choice)?;
+            #[cfg(feature = "native")]
+            let build =
+                BuildCommand { writes_executable: matches!(app.program, Program::Web), ..BuildCommand::default() };
+            #[cfg(not(feature = "native"))]
+            let build = BuildCommand::default();
+            let outcome = build.execute(configuration, color_choice)?;
             if outcome.exit_code != ExitCode::SUCCESS {
                 return Ok(outcome.exit_code);
             }

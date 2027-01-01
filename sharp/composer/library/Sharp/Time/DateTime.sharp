@@ -109,17 +109,18 @@ public struct DateTime : string
     private string clockText(string between)
     {
         const seconds = this.localSeconds;
-        const time =
-            global.sprintf("%02d:%02d:%02d", seconds.mod(86400) / 3600, seconds.mod(3600) / 60, seconds.mod(60));
 
-        return `${Date.ofEpochDay(seconds.floorDiv(86400)).toString()}${between}${time}`;
+        return `${Date.ofEpochDay(seconds.floorDiv(86400)).toString()}${between}${Instant.clockText(seconds)}`;
     }
 
     private string offsetText()
     {
         const minutes = this.offset.minutes;
 
-        return global.sprintf("%s%02d:%02d", minutes < 0 ? "-" : "+", minutes.abs() / 60, minutes.abs() % 60);
+        return (minutes < 0 ? "-" : "+")
+        + Date.padded(minutes.abs() / 60, 2)
+        + ":"
+        + Date.padded(minutes.abs() % 60, 2);
     }
 
     private int localSeconds => this.instant.epochSeconds + this.offset.seconds;

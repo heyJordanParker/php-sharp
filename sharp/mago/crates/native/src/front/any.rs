@@ -27,6 +27,7 @@ use super::stored;
 use super::tuple_type;
 use super::type_of::type_text;
 use crate::mir;
+use crate::mir::Element;
 use crate::mir::Type;
 
 impl<'program> Front<'program, '_> {
@@ -175,7 +176,7 @@ impl<'program> Front<'program, '_> {
         };
         let locals = vec![kind, Type::List(Type::Object.element()), Type::Int, Type::Object, table];
         let function = vec![
-            mir::Statement::Set(keys, mir::Expression::Keys(read(map), Type::Object)),
+            mir::Statement::Set(keys, mir::Expression::Keys(read(map), Type::Object, None)),
             mir::Statement::Set(index, mir::Expression::Int(0)),
             mir::Statement::Set(
                 result,
@@ -248,7 +249,7 @@ impl<'program> Front<'program, '_> {
                     return self.refuse(expression, "A collection of functions or tuples as an `Any`");
                 };
 
-                Ok(mir::Expression::Collected(shape, Box::new(written)))
+                Ok(mir::Expression::Collected(shape_of_held(shape, kind), Box::new(written)))
             }
             // A function goes in as its closure, which holds its type.
             // A function plain PHP gives is held as it is.
@@ -275,18 +276,19 @@ impl<'program> Front<'program, '_> {
         };
         // A collection plain PHP gave is an array, which `is` and `as` read as it stands.
         let shape = self.held(body, expression).and_then(|found| any_shape(&found));
-        let collected =
-            |written: mir::Expression| shape.map(|shape| mir::Expression::Collected(shape, Box::new(written)));
+        let collected = |written: mir::Expression, kind| {
+            shape.map(|shape| mir::Expression::Collected(shape_of_held(shape, kind), Box::new(written)))
+        };
         if let Some((read, kind)) = named {
             return Ok(match kind {
                 Type::Mixed => Some(read),
-                Type::List(_) | Type::Table { .. } => collected(read),
+                Type::List(_) | Type::Table { .. } => collected(read, kind),
                 _ => None,
             });
         }
         match self.type_of(body, expression) {
             Ok(Type::Mixed) => Ok(Some(self.expression(body, expression)?)),
-            Ok(Type::List(_) | Type::Table { .. }) => Ok(collected(self.expression(body, expression)?)),
+            Ok(kind @ (Type::List(_) | Type::Table { .. })) => Ok(collected(self.expression(body, expression)?, kind)),
             _ => Ok(None),
         }
     }
@@ -347,6 +349,11 @@ impl<'program> Front<'program, '_> {
             }
             Some(Concrete::Object(instance)) if instance.arguments.is_empty() => {
                 (mir::Expression::IsOf(self.classes_of(body, hint, &instance.class)?, value.clone()), Type::Object)
+            }
+            Some(Concrete::Object(instance))
+                if iterable.is_none() && body.tables.interfaces.contains_key(&instance.class) =>
+            {
+                (mir::Expression::IsOf(self.implementers(body, hint, &instance)?, value.clone()), Type::Object)
             }
             // A `List` or a `Map` of built-in values is read into one of its own, which tells whether it fits.
             Some(found @ (Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_))) if is_built_in(&found) => {
@@ -612,6 +619,35 @@ impl<'program> Front<'program, '_> {
         Ok(classes)
     }
 
+    /// The classes that implement `wanted`, an interface with the type arguments it names.
+    fn implementers(
+        &self,
+        body: &Body<'_>,
+        hint: &Hint<'_>,
+        wanted: &super::Instance,
+    ) -> Result<Vec<mir::ClassId>, Unsupported> {
+        let templates = &body.tables.templates;
+        let mut keys: Vec<&Vec<u8>> = templates
+            .keys()
+            .filter(|key| {
+                inheritance::lineage(templates, key)
+                    .iter()
+                    .any(|found| super::closure(&body.tables.interfaces, &found.implements, &[]).contains(wanted))
+            })
+            .collect();
+        keys.sort_unstable();
+        let mut classes = Vec::new();
+        for key in keys {
+            let instance = super::Instance { class: key.clone(), arguments: Vec::new() };
+            let Some(info) = self.info(body.tables, &instance) else {
+                return self.refuse(hint, "A type test of an `Any` for a class that a generic class extends");
+            };
+            classes.push(info.id);
+        }
+
+        Ok(classes)
+    }
+
     /// Whether the value of any type `held` holds matches `pattern`.
     pub(super) fn any_pattern(
         &self,
@@ -864,6 +900,15 @@ fn within(held: &Concrete, wanted: &Concrete) -> bool {
         }
         (held, Concrete::Nullable(taken)) => within(held, taken),
         _ => false,
+    }
+}
+
+/// The shape of a collection held as `kind`. A native such as `preg_split` gives a `List` of `string`s or `false`, which
+/// the checker types as any value.
+fn shape_of_held(shape: Vec<u8>, kind: Type) -> Vec<u8> {
+    match kind {
+        Type::List(Element::Counted) if shape == b"a" => b"Ls".to_vec(),
+        _ => shape,
     }
 }
 

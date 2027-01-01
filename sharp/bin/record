@@ -21,7 +21,7 @@ set -euo pipefail
 # with, the checkout, branch and commit it ran on, the host, its processor model, cores and load, the start and end in
 # UTC, the wall seconds, the CPU-seconds the command and every process it waited for used, its peak memory, which is the
 # largest resident set of any one process the command ran, as the kernel counted it when that process ended, the count
-# benchmark/speed.php's edit peak uses, its exit status, and the CI run and job when one runs it. A container
+# sharp-perf's compiler suite uses for the edit's peak, its exit status, and the CI run and job when one runs it. A container
 # sharp/docker/run starts under it adds the CPU-seconds and the peak memory its cgroup counted, page cache included.
 #
 # The command runs under the time program on PATH, which reads the kernel's account of the command and every process it

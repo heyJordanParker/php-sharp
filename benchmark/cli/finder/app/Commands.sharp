@@ -1,0 +1,53 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const words =
+            [
+                "Harbour",
+                "lantern",
+                "of",
+                "window,",
+                "river",
+                "the",
+                "Copper",
+                "garden.",
+                "a",
+                "winter",
+                "signal",
+                "paper!",
+            ];
+        const finder = new Finder();
+        let seed = 3;
+        for (let page = 0; page < 4000; page++) {
+            List<string> text = [];
+            for (let index = 0; index < 60; index++) {
+                seed = seed * 16807 % 2147483647;
+                text.add(seed % 5 == 0 ? `${words[seed / 8 % 12]}${seed / 128 % 300}` : words[seed / 8 % 12]);
+            }
+            finder.add(text.join(" "));
+        }
+        this.console.writeLine(`${finder.words} words`);
+        let sum = 0.0;
+        for (let turn = 0; turn < 300; turn++) {
+            const found = finder.find(`river${turn} the lantern${turn * 7 % 300}, copper`, 10);
+            for (const one of found) {
+                sum += one.score;
+            }
+            if (turn % 100 == 0) {
+                this.console.writeLine(found.slice(0, 3).map((Found one) => `${one.page} ${one.score.round(4)}`).join(
+                    ", ",
+                ));
+            }
+        }
+        this.console.writeLine(`${sum.round(4)}`);
+    }
+}

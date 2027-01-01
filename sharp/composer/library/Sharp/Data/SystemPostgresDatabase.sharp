@@ -73,6 +73,13 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
         );
     }
 
+    internal override async bool takeLock(string key)
+    {
+        await this.scalar("SELECT pg_advisory_xact_lock(?)", [global.hexdec(global.substr(key, 0, 15))]);
+
+        return true;
+    }
+
     protected override async void begin()
     {
         await this.database.batch("BEGIN ISOLATION LEVEL SERIALIZABLE");
@@ -96,6 +103,21 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
     protected override async void rollback()
     {
         await this.database.batch("ROLLBACK");
+    }
+
+    protected override async void savepoint(string name)
+    {
+        await this.database.batch(`SAVEPOINT ${name}`);
+    }
+
+    protected override async void releaseSavepoint(string name)
+    {
+        await this.database.batch(`RELEASE SAVEPOINT ${name}`);
+    }
+
+    protected override async void rollbackToSavepoint(string name)
+    {
+        await this.database.batch(`ROLLBACK TO SAVEPOINT ${name}`);
     }
 
     protected override bool conflicted(Throwable failure) =>

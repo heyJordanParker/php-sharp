@@ -1,0 +1,9 @@
+namespace App;
+
+internal class Match
+{
+    internal Match(
+        internal string handler { get; },
+        internal Map<string, string> parameters { get; },
+    ) {}
+}

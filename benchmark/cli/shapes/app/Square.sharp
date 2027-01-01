@@ -1,0 +1,12 @@
+namespace App;
+
+internal class Square : Shape
+{
+    public Square(
+        private float side,
+    ) {}
+
+    public float area() => this.side * this.side;
+
+    public int corners() => 4;
+}

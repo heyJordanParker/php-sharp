@@ -59,6 +59,14 @@ public effect class SystemMySqlDatabase : Database, Disposable
         return await this.inTurn(this.database.upsert(sql, parameters));
     }
 
+    internal override async bool takeLock(string key) => await this.scalar("SELECT GET_LOCK(?, 30)", [key]) == 1;
+
+    // Runs as `commit` does, past the turn the ending transaction holds.
+    internal override async void releaseLock(string key)
+    {
+        await this.database.scalar("SELECT RELEASE_LOCK(?)", [key]);
+    }
+
     protected override async void begin()
     {
         await this.database.batch("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
@@ -85,6 +93,21 @@ public effect class SystemMySqlDatabase : Database, Disposable
     protected override async void rollback()
     {
         await this.database.batch("ROLLBACK");
+    }
+
+    protected override async void savepoint(string name)
+    {
+        await this.database.batch(`SAVEPOINT ${name}`);
+    }
+
+    protected override async void releaseSavepoint(string name)
+    {
+        await this.database.batch(`RELEASE SAVEPOINT ${name}`);
+    }
+
+    protected override async void rollbackToSavepoint(string name)
+    {
+        await this.database.batch(`ROLLBACK TO SAVEPOINT ${name}`);
     }
 
     protected override bool conflicted(Throwable failure) =>

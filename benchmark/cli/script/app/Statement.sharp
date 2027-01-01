@@ -1,0 +1,9 @@
+namespace App;
+
+internal enum Statement
+{
+    case Assign(string name, Expression value);
+    case Print(Expression value);
+    case If(Expression condition, List<Statement> then, List<Statement> otherwise);
+    case While(Expression condition, List<Statement> body);
+}

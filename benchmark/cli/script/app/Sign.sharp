@@ -1,0 +1,18 @@
+namespace App;
+
+internal enum Sign : string
+{
+    case Plus = "+";
+    case Minus = "-";
+    case Times = "*";
+    case Over = "/";
+    case Rest = "%";
+    case Less = "<";
+    case Same = "==";
+    case Is = "=";
+    case Open = "(";
+    case Close = ")";
+    case Begin = "{";
+    case Finish = "}";
+    case Stop = ";";
+}

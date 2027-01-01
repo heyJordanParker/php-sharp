@@ -1,0 +1,11 @@
+namespace App;
+
+internal struct OutOfStock : Error
+{
+    public OutOfStock(
+        internal string code { get; },
+        internal int left { get; },
+    ) {}
+
+    public string message => `${this.code} has ${this.left} left`;
+}

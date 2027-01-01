@@ -22,6 +22,9 @@ impl Builtin {
     }
 }
 
+/// Gives the number a `string` holds as its digits.
+pub(crate) const WRITTEN: &str = "sharp_number_written";
+
 /// PHP's `abs` of an `int`, which gives an `int`. `Int.abs` throws before it reaches the smallest one.
 pub(crate) const INT_ABS: Builtin =
     Builtin { symbol: "sharp_abs_int", parameters: &[Type::Int], returns: Type::Int, missing: false };
@@ -43,6 +46,18 @@ pub(crate) fn of_floats(name: &[u8]) -> Option<Builtin> {
     };
 
     Some(Builtin { symbol, parameters: &[Type::Float, Type::Float], returns: Type::Float, missing: false })
+}
+
+/// The function that runs `hash` of `values`, where the program names the algorithm of the one text it digests.
+pub(crate) fn digest(values: &[Expression]) -> Option<&'static str> {
+    let [_, Expression::Boxed(Type::Text, algorithm), Expression::Boxed(Type::Text, _)] = values else {
+        return None;
+    };
+    match &**algorithm {
+        Expression::Text(name) if name == b"sha256" => Some("sharp_hash_sha256"),
+        Expression::Text(name) if name == b"sha512" => Some("sharp_hash_sha512"),
+        _ => None,
+    }
 }
 
 /// The function `name`, for a call with `arguments` arguments.
@@ -83,9 +98,8 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"max" if arguments == 2 => ("sharp_greater_int", &[Type::Int, Type::Int], Type::Int),
         b"min" if arguments == 2 => ("sharp_lesser_int", &[Type::Int, Type::Int], Type::Int),
         b"min" if arguments == 1 => ("sharp_min", INTS, Type::Int),
+        b"hash_equals" => ("sharp_hash_equals", TEXTS, Type::Bool),
         b"is_numeric" => ("sharp_is_numeric", TEXT, Type::Bool),
-        // Of two `int`s, and the standard library gives them.
-        b"max" if arguments == 2 => ("sharp_max_of", &[Type::Int, Type::Int], Type::Int),
         // `Decimal` and `BigInteger` check that both texts are numbers first, and give a scale of 0 or more.
         b"bccomp" if arguments == 3 => ("sharp_bccomp", &[Type::Text, Type::Text, Type::Int], Type::Int),
         // Both of `BigInteger`'s bases are from 2 to 36, and its number is one of its base.
@@ -145,6 +159,9 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"str_replace" => ("sharp_str_replace", &[TEXT, TEXT, TEXT], TEXT, false),
         b"strpos" if arguments == 3 => ("sharp_strpos_at", &[TEXT, TEXT, INT], INT, true),
         b"strcspn" if arguments == 3 => ("sharp_strcspn", &[TEXT, TEXT, INT], INT, false),
+        b"strspn" if arguments == 2 => ("sharp_strspn_first", &[TEXT, TEXT], INT, false),
+        b"strspn" if arguments == 3 => ("sharp_strspn", &[TEXT, TEXT, INT], INT, false),
+        b"fgets" if arguments == 1 => ("sharp_fgets", &[Type::Mixed], TEXT, false),
         b"strpbrk" => ("sharp_strpbrk", &[TEXT, TEXT], TEXT, false),
         b"preg_match" if arguments == 2 => ("sharp_preg_match", &[TEXT, TEXT], INT, true),
         // The third argument takes the groups, which the call writes after it.
@@ -319,7 +336,7 @@ pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
             returns: Type::Text,
             missing: false,
         }),
-        // The value a `Hashed` hashes and checks is given as its stored text, which the call writes first.
+        // The value a `Hashed` hashes and checks is given as its text, which the call writes first.
         b"hashValue" => Some(Builtin {
             symbol: "sharp_hash_value",
             parameters: &[Type::Mixed],

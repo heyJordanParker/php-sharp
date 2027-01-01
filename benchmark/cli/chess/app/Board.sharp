@@ -1,0 +1,154 @@
+namespace App;
+
+internal class Board
+{
+    private List<Piece?> squares = [];
+
+    private List<Move> found = [];
+
+    internal int visited { get; set; } = 0;
+
+    public Board(
+        private Colour turn,
+    ) {
+        for (let square = 0; square < 64; square++) {
+            this.squares.add(null);
+        }
+        for (let file = 0; file < 8; file++) {
+            this.squares[8 + file] = Piece.Pawn(Colour.White);
+            this.squares[48 + file] = Piece.Pawn(Colour.Black);
+            this.squares[file] = Board.officer(file, Colour.White);
+            this.squares[56 + file] = Board.officer(file, Colour.Black);
+        }
+    }
+
+    private static Piece officer(int file, Colour colour) => match (file) {
+            0 or 7 => Piece.Rook(colour),
+            1 or 6 => Piece.Knight(colour),
+            2 or 5 => Piece.Bishop(colour),
+            3 => Piece.Queen(colour),
+            default => Piece.King(colour),
+        };
+
+    private List<Move> moves()
+    {
+        this.found = [];
+        for (let at = 0; at < 64; at++) {
+            const piece = this.squares[at];
+            if (piece == null || piece.owner() != this.turn) {
+                continue;
+            }
+            match (piece) {
+                Piece.Pawn(Colour colour) => this.pawn(at),
+                Piece.Knight(Colour colour) => this.steps(
+                    at,
+                    [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]],
+                    1,
+                ),
+                Piece.Bishop(Colour colour) => this.steps(at, [[1, 1], [1, -1], [-1, 1], [-1, -1]], 7),
+                Piece.Rook(Colour colour) => this.steps(at, [[1, 0], [-1, 0], [0, 1], [0, -1]], 7),
+                Piece.Queen(Colour colour) => this.steps(
+                    at,
+                    [[1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1]],
+                    7,
+                ),
+                Piece.King(Colour colour) => this.steps(
+                    at,
+                    [[1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1]],
+                    1,
+                ),
+            }
+        }
+
+        return this.found;
+    }
+
+    private void pawn(int at)
+    {
+        const ahead = this.turn == Colour.White ? 8 : -8;
+        const start = this.turn == Colour.White ? 1 : 6;
+        const to = at + ahead;
+        if (to < 0 || to > 63) {
+            return;
+        }
+        if (this.squares[to] == null) {
+            this.found.add(new Move(at, to));
+            if (at / 8 == start && this.squares[to + ahead] == null) {
+                this.found.add(new Move(at, to + ahead));
+            }
+        }
+        for (const side of [-1, 1]) {
+            const file = at % 8 + side;
+            if (file < 0 || file > 7) {
+                continue;
+            }
+            const taken = this.squares[to + side];
+            if (taken != null && taken.owner() != this.turn) {
+                this.found.add(new Move(at, to + side));
+            }
+        }
+    }
+
+    private void steps(int at, List<[int, int]> ways, int most)
+    {
+        for (const [across, up] of ways) {
+            let file = at % 8 + across;
+            let rank = at / 8 + up;
+            let step = 0;
+            while (step < most && file >= 0 && file < 8 && rank >= 0 && rank < 8) {
+                const to = rank * 8 + file;
+                const there = this.squares[to];
+                if (there != null) {
+                    if (there.owner() != this.turn) {
+                        this.found.add(new Move(at, to));
+                    }
+                    break;
+                }
+                this.found.add(new Move(at, to));
+                file += across;
+                rank += up;
+                step++;
+            }
+        }
+    }
+
+    private int score()
+    {
+        let score = 0;
+        for (const piece of this.squares) {
+            if (piece != null) {
+                score += piece.owner() == this.turn ? piece.worth() : -piece.worth();
+            }
+        }
+
+        return score;
+    }
+
+    internal int best(int depth, int least, int most)
+    {
+        this.visited++;
+        if (depth == 0) {
+            return this.score();
+        }
+        let floor = least;
+        for (const move of this.moves()) {
+            const moved = this.squares[move.from];
+            const taken = this.squares[move.to];
+            this.squares[move.to] = moved;
+            this.squares[move.from] = null;
+            this.turn = this.turn.other();
+            const found = taken is Piece.King(Colour colour) ? 20000 : -this.best(depth - 1, -most, -floor);
+            this.turn = this.turn.other();
+            this.squares[move.from] = moved;
+            this.squares[move.to] = taken;
+            if (found > floor) {
+                floor = found;
+            }
+            if (floor >= most) {
+                break;
+            }
+        }
+
+        return floor;
+    }
+}
