@@ -246,20 +246,31 @@ impl Ranked for f64 {
     }
 }
 
-/// The places of `keys` in the order of the keys, or the last one first where `descending` is set.
-pub(crate) fn ranked<K>(keys: &[K], descending: bool) -> Vec<(u64, u64)>
+/// The places of `keys` in the order of the keys, or the last one first where `descending` is set. Equal keys keep their
+/// order.
+pub(crate) fn places<K>(keys: &[K], descending: bool) -> Vec<usize>
 where
     K: Ranked,
 {
     let turned = if descending { u64::MAX } else { 0 };
+    let rank = |at: usize| keys[at].rank() ^ turned;
+    let (least, most) =
+        (0..keys.len()).map(rank).fold((u64::MAX, 0), |(least, most), rank| (least.min(rank), most.max(rank)));
+    // Keys that are near each other leave room for the place in the same number, which takes half of what two take.
+    let bits = u64::BITS - keys.len().leading_zeros();
+    if most.saturating_sub(least).leading_zeros() >= bits {
+        let places = by_rank(keys.len(), (1 << bits) - 1, |at| ((rank(at) - least) << bits) | at as u64);
 
-    by_rank(keys.len(), |at| (keys[at].rank() ^ turned, at as u64))
+        return places.into_iter().map(|entry| (entry & ((1 << bits) - 1)) as usize).collect();
+    }
+
+    by_rank(keys.len(), 0, |at| (rank(at), at as u64)).into_iter().map(|(_, at)| at as usize).collect()
 }
 
 /// The values, each an `int` itself, in their order.
 fn sorted_ints(values: &[i64], descending: bool) -> Vec<i64> {
     let turned = if descending { u64::MAX } else { 0 } ^ (1 << 63);
-    let ranks = by_rank(values.len(), |at| values[at].cast_unsigned() ^ turned);
+    let ranks = by_rank(values.len(), 0, |at| values[at].cast_unsigned() ^ turned);
 
     ranks.into_iter().map(|rank| (rank ^ turned).cast_signed()).collect()
 }
@@ -288,11 +299,12 @@ const CLOSE: usize = 1 << 15;
 const DIGITS: [u32; 3] = [DIGIT, 8, 6];
 const DIGIT: u32 = 11;
 
-/// The `count` entries `entry` gives, in the order of their ranks. Entries of one rank keep their order.
+/// The `count` entries `entry` gives, in the order of their ranks without the lowest bits that `place` has. Entries of one
+/// rank keep their order, so these bits may hold where each stood.
 ///
 /// Many entries first go to their part of the result by the highest bits, and then each part is sorted alone. So a part
 /// stays close to the processor, and the sort takes little more room than what it gives.
-fn by_rank<E>(count: usize, entry: impl Fn(usize) -> E) -> Vec<E>
+fn by_rank<E>(count: usize, place: u64, entry: impl Fn(usize) -> E) -> Vec<E>
 where
     E: Entry,
 {
@@ -304,6 +316,7 @@ where
         sorted &= before <= rank;
         before = rank;
     }
+    differ &= !place;
     if sorted || count <= CLOSE {
         let mut entries: Vec<E> = (0..count).map(entry).collect();
         if !sorted {
@@ -424,7 +437,7 @@ pub(crate) fn words_by_ints(values: &[i64], keys: &[i64], descending: bool) -> V
         return sorted_ints(values, descending);
     }
     let turned = if descending { u64::MAX } else { 0 };
-    let entries = by_rank(keys.len(), |at| (keys[at].rank() ^ turned, values[at].cast_unsigned()));
+    let entries = by_rank(keys.len(), 0, |at| (keys[at].rank() ^ turned, values[at].cast_unsigned()));
 
     entries.into_iter().map(|(_, value)| value.cast_signed()).collect()
 }
@@ -483,7 +496,7 @@ pub unsafe extern "C" fn sharp_list_ranked(
     width: usize,
 ) -> List<i64> {
     let rank = |place: u64, column: usize| numbers[place as usize * width + column].rank();
-    let mut ranks = by_rank(numbers.len() / width, |place| (rank(place as u64, 0), place as u64));
+    let mut ranks = by_rank(numbers.len() / width, 0, |place| (rank(place as u64, 0), place as u64));
     settle(&mut ranks, &mut Vec::new(), &rank, 1..width, &|one, other| {
         // SAFETY: the caller's contract above.
         unsafe { order(context, ptr::from_ref(one).cast(), ptr::from_ref(other).cast()) > 0 }
@@ -546,7 +559,7 @@ pub unsafe extern "C" fn sharp_list_sorted_with_fields(
 mod tests {
     use super::by_rank;
     use super::merge_sort;
-    use super::ranked;
+    use super::places;
 
     /// Numbers that repeat, as xorshift gives them.
     fn numbers(count: usize, most: u64) -> Vec<u64> {
@@ -591,7 +604,19 @@ mod tests {
             let values: Vec<(u64, u64)> = numbers(count, most).into_iter().zip(0..).collect();
             let mut expected = values.clone();
             expected.sort_by_key(|value| value.0);
-            assert_eq!(by_rank(count, |at| values[at]), expected);
+            assert_eq!(by_rank(count, 0, |at| values[at]), expected);
+        }
+    }
+
+    #[test]
+    fn near_keys_sort_as_far_ones_do() {
+        for (count, most) in [(0, 2), (1, 2), (5000, 2), (100_000, 1000), (100_000, 1 << 47), (70_000, u64::MAX)] {
+            let keys: Vec<i64> = numbers(count, most).into_iter().map(u64::cast_signed).collect();
+            let mut expected: Vec<usize> = (0..count).collect();
+            expected.sort_by_key(|at| keys[*at]);
+            assert_eq!(places(&keys, false), expected);
+            expected.sort_by_key(|at| (std::cmp::Reverse(keys[*at]), *at));
+            assert_eq!(places(&keys, true), expected);
         }
     }
 
@@ -599,7 +624,7 @@ mod tests {
     fn floats_rank_as_they_compare() {
         let mut keys: Vec<f64> = numbers(1000, 100).into_iter().map(|number| number as f64 - 50.0).collect();
         keys.extend([-0.0, 0.0, f64::INFINITY, f64::NEG_INFINITY]);
-        let places: Vec<usize> = ranked(&keys, false).into_iter().map(|(_, at)| at as usize).collect();
+        let places = places(&keys, false);
         let mut expected: Vec<usize> = (0..keys.len()).collect();
         expected.sort_by(|one, other| keys[*one].total_cmp(&(keys[*other] + 0.0)));
         expected.sort_by(|one, other| keys[*one].partial_cmp(&keys[*other]).expect("no key is a NaN"));

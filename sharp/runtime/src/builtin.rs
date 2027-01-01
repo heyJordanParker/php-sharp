@@ -20,7 +20,7 @@ use crate::mixed::Mixed;
 use crate::number;
 use crate::ordered::Ranked;
 use crate::ordered::SHORT;
-use crate::ordered::ranked;
+use crate::ordered::places;
 use crate::ordered::sort_short;
 use crate::ordered::words_by_ints;
 use crate::process;
@@ -1898,14 +1898,6 @@ fn order_of_texts(keys: &[Text], descending: bool) -> Vec<usize> {
     order.into_iter().map(|(_, at)| at).collect()
 }
 
-/// The place of each key in the order of the keys, which are numbers. Equal keys keep their order.
-fn order_of<K>(keys: &[K], descending: bool) -> Vec<usize>
-where
-    K: Ranked,
-{
-    ranked(keys, descending).into_iter().map(|(_, at)| at as usize).collect()
-}
-
 /// The functions that give a `List` in the order of the keys beside its values. Each takes the holder of the list, so
 /// one that nobody else reads changes in place.
 macro_rules! list_sorted {
@@ -1923,12 +1915,12 @@ macro_rules! list_sorted {
 }
 
 list_sorted! {
-    i64, order_of =>
+    i64, places =>
         sharp_list_sorted_bytes_by_ints List<bool>
         sharp_list_sorted_references_by_ints List<Reference>
         sharp_list_sorted_mixed_by_ints List<Held>
         sharp_list_sorted_fields_by_ints FieldList;
-    f64, order_of =>
+    f64, places =>
         sharp_list_sorted_words_by_floats List<i64>
         sharp_list_sorted_bytes_by_floats List<bool>
         sharp_list_sorted_references_by_floats List<Reference>
