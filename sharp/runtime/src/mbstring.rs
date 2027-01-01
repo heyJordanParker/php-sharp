@@ -120,6 +120,26 @@ unsafe extern "C" {
         mode: c_int,
         substitute: u32,
     ) -> *mut ZendString;
+    fn sharp_mb_upper(
+        case_mode: c_int,
+        text: *const u8,
+        length: usize,
+        from: &Encoding,
+        to: &Encoding,
+        mode: c_int,
+        substitute: u32,
+    ) -> *mut ZendString;
+    fn sharp_mb_lower(
+        case_mode: c_int,
+        text: *const u8,
+        length: usize,
+        from: &Encoding,
+        to: &Encoding,
+        mode: c_int,
+        substitute: u32,
+    ) -> *mut ZendString;
+    fn sharp_mb_upper_utf8(mode: c_int, text: *const u8, length: usize, out: *mut u8) -> usize;
+    fn sharp_mb_lower_utf8(mode: c_int, text: *const u8, length: usize, out: *mut u8) -> usize;
     fn sharp_mb_kind(encoding: &Encoding) -> c_int;
     fn sharp_mb_case_utf8(mode: c_int, text: *const u8, length: usize, out: *mut u8) -> usize;
     fn sharp_mb_buf_bytes(buffer: *const c_void, length: *mut usize) -> *const u8;
@@ -354,22 +374,30 @@ fn convert(text: &[u8], from: &Encoding, to: &Encoding, mode: c_uint, substitute
     (taken(converted), errors)
 }
 
-fn change_case(mode: i64, text: &[u8], from: &Encoding, to: &Encoding, substitution: (c_uint, u32)) -> Vec<u8> {
-    changed_case(mode, text, from, to, substitution).to_vec()
+type Convert = unsafe extern "C" fn(c_int, *const u8, usize, &Encoding, &Encoding, c_int, u32) -> *mut ZendString;
+
+type ConvertUtf8 = unsafe extern "C" fn(c_int, *const u8, usize, *mut u8) -> usize;
+
+/// A mode and what converts a text to it. What converts to any mode brings the tables of all of them into a program.
+struct Case {
+    mode: i64,
+    convert: Convert,
+    convert_utf8: ConvertUtf8,
 }
 
-fn changed_case(mode: i64, text: &[u8], from: &Encoding, to: &Encoding, substitution: (c_uint, u32)) -> Made {
+const UPPER: Case = Case { mode: MB_CASE_UPPER, convert: sharp_mb_upper, convert_utf8: sharp_mb_upper_utf8 };
+const LOWER: Case = Case { mode: MB_CASE_LOWER, convert: sharp_mb_lower, convert_utf8: sharp_mb_lower_utf8 };
+
+impl Case {
+    const fn of(mode: i64) -> Self {
+        Self { mode, convert: php_unicode_convert_case, convert_utf8: sharp_mb_case_utf8 }
+    }
+}
+
+fn changed_case(case: &Case, text: &[u8], from: &Encoding, to: &Encoding, substitution: (c_uint, u32)) -> Made {
     // SAFETY: the converter reads the text and gives a new string.
     let changed = unsafe {
-        php_unicode_convert_case(
-            mode as c_int,
-            text.as_ptr(),
-            text.len(),
-            from,
-            to,
-            substitution.0 as c_int,
-            substitution.1,
-        )
+        (case.convert)(case.mode as c_int, text.as_ptr(), text.len(), from, to, substitution.0 as c_int, substitution.1)
     };
 
     Made(changed)
@@ -719,7 +747,7 @@ fn find(haystack: &[u8], needle: &[u8], encoding: &Encoding, offset: i64, revers
 
 /// `php_mb_stripos`: [`find`] over both texts with their case folded.
 fn find_folded(haystack: &[u8], needle: &[u8], encoding: &Encoding, offset: i64, reverse: bool) -> Found {
-    let fold = |text| changed_case(MB_CASE_FOLD_SIMPLE, text, encoding, utf8(), (SUBSTITUTE_BAD_UTF8, 0));
+    let fold = |text| changed_case(&Case::of(MB_CASE_FOLD_SIMPLE), text, encoding, utf8(), (SUBSTITUTE_BAD_UTF8, 0));
 
     find(&fold(haystack), &fold(needle), utf8(), offset, reverse)
 }
@@ -989,10 +1017,10 @@ where
         ));
     }
 
-    Ok(cased(mode, text, encoding))
+    Ok(cased(&Case::of(mode), text, encoding))
 }
 
-fn cased<T>(mode: i64, chars: &T, encoding: &Encoding) -> Vec<u8>
+fn cased<T>(case: &Case, chars: &T, encoding: &Encoding) -> Vec<u8>
 where
     T: Chars + ?Sized,
 {
@@ -1000,7 +1028,7 @@ where
     if let Some(valid) = valid_utf8(chars, encoding) {
         // ASCII changes byte by byte.
         if valid.is_ascii() {
-            match mode {
+            match case.mode {
                 MB_CASE_UPPER | MB_CASE_UPPER_SIMPLE => return text.to_ascii_uppercase(),
                 MB_CASE_LOWER | MB_CASE_LOWER_SIMPLE | MB_CASE_FOLD | MB_CASE_FOLD_SIMPLE => {
                     return text.to_ascii_lowercase();
@@ -1010,7 +1038,8 @@ where
         }
         let mut changed = Vec::with_capacity(3 * text.len());
         // SAFETY: the text is valid UTF-8, and the buffer holds 3 bytes for each of it.
-        let length = unsafe { sharp_mb_case_utf8(mode as c_int, text.as_ptr(), text.len(), changed.as_mut_ptr()) };
+        let length =
+            unsafe { (case.convert_utf8)(case.mode as c_int, text.as_ptr(), text.len(), changed.as_mut_ptr()) };
         if length != usize::MAX {
             // SAFETY: the function wrote `length` bytes.
             unsafe { changed.set_len(length) };
@@ -1019,7 +1048,7 @@ where
     }
     let settings = settings();
 
-    change_case(mode, text, encoding, encoding, (settings.mode, settings.substitute))
+    changed_case(case, text, encoding, encoding, (settings.mode, settings.substitute)).to_vec()
 }
 
 /// PHP's `mb_strtoupper`.
@@ -1031,7 +1060,7 @@ pub fn mb_strtoupper<T>(text: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) 
 where
     T: Chars + ?Sized,
 {
-    Ok(cased(MB_CASE_UPPER, text, encoding_of(encoding, "mb_strtoupper", 2, warn)?))
+    Ok(cased(&UPPER, text, encoding_of(encoding, "mb_strtoupper", 2, warn)?))
 }
 
 /// PHP's `mb_strtolower`.
@@ -1043,10 +1072,10 @@ pub fn mb_strtolower<T>(text: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) 
 where
     T: Chars + ?Sized,
 {
-    Ok(cased(MB_CASE_LOWER, text, encoding_of(encoding, "mb_strtolower", 2, warn)?))
+    Ok(cased(&LOWER, text, encoding_of(encoding, "mb_strtolower", 2, warn)?))
 }
 
-fn first_cased<T>(mode: i64, chars: &T, encoding: &Encoding) -> Vec<u8>
+fn first_cased<T>(case: &Case, chars: &T, encoding: &Encoding) -> Vec<u8>
 where
     T: Chars + ?Sized,
 {
@@ -1058,17 +1087,17 @@ where
         if first.is_ascii() {
             let mut changed = text.to_vec();
             if let Some(head) = changed.first_mut() {
-                *head = if mode == MB_CASE_LOWER { head.to_ascii_lowercase() } else { head.to_ascii_uppercase() };
+                *head = if case.mode == MB_CASE_LOWER { head.to_ascii_lowercase() } else { head.to_ascii_uppercase() };
             }
             return changed;
         }
         let (head, rest) = text.split_at(first.len_utf8());
-        let mut changed = cased(mode, head, encoding);
+        let mut changed = cased(case, head, encoding);
         changed.extend_from_slice(rest);
         return changed;
     }
     let first = substring(text, 0, 1, encoding);
-    let head = cased(mode, &first, encoding);
+    let head = cased(case, &first, encoding);
     if first == head {
         return text.to_vec();
     }
@@ -1085,7 +1114,7 @@ pub fn mb_ucfirst<T>(text: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> 
 where
     T: Chars + ?Sized,
 {
-    Ok(first_cased(MB_CASE_TITLE, text, encoding_of(encoding, "mb_ucfirst", 2, warn)?))
+    Ok(first_cased(&Case::of(MB_CASE_TITLE), text, encoding_of(encoding, "mb_ucfirst", 2, warn)?))
 }
 
 /// PHP's `mb_lcfirst`.
@@ -1097,7 +1126,7 @@ pub fn mb_lcfirst<T>(text: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> 
 where
     T: Chars + ?Sized,
 {
-    Ok(first_cased(MB_CASE_LOWER, text, encoding_of(encoding, "mb_lcfirst", 2, warn)?))
+    Ok(first_cased(&LOWER, text, encoding_of(encoding, "mb_lcfirst", 2, warn)?))
 }
 
 /// `trim_each_wchar`: cuts the characters `trimmed` says from the start, the end or both.
