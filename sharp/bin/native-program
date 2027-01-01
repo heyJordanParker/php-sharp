@@ -10276,10 +10276,26 @@ internal class Node
 {
     internal Node? left { get; set; } = null;
     internal Node? right { get; set; } = null;
+    private List<Node> nodes = [];
+    private Node? last = null;
 
     internal Node(
         internal int key { get; },
     ) {}
+
+    internal void add(Node node) => this.nodes.add(node);
+
+    internal void keep(Node? node)
+    {
+        this.last = node;
+    }
+
+    internal string shown()
+    {
+        const last = this.last;
+
+        return `${this.key}(${this.nodes.map((node) => node.shown()).join(" ")}${last == null ? "" : `, ${last.key}`})`;
+    }
 }
 SHARP
 cat > app/Commands.sharp <<'SHARP'
@@ -10293,6 +10309,22 @@ public class Commands
     public Commands(
         private Console console,
     ) {}
+
+    /// Adds to the same node while what is added to it is worked out.
+    private static Node grown(Node node, int depth)
+    {
+        const made = new Node(depth);
+        if (depth == 3) {
+            throw new InvalidOperationException("too deep");
+        }
+        if (depth > 0) {
+            made.add(Commands.grown(node, depth - 1));
+            node.add(made);
+            node.keep(Commands.grown(made, 0));
+        }
+
+        return made;
+    }
 
     private static int keyOf(Node? node) => node == null ? 0 : node.key;
 
@@ -10357,6 +10389,15 @@ public class Commands
             }
         }
         this.console.writeLine(`${Commands.inTurns(Commands.made())}`);
+        const root = new Node(9);
+        for (const depth of [0, 2, 3, 1]) {
+            try {
+                root.add(Commands.grown(root, depth));
+            } catch (InvalidOperationException) {
+                root.keep(null);
+            }
+            this.console.writeLine(root.shown());
+        }
 
         return ExitCode.success;
     }
@@ -10366,6 +10407,10 @@ SHARP
 "$project/latefields" > latefields.out
 diff - latefields.out <<'OUTPUT'
 205 23 370 205 23 370 242244
+9(0())
+9(0() 1(0()) 2(1(0())) 2(1(0())), 0)
+9(0() 1(0()) 2(1(0())) 2(1(0())))
+9(0() 1(0()) 2(1(0())) 2(1(0())) 1(0()) 1(0()), 0)
 OUTPUT
 echo "The native program's fields read late ran as expected."
 }

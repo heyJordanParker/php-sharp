@@ -126,6 +126,7 @@ mod sources;
 mod spans;
 mod spelled;
 mod statics;
+mod stored;
 mod tally;
 mod trace;
 mod turns;
@@ -564,6 +565,7 @@ fn emit<'context>(
         |program| ready::with_ready(&program),
         |program| known::with_copies(&program),
         gotten::with_gotten,
+        stored::with_stores,
         fused::with_fused,
         ranked::with_ranked,
         compared::with_compared,
