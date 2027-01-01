@@ -254,10 +254,24 @@ pub fn pack(workspace: &Path, out: &Path, pages: &Pages, asked: &Packed<'_>) -> 
             keep("app", "css", &style)?;
         }
     } else {
-        let input =
-            json!({ "found": asked.found.unwrap_or(&json!({})), "out": out, "pages": asked.shown, "reaches": reaches });
-        let bundled = ask(workspace, "bundle", input)?;
-        files.extend(bundled["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+        // Of what the app uses, only which modules and components it is says what is packed, and not where.
+        let used = |name: &str| asked.found.map_or(&Value::Null, |found| &found[name]).clone();
+        let found = json!({ "components": used("components"), "modules": used("modules") });
+        let input = json!({ "found": found, "out": out, "pages": asked.shown, "reaches": reaches });
+        let styled = workspace.join(STYLE).is_file();
+        let (bundled, style) = std::thread::scope(|threads| {
+            let style =
+                styled.then(|| threads.spawn(|| ask(workspace, "style", json!({ "out": out, "style": STYLE }))));
+            let bundled = bundled(workspace, out, input);
+            let style =
+                style.map(|style| style.join().unwrap_or_else(|_| Err("The style sheet's pack panicked.".into())));
+
+            (bundled, style.transpose())
+        });
+        let (bundled, style) = (bundled?, style?.unwrap_or_default());
+        for made in [&style, &bundled] {
+            files.extend(made["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+        }
         for page in asked.pages {
             let held = bundled["loads"][page].as_array().into_iter().flatten().filter_map(Value::as_str);
             let tags = held.map(|file| format!("<link rel=\"modulepreload\" href=\"/_app/{file}\">"));
@@ -288,9 +302,11 @@ pub fn pack(workspace: &Path, out: &Path, pages: &Pages, asked: &Packed<'_>) -> 
             .and_then(|()| std::fs::rename(&half, path))
             .map_err(|error| failed(path, error))
     })?;
-    let of = |ending: &str| files.iter().find(|name| name.starts_with("app-") && name.ends_with(ending));
-    let style = of(".css").map(|name| format!("<link rel=\"stylesheet\" href=\"/_app/{name}\">")).unwrap_or_default();
-    let script = of(".js").map(String::as_str).unwrap_or_default();
+    // What a component brings comes after the app's own sheet, as it does in the script that imports it.
+    let styles = files.iter().filter(|name| name.ends_with(".css"));
+    let style: String = styles.map(|name| format!("<link rel=\"stylesheet\" href=\"/_app/{name}\">")).collect();
+    let script = files.iter().find(|name| name.starts_with("app-") && name.ends_with(".js"));
+    let script = script.map(String::as_str).unwrap_or_default();
     let head =
         format!("{style}<script type=\"module\" src=\"/_app/{script}\" data-program=\"/_app/{program}\"></script>");
     for (name, text) in [(HEAD, head), (LOADS, loads)] {
@@ -311,6 +327,60 @@ pub fn pack(workspace: &Path, out: &Path, pages: &Pages, asked: &Packed<'_>) -> 
         .map_err(|error| failed(&kept, error))
 }
 
+/// What `pack.mjs` packs of the page's script, or what it packed before where all it reads is as it was: the packages,
+/// and every file of the app that holds no PHP#, as a component imports any of them.
+fn bundled(workspace: &Path, out: &Path, mut input: Value) -> Result<Value, String> {
+    let mut hash = Sha256::new();
+    for text in [PACK, PAGE, PACKAGES, &input.to_string()] {
+        hash.update(text.len().to_le_bytes());
+        hash.update(text);
+    }
+    for (name, text) in own_files(workspace, |name| !name.ends_with(".sharp") && !name.ends_with(".sharphtml")) {
+        hash.update([name.len().to_le_bytes(), text.len().to_le_bytes()].concat());
+        hash.update(name);
+        hash.update(text);
+    }
+    let read: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    let kept = std::fs::read(workspace.join(FOLDER).join(WORK).join("bundle.answer.json"));
+    let kept = kept.ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+    let whole = |kept: &Value| {
+        let mut files = kept["files"].as_array().into_iter().flatten().filter_map(Value::as_str);
+
+        kept["read"] == *read && files.all(|file| out.join(file).is_file())
+    };
+    if let Some(kept) = kept.filter(whole) {
+        return Ok(kept);
+    }
+    input["read"] = json!(read);
+
+    ask(workspace, "bundle", input)
+}
+
+/// Each file of the project's own that `wanted` takes by its name, with its path and what it holds.
+fn own_files(workspace: &Path, wanted: impl Fn(&str) -> bool) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let (mut found, mut folders) = (Vec::new(), vec![workspace.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+        for path in entries.map(|entry| entry.path()) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let built = folder == workspace && ["bin", "public", "vendor", "node_modules"].contains(&name.as_str());
+            if built || name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                folders.push(path);
+            } else if wanted(&name)
+                && let Ok(text) = std::fs::read(&path)
+            {
+                found.push((path.as_os_str().as_encoded_bytes().to_vec(), text));
+            }
+        }
+    }
+    found.sort_unstable();
+
+    found
+}
+
 /// A hash of all [`pack`] writes the pages' files from: the modules, what the app uses of JavaScript, its packages, and
 /// every file of the project's own, since a style sheet may hold the classes any of them names.
 fn packed_from(workspace: &Path, pages: &Pages, asked: &Packed<'_>) -> String {
@@ -326,24 +396,9 @@ fn packed_from(workspace: &Path, pages: &Pages, asked: &Packed<'_>) -> String {
         add(format!("{:?}", part.pages).as_bytes());
     }
     add(format!("{:?} {:?} {:?}", asked.found, asked.pages, asked.shown).as_bytes());
-    let mut folders = vec![workspace.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        let mut entries: Vec<PathBuf> =
-            std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
-        entries.sort_unstable();
-        for path in entries {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let built = folder == workspace && ["bin", "public", "vendor", "node_modules"].contains(&name.as_str());
-            if built || name.starts_with('.') {
-                continue;
-            }
-            if path.is_dir() {
-                folders.push(path);
-            } else if let Ok(text) = std::fs::read(&path) {
-                add(path.as_os_str().as_encoded_bytes());
-                add(&text);
-            }
-        }
+    for (name, text) in own_files(workspace, |_| true) {
+        add(&name);
+        add(&text);
     }
 
     hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
@@ -386,7 +441,11 @@ fn ask(workspace: &Path, command: &str, mut input: Value) -> Result<Value, Strin
         [("pack.mjs", PACK), ("page.js", PAGE), ("packages.js", PACKAGES), (asked.as_str(), &input.to_string())]
     {
         let path = work.join(name);
-        std::fs::write(&path, text).map_err(|error| failed(&path, error))?;
+        // Another ask of the same build may read it now, so it is whole at every moment.
+        let written = work.join(format!("{name}.{command}"));
+        std::fs::write(&written, text)
+            .and_then(|()| std::fs::rename(&written, &path))
+            .map_err(|error| failed(&path, error))?;
     }
     let script = format!("{WORK}/pack.mjs");
     npm_of(workspace)?

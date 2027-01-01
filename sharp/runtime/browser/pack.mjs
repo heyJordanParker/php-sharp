@@ -502,47 +502,14 @@ const declare = async () => {
   }
 }
 
-// The page's files, from what `declare` found.
-const bundle = async () => {
-  const { build } = await import('vite')
-  const { components = {}, modules = {} } = input.found
-  const text = JSON.stringify
-  const used = [...new Set(Object.values(components).map(({ by }) => by))]
-  const ids = new Map()
-  const virtual = (name, code) => { ids.set(`\0sharp:${name}`, code); return `sharp:${name}` }
-  // The components the same views show are one file, so a page loads few of them.
-  const groups = new Map()
-  const lazy = Object.entries(components).map(([key, { module, exported, by, views }], at) => {
-    const shown = views.join()
-    const group = groups.get(shown) ?? { name: `shown-${groups.size}`, views, by: new Set(), lines: [] }
-    groups.set(shown, group)
-    group.by.add(by)
-    const [name, member] = exported.split('.')
-    group.lines.push(member
-      ? `import { ${name} as i${at} } from ${text(module)}; export const c${at} = i${at}.${member};`
-      : `export { ${name} as c${at} } from ${text(module)};`)
-    return `  ${text(key)}: { by: ${text(by)}, load: () => import(${text(`sharp:${group.name}`)}).then((made) => made.c${at}) },`
-  })
-  for (const { name, lines } of groups.values()) virtual(name, lines.join('\n'))
-  const byOf = (name) => `by-${name.replaceAll('/', '_')}`
-  const draws = used.map((name) => {
-    const { client, jsx } = frameworks.get(name)
-    const code = `import draw from ${text(client)};\n${jsx ? `import * as made from ${text(jsx)};\n` : ''}export default { draw, jsx: ${jsx ? 'made.jsx' : 'undefined'} };`
-    return `  ${text(name)}: () => import(${text(virtual(byOf(name), code))}).then((made) => made.default),`
-  })
-  const imports = Object.entries(modules).map(([module, members], at) =>
-    `import { ${members.map((name) => `${name} as m${at}_${name}`).join(', ')} } from ${text(module)};`)
-  const held = Object.entries(modules).map(([module, members], at) => `  ${text(module)}: { ${members.map((name) => `${name}: m${at}_${name}`).join(', ')} },`)
-  const style = join(input.project, 'app/Web.css')
-  const any = lazy.length || held.length || input.reaches
-  virtual('app', `${existsSync(style) ? `import ${text(style)};\n` : ''}import { open } from ${text(join(input.runtime, 'page.js'))};
-${any ? `import { packages } from ${text(join(input.runtime, 'packages.js'))};\n` : ''}${imports.join('\n')}
-open(${any ? `{ packages: packages({
-  components: {\n${lazy.join('\n')}\n  },
-  frameworks: {\n${draws.join('\n')}\n  },
-  modules: {\n${held.join('\n')}\n  },
-}) }` : ''})`)
+const text = JSON.stringify
+// The modules the packer writes for Vite, by their names.
+const ids = new Map()
+const virtual = (name, code) => { ids.set(`\0sharp:${name}`, code); return `sharp:${name}` }
 
+// What Vite writes of the entry, a module the packer wrote. Its style sheet is named after `style`.
+const packed = async (entry, style, used = []) => {
+  const { build } = await import('vite')
   const added = []
   for (const name of plugins) {
     const held = await import(name)
@@ -568,7 +535,7 @@ open(${any ? `{ packages: packages({
       if (renderers.some((one) => id.includes(one)) && code.includes('startTransition')) return { code: code.replaceAll(/\bstartTransition\(/g, '((run) => run())('), map: null }
     },
   }
-  const built = await build({
+  return build({
     configFile: false,
     root: input.project,
     logLevel: 'warn',
@@ -579,11 +546,57 @@ open(${any ? `{ packages: packages({
     build: {
       target: 'esnext', outDir: input.out, emptyOutDir: false, modulePreload: { polyfill: false }, assetsInlineLimit: 0, reportCompressedSize: false, cssCodeSplit: false,
       rolldownOptions: {
-        input: { app: 'sharp:app' },
-        output: { entryFileNames: '[name]-[hash].js', chunkFileNames: 'part-[hash].js', assetFileNames: ({ names }) => names?.[0]?.endsWith('.css') ? 'app-[hash].css' : '[name]-[hash][extname]' },
+        input: { app: entry },
+        output: { entryFileNames: '[name]-[hash].js', chunkFileNames: 'part-[hash].js', assetFileNames: ({ names }) => names?.[0]?.endsWith('.css') ? `${style}-[hash].css` : '[name]-[hash][extname]' },
       },
     },
   })
+}
+
+// The app's own style sheet, and the files it shows. It is packed apart, since it may hold the classes that any file of
+// the project names, and an edit of a page changes nothing else here.
+const style = async () => {
+  const built = await packed(virtual('style', `import ${text(join(input.project, input.style))}`), 'app')
+  return { files: built.output.filter(({ type }) => type === 'asset').map(({ fileName }) => fileName) }
+}
+
+// The page's script with what the app uses of JavaScript, from what `declare` found.
+const bundle = async () => {
+  const { components = {}, modules = {} } = input.found
+  const used = [...new Set(Object.values(components).map(({ by }) => by))]
+  // The components the same views show are one file, so a page loads few of them.
+  const groups = new Map()
+  const lazy = Object.entries(components).map(([key, { module, exported, by, views }], at) => {
+    const shown = views.join()
+    const group = groups.get(shown) ?? { name: `shown-${groups.size}`, views, by: new Set(), lines: [] }
+    groups.set(shown, group)
+    group.by.add(by)
+    const [name, member] = exported.split('.')
+    group.lines.push(member
+      ? `import { ${name} as i${at} } from ${text(module)}; export const c${at} = i${at}.${member};`
+      : `export { ${name} as c${at} } from ${text(module)};`)
+    return `  ${text(key)}: { by: ${text(by)}, load: () => import(${text(`sharp:${group.name}`)}).then((made) => made.c${at}) },`
+  })
+  for (const { name, lines } of groups.values()) virtual(name, lines.join('\n'))
+  const byOf = (name) => `by-${name.replaceAll('/', '_')}`
+  const draws = used.map((name) => {
+    const { client, jsx } = frameworks.get(name)
+    const code = `import draw from ${text(client)};\n${jsx ? `import * as made from ${text(jsx)};\n` : ''}export default { draw, jsx: ${jsx ? 'made.jsx' : 'undefined'} };`
+    return `  ${text(name)}: () => import(${text(virtual(byOf(name), code))}).then((made) => made.default),`
+  })
+  const imports = Object.entries(modules).map(([module, members], at) =>
+    `import { ${members.map((name) => `${name} as m${at}_${name}`).join(', ')} } from ${text(module)};`)
+  const held = Object.entries(modules).map(([module, members], at) => `  ${text(module)}: { ${members.map((name) => `${name}: m${at}_${name}`).join(', ')} },`)
+  const any = lazy.length || held.length || input.reaches
+  const app = virtual('app', `import { open } from ${text(join(input.runtime, 'page.js'))};
+${any ? `import { packages } from ${text(join(input.runtime, 'packages.js'))};\n` : ''}${imports.join('\n')}
+open(${any ? `{ packages: packages({
+  components: {\n${lazy.join('\n')}\n  },
+  frameworks: {\n${draws.join('\n')}\n  },
+  modules: {\n${held.join('\n')}\n  },
+}) }` : ''})`)
+
+  const built = await packed(app, 'parts', used)
   // What each page shows is known before its program runs, so the page names the files of it.
   const chunks = new Map(built.output.filter(({ type }) => type === 'chunk').map((chunk) => [chunk.fileName, chunk]))
   const made = (name) => [...chunks.values()].find(({ facadeModuleId }) => facadeModuleId === `\0sharp:${name}`)
@@ -603,11 +616,11 @@ open(${any ? `{ packages: packages({
     }
     return [page, [...files]]
   })
-  return { files: built.output.map(({ fileName }) => fileName), loads: Object.fromEntries(loads) }
+  return { read: input.read, files: built.output.map(({ fileName }) => fileName), loads: Object.fromEntries(loads) }
 }
 
 try {
-  const answer = await (command === 'bundle' ? bundle() : declare())
+  const answer = await ({ bundle, declare, style })[command]()
   mkdirSync(dirname(resolve(input.answer)), { recursive: true })
   writeFileSync(input.answer, JSON.stringify(answer))
 } catch (error) {
