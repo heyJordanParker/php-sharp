@@ -1,5 +1,7 @@
 //! The importer reads a header folder with the libclang the environment names.
 
+#![allow(clippy::expect_used)]
+
 use std::path::Path;
 use std::path::PathBuf;
 

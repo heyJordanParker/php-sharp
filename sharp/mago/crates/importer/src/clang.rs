@@ -1,6 +1,9 @@
 //! The functions of `libclang` the importer calls, loaded with `dlopen` from the library a project restored, so `sharp`
 //! links no Clang of its own.
 
+// Each call into `libclang` is one `unsafe` block, with the calls that only read a live handle beside it.
+#![allow(clippy::multiple_unsafe_ops_per_block)]
+
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::c_char;
