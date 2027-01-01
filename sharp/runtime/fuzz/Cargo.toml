@@ -1,0 +1,59 @@
+[package]
+name = "sharp-runtime-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Fuzzers of the native runtime: each runs random work and compares it with PHP, with a model, or with itself."
+
+# A workspace of its own, as crates/syntax/fuzz is, so the workspace's builds never compile it.
+[workspace]
+
+[features]
+# The `host` binary, which writes the native program that the `php` fuzzers run.
+llvm = ["interpret", "mago-native/llvm"]
+# The interpreter, which the library of that program holds and the other fuzzers don't need.
+interpret = ["dep:mago-native"]
+
+# The library that native program links: the interpreter and the runtime, with the checks this profile turns on.
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+mago-native = { path = "../../mago/crates/native", features = ["interpret"], optional = true }
+sharp-runtime = { path = ".." }
+sharp-server = { path = "../server" }
+serde_json = "1"
+socket2 = "0.6"
+tokio = { version = "1", features = ["rt", "net", "time"] }
+
+[[bin]]
+name = "host"
+path = "src/host.rs"
+required-features = ["llvm"]
+
+[[bin]]
+name = "values"
+path = "src/values.rs"
+
+[[bin]]
+name = "heap"
+path = "src/heap.rs"
+
+[[bin]]
+name = "threads"
+path = "src/threads.rs"
+
+[[bin]]
+name = "database"
+path = "src/database.rs"
+
+[[bin]]
+name = "http"
+path = "src/http.rs"
+
+# Optimized, so a run covers much, with each check a debug build has.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true

@@ -1,0 +1,53 @@
+int-max-append	.*	Cannot add element to the array
+object-to-string-stops	.*	could not be converted to (string|int|float).*.*stopped|.*\(\) stopped.*could not be
+sort-object-stops	[a-z]*sort|array_unique|min|max|in_array|array_search	could not be converted|stopped
+fractional-float-to-int	.*	Implicit conversion from float.*.*must be of type
+callback-not-checked	.*	must be a valid callback
+ctype-deprecation	ctype_.*	will be interpreted as string
+array-column-null	array_column	a:0:{}
+array-unique-flags	array_unique	
+min-max-compare	min|max	
+type-order-in-message	.*	must be of type (string\|int\|null|RoundingMode\|int|array, |\?string|Traversable\|array|string, ).*.*must be of type (int\|string\|null|int\|RoundingMode|array\|object|\?string|\?|array\|string)
+not-answered	.*	answered yet
+bad-utf8-in-message	.*	.*�
+callbacks-by-key	array_(u?diff|u?intersect)_?u?(key|assoc)?	At least an array and a callback|must be of type array
+pow-not-int	pow	(d:|TypeError)
+argument-message	.*	.*An argument must be of type
+float-as-bool	acosh|sqrt|is_nan|is_finite|.*	TypeError: [a-z0-9_]*\(\): Argument #. \(\$[a-z0-9]*\) must be of type float, (true|false) given
+replace-array-replace	str_i?replace	must be of type string when argument
+strtr-messages	strtr	must be of type|deprecated
+format-count	v?f?s?printf	arguments are required|must contain|CRASH
+count-mode	count|sizeof	COUNT_NORMAL
+key-exists-array	array_key_exists|key_exists	
+json-depth	json_.*	ValueError
+json-last-error	json_last.*	.
+date-from-format-crash	date_parse_from_format	CRASH|errors
+time-passes	mktime|gmmktime|strtotime|getdate	^i:\d+;.*i:\d+;
+class-of-std	class_.*|get_class.*|get_parent.*|method_exists|get_called_class	.
+iconv-names	iconv.*	.
+nan-warning	.*	NAN value was coerced
+range-types	range	must be of type
+password-unknown	password_needs_rehash	.
+base-deprecations	base_convert|bindec|octdec|hexdec	Invalid characters
+hash-file-messages	hash_hmac_file|.*_file	.
+intval-base	intval	.
+reduce-strcmp-sign	array_reduce|array_map	^i:
+array-to-string-count	array_(diff|intersect).*|array_unique	Array to string conversion
+htmlspecialchars-charset	html.*	Charset|ISO-8859-15|Only basic
+wrapper-warning	is_.*	wrapper
+numericentity-checks	mb_.*code_numericentity	.
+mb-check-encoding-none	mb_check_encoding	without argument
+array-splice-object	array_splice	.*O:8
+filter-unknown-id	filter_var.*	Unknown filter
+escapeshell-multibyte	escapeshell.*	.
+program-another-type	program	met a value of another type|where another type is taken
+program-undefined-warnings	program	Undefined variable|Trying to access array offset on|Attempt to read property
+program-called-in	program	, called in
+program-clone-null	program	uncloneable object
+program-unpacked-message	program	can be unpacked
+program-array-access-message	program	Cannot use object of type
+program-array-to-string	program	Array to string conversion
+program-object-to-number	program	could not be converted to (int|float|string)
+objects-missing-method	[A-Z].*	Call to undefined method|Class "[A-Za-z]*" not found
+objects-as-array	[A-Z].*	as array
+objects-uncloneable	[A-Z].*	uncloneable
