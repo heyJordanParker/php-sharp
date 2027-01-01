@@ -1809,16 +1809,22 @@ fn compiled_code_runs_a_text_in_its_scope_with_its_object() -> Result<(), Box<dy
     use sharp_runtime::value::Text;
 
     let text = |held: &str| Text::new(held.as_bytes().to_vec());
-    let declaring = b"class Held { public function seven(): int { return 7; } } return new Held();";
-    let this = mago_native::eval::run(declaring, &mut Vec::new())?;
+    // The class is declared as compiled code declares one, so the next text finds it.
+    let declaring = text("class Held { public function seven(): int { return 7; } } return new Held();");
+    let mut empty = Words::new(Mixed::Array(Array::new()));
+    let none = Words::new(Mixed::Null);
+    // SAFETY: `empty` holds an array.
+    let this =
+        unsafe { mago_native::eval::sharp_eval(declaring, text("eval"), &raw mut empty, none, text(""), text("")) };
+    // SAFETY: the call puts an array back.
+    drop(unsafe { empty.take() });
     let mut variables = Array::new();
     variables.insert(Key::Text(text("x")), Mixed::Int(5));
     let mut scope = Words::new(Mixed::Array(variables));
     let code = text("$sum = $this->seven() + $x; return $sum;");
     // SAFETY: `scope` holds an array.
-    let returned = unsafe {
-        mago_native::eval::sharp_eval(code, text("eval"), &raw mut scope, Words::new(this), text("Held"), text("Held"))
-    };
+    let returned =
+        unsafe { mago_native::eval::sharp_eval(code, text("eval"), &raw mut scope, this, text("Held"), text("Held")) };
     // SAFETY: the call gives one holder of its result.
     assert!(matches!(unsafe { returned.take() }, Mixed::Int(12)));
     // SAFETY: the call puts an array back.
