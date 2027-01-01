@@ -393,7 +393,7 @@ class Made
     let view = folder.path().join("view.php");
     std::fs::write(
         &view,
-        r"<?php
+        "<?php
 
 echo 'a', @$d, 'b;';
 set_error_handler(function (int $level, string $message, string $file, int $line) {
@@ -418,7 +418,7 @@ return 0;
     functions.insert(0, printing(call));
 
     let said = "ab;Undefined variable $top@8;Undefined variable $within@10;1ny2n3;Undefined variable $h@16;1;0\n";
-    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
     assert_eq!(compiled(&program)?, said);
 
     Ok(())
@@ -15350,14 +15350,14 @@ echo $word;
 
 #[test]
 fn a_text_compares_arrays_and_joins_objects() -> Result<(), Box<dyn std::error::Error>> {
-    let text = br#"
+    let text = b"
 class Word { public function __toString(): string { return 'ab'; } }
 $nan = fdiv(0, 0);
 echo [1, 2] <=> [], [] <=> [1], [1] <=> [1], $nan <=> 1, [] <=> $nan, ';';
 $joined = new Word;
 $joined .= new Word;
 echo $joined;
-"#;
+";
     let mut output = Vec::new();
 
     mago_native::eval::run(text, &mut output)?;
@@ -15384,13 +15384,13 @@ fn a_text_s_jump_to_nowhere_is_refused_at_its_line() {
 
 #[test]
 fn a_text_loops_by_reference_over_an_object_s_properties() -> Result<(), Box<dyn std::error::Error>> {
-    let text = br#"
+    let text = b"
 class Prices { public int $apple = 1; public int $pear = 2; }
 $prices = new Prices();
 foreach ($prices as $name => &$price) { $price = $price * 10; echo $name, ' '; }
 unset($price);
 echo $prices->apple, ' ', $prices->pear;
-"#;
+";
     let mut output = Vec::new();
 
     mago_native::eval::run(text, &mut output)?;

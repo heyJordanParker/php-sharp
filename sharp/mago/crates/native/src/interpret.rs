@@ -2676,7 +2676,7 @@ fn turns<const WINDOW: usize>(
                             Mixed::String(text) => {
                                 let (text, at) = (text.clone(), value!(key).clone());
                                 let (file, line) = line_of(written, code, here!())
-                                    .map_or((&[][..], 0), |(file, line)| (&file[..], i64::from(line)));
+                                    .map_or((&[][..], 0), |(file, line)| (&**file, i64::from(line)));
                                 called!(names::calling_at(file, line, b"", b"", || offsets::byte_at(&text, &at)))
                             }
                             Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => Mixed::Null,
