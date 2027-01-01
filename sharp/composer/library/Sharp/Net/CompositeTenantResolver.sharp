@@ -1,0 +1,21 @@
+namespace Sharp.Net;
+
+/// Resolves the tenant by the first of `resolvers` that finds one.
+public final class CompositeTenantResolver<TTenant : Object> : TenantResolver<TTenant>
+{
+    public CompositeTenantResolver(
+        private List<TenantResolver<TTenant>> resolvers,
+        OnMissingTenant onMissing = OnMissingTenant.NotFound,
+    ) : super(onMissing) {}
+
+    public override async TTenant? resolve(HttpContext context)
+    {
+        for (const resolver of this.resolvers) {
+            if (await resolver.resolve(context) is TTenant tenant) {
+                return tenant;
+            }
+        }
+
+        return null;
+    }
+}

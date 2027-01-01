@@ -1,0 +1,14 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Net.TenantStore;
+
+// Finds the shops `acme` and `globex`, by their id and by their own host under `.test`.
+public effect class Shops : TenantStore<Shop>
+{
+    public override async Shop? find(string host)
+    {
+        const id = host.removeSuffix(".test");
+
+        return id == "acme" || id == "globex" ? new Shop(id) : null;
+    }
+}

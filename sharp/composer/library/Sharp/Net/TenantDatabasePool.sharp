@@ -1,0 +1,75 @@
+namespace Sharp.Net;
+
+import Sharp.Async;
+import Sharp.Data.Database;
+import Sharp.Data.IsolationLevel;
+import Sharp.Data.PostgresDatabase;
+
+/// Gives the tenant this code runs for a connection of its own. `open` names the tenant's database, whose connections
+/// the driver keeps in a pool. With `setting`, every tenant shares one PostgreSQL database, whose row-level security
+/// reads the tenant's id from that setting, as `current_setting('app.tenant_id')`.
+public final class TenantDatabasePool<TTenant : Object>
+{
+    public TenantDatabasePool(
+        private Function<Database(TTenant)> open,
+        private string? setting = null,
+    ) {}
+
+    /// Runs `body` on the tenant's connection, which goes back to its pool when `body` ends.
+    public async T use<T>(Function<Async<T>(Database)> body)
+    {
+        if (this.setting is string setting) {
+            throw new InvalidOperationException(
+                `TenantDatabasePool.use: \`${setting}\` holds the tenant only inside a transaction. Call \`transaction\`.`,
+            );
+        }
+
+        return await this.lend(Tenants.require<TTenant>(), body);
+    }
+
+    /// Runs `body` as `use` does, in a transaction, which alone holds the tenant's id in `setting`.
+    public async T transaction<T>(
+        Function<Async<T>(Database) uses Database, Events, Clock> body,
+        IsolationLevel? isolation = null,
+    ) {
+        const tenant = Tenants.require<TTenant>();
+        if (this.setting is not string setting) {
+            return await this.lend(tenant, (Database database) => database.transaction(() => body(
+                database,
+            ), isolation));
+        }
+        const id =
+            tenant is TenantInfo info
+                ? info.tenantId
+                : throw new InvalidOperationException(
+                    `TenantDatabasePool.transaction: \`${setting}\` holds the tenant's id, so ${typeof(TTenant).name()} must implement TenantInfo`,
+                );
+
+        return await this.lend(tenant, async (Database database) => {
+            if (database is not PostgresDatabase) {
+                throw new InvalidOperationException(
+                    `TenantDatabasePool.transaction: \`${setting}\` needs PostgreSQL, whose row-level security reads it`,
+                );
+            }
+
+            return await database.transaction(async () => {
+                await database.scalar("SELECT set_config(?, ?, true)", [setting, id]);
+
+                return await body(database);
+            }, isolation);
+        });
+    }
+
+    private async T lend<T>(TTenant tenant, Function<Async<T>(Database)> body)
+    {
+        const open = this.open;
+        const database = open(tenant);
+        try {
+            return await body(database);
+        } finally {
+            if (database is Disposable opened) {
+                opened.dispose();
+            }
+        }
+    }
+}

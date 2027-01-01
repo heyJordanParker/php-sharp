@@ -1,0 +1,64 @@
+namespace Sharp;
+
+import Sharp.Internal;
+import Sharp.Net.BadHttpRequestException;
+import Sharp.Net.TenantStore;
+
+extern Internal.openScopeWith uses none;
+
+/// The tenant a call chain runs for. Here, since `Sharp.Net` and `Sharp.Jobs` share it.
+internal static class ActiveTenant
+{
+    private const string SCOPE = "sharp.tenant";
+
+    /// The tenant this code runs for, which is a service of the class `type`: the one a `run` up the chain holds, or
+    /// else the one the server found for the request's host, which the request's scope alone holds.
+    internal static Object? current(Class<Object> type)
+    {
+        const held = Internal.scopeValue(ActiveTenant.SCOPE);
+        if (held != null) {
+            return held as Object;
+        }
+        const container = new Container();
+        const name = type.name().replace(".", "\\");
+        if (!container.has(name)) {
+            return null;
+        }
+        try {
+            return container.get(name) as Object;
+        } catch (BadHttpRequestException refused) {
+            return null;
+        } catch (ContainerError refused) {
+            return null;
+        }
+    }
+
+    /// Runs `body` in a scope that serves `tenant` as the service of the class `type`.
+    internal static async T run<T>(Object tenant, Class<Object> type, Function<Async<T>()> body)
+    {
+        const scope = Internal.openScopeWith(tenant, type);
+        try {
+            return await Internal.scoped(ActiveTenant.SCOPE, tenant, body());
+        } finally {
+            Internal.closeScope(scope);
+        }
+    }
+
+    /// Runs `body` in a scope that serves no tenant, whichever one the caller runs for.
+    internal static async T runNone<T>(Function<Async<T>()> body) =>
+        await Internal.scoped(ActiveTenant.SCOPE, false, Scope.run(body));
+
+    /// The class whose service `store` serves, which its class gives `TenantStore`.
+    internal static Class<Object> servedBy(TenantStore<Object> store)
+    {
+        const generic = typeof(TenantStore<Object>).genericDefinition();
+        Class<Any?>? type = Class.of(store);
+        while (type is Class<Any?> named && named.genericDefinition() != generic) {
+            type = named.baseType();
+        }
+
+        return type?.typeArguments()[0] as Class<Object> ?? throw new ArgumentException(
+            `${Class.of(store).name()} extends no TenantStore`,
+        );
+    }
+}

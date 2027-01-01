@@ -53,13 +53,15 @@ pub fn fetch_invocation_return_type<'ctx, 'arena>(
     record_resolved_return_type(context, artifacts, invocation, template_result, parameters);
     if context.dialect.is_sharp() {
         check_mcp_tools(context, artifacts, invocation);
-        if is_method(&invocation.target, b"Sharp\\Net\\Tenants", b"run")
+        if let Some(method) = ["run", "runAs", "current", "require"]
+            .into_iter()
+            .find(|method| is_method(&invocation.target, b"Sharp\\Net\\Tenants", method.as_bytes()))
             && let Some(tenant) = artifacts
                 .inferred_type_arguments
                 .get(&(invocation.span.start.offset, invocation.span.end.offset))
                 .and_then(|type_arguments| type_arguments.first())
         {
-            crate::statement::module::check_tenants_run(context, &tenant.clone(), invocation.span);
+            crate::statement::module::check_tenants_call(context, method, &tenant.clone(), invocation.span);
         }
         route_handlers::check_route_handlers(context, block_context, invocation);
         route_handlers::check_route_defaults(context, artifacts, invocation);

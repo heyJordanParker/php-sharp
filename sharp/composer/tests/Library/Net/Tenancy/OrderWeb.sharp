@@ -1,0 +1,35 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Jobs.Jobs;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.PathPrefixTenantResolver;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+// Enqueues a job for the shop of the request's host, and for the one a resolver finds.
+public class OrderWeb
+{
+    public OrderWeb(
+        private Jobs jobs,
+        private PathPrefixTenantResolver<Shop> path,
+    ) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context).get(new RoutePath<ShopRoute>("/"), (HttpContext c, ShopRoute route) => this.order(
+            1,
+        )).group("/shops", this.path.required, (Routes routes) => {
+            routes.get(new RoutePath<ShopRoute>("/shops/{shop}/orders"), (HttpContext c, ShopRoute route) => this.order(
+                2,
+            ));
+        });
+    }
+
+    private async HttpResponse order(int id)
+    {
+        await this.jobs.enqueue(new OrderPlaced(id));
+
+        return HttpResponse.statusCode(202);
+    }
+}

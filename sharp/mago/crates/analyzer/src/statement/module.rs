@@ -1158,9 +1158,10 @@ fn check_tenant_binding(context: &mut Context<'_, '_>, module: &ModuleMetadata, 
     }
 }
 
-/// Spec section 32: `Tenants.run<T>` holds its tenant in the row of `T` a `TenantStore<T>` binding makes, so a call whose
-/// `T` no module's store serves is refused, naming the binding that serves it.
-pub(crate) fn check_tenants_run(context: &mut Context<'_, '_>, tenant: &TUnion, span: Span) {
+/// Spec section 32: `Tenants.run<T>` holds its tenant in the row of `T` a `TenantStore<T>` binding makes, and
+/// `Tenants.current<T>` reads it there, so a call of `method` whose `T` no module's store serves is refused, naming the
+/// binding that serves it.
+pub(crate) fn check_tenants_call(context: &mut Context<'_, '_>, method: &str, tenant: &TUnion, span: Span) {
     let Some(TAtomic::Object(TObject::Named(named))) = tenant.types.first() else {
         return;
     };
@@ -1179,9 +1180,9 @@ pub(crate) fn check_tenants_run(context: &mut Context<'_, '_>, tenant: &TUnion, 
     context.collector.report_with_code(
         IssueCode::InvalidBinding,
         Issue::error(format!(
-            "No module binds `TenantStore<{name}>`, so no tenant row of `{name}` exists for `Tenants.run`."
+            "No module binds `TenantStore<{name}>`, so no tenant row of `{name}` exists for `Tenants.{method}`."
         ))
-        .with_annotation(Annotation::primary(span).with_message("Runs for a tenant here."))
+        .with_annotation(Annotation::primary(span).with_message("Needs the store here."))
         .with_help(format!("Bind the store in the app's module: `singleton TenantStore<{name}> = …;`.")),
     );
 }

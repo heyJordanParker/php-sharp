@@ -1,18 +1,20 @@
 namespace Sharp.Net;
 
-import Sharp.Internal;
-
-extern Internal.openScopeWith uses none;
+import Sharp.ActiveTenant;
 
 public static class Tenants
 {
-    public static async T run<TTenant : Object, T>(TTenant tenant, Function<Async<T>()> body)
-    {
-        const scope = Internal.openScopeWith(tenant, typeof(TTenant));
-        try {
-            return await body();
-        } finally {
-            Internal.closeScope(scope);
-        }
-    }
+    public static async T run<TTenant : Object, T>(TTenant tenant, Function<Async<T>()> body) =>
+        await ActiveTenant.run(tenant, typeof(TTenant), body);
+
+    public static async T runAs<TTenant : Object, T>(TTenant tenant, Function<Async<T>()> body) =>
+        await Tenants.run<TTenant, T>(tenant, body);
+
+    /// The tenant this code runs for, or null outside every tenant's scope.
+    public static TTenant? current<TTenant : Object>() => ActiveTenant.current(typeof(TTenant)) as TTenant;
+
+    public static TTenant require<TTenant : Object>() =>
+        Tenants.current<TTenant>() ?? throw new InvalidOperationException(
+            `Tenants.require: no ${typeof(TTenant).name()} is active. Call it inside \`Tenants.run\`, or in a request a tenant serves.`,
+        );
 }

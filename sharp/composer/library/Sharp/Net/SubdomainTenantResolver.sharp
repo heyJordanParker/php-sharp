@@ -1,0 +1,29 @@
+namespace Sharp.Net;
+
+/// Resolves the tenant by the one name before `domain` in the request's host, as `acme` in `acme.example.com`.
+public final class SubdomainTenantResolver<TTenant : Object> : TenantResolver<TTenant>
+{
+    private string suffix;
+
+    public SubdomainTenantResolver(
+        private TenantStore<TTenant> tenants,
+        string domain,
+        OnMissingTenant onMissing = OnMissingTenant.NotFound,
+    ) : super(onMissing) {
+        if (domain == "") {
+            throw new ArgumentException("SubdomainTenantResolver: the domain is empty");
+        }
+        this.suffix = "." + domain.lowercase();
+    }
+
+    public override async TTenant? resolve(HttpContext context)
+    {
+        const host = TenantResolver<TTenant>.host(context);
+        if (!host.endsWith(this.suffix)) {
+            return null;
+        }
+        const name = host.removeSuffix(this.suffix);
+
+        return name == "" || name.contains(".") ? null : await this.tenants.find(name);
+    }
+}

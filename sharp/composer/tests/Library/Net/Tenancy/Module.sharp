@@ -1,0 +1,51 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Data.Database;
+import Sharp.Jobs.Jobs;
+import Sharp.Net.CompositeTenantResolver;
+import Sharp.Net.HeaderTenantResolver;
+import Sharp.Net.HostTenantResolver;
+import Sharp.Net.OnMissingTenant;
+import Sharp.Net.PathPrefixTenantResolver;
+import Sharp.Net.SubdomainTenantResolver;
+import Sharp.Net.TenantResolver;
+import Sharp.Net.TenantStore;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.FakeConsole;
+import Sharp.Testing.FakeDatabase;
+import Sharp.Testing.FakeRandom;
+import Sharp.Time.Instant;
+
+module
+{
+    singleton TenantStore<Shop> = Shops;
+    singleton HostTenantResolver<Shop>(TenantStore<Shop> shops) = new HostTenantResolver<Shop>(shops);
+    singleton SubdomainTenantResolver<Shop>(TenantStore<Shop> shops) = new SubdomainTenantResolver<Shop>(
+        shops,
+        "shops.example",
+    );
+    singleton HeaderTenantResolver<Shop>(TenantStore<Shop> shops) = new HeaderTenantResolver<Shop>(
+        shops,
+        "X-Shop",
+        OnMissingTenant.BadRequest,
+    );
+    singleton PathPrefixTenantResolver<Shop>(TenantStore<Shop> shops) = new PathPrefixTenantResolver<Shop>(
+        shops,
+        "/shops",
+    );
+    singleton TenantResolver<Shop>(
+        HeaderTenantResolver<Shop> header,
+        SubdomainTenantResolver<Shop> subdomain,
+        PathPrefixTenantResolver<Shop> path,
+        HostTenantResolver<Shop> host,
+    ) = new CompositeTenantResolver<Shop>([header, subdomain, path, host]);
+    singleton Database = new FakeDatabase();
+    singleton FakeClock = new FakeClock(new Instant(1_000_000));
+    singleton Jobs(Database database, FakeClock clock, TenantStore<Shop> shops) = new Jobs(
+        database,
+        clock,
+        new FakeConsole(),
+        new FakeRandom(1),
+        shops,
+    );
+}

@@ -1,0 +1,145 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Data.Database;
+import Sharp.Data.MigrateOptions;
+import Sharp.Data.Migrations;
+import Sharp.Data.SystemSqliteDatabase;
+import Sharp.Jobs.Cron;
+import Sharp.Jobs.Jobs;
+import Sharp.Jobs.WorkOptions;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.Tenants;
+import Sharp.Net.TenantStore;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.FakeConsole;
+import Sharp.Testing.FakeRandom;
+import Sharp.Testing.Test;
+import Sharp.Testing.TestServer;
+import Sharp.Tests.Jobs.InstallJobTables;
+import Sharp.Time.Duration;
+
+module : Sharp.Tests.Net.Tenancy
+{
+    singleton Database = new SystemSqliteDatabase(":memory:");
+}
+
+public synchronized final class TenantJobsTests
+{
+    public TenantJobsTests(
+        private Database database,
+        private FakeClock clock,
+        private TenantStore<Shop> shops,
+    ) {}
+
+    [Test]
+    public async void aJobRunsForTheShopThatEnqueuedItAndAnyOtherForNone()
+    {
+        const jobs = await this.installed(new FakeConsole());
+        await Tenants.runAs(new Shop("acme"), () => jobs.enqueue(new OrderPlaced(1)));
+        await Tenants.runAs(new Shop("globex"), () => jobs.enqueue(new OrderPlaced(2)));
+        await jobs.enqueue(new ShiftEnded());
+
+        await Tenants.runAs(new Shop("globex"), () => this.work(jobs));
+
+        Expect.that(Receipts.written == ["acme acme 1", "globex globex 2"]);
+        Expect.that(Shifts.ended == ["none"]);
+        Expect.that(await this.states() == []);
+    }
+
+    [Test]
+    public async void aJobOfARequestRunsForTheShopOfTheRequest()
+    {
+        const jobs = await this.installed(new FakeConsole());
+        const server = new TestServer<OrderWeb>();
+        server.send(new HttpRequest(HttpMethod.Get, "http://localhost/", host: "acme.test"));
+        server.send(new HttpRequest(HttpMethod.Get, "http://localhost/shops/globex/orders"));
+
+        await this.work(jobs);
+
+        Expect.that(Receipts.written == ["acme acme 1", "globex globex 2"]);
+    }
+
+    [Test]
+    public async void aContinuationAndAScheduleKeepTheShopToo()
+    {
+        const jobs = await this.installed(new FakeConsole());
+        await Tenants.runAs(new Shop("acme"), async () => {
+            const first = await jobs.enqueue(new OrderPlaced(1));
+            await jobs.continueWith(new OrderPlaced(2), first);
+            jobs.schedule("hourly", new OrderPlaced(3), Cron.parse("* * * * *").unwrap());
+        });
+
+        await this.work(jobs);
+        await this.clock.sleep(Duration.ofSeconds(60));
+        await this.work(jobs);
+
+        Expect.that(Receipts.written == ["acme acme 1", "acme acme 2", "acme acme 3"]);
+    }
+
+    [Test]
+    public async void aUniqueJobIsUniqueForItsShopAlone()
+    {
+        const jobs = await this.installed(new FakeConsole());
+        for (const shop of ["acme", "globex", "acme"]) {
+            await Tenants.runAs(new Shop(shop), () => jobs.enqueue(new StockCounted("monday")));
+        }
+
+        await this.work(jobs);
+
+        Expect.that(Receipts.written == ["acme monday", "globex monday"]);
+    }
+
+    [Test]
+    public async void aJobOfAShopThatIsGoneFailsAndRunsForNoOther()
+    {
+        const console = new FakeConsole();
+        const jobs = await this.installed(console);
+        await Tenants.runAs(new Shop("closed"), () => jobs.enqueue(new OrderPlaced(1)));
+
+        await this.work(jobs);
+
+        Expect.that(Receipts.written == []);
+        Expect.that(await this.states() == ["queued"]);
+        Expect.that(
+            console.writtenErrors[0].trim()
+            == "Jobs: Sharp.Tests.Net.Tenancy.OrderPlaced (job 1) failed attempt 1 of 10: Sharp.IOException: Jobs: the TenantStore finds no tenant \"closed\"",
+        );
+    }
+
+    [Test]
+    public async void aWorkerWithNoStoreRefusesAJobOfAShop()
+    {
+        const jobs = await this.installed(new FakeConsole());
+        await Tenants.runAs(new Shop("acme"), () => jobs.enqueue(new OrderPlaced(1)));
+        const console = new FakeConsole();
+
+        await this.work(new Jobs(this.database, this.clock, console, new FakeRandom(1)));
+
+        Expect.that(Receipts.written == []);
+        Expect.that(
+            console.writtenErrors[0].trim()
+            == "Jobs: Sharp.Tests.Net.Tenancy.OrderPlaced (job 1) failed attempt 1 of 10: Sharp.IOException: Jobs: the job is of the tenant \"acme\", and this Jobs takes no TenantStore",
+        );
+    }
+
+    // Runs the worker until it first sleeps past half a second of the fake clock.
+    private async void work(Jobs jobs)
+    {
+        (await this.clock.timeout(Duration.ofMilliseconds(500), jobs.work(new WorkOptions()))).ok();
+    }
+
+    private async Jobs installed(FakeConsole console)
+    {
+        Receipts.written = [];
+        Shifts.ended = [];
+        const migrations = new Migrations(this.database, new FakeConsole(), [new InstallJobTables()]);
+        await migrations.migrate(new MigrateOptions());
+
+        return new Jobs(this.database, this.clock, console, new FakeRandom(1), this.shops);
+    }
+
+    private async List<Any?> states() =>
+        (await this.database.query("SELECT state FROM sharp_jobs ORDER BY id")).map(row => row.get("state"));
+}

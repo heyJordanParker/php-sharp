@@ -1,6 +1,7 @@
 namespace Sharp.Jobs;
 
 import PDOException;
+import Sharp.ActiveTenant;
 import Sharp.Data.Database;
 import Sharp.Data.MigrationBuilder;
 import Sharp.Data.PostgresDatabase;
@@ -13,8 +14,9 @@ import Sharp.IO.Console;
 import Sharp.Internal;
 import Sharp.Internal.TakesEvent;
 import Sharp.Math;
+import Sharp.Net.TenantInfo;
+import Sharp.Net.TenantStore;
 import Sharp.Random;
-import Sharp.Scope;
 import Sharp.System.ExitCode;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
@@ -31,16 +33,20 @@ public synchronized final class Jobs
     private const int LEASE = 1800;
 
     private Instant? started = null;
-    private Map<string, [Object, Cron, TimeZone]> schedules = [:];
+    private Map<string, [Object, Cron, TimeZone, string?]> schedules = [:];
     private Map<string, Instant?> nextDue = [:];
     private Map<string, [int, List<int>, int?]> policies = [:];
+    private Class<Object>? tenantType;
 
     public Jobs(
         private Database database,
         private Clock clock,
         private Console console,
         private Random random,
-    ) {}
+        private TenantStore<Object>? tenants = null,
+    ) {
+        this.tenantType = tenants is TenantStore<Object> store ? ActiveTenant.servedBy(store) : null;
+    }
 
     public async JobId enqueue([TakesEvent] Any job, Instant? at = null)
     {
@@ -50,6 +56,7 @@ public synchronized final class Jobs
                 job as Object ?? throw new ArgumentException("Jobs.enqueue: the job is no event"),
                 at ?? now,
                 now,
+                this.tenant(),
             );
         } catch (PDOException failure) {
             throw Jobs.explained(failure);
@@ -77,11 +84,33 @@ public synchronized final class Jobs
 
         return await this.insert("INSERT INTO sharp_jobs (event, payload, run_at, attempts, state, parent_id) VALUES (?, ?, ?, 0, ?, ?)", [
             type.name(),
-            Json.encode(type.encode(job)),
+            Jobs.payload(job, this.tenant()),
             now.epochSeconds,
             state,
             after.value,
         ]);
+    }
+
+    /// The id of the tenant this code runs for, as the line a tenant's job starts with.
+    private string? tenant()
+    {
+        if (this.tenantType is not Class<Object> type || ActiveTenant.current(type) is not Object tenant) {
+            return null;
+        }
+
+        return tenant is TenantInfo info
+            ? Json.encode(info.tenantId)
+            : throw new InvalidOperationException(
+                `Jobs: a job keeps its tenant's id, so ${type.name()} must implement TenantInfo`,
+            );
+    }
+
+    // JSON text holds no line break, so a break ends the tenant's line, and a job of no tenant has none.
+    private static string payload(Object job, string? tenant)
+    {
+        const json = Json.encode(Class.of(job).encode(job));
+
+        return tenant == null ? json : `${tenant}\n${json}`;
     }
 
     private async int insert(string sql, List<Any?> parameters)
@@ -97,10 +126,10 @@ public synchronized final class Jobs
         return global.intval((await this.database.queryFirst(`${sql} RETURNING id`, parameters))?.get("id"));
     }
 
-    private async JobId store(Object job, Instant at, Instant now)
+    private async JobId store(Object job, Instant at, Instant now, string? tenant)
     {
         const type = Class.of(job);
-        const payload = Json.encode(type.encode(job));
+        const payload = Jobs.payload(job, tenant);
         const uniqueFor = this.policy(type)[2];
         if (uniqueFor is null) {
             return new JobId(await this.insert("INSERT INTO sharp_jobs (event, payload, run_at, attempts, state) VALUES (?, ?, ?, 0, 'queued')", [
@@ -183,7 +212,7 @@ public synchronized final class Jobs
             throw new ArgumentException(`Jobs.schedule: "${name}" is scheduled already`);
         }
         const stored = job as Object ?? throw new ArgumentException("Jobs.schedule: the job is no event");
-        this.schedules.set(name, [stored, cron, zone ?? TimeZone.utc]);
+        this.schedules.set(name, [stored, cron, zone ?? TimeZone.utc, this.tenant()]);
     }
 
     public async ExitCode work(WorkOptions options)
@@ -231,7 +260,7 @@ public synchronized final class Jobs
                 following = cron.next(at, zone);
             }
             if (due is Instant latest) {
-                await this.database.transaction(() => this.claim(name, schedule[0], latest, now));
+                await this.database.transaction(() => this.claim(name, schedule[0], latest, now, schedule[3]));
             }
             this.nextDue.set(name, following);
         }
@@ -242,7 +271,7 @@ public synchronized final class Jobs
             ? new Instant(seconds)
             : null;
 
-    private async bool claim(string name, Object job, Instant at, Instant now)
+    private async bool claim(string name, Object job, Instant at, Instant now, string? tenant)
     {
         const insert =
             this.database is PostgresDatabase
@@ -257,7 +286,7 @@ public synchronized final class Jobs
             name,
             at.epochSeconds,
         ]);
-        await this.store(job, at, now);
+        await this.store(job, at, now, tenant);
 
         return true;
     }
@@ -341,13 +370,30 @@ public synchronized final class Jobs
     private async Throwable? attempt(string eventName, string payload)
     {
         try {
-            const built = this.build(eventName, payload);
-            await Scope.run(() => Internal.emit(built, "Sharp\\Dispatcher"));
+            const line = payload.indexOf("\n");
+            const built = this.build(eventName, line is int end ? payload.substring(end + 1) : payload);
+            const listeners = () => Internal.emit(built, "Sharp\\Dispatcher");
+            if (line is int end) {
+                await this.runForTenant(payload.substring(0, end), listeners);
+            } else {
+                await ActiveTenant.runNone(listeners);
+            }
 
             return null;
         } catch (Throwable thrown) {
             return thrown;
         }
+    }
+
+    private async void runForTenant(string line, Function<Async<void>()> body)
+    {
+        const id = Json.parse<string>(line).unwrap();
+        if (this.tenants is not TenantStore<Object> store || this.tenantType is not Class<Object> type) {
+            throw new IOException(`Jobs: the job is of the tenant "${id}", and this Jobs takes no TenantStore`);
+        }
+        const tenant = await store.find(id) ?? throw new IOException(`Jobs: the TenantStore finds no tenant "${id}"`);
+
+        await ActiveTenant.run(tenant, type, body);
     }
 
     private Class<Object> eventClass(string eventName)

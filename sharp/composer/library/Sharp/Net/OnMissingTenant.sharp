@@ -1,0 +1,8 @@
+namespace Sharp.Net;
+
+/// What a resolver's filter answers a request that names no tenant the app serves.
+public enum OnMissingTenant : int
+{
+    case NotFound = 404;
+    case BadRequest = 400;
+}
