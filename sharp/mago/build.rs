@@ -78,6 +78,12 @@ pub fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     extension_symbols();
 
+    // The loader fills in the addresses of the executable before its first line runs, which it does in half the time from
+    // a packed list. php-http's build packs its own alike.
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|system| system == "linux") {
+        println!("cargo:rustc-link-arg-bin=sharp=-Wl,-z,pack-relative-relocs");
+    }
+
     // The release's version, which release.yml sets, or else the root package's 0.0.0, as rustc takes CFG_RELEASE.
     // Every crate keeps version 0.0.0, which cargo hashes into its symbols, so a release's symbols are its profile's
     // wherever their code is the same (#1164).

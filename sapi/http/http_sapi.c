@@ -11,6 +11,7 @@
 #include <Zend/zend_smart_str.h>
 #include <Zend/zend_system_id.h>
 #include <ext/json/php_json.h>
+#include <ext/opcache/zend_accelerator_api.h>
 #include <ext/random/php_random.h>
 #include <ext/standard/basic_functions.h>
 #include <ext/standard/head.h>
@@ -1417,6 +1418,7 @@ int http_program_run(const char *file) {
  * temporary file alike. */
 void http_copied(void) {
   php_child_init();
+  zend_accel_keeps_own = true;
   RANDOM_G(combined_lcg_seeded) = false;
   RANDOM_G(mt19937_seeded) = false;
   RANDOM_G(fallback_seed_state).initialized = false;

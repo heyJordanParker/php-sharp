@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -9,6 +10,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use mago_analyzer::reach::TestHash;
+use mago_database::loader::EntryKind;
+use mago_database::loader::ListedFolders;
 use walkdir::WalkDir;
 
 use crate::consts::VERSION;
@@ -155,21 +158,26 @@ fn decoded(bytes: &[u8]) -> Option<HashMap<String, Vec<Test>>> {
 /// The hash of what every test of the project at `root` depends on beside the code the walk follows: sharp's
 /// version, the project's files that name its packages, each plain PHP file under `folders`, and each file of a linked
 /// package.
-pub(crate) fn project_key(root: &Path, folders: &[String]) -> u64 {
-    let mut files: Vec<PathBuf> = folders
-        .iter()
-        .flat_map(|folder| {
-            // sharp's own generated PHP is in .sharp/, and composer.lock names what vendor/ holds.
-            WalkDir::new(root.join(folder)).into_iter().filter_entry(|entry| {
-                let name = entry.file_name().to_string_lossy();
-                entry.depth() == 0 || !(name == "vendor" || (name.len() > 1 && name.starts_with('.')))
-            })
-        })
-        .filter_map(Result::ok)
-        .map(walkdir::DirEntry::into_path)
-        .filter(|path| path.extension().is_some_and(|extension| extension == "php"))
-        .chain(linked_package_files(root))
-        .collect();
+pub(crate) fn project_key(root: &Path, folders: &[String], listed: &ListedFolders) -> u64 {
+    // sharp's own generated PHP is in .sharp/, and composer.lock names what vendor/ holds.
+    let is_left_out = |name: &str| name == "vendor" || (name.len() > 1 && name.starts_with('.'));
+    let mut files: Vec<PathBuf> = linked_package_files(root).collect();
+    let (named, mut pending): (Vec<PathBuf>, Vec<PathBuf>) =
+        folders.iter().map(|folder| root.join(folder)).partition(|path| path.is_file());
+    files.extend(named.into_iter().filter(|path| path.extension().is_some_and(|extension| extension == "php")));
+    while let Some(folder) = pending.pop() {
+        for (name, kind) in entries_of(&folder, listed) {
+            if is_left_out(&name.to_string_lossy()) {
+                continue;
+            }
+            let path = folder.join(name);
+            if kind == EntryKind::Folder {
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "php") {
+                files.push(path);
+            }
+        }
+    }
     files.sort_unstable();
     files.extend(PROJECT_FILES.iter().map(|name| root.join(name)));
     let mut hasher = DefaultHasher::new();
@@ -180,6 +188,22 @@ pub(crate) fn project_key(root: &Path, folders: &[String]) -> u64 {
     }
 
     hasher.finish()
+}
+
+/// The entries of `folder`, from `listed` when the build's walk listed it, and none when it can't be read.
+fn entries_of(folder: &Path, listed: &ListedFolders) -> Vec<(OsString, EntryKind)> {
+    if let Some(listed) = folder.to_str().and_then(|folder| listed.get(folder)) {
+        return listed.entries().iter().map(|(name, kind)| (name.into(), *kind)).collect();
+    }
+    let entries = std::fs::read_dir(folder).into_iter().flatten().filter_map(Result::ok);
+
+    entries
+        .filter_map(|entry| {
+            let kind = entry.file_type().ok()?;
+
+            Some((entry.file_name(), if kind.is_dir() { EntryKind::Folder } else { EntryKind::File }))
+        })
+        .collect()
 }
 
 /// Each source file of a package `vendor/` links to a folder, which no lock file changes with and whose code the walk

@@ -1,6 +1,7 @@
 //! The `sharp` command: `main` alone, over the library, so cargo compiles the library's code beside its dependencies'
 //! and links the binary at the end (#1225).
 
+use std::io::Write;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -65,6 +66,28 @@ pub fn main() -> ExitCode {
     // subscriber is configured to flush eagerly.
     if enabled!(Level::TRACE) {
         trace!("total process time: {:?}", main_start.elapsed());
+    }
+
+    end(code)
+}
+
+/// Ends the process with `code`, and leaves its memory and its threads to the system. The exit handlers of the engine and
+/// of the compiler free what the system takes back anyway, which takes about a tenth of a small build's time.
+fn end(code: ExitCode) -> ExitCode {
+    #[cfg(unix)]
+    {
+        let statuses = [(ExitCode::SUCCESS, 0), (ExitCode::FAILURE, 1)];
+        let status = statuses.into_iter().find(|(known, _)| *known == code).map(|(_, status)| status);
+        let has_work = cfg!(feature = "dhat-heap") || mago_engine::frees_at_exit();
+        if let Some(status) = status.filter(|_| !has_work)
+            && std::io::stdout().flush().is_ok()
+        {
+            // SAFETY: the C streams take their last bytes first, and the process ends with nothing of it read again.
+            unsafe {
+                libc::fflush(std::ptr::null_mut());
+                libc::_exit(status);
+            }
+        }
     }
 
     code

@@ -442,10 +442,17 @@ fn uses_of(mask: u8) -> impl Iterator<Item = &'static str> {
     OPTIONAL.iter().enumerate().filter(move |(index, _)| mask & (1 << index) != 0).map(|(_, name)| *name)
 }
 
-fn digest_of(folder: &Folder, started: i64) -> Option<[u8; 16]> {
+/// The status the build's walk read of the file at a path from the project's root, none for a file it didn't list.
+pub(crate) type Statuses<'build> = &'build (dyn Fn(&str) -> Option<Status> + Sync);
+
+fn digest_of(folder: &Folder, statuses: Statuses<'_>, started: i64) -> Option<[u8; 16]> {
     let mut bytes = Vec::new();
     for name in &folder.files {
-        let status = Status::of(&std::fs::metadata(folder.path.join(name)).ok()?);
+        let relative = if folder.relative.is_empty() { name.clone() } else { format!("{}/{name}", folder.relative) };
+        let status = match statuses(&relative) {
+            Some(status) => status,
+            None => Status::of(&std::fs::metadata(folder.path.join(name)).ok()?),
+        };
         if status.1 >= started {
             return None;
         }
@@ -459,8 +466,14 @@ fn digest_of(folder: &Folder, started: i64) -> Option<[u8; 16]> {
     Some(unit::source_hash(&bytes))
 }
 
-fn scan_folder(owners: &Owners, previous: &Previous<'_>, folder: &Folder, started: i64) -> Scanned {
-    let digest = digest_of(folder, started);
+fn scan_folder(
+    owners: &Owners,
+    previous: &Previous<'_>,
+    folder: &Folder,
+    statuses: Statuses<'_>,
+    started: i64,
+) -> Scanned {
+    let digest = digest_of(folder, statuses, started);
     if let Some(digest) = digest
         && let Some((held, uses)) = previous.folders.get(folder.relative.as_str())
         && *held == digest
@@ -487,7 +500,8 @@ fn uses_in(owners: &Owners, folder: &Folder) -> u8 {
 /// scan of this build. `previous` is the scan of the last build made under `checker`. While the installed packages are
 /// the ones it holds, no folder of a package is opened. A folder of the project whose files' statuses are the ones it
 /// holds keeps the uses it holds, and every other folder's files are read again. `folders` are the folders the build's
-/// walk listed, whose entries the scan reads in place of walking them again.
+/// walk listed, whose entries the scan reads in place of walking them again, and `statuses` gives the status that walk
+/// read of a file, by its path from `root`.
 ///
 /// # Errors
 ///
@@ -495,6 +509,7 @@ fn uses_in(owners: &Owners, folder: &Folder) -> u8 {
 pub(crate) fn extensions_json(
     root: &Path,
     folders: &ListedFolders,
+    statuses: Statuses<'_>,
     previous: Option<&[u8]>,
     checker: [u8; 16],
 ) -> Result<ExtensionList, serde_json::Error> {
@@ -507,7 +522,7 @@ pub(crate) fn extensions_json(
     let vendor = root.join(PACKAGES);
     let (found, kept) = walk.folders(root, installed.is_some().then_some(vendor.as_path()));
     let scanned: Vec<Scanned> =
-        found.par_iter().map(|folder| scan_folder(&owners, &previous, folder, started)).collect();
+        found.par_iter().map(|folder| scan_folder(&owners, &previous, folder, statuses, started)).collect();
     let packages = installed.map(|hash| {
         let uses = match previous.packages {
             Some((held, uses)) if held == hash => uses,
@@ -622,20 +637,20 @@ mod tests {
         let folders = ListedFolders::default();
         write(root, "app/a.php", "<?php\necho 1;\n");
         write(root, "app/b.phtml", "<?php\necho 2;\n");
-        let first = extensions_json(root, &folders, None, CHECKER).unwrap();
+        let first = extensions_json(root, &folders, &|_| None, None, CHECKER).unwrap();
         assert!(loaded(&first).is_empty());
 
         write(root, "app/b.phtml", "<?php\n$image = imagecreate(1, 1);\n");
         settle(root);
-        let second = extensions_json(root, &folders, Some(&first.scan), CHECKER).unwrap();
+        let second = extensions_json(root, &folders, &|_| None, Some(&first.scan), CHECKER).unwrap();
         assert_eq!(loaded(&second), ["gd"]);
 
-        let third = extensions_json(root, &folders, Some(&second.scan), CHECKER).unwrap();
+        let third = extensions_json(root, &folders, &|_| None, Some(&second.scan), CHECKER).unwrap();
         assert_eq!(loaded(&third), ["gd"]);
         assert_eq!(third.scan, second.scan);
 
         write(root, "app/b.phtml", "<?php\necho 3;\n\n");
-        let fourth = extensions_json(root, &folders, Some(&third.scan), CHECKER).unwrap();
+        let fourth = extensions_json(root, &folders, &|_| None, Some(&third.scan), CHECKER).unwrap();
         assert!(loaded(&fourth).is_empty());
     }
 
@@ -650,7 +665,7 @@ mod tests {
             {"name":"acme/dev","require":{"ext-imagick":"*"}}],"dev-package-names":["acme/dev"]}"#;
         write(root, "vendor/composer/installed.json", installed);
 
-        let list = extensions_json(root, &ListedFolders::default(), None, CHECKER).unwrap();
+        let list = extensions_json(root, &ListedFolders::default(), &|_| None, None, CHECKER).unwrap();
 
         assert_eq!(loaded(&list), ["gd", "pgsql", "redis"]);
     }
@@ -663,19 +678,19 @@ mod tests {
         write(root, "composer.lock", "{}\n");
         write(root, "vendor/composer/installed.json", "{}\n");
         write(root, "vendor/acme/kv/src/Kv.php", "<?php\necho 1;\n");
-        let first = extensions_json(root, &folders, None, CHECKER).unwrap();
+        let first = extensions_json(root, &folders, &|_| None, None, CHECKER).unwrap();
         assert!(loaded(&first).is_empty());
 
         write(root, "vendor/acme/kv/src/Kv.php", "<?php\nnew \\Redis();\n");
-        let second = extensions_json(root, &folders, Some(&first.scan), CHECKER).unwrap();
+        let second = extensions_json(root, &folders, &|_| None, Some(&first.scan), CHECKER).unwrap();
         assert!(loaded(&second).is_empty());
 
         write(root, "vendor/composer/installed.json", "{\"packages\": []}\n");
         settle(root);
-        let third = extensions_json(root, &folders, Some(&second.scan), CHECKER).unwrap();
+        let third = extensions_json(root, &folders, &|_| None, Some(&second.scan), CHECKER).unwrap();
         assert_eq!(loaded(&third), ["redis"]);
 
-        let fourth = extensions_json(root, &folders, Some(&third.scan), CHECKER).unwrap();
+        let fourth = extensions_json(root, &folders, &|_| None, Some(&third.scan), CHECKER).unwrap();
         assert_eq!(loaded(&fourth), ["redis"]);
         assert_eq!(fourth.scan, third.scan);
     }
@@ -686,15 +701,15 @@ mod tests {
         let root = project.path();
         let folders = ListedFolders::default();
         write(root, "tools/deep/a.php", "<?php\necho 1;\n");
-        let first = extensions_json(root, &folders, None, CHECKER).unwrap();
+        let first = extensions_json(root, &folders, &|_| None, None, CHECKER).unwrap();
         assert!(loaded(&first).is_empty());
 
         write(root, "tools/deep/made.php", "<?php\nimagecreate(1, 1);\n");
-        let second = extensions_json(root, &folders, Some(&first.scan), CHECKER).unwrap();
+        let second = extensions_json(root, &folders, &|_| None, Some(&first.scan), CHECKER).unwrap();
         assert_eq!(loaded(&second), ["gd"]);
 
         write(root, "tools/deep/er/kv.php", "<?php\nnew \\Redis();\n");
-        let third = extensions_json(root, &folders, Some(&second.scan), CHECKER).unwrap();
+        let third = extensions_json(root, &folders, &|_| None, Some(&second.scan), CHECKER).unwrap();
         assert_eq!(loaded(&third), ["gd", "redis"]);
     }
 
@@ -705,10 +720,10 @@ mod tests {
             let root = project.path();
             let folders = ListedFolders::default();
             write(root, "tools/deep/a.php", "<?php\necho 1;\n");
-            let first = extensions_json(root, &folders, None, CHECKER).unwrap();
+            let first = extensions_json(root, &folders, &|_| None, None, CHECKER).unwrap();
 
             write(root, "tools/deep/made.php", "<?php\nimagecreate(1, 1);\n");
-            let second = extensions_json(root, &folders, Some(&first.scan), CHECKER).unwrap();
+            let second = extensions_json(root, &folders, &|_| None, Some(&first.scan), CHECKER).unwrap();
 
             assert_eq!(loaded(&second), ["gd"]);
         }
@@ -721,15 +736,15 @@ mod tests {
         let folders = ListedFolders::default();
         write(root, "app/a.php", "<?php\necho 1;\n");
         write(root, "vendor/pkg/use.php", "<?php\nnew \\Redis();\n");
-        let first = extensions_json(root, &folders, None, CHECKER).unwrap();
+        let first = extensions_json(root, &folders, &|_| None, None, CHECKER).unwrap();
         assert_eq!(loaded(&first), ["redis"]);
 
         write(root, "app/c.inc", "<?php\npg_connect('x');\n");
-        let second = extensions_json(root, &folders, Some(&first.scan), CHECKER).unwrap();
+        let second = extensions_json(root, &folders, &|_| None, Some(&first.scan), CHECKER).unwrap();
         assert_eq!(loaded(&second), ["pgsql", "redis"]);
 
         std::fs::remove_dir_all(root.join("vendor")).unwrap();
-        let third = extensions_json(root, &folders, Some(&second.scan), CHECKER).unwrap();
+        let third = extensions_json(root, &folders, &|_| None, Some(&second.scan), CHECKER).unwrap();
         assert_eq!(loaded(&third), ["pgsql"]);
     }
 }

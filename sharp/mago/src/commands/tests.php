@@ -55,7 +55,7 @@ function cases_of(string $name): array
 // Each report starts with a record separator, which ends whatever was printed before it.
 function report(array $said): void
 {
-    echo "\x1e", json_encode($said), "\n";
+    echo "\x1e" . json_encode($said) . "\n";
 }
 
 // Runs one case on a fresh object, in an app of its own: no service and no static holds what an earlier test left there.

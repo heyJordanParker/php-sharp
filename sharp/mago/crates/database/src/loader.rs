@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::path::Component;
 use std::path::Path;
@@ -278,6 +279,8 @@ impl<'config> DatabaseLoader<'config> {
         let mut paths_to_process: Vec<(PathBuf, PathBuf, TierSpecs, bool)> = Vec::new();
         // Each root that names a folder, canonical, with its tier and specificity.
         let mut folder_roots: Vec<(PathBuf, FileType, usize)> = Vec::new();
+        // Each pattern that names files below a folder at any depth, which a walk of that folder finds.
+        let mut pattern_roots: Vec<PatternRoot> = Vec::new();
 
         for (tier_roots, file_type) in roots {
             for root in tier_roots.iter() {
@@ -305,6 +308,10 @@ impl<'config> DatabaseLoader<'config> {
                         self.configuration.workspace.join(root_path.as_ref()).to_string_lossy().to_string()
                     };
 
+                    if let Some(root) = PatternRoot::of(&pattern, specs) {
+                        pattern_roots.push(root);
+                        continue;
+                    }
                     match glob::glob(&pattern) {
                         Ok(entries) => {
                             for entry in entries {
@@ -346,14 +353,19 @@ impl<'config> DatabaseLoader<'config> {
         }
 
         // The specificities of the folder roots that hold the file at `path`, as each of their walks would list it.
-        let held_by = |path: &Path| {
-            let path = path.as_os_str().as_encoded_bytes();
+        let held_by = |path_of: &Path| {
+            let path = path_of.as_os_str().as_encoded_bytes();
             let mut specs = (None, None, None);
             for (root, file_type, specificity) in &folder_roots {
                 let root = root.as_os_str().as_encoded_bytes();
                 let root = root.strip_suffix(b"/").unwrap_or(root);
                 if path.starts_with(root) && matches!(path.get(root.len()), None | Some(&b'/' | &b'\\')) {
                     merge_specs(&mut specs, tier_specs(*file_type, *specificity));
+                }
+            }
+            for root in &pattern_roots {
+                if root.names(path_of) {
+                    merge_specs(&mut specs, root.specificities);
                 }
             }
             specs
@@ -368,6 +380,22 @@ impl<'config> DatabaseLoader<'config> {
 
         let mut directory_roots: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut roots_reader = FolderReader::new(last);
+        for root in &pattern_roots {
+            let mut found = Vec::new();
+            roots_reader.named(root, &root.folder, &walked_roots, excluded_folders, &mut Vec::new(), &mut found);
+            found.sort_unstable();
+            paths_to_process.extend(found.into_iter().map(|path| (path.clone(), path, root.specificities, false)));
+        }
+        // A pattern names a linked file by its real path, beside the path a folder root's walk gives it.
+        let linked = |path: &Path, real: &Path| {
+            let named = real != path && pattern_roots.iter().any(|root| root.names(path));
+            let mut specs = (None, None, None);
+            for root in pattern_roots.iter().filter(|root| named && root.names(path)) {
+                merge_specs(&mut specs, root.specificities);
+            }
+
+            named.then(|| (real.to_path_buf(), real.to_path_buf(), specs, false))
+        };
         for canonical_root in walked_roots {
             let entries = match roots_reader.entries(canonical_root) {
                 Ok(entries) => entries,
@@ -390,6 +418,7 @@ impl<'config> DatabaseLoader<'config> {
                     }
                 } else {
                     let specs = held_by(&path);
+                    paths_to_process.extend(linked(&path, &real));
                     paths_to_process.push((path, real, specs, false));
                 }
             }
@@ -437,7 +466,7 @@ impl<'config> DatabaseLoader<'config> {
             Some(Listed { path, real, metadata, file_type, specificities, exact, source_hash: None })
         };
 
-        let (direct_files, directory_files) = rayon::join(
+        let (mut listed, directory_files) = rayon::join(
             || {
                 paths_to_process
                     .into_par_iter()
@@ -451,7 +480,13 @@ impl<'config> DatabaseLoader<'config> {
                     .map(|(root, real_root)| {
                         let mut reader = FolderReader::new(last);
                         let mut files = Vec::new();
+                        let mut links = Vec::new();
                         reader.walk(&root, real_root, excluded_folders, &mut |path, real, is_link| {
+                            links.extend(
+                                linked(path, &real)
+                                    .filter(|(path, real, _, _)| is_listed(path, real, false))
+                                    .and_then(|link| list_path(link, None)),
+                            );
                             if !is_listed(path, &real, false) {
                                 return;
                             }
@@ -465,16 +500,20 @@ impl<'config> DatabaseLoader<'config> {
                             }
                         });
 
-                        (files, reader.read)
+                        (links, files, reader.read)
                     })
-                    .collect::<Vec<(Vec<Listed>, ListedFolders)>>()
+                    .collect::<Vec<(Vec<Listed>, Vec<Listed>, ListedFolders)>>()
             },
         );
 
         let mut folders = roots_reader.read;
-        let direct = direct_files.len();
-        let mut listed = direct_files;
-        for (files, read) in directory_files {
+        let mut walked = Vec::with_capacity(directory_files.len());
+        for (links, files, read) in directory_files {
+            listed.extend(links);
+            walked.push((files, read));
+        }
+        let direct = listed.len();
+        for (files, read) in walked {
             listed.extend(files);
             folders.extend(read);
         }
@@ -490,6 +529,36 @@ fn tier_specs(file_type: FileType, specificity: usize) -> TierSpecs {
         FileType::Vendored => (None, Some(specificity), None),
         FileType::Patch => (None, None, Some(specificity)),
         _ => (Some(specificity), None, None),
+    }
+}
+
+/// A pattern such as `**/*.php`, which names each file of a folder, at any depth, whose name matches its last part.
+struct PatternRoot {
+    /// The canonical folder.
+    folder: PathBuf,
+    name: glob::Pattern,
+    specificities: TierSpecs,
+}
+
+impl PatternRoot {
+    /// The root the absolute `pattern` gives, or none when it is of another form.
+    fn of(pattern: &str, specificities: TierSpecs) -> Option<Self> {
+        let (folder, name) = pattern.split_once("/**/")?;
+        if folder.contains(['*', '?', '[']) || name.contains('/') || name.contains("**") {
+            return None;
+        }
+
+        Some(Self {
+            folder: Path::new(folder).canonicalize().ok()?,
+            name: glob::Pattern::new(name).ok()?,
+            specificities,
+        })
+    }
+
+    /// Whether it names the file at `path`.
+    fn names(&self, path: &Path) -> bool {
+        path.file_name().and_then(OsStr::to_str).is_some_and(|name| self.name.matches(name))
+            && path.starts_with(&self.folder)
     }
 }
 
@@ -632,6 +701,48 @@ impl<'last> FolderReader<'last> {
         }
 
         Ok(entries)
+    }
+
+    /// Adds to `found` the real path of each file `root` names in `folder`, a canonical one, and in each folder below it,
+    /// links followed, but those `excluded_folders` holds and those of `walked`, whose own walk finds their files. A
+    /// link that leads nowhere, or back to one of the folders `above`, holds no file.
+    fn named(
+        &mut self,
+        root: &PatternRoot,
+        folder: &Path,
+        walked: &[&PathBuf],
+        excluded_folders: &ExcludedFolders,
+        above: &mut Vec<PathBuf>,
+        found: &mut Vec<PathBuf>,
+    ) {
+        if walked.iter().any(|walked| folder.starts_with(walked)) || above.iter().any(|above| above == folder) {
+            return;
+        }
+        let Ok(entries) = self.entries(folder) else {
+            return;
+        };
+        if excluded_folders.holds_other_checkout(folder, || entries.iter().any(|(path, _)| path.ends_with(".git"))) {
+            return;
+        }
+        above.push(folder.to_path_buf());
+        for (path, kind) in entries {
+            let (real, is_folder) = match kind {
+                EntryKind::Folder => (path.clone(), true),
+                EntryKind::File => (path.clone(), false),
+                EntryKind::Link => match path.canonicalize() {
+                    Ok(real) => (real.clone(), real.is_dir()),
+                    Err(_) => continue,
+                },
+            };
+            if is_folder {
+                if !excluded_folders.contains(&path) && !excluded_folders.contains(&real) {
+                    self.named(root, &real, walked, excluded_folders, above, found);
+                }
+            } else if path.file_name().and_then(OsStr::to_str).is_some_and(|name| root.name.matches(name)) {
+                found.push(real);
+            }
+        }
+        above.pop();
     }
 
     /// Walks the folder `root`, whose real path is `real_root`, and each folder below it but those `excluded_folders`
@@ -1666,6 +1777,43 @@ mod tests {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(file_path, content).unwrap();
+    }
+
+    /// A pattern over the whole project finds what it finds alone, each file once, beside a folder root's walk of a part
+    /// of it, a linked file and folder included, and keeps the folders it read for the next listing.
+    #[cfg(unix)]
+    #[test]
+    fn a_pattern_over_the_project_lists_each_file_once_beside_the_folder_roots() {
+        let temp_dir = TempDir::new().unwrap();
+        for path in ["app/a.php", "app/Deep/b.php", "app/c.txt", "public/index.php", "other/d.php", "e.php"] {
+            create_test_file(&temp_dir, path, "<?php");
+        }
+        create_test_file(&temp_dir, "node_modules/left/f.php", "<?php");
+        let workspace = temp_dir.path().canonicalize().unwrap();
+        std::os::unix::fs::symlink(workspace.join("other"), workspace.join("app/Linked")).unwrap();
+        std::os::unix::fs::symlink(workspace.join("public"), workspace.join("public/again")).unwrap();
+        std::os::unix::fs::symlink(workspace.join("gone.php"), workspace.join("public/gone.php")).unwrap();
+        let mut config = create_test_config(&temp_dir, vec!["app"], vec!["**/*.php"]);
+        config.excludes = vec![Exclusion::Pattern(Cow::Borrowed("**/node_modules/**"))];
+
+        let listing = DatabaseLoader::new(config).list(&ListedFolders::default()).unwrap();
+        let mut listed: Vec<(String, FileType)> = listing
+            .files()
+            .iter()
+            .map(|file| (workspace_relative_string(&file.path, &workspace), file.file_type))
+            .collect();
+        listed.sort();
+
+        let expected = [
+            ("app/Deep/b.php", FileType::Host),
+            ("app/Linked/d.php", FileType::Host),
+            ("app/a.php", FileType::Host),
+            ("e.php", FileType::Vendored),
+            ("other/d.php", FileType::Vendored),
+            ("public/index.php", FileType::Vendored),
+        ];
+        assert_eq!(listed, expected.map(|(path, file_type)| (path.to_owned(), file_type)));
+        assert!(listing.folders().contains_key(workspace.join("public").to_str().unwrap()));
     }
 
     #[test]

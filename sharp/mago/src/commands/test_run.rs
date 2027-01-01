@@ -79,19 +79,20 @@ struct Case {
 enum Job {
     /// Name the cases of a test with arguments.
     Name(usize),
-    /// Run `count` tests without arguments, each `stride` after the one before it, so the tests of a slow class spread
-    /// over the processes.
-    Tests { first: usize, count: usize, stride: usize },
+    /// Run `count` tests without arguments, each after the one before it, which most often are of one class or of its
+    /// neighbors, so few processes load the same code. One that is slow gives the rest back.
+    Tests { first: usize, count: usize },
     /// Run `count` cases of one test.
     Cases { first: Case, count: usize },
 }
 
 impl Job {
-    /// The job as the processes read it and say it back: a test, a case, a count and a stride.
+    /// The job as the processes read it and say it back: a test, a case, a count, and how many tests
+    /// each case is after the one before it.
     fn words(self) -> [usize; 4] {
         match self {
             Self::Name(test) => [test, 0, 0, 0],
-            Self::Tests { first, count, stride } => [first, 0, count, stride],
+            Self::Tests { first, count } => [first, 0, count, 1],
             Self::Cases { first, count } => [first.test, first.case, count, 0],
         }
     }
@@ -109,9 +110,7 @@ impl Job {
     fn cases(self) -> VecDeque<Case> {
         match self {
             Self::Name(_) => VecDeque::new(),
-            Self::Tests { first, count, stride } => {
-                (0..count).map(|at| Case { test: first + at * stride, case: 0 }).collect()
-            }
+            Self::Tests { first, count } => (first..first + count).map(|test| Case { test, case: 0 }).collect(),
             Self::Cases { first, count } => {
                 (0..count).map(|at| Case { test: first.test, case: first.case + at }).collect()
             }
@@ -123,17 +122,21 @@ impl Job {
     fn of(tests: &[&TestHash], processes: usize) -> VecDeque<Self> {
         let mut jobs: VecDeque<Self> =
             tests.iter().enumerate().filter(|(_, test)| test.takes_arguments).map(|(at, _)| Self::Name(at)).collect();
-        // A run of tests without arguments between two with them is dealt apart, since a stride passes over none.
+        let most = tests.len().div_ceil(processes.max(1) * JOBS_PER_PROCESS).max(1);
+        let class = |test: &TestHash| test.name.split_once("::").map_or("", |(class, _)| class).to_owned();
         let mut first = 0;
         for run in tests.chunk_by(|left, right| left.takes_arguments == right.takes_arguments) {
             if !run[0].takes_arguments {
-                let share = (run.len() * processes * JOBS_PER_PROCESS).div_ceil(tests.len());
-                let stride = share.clamp(1, run.len());
-                jobs.extend((0..stride).map(|at| Self::Tests {
-                    first: first + at,
-                    count: (run.len() - at).div_ceil(stride),
-                    stride,
-                }));
+                let mut count = 0;
+                for (at, test) in run.iter().enumerate() {
+                    count += 1;
+                    // A job ends between two classes once it holds about its share, and inside one that is far larger.
+                    let ends = run.get(at + 1).is_none_or(|next| class(next) != class(test));
+                    if at + 1 == run.len() || count >= 2 * most || (ends && 2 * count > most) {
+                        jobs.push_back(Self::Tests { first: first + at + 1 - count, count });
+                        count = 0;
+                    }
+                }
             }
             first += run.len();
         }
@@ -255,11 +258,11 @@ struct Pace {
 
 impl Pace {
     /// How many times as many processes one count may ask for.
-    const GROWTH: usize = 4;
+    const GROWTH: usize = 16;
 
     /// How many times as long as a process takes to start its tests have to take for it to be worth starting: a new one
     /// also loads the code the others loaded, and takes its processor from them on a busy computer.
-    const WORTH: u32 = 8;
+    const WORTH: u32 = 2;
 
     /// Takes the first job of a process `start` after it started.
     fn took(&mut self, start: Duration, now: Instant) {
@@ -1045,18 +1048,24 @@ mod tests {
     }
 
     #[test]
-    fn the_jobs_of_a_run_hold_each_test_once_and_spread_the_tests_of_a_class() {
-        for (count, processes) in [(1, 1), (2, 1), (7, 2), (100, 4), (2_003, 32)] {
-            let tests = tests(&vec![false; count]);
+    fn the_jobs_of_a_run_hold_each_test_once_and_keep_a_class_together() {
+        for (classes, each, processes) in [(1, 1, 1), (1, 2, 1), (7, 1, 2), (10, 10, 4), (100, 20, 32), (1, 2_003, 32)]
+        {
+            let mut tests = tests(&vec![false; classes * each]);
+            for (at, test) in tests.iter_mut().enumerate() {
+                test.name = format!("Class{}::test{at}", at / each);
+            }
             let jobs = Job::of(&tests.iter().collect::<Vec<_>>(), processes);
 
-            let mut ran: Vec<usize> = jobs.iter().flat_map(|job| job.cases()).map(|case| case.test).collect();
-            ran.sort_unstable();
-            assert_eq!(ran, (0..count).collect::<Vec<_>>());
-            assert_eq!(jobs.len(), count.min(processes * JOBS_PER_PROCESS));
-            let neighbors =
-                jobs.iter().any(|job| job.cases().iter().any(|case| case.test == 1) && job.cases()[0].test == 0);
-            assert!(!neighbors, "{count} tests in {processes} processes");
+            let ran: Vec<usize> = jobs.iter().flat_map(|job| job.cases()).map(|case| case.test).collect();
+            assert_eq!(ran, (0..classes * each).collect::<Vec<_>>());
+            let share = (classes * each).div_ceil(processes * JOBS_PER_PROCESS);
+            for job in &jobs {
+                let cases = job.cases();
+                assert!(cases.len() <= 2 * share, "{} tests in a job of {share}", cases.len());
+                let starts_inside = cases[0].test % each != 0;
+                assert!(!starts_inside || each >= share, "a job starts inside a small class");
+            }
         }
     }
 
@@ -1101,14 +1110,15 @@ mod tests {
         assert_eq!(pace.processes(&[begun], 500, 1, begun + start), Some(0));
         // The next count is a start later, and counts the tests that ended since.
         pace.ended = 10;
-        assert_eq!(pace.processes(&[begun], 400, 1, begun + start), None);
-        assert_eq!(pace.processes(&[begun], 400, 1, begun + start * 2), Some(4));
+        assert_eq!(pace.processes(&[begun], 100, 1, begun + start), None);
+        assert_eq!(pace.processes(&[begun], 100, 1, begun + start * 2), Some(5));
         // No test ended since, however quick those before it were, so each one left may be as slow.
-        assert_eq!(pace.processes(&[begun; 4], 400, 4, begun + start * 3), Some(16));
+        assert_eq!(pace.processes(&[begun; 4], 400, 4, begun + start * 3), Some(4 * Pace::GROWTH));
         // A process that still loads its code says nothing of its tests.
         assert_eq!(pace.processes(&[begun + start * 5], 400, 1, begun + start * 4), Some(0));
         // Nor since, so even the two left are worth a process each.
-        assert_eq!(pace.processes(&[begun; 1], 2, 1, begun + start * 10), Some(2));
+        assert_eq!(pace.processes(&[begun], 2, 1, begun + start * 4), None);
+        assert_eq!(pace.processes(&[begun], 2, 1, begun + start * 5), Some(3));
     }
 
     #[test]

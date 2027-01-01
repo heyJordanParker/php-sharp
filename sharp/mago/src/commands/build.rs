@@ -17,6 +17,7 @@ use crate::commands::compile::Built;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::outcome::OnChange;
 #[cfg(feature = "native")]
 use crate::commands::restore::Install;
 use crate::config::Configuration;
@@ -58,6 +59,10 @@ pub struct BuildCommand {
     #[arg(skip)]
     pub keeps_server: bool,
 
+    /// What the build calls once it finds that something it reads changed since the last one.
+    #[arg(skip)]
+    pub on_change: OnChange,
+
     /// Writes the project's one executable under `bin/` when the project is a console app.
     #[cfg(feature = "native")]
     #[arg(skip = true)]
@@ -75,6 +80,7 @@ impl Default for BuildCommand {
             watch: false,
             reporting_format: default_reporting_format(),
             keeps_server: false,
+            on_change: OnChange::default(),
             #[cfg(feature = "native")]
             writes_executable: false,
         }
@@ -111,6 +117,7 @@ impl BuildCommand {
             stdin_input,
             keeps_hosts_run: true,
             stands_for_last: keeps_build,
+            on_change: self.on_change,
             keeps_server: self.keeps_server || writes,
             reporting: reporting.clone(),
             ..AnalyzeCommand::default()

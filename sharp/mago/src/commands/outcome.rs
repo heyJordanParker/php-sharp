@@ -13,6 +13,7 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::loader::Admits;
+use mago_database::loader::ListedFolders;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::OrchestratorError;
 use mago_server::Server;
@@ -30,6 +31,24 @@ pub struct CommandOutcome {
     pub(crate) carries: Carries,
 }
 
+/// What a run calls, once or more, as soon as it finds that something it reads changed since the last run.
+#[derive(Clone, Default)]
+pub struct OnChange(pub(crate) Option<Arc<dyn Fn() + Send + Sync>>);
+
+impl OnChange {
+    pub(crate) fn call(&self) {
+        if let Self(Some(call)) = self {
+            call();
+        }
+    }
+}
+
+impl std::fmt::Debug for OnChange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("OnChange")
+    }
+}
+
 /// What an analysis hands the linter and the guard of its `build`, so the build reads the project once.
 #[derive(Debug, Default)]
 pub(crate) struct Carries {
@@ -37,6 +56,8 @@ pub(crate) struct Carries {
     pub(crate) files: Option<Arc<[Arc<File>]>>,
     /// Each test with the hash of what it can reach, for a `sharp test`.
     pub(crate) tests: Option<Vec<TestHash>>,
+    /// The folders the run's walk of the project listed, when it kept them.
+    pub(crate) folders: Option<ListedFolders>,
     /// The line the run printed when it found no issue at all, or none when it found one.
     pub(crate) found_none: Option<String>,
     /// The hash of the record the compile of the run keeps, which names everything the run read.

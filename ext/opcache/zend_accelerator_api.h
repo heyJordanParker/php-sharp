@@ -42,6 +42,7 @@ ZEND_API zend_op_array *zend_accel_load_from_string(const char *bytes, size_t le
  * gives true with `bytes` the stored script and `revision` the time opcache validates it by, or true with no bytes when
  * the file is refused, with the exception thrown. False for any other file. */
 extern ZEND_API bool (*zend_accel_stored_script)(zend_file_handle *file_handle, zend_string **bytes, zend_long *revision);
+extern ZEND_API bool zend_accel_keeps_own;
 
 END_EXTERN_C()
 

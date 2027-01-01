@@ -472,6 +472,16 @@ int engine_set(const char *name, size_t name_length, const char *value, size_t v
 	return set == SUCCESS ? 0 : -1;
 }
 
+/* Whether the engine does something as the process exits, which a process that skips its exit's work leaves out. */
+int engine_frees_at_exit(void)
+{
+#ifdef ENGINE_FREES_AT_EXIT
+	return 1;
+#else
+	return 0;
+#endif
+}
+
 void engine_interpreter_stop(void)
 {
 	engine_forget_fatal_frames();

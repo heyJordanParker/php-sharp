@@ -66,6 +66,7 @@ unsafe extern "C" {
     fn zend_accel_restart_pending() -> bool;
     fn sharp_io_drain(milliseconds: u64);
     fn sharp_trust_generation(build: *const c_char, length: usize);
+    fn sharp_keep_generation(build: Slice);
 }
 
 /// The bytes http_sapi.c passes as `pointer` and `length`.
@@ -382,7 +383,10 @@ fn run_tests(mut arguments: impl Iterator<Item = String>) -> ExitCode {
     if let Some((folder, (_, build))) = library.and_then(|folder| Some((folder.clone(), Compiled::of(folder).build?))) {
         let build = text(&folder.join(build).to_string_lossy());
         // SAFETY: the engine started, and reads the bytes for the call alone.
-        unsafe { sharp_trust_generation(build.as_ptr(), build.as_bytes().len()) };
+        unsafe {
+            sharp_trust_generation(build.as_ptr(), build.as_bytes().len());
+            sharp_keep_generation(Slice::of(build.as_bytes()));
+        }
     }
     let file = text(&file);
     // SAFETY: as in `run_program`. What ends here is a copy, or the process it is a copy of when the script failed before
@@ -422,6 +426,10 @@ extern "C" fn http_wait_for_build(length: &mut usize) -> *const u8 {
     let tests = tests::take_tests().unwrap_or_else(|error| failed("the tests of sharp test", error));
     if let Some((_, build)) = &compiled.build {
         Engine.take_build(build);
+        // This process and its copies read no other build.
+        let build = folder.join(build);
+        // SAFETY: the engine reads the bytes for the call alone.
+        unsafe { sharp_keep_generation(Slice::of(build.as_os_str().as_bytes())) };
     }
     *length = tests.len();
 

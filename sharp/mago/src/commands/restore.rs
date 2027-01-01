@@ -12,7 +12,7 @@ use crate::commands::packages;
 
 /// The programs of the install a `sharp` runs from: an archive unpacks `bin/sharp` beside `libexec/sharp/`, which holds
 /// the engine host, `php-http`, and Composer, so `sharp` finds them by its own path.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Install {
     /// The engine's one host, which serves an app and runs a program.
     pub php_http: PathBuf,

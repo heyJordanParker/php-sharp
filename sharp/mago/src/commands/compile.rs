@@ -135,9 +135,11 @@ use crate::commands::analyze::server_settings;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::extension_list;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::outcome::OnChange;
 use crate::commands::packages;
 use crate::commands::project_shape;
 use crate::commands::task;
+use crate::commands::test_processes;
 use crate::commands::test_store;
 use crate::config::Configuration;
 use crate::config::Environment;
@@ -2094,6 +2096,7 @@ fn publish_server_settings(
     compiled_folder: &Path,
     configuration: &Configuration,
     folders: &ListedFolders,
+    sources: &BTreeMap<String, Found>,
     from: u64,
 ) -> Result<bool, Error> {
     let current = unit::newest_generation(compiled_folder);
@@ -2104,6 +2107,7 @@ fn publish_server_settings(
     let extensions = extension_list::extensions_json(
         compiled_folder.parent().unwrap_or(compiled_folder),
         folders,
+        &|name| sources.get(name).map(|Found(status, _)| *status),
         last_scan.as_deref(),
         BUILD_ID,
     )?;
@@ -2290,7 +2294,8 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     // The run's one map of real paths, which every classification of a vendor file in the run reads.
     let folders = CanonicalFolders::default();
     if !configuration.extension_hosts.values().any(|host| host.enabled) {
-        let (outcome, database, ..) = compiled(configuration, color_choice, None, Keeping::Nothing, &folders)?;
+        let (outcome, database, ..) =
+            compiled(configuration, color_choice, None, Keeping::Nothing, &folders, &OnChange::default())?;
 
         return outcome.print(database, configuration, color_choice);
     }
@@ -2299,7 +2304,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let key = hosts_key(configuration);
     let keeping = Keeping::Hosts(key);
     let (outcome, compiled_database, loaded, started, mut kept) =
-        compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders)?;
+        compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders, &OnChange::default())?;
     if outcome.refused() {
         write_pending(configuration, kept)?;
 
@@ -2683,6 +2688,13 @@ pub(crate) struct Unchanged {
     record: Record,
 }
 
+impl Unchanged {
+    /// Each folder of the project the listing read or kept.
+    pub(crate) fn folders(&self) -> &ListedFolders {
+        self.listing.folders()
+    }
+}
+
 /// A record's marker and the files and inputs it holds.
 type Marked = (i64, Held);
 
@@ -2779,6 +2791,7 @@ pub(crate) fn compile_with_hosts(
     color_choice: ColorChoice,
     analysis: bool,
     keeps_hosts_run: bool,
+    on_change: &OnChange,
 ) -> Result<(Started, Outcome, Loaded), Error> {
     let hosts = HostsCompile::new(configuration)?;
     let keeping = match (analysis, hosts.enabled) {
@@ -2788,8 +2801,14 @@ pub(crate) fn compile_with_hosts(
     };
     // The run's one map of real paths, which every classification of a vendor file in the run reads.
     let folders = CanonicalFolders::default();
-    let (outcome, _, loaded, started, mut kept) =
-        compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping, &folders)?;
+    let (outcome, _, loaded, started, mut kept) = compiled(
+        &without_hosts(configuration),
+        color_choice,
+        hosts.enabled.then_some(&hosts),
+        keeping,
+        &folders,
+        on_change,
+    )?;
     if !(analysis && hosts.enabled) || outcome.refused {
         write_pending(configuration, kept)?;
 
@@ -2852,9 +2871,12 @@ fn compiled(
     hosts: Option<&HostsCompile>,
     keeping: Keeping,
     folders: &CanonicalFolders,
+    on_change: &OnChange,
 ) -> Result<CompiledProject, Error> {
     loop {
-        if let Some(compiled) = compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders)? {
+        if let Some(compiled) =
+            compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders, on_change)?
+        {
             return Ok(compiled);
         }
     }
@@ -2968,6 +2990,7 @@ fn compiled_unless_overtaken(
     hosts: Option<&HostsCompile>,
     keeping: Keeping,
     folders: &CanonicalFolders,
+    on_change: &OnChange,
 ) -> Result<Option<CompiledProject>, Error> {
     let start = || {
         hosts.and_then(|hosts| {
@@ -2997,6 +3020,7 @@ fn compiled_unless_overtaken(
     // The one walk of the project: the record's source files come from it, and the load reads the files it lists. It
     // keeps the entries the last compile's walk read of each folder whose status holds.
     let mut listing = orchestrator.list_database(workspace, &file.listed_folders())?;
+    stamps.list(listing.folders());
     let mut sources = source_files(&root, &listing, autoloader.as_deref());
     // The run's one table of its outputs' verdicts, each taken the first time the run checks the output.
     let mut verdicts = Verdicts::new();
@@ -3048,7 +3072,7 @@ fn compiled_unless_overtaken(
         && let Some(database) = record.outcome.report_database(&root)?
     {
         if writing.is_some() {
-            if !publish_server_settings(&compiled_folder, configuration, listing.folders(), from)? {
+            if !publish_server_settings(&compiled_folder, configuration, listing.folders(), &sources, from)? {
                 return Ok(None);
             }
             collect_generations(&Objects::at(compiled_folder.join(sharp::OBJECTS)), &compiled_folder)?;
@@ -3106,6 +3130,7 @@ fn compiled_unless_overtaken(
             Some(Kept { marker, names, analysis, hosts_errors, pending: None }),
         )));
     }
+    on_change.call();
     // A record whose analysis is current names it, which this compile restores
     // and rechecks the changed files from, as watch mode does, with the analysis of the hosts after it when one follows.
     let analysis = last
@@ -3482,8 +3507,13 @@ fn compiled_unless_overtaken(
                 generation.write(&settings, &server_json(configuration)?)?;
                 let scan_path = current.join(extension_list::SCAN);
                 let last_scan = read_in_generation(&current, &scan_path)?;
-                let extensions =
-                    extension_list::extensions_json(&root, listing.folders(), last_scan.as_deref(), BUILD_ID)?;
+                let extensions = extension_list::extensions_json(
+                    &root,
+                    listing.folders(),
+                    &|name| sources.get(name).map(|Found(status, _)| *status),
+                    last_scan.as_deref(),
+                    BUILD_ID,
+                )?;
                 generation.write(&current.join(extension_list::EXTENSIONS), &extensions.json)?;
                 // The scan records each file of vendor/ as this checkout holds it, for the next compile to read, so a
                 // publish holds none.
@@ -3606,6 +3636,7 @@ fn compiled_unless_overtaken(
                     compiled_folder.join(sharp::OBJECTS),
                     compiled_folder.join(task::RECORDS),
                     compiled_folder.join(test_store::STORE),
+                    compiled_folder.join(test_processes::RUNNER),
                 ])
                 .chain(old_generations(&compiled_folder)?)
                 .chain(generated)
@@ -4575,6 +4606,9 @@ fn the_listings_are_current(record: &Record, root: &Path, stamps: &unit::Stamps)
 
 /// Whether the recorded input `(path, size, hash)` of the project at `root` has that stamp in the run's `stamps`.
 fn input_is_current(root: &Path, stamps: &unit::Stamps, (path, size, hash): &Stamp) -> bool {
+    if (*size, *hash) == (0, [0; 16]) && stamps.is_unlisted(path.as_bytes()) {
+        return true;
+    }
     match stamps.stamp(path.as_bytes()) {
         Ok(Some(input)) => (input.size, input.hash) == (*size, *hash),
         // On a disk that ignores case, the loader reads a file whose name differs only in case.
@@ -5762,7 +5796,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             compile(&configuration, ColorChoice::Never).unwrap();
         };
         let whole_analyze = || {
-            compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
+            compile_with_hosts(&configuration, ColorChoice::Never, true, false, &OnChange::default()).unwrap();
         };
 
         mago_compile();
@@ -5778,10 +5812,10 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (_directory, root, configuration) = boxed_project();
         let hosted = sources_folder(&configuration, &root.join(unit::COMPILED_FOLDER)).join(HOSTED);
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, false, &OnChange::default()).unwrap();
         assert!(!hosted.exists(), "the analyze that keeps nothing");
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, true).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, true, &OnChange::default()).unwrap();
         assert!(hosted.exists(), "the analyze that keeps the hosts' run");
     }
 

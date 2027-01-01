@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -18,6 +21,7 @@ use mago_database::clock::SystemClock;
 
 use crate::commands::build;
 use crate::commands::build::BuildCommand;
+use crate::commands::outcome::OnChange;
 use crate::commands::restore::Install;
 use crate::commands::run::run_generated;
 use crate::commands::test_processes::FirstProcess;
@@ -442,21 +446,39 @@ impl TestCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        // A run that runs tests whatever the build finds starts its engine beside it.
+        // The engine starts beside the build: at once for a run that runs tests whatever the build finds, and else once
+        // the build finds a change, which most often reaches a test.
         let detailed = self.output == TestOutput::Detailed;
-        let starts = (self.all || self.filter.is_some()) && root.join(".sharp/generations").is_dir();
-        let first = starts.then(|| FirstProcess::start(&install, &root, detailed).ok()).flatten();
+        let built_before = root.join(".sharp/generations").is_dir();
+        let first = Arc::new(Mutex::new(None));
+        let start = {
+            let (first, install, root) = (Arc::clone(&first), install.clone(), root.clone());
+
+            move || {
+                let mut first = first.lock().unwrap_or_else(PoisonError::into_inner);
+                // One that can't start is started again once the run needs it, which tells why.
+                if first.is_none() {
+                    *first = FirstProcess::start(&install, &root, detailed).ok();
+                }
+            }
+        };
+        if built_before && (self.all || self.filter.is_some()) {
+            start();
+        }
         let threads = configuration.threads.max(1);
         let sources = configuration.source.paths.clone();
-        let build = BuildCommand::default();
+        let on_change = OnChange(built_before.then(|| Arc::new(start) as Arc<_>));
+        let build = BuildCommand { on_change, ..BuildCommand::default() };
         let outcome = build.execute(configuration, color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
         }
         let tests = outcome.carries.tests.unwrap_or_default();
-        let mut passed = Passed::read(&root, project_key(&root, &sources));
+        let folders = outcome.carries.folders.unwrap_or_default();
+        let mut passed = Passed::read(&root, project_key(&root, &sources, &folders));
         // A developer who names a test wants it run.
         let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };
+        let first = first.lock().unwrap_or_else(PoisonError::into_inner).take();
         let run = TestRun {
             install: &install,
             root: &root,

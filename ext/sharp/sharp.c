@@ -2727,6 +2727,7 @@ static zend_op_array *sharp_compile_file(zend_file_handle *file_handle, int type
  * memory as it restores the scripts of its own file cache, and the revision it validates them by. */
 static bool sharp_stored_script(zend_file_handle *file_handle, zend_string **bytes, zend_long *revision)
 {
+	bool current;
 	zend_string *path = file_handle->opened_path ? file_handle->opened_path : file_handle->filename;
 	sharp_compiled compiled;
 	sharp_code code;
@@ -2736,11 +2737,20 @@ static bool sharp_stored_script(zend_file_handle *file_handle, zend_string **byt
 	if (!path || !sharp_is_sharp_file(path)) {
 		return false;
 	}
-	if (zend_stream_fixup(file_handle, &source, &source_length) == FAILURE) {
+	/* No check compares the source of a generation whose every input is current, so the open file is not read. */
+	current = false;
+	if (file_handle->type != ZEND_HANDLE_FILENAME) {
+		sharp_locate(&compiled, ZSTR_VAL(path));
+		current = compiled.trusted && sharp_check(&compiled, NULL, 0) == SHARP_CURRENT;
+		if (!current) {
+			sharp_release(&compiled);
+		}
+	}
+	if (!current && zend_stream_fixup(file_handle, &source, &source_length) == FAILURE) {
 		return false;
 	}
 	*bytes = NULL;
-	if (sharp_check_current(&compiled, ZSTR_VAL(path), source, source_length)) {
+	if (current || sharp_check_current(&compiled, ZSTR_VAL(path), source, source_length)) {
 		if (sharp_code_of(&compiled, &code)) {
 			*bytes = zend_string_init(code.main, code.main_length, 0);
 			*revision = sharp_revision(&compiled);

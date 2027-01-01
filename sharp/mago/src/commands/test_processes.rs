@@ -22,10 +22,11 @@ use mago_extension_api::CopiedGroup;
 use mago_extension_api::ProcessGroup;
 
 use crate::commands::restore::Install;
+use crate::utils::write_by_rename;
 
 /// The script that runs the listed `[Test]` methods, in the project's compiled folder, from where the engine finds the
-/// project's extensions.
-const RUNNER: &str = ".sharp/tests.php";
+/// project's extensions. A build keeps it, since a process may be starting on it meanwhile.
+pub(crate) const RUNNER: &str = "tests.php";
 
 const RUNNER_TEXT: &str = include_str!("tests.php");
 
@@ -58,9 +59,10 @@ impl FirstProcess {
     /// Starts it for the project at `root`, which was built before. It waits for [`Self::go_on`] before it reads the
     /// build.
     pub(crate) fn start(install: &Install, root: &Path, detailed: bool) -> std::io::Result<Self> {
-        let runner = root.join(RUNNER);
+        let runner = root.join(".sharp").join(RUNNER);
         if !std::fs::read_to_string(&runner).is_ok_and(|current| current == RUNNER_TEXT) {
-            std::fs::write(&runner, RUNNER_TEXT)?;
+            // Another run of the project may be reading it.
+            write_by_rename(&runner, RUNNER_TEXT.as_bytes())?;
         }
         let (socket, its) = UnixStream::pair()?;
         let (reader, writer) = std::io::pipe()?;

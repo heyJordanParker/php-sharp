@@ -36,8 +36,9 @@ struct Files {
 /// The folder of the `.sharp` folder that holds the ref of each generation under its number.
 const GENERATIONS: &str = "generations";
 
-/// The root tree and the files of the generation the process read last in each `.sharp` folder, by the folder.
-type Read = HashMap<PathBuf, (ObjectId, Arc<Files>)>;
+/// The root tree and the files of the generation the process read last in each `.sharp` folder, by the folder, and the
+/// ref [`sharp_keep_generation`] had it read for good.
+type Read = HashMap<PathBuf, (ObjectId, Arc<Files>, Option<PathBuf>)>;
 
 /// The generations the process read. A reader reads the ref each time, since a ref names whichever tree its compile
 /// published, and walks the tree only when the ref names another one, so a process keeps one generation's files per
@@ -47,13 +48,22 @@ static READ: Mutex<Option<Read>> = Mutex::new(None);
 /// The files of the generation whose ref is at `generation`, in the `generations` folder of a `.sharp` folder, or none
 /// while no ref names a tree there.
 fn files(generation: &Path) -> io::Result<Option<Arc<Files>>> {
-    let (Some(root), Some(compiled)) = (
-        read_ref(generation),
-        generation.parent().and_then(Path::parent),
-    ) else {
+    let Some(compiled) = generation.parent().and_then(Path::parent) else {
         return Ok(None);
     };
-    if let Some((read, files)) = READ
+    if let Some((_, files, Some(kept))) = READ
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_default()
+        .get(compiled)
+        && kept == generation
+    {
+        return Ok(Some(Arc::clone(files)));
+    }
+    let Some(root) = read_ref(generation) else {
+        return Ok(None);
+    };
+    if let Some((read, files, _)) = READ
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert_default()
@@ -84,9 +94,32 @@ fn files(generation: &Path) -> io::Result<Option<Arc<Files>>> {
     READ.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert_default()
-        .insert(compiled.to_path_buf(), (root, Arc::clone(&files)));
+        .insert(compiled.to_path_buf(), (root, Arc::clone(&files), None));
 
     Ok(Some(files))
+}
+
+/// Reads the generation whose ref is at `generation` once for the whole process, which ends before anything replaces
+/// what the ref names, as each process of a test run does and every process that reads an install's own library.
+///
+/// # Safety
+///
+/// `generation` points to that many readable bytes.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_keep_generation(generation: sharp_native_str) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let generation = Path::new(OsStr::from_bytes(unsafe { generation.bytes() }));
+    if !matches!(files(generation), Ok(Some(_))) {
+        return;
+    }
+    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    let folder = generation.parent().and_then(Path::parent);
+    if let Some((_, _, kept)) = folder.and_then(|folder| read.as_mut()?.get_mut(folder)) {
+        *kept = Some(generation.to_path_buf());
+    }
 }
 
 /// The bytes of the file at `relative`, a path under the generation whose ref is at `generation`, or none when no ref

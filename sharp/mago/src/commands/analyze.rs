@@ -86,6 +86,7 @@ use crate::commands::compile::restored_unchanged;
 use crate::commands::fix::host_failure;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::outcome::KeptServer;
+use crate::commands::outcome::OnChange;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -185,6 +186,10 @@ pub struct AnalyzeCommand {
     /// Ends at once with the last whole build, when nothing that build read changed since, which `build` sets.
     #[arg(skip)]
     pub stands_for_last: bool,
+
+    /// What the compile of a whole project calls once it finds a change.
+    #[arg(skip)]
+    pub on_change: OnChange,
 }
 
 impl AnalyzeCommand {
@@ -322,7 +327,7 @@ impl AnalyzeCommand {
         } else {
             let analysis = !self.no_stubs;
             let (external_analyzer, outcome, loaded) =
-                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
+                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run, &self.on_change)?;
             // A fix pass goes on without a host that failed, so the fix of what made it fail still runs.
             if let Some(host) = outcome.failed_host().filter(|_| self.reporting.fix) {
                 return Err(Error::FailedExtensionHost(host.to_owned()));
@@ -340,15 +345,16 @@ impl AnalyzeCommand {
             record = outcome.record();
             // Nothing a whole build read changed since the last one, which found no issue.
             if self.stands_for_last
-                && matches!(loaded, Loaded::Unchanged(_))
+                && let Loaded::Unchanged(unchanged) = &loaded
                 && external_analyzer.is_none()
                 && let Some(built) = record.and_then(|record| Built::read(&configuration, record))
             {
-                let mut unchanged = CommandOutcome::from(ExitCode::SUCCESS);
-                unchanged.summary = Some(outcome.summary().to_owned());
-                unchanged.carries.built = Some(built);
+                let mut stands = CommandOutcome::from(ExitCode::SUCCESS);
+                stands.summary = Some(outcome.summary().to_owned());
+                stands.carries.built = Some(built);
+                stands.carries.folders = Some(unchanged.folders().clone());
 
-                return Ok(unchanged);
+                return Ok(stands);
             }
             compile_summary = Some(outcome.summary().to_owned());
             (external_analyzer, Some(outcome.into_parts()), loaded)

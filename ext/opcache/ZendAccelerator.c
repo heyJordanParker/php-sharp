@@ -2100,6 +2100,11 @@ static zend_persistent_script *opcache_compile_file(zend_file_handle *file_handl
  * validates it by, or true with no bytes when the file is refused, with the exception thrown. False for any other file. */
 ZEND_API bool (*zend_accel_stored_script)(zend_file_handle *file_handle, zend_string **bytes, zend_long *revision);
 
+/* Set by a process that runs beside copies of itself, each for part of one short run: it reads the scripts shared memory
+ * holds, and keeps each script an extension stores, and each class it links, in its own memory. Few copies load the same
+ * ones, so a copy gains less from sharing one than it loses when it waits for the lock another copy holds. */
+ZEND_API bool zend_accel_keeps_own = false;
+
 /* The names of the auto globals a script can ask to be created before it runs, which opcache's own scripts record, as
  * the bits zend_accel_get_auto_globals and zend_accel_set_auto_globals give them. */
 static const struct { int mask; zend_known_string_id name; } accel_jit_auto_globals[] = {
@@ -2438,7 +2443,7 @@ zend_op_array *persistent_compile_file(zend_file_handle *file_handle, int type)
 				if (bucket) {
 					persistent_script = zend_accel_hash_entry_data(bucket);
 
-					if (key && !persistent_script->corrupted) {
+					if (key && !persistent_script->corrupted && !zend_accel_keeps_own) {
 						HANDLE_BLOCK_INTERRUPTIONS();
 						SHM_UNPROTECT();
 						zend_shared_alloc_lock();
@@ -2522,7 +2527,7 @@ zend_op_array *persistent_compile_file(zend_file_handle *file_handle, int type)
 			HANDLE_UNBLOCK_INTERRUPTIONS();
 			return NULL;
 		}
-		persistent_script = accel_restore_stored_script(file_handle, stored, revision, false);
+		persistent_script = accel_restore_stored_script(file_handle, stored, revision, zend_accel_keeps_own);
 	}
 
 	/* Check the second level cache */
@@ -2761,7 +2766,7 @@ static zend_class_entry* zend_accel_inheritance_cache_add(zend_class_entry *ce, 
 	ZEND_ASSERT(!(ce->ce_flags & ZEND_ACC_IMMUTABLE));
 	ZEND_ASSERT(ce->ce_flags & ZEND_ACC_LINKED);
 
-	if (!ZCG(accelerator_enabled) ||
+	if (!ZCG(accelerator_enabled) || zend_accel_keeps_own ||
 	    (ZCSG(restart_in_progress) && accel_restart_is_active())) {
 		return NULL;
 	}

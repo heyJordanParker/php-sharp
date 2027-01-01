@@ -29,6 +29,9 @@ use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::file::File;
 use mago_database::file::nanos_since_epoch;
+use mago_database::loader::EntryKind;
+use mago_database::loader::ListedFolder;
+use mago_database::loader::ListedFolders;
 use mago_database::markup::is_sharp_name;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -642,6 +645,8 @@ pub struct Stamps {
     generation: Mutex<PathBuf>,
     /// The stamp of each file the run loaded, by its path, once the load ends.
     loaded: OnceLock<HashMap<Vec<u8>, Input>>,
+    /// Each folder the run's walk listed, once the walk ends.
+    listed: OnceLock<ListedFolders>,
     /// The stamp of each other input path the run asked for, taken from the disk.
     taken: Mutex<HashMap<Vec<u8>, Option<Input>>>,
     /// The declarations hash the compiled file of each input path the run asked for names.
@@ -659,6 +664,7 @@ impl Stamps {
             timed: true,
             generation: Mutex::new(newest_generation(&root.join(COMPILED_FOLDER))),
             loaded: OnceLock::new(),
+            listed: OnceLock::new(),
             taken: Mutex::default(),
             declarations: Mutex::default(),
             folders: Mutex::default(),
@@ -693,6 +699,31 @@ impl Stamps {
                 .map(|input| (input.path.clone(), self.kept(input)))
                 .collect()
         });
+    }
+
+    /// Takes the `folders` the run's walk listed, so an input that is in none of them is known to be absent without a
+    /// look at the disk, as most absent inputs of a compile are. The table takes the folders of its first walk.
+    pub fn list(&self, folders: &ListedFolders) {
+        self.listed.get_or_init(|| folders.clone());
+    }
+
+    /// The entries of `folder` as the run's walk listed them, or none when it didn't.
+    fn listed_folder(&self, folder: &Path) -> Option<&ListedFolder> {
+        self.listed.get()?.get(folder.to_str()?)
+    }
+
+    /// Whether the run's walk read the folder of the file at `path` and found no entry of its name there, in any case: a
+    /// disk that ignores case holds a file under each of them.
+    #[must_use]
+    pub fn is_unlisted(&self, path: &[u8]) -> bool {
+        let Some((folder, name)) = std::str::from_utf8(path).ok().and_then(|path| path.rsplit_once('/')) else {
+            return false;
+        };
+        let folder = self.root.join(folder);
+
+        self.listed_folder(&folder).filter(|_| name.is_ascii()).is_some_and(|folder| {
+            !folder.entries().iter().any(|(entry, _)| entry.eq_ignore_ascii_case(name) || !entry.is_ascii())
+        })
     }
 
     /// The root the inputs' paths are under.
@@ -733,7 +764,9 @@ impl Stamps {
         if let Some(stamped) = self.taken.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
             return Ok(stamped.clone());
         }
-        let stamped = stamp_in(&self.root, path, &|full| self.folder_holds_name(full))?.map(|input| self.kept(input));
+        let stamped =
+            stamp_in(&self.root, path, &|folder| self.listed_folder(folder), &|full| self.folder_holds_name(full))?
+                .map(|input| self.kept(input));
         self.taken.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), stamped.clone());
 
         Ok(stamped)
@@ -773,17 +806,27 @@ impl Stamps {
     }
 }
 
-/// The [`Stamps::stamp`] of the input at `path` under `root`, with `folder_holds_name` saying whether the folder of a file
+/// The [`Stamps::stamp`] of the input at `path` under `root`, with `listed_folder` giving each folder the run's walk
+/// listed, and `folder_holds_name` saying whether the folder of a file
 /// holds a file of exactly its name.
-fn stamp_in(
+fn stamp_in<'listed>(
     root: &Path,
     path: &[u8],
+    listed_folder: &dyn Fn(&Path) -> Option<&'listed ListedFolder>,
     folder_holds_name: &dyn Fn(&Path) -> Result<bool, DatabaseError>,
 ) -> Result<Option<Input>, DatabaseError> {
     if let Some(folder) = path.strip_suffix(SOURCE_LISTING.as_bytes())
         && (folder.is_empty() || folder.ends_with(b"/"))
     {
-        let listing = source_listing(&root.join(String::from_utf8_lossy(folder).as_ref()))?;
+        let folder = root.join(String::from_utf8_lossy(folder.strip_suffix(b"/").unwrap_or(folder)).as_ref());
+        let listing = match listed_folder(&folder) {
+            Some(listed) => {
+                let entries = listed.entries().iter().map(|(name, kind)| (name.clone().into_bytes(), *kind));
+
+                listing_of(&folder, entries)
+            }
+            None => source_listing(&folder)?,
+        };
 
         return Ok(Some(Input {
             path: path.to_vec(),
@@ -891,30 +934,48 @@ fn source_listing(folder: &Path) -> Result<Vec<u8>, DatabaseError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(DatabaseError::io(IOAction::OpenFolder, folder, error)),
     };
-    let mut names = Vec::new();
+    let mut named = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, folder, error))?;
-        let mut name = entry.file_name().into_encoded_bytes();
-        let source = is_sharp_name(&name) && name.len() > b".sharp".len();
-        // The folder's read gives each entry's type, and a link's is its target's. A link whose target is gone is neither,
-        // as the loader and the engine skip it.
         let kind = match entry.file_type() {
-            Ok(kind) if !kind.is_symlink() => kind,
-            _ => match std::fs::metadata(entry.path()) {
-                Ok(metadata) => metadata.file_type(),
+            Ok(kind) if kind.is_dir() => EntryKind::Folder,
+            Ok(kind) if !kind.is_symlink() => EntryKind::File,
+            _ => EntryKind::Link,
+        };
+        named.push((entry.file_name().into_encoded_bytes(), kind));
+    }
+
+    Ok(listing_of(folder, named))
+}
+
+/// The listing [`source_listing`] gives of `folder`, whose entries are `entries`. A link is what its target is, and one
+/// whose target is gone is neither, as the loader and the engine skip it.
+fn listing_of(folder: &Path, entries: impl IntoIterator<Item = (Vec<u8>, EntryKind)>) -> Vec<u8> {
+    let mut names = Vec::new();
+    for (mut name, kind) in entries {
+        let source = is_sharp_name(&name) && name.len() > b".sharp".len();
+        let namespace = name.first().is_some_and(u8::is_ascii_uppercase);
+        if !source && !namespace {
+            continue;
+        }
+        let is_folder = match kind {
+            EntryKind::Folder => true,
+            EntryKind::File => false,
+            EntryKind::Link => match std::fs::metadata(folder.join(String::from_utf8_lossy(&name).as_ref())) {
+                Ok(metadata) => metadata.is_dir(),
                 Err(_) => continue,
             },
         };
-        if source && !kind.is_dir() {
+        if source && !is_folder {
             names.push(name);
-        } else if kind.is_dir() && name.first().is_some_and(u8::is_ascii_uppercase) {
+        } else if is_folder && namespace {
             name.push(b'/');
             names.push(name);
         }
     }
     names.sort_unstable();
 
-    Ok(names.into_iter().flat_map(|name| name.into_iter().chain(std::iter::once(b'\n'))).collect())
+    names.into_iter().flat_map(|name| name.into_iter().chain(std::iter::once(b'\n'))).collect()
 }
 
 /// Where the compiled file of `source` lives, or none when `source` is a link to a file outside `root`.
