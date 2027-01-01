@@ -116,6 +116,7 @@ mod rooms;
 mod rows;
 mod scattered;
 mod settled;
+mod single;
 mod sources;
 mod spans;
 mod spelled;
@@ -564,6 +565,7 @@ fn emit<'context>(
         rows::with_rows,
         turns::with_turns,
         called::with_called,
+        single::with_single,
     ] {
         program = change(program);
     }
