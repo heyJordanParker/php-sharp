@@ -2,7 +2,7 @@
 
 ## Request
 
-From the 12-19 safety features and the 01-01 holistic `List` API review: a `List` read `x[i]` and write `x[i] = v` carry `when 0 <= i && i < x.count()`, paired with complete safe `List` helpers (`firstOrNull()`, `lastOrNull()`, `singleOrNull()`, `removeFirstOrNull()`, `removeLastOrNull()`, `take()`, `drop()`, `indexed()`, `minOrNull`/`maxOrNull`/`minByOrNull`/`maxByOrNull`) and matching `when` preconditions on throwing `List` methods (`last`, `removeFirst`, `removeLast`, `removeAt`, `set`, `min`, `max`, `minBy`, `maxBy`). Full helper list and migration examples stand in `examples.md`.
+From the 12-19 safety features and the 01-01 holistic `List` API review: a `List` read `x[i]` and write `x[i] = v` carry `when 0 <= i && i < x.count()`, paired with the `List` helpers the repository needs (`first()` with `when items.isNotEmpty()`, 0-arg `firstOrNull()`, `singleOrNull()`), matching `when` preconditions on all `List` methods that throw on their input (`last`, `removeFirst`, `removeLast`, `removeAt`, `set`, `insert`, `slice`, `chunked`, `windowed`, `min`, `max`, `minBy`, `maxBy`), and `kotlin.collections` precedent (with departures `insert` and `null` for `-1`). Full details and migration list (~40 library files, including `Codebase.sharp`) stand in `examples.md`.
 
 ## Related requests
 
@@ -81,8 +81,8 @@ After:
 - `sharp/mago/crates/analyzer/src/facts/proof.rs`:
   - Add `check_list_index(access, is_write, facts)` checking `0 <= i && i < count(x)` and reporting `IssueCode::UnshownCondition` (skipping tuples where `tuple_names.is_some()`, non-`List`, and non-`int` indices).
   - Resolve class-constant fixed-length `TList::known_count` in `count(...)`.
-- `sharp/composer/library/Sharp/ListMembers.sharp` (plus `IterableMembers.sharp`, `MapMembers.sharp`, `SetMembers.sharp`, `SortedSet.sharp`, `SortedMap.sharp`): add 0-arg `first`/`firstOrNull` default `predicate = null`, `lastOrNull`, `single`/`singleOrNull`, `removeFirstOrNull`/`removeLastOrNull`, `minOrNull`/`maxOrNull`/`minByOrNull`/`maxByOrNull`, clamping `take`/`drop`, `indexed()`, and `when` preconditions on `last`, `removeFirst`, `removeLast`, `removeAt`, `set`, `min`, `max`, `minBy`, `maxBy`.
-- Migrate `docs/spec.md`, `sharp/composer/library/Sharp/`, `sharp/mago/crates/analyzer/tests/sharp.rs`, and `Zend/tests/sharp/` (list in `examples.md`).
+- `sharp/composer/library/Sharp/ListMembers.sharp`: add `first()` (`when items.isNotEmpty()`; `first(predicate)` keeps its throw on data), 0-arg `firstOrNull()` (`predicate = null`), and `singleOrNull()`; add `when` preconditions on `last`, `removeFirst`, `removeLast`, `min`, `max`, `minBy`, `maxBy` (`when items.isNotEmpty()`), `removeAt`/`set` (`0 <= index && index < list.count()`), `insert` (`0 <= index && index <= list.count()`), `slice` (range inside list), and `chunked`/`windowed` (`size >= 1`). Copy `kotlin.collections` (departures: `insert`, `null` for `-1`).
+- Migrate `docs/spec.md`, all ~40 `sharp/composer/library/Sharp/` files (including one proven reply helper for `Analysis/Analyzer/Codebase.sharp`'s ~20 `multipleX([name])[0]` reads), `sharp/mago/crates/analyzer/tests/sharp.rs`, and `Zend/tests/sharp/` (details in `examples.md`).
 
 ### Answers to the five architecture questions
 
@@ -260,5 +260,6 @@ none
 
 ## Revisions
 
-- Rev 2: Expanded with holistic `List` API helpers (`firstOrNull()`, `lastOrNull()`, `singleOrNull()`, `removeFirstOrNull()`, `removeLastOrNull()`, `take()`, `drop()`, `indexed()`, `minOrNull`/`maxOrNull`/`minByOrNull`/`maxByOrNull`) and matching `when` preconditions on throwing `List` methods.
+- Rev 3: Tightened helpers to `first()` (`when items.isNotEmpty()`), 0-arg `firstOrNull()`, and `singleOrNull()` only (removed speculative helpers and `indexed()`), added `when` on `insert`, `slice`, `chunked`, and `windowed`, named `kotlin.collections` precedent, and covered all ~40 library files including `Codebase.sharp`.
+- Rev 2: Expanded with holistic `List` API helpers and matching `when` preconditions on throwing `List` methods.
 - Rev 1: Initial design enforcing `0 <= i && i < x.count()` on `List` reads and writes via `facts.rs` / `facts/proof.rs`.

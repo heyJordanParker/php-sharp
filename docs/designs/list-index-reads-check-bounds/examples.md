@@ -46,11 +46,11 @@ error: still to show for the list write items[i]:
 - Known-length literals and class constants: `const pair = ["a", "b"]; pair[1];` and `Billing.PLANS[0];`
 - Tuples (`[string, float]`): `pair[0]`, `pair[1]` (not a `List`, `tuple_names.is_some()`).
 
-## Repository Migration Targets
+## Repository Migration Targets (~40 files in `sharp/composer/library/Sharp/`)
 
-- `sharp/composer/library/Sharp/ListMembers.sharp` (`binarySearch`, `partitionPoint`)
-- `sharp/composer/library/Sharp/Globalization/Localizer.sharp`
-- `sharp/composer/library/Sharp/Random.sharp`
-- `sharp/composer/library/Sharp/Data/` (`ModelSchema.sharp`, `MigrationSource.sharp`, `Query.sharp`, `DbContext.sharp`, `Database.sharp`)
+- `sharp/composer/library/Sharp/ListMembers.sharp`: add `first()` (`when items.isNotEmpty()`), 0-arg `firstOrNull()`, `singleOrNull()`, and `when` preconditions on `last`, `removeFirst`, `removeLast`, `removeAt`, `set`, `insert`, `slice`, `chunked`, `windowed`, `min`, `max`, `minBy`, `maxBy`; migrate `binarySearch` and `partitionPoint`.
+- `sharp/composer/library/Sharp/Analysis/Analyzer/Codebase.sharp` (~20 `this.multipleX([name])[0]` reads): give these one proven helper where the analyzer host's reply is read (checking reply count matches request count and throwing `ProtocolViolationException` otherwise).
+- `sharp/composer/library/Sharp/Testing/FakeAnswers.sharp`, `JsonSchema.sharp`, `Jobs/Jobs.sharp`, `Analysis/Type.sharp`, `Data/ModelSchema.sharp`, `Data/EntityColumn.sharp`, `Data/DbContext.sharp`: migrate to `firstOrNull()`, `singleOrNull()`, and `first()`.
+- Remaining ~30 `sharp/composer/library/Sharp/` files (`Globalization/Localizer.sharp`, `Random.sharp`, `Data/MigrationSource.sharp`, `Data/Query.sharp`, `Data/Database.sharp`, `Commands.sharp`, `SystemHttp.sharp`, `SystemProcess.sharp`, etc.): migrate to proven guards, list patterns (`is [a, ...rest]`), `first()`, `firstOrNull()`, or `getOrNull()`.
 - `docs/spec.md` (Section 12 and Section 35 `arguments()[1]` example)
 - `sharp/mago/crates/analyzer/tests/sharp.rs` (`a_list_read_takes_any_int_index_under_strict_list_index_checks`) and `Zend/tests/sharp/`
