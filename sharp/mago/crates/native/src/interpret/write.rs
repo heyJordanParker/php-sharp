@@ -152,6 +152,17 @@ type Label = (Vec<u8>, u32, usize, Within);
 /// A `goto`'s jump, the label it names, the `try`s open around it and what else is.
 type Goto = (usize, Vec<u8>, usize, Within);
 
+/// The operands of an operator that answers two `int`s at once.
+#[derive(Clone, Copy)]
+struct Ints<'expression> {
+    left: Register,
+    /// A register, or a written `int`.
+    right: Result<Register, i32>,
+    /// What the operator on any two values reads instead of each register: a variable that may hold nothing, whose read
+    /// warns, and a written `int`, which no register holds yet.
+    instead: [Option<&'expression Expression>; 2],
+}
+
 struct Writer<'program> {
     program: &'program Program,
     texts: &'program mut Vec<Text>,
@@ -312,8 +323,10 @@ fn writes(expression: &Expression) -> bool {
         | Expression::Float(_)
         | Expression::Bool(_)
         | Expression::Text(_)
-        | Expression::Local(_) => false,
+        | Expression::Local(_)
+        | Expression::Runtime("sharp_defined", ..) => false,
         Expression::Unary(_, value)
+        | Expression::Boxed(_, value)
         | Expression::IntToFloat(value)
         | Expression::At(_, value)
         | Expression::Called(_, value)
@@ -322,6 +335,10 @@ fn writes(expression: &Expression) -> bool {
             writes(left) || writes(right)
         }
         Expression::Call(_, arguments) => arguments.iter().any(writes),
+        // Arithmetic on two values runs no code of the text's.
+        Expression::Mixed(operator, left, right) if *operator as u8 <= MixedOperator::Remainder as u8 => {
+            writes(left) || writes(right)
+        }
         _ => true,
     }
 }
@@ -976,14 +993,7 @@ impl Writer<'_> {
             }
             Statement::Set(local, value) => {
                 let to = self.local(*local)?;
-                let ints = if to.file == File::Value { self.write_ints(value, to.at)? } else { None };
                 self.write_to(value, to)?;
-                let past = self.here();
-                if let Some(Instruction::Ints { done, .. } | Instruction::IntsImmediate { done, .. }) =
-                    ints.and_then(|ints| self.instructions.get_mut(ints))
-                {
-                    *done = past;
-                }
             }
             Statement::Evaluate(Expression::Given("sharp_echo", _, arguments)) => {
                 let [text] = arguments.as_slice() else {
@@ -1213,20 +1223,38 @@ impl Writer<'_> {
                 let key = self.operand(key)?;
                 no.push(self.jump(Instruction::JumpUnlessIsset { array, key, to: 0 }));
             }
-            Expression::Cast(Type::Bool, value) => {
-                let test = self.jump_ints(value)?;
-                if let Some(test) = test {
-                    no.push(test);
-                }
-                let value = self.operand(condition)?;
-                no.push(self.jump(Instruction::JumpIfZero { value, to: 0 }));
-                let past = self.here();
-                if let Some(Instruction::JumpInts { yes, .. } | Instruction::JumpIntsImmediate { yes, .. }) =
-                    test.and_then(|test| self.instructions.get_mut(test))
+            Expression::Cast(Type::Bool, value) => match beneath(value) {
+                // Only a comparison says whether to jump.
+                Expression::Mixed(operator, left, right)
+                    if (MixedOperator::Equal as u8..=MixedOperator::GreaterOrEqual as u8)
+                        .contains(&(*operator as u8))
+                        && !writes(right) =>
                 {
-                    *yes = past;
+                    let operator = *operator as u8;
+                    let ints = self.ints(left, right)?;
+                    let Ints { left, right, .. } = ints;
+                    let test = self.jump(match right {
+                        Ok(right) => Instruction::JumpInts { operator, left, right, yes: 0, to: 0 },
+                        Err(right) => Instruction::JumpIntsImmediate { operator, left, right, yes: 0, to: 0 },
+                    });
+                    no.push(test);
+                    let answer = self.take(File::Value)?;
+                    self.operator(operator, answer, ints)?;
+                    let value = self.take(File::Word)?;
+                    self.instructions.push(Instruction::CastBool { to: value, from: answer });
+                    no.push(self.jump(Instruction::JumpIfZero { value, to: 0 }));
+                    let past = self.here();
+                    if let Some(Instruction::JumpInts { yes, .. } | Instruction::JumpIntsImmediate { yes, .. }) =
+                        self.instructions.get_mut(test)
+                    {
+                        *yes = past;
+                    }
                 }
-            }
+                _ => {
+                    let value = self.operand(condition)?;
+                    no.push(self.jump(Instruction::JumpIfZero { value, to: 0 }));
+                }
+            },
             Expression::Binary(operator, Type::Int | Type::Bool, left, right) if is_comparison(*operator) => {
                 let jump = self.compare(*operator, left, right)?;
                 no.push(self.jump(jump));
@@ -1257,53 +1285,60 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Puts an instruction for two `int`s ahead of an operator on a PHP text's variables, and gives its place.
-    fn write_ints(&mut self, value: &Expression, to: Register) -> Result<Option<usize>, String> {
-        let Some((operator, left, right)) = self.ints_of(value)? else { return Ok(None) };
-        let place = self.instructions.len();
-        self.instructions.push(match right {
-            Ok(right) => Instruction::Ints { operator, to, left, right, done: 0 },
-            Err(right) => Instruction::IntsImmediate { operator, to, left, right, done: 0 },
-        });
+    /// Works out the operands of an operator on two values of any type, whose right one writes no local. A variable is
+    /// read where it is, so two `int`s cost one instruction.
+    fn ints<'expression>(
+        &mut self,
+        left: &'expression Expression,
+        right: &'expression Expression,
+    ) -> Result<Ints<'expression>, String> {
+        let (at, unread) = match self.variable(left)? {
+            Some((at, unset)) => (at, unset.then_some(left)),
+            None => (self.operand(left)?, None),
+        };
+        let written = match beneath(right) {
+            Expression::Boxed(Type::Int, number) => immediate(number),
+            _ => None,
+        };
+        let (other, held) = match (written, self.variable(right)?) {
+            (Some(number), _) => (Err(number), Some(right)),
+            (None, Some((at, unset))) => (Ok(at), unset.then_some(right)),
+            (None, None) => (Ok(self.operand(right)?), None),
+        };
 
-        Ok(Some(place))
+        Ok(Ints { left: at, right: other, instead: [unread, held] })
     }
 
-    /// The same for a comparison that a condition tests.
-    fn jump_ints(&mut self, value: &Expression) -> Result<Option<usize>, String> {
-        let Some((operator, left, right)) = self.ints_of(value)? else { return Ok(None) };
-        // Only a comparison says whether to jump.
-        if operator < MixedOperator::Equal as u8 {
-            return Ok(None);
-        }
-
-        Ok(Some(self.jump(match right {
-            Ok(right) => Instruction::JumpInts { operator, left, right, yes: 0, to: 0 },
-            Err(right) => Instruction::JumpIntsImmediate { operator, left, right, yes: 0, to: 0 },
-        })))
-    }
-
-    /// The operator and operands of `value`, where it reads one of a text's variables and then another or a number. A
-    /// compiled program writes no such read.
-    #[allow(clippy::type_complexity)]
-    fn ints_of(&self, value: &Expression) -> Result<Option<(u8, Register, Result<Register, i32>)>, String> {
-        let Expression::Mixed(operator, left, right) = beneath(value) else { return Ok(None) };
-        let read = |value: &Expression| match beneath(value) {
+    /// The register of the variable that `value` reads, and whether the read may find nothing there.
+    fn variable(&self, value: &Expression) -> Result<Option<(Register, bool)>, String> {
+        let (local, unset) = match beneath(value) {
             Expression::Runtime("sharp_defined", _, read) => match read.as_slice() {
-                [Expression::Local(local)] => self.local(*local).map(|slot| Some(slot.at)),
-                _ => Ok(None),
+                [Expression::Local(local)] => (*local, true),
+                _ => return Ok(None),
             },
-            // A function's variable that holds a value of any type, as one that a sum may pass the range of does.
-            Expression::Local(local) => self.local(*local).map(|slot| (slot.file == File::Value).then_some(slot.at)),
-            _ => Ok(None),
+            Expression::Local(local) => (*local, false),
+            _ => return Ok(None),
         };
-        let Some(left) = read(left)? else { return Ok(None) };
-        let right = match beneath(right) {
-            Expression::Boxed(Type::Int, number) => immediate(number).map(Err),
-            _ => read(right)?.map(Ok),
-        };
+        let slot = self.local(local)?;
 
-        Ok(right.map(|right| (*operator as u8, left, right)))
+        Ok((slot.file == File::Value).then_some((slot.at, unset)))
+    }
+
+    /// The operator on any two values, for the operands that were not two `int`s with an answer in range.
+    fn operator(&mut self, operator: u8, to: Register, ints: Ints<'_>) -> Result<(), String> {
+        let [left, right] = ints.instead;
+        let left = match left {
+            Some(value) => self.operand(value)?,
+            None => ints.left,
+        };
+        let right = match (right, ints.right) {
+            (Some(value), _) => self.operand(value)?,
+            (None, Ok(register)) => register,
+            (None, Err(_)) => return Err("A written number with no expression".to_owned()),
+        };
+        self.instructions.push(Instruction::Operator { operator, to, left, right });
+
+        Ok(())
     }
 
     /// The jump taken when the comparison of two `int`s does not hold.
@@ -1847,9 +1882,25 @@ impl Writer<'_> {
             }
             Expression::Mixed(operator, left, right) => {
                 let operator = *operator as u8;
-                let left = self.first_operand(left, right)?;
-                let right = self.operand(right)?;
-                self.instructions.push(Instruction::Operator { operator, to, left, right });
+                if writes(right) {
+                    let left = self.first_operand(left, right)?;
+                    let right = self.operand(right)?;
+                    self.instructions.push(Instruction::Operator { operator, to, left, right });
+                } else {
+                    let ints = self.ints(left, right)?;
+                    let Ints { left, right, .. } = ints;
+                    let place = self.jump(match right {
+                        Ok(right) => Instruction::Ints { operator, to, left, right, done: 0 },
+                        Err(right) => Instruction::IntsImmediate { operator, to, left, right, done: 0 },
+                    });
+                    self.operator(operator, to, ints)?;
+                    let past = self.here();
+                    if let Some(Instruction::Ints { done, .. } | Instruction::IntsImmediate { done, .. }) =
+                        self.instructions.get_mut(place)
+                    {
+                        *done = past;
+                    }
+                }
             }
             Expression::Instance(value, _, class, told) => {
                 let from = self.operand(value)?;
