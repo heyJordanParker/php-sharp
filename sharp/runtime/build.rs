@@ -427,6 +427,8 @@ fn multibyte() {
     build.include("src/mbfl/include").include(folder).include(format!("{folder}/libmbfl"));
     build.include(format!("{folder}/libmbfl/mbfl")).warnings(false).define("HAVE_STRICMP", "1");
     build.define("HAVE_STRCASECMP", "1");
+    // Nothing takes the place of a function here, so one that calls another can hold a copy of it.
+    build.flag("-fvisibility=hidden");
     for group in ["mbfl", "filters", "nls"] {
         let mut sources: Vec<_> = std::fs::read_dir(format!("{folder}/libmbfl/{group}"))
             .into_iter()
