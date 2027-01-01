@@ -1161,6 +1161,9 @@ impl Checker<'_> {
 
     /// Learns the type arguments of a call from one value.
     fn learn(&mut self, wanted: TypeId, value: TypeId, given: &mut Given) {
+        if self.types.is_lost(value) {
+            return;
+        }
         if self.types.shape(wanted) == Shape::Parameter {
             match given.iter().position(|one| one.0 == wanted) {
                 // A written type argument says what its parameter is.
@@ -4370,7 +4373,9 @@ impl Checker<'_> {
                 (NodeKind::VariadicArrayElement, &[spread]) => {
                     let spread_at = spread;
                     let spread = self.value(spread, wanted);
-                    if self.scalar(spread) {
+                    // What nothing declares holds no element to spread.
+                    let lost = self.types.is_lost(spread);
+                    if lost || self.scalar(spread) {
                         self.found("invalid-array-element", spread_at);
                     }
                     let held = if self.types.shape(spread) == Shape::Map {
@@ -4378,6 +4383,8 @@ impl Checker<'_> {
                         let key = self.types.argument(spread, 0);
                         keys = self.types.unite(keys, key);
                         self.types.argument(spread, 1)
+                    } else if lost {
+                        MIXED
                     } else {
                         self.types.argument(spread, 0)
                     };
@@ -5001,7 +5008,7 @@ impl Checker<'_> {
                 self.found("non-existent-property", at);
                 self.missed = Some(at);
 
-                return ANY;
+                return self.types.lost();
             }
             if let Some(value) = self.element_named(of, called).or_else(|| self.shared_property(of, called, at)) {
                 return if optional { self.types.unite(value, NULL) } else { value };
@@ -5475,26 +5482,26 @@ impl Checker<'_> {
 
                 self.report_missing(code, arguments, at);
 
-                return ANY;
+                return self.types.lost();
             }
 
             if matches!(self.types.shape(of), Shape::List | Shape::Map | Shape::Set) {
                 self.report_missing("non-existent-method", arguments, at);
 
-                return ANY;
+                return self.types.lost();
             }
 
             if !named && (of == OBJECT || of == MIXED) {
                 let code = if of == OBJECT { "ambiguous-object-method-access" } else { "mixed-method-access" };
                 self.report_missing(code, arguments, at);
 
-                return ANY;
+                return self.types.lost();
             }
 
             if !named && (self.scalar(of) || self.types.shape(of) == Shape::Function) {
                 self.report_missing("non-existent-method", arguments, at);
 
-                return ANY;
+                return self.types.lost();
             }
 
             // A call on what a missing name gives is missing too.
@@ -5502,7 +5509,7 @@ impl Checker<'_> {
                 self.untyped_lambdas(arguments);
                 self.missed = Some(at);
 
-                return ANY;
+                return self.types.lost();
             }
             self.loose(arguments);
             if self.arms_lack(of, called, at, "non-existent-method", "non-existent-method") {

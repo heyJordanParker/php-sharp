@@ -56,6 +56,8 @@ pub const INTERSECTION: u32 = 3;
 const RESOURCE: u32 = 4;
 /// The key of a string that reads as a number.
 const NUMERIC: u32 = 5;
+/// The key of what a name nothing declares gives.
+const LOST: u32 = 6;
 
 #[derive(Clone)]
 pub struct Type {
@@ -143,6 +145,18 @@ impl Types {
     #[must_use]
     pub fn is_any(&self, of: TypeId) -> bool {
         self.shape(of) == Shape::Any
+    }
+
+    /// What a name nothing declares gives, which goes anywhere and fixes no type argument.
+    pub fn lost(&mut self) -> TypeId {
+        self.make(Shape::Any, LOST, &[])
+    }
+
+    #[must_use]
+    pub fn is_lost(&self, of: TypeId) -> bool {
+        let held = &self.all[of as usize];
+
+        held.shape == Shape::Any && held.key == LOST
     }
 
     /// The type that stands for a plain one PHP# can't write.
