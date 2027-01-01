@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Branch
+{
+    internal Branch(
+        internal int value { get; },
+        internal Branch? left { get; },
+        internal Branch? right { get; },
+    ) {}
+}

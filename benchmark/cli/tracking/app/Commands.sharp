@@ -1,0 +1,35 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"];
+        let x = 53;
+        let sum = 0;
+        for (let turn = 0; turn < 400; turn++) {
+            Set<string> seen = [];
+            List<string> order = [];
+            for (let i = 0; i < 100; i++) {
+                x = x * 48271 % 2147483647;
+                const word = `${words[x % 8]}-${x / 8 % 12}`;
+                if (!seen.contains(word)) {
+                    seen.add(word);
+                    order.add(word);
+                }
+            }
+            const kept = order.filter((word) => word.startsWith("a") || word.endsWith("1"));
+            sum = (sum * 31 + seen.count() + kept.count() * 3 + (kept.isEmpty() ? 0 : kept[0].length())) % 1000003;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

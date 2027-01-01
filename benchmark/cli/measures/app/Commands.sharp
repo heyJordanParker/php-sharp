@@ -1,0 +1,55 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Math;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static float mean(List<float> values) => values.sumOf((value) => value) / values.count();
+
+    private static float spread(List<float> values)
+    {
+        const middle = Commands.mean(values);
+
+        return Math.sqrt(values.map((value) => (value - middle) * (value - middle)).sumOf((value) => value) / values.count());
+    }
+
+    private static float slope(List<float> xs, List<float> ys)
+    {
+        const x = Commands.mean(xs);
+        const y = Commands.mean(ys);
+        let over = 0.0;
+        let under = 0.0;
+        for (let i = 0; i < xs.count(); i++) {
+            over += (xs[i] - x) * (ys[i] - y);
+            under += (xs[i] - x) * (xs[i] - x);
+        }
+
+        return over / under;
+    }
+
+    public ExitCode main()
+    {
+        List<float> xs = [];
+        List<float> ys = [];
+        let x = 23;
+        for (let i = 0; i < 2000; i++) {
+            x = x * 48271 % 2147483647;
+            xs.add(i * 0.5 + x % 7);
+            ys.add(i * 1.5 - x % 11);
+        }
+        let sum = 0.0;
+        for (let turn = 0; turn < 200; turn++) {
+            xs[turn] = xs[turn] + 1.0;
+            sum += Commands.spread(xs) + Commands.spread(ys) * 0.5 + Commands.slope(xs, ys);
+        }
+        this.console.writeLine(`${(int) sum} ${Commands.mean(xs).format(2)}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,30 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> lines = [];
+        let x = 41;
+        for (let i = 0; i < 4000; i++) {
+            x = x * 48271 % 2147483647;
+            const price = x % 100000 / 100.0;
+            const count = x / 100000 % 20;
+            lines.add(`${`${i}`.padStart(5, "0")} ${price.format(2).padStart(10, " ")} x ${count} = ${(price * count).format(1)} ${(x % 255).toHex().uppercase()}`);
+        }
+        let sum = 0;
+        for (const line of lines) {
+            sum = (sum * 31 + line.length()) % 1000003;
+        }
+        this.console.writeLine(`${sum} ${lines[17]} ${lines[3999]}`);
+
+        return ExitCode.success;
+    }
+}

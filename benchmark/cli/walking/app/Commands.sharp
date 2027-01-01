@@ -1,0 +1,49 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Iterable<int> visited(Branch? branch)
+    {
+        if (branch == null) {
+            return;
+        }
+        for (const value of Commands.visited(branch.left)) {
+            yield value;
+        }
+        yield branch.value;
+        for (const value of Commands.visited(branch.right)) {
+            yield value;
+        }
+    }
+
+    private static Branch? grown(int low, int high)
+    {
+        if (low > high) {
+            return null;
+        }
+        const middle = (low + high) / 2;
+
+        return new Branch(middle, Commands.grown(low, middle - 1), Commands.grown(middle + 1, high));
+    }
+
+    public ExitCode main()
+    {
+        const root = Commands.grown(1, 500);
+        let sum = 0;
+        for (let turn = 0; turn < 60; turn++) {
+            for (const value of Commands.visited(root)) {
+                sum = (sum * 3 + value) % 1000003;
+            }
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,42 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const regions = "north south east west".split(" ");
+        const goods = "tea salt rope iron wool".split(" ");
+        Map<string, Map<string, int>> sold = [:];
+        let x = 29;
+        for (let i = 0; i < 60000; i++) {
+            x = x * 48271 % 2147483647;
+            const region = regions[x % 4];
+            const good = goods[x / 4 % 5];
+            let held = sold[region] ?? [:];
+            held[good] = (held[good] ?? 0) + x / 20 % 100;
+            sold[region] = held;
+        }
+        let told = "";
+        for (const [region, held] of sold) {
+            let most = 0;
+            let best = "";
+            for (const [good, count] of held) {
+                if (count > most) {
+                    most = count;
+                    best = good;
+                }
+            }
+            told += `${region}:${best}=${most} `;
+        }
+        this.console.writeLine(told.trim());
+
+        return ExitCode.success;
+    }
+}

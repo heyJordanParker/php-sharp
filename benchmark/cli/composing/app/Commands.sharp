@@ -1,0 +1,34 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Function<int(int)> adds(int by) => (value) => value + by;
+
+    private static Function<int(int)> scales(int by) => (value) => value * by % 1000003;
+
+    public ExitCode main()
+    {
+        List<Function<int(int)>> steps = [];
+        for (let i = 1; i <= 12; i++) {
+            steps.add(i % 2 == 0 ? Commands.adds(i * 7) : Commands.scales(i + 2));
+        }
+        let sum = 0;
+        for (let i = 0; i < 30000; i++) {
+            let value = i;
+            for (const step of steps) {
+                value = step(value);
+            }
+            sum = (sum + value) % 1000003;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

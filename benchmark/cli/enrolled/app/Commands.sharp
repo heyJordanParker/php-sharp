@@ -1,0 +1,45 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Pupil> pupils = [];
+        List<Mark> marks = [];
+        let x = 7;
+        for (let i = 0; i < 300; i++) {
+            pupils.add(new Pupil(i, `pupil ${i}`));
+        }
+        for (let i = 0; i < 3000; i++) {
+            x = x * 48271 % 2147483647;
+            marks.add(new Mark(x % 400, x / 400 % 11));
+        }
+        let told = 0;
+        for (let turn = 0; turn < 20; turn++) {
+            const known = pupils.associateBy((pupil) => pupil.id);
+            Map<int, int> sums = [:];
+            let lost = 0;
+            for (const mark of marks) {
+                if (known.has(mark.pupil)) {
+                    sums[mark.pupil] = (sums[mark.pupil] ?? 0) + mark.value;
+                } else {
+                    lost++;
+                }
+            }
+            const best = pupils
+                .filter((pupil) => (sums[pupil.id] ?? 0) > 50 + turn)
+                .sortedByDescending((pupil) => sums[pupil.id] ?? 0);
+            told = (told * 31 + lost + best.count() * 7 + best[0].name.length() + best[1].id) % 1000003;
+        }
+        this.console.writeLine(`${told}`);
+
+        return ExitCode.success;
+    }
+}
