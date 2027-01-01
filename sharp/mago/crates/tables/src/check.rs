@@ -273,6 +273,8 @@ struct Checker<'tables> {
     plain_arguments: bool,
     /// The row of the last pattern that no value it tests matches.
     never: Option<At>,
+    /// Whether the arguments of the call being checked hold what a missing name gives.
+    learned_lost: bool,
     /// The last comparison of a member nothing declares with a case, whose `else` today's check takes to be dead.
     dead_else: Option<At>,
     /// The row of the last use of a name nothing declares.
@@ -375,6 +377,7 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
         missed: None,
         never: None,
         dead_else: None,
+        learned_lost: false,
         compound: false,
         either: Vec::new(),
         known: Vec::new(),
@@ -1167,6 +1170,8 @@ impl Checker<'_> {
     /// Learns the type arguments of a call from one value.
     fn learn(&mut self, wanted: TypeId, value: TypeId, given: &mut Given) {
         if self.types.is_lost(value) {
+            self.learned_lost |= self.types.shape(wanted) == Shape::Parameter;
+
             return;
         }
         if self.types.shape(wanted) == Shape::Parameter {
@@ -2421,6 +2426,19 @@ impl Checker<'_> {
         std::str::from_utf8(inner).is_ok_and(|inner| inner.trim_start().parse::<f64>().is_ok_and(f64::is_finite))
     }
 
+    /// The local `at` compares with a string literal.
+    fn literal_compared(&mut self, at: At) -> Option<usize> {
+        let parts = self.parts(at);
+        let &[first, operator, second] = parts.as_slice() else {
+            return None;
+        };
+        let compares = self.kind(at) == NodeKind::Binary
+            && self.text(self.name(operator)) == b"=="
+            && self.kind(second) == NodeKind::LiteralString;
+
+        compares.then(|| self.read(first)).flatten()
+    }
+
     /// The value `global.<function>(…)` tests, when `at` is that call.
     fn tested_by(&mut self, at: At, function: &[u8]) -> Option<At> {
         let parts = self.parts(at);
@@ -2731,7 +2749,9 @@ impl Checker<'_> {
             let local = atom.local as usize;
             let current = self.now.types[local];
             // Today's check takes a value nothing declares to be no value at all once it is no one case or type.
-            let tested = matches!(atom.test >> 32, 1 | 2) && !atom.holds;
+            // A type is ruled out for good only after an `if` or a loop asked for it.
+            let tested =
+                (atom.test >> 32 == 2 || atom.test >> 32 == 1 && self.condition_at == Some(condition)) && !atom.holds;
             if tested && self.locals.get(local).is_some_and(|local| local.unknown) {
                 self.now.types[local] = NEVER;
             } else if atom.test >> 32 == 1 {
@@ -4129,6 +4149,14 @@ impl Checker<'_> {
         let operator = self.text(self.name(operator)).to_vec();
         match operator.as_slice() {
             b"&&" | b"||" => {
+                // Today's check takes what a missing method gives to be no string of two it is asked to be one of.
+                if operator == b"||"
+                    && let Some(local) = self.literal_compared(first)
+                    && self.literal_compared(second) == Some(local)
+                    && self.types.is_uncalled(self.now.types[local])
+                {
+                    self.found_once("impossible-type-comparison", first);
+                }
                 let left = self.condition(first);
                 // Asked before the operand narrows what it tests.
                 let decided = left == TRUE || left == FALSE || self.constant(first).is_some();
@@ -4299,6 +4327,7 @@ impl Checker<'_> {
                     (INT, INT) => INT,
                     (INT | FLOAT, INT | FLOAT) => FLOAT,
                     (TEXT, TEXT) if operator == b"+" => TEXT,
+                    (MIXED, _) | (_, MIXED) => MIXED,
                     (one, other) if self.types.is_any(one) || self.types.is_any(other) => ANY,
                     _ if self.types.shape(left) == Shape::Class => {
                         let called = self.tables.names.intern(&operator);
@@ -5269,6 +5298,9 @@ impl Checker<'_> {
             if reached && got == NEVER || got == VOID {
                 self.found("no-value", value);
             }
+            if spread && self.types.is_lost(got) {
+                self.found("invalid-argument", value);
+            }
             // A class value never changes, so `Class.of` reads a readonly object and gives a writable class.
             let owner = self.declarations.members[member as usize].class;
             if self.text(self.declarations.classes[owner as usize].name) == b"Sharp\\Class" {
@@ -5515,26 +5547,26 @@ impl Checker<'_> {
 
                 self.report_missing(code, arguments, at);
 
-                return self.types.lost();
+                return self.types.uncalled();
             }
 
             if matches!(self.types.shape(of), Shape::List | Shape::Map | Shape::Set) {
                 self.report_missing("non-existent-method", arguments, at);
 
-                return self.types.lost();
+                return self.types.uncalled();
             }
 
             if !named && (of == OBJECT || of == MIXED) {
                 let code = if of == OBJECT { "ambiguous-object-method-access" } else { "mixed-method-access" };
                 self.report_missing(code, arguments, at);
 
-                return self.types.lost();
+                return self.types.uncalled();
             }
 
             if !named && (self.scalar(of) || self.types.shape(of) == Shape::Function) {
                 self.report_missing("non-existent-method", arguments, at);
 
-                return self.types.lost();
+                return self.types.uncalled();
             }
 
             // A call on what a missing name gives is missing too.
@@ -5645,7 +5677,9 @@ impl Checker<'_> {
         };
         let rigid = rigid.into_iter().filter(|&one| self.types.shape(one) == Shape::Parameter).collect();
         let outer = std::mem::replace(&mut self.rigid, rigid);
+        let before_lost = std::mem::replace(&mut self.learned_lost, false);
         self.given(member, arguments, &mut given, at);
+        let learned_lost = std::mem::replace(&mut self.learned_lost, before_lost);
         self.rigid = outer;
         self.inferred_bounds(member, &given, at);
         self.written_arguments.truncate(open);
@@ -5691,6 +5725,11 @@ impl Checker<'_> {
             self.ran(at, maps, entry, start);
         }
         let mut value = self.apply(returned, &given);
+        // A type argument a missing name leaves unfixed makes what the call gives of it unknown.
+        if learned_lost && self.types.shape(declared) == Shape::Parameter {
+            self.missed = Some(at);
+            value = MIXED;
+        }
         if value == NEVER {
             self.now.dead = true;
         }

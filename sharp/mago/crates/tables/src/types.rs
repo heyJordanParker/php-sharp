@@ -58,6 +58,8 @@ const RESOURCE: u32 = 4;
 const NUMERIC: u32 = 5;
 /// The key of what a name nothing declares gives.
 const LOST: u32 = 6;
+/// The key of what a method nothing declares gives, which today's check takes to be no string.
+const UNCALLED: u32 = 7;
 
 #[derive(Clone)]
 pub struct Type {
@@ -152,11 +154,23 @@ impl Types {
         self.make(Shape::Any, LOST, &[])
     }
 
+    /// What a method nothing declares gives, which is lost as well.
+    pub fn uncalled(&mut self) -> TypeId {
+        self.make(Shape::Any, UNCALLED, &[])
+    }
+
+    #[must_use]
+    pub fn is_uncalled(&self, of: TypeId) -> bool {
+        let held = &self.all[of as usize];
+
+        held.shape == Shape::Any && held.key == UNCALLED
+    }
+
     #[must_use]
     pub fn is_lost(&self, of: TypeId) -> bool {
         let held = &self.all[of as usize];
 
-        held.shape == Shape::Any && held.key == LOST
+        held.shape == Shape::Any && matches!(held.key, LOST | UNCALLED)
     }
 
     /// The type that stands for a plain one PHP# can't write.

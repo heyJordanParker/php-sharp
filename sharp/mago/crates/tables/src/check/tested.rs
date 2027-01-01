@@ -11,6 +11,7 @@ use crate::declarations::Sort;
 use crate::types::ANY;
 use crate::types::INTERSECTION;
 use crate::types::MIXED;
+use crate::types::NEVER;
 use crate::types::NULL;
 use crate::types::OBJECT;
 use crate::types::Shape;
@@ -119,7 +120,7 @@ impl Checker<'_> {
     /// whole text.
     pub(super) fn test(&mut self, hint: At, tested: TypeId) {
         // Nothing fixes the type arguments of a generic enum whose value a missing name gives.
-        if self.types.is_lost(tested)
+        if (self.types.is_lost(tested) || tested == NEVER)
             && let Some(named) = self.case(hint)
             && self.generic_enum(named, hint)
         {
