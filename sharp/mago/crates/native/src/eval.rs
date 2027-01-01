@@ -531,6 +531,145 @@ pub extern "C" fn sharp_include_global(path: ManuallyDrop<Text>) -> Text {
     }
 }
 
+/// What PHP's command line runs: a file, the code `-r` gives, or the standard input.
+enum Given {
+    File(PathBuf),
+    Code(Vec<u8>),
+    Standard,
+}
+
+/// PHP's command line as a program started by the name `php` reads it: each `-d` setting, what it runs, and the arguments
+/// the script reads after its own name.
+struct CommandLine {
+    settings: Vec<Vec<u8>>,
+    given: Given,
+    script: Vec<Vec<u8>>,
+}
+
+impl CommandLine {
+    fn read(arguments: &[Vec<u8>]) -> Result<Self, String> {
+        let mut settings = Vec::new();
+        let mut rest = arguments.iter().skip(1).peekable();
+        while let Some(argument) = rest.next_if(|argument| argument.starts_with(b"-") && argument.as_slice() != b"-") {
+            let mut option = |name: &[u8]| -> Result<Vec<u8>, String> {
+                match argument.len() > 2 {
+                    true => Ok(argument[2..].to_vec()),
+                    false => rest
+                        .next()
+                        .cloned()
+                        .ok_or_else(|| format!("Option -{} requires an argument", String::from_utf8_lossy(name))),
+                }
+            };
+            match argument.get(1) {
+                Some(b'd') => settings.push(option(b"d")?),
+                Some(b'r') => {
+                    let code = option(b"r")?;
+
+                    return Ok(Self {
+                        settings,
+                        given: Given::Code(code),
+                        script: after(rest, b"Standard input code"),
+                    });
+                }
+                Some(b'f') => {
+                    let file = option(b"f")?;
+
+                    return Ok(Self { settings, script: after(rest, &file), given: Given::File(path(&file)) });
+                }
+                Some(b'-') if argument.len() == 2 => break,
+                _ => return Err(format!("Unknown option {}", String::from_utf8_lossy(argument))),
+            }
+        }
+        match rest.next() {
+            Some(file) if file.as_slice() != b"-" => {
+                Ok(Self { settings, script: after(rest, file), given: Given::File(path(file)) })
+            }
+            _ => Ok(Self { settings, script: after(rest, b"-"), given: Given::Standard }),
+        }
+    }
+}
+
+fn path(file: &[u8]) -> PathBuf {
+    PathBuf::from(OsStr::from_bytes(file))
+}
+
+/// The script's own name, then the arguments after it.
+fn after<'a>(rest: impl Iterator<Item = &'a Vec<u8>>, name: &[u8]) -> Vec<Vec<u8>> {
+    std::iter::once(name.to_vec()).chain(rest.cloned()).collect()
+}
+
+/// What a program started by the name `php` does in place of its `main`: it runs as PHP's command line, with a file,
+/// `-r` code or the standard input, and each `-d` setting, and ends the process as PHP does. It gives false for a program
+/// started by another name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_php_command_line() -> bool {
+    let started = sharp_runtime::builtin::started_with();
+    let named = started
+        .first()
+        .is_some_and(|program| Path::new(OsStr::from_bytes(program)).file_name() == Some("php".as_ref()));
+    if !named {
+        return false;
+    }
+    let line = match CommandLine::read(started) {
+        Ok(line) => line,
+        Err(why) => {
+            console::write(|output| writeln!(output, "{why}"));
+
+            return ended_with(1);
+        }
+    };
+    for setting in &line.settings {
+        let (name, value) = match setting.iter().position(|byte| *byte == b'=') {
+            Some(at) => (&setting[..at], &setting[at + 1..]),
+            None => (setting.as_slice(), b"1".as_slice()),
+        };
+        let _ = sharp_runtime::ini::ini_set(name, value);
+    }
+    sharp_runtime::builtin::keep_script_arguments(line.script);
+    let before = statics::sharp_script_scope();
+    let ran = guarded(|| match line.given {
+        Given::File(file) => match include(&file, false, &mut Console)? {
+            Some(_) => Ok(true),
+            None => {
+                console::write(|output| writeln!(output, "Could not open input file: {}", file.display()));
+
+                Ok(false)
+            }
+        },
+        Given::Code(code) => {
+            run_in(&code, "Command line code", &mut Array::new(), Mixed::Null, b"", &mut Console).map(|_| true)
+        }
+        Given::Standard => {
+            let mut code = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::stdin(), &mut code)?;
+
+            script_run(lowered_file("Standard input code", &code)?, &mut Console).map(|_| true)
+        }
+    });
+    let _ = statics::in_function(!before);
+    let found = match ran {
+        Ok(found) => found,
+        Err(error) => {
+            drop(ended(Err(error)));
+
+            true
+        }
+    };
+    if throw::throwing() {
+        // SAFETY: what is thrown is an exception object.
+        unsafe { throw::sharp_uncaught(throw::sharp_thrown().cast()) };
+    }
+    ended_with(if found { 0 } else { 1 })
+}
+
+/// Ends the process with `status`, after what the program still writes.
+#[expect(clippy::exit, reason = "PHP's command line ends the process with its status")]
+fn ended_with(status: i32) -> ! {
+    sharp_runtime::handlers::sharp_shutdown();
+
+    std::process::exit(status)
+}
+
 /// What an `include` in compiled PHP calls, which gives `false` for a file that is not there. It takes what `sharp_eval`
 /// takes after the path and `once`.
 ///
