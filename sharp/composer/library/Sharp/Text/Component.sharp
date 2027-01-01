@@ -1,6 +1,0 @@
-namespace Sharp.Text;
-
-public interface Component
-{
-    Html render();
-}
