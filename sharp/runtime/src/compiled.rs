@@ -315,7 +315,7 @@ fn float(number: &Number) -> f64 {
 /// PHP's `**`, which gives an `int` where both are and the result fits one.
 fn power(one: &Mixed, two: &Mixed) -> Mixed {
     if no_number(one) || no_number(two) {
-        let why = format!("Unsupported operand types: {} ** {}", names::type_name(one), names::type_name(two));
+        let why = format!("Unsupported operand types: {} ** {}", names::operand_name(one), names::operand_name(two));
         assert!(names::raise(b"TypeError", &why), "{why}");
 
         return Mixed::Null;
@@ -356,7 +356,8 @@ fn bitwise(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     }
     if no_number(one) || no_number(two) {
         let symbol = ["&", "|", "^", "<<", ">>", "~"].get(operator as usize - 13).copied().unwrap_or("?");
-        let why = format!("Unsupported operand types: {} {symbol} {}", names::type_name(one), names::type_name(two));
+        let why =
+            format!("Unsupported operand types: {} {symbol} {}", names::operand_name(one), names::operand_name(two));
         assert!(names::raise(b"TypeError", &why), "{why}");
 
         return Mixed::Null;
@@ -403,7 +404,8 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     }
     if no_number(one) || no_number(two) {
         let symbol = ["+", "-", "*", "/", "%"].get(operator as usize).copied().unwrap_or("?");
-        let why = format!("Unsupported operand types: {} {symbol} {}", names::type_name(one), names::type_name(two));
+        let why =
+            format!("Unsupported operand types: {} {symbol} {}", names::operand_name(one), names::operand_name(two));
         assert!(names::raise(b"TypeError", &why), "{why}");
 
         return Mixed::Null;
