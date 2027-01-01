@@ -7883,6 +7883,11 @@ internal class Badge : Tagged
     public string kind { get; init; } = "plain";
 }
 SHARP
+cat > app/Other.sharp <<'SHARP'
+namespace App;
+
+internal class Other {}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -7908,6 +7913,15 @@ public class Commands
     // What `??` gives of a union that holds null is a union too.
     private string given((int|string)? value) => value is string text ? text : `${value ?? "none"}`;
 
+    // `as` of an object asks the object itself, and gives null where it is not of the type.
+    private string tag(Object held)
+    {
+        const tagged = held as Tagged;
+        return tagged == null ? "untagged" : (held as Badge)?.kind ?? "other";
+    }
+
+    private string badge(Tagged? held) => (held as Badge ?? throw new InvalidOperationException("no badge")).kind;
+
     public void main()
     {
         Tagged tagged = new Badge { kind: "sale" };
@@ -7920,6 +7934,12 @@ public class Commands
         this.console.writeLine(`${ids.count()} ${this.show(ids[1])}`);
         this.console.writeLine(`${this.name(new Badge { kind: "new" })} ${this.name("a")}`);
         this.console.writeLine(`${this.given(7)} ${this.given(null)} ${this.given("s")}`);
+        this.console.writeLine(`${this.tag(tagged)} ${this.tag(new Other())} ${this.badge(tagged)}`);
+        try {
+            this.console.writeLine(this.badge(null));
+        } catch (InvalidOperationException error) {
+            this.console.writeLine(error.getMessage());
+        }
     }
 }
 SHARP
@@ -7932,6 +7952,8 @@ text
 2 text
 new text
 7 none s
+sale untagged sale
+no badge
 OUTPUT
 echo "The native program's unions ran as expected."
 }

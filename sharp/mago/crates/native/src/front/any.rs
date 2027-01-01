@@ -694,8 +694,10 @@ impl<'program> Front<'program, '_> {
         if let Some(found) = self.enum_of_object(body, value, hint)? {
             return Ok(found);
         }
-        let Some(written) = self.raw(body, value)? else {
-            return self.refuse(value, "An `as` of other than an `Any`");
+        // A value of one type is asked as the value of any type it boxes into.
+        let written = match self.raw(body, value)? {
+            Some(written) => written,
+            None => self.expression_as(body, value, Some(Type::Mixed))?,
         };
         let held = body.temporary(Type::Mixed);
         let (test, read, kind) = self.type_test(body, held, hint)?;
