@@ -1,0 +1,13 @@
+namespace App;
+
+import Entry;
+
+extern Entry uses none;
+
+public class Commands
+{
+    public void main()
+    {
+        Entry.run();
+    }
+}

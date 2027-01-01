@@ -133,6 +133,32 @@ pub fn link(
                 .collect()
         }
     };
+    lld(arguments, executable)
+}
+
+/// Links `object`, a program [`crate::llvm::write_module`] wrote, into the WebAssembly `module`, with what it calls of
+/// `builtins`, the functions of Rust's own library that no bitcode holds, as `sin` is.
+///
+/// # Errors
+///
+/// Returns a message when a path holds a zero byte, or lld refuses the link, as for a function of the runtime that no
+/// module has. lld's own messages go to standard error.
+pub fn link_module(object: &Path, builtins: &Path, module: &Path) -> Result<(), String> {
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let arguments =
+        ["wasm-ld", "--no-entry", "--gc-sections", "--strip-all", "--fatal-warnings", "-O2", "--export-memory=$memory"]
+            .into_iter()
+            .map(str::to_owned)
+            // The stack comes first, so one that overflows leaves the memory and traps, and writes over nothing.
+            .chain(["--stack-first", "-z", "stack-size=1048576"].map(str::to_owned))
+            .chain(["-o".to_owned(), text(module), text(object), text(builtins)])
+            .collect();
+
+    lld(arguments, module)
+}
+
+/// Runs the driver of lld that the first of the arguments names.
+fn lld(arguments: Vec<String>, executable: &Path) -> Result<(), String> {
     let arguments = arguments
         .into_iter()
         .map(|argument| CString::new(argument).map_err(|_| "A path holds a zero byte.".to_owned()))

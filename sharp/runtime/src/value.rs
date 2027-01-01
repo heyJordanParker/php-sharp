@@ -32,6 +32,7 @@ use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
 use crate::json::Described;
 use crate::layout::Layout;
+use crate::layout::Rest;
 use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
 use crate::mixed::counted_slot;
@@ -90,6 +91,16 @@ pub struct Header {
     pub(crate) holders: AtomicI64,
     /// An object of [`Tables`] stands on the table that says how the collector sees it now.
     pub(crate) table: Cell<&'static Table>,
+}
+
+/// The table the object holds.
+///
+/// # Safety
+///
+/// `object` is an object, which lives until this returns.
+pub(crate) unsafe fn table_of(object: *const c_void) -> *const c_void {
+    // SAFETY: every object starts with its header, and the caller's contract above.
+    std::ptr::from_ref(unsafe { &*object.cast::<Header>() }.table.get()).cast()
 }
 
 /// How many holders an object's first word counts.
@@ -699,7 +710,10 @@ impl Drop for Reference {
         let table = self.header().table.get();
         let left = self.header().count(-1);
         if left == 0 {
+            #[cfg(not(target_arch = "wasm32"))]
             let free = if parallel::running() { table.shared } else { table.free };
+            #[cfg(target_arch = "wasm32")]
+            let free = crate::wasm::drops::free;
             // SAFETY: the object's own table frees it, and no holder is left to read it.
             unsafe { free(self.0) };
         } else if left < LASTING && table.visit.is_some() {
@@ -720,7 +734,9 @@ impl Drop for Reference {
 #[repr(C)]
 pub(crate) struct Elements<T> {
     start: NonNull<T>,
+    _start: Rest,
     length: usize,
+    _length: Rest,
     /// How many there is room for from the start on.
     capacity: u32,
     around: Around,
@@ -793,14 +809,28 @@ impl<T> Elements<T> {
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(elements.as_mut_ptr()) };
 
-        Self { start, length: elements.len(), capacity: places(elements.capacity()), around: Around::NOTHING }
+        Self {
+            start,
+            _start: Rest::ZERO,
+            length: elements.len(),
+            _length: Rest::ZERO,
+            capacity: places(elements.capacity()),
+            around: Around::NOTHING,
+        }
     }
 
     /// No elements, with the words from `start` on as their room, which stand behind the object they are of.
     fn behind(start: NonNull<u64>, words: usize) -> Self {
         let capacity = places(words * size_of::<u64>() / size_of::<T>());
 
-        Self { start: start.cast(), length: 0, capacity, around: Around::behind(words) }
+        Self {
+            start: start.cast(),
+            _start: Rest::ZERO,
+            length: 0,
+            _length: Rest::ZERO,
+            capacity,
+            around: Around::behind(words),
+        }
     }
 
     /// Whether the elements stand in the room behind the object.
@@ -1093,20 +1123,18 @@ where
     }
     // SAFETY: only a list of `T` has this visit in its table.
     let elements = unsafe { &object.cast::<Object<Elements<T>>>().as_ref().body };
-    let start = elements.start.as_ptr().cast::<*mut Header>();
-    let words = if any { 2 } else { 1 };
     for index in 0..elements.length {
-        // SAFETY: a `Reference` is one pointer, a `Held` two words, and the list holds `length` of them.
-        let slot = unsafe { start.add(index * words) };
+        // SAFETY: the list holds `length` elements.
+        let slot = unsafe { elements.start.add(index) };
         // Past the tag of a `string`, the first word of a value of any type is a counted object.
         // SAFETY: as above.
-        let tag = unsafe { slot.add(1) }.cast::<u64>();
+        let tag = unsafe { slot.cast::<u64>().add(1) };
         // SAFETY: the tag is the second word of the value.
         if any && unsafe { tag.read() } <= COUNTED_TAG {
             continue;
         }
-        // SAFETY: the slot is one of the list's own.
-        unsafe { each(slot, context) };
+        // SAFETY: the slot is one of the list's own, and starts with the address of an object.
+        unsafe { each(slot.as_ptr().cast::<*mut Header>(), context) };
     }
 }
 
@@ -1886,6 +1914,7 @@ const LEAST: usize = 8;
 struct Entries {
     /// How many entries there are, which compiled code reads.
     length: usize,
+    _length: Rest,
     listed: Elements<Entry>,
     /// The place in `listed` of the first entry of each chain, a power of two of them, and none until the first
     /// entry.
@@ -1923,7 +1952,7 @@ pub const ENTRY: Layout = Layout {
 /// `hash_64` does it.
 #[inline]
 fn chain_of(hash: u64, chains: usize) -> usize {
-    hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(chains.leading_zeros() + 1) as usize
+    hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr((chains as u64).leading_zeros() + 1) as usize
 }
 
 /// How many chains a table with room for as many entries has. In a large one each chain start is read from far away, so
@@ -2093,6 +2122,7 @@ impl Clone for Entries {
 
         Self {
             length: self.length,
+            _length: Rest::ZERO,
             cursor: self.cursor,
             listed: self.listed.clone(),
             heads: self.heads.clone(),
@@ -2588,6 +2618,7 @@ impl Keyed {
     pub fn new(counted: bool) -> Self {
         Self(Reference::new(Entries {
             length: 0,
+            _length: Rest::ZERO,
             listed: Elements::new(Vec::new()),
             heads: Vec::new(),
             counted,
@@ -3013,12 +3044,19 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, kind: u8) -> Refe
 
         return List::new(keys.collect::<Vec<_>>()).0;
     }
+    if kind == OBJECT {
+        let keys = table.iter().filter_map(|(key, _)| match &*key {
+            Key::Object(object) => Some(object.clone()),
+            Key::Word(_) | Key::Text(_) => None,
+        });
+
+        return List::new(keys.collect::<Vec<_>>()).0;
+    }
     let keys = table.iter().filter_map(|(key, _)| match &*key {
         Key::Word(word) => Some(*word),
-        Key::Text(_) => None,
-        Key::Object(object) => Some(ManuallyDrop::new(object.clone()).0.as_ptr() as i64),
+        Key::Text(_) | Key::Object(_) => None,
     });
-    // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
+
     List::new(keys.collect::<Vec<_>>()).0
 }
 

@@ -87,11 +87,14 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
     statics: &[],
 };
 
+/// Where a position holds how many objects came before, above the place among them.
+const HALF: u32 = usize::BITS / 2;
+
 /// What a `foreach` of a storage reaches from `from`, which holds the place among the objects and, above it, how many
 /// came before.
 pub(crate) fn walked(object: &Reference, from: usize) -> Option<Option<(usize, Option<Key>, Mixed)>> {
     let held = object.held_by::<Box<Held>>(&TABLE)?;
-    let (at, index) = (from & 0xFFFF_FFFF, from >> 32);
+    let (at, index) = (from & ((1 << HALF) - 1), from >> HALF);
     // PHP's `foreach` moves the storage's own walk, which `getInfo` and `current` read in the loop.
     held.at.set((at, i64::try_from(index).unwrap_or(i64::MAX)));
     let found = held.objects.borrow().entry_from(at);
@@ -99,7 +102,7 @@ pub(crate) fn walked(object: &Reference, from: usize) -> Option<Option<(usize, O
     Some(found.map(|(next, _, found)| {
         let index_key = Key::Word(i64::try_from(index).unwrap_or(i64::MAX));
 
-        (((index + 1) << 32) | next, Some(index_key), found)
+        (((index + 1) << HALF) | next, Some(index_key), found)
     }))
 }
 

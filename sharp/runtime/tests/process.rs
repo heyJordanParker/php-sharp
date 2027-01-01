@@ -1,9 +1,9 @@
 use sharp_runtime::ValueError;
 use sharp_runtime::file::chdir;
 use sharp_runtime::file::is_dir;
-use sharp_runtime::file::pathinfo_extension;
-use sharp_runtime::file::pathinfo_filename;
 use sharp_runtime::process;
+use sharp_runtime::string::pathinfo_extension;
+use sharp_runtime::string::pathinfo_filename;
 
 #[test]
 fn pathinfo_answers_the_last_parts_name_and_extension() {

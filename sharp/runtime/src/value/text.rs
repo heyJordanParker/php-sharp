@@ -633,6 +633,12 @@ impl Text {
         self.view_of(part)
     }
 
+    /// Where its object is, for the host of a module to read.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn address(&self) -> *const std::ffi::c_void {
+        self.0.object()
+    }
+
     /// Whether both are holders of one object.
     pub(crate) fn same_object(&self, other: &Self) -> bool {
         self.0.same(&other.0)

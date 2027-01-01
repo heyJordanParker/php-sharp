@@ -4,15 +4,20 @@
 //! A PHP string is bytes, so text goes in and out as `&[u8]`. A function PHP would warn from takes `warn`, which gets
 //! the warning's message, and a function PHP would throw from returns [`ValueError`].
 
+// A module holds none of what code reaches by a name of PHP's, which names much of what stands here.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
+
 pub mod any;
 pub mod array;
 pub mod base64;
 pub mod bcmath;
 pub mod builtin;
+#[cfg_attr(target_arch = "wasm32", path = "wasm/child.rs")]
 pub mod child;
 mod class_constants;
 pub mod class_value;
 pub mod classes;
+#[cfg_attr(target_arch = "wasm32", path = "wasm/clock.rs")]
 pub mod clock;
 pub mod compact;
 pub mod compiled;
@@ -21,8 +26,10 @@ pub mod constants;
 pub mod context;
 pub mod csv;
 pub mod ctype;
+#[cfg(not(target_arch = "wasm32"))]
 mod curl;
 pub mod cycles;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod database;
 pub mod date;
 mod decimal;
@@ -31,7 +38,9 @@ pub mod destructors;
 pub mod document;
 mod email;
 pub mod ending;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod file;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod files;
 pub mod filter;
 pub mod format;
@@ -39,6 +48,7 @@ pub mod functions;
 pub mod grapheme;
 pub mod handlers;
 pub mod hash;
+#[cfg_attr(target_arch = "wasm32", path = "wasm/heap.rs")]
 pub mod heap;
 mod hook;
 pub mod html;
@@ -62,6 +72,7 @@ pub mod network;
 pub mod normalizer;
 pub mod number;
 pub mod offsets;
+#[cfg(not(target_arch = "wasm32"))]
 mod openssl;
 pub mod owners;
 pub mod pack;
@@ -69,9 +80,12 @@ pub mod parallel;
 pub mod parse;
 pub mod password;
 pub mod pcre;
+#[cfg_attr(target_arch = "wasm32", path = "wasm/process.rs")]
 pub mod process;
+#[cfg_attr(target_arch = "wasm32", path = "wasm/random.rs")]
 pub mod random;
 pub mod record;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod runs;
 /// The attributes a program declares, which reflection reads.
 pub mod reflection {
@@ -83,23 +97,32 @@ pub mod routing;
 pub mod scan;
 pub mod secret;
 pub mod shared;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod signal;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod socket;
 pub mod sort;
 pub mod spread;
 pub mod statics;
+#[cfg_attr(target_arch = "wasm32", path = "wasm/stream.rs")]
 pub mod stream;
 pub mod string;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod syslog;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod tests;
 pub mod throw;
+#[cfg_attr(target_arch = "wasm32", path = "wasm/trace.rs")]
 pub mod trace;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod upload;
 pub mod url;
 pub mod value;
 pub mod var;
 pub mod version;
 pub mod waits;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 mod whole;
 mod width;
 

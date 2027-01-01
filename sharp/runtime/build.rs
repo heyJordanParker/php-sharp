@@ -103,29 +103,89 @@ fn timezones() {
 
 fn main() {
     timezones();
+    transliterations();
+    expressions();
+    entity_tables();
+    multibyte();
+    crypts();
+    hashes();
+    dates();
+    if is_module() {
+        rows();
+        println!("cargo::rerun-if-changed=wasm/libc.c");
+        part().file("wasm/libc.c").flag("-fno-builtin").compile("sharp_libc");
+        return;
+    }
+    memory();
+    handles();
+    fibers();
+    globbing();
+    icu();
+    curl();
+}
+
+/// Whether the runtime is that of a program in WebAssembly, which has no system beneath it.
+fn is_module() -> bool {
+    std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32")
+}
+
+/// A function for each row of rows.txt, for src/wasm/rows.rs, so a module links those its program calls and no table.
+fn rows() {
+    println!("cargo::rerun-if-changed=rows.txt");
+    let table = std::fs::read_to_string("rows.txt").unwrap_or_else(|error| panic!("rows.txt: {error}"));
+    let rows: std::collections::BTreeSet<_> = table.lines().filter_map(|line| line.split_once(' ')).collect();
+    let mut written = String::new();
+    for (name, said) in rows {
+        let parts: &[&str] = if said.ends_with(" alone") {
+            &["alone! { \"", name, "\" sharp_named_", name, " }\n"]
+        } else {
+            let kind = if said.ends_with(" caller") { "caller! { \"" } else { "row! { \"" };
+
+            &[
+                kind,
+                name,
+                "\" sharp_row_",
+                name,
+                " sharp_row_",
+                name,
+                "_writes sharp_named_",
+                name,
+                " \"sharp_php_",
+                name,
+                "\" }\n",
+            ]
+        };
+        written.extend(parts.iter().copied());
+    }
+    let folder = std::env::var("OUT_DIR").unwrap_or_else(|error| panic!("OUT_DIR: {error}"));
+    std::fs::write(format!("{folder}/rows.rs"), written).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// What compiles a part of the runtime that is C's. For WebAssembly it writes bitcode, over the C library of
+/// wasm/include, and sharp/bin/wasm-program links it into the runtime's own, so a module holds the functions it calls.
+fn part() -> cc::Build {
+    let mut build = cc::Build::new();
+    if is_module() {
+        println!("cargo::rerun-if-changed=wasm/include");
+        build.include("wasm/include").flag("-emit-llvm").flag("-nostdlibinc").opt_level_str("z").cargo_metadata(false);
+    }
+
+    build
+}
+
+/// PCRE2, with its compiler to machine code where the processor is one it writes for.
+fn expressions() {
     let folder = "../../ext/pcre/pcre2lib";
     println!("cargo::rerun-if-changed={folder}");
-    let mut build = cc::Build::new();
+    let mut build = part();
     build.include(folder).warnings(false);
-    for (name, value) in SETTINGS {
+    for (name, value) in SETTINGS.into_iter().filter(|(name, _)| !is_module() || *name != "SUPPORT_JIT") {
         build.define(name, value);
     }
     for source in SOURCES {
         build.file(format!("{folder}/pcre2_{source}.c"));
     }
     build.compile("sharp_pcre2");
-    entity_tables();
-    multibyte();
-    memory();
-    handles();
-    fibers();
-    globbing();
-    crypts();
-    hashes();
-    dates();
-    transliterations();
-    icu();
-    curl();
 }
 
 /// libcurl's stand-in. The runtime holds no more than a weak function that says there is none, and curl/curl.c, in
@@ -221,10 +281,14 @@ fn rule_text(side: &str) -> String {
 fn dates() {
     let folder = "../../ext/date/lib";
     println!("cargo::rerun-if-changed={folder}");
-    let mut build = cc::Build::new();
+    let mut build = part();
     build.include(folder).warnings(false).flag("-fwrapv");
     for name in ["HAVE_STDINT_H", "HAVE_STDIO_H", "HAVE_STDLIB_H", "HAVE_STRING_H", "HAVE_UNISTD_H"] {
         build.define(name, "1");
+    }
+    // Without it timelib reads a timestamp as a `long`, which has 32 bits in WebAssembly.
+    if is_module() {
+        build.define("HAVE_STRTOLL", "1");
     }
     let sources = [
         "astro",
@@ -271,7 +335,7 @@ fn hashes() {
     let sha3 = format!("{folder}/sha3/generic64lc");
     println!("cargo::rerun-if-changed={folder}");
     let out = std::env::var("OUT_DIR").unwrap_or_default();
-    let mut build = cc::Build::new();
+    let mut build = part();
     build.include("src/engine").include(folder).include(&sha3).include("../..").include("../../ext/standard");
     build.warnings(false).flag("-include").flag("src/engine/engine.h").flag("-include").flag("src/engine/hash.h");
     for excluded in ["KeccakP200_excluded", "KeccakP400_excluded", "KeccakP800_excluded"] {
@@ -282,7 +346,7 @@ fn hashes() {
     }
     build.file("src/engine/hash.c");
     // Keccak's own files include nothing of PHP's, and their names would clash with the engine's.
-    let mut keccak = cc::Build::new();
+    let mut keccak = part();
     keccak.include(&sha3).warnings(false);
     for excluded in ["KeccakP200_excluded", "KeccakP400_excluded", "KeccakP800_excluded"] {
         keccak.define(excluded, None);
@@ -375,7 +439,7 @@ fn handles() {
 /// Its MD5 one is src/password.rs's.
 fn crypts() {
     let folder = "../../ext/standard";
-    let mut build = cc::Build::new();
+    let mut build = part();
     build.include("src/engine").include(folder).warnings(false).flag("-include").flag("src/engine/engine.h");
     build.file("src/engine/crypt_des.c");
     let renamed = [
@@ -414,7 +478,7 @@ fn globbing() {
 fn entity_tables() {
     println!("cargo::rerun-if-changed=../../ext/standard/html_tables.h");
     println!("cargo::rerun-if-changed=src/html_tables.c");
-    cc::Build::new().include("../../ext/standard").file("src/html_tables.c").warnings(false).compile("sharp_html");
+    part().include("../../ext/standard").file("src/html_tables.c").warnings(false).compile("sharp_html");
 }
 
 /// PHP's libmbfl, ext/mbstring/libmbfl, and its case conversion, over the headers of src/mbfl/include in place of the
@@ -423,7 +487,7 @@ fn multibyte() {
     let folder = "../../ext/mbstring";
     println!("cargo::rerun-if-changed={folder}");
     println!("cargo::rerun-if-changed=src/mbfl");
-    let mut build = cc::Build::new();
+    let mut build = part();
     build.include("src/mbfl/include").include(folder).include(format!("{folder}/libmbfl"));
     build.include(format!("{folder}/libmbfl/mbfl")).warnings(false).define("HAVE_STRICMP", "1");
     build.define("HAVE_STRCASECMP", "1");

@@ -3,6 +3,7 @@
 use std::mem::offset_of;
 
 use crate::layout::Layout;
+use crate::layout::Rest;
 use crate::mixed::Mixed;
 use crate::value;
 
@@ -21,10 +22,13 @@ pub struct Exception {
     previous: *const Exception,
 }
 
-#[repr(C)]
+/// Compiled code writes each part in eight bytes, which the two of it start at a multiple of.
+#[repr(C, align(8))]
 struct Text {
     bytes: *const u8,
+    _bytes: Rest,
     length: usize,
+    _length: Rest,
 }
 
 pub const EXCEPTION: Layout = Layout {
@@ -50,12 +54,24 @@ pub const EXCEPTION_TEXT: Layout = Layout {
 };
 
 impl Text {
+    const fn of(bytes: *const u8, length: usize) -> Self {
+        Self { bytes, _bytes: Rest::ZERO, length, _length: Rest::ZERO }
+    }
+
     /// # Safety
     ///
     /// `bytes` points at `length` bytes that stay unchanged while the result is read.
     unsafe fn read(&self) -> std::borrow::Cow<'_, str> {
         // SAFETY: the caller's contract above.
-        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(self.bytes, self.length) })
+        String::from_utf8_lossy(unsafe { self.bytes() })
+    }
+
+    /// # Safety
+    ///
+    /// As [`Text::read`] says.
+    const unsafe fn bytes(&self) -> &[u8] {
+        // SAFETY: the caller's contract above.
+        unsafe { std::slice::from_raw_parts(self.bytes, self.length) }
     }
 }
 
@@ -88,6 +104,25 @@ impl Exception {
 }
 
 impl Exception {
+    /// The name of its class, its message and the file it was thrown in.
+    ///
+    /// # Safety
+    ///
+    /// The exception's name and file point at their bytes, and its message is a `string`.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) unsafe fn parts(&self) -> [&[u8]; 3] {
+        // SAFETY: the caller's contract above.
+        let [name, file] = [&self.name, &self.file].map(|text| unsafe { text.bytes() });
+
+        [name, &self.message, file]
+    }
+
+    /// The line it was thrown at.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) const fn line(&self) -> i64 {
+        self.line
+    }
+
     /// What PHP's method of the name gives for this exception, or none for a method it holds nothing of.
     ///
     /// # Safety
@@ -212,9 +247,9 @@ pub fn raise_ending() {
             table: std::ptr::null(),
             word: 0,
             kind: ENDING,
-            name: Text { bytes: b"Exit".as_ptr(), length: 4 },
+            name: Text::of(b"Exit".as_ptr(), 4),
             message: value::Text::new(Vec::new()),
-            file: Text { bytes: b"".as_ptr(), length: 0 },
+            file: Text::of(b"".as_ptr(), 0),
             line: 0,
             previous: std::ptr::null(),
         }));
@@ -276,13 +311,12 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     {
         crate::console::log(|output| output.write_all(fatal.as_bytes()));
         crate::handlers::sharp_shutdown();
-        #[expect(clippy::exit, reason = "an uncaught exception ends the program, and no caller can handle it")]
-        std::process::exit(255);
+        crate::process::exit(255);
     }
     // SAFETY: the caller's contract above.
     let report = unsafe { report(exception) };
     crate::handlers::sharp_shutdown();
-    crate::console::end(&format!("error: {report}"));
+    crate::console::end(&["error: ", &report].concat());
 }
 
 /// The class, message and place of `exception`, as the report of one no code catches gives them.
@@ -307,9 +341,10 @@ unsafe fn report(exception: &Exception) -> String {
     let message = String::from_utf8_lossy(&exception.message);
     // SAFETY: the caller's contract above.
     let file = unsafe { exception.file.read() };
-    let line = exception.line;
+    let mut line = Vec::new();
+    value::push_int(&mut line, exception.line);
 
-    format!("{name}: {message}\n  at {file}:{line}")
+    [&*name, ": ", &*message, "\n  at ", &*file, ":", &*String::from_utf8_lossy(&line)].concat()
 }
 
 /// Gives an exception with no place of its own the file and line of a call it left.
@@ -322,7 +357,7 @@ pub unsafe extern "C" fn sharp_thrown_at(exception: *mut Exception, file: *const
     // SAFETY: the caller's contract above.
     let exception = unsafe { &mut *exception };
     if exception.line == 0 {
-        exception.file = Text { bytes: file, length };
+        exception.file = Text::of(file, length);
         exception.line = line;
     }
 }

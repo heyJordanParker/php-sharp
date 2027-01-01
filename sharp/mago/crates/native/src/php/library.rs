@@ -59,6 +59,15 @@ pub(crate) fn row_alone(number: i64) -> Option<String> {
     said.ends_with(" alone").then(|| format!("sharp_row_{name}"))
 }
 
+/// The runtime's function for WebAssembly that runs the row of the number, each of which has one there.
+#[cfg(feature = "llvm")]
+pub(crate) fn row_in_module(number: i64) -> Option<String> {
+    let name = ROWS.lines().nth(usize::try_from(number / 2).ok()?)?.split(' ').next()?;
+    let writes = if number.rem_euclid(2) == 1 { "_writes" } else { "" };
+
+    Some(format!("sharp_row_{name}{writes}"))
+}
+
 /// Whether PHP's own function of the name is one of the table's.
 pub(super) fn is_library(name: &[u8]) -> bool {
     row(name).is_some()

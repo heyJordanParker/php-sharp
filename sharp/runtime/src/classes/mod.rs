@@ -4,9 +4,12 @@ pub(crate) mod append_iterator;
 pub(crate) mod array_object;
 pub(crate) mod caching_iterator;
 pub(crate) mod date_time;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod directory;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod dom;
 pub(crate) mod dual_iterator;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod fiber;
 pub(crate) mod fixed_array;
 pub(crate) mod hash_context;

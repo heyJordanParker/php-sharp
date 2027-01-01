@@ -1,7 +1,9 @@
 //! ext/ctype, over C's byte classes under `C.UTF-8`, the `LC_CTYPE` PHP's engine sets as it starts. A C library can count bytes above
 //! 127 there: Apple's reads 0xC3 as a letter.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::ffi::c_int;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::LazyLock;
 
 use crate::mixed::Mixed;
@@ -18,8 +20,10 @@ const PUNCT: u16 = 1 << 8;
 const PRINT: u16 = 1 << 9;
 const GRAPH: u16 = 1 << 10;
 
+#[cfg(not(target_arch = "wasm32"))]
 type Test = unsafe extern "C" fn(c_int) -> c_int;
 
+#[cfg(not(target_arch = "wasm32"))]
 static CLASSES: LazyLock<[u16; 256]> = LazyLock::new(|| {
     const TESTS: [(Test, u16); 11] = [
         (libc::isalpha, ALPHA),
@@ -51,6 +55,39 @@ static CLASSES: LazyLock<[u16; 256]> = LazyLock::new(|| {
 
     classes
 });
+
+/// What C says of each byte there, which a module has no C library to ask.
+#[cfg(target_arch = "wasm32")]
+static CLASSES: [u16; 256] = {
+    let mut classes = [0; 256];
+    let mut at = 0;
+    while at < 128 {
+        let byte = at as u8;
+        let tests = [
+            (byte.is_ascii_alphabetic(), ALPHA),
+            (byte.is_ascii_alphanumeric(), ALNUM),
+            (byte.is_ascii_control(), CNTRL),
+            (matches!(byte, b' ' | b'\t'..=b'\r'), SPACE),
+            (byte.is_ascii_lowercase(), LOWER),
+            (byte.is_ascii_uppercase(), UPPER),
+            (byte.is_ascii_digit(), DIGIT),
+            (byte.is_ascii_hexdigit(), XDIGIT),
+            (byte.is_ascii_punctuation(), PUNCT),
+            (matches!(byte, b' '..=b'~'), PRINT),
+            (byte.is_ascii_graphic(), GRAPH),
+        ];
+        let mut test = 0;
+        while test < tests.len() {
+            if tests[test].0 {
+                classes[at] |= tests[test].1;
+            }
+            test += 1;
+        }
+        at += 1;
+    }
+
+    classes
+};
 
 fn is(byte: u8, class: u16) -> bool {
     CLASSES[usize::from(byte)] & class != 0

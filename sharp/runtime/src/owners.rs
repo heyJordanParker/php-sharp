@@ -515,6 +515,39 @@ unsafe fn ready(statics: *const u8) -> &'static AtomicBool {
     unsafe { AtomicBool::from_ptr(flag.cast_mut().cast()) }
 }
 
+#[cfg(target_arch = "wasm32")]
+use alone::{enter as enter_statics, leave as leave_statics};
+#[cfg(not(target_arch = "wasm32"))]
+use {enter as enter_statics, leave as leave_statics};
+
+/// Whose first values run, where one thread is all there is. They never pause, so the code that finds them running runs
+/// for them, and no other chain waits.
+#[cfg(target_arch = "wasm32")]
+mod alone {
+    use std::cell::RefCell;
+
+    use super::Entry;
+
+    thread_local! {
+        static RUNNING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn enter(key: usize, _name: impl Fn() -> String) -> Entry {
+        RUNNING.with_borrow_mut(|running| {
+            if running.contains(&key) {
+                return Entry::Held;
+            }
+            running.push(key);
+
+            Entry::Taken
+        })
+    }
+
+    pub(super) fn leave(key: usize) {
+        RUNNING.with_borrow_mut(|running| running.retain(|held| *held != key));
+    }
+}
+
 /// What the code that uses a class's statics does.
 ///
 /// 0, read them, since their first values have run, or the running
@@ -531,9 +564,9 @@ pub unsafe extern "C" fn sharp_statics_enter(statics: *const u8, name: std::mem:
     if ready.load(Ordering::Acquire) {
         return 0;
     }
-    match enter(statics.addr(), || named(&name)) {
+    match enter_statics(statics.addr(), || named(&name)) {
         Entry::Taken if ready.load(Ordering::Acquire) => {
-            leave(statics.addr());
+            leave_statics(statics.addr());
 
             0
         }
@@ -552,7 +585,7 @@ pub unsafe extern "C" fn sharp_statics_enter(statics: *const u8, name: std::mem:
 pub unsafe extern "C" fn sharp_statics_ready(statics: *const u8) -> bool {
     // SAFETY: the caller's contract above.
     unsafe { ready(statics) }.store(true, Ordering::Release);
-    leave(statics.addr());
+    leave_statics(statics.addr());
 
     true
 }
@@ -567,6 +600,9 @@ struct Slots {
     /// How many times the writer has locked again.
     depth: AtomicUsize,
 }
+
+/// Whether no other thread can ever lock a slot.
+const ALONE: bool = cfg!(target_arch = "wasm32");
 
 fn slots(statics: *const u8) -> &'static Slots {
     static SLOTS: [Slots; 64] =
@@ -586,6 +622,9 @@ fn thread() -> usize {
 /// Locks the slots of a class's statics to read one, and take a holder of what it holds.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_statics_read(statics: *const u8) {
+    if ALONE {
+        return;
+    }
     let slots = slots(statics);
     if slots.writer.load(Ordering::Relaxed) == thread() {
         return;
@@ -607,6 +646,9 @@ pub extern "C" fn sharp_statics_read(statics: *const u8) {
 /// Ends what [`sharp_statics_read`] began.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_statics_read_end(statics: *const u8) {
+    if ALONE {
+        return;
+    }
     let slots = slots(statics);
     if slots.writer.load(Ordering::Relaxed) != thread() {
         slots.state.fetch_sub(1, Ordering::Release);
@@ -616,6 +658,9 @@ pub extern "C" fn sharp_statics_read_end(statics: *const u8) {
 /// Locks the slots of a class's statics to change one.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_statics_write(statics: *const u8) {
+    if ALONE {
+        return;
+    }
     let slots = slots(statics);
     if slots.writer.load(Ordering::Relaxed) == thread() {
         slots.depth.fetch_add(1, Ordering::Relaxed);
@@ -630,6 +675,9 @@ pub extern "C" fn sharp_statics_write(statics: *const u8) {
 /// Ends what [`sharp_statics_write`] began.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_statics_write_end(statics: *const u8) {
+    if ALONE {
+        return;
+    }
     let slots = slots(statics);
     if slots.depth.load(Ordering::Relaxed) > 0 {
         slots.depth.fetch_sub(1, Ordering::Relaxed);

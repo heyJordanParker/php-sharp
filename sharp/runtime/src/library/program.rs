@@ -1,8 +1,6 @@
 //! The rows of the functions that ask about the program, its classes and the system it runs on.
 
 use std::time::Duration;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use super::Function;
 use super::Given;
@@ -152,12 +150,14 @@ pub(super) const PROGRAM: &[(&str, Function)] = &[
     ("array_find(array $array, callable $callback)", |a| found(a, false)),
     ("array_find_key(array $array, callable $callback)", |a| found(a, true)),
     ("microtime(bool $as_float=)", |a| Ok(microtime(a.first().is_some_and(Mixed::to_bool)))),
+    #[cfg(not(target_arch = "wasm32"))]
     ("getrusage(int $mode=)", |a| Ok(or_false(clock::getrusage(a.first().map_or(0, int)).map(Mixed::Array)))),
     ("memory_reset_peak_usage()", |_| {
         memory::memory_reset_peak_usage();
 
         Ok(Mixed::Null)
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("posix_isatty(?int $file_descriptor)", |a| Ok(Mixed::Bool(process::posix_isatty(int(at(a, 0)))))),
     ("inet_pton(string $ip)", |a| {
         let address = network::inet_pton(&bytes(at(a, 0))).map_err(value_error)?;
@@ -169,7 +169,7 @@ pub(super) const PROGRAM: &[(&str, Function)] = &[
 
 /// PHP's `microtime`: the seconds since 1970 as a float, or as their fraction and then their whole.
 fn microtime(as_float: bool) -> Mixed {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let since = crate::clock::since_1970();
     let (seconds, microseconds) = (since.as_secs(), since.subsec_micros());
     if as_float {
         return Mixed::Float(Duration::new(seconds, microseconds * 1000).as_secs_f64());

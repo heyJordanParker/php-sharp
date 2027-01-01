@@ -51,7 +51,7 @@ fn text(path: &Path) -> Result<CString, String> {
 }
 
 /// What a call that gives null, or the message of its failure, came to.
-fn said(message: *mut c_char) -> Result<(), String> {
+pub(super) fn said(message: *mut c_char) -> Result<(), String> {
     if message.is_null() {
         return Ok(());
     }

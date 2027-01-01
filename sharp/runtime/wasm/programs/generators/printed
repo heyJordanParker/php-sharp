@@ -1,0 +1,46 @@
+0=>1
+1=>2
+2=>3
+closed 3
+closed 9
+a=>héllo
+x=>1
+y=>2
+0=>1
+1=>2
+closed 2
+done 2
+walked=>1.5
+5=>6
+6=>last
+ready
+got one
+ready
+caught two
+after
+ready
+ready
+got through
+ready
+caught down
+after
+outer closed
+1
+a throw inside: LogicException inside
+bool(false)
+getReturn: Exception Cannot get return value of a generator that hasn't returned
+a second walk: Exception Cannot traverse an already closed generator
+a late rewind: Exception Cannot rewind a generator that was already run
+closed 4
+a throw before the start: DomainException early
+a throw of no exception: TypeError Generator::throw(): Argument #1 ($exception) must be of type Throwable, int given
+ppp-12-3
+10,12
+Generator walks
+closed 7
+510000
+1 v ArrayIterator
+ABC Ab,Cd
+there cba
+2024-02-29 date
+high Entry

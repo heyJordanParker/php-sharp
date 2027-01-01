@@ -7,6 +7,7 @@ use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::types::BasicTypeEnum;
 use inkwell::values::BasicValue;
+use inkwell::values::BasicValueEnum;
 use inkwell::values::PointerValue;
 use inkwell::values::StructValue;
 
@@ -114,16 +115,11 @@ fn literal_list<'context>(
     let elements = pointer.const_array(texts);
     let elements = constant(module, elements.get_type().into(), &elements, "family");
     let length = integer.const_int(texts.len() as u64, false);
-    let object = context.const_struct(
-        &[
-            integer.const_int(layouts::HELD_FOR_GOOD, false).into(),
-            literal.into(),
-            elements.into(),
-            length.into(),
-            length.into(),
-        ],
-        false,
-    );
+    let mut parts: Vec<BasicValueEnum<'context>> =
+        vec![integer.const_int(layouts::HELD_FOR_GOOD, false).into(), literal.into()];
+    parts.extend(layouts::after_table(context, module));
+    parts.extend([elements.into(), length.into(), BasicValueEnum::from(length)]);
+    let object = context.const_struct(&parts, false);
     // Each holder writes the count, so the object is no constant.
     let global = module.add_global(object.get_type(), None, "list");
     global.set_initializer(&object);

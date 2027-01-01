@@ -1,6 +1,8 @@
 //! ext/mbstring: PHP's functions of text in an encoding, over PHP's own libmbfl, which converts every encoding.
 
 use crate::value::no_object_key;
+#[cfg(target_arch = "wasm32")]
+use crate::wasm::libc;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::OnceCell;

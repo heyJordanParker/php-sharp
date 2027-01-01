@@ -61,9 +61,15 @@ pub struct NativeCommand {
     #[arg(long, value_name = "ARCHIVE")]
     pub runtime: PathBuf,
 
-    /// The macOS SDK, or the folder of musl's `libc.a` and start files.
-    #[arg(long, value_name = "FOLDER")]
-    pub system: PathBuf,
+    /// The macOS SDK, or the folder of musl's `libc.a` and start files. A module of WebAssembly needs none.
+    #[arg(long, value_name = "FOLDER", required_unless_present = "wasm")]
+    pub system: Option<PathBuf>,
+
+    /// Writes a module of WebAssembly in place of an executable. `--runtime` is then the runtime's bitcode for it, which
+    /// has the archive of Rust's own functions beside it, under its name with `.a`. The JavaScript beside the module starts
+    /// it, and calls each `[Export]` method.
+    #[arg(long, conflicts_with_all = ["tests", "host", "answers_php"])]
+    pub wasm: bool,
 
     /// The class whose `value(line, value)` calls write the value, for `sharp/bin/spec`.
     #[arg(long, value_name = "CLASS")]
@@ -204,8 +210,8 @@ impl NativeCommand {
         // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
-        let mut program = 'program: loop {
-            let (program, plain, children, interfaces, made) = loop {
+        let (mut program, exports) = 'program: loop {
+            let (program, plain, children, interfaces, made, exported) = loop {
                 let tables = match front::Tables::new(
                     declared.clone(),
                     &used,
@@ -214,6 +220,7 @@ impl NativeCommand {
                     &bindings,
                     self.tests,
                     plain.clone(),
+                    self.wasm,
                 ) {
                     Ok(tables) => tables,
                     Err(message) => return Ok(refuse(&message)),
@@ -238,7 +245,8 @@ impl NativeCommand {
                     let children = tables.plain_children();
                     let interfaces = tables.plain_interfaces();
                     let made = tables.plain_made();
-                    break (tables.program(functions, plain.is_empty()), plain, children, interfaces, made);
+                    let exported = tables.exports().to_vec();
+                    break (tables.program(functions, plain.is_empty()), plain, children, interfaces, made, exported);
                 }
                 if found.len() > SPECIALIZATIONS {
                     return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
@@ -247,7 +255,7 @@ impl NativeCommand {
             };
 
             let includes = front::includes_files(&used);
-            break if plain.is_empty() && !includes {
+            let joined = if plain.is_empty() && !includes {
                 program
             } else {
                 let stubs: Vec<(String, Vec<u8>)> = children
@@ -304,6 +312,8 @@ impl NativeCommand {
                     Err(unsupported) => return Ok(refuse(&unsupported.to_string())),
                 }
             };
+
+            break (joined, exported);
         };
 
         // A program of a project with packages starts as PHP's command line where its name is `php`, which its packages
@@ -319,12 +329,24 @@ impl NativeCommand {
             );
             main.body.insert(0, mago_native::mir::Statement::Evaluate(asks));
         }
-        let system = if cfg!(target_os = "macos") {
-            System::MacOs { sdk: self.system }
-        } else {
-            System::Musl { libraries: self.system }
-        };
+        // Clap asks for it where the program is no module.
+        let held = self.system.unwrap_or_default();
+        let system =
+            if cfg!(target_os = "macos") { System::MacOs { sdk: held } } else { System::Musl { libraries: held } };
         let object = self.executable.with_extension("o");
+        if self.wasm {
+            let written = mago_native::llvm::write_module(&program, &exports, &self.runtime, &object);
+            server.leak();
+            let linked = written.and_then(|()| {
+                mago_native::link::link_module(&object, &self.runtime.with_extension("a"), &self.executable)?;
+                let script = self.executable.with_extension("js");
+                let written = std::fs::write(&script, mago_native::llvm::javascript(&exports));
+
+                written.map_err(|error| format!("{}: {error}", script.display()))
+            });
+
+            return Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS));
+        }
         let written = if mago_native::web::serves(&program) {
             mago_native::llvm::write_web_object(
                 &program,
@@ -509,12 +531,13 @@ pub(crate) fn compile_into(
     let compile = NativeCommand {
         executable: executable.to_path_buf(),
         runtime,
-        system,
+        system: Some(system),
         records: None,
         program: Some(program.to_string_lossy().into_owned()),
         tests: false,
         host: None,
         answers_php: true,
+        wasm: false,
     };
 
     compile.execute_from(server, configuration, color_choice)

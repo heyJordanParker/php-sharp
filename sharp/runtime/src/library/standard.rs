@@ -4,8 +4,6 @@ use std::net::IpAddr;
 use std::net::Ipv4Addr;
 use std::net::ToSocketAddrs;
 use std::time::Duration;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use super::Function;
 use super::Given;
@@ -20,6 +18,7 @@ use super::written;
 use crate::compiled::key_value;
 use crate::console;
 use crate::date;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::file;
 use crate::ini;
 use crate::mixed::Array;
@@ -51,6 +50,7 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
 
         Ok(written(address.to_string().into_bytes()))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("php_uname(string $mode=)", |a| {
         let mode = a.first().map(bytes).unwrap_or_else(|| b"a".to_vec());
         let [mode @ (b'a' | b's' | b'n' | b'r' | b'v' | b'm')] = mode[..] else {
@@ -61,12 +61,19 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
 
         Ok(written(process::php_uname(mode)))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("posix_getpid()", |_| Ok(Mixed::Int(process::getmypid()))),
+    #[cfg(not(target_arch = "wasm32"))]
     ("posix_getppid()", |_| Ok(Mixed::Int(i64::from(std::os::unix::process::parent_id())))),
+    #[cfg(not(target_arch = "wasm32"))]
     ("posix_getuid()", |_| Ok(Mixed::Int(process::getuid()))),
+    #[cfg(not(target_arch = "wasm32"))]
     ("posix_geteuid()", |_| Ok(Mixed::Int(process::geteuid()))),
+    #[cfg(not(target_arch = "wasm32"))]
     ("posix_getgid()", |_| Ok(Mixed::Int(process::getgid()))),
+    #[cfg(not(target_arch = "wasm32"))]
     ("posix_getegid()", |_| Ok(Mixed::Int(process::getegid()))),
+    #[cfg(not(target_arch = "wasm32"))]
     ("posix_getpwuid(int $user_id)", |a| {
         Ok(or_false(process::getpwuid(int(at(a, 0))).map(|account| {
             let fields = [
@@ -86,6 +93,7 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
             Mixed::Array(array)
         })))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("stream_socket_sendto($socket, string $data, int $flags=, string $address=)", |a| {
         if a.get(3).map(bytes).is_some_and(|address| !address.is_empty()) {
             let why = "stream_socket_sendto() to an address is not answered yet";
@@ -97,6 +105,7 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
 
         Ok(or_false(sent.map(|sent| Mixed::Int(sent as i64))))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("sys_getloadavg()", |_| {
         Ok(or_false(process::getloadavg().map(|loads| Mixed::Array(Array::list(loads.map(Mixed::Float))))))
     }),
@@ -114,6 +123,7 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
         Ok(Mixed::Int(i64::from(before == b"1")))
     }),
     ("gettimeofday(bool $as_float=)", |a| Ok(gettimeofday(a.first().is_some_and(Mixed::to_bool)))),
+    #[cfg(not(target_arch = "wasm32"))]
     ("stream_set_timeout($stream, int $seconds, int $microseconds=)", |a| {
         let seconds = u64::try_from(int(at(a, 1))).unwrap_or_default();
         let micros = u64::try_from(a.get(2).map_or(0, int)).unwrap_or_default();
@@ -121,6 +131,7 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(streamed(a, "stream_set_timeout", |open| open.stream_set_timeout(wait))?))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("stream_set_chunk_size($stream, int $size)", |a| {
         let size = usize::try_from(int(at(a, 1))).ok().filter(|&size| size > 0);
         let Some(size) = size else {
@@ -148,6 +159,7 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
     ("connection_status()", |_| Ok(Mixed::Int(0))),
     ("php_ini_loaded_file()", |_| Ok(Mixed::Bool(false))),
     ("php_ini_scanned_files()", |_| Ok(Mixed::Bool(false))),
+    #[cfg(not(target_arch = "wasm32"))]
     ("stream_get_line($stream, int $length, string $ending=)", |a| {
         let Ok(length) = usize::try_from(int(at(a, 1))) else {
             let why = "stream_get_line(): Argument #2 ($length) must be greater than or equal to 0";
@@ -160,11 +172,13 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
 
         Ok(or_false(line.map(written)))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("umask(?int $mask=)", |a| {
         let mask = a.first().filter(|mask| !matches!(mask, Mixed::Null)).map(int);
 
         Ok(Mixed::Int(process::umask(mask)))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("is_executable(string $filename)", |a| Ok(Mixed::Bool(file::is_executable(&bytes(at(a, 0)))))),
     ("ob_get_level()", |_| Ok(Mixed::Int(console::ob_get_level()))),
     ("ob_end_flush()", |_| Ok(Mixed::Bool(console::ob_end_flush(&mut names::warn)))),
@@ -228,7 +242,7 @@ fn pointed(a: &[Mixed], function: &str) -> Result<Option<(Key, Mixed)>, Refusal>
 
 /// PHP's `gettimeofday`: the seconds since 1970 as a float, or with the default zone's offset from UTC.
 fn gettimeofday(as_float: bool) -> Mixed {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let since = crate::clock::since_1970();
     if as_float {
         return Mixed::Float(since.as_secs_f64());
     }

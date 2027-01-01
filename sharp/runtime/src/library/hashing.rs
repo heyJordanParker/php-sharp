@@ -34,6 +34,7 @@ alone! {
 
 pub(super) const HASHING: &[(&str, Function)] = &[
     HASH,
+    #[cfg(not(target_arch = "wasm32"))]
     ("hash_file(string $algo, path $filename, bool $binary=, array $options=)", |a| {
         let algorithm = named("hash_file", a, false)?;
 
@@ -43,6 +44,7 @@ pub(super) const HASHING: &[(&str, Function)] = &[
         }
     }),
     HASH_HMAC,
+    #[cfg(not(target_arch = "wasm32"))]
     ("hash_hmac_file(string $algo, path $filename, string $key, bool $binary=)", |a| {
         let algorithm = named("hash_hmac_file", a, true)?;
         let read = crate::file::read_for("hash_hmac_file", &bytes(at(a, 1)), &mut names::warn);
@@ -55,6 +57,7 @@ pub(super) const HASHING: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(true))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("hash_update_file(mixed $context, path $filename, mixed $stream_context=)", |a| {
         context::running(a, "hash_update_file", |_| ())?;
         let Some(data) = crate::file::read_for("hash_update_file", &bytes(at(a, 1)), &mut names::warn) else {
@@ -64,6 +67,7 @@ pub(super) const HASHING: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(true))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("hash_update_stream(mixed $context, mixed $stream, int $length=)", update_stream),
     ("hash_final(mixed $context, bool $binary=)", |a| {
         let digest = context::finished(a)?;
@@ -97,7 +101,9 @@ pub(super) const HASHING: &[(&str, Function)] = &[
 
         Ok(shown(digest.unwrap_or_default(), a.get(1)))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("sha1_file(path $filename, bool $binary=)", |a| Ok(file_digest("sha1_file", b"sha1", a))),
+    #[cfg(not(target_arch = "wasm32"))]
     ("md5_file(path $filename, bool $binary=)", |a| Ok(file_digest("md5_file", b"md5", a))),
 ];
 
@@ -125,6 +131,7 @@ fn hash_init(a: &[Mixed]) -> Given {
     Ok(context::begun(name, algorithm, running, hmac.then_some(key.as_slice())))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn update_stream(a: &[Mixed]) -> Given {
     context::running(a, "hash_update_stream", |_| ())?;
     let stream = match at(a, 1) {
@@ -201,6 +208,7 @@ fn listed(wanted: impl Fn(Algorithm) -> bool) -> Mixed {
     Mixed::Array(Array::list(names.map(|(name, _)| Mixed::text(name.as_bytes()))))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn file_digest(function: &str, algorithm: &[u8], a: &[Mixed]) -> Mixed {
     let read = crate::file::read_for(function, &bytes(at(a, 0)), &mut names::warn);
     let digest = read.zip(Algorithm::named(algorithm)).map(|(data, found)| found.digest(&[&data]));

@@ -115,17 +115,18 @@ pub unsafe extern "C" fn sharp_parallel(
 ///
 /// When `run` panics.
 pub unsafe fn each(count: usize, threads: usize, alone: Duration, run: &dyn Fn(usize)) {
-    let started = Instant::now();
+    let started = (threads > 1).then(Instant::now);
     let mut taken = 0;
     // A thread of a run starts none of its own.
-    while taken < count && (running() || threads < 2 || started.elapsed() < alone) {
+    while taken < count && (running() || started.is_none_or(|started| started.elapsed() < alone)) {
         run(taken);
         taken += 1;
         if throwing() {
             return;
         }
     }
-    if taken == count {
+    // A module has one thread, which took every index.
+    if taken == count || cfg!(target_arch = "wasm32") {
         return;
     }
 

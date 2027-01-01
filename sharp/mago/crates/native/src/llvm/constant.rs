@@ -109,6 +109,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if let Some(global) = self.module.get_global(&name) {
             return global.as_pointer_value();
         }
+        parts.splice(0..0, layouts::after_table(self.context, self.module));
         parts.splice(0..0, [integer.const_int(layouts::HELD_FOR_GOOD, false).into(), table.into()]);
         let object = self.context.const_struct(&parts, false);
         // Each holder writes the count, so the object is no constant.

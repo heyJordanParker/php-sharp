@@ -1,0 +1,42 @@
+namespace App;
+
+import Sharp.Interop.Export;
+
+public class Counter
+{
+    private static int count = 0;
+
+    [Export("increment")]
+    public static int increment()
+    {
+        Counter.count += 1;
+
+        return Counter.count;
+    }
+
+    [Export("add")]
+    public static int add(int by)
+    {
+        Counter.count += by;
+
+        return Counter.count;
+    }
+
+    [Export("greet")]
+    public static string greet(string name) => `Hello ${name}, ${Counter.count} times.`;
+
+    [Export("half")]
+    public static float half(float of) => of / 2;
+
+    [Export("isEven")]
+    public static bool isEven() => Counter.count % 2 == 0;
+
+    [Export("shout")]
+    public static string? shout(string? name) => name == null ? null : `${name}!`;
+
+    [Export("fail")]
+    public static void fail(string why)
+    {
+        throw new InvalidOperationException(why);
+    }
+}

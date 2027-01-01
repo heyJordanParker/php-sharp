@@ -7,6 +7,7 @@ use super::at;
 use super::bytes;
 use super::clock;
 use super::date;
+#[cfg(not(target_arch = "wasm32"))]
 use super::file;
 use super::float;
 use super::given;
@@ -33,6 +34,7 @@ alone! {
         Ok(Mixed::Bool(true))
     };
     FLOATVAL sharp_row_floatval "floatval(mixed $value)" |a| Ok(Mixed::Float(float(at(a, 0))));
+    #[cfg(not(target_arch = "wasm32"))]
     FOPEN sharp_row_fopen "fopen(opened $filename, string $mode, bool $use_include_path=, $context=)" |a| {
         if a.get(2).is_some_and(Mixed::to_bool) {
             let why = "fopen() with the include path is not answered yet";
@@ -69,7 +71,9 @@ alone! {
             _ => (b"ArithmeticError".as_slice(), "Division of PHP_INT_MIN by -1 is not an integer".to_owned()),
         })
     };
+    #[cfg(not(target_arch = "wasm32"))]
     IS_DIR sharp_row_is_dir "is_dir(string $filename)" |a| Ok(Mixed::Bool(file::is_dir(&bytes(at(a, 0)))));
+    #[cfg(not(target_arch = "wasm32"))]
     IS_FILE sharp_row_is_file "is_file(string $filename)" |a| Ok(Mixed::Bool(file::is_file(&bytes(at(a, 0)))));
     NUMBER_FORMAT sharp_row_number_format "number_format(float $num, int $decimals=, ?string $decimal_separator=, ?string $thousands_separator=)" |a| {
         let places = a.get(1).map_or(0, int);
@@ -84,6 +88,7 @@ alone! {
             string::strrpos(&bytes(at(a, 0)), &bytes(at(a, 1)), a.get(2).map_or(0, int)).map_err(value_error)?;
         Ok(found.map_or(Mixed::Bool(false), Mixed::Int))
     };
+    #[cfg(not(target_arch = "wasm32"))]
     SYS_GET_TEMP_DIR sharp_row_sys_get_temp_dir "sys_get_temp_dir()" |_| Ok(written(file::sys_get_temp_dir()));
     TIME sharp_row_time "time()" |_| Ok(Mixed::Int(clock::time()));
     URLDECODE sharp_row_urldecode "urldecode(string $string)" |a| Ok(written(url::urldecode(&bytes(at(a, 0)))));

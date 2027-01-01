@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Builds sharp/runtime for WebAssembly into sharp/build/wasm32: sharp_runtime.bc, the bitcode that `sharp debug native
+# --wasm` links into a program, and sharp_runtime.a beside it, which holds the functions of Rust's own library that no
+# bitcode does. The C that the runtime compiles becomes bitcode too, so a module holds only what its program calls.
+# SHARP_WASM_LLVM names the folder of a clang and an llvm-link of the LLVM sharp/llvm/build builds, whose clang writes
+# WebAssembly.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+llvm="${SHARP_WASM_LLVM:-/opt/homebrew/opt/llvm/bin}"
+build="$root/sharp/build/wasm32"
+triple=wasm32-unknown-unknown
+channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$root/rust-toolchain.toml")"
+export RUSTUP_HOME="$root/sharp/build/rustup"
+"$root/sharp/bin/network" rustup toolchain install "$channel" --profile minimal --component clippy --target "$triple"
+
+# Another crate's random bytes come from src/wasm/random.rs. The paths of this machine stay out of what a panic says, and
+# so out of every module.
+registry="$(echo "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/)"
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--cfg=getrandom_backend=\"custom\""
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS+=" --remap-path-prefix=$root/sharp/runtime/="
+for folder in $registry; do
+  CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS+=" --remap-path-prefix=$folder="
+done
+export "CC_${triple//-/_}=$llvm/clang" "AR_${triple//-/_}=$llvm/llvm-ar"
+
+profile=(--config 'profile.release.lto="fat"' --config 'profile.release.opt-level="s"'
+  --config 'profile.release.panic="abort"' --config 'profile.release.strip="none"')
+cd "$root/sharp/runtime"
+messages="$(timeout 290 cargo rustc --locked --release "${profile[@]}" -p sharp-runtime --lib --crate-type staticlib \
+  --target "$triple" --target-dir "$build" --message-format json-render-diagnostics -- --emit=llvm-bc,link)"
+# What cargo built says where each part is, so nothing an earlier build left is linked.
+part() {
+  grep "\"reason\":\"$1\"" <<< "$messages" | grep '/sharp/runtime#' | sed -n "s/.*\"$2\":\[*\"\([^\"]*\)\".*/\1/p" | tail -1
+}
+archive="$(part compiler-artifact filenames)"
+written="$(part build-script-executed out_dir)"
+deps="$build/$triple/release/deps"
+bitcode="$(ls -t "$deps"/sharp_runtime-*.bc | head -1)"
+"$llvm/llvm-link" "$bitcode" "$written"/*.o -o "$build/sharp_runtime.bc" 2> >(grep -v 'different target triples' >&2)
+cp "$archive" "$build/sharp_runtime.a"

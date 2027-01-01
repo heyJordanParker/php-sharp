@@ -7,7 +7,8 @@ set -euo pipefail
 #
 # --library runtime|interpreter|web builds that one library a native program links into sharp/build/<os>-<arch>/native-libraries,
 # and nothing else, as each of CI's Linux library jobs does. SHARP_NATIVE_LIBRARIES names a folder that already holds the
-# three, which the script then links and builds none of.
+# three, which the script then links and builds none of. SHARP_NATIVE_COMPILER names what a section compiles with in place
+# of the sharp the script builds, as sharp/bin/wasm-sharp, with which each program runs as WebAssembly.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 build="$root/sharp/build/$platform"
@@ -145,7 +146,7 @@ if [[ $mode == build ]]; then
   (cd "$root/sharp/mago" && "${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native "${tests[@]}" --no-run)
   exit
 fi
-sharp="$build/mago-native/debug/sharp"
+sharp="${SHARP_NATIVE_COMPILER:-$build/mago-native/debug/sharp}"
 cd "$project"
 commands() {
 "$sharp" new console cli

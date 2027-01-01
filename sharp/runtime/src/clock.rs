@@ -4,8 +4,20 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::value::Key;
 use crate::value::Text;
+use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
+
+/// How long it is since 1970 began, and nothing before it.
+#[must_use]
+pub fn since_1970() -> Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+}
+
+/// Waits so long.
+pub fn sleep(longest: Duration) {
+    std::thread::sleep(longest);
+}
 
 /// PHP's `time`: the seconds since 1970.
 #[must_use]

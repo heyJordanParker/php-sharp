@@ -14,6 +14,8 @@ use crate::mixed::Mixed;
 use crate::mixed::text_of;
 use crate::number;
 use crate::value::Key;
+#[cfg(target_arch = "wasm32")]
+use crate::wasm::libc;
 
 pub const SORT_REGULAR: i64 = 0;
 pub const SORT_NUMERIC: i64 = 1;

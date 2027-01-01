@@ -7,6 +7,7 @@ use crate::compiled::order;
 use crate::compiled::owned;
 use crate::console;
 use crate::ctype;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::file;
 use crate::format;
 use crate::hash;
@@ -17,6 +18,7 @@ use crate::memory;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mt;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::network;
 use crate::number;
 use crate::pcre;
@@ -114,11 +116,13 @@ pub extern "C" fn sharp_php_stripcslashes(subject: Text) -> Text {
     Text::new(string::stripcslashes(&subject))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_php_ip2long(address: Text) -> Words {
     words(network::ip2long(&address).map_or(Mixed::Bool(false), Mixed::Int))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_php_inet_ntop(address: Text) -> Words {
     words(network::inet_ntop(&address).map_or(Mixed::Bool(false), |written| Mixed::text(&written)))
@@ -470,11 +474,13 @@ pub extern "C" fn sharp_basename_of(path: Text, suffix: Text) -> Text {
     text(string::basename(&path, &suffix))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_is_file(path: Text) -> bool {
     file::is_file(&path)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_getcwd() -> Words {
     words(file::getcwd().map_or(Mixed::Bool(false), |path| Mixed::text(&path)))

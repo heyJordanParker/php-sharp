@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Proves programs compiled to WebAssembly, in Node, on the sharp that sharp/bin/native-program --bin builds.
+#
+#   sharp/bin/wasm-program --runtime           builds the runtime that every other mode links
+#   sharp/bin/wasm-program --sizes             fails when hello or counter is over 50 KB with its JavaScript, gzipped
+#   sharp/bin/wasm-program --boundary          tests what crosses between JavaScript and counter, and times each call
+#   sharp/bin/wasm-program --parity [<i>/<n> | <program>...]
+#                                              runs each program of sharp/runtime/wasm/programs and benchmark/cli, the
+#                                              i-th of n slices or those named, natively and as a module, and fails when one that
+#                                              compiles as both prints something else or ends with another code
+#   sharp/bin/wasm-program --sections <i>/<n>  runs that slice of sharp/bin/native-program's sections with each program
+#                                              as a module, and fails when one of sharp/baseline/wasm-sections fails
+#   sharp/bin/wasm-program --speed <program>...  times those of benchmark/cli natively and as a module
+#
+# The spec's examples run as modules with sharp/bin/spec --native - - sharp/bin/wasm-sharp. SHARP_NATIVE_LIBRARIES names
+# the folder of the libraries a native program links, as native-program reads it.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+build="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+sharp="$build/mago-native/debug/sharp"
+libraries=${SHARP_NATIVE_LIBRARIES:-$build/native-libraries}
+programs="$root/sharp/runtime/wasm/programs"
+export MAGO_THREADS=${MAGO_THREADS:-2}
+limit=50000
+
+usage() {
+  sed -n 's/^#   \(sharp\/bin\/wasm-program .*\)/\1/p' "$0" >&2
+  exit 2
+}
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/wasm-program.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+if [[ "$(uname -s)" == Darwin ]]; then
+  system="$(xcrun --show-sdk-path)"
+else
+  system="$(rustc --print sysroot)/lib/rustlib/$(uname -m)-unknown-linux-musl/lib/self-contained"
+fi
+
+# Copies the program's project into the work folder, and gives the copy.
+project() {
+  local folder="$programs/$1"
+  [[ -d $folder ]] || folder="$root/benchmark/cli/$1"
+  mkdir -p "$work/$1"
+  cp -R "$folder/." "$work/$1"
+  echo "$work/$1"
+}
+
+compile() {
+  (cd "$1" && "$2" --no-version-check --colors never debug native "$3" --runtime "$libraries/libmago_native.a" \
+    --system "$system" 2>&1) | grep -v '^ *INFO' || true
+}
+
+module() {
+  compile "$1" "$root/sharp/bin/wasm-sharp" "$1/module"
+}
+
+gzipped() {
+  gzip -9c "$1" | wc -c | tr -d ' '
+}
+
+sizes() {
+  local name folder bytes loader failed=0
+  for name in hello counter; do
+    folder="$(project "$name")"
+    module "$folder"
+    bytes="$(gzipped "$folder/module.wasm")"
+    loader="$(gzipped "$folder/module.js")"
+    printf '%-8s %6d bytes, %5d gzipped, and its JavaScript %5d gzipped\n' "$name" "$(wc -c < "$folder/module.wasm")" \
+      "$bytes" "$loader"
+    ((bytes + loader <= limit)) || failed=1
+  done
+  ((failed == 0)) || { echo "A module is over $limit bytes." >&2; exit 1; }
+}
+
+# Runs the program both ways, and prints one line: same, differs, or refused with the reason.
+compare() {
+  local name=$1 folder native_code=0 module_code=0 said
+  folder="$(project "$name")"
+  # A program that holds what PHP prints for it is compared with that.
+  if [[ -f $folder/printed ]]; then
+    printf '#!/bin/sh\ncat printed\n' > "$folder/native"
+    chmod +x "$folder/native"
+  else
+    said="$(compile "$folder" "$sharp" "$folder/native")"
+  fi
+  if [[ ! -x $folder/native ]]; then
+    echo "skipped $name: no native build compiles it: $(head -1 <<< "$said")"
+    return
+  fi
+  said="$(module "$folder")"
+  if [[ ! -x $folder/module ]]; then
+    echo "refused $name: $(sed -n 's/.*undefined symbol: //p' <<< "$said" | sort -u | tr '\n' ' ')$(grep -v 'undefined symbol\|could not link' <<< "$said" | head -1)"
+    return
+  fi
+  (cd "$folder" && ./native > native.out 2> native.err < /dev/null) || native_code=$?
+  (cd "$folder" && ./module > module.out 2> module.err < /dev/null) || module_code=$?
+  # These two end each line with the microseconds it took.
+  [[ $name != idioms && $name != library ]] || sed -i.timed 's/ [0-9]*$//' "$folder/native.out" "$folder/module.out"
+  if ((native_code == module_code)) && cmp -s "$folder/native.out" "$folder/module.out" \
+    && cmp -s "$folder/native.err" "$folder/module.err"; then
+    echo "same $name $(gzipped "$folder/module.wasm")"
+  else
+    echo "differs $name: $native_code and $module_code $(diff "$folder/native.out" "$folder/module.out" | sed -n 2p) $(diff "$folder/native.err" "$folder/module.err" | sed -n 2p)"
+  fi
+  rm -rf "$folder"
+}
+
+# The names on standard input whose place is in the slice <i>/<n>.
+slice() {
+  awk -v at="${1%/*}" -v of="${1#*/}" 'NR % of == at % of'
+}
+
+parity() {
+  local lines name
+  while read -r name; do
+    compare "$name"
+  done < <(if [[ ${1:-1/1} == */* ]]; then
+    ls "$programs" "$root/benchmark/cli" | grep -v ':$' | grep . | sort -u | slice "${1:-1/1}"
+  else
+    printf '%s\n' "$@"
+  fi) | tee "$work/lines"
+  lines="$work/lines"
+  echo "$(grep -c '^same' "$lines" || true) of $(grep -vc '^skipped' "$lines" || true) programs run the same as modules."
+  ! grep -q '^differs' "$lines"
+}
+
+sections() {
+  local name listed="$root/sharp/baseline/wasm-sections" failed=()
+  while read -r name; do
+    if SHARP_NATIVE_COMPILER="$root/sharp/bin/wasm-sharp" timeout 120 "$root/sharp/bin/native-program" --section "$name" \
+      > "$work/$name.txt" 2>&1 < /dev/null; then
+      echo "same $name"
+    elif grep -qx "$name" "$listed"; then
+      failed+=("$name")
+      tail -5 "$work/$name.txt" >&2
+    else
+      echo "not on the list: $name: $(sed -n 's/.*undefined symbol: //p' "$work/$name.txt" | sort -u | tr '\n' ' ')"
+    fi
+  done < <("$root/sharp/bin/native-program" --sections | grep -vx 'interpreter\|spec' | slice "$1")
+  ((${#failed[@]} == 0)) || { echo "$listed lists ${failed[*]}, which no longer pass." >&2; exit 1; }
+}
+
+case ${1:-} in
+  --runtime) "$root/sharp/bin/wasm-runtime" ;;
+  --sizes) sizes ;;
+  --boundary)
+    folder="$(project counter)"
+    module "$folder"
+    node "$root/sharp/runtime/wasm/boundary.mjs" "$folder/module.js"
+    ;;
+  --parity)
+    shift
+    parity "$@"
+    ;;
+  --sections) sections "${2:?--sections takes <i>/<n>}" ;;
+  --speed)
+    shift
+    for name in "$@"; do
+      folder="$(project "$name")"
+      compile "$folder" "$sharp" "$folder/native"
+      module "$folder"
+      node "$root/sharp/runtime/wasm/speed.mjs" "$name" "$folder/native" "$folder/module.wasm"
+    done
+    ;;
+  *) usage ;;
+esac

@@ -16,6 +16,24 @@ pub struct Program {
     pub acyclic: bool,
 }
 
+/// A static method that `[Export]` names, as the host of a module calls it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Export {
+    pub name: Vec<u8>,
+    /// The function that calls the method. It takes an `int` for each `string`, the address of one whose
+    /// holder comes with it.
+    pub function: FunctionId,
+    pub parameters: Vec<Passed>,
+    pub returns: Option<Passed>,
+}
+
+/// A value a module and its host pass each other: an `int`, a `float`, a `bool` or a `string`, or null where it can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Passed {
+    pub kind: Type,
+    pub nullable: bool,
+}
+
 /// The hash of a name, FNV-1a, which sharp/runtime's `class_value` takes too.
 #[must_use]
 pub fn text_hash(value: &[u8]) -> u64 {

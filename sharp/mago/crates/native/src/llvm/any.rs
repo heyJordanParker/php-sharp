@@ -220,7 +220,7 @@ pub(super) fn described<'context>(
         let [shape, shape_length]: [BasicValueEnum<'context>; 2] = words(shape);
         let omits_null = integer.const_int(u64::from(omits_null), false);
 
-        let [sealed, sealed_length]: [BasicValueEnum<'context>; 2] = words(sealed);
+        let sealed: [BasicValueEnum<'context>; 2] = words(sealed);
         let parts = [
             key,
             key_length,
@@ -229,8 +229,7 @@ pub(super) fn described<'context>(
             offset.into(),
             omits_null.into(),
             read.into(),
-            sealed,
-            sealed_length,
+            context.const_struct(&sealed, false).into(),
         ];
 
         Ok(context.const_struct(&parts, false))
@@ -251,7 +250,7 @@ pub(super) fn described<'context>(
     };
     let empty: (&[u8], &[u8]) = (b"", b"");
     let (tag_key, tag) = tag.map_or(empty, |(key, name)| (key.as_slice(), name.as_slice()));
-    let kinds: [BasicTypeEnum<'context>; 9] = [
+    let kinds: [BasicTypeEnum<'context>; 8] = [
         pointer.into(),
         integer.into(),
         pointer.into(),
@@ -259,8 +258,7 @@ pub(super) fn described<'context>(
         integer.into(),
         integer.into(),
         pointer.into(),
-        pointer.into(),
-        integer.into(),
+        super::layouts::text(context).into(),
     ];
     let each = context.struct_type(&kinds, false);
     let held = each.const_array(&fields);

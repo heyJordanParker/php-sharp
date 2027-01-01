@@ -33,6 +33,7 @@ harness = false
 
 [dependencies]
 argon2 = { workspace = true }
+ring = { workspace = true }
 base64-simd = "0.8"
 bytes = "1"
 chacha20 = { workspace = true }
@@ -41,22 +42,30 @@ foldhash = { workspace = true }
 futures-core = "0.3"
 hashbrown = { workspace = true }
 itoa = { workspace = true }
-libc = { workspace = true }
 md-5 = { workspace = true }
 memchr = { workspace = true }
 num-bigint = "0.4"
-rand = { workspace = true }
-ring = { workspace = true }
 roxmltree = "0.21"
 serde = { workspace = true }
-serde-saphyr = { workspace = true }
 sha2 = { workspace = true }
+serde-saphyr = { workspace = true }
 sharp-yaml = { workspace = true }
 toml = { workspace = true }
-tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
-tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 unicode-normalization = { workspace = true }
 zmij = { workspace = true }
+
+# What other crates draw random bytes by, which src/wasm/random.rs has the module's host give.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = "0.3"
+libm = "0.2"
+getrandom-of-ring = { package = "getrandom", version = "0.2", features = ["custom"] }
+
+# What needs an operating system, which a WebAssembly module has none of.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libc = { workspace = true }
+rand = { workspace = true }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
 workspace-hack = { version = "0.1", path = "../mago/crates/workspace-hack" }
 
