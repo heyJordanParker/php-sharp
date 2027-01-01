@@ -1,0 +1,6 @@
+namespace Sharp;
+
+public class ValueBox
+{
+    public void count<T>(List<T> values) {}
+}
