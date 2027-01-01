@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6044,6 +6044,253 @@ teajam
 xy
 OUTPUT
 echo "The native program's yields ran as expected."
+}
+
+# Methods with `yield` that call themselves over a tree, and the loops that read them.
+walked_trees() {
+cd "$project"
+"$sharp" new console walkedtrees-app
+cd walkedtrees-app
+cat > app/Branch.sharp <<'SHARP'
+namespace App;
+
+internal class Branch
+{
+    internal Branch(
+        internal int value { get; },
+        internal Branch? left { get; },
+        internal Branch? right { get; },
+    ) {}
+}
+SHARP
+cat > app/Forest.sharp <<'SHARP'
+namespace App;
+
+import Sharp.InvalidOperationException;
+import Sharp.IO.Console;
+
+internal class Forest
+{
+    internal Forest(
+        private Console console,
+        private Branch? root,
+    ) {}
+
+    internal Iterable<int> values() => this.within(this.root, 0);
+
+    private Iterable<int> within(Branch? branch, int depth)
+    {
+        if (branch == null) {
+            return;
+        }
+        for (const value of this.within(branch.left, depth + 1)) {
+            yield value;
+        }
+        if (branch.value == 13) {
+            throw new InvalidOperationException(`thirteen at ${depth}`);
+        }
+        yield branch.value;
+        if (branch.value == 5) {
+            this.console.writeLine("five is done");
+
+            return;
+        }
+        yield ...this.within(branch.right, depth + 1);
+    }
+
+    internal static Iterable<int> doubled(Branch? branch)
+    {
+        if (branch != null) {
+            yield branch.value;
+            for (const value of Forest.doubled(branch.left)) {
+                yield value * 2;
+            }
+            for (const value of Forest.doubled(branch.right)) {
+                yield value;
+            }
+        }
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.InvalidOperationException;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Branch? grown(int low, int high)
+    {
+        if (low > high) {
+            return null;
+        }
+        const middle = (low + high) / 2;
+
+        return new Branch(middle, Commands.grown(low, middle - 1), Commands.grown(middle + 1, high));
+    }
+
+    private string told(Forest forest)
+    {
+        let sum = 0;
+        let most = 0;
+        let half = 0.0;
+        let odd = false;
+        for (const value of forest.values()) {
+            if (value == 3) {
+                continue;
+            }
+            const twice = value * 2;
+            sum = sum * 3 % 1009 + twice;
+            most = value > most ? value : most;
+            half += value * 0.5;
+            odd = !odd;
+        }
+
+        return `${sum} ${most} ${half} ${odd}`;
+    }
+
+    private static int caught(Forest forest)
+    {
+        let sum = 0;
+        try {
+            for (const value of forest.values()) {
+                sum += value;
+            }
+        } catch (InvalidOperationException error) {
+            return -sum;
+        }
+
+        return sum;
+    }
+
+    private static int pairs(Forest forest)
+    {
+        let found = 0;
+        for (const one of forest.values()) {
+            for (const other of forest.values()) {
+                if (one + other == 7) {
+                    found += one * other;
+                }
+            }
+        }
+
+        return found;
+    }
+
+    private static List<int> kept(Forest forest, int most)
+    {
+        List<int> found = [];
+        for (const value of forest.values()) {
+            if (value > most) {
+                break;
+            }
+            found.add(value);
+        }
+
+        return found;
+    }
+
+    public ExitCode main()
+    {
+        for (const size of [0, 4, 7, 12, 20]) {
+            const root = Commands.grown(1, size);
+            const forest = new Forest(this.console, root);
+            try {
+                this.console.writeLine(this.told(forest));
+            } catch (InvalidOperationException error) {
+                this.console.writeLine(error.getMessage());
+            }
+            this.console.writeLine(`${Commands.caught(forest)}`);
+            if (size < 8) {
+                this.console.writeLine(`${Commands.pairs(forest)}`);
+            }
+            for (const value of Commands.kept(forest, 4)) {
+                this.console.writeLine(`kept ${value}`);
+            }
+            let sum = 0;
+            for (const value of Forest.doubled(root)) {
+                sum = (sum * 31 + value) % 1009;
+            }
+            for (const value of forest.values()) {
+                if (value > 2) {
+                    break;
+                }
+                this.console.writeLine(`first ${value}`);
+            }
+            this.console.writeLine(`${sum}`);
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/walkedtrees" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/walkedtrees" > walkedtrees.out
+diff - walkedtrees.out <<'OUTPUT'
+0 0 0 false
+0
+0
+0
+38 4 3.5 true
+10
+24
+kept 1
+kept 2
+kept 3
+kept 4
+first 1
+first 2
+52
+five is done
+157 7 12.5 false
+five is done
+28
+five is done
+five is done
+five is done
+five is done
+five is done
+five is done
+five is done
+five is done
+56
+kept 1
+kept 2
+kept 3
+kept 4
+first 1
+first 2
+40
+five is done
+852 12 37.5 true
+five is done
+78
+kept 1
+kept 2
+kept 3
+kept 4
+first 1
+first 2
+128
+five is done
+thirteen at 3
+five is done
+-48
+kept 1
+kept 2
+kept 3
+kept 4
+first 1
+first 2
+364
+OUTPUT
+echo "The native program's walks of trees ran as expected."
 }
 
 # A loop that reads a method with `yield` where it is called holds the method's body: each way out of the loop leaves it.

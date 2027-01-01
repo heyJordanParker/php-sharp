@@ -4,6 +4,8 @@
 //! else holds that body, the loop's turn stands in place of the `yield`, and no body is ever paused. A function that
 //! takes an `Iterable` and reads it once is written again for a call that passes it such a call.
 
+mod deep;
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -27,6 +29,9 @@ const SMALL: usize = 60;
 
 /// The most parts of a method whose body stands in a loop.
 const LARGEST: usize = 600;
+
+/// How many functions that hand out what the next one gives are looked through.
+const DEEPEST: usize = 4;
 
 /// The most functions that are written again.
 const MOST: usize = 500;
@@ -285,6 +290,7 @@ impl Sources {
         self.busy.insert(id);
         let mut function = self.functions[id].clone();
         function.body = self.statements(std::mem::take(&mut function.body), &mut function.locals);
+        self.deepened(&mut function);
         self.functions[id] = function;
         self.busy.remove(&id);
     }
@@ -318,10 +324,63 @@ impl Sources {
         }
     }
 
+    /// What the function gives where it does nothing but hand out the paused body that it asks another one for.
+    fn hands_out(&self, called: &Expression) -> Option<(usize, &Expression)> {
+        let called = match without_site(called) {
+            Expression::Kept(called, _) => without_site(called),
+            called => called,
+        };
+        let Expression::Call(function, values) = called else {
+            return None;
+        };
+        let taker = &self.functions[function.0];
+        let [Statement::Return(Some(given))] = taker.body.as_slice() else {
+            return None;
+        };
+        let is_plain = !taker.asynchronous && taker.yields.is_none() && taker.returns == Some(Type::Async);
+        let hands = is_plain && matches!(without_site(given), Expression::Call(..) | Expression::Kept(..));
+
+        (hands && !self.destructs && values.iter().all(|value| self.opened(value).is_none()))
+            .then_some((function.0, given))
+    }
+
+    /// Has the source call the method itself where it calls functions that hand its paused body out, and gives the
+    /// locals that hold what they are passed.
+    fn handed(&self, source: &mut Expression, locals: &mut Vec<Type>, written: &mut Vec<Statement>) -> Vec<Local> {
+        let mut held = Vec::new();
+        for _ in 0..DEEPEST {
+            let Some((function, given)) = self.hands_out(source) else {
+                break;
+            };
+            let first = locals.len();
+            let mut given = given.clone();
+            locals.extend(&self.functions[function].locals);
+            let numbers: Vec<Local> = (first..locals.len()).map(Local).collect();
+            walk::expression(&mut given, &mut Moved(&numbers));
+            let mut called = std::mem::replace(source, given);
+            while let Expression::At(_, inner) | Expression::Kept(inner, _) = called {
+                called = *inner;
+            }
+            if let Expression::Call(_, values) = called {
+                written.extend(numbers.iter().zip(values).map(|(local, value)| Statement::Set(*local, value)));
+            }
+            held.extend(numbers.into_iter().filter(|local| locals[local.0].is_counted()));
+        }
+
+        held
+    }
+
     fn statements(&mut self, list: Vec<Statement>, locals: &mut Vec<Type>) -> Vec<Statement> {
         let mut written = Vec::with_capacity(list.len());
         let mut rest: std::collections::VecDeque<Statement> = list.into();
         while let Some(mut statement) = rest.pop_front() {
+            if let Statement::Set(each, source) = &mut statement
+                && let Some(place) = reader(rest.make_contiguous(), *each)
+            {
+                for local in self.handed(source, locals, &mut written) {
+                    rest.insert(place + 1, Statement::Set(local, Expression::Null(locals[local.0])));
+                }
+            }
             if let Statement::Set(each, source) = &statement
                 && let Some((method, values)) = self.opened(source)
                 && !self.busy.contains(&method)
@@ -330,6 +389,7 @@ impl Sources {
                 self.visit(method);
                 if let Some(read) = rest.get(place).and_then(reading)
                     && self.fits(method, &read)
+                    && !self.hands(method)
                 {
                     let before: Vec<Statement> = rest.drain(..place).collect();
                     rest.pop_front();
