@@ -147,13 +147,13 @@ public synchronized class TestBrowser<TFront : Object>
     {
         if (this.chrome is ChildProcess chrome) {
             this.chrome = null;
-            await chrome.kill();
+            await chrome.closeInput();
+            await chrome.wait();
         }
     }
 
     private async void start()
     {
-        const folder = await this.files.temporaryDirectory();
         const chrome = this.process.start("/bin/sh", [
             "-c",
             BrowserMessage.BRIDGE,
@@ -164,8 +164,6 @@ public synchronized class TestBrowser<TFront : Object>
             "--no-sandbox",
             "--disable-gpu",
             "--disable-extensions",
-            `--user-data-dir=${folder}`,
-            "about:blank",
         ]);
         this.chrome = chrome;
         const target = await this.ask("Target.createTarget", ["url": "about:blank"]);
@@ -230,13 +228,14 @@ public synchronized class TestBrowser<TFront : Object>
         while (await this.running().readOutputLine() is string line) {
             const message = Json.parse<JsonValue>(line).unwrap().value;
             if (BrowserMessage.field(message, "id") == id) {
-                if (BrowserMessage.field(message, "error") is Any refused) {
+                const refused = BrowserMessage.field(message, "error");
+                if (refused is not null) {
                     throw new InvalidOperationException(`Chrome refuses ${method}: ${Json.encode(new JsonValue(refused))}`);
                 }
 
                 return BrowserMessage.fields(message, "result");
             }
-            await this.hear(message);
+            await this.hear(new JsonValue(message));
         }
 
         throw new InvalidOperationException(`Chrome ended at ${method}.`);
@@ -250,8 +249,9 @@ public synchronized class TestBrowser<TFront : Object>
         );
     }
 
-    private async void hear(Any? message)
+    private async void hear(JsonValue heard)
     {
+        const message = heard.value;
         const parameters = BrowserMessage.field(message, "params");
         if (BrowserMessage.field(message, "method") == "Runtime.exceptionThrown") {
             const details = BrowserMessage.field(parameters, "exceptionDetails");
@@ -259,12 +259,13 @@ public synchronized class TestBrowser<TFront : Object>
             const described = BrowserMessage.text(exception, "description");
             this.thrown.add(described == "" ? BrowserMessage.text(details, "text") : described);
         } else if (BrowserMessage.field(message, "method") == "Fetch.requestPaused") {
-            await this.answer(parameters);
+            await this.answer(new JsonValue(parameters));
         }
     }
 
-    private async void answer(Any? paused)
+    private async void answer(JsonValue given)
     {
+        const paused = given.value;
         const request = BrowserMessage.field(paused, "request");
         const address = BrowserMessage.text(request, "url");
         const identifier = BrowserMessage.field(paused, "requestId");

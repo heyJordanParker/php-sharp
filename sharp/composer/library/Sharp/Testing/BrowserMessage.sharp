@@ -6,9 +6,10 @@ internal static class BrowserMessage
     internal const string SITE = "http://localhost";
 
     // Chrome speaks its protocol on two pipes, each message ended by a NUL. A child process has lines.
-    internal const string BRIDGE =
-        "perl -e '$|=1; while(<STDIN>){chomp; print \"$_\\0\"}' | \"$0\" \"$@\" 3<&0 4>&1 >/dev/null 2>&1 "
-        + "| perl -e '$|=1; $/=\"\\0\"; while(<STDIN>){chomp; print \"$_\\n\"}'";
+    internal const string BRIDGE = "folder=$(mktemp -d); "
+        + "perl -e '$|=1; while(<STDIN>){chomp; print \"$_\\0\"}' "
+        + "| \"$0\" \"$@\" --user-data-dir=\"$folder\" about:blank 3<&0 4>&1 >/dev/null 2>&1 "
+        + "| perl -e '$|=1; $/=\"\\0\"; while(<STDIN>){chomp; print \"$_\\n\"}'; rm -rf \"$folder\"";
 
     internal const List<string> PROGRAMS = [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",

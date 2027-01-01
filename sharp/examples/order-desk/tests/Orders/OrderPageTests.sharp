@@ -92,6 +92,6 @@ public class OrderPageTests
         const kept = await this.browser.text("#picked");
         await this.browser.close();
 
-        Expect.that([picked, same, kept] == ["1", "yes", "1"]);
+        Expect.that(`${picked} ${same ?? ""} ${kept}` == "1 yes 1");
     }
 }
