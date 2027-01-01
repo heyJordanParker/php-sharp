@@ -1433,7 +1433,7 @@ static zval *sharp_scope_find(zend_generator *waited, zend_string *key, int dept
 }
 
 /* What the nearest `scoped` call up the chain of the generator that runs `execute_data`'s caller holds under `key`,
- * NULL when none does. A caller that is no generator, as `DbSet.add`, reads what the generator that called it holds. */
+ * NULL when none does. A caller that is no generator, as `Database.inTransaction`, reads what the generator that called it holds. */
 zval *sharp_scope_value(zend_execute_data *execute_data, zend_string *key)
 {
 	zend_execute_data *caller = execute_data->prev_execute_data;

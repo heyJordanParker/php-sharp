@@ -1,5 +1,5 @@
 --TEST--
-A [ComputedColumnSql] property's column is computed by the database: a save never writes it, and reads it back after an insert and an update. A migration writes the column, and a later one adds another beside it, on each database
+A [ComputedColumnSql] property's column is computed by the database: an insert and an update never write it, and each reads it back. A migration writes the column, and a later one adds another beside it, on each database
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -31,20 +31,6 @@ $root = container_project('computed-column', [
             public late int id { get; private set; }
         }
         SHARP,
-    'app/Data/Shop.sharp' => <<<'SHARP'
-        namespace App.Data;
-
-        import Sharp.Data.Database;
-        import Sharp.Data.DbContext;
-        import Sharp.Data.DbSet;
-
-        public class Shop : DbContext
-        {
-            public Shop(Database database) : super(database) {}
-
-            public DbSet<Sale> sales => this.set<Sale>();
-        }
-        SHARP,
     'app/Data/Queries.sharp' => <<<'SHARP'
         namespace App.Data;
 
@@ -57,19 +43,17 @@ $root = container_project('computed-column', [
 
             public async void run()
             {
-                const data = new Shop(this.database);
-                const sale = new Sale();
-                sale.amount = 100;
-                sale.fee = 3;
-                data.sales.add(sale);
-                await data.saveChanges();
+                const made = new Sale();
+                made.amount = 100;
+                made.fee = 3;
+                const sale = await this.database.insert(made).returningOne();
                 this.console.writeLine(`added ${sale.net}`);
 
                 sale.fee = 10;
-                await data.saveChanges();
-                this.console.writeLine(`changed ${sale.net}, ${await data.saveChanges()} written again`);
+                const changed = await this.database.updateRow(sale).returning();
+                this.console.writeLine(`changed ${changed[0].net}`);
 
-                const read = await new Shop(this.database).sales.filter(row => row.net == 90).first();
+                const read = await this.database.from<Sale>().filter(row => row.net == 90).first();
                 this.console.writeLine(`read ${read.net}`);
             }
         }
@@ -162,6 +146,6 @@ remove_project($root);
 ?>
 --EXPECT--
 added 97
-changed 90, 0 written again
+changed 90
 read 90
 after the second migration: 190 210

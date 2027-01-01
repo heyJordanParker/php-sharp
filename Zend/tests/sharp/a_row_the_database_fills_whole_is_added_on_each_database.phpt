@@ -1,5 +1,5 @@
 --TEST--
-A row with no column to set, since the database fills each, is added and its key read back, alone and with others in one save, on each database
+A row with no column to set, since the database fills each, is added and its key read back, alone and with others in one insert, on each database
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -41,22 +41,6 @@ $root = container_project('default-values', [
             public late int id { get; private set; }
         }
         SHARP,
-    'app/Data/Shop.sharp' => <<<'SHARP'
-        namespace App.Data;
-
-        import Sharp.Data.Database;
-        import Sharp.Data.DbContext;
-        import Sharp.Data.DbSet;
-
-        public class Shop : DbContext
-        {
-            public Shop(Database database) : super(database) {}
-
-            public DbSet<Stamp> stamps => this.set<Stamp>();
-
-            public DbSet<Mark> marks => this.set<Mark>();
-        }
-        SHARP,
     'app/Data/Queries.sharp' => <<<'SHARP'
         namespace App.Data;
 
@@ -69,20 +53,12 @@ $root = container_project('default-values', [
 
             public async void run()
             {
-                const data = new Shop(this.database);
-                const alone = new Stamp();
-                data.stamps.add(alone);
-                await data.saveChanges();
+                const alone = await this.database.insert(new Stamp()).returningOne();
                 this.console.writeLine(`alone ${alone.id}`);
 
-                const first = new Stamp();
-                const second = new Stamp();
-                const marked = new Mark();
-                data.stamps.add(first);
-                data.stamps.add(second);
-                data.marks.add(marked);
-                this.console.writeLine(`${await data.saveChanges()} saved`);
-                this.console.writeLine(`several ${first.id} ${second.id}`);
+                const several = await this.database.insertAll([new Stamp(), new Stamp()]).returning();
+                const marked = await this.database.insert(new Mark()).returningOne();
+                this.console.writeLine(`several ${several[0].id} ${several[1].id}`);
                 this.console.writeLine(`marked ${marked.id} ${marked.seven}`);
             }
         }
@@ -152,6 +128,5 @@ remove_project($root);
 ?>
 --EXPECT--
 alone 1
-3 saved
 several 2 3
 marked 1 7

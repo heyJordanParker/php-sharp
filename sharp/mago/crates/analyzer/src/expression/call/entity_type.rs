@@ -76,7 +76,7 @@ pub(crate) fn check_field_attributes(context: &mut Context<'_, '_>, class: &Clas
 }
 
 /// Reports what is wrong with the entity class the type argument `value` of a call of a method that `[EntityType]` marks
-/// names, as `DbContext.set<T>()`: a class with no `[Table]`, no key, a key that is not `late`, a `Function` or a
+/// names, as `Database.from<T>()`: a class with no `[Table]`, no key, a key that is not `late`, a `Function` or a
 /// collection with no `[ToJson]`, which no column holds, a struct its columns can't build again, and a `[ForeignKey]`
 /// that is not on a relation to an entity or has not its key's type. Of this class and each entity it reaches, it
 /// reports a `List` of entities that names no relation. A type parameter is the caller's to bound.
@@ -179,7 +179,7 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
                 .as_ref()
                 .map_or_else(|| "int".to_owned(), |metadata| display_sharp_type(context, &metadata.type_union));
             problems.push(format!(
-                "`{entity}.{name}` is the key and isn't `late`. Declare it `public late {written} {name} {{ get; private set; }}`, which `saveChanges` fills."
+                "`{entity}.{name}` is the key and isn't `late`. Declare it `public late {written} {name} {{ get; private set; }}`, which the database fills."
             ));
         }
         _ => {}
@@ -227,14 +227,24 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
             .and_then(|(_, candidate)| candidate.type_metadata.as_ref().map(|metadata| &metadata.type_union));
         if let (Some((column_union, _)), Some(key_union)) = (column_type, key_type) {
             let held = display_sharp_type(context, column_union);
+            let bare_column =
+                if column_union.is_nullable() { column_union.to_non_nullable() } else { column_union.clone() };
             let wanted = display_sharp_type(context, key_union);
-            if held != wanted {
+            if display_sharp_type(context, &bare_column) != wanted {
                 problems.push(format!(
                     "`{entity}.{}` is {} `{held}`, and `{}`'s key is {} `{wanted}`. A foreign key has its key's type.",
                     String::from_utf8_lossy(column),
                     article(&held),
                     short_name(&target.original_name.to_string()),
                     article(&wanted),
+                ));
+            } else if column_union.is_nullable() != union.is_nullable() {
+                let reference = display_sharp_type(context, union);
+                problems.push(format!(
+                    "`{entity}.{}` is {} `{held}`, and `{entity}.{name}` is {} `{reference}`. Write both with `?`, or neither.",
+                    String::from_utf8_lossy(column),
+                    article(&held),
+                    article(&reference),
                 ));
             }
         }
@@ -248,7 +258,7 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
 }
 
 /// What is wrong with the lists of `class` and of every entity its relations and lists reach, since `include` and
-/// `saveChanges` follow them.
+/// query lambdas follow them.
 fn relation_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<String> {
     let codebase = context.codebase;
     let mut reached: Vec<&ClassLikeMetadata> = vec![class];
@@ -323,6 +333,9 @@ fn relation_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Ve
                     "{written} is a `List<{element}>` that names no relation. Declare `[InverseProperty]` where each `{element}` points at one `{entity}`, `[UsingEntity(typeof(…))]` for many to many, or `[ToJson]` to store it in a column."
                 )),
                 [first, second, ..] => problems.push(format!("{written} names `{first}` and `{second}`. Keep one.")),
+                _ if (inverse || through) && !is_loaded_list(property) => problems.push(format!(
+                    "{written} is a loaded relation list. Declare it `late List<{element}> {{ get; }}` (read-only); write rows through `Database.insert` and `Database.delete`."
+                )),
                 _ if inverse => problems.extend(inverse_problem(context, owner, target, property, &written)),
                 _ if through => {
                     let Some(join) = class_argument(codebase, property, USING_ENTITY) else {
@@ -339,6 +352,11 @@ fn relation_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Ve
     }
 
     problems
+}
+
+/// Whether `property` is a list only a query fills: `late`, get-only and with no initial value.
+fn is_loaded_list(property: &PropertyMetadata) -> bool {
+    property.flags.is_late() && property.flags.is_readonly() && !property.flags.has_default()
 }
 
 /// Reports an `[InverseProperty]` of `owner` that names no relation of `target` back to it.
@@ -388,16 +406,6 @@ fn join_problems(
         )];
     }
 
-    let required = codebase
-        .get_method(join.name, word("__construct"))
-        .and_then(|constructor| constructor.parameters.iter().find(|parameter| !parameter.flags.has_default()))
-        .map(|parameter| {
-            let parameter = property_name(&parameter.name.0);
-            format!(
-                "`{through}`'s constructor requires `{parameter}`, and `saveChanges` creates its rows with no arguments. Give it a default."
-            )
-        });
-
     [(owner, &entity), (target, &element)]
         .into_iter()
         .filter_map(|(side, name)| {
@@ -410,7 +418,6 @@ fn join_problems(
                 )
             })
         })
-        .chain(required)
         .collect()
 }
 

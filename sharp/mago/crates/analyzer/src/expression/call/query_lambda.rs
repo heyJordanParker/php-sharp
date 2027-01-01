@@ -6,9 +6,10 @@ use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
+use mago_codex::ttype::get_iterable_value_parameter;
 use mago_codex::ttype::union::TUnion;
+use mago_names::DATABASE;
 use mago_names::DATE;
-use mago_names::DB_SET;
 use mago_names::DECIMAL_CLASS;
 use mago_names::ENTITY_COLUMN;
 use mago_names::ENTITY_FOREIGN_KEY;
@@ -19,6 +20,7 @@ use mago_names::ENTITY_TABLE;
 use mago_names::EXPRESSION;
 use mago_names::INSTANT;
 use mago_names::ResolvedNames;
+use mago_names::TABLE_QUERY;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
@@ -1781,12 +1783,12 @@ pub(crate) fn class_argument<'codebase>(
 /// The `F` of an expected `Expression<F>`: a lambda passed there compiles to SQL, and is checked as an `F`.
 #[must_use]
 pub fn expression_target(expected: &TUnion) -> Option<TUnion> {
-    let named = expected.get_single_named_object()?;
-    if !is_expression(named.name.as_bytes()) {
-        return None;
-    }
-
-    named.type_parameters.as_ref()?.first().cloned()
+    expected.types.iter().find_map(|atomic| match atomic {
+        TAtomic::Object(TObject::Named(named)) if is_expression(named.name.as_bytes()) => {
+            named.type_parameters.as_ref()?.first().cloned()
+        }
+        _ => None,
+    })
 }
 
 /// Whether a class is `Expression`, whose type parameter the compiler reads where it checks each lambda passed there,
@@ -1914,7 +1916,7 @@ pub fn translate_lambda<'arena>(
     }))
 }
 
-/// Reports an `executeUpsert` whose `match` calls name columns no primary key or unique index of the class holds, so the
+/// Reports a `Database.upsert` whose `match` calls name columns no primary key or unique index of the class holds, so the
 /// database couldn't tell which row is there.
 pub fn check_upsert_key<'arena>(
     context: &mut Context<'_, 'arena>,
@@ -1923,16 +1925,17 @@ pub fn check_upsert_key<'arena>(
     selector: &ClassLikeMemberSelector<'arena>,
     arguments: &ArgumentList<'arena>,
 ) {
-    if !matches!(selector, ClassLikeMemberSelector::Identifier(name) if name.value == b"executeUpsert") {
+    if !matches!(selector, ClassLikeMemberSelector::Identifier(name) if name.value == b"upsert") {
         return;
     }
-    let Some(set) = artifacts
+    let codebase = context.codebase;
+    let on_database = artifacts
         .get_expression_type(object)
         .and_then(TUnion::get_single_named_object)
-        .filter(|named| named.name.as_bytes().eq_ignore_ascii_case(DB_SET.as_bytes()))
-    else {
+        .is_some_and(|named| codebase.is_instance_of(named.name, word(DATABASE)));
+    if !on_database {
         return;
-    };
+    }
     let build = arguments.arguments.iter().enumerate().find_map(|(position, argument)| match argument {
         Argument::Positional(positional) if position == 1 => Some(positional.value),
         Argument::Named(named) if named.name.value == b"buildMatch" => Some(named.value),
@@ -1941,13 +1944,12 @@ pub fn check_upsert_key<'arena>(
     let Some(build) = build else {
         return;
     };
-    let codebase = context.codebase;
-    let Some(class) = set
-        .type_parameters
-        .as_deref()
-        .and_then(<[TUnion]>::first)
-        .and_then(TUnion::get_single_named_object)
-        .and_then(|row| codebase.get_class_like(row.name))
+    let Some(class) = arguments
+        .arguments
+        .first()
+        .and_then(|argument| artifacts.get_expression_type(argument.value()))
+        .and_then(|rows| get_iterable_value_parameter(rows.get_single(), codebase))
+        .and_then(|row| row.get_single_named_object().and_then(|named| codebase.get_class_like(named.name)))
     else {
         return;
     };
@@ -1966,7 +1968,7 @@ pub fn check_upsert_key<'arena>(
 /// The properties the `match` calls of the lambda `build` name.
 fn matched(build: &Expression<'_>) -> Result<Vec<String>, String> {
     let shape = || {
-        "`executeUpsert` takes its `match` calls in the lambda itself: write \
+        "`upsert` takes its `match` calls in the lambda itself: write \
          `key => key.match(old => old.<column>, added => added.<column>)`."
             .to_owned()
     };
@@ -2084,7 +2086,7 @@ pub fn check_include_chain<'arena>(
         || !artifacts
             .get_expression_type(object)
             .and_then(TUnion::get_single_named_object)
-            .is_some_and(|named| named.name.as_bytes().eq_ignore_ascii_case(DB_SET.as_bytes()))
+            .is_some_and(|named| named.name.as_bytes().eq_ignore_ascii_case(TABLE_QUERY.as_bytes()))
     {
         return;
     }

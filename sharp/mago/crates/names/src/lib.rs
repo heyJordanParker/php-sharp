@@ -140,7 +140,7 @@ pub const PROTECTED_COOKIE: &str = "Sharp\\Net\\ProtectedCookie";
 /// The library's struct that holds a value in memory and stores it encrypted.
 pub const SECRET: &str = "Sharp\\Security\\Secret";
 
-/// The library attribute that marks a generic method whose type argument is an entity class, as `DbContext.set<T>`.
+/// The library attribute that marks a generic method whose type argument is an entity class, as `Database.from<T>`.
 pub const ENTITY_TYPE: &str = "Sharp\\Internal\\EntityType";
 
 /// The attributes of an entity class and its properties.
@@ -158,7 +158,10 @@ pub const DECIMAL_CLASS: &str = "Sharp\\Decimal";
 pub const EXPRESSION: &str = "Sharp\\Data\\Expression";
 
 /// The library class whose `include` calls chain: a query includes one list.
-pub const DB_SET: &str = "Sharp\\Data\\DbSet";
+pub const TABLE_QUERY: &str = "Sharp\\Data\\TableQuery";
+
+/// The library class whose `upsert` takes the columns that name a row.
+pub const DATABASE: &str = "Sharp\\Data\\Database";
 
 /// The mark of a parameter that takes an event, as `Jobs.enqueue`'s.
 ///

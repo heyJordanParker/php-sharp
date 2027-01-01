@@ -25,24 +25,30 @@ try {
                 public late int id { get; private set; }
             }
             SHARP,
-        'app/Data/NoteData.sharp' => <<<'SHARP'
+        'app/Data/NoteModel.sharp' => <<<'SHARP'
             namespace App.Data;
 
-            import Sharp.Data.Database;
-            import Sharp.Data.DbContext;
-            import Sharp.Data.DbSet;
+            import Sharp.Data.DbModel;
             import Sharp.Data.ModelBuilder;
 
-            public class NoteData : DbContext
+            public class NoteModel : DbModel
             {
-                public NoteData(Database database) : super(database) {}
-
-                public DbSet<Note> notes => this.set<Note>();
-
-                protected override void onModelCreating(ModelBuilder model)
+                public void onModelCreating(ModelBuilder model)
                 {
                     model.entity<Note>().hasQueryFilter(new InvalidOperationException("numbered"), note => note.id > 0);
                 }
+            }
+            SHARP,
+        'app/Data/Notes.sharp' => <<<'SHARP'
+            namespace App.Data;
+
+            import Sharp.Data.Database;
+
+            public class Notes
+            {
+                public Notes(private Database database) {}
+
+                public async int count() => await this.database.from<Note>().count();
             }
             SHARP,
     ] + install_library('vendor'));
