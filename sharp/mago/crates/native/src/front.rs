@@ -6376,6 +6376,11 @@ impl<'program, 'check> Front<'program, 'check> {
             self.expression(body, value)
         };
 
+        // `Commands` records its handler through a native of the same name, which `command_native` compiles.
+        if body.this.as_ref().is_some_and(|(_, instance)| instance.class == commands::COMMANDS) {
+            return Ok(None);
+        }
+
         Ok(Some(match (name, written.as_slice()) {
             (b"endpoint", [handler, argument]) => {
                 // The request runs the route once `main` returns, so the program declares what runs it.
