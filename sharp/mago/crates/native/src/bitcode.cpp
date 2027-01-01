@@ -249,6 +249,13 @@ ModulePassManager takeMemoryIn(Module &module) {
   for (StringRef name : {Allocate, Free})
     if (Function *function = module.getFunction(name))
       function->addFnAttr(Attribute::AlwaysInline);
+  // The lists of free memory are ones that the code around a call reaches from here on, and not the runtime alone.
+  for (Function &function : module) {
+    MemoryEffects effects = function.getMemoryEffects();
+    if (!function.isIntrinsic())
+      function.setMemoryEffects(effects.getWithModRef(IRMemLocation::Other, effects.getModRef(IRMemLocation::Other) |
+                                                                               effects.getModRef(IRMemLocation::InaccessibleMem)));
+  }
   ModulePassManager passes;
   passes.addPass(AlwaysInlinerPass(/*InsertLifetimeIntrinsics=*/false));
   FunctionPassManager cleans;
