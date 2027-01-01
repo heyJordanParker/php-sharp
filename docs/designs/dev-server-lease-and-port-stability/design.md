@@ -18,8 +18,8 @@ Every PHP# project always serves on its exact deterministic `http://<slug>.local
 Make port drift, stale lockfiles, and dev zombies categorically impossible with zero background daemon.
 
 ## Current state
-- `sharp/mago/src/config/server.rs:84` defaults every dev project to `127.0.0.1:8080`.
-- `sharp/mago/src/commands/watch.rs` uses `ForegroundProcess` (leader-only kill, no parent-death binding, child re-binds TCP per reload).
+- The `sharp` CLI server config (`src/config/server.rs`) defaults every dev project to `127.0.0.1:8080`.
+- The `sharp watch` command (`src/commands/watch.rs`) uses `ForegroundProcess` (leader-only kill, no parent-death binding, child re-binds TCP per reload).
 - `sharp/runtime/server/src/lib.rs` drains before closing the listener and has no `DevLease` or `SHARP_LISTEN_FD`.
 
 ## Root cause
@@ -78,12 +78,12 @@ Refusal checks: `BINDING` refuses external `EADDRINUSE` naming the occupying PID
 
 Five Architect questions:
 1. Precedent: `tmux` / `postmaster` (`flock` + Unix control socket) + `systemd` fd inheritance + RFC 6761 `*.localhost`.
-2. Whole-system precedent: holds across `sharp/runtime` and `sharp/mago`.
+2. Whole-system precedent: holds across `sharp/runtime` and the `sharp` CLI.
 3. First principles: kernel fds (`flock`, sockets) auto-release on `SIGKILL`; disk lockfiles do not.
 4. Today's architecture: builds on `docs/designs/native-server-and-child-lifecycle/design.md`.
 5. One simple call: `sharp run` and `sharp watch` take zero new flags.
 
-Files changed: `sharp/runtime/src/lib.rs`, `sharp/runtime/server/src/lib.rs`, `sharp/mago/src/commands/watch.rs`, `sharp/mago/src/config/server.rs`.
+Files changed: `sharp/runtime/src/lib.rs`, `sharp/runtime/server/src/lib.rs`, and the `sharp` CLI `watch.rs` command and `config/server.rs` (moving under `engine/` with `docs/designs/repo-organization/design.md` and `docs/designs/remove-mago/design.md`).
 Decisions added/replaced: none.
 
 ### Breadboard
@@ -131,4 +131,5 @@ none.
 - All `dev_lease`, `sharp watch` socket-handoff, deterministic `*.localhost:<port>`, and `SIGKILL`/`SIGSTOP` tests pass on macOS and Linux.
 
 ## Revisions
+- rev 2: Removed legacy CLI folder naming to align with `docs/designs/remove-mago/design.md` and `docs/designs/repo-organization/design.md`.
 - rev 1: Initial design following approved Shape A + RFC 6761 `*.localhost` proposal.
