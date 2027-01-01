@@ -794,6 +794,13 @@ impl Tables {
         {
             return self.nullable_object_taken(taken, told);
         }
+        match found {
+            Concrete::Function(..) => return self.function_taken(found, false, told),
+            Concrete::Nullable(taken) if matches!(**taken, Concrete::Function(..)) => {
+                return self.function_taken(taken, true, told);
+            }
+            _ => (),
+        }
         if !is_built_in(found) {
             return self.objects_taken(found, told);
         }
@@ -831,6 +838,33 @@ impl Tables {
         ];
 
         Some(self.written("nullable", 1, vec![Type::Mixed], Type::Object, body))
+    }
+
+    /// As [`Tables::collection_taken`], for a function, which is a lambda of the program of PHP# of that type, or null
+    /// where `nullable` takes it. A closure of plain PHP is none, and throws the `TypeError`.
+    fn function_taken(&self, taken: &Concrete, nullable: bool, told: &[u8]) -> Option<mir::FunctionId> {
+        let written = type_text(&self.templates, &self.interfaces, taken)?;
+        let value = || Box::new(mir::Expression::Local(mir::Local(0)));
+        let kind = taken.kind();
+        let mut body = Vec::new();
+        if nullable {
+            body.push(mir::Statement::If {
+                condition: mir::Expression::IsNull(value()),
+                then: vec![mir::Statement::Return(Some(mir::Expression::Null(kind)))],
+                otherwise: Vec::new(),
+            });
+        }
+        let asked = vec![*value(), mir::Expression::Text(written)];
+        body.push(mir::Statement::If {
+            condition: mir::Expression::Runtime("sharp_function_is", Type::Bool, asked),
+            then: vec![mir::Statement::Return(Some(mir::Expression::Unboxed(Type::Object, value())))],
+            otherwise: Vec::new(),
+        });
+        // No value passes the mask of no type, so this throws.
+        body.push(mir::Statement::Evaluate(mir::Expression::Checked(0, value(), told.to_vec(), Vec::new())));
+        body.push(mir::Statement::Return(Some(mir::Expression::Null(kind))));
+
+        Some(self.written("function", 1, vec![Type::Mixed], kind, body))
     }
 
     /// As [`Tables::collection_taken`], for a `List` of objects, each of which is checked to be of its class.
