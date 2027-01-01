@@ -9,9 +9,11 @@ use crate::llvm::borrow::changed_by;
 use crate::mir::Binary;
 use crate::mir::Expression;
 use crate::mir::Function;
+use crate::mir::FunctionId;
 use crate::mir::Local;
 use crate::mir::Program;
 use crate::mir::Type;
+use crate::splice::Asks;
 use crate::splice::Library;
 use crate::take::is_plain;
 use crate::take::stripped;
@@ -65,6 +67,13 @@ impl Views<'_> {
                     *expression = Expression::Conditional(Box::new(condition), Box::new(view), Box::new(called));
                 }
             }
+            Expression::Call(called, arguments) => {
+                if let Some(asks) = self.library.asks(called.0)
+                    && let Some(asked) = self.asked(asks, *called, arguments)
+                {
+                    *expression = asked;
+                }
+            }
             Expression::Binary(Binary::Equal | Binary::NotEqual, Type::Text, one, other) => {
                 let is_view = |value: &Expression| view_of(value).is_some();
                 let is_first = is_view(one) && is_plain(other);
@@ -76,6 +85,56 @@ impl Views<'_> {
         }
     }
 
+    /// What the call asks a text about a literal or about a part of a text, with no text made of it.
+    fn asked(&self, asks: Asks, called: FunctionId, arguments: &[Expression]) -> Option<Expression> {
+        let [text, other, unread @ ..] = arguments else {
+            return None;
+        };
+        if !unread.iter().all(|value| matches!(value, Expression::Bool(_))) {
+            return None;
+        }
+        if matches!(other, Expression::Text(_)) {
+            return Some(Expression::Runtime(asks.whole, Type::Bool, vec![text.clone(), other.clone()]));
+        }
+        let (condition, part, whole) = view_of(other)?;
+        let Expression::Runtime(_, _, taken) = part else {
+            return None;
+        };
+        if !self.is_read(text) {
+            return None;
+        }
+        let of_part = std::iter::once(text).chain(taken).cloned().collect();
+        let of_whole = [text, whole].into_iter().chain(unread).cloned().collect();
+
+        Some(Expression::Conditional(
+            Box::new(condition.clone()),
+            Box::new(Expression::Runtime(asks.part, Type::Bool, of_part)),
+            Box::new(Expression::Call(called, of_whole)),
+        ))
+    }
+
+    /// Whether working the value out only reads, so it gives the same when it is done twice.
+    fn is_read(&self, value: &Expression) -> bool {
+        match value {
+            Expression::Local(_) | Expression::Int(_) | Expression::Text(_) | Expression::Null(_) => true,
+            Expression::At(_, value)
+            | Expression::Some(value)
+            | Expression::Field(value, ..)
+            | Expression::Part(value, _)
+            | Expression::Count(value)
+            | Expression::TextLength(value)
+            | Expression::Small(_, value)
+            | Expression::Whole(_, value) => self.is_read(value),
+            Expression::Index(one, other, _) | Expression::Binary(_, Type::Int, one, other) => {
+                self.is_read(one) && self.is_read(other)
+            }
+            Expression::Call(called, arguments) => {
+                self.library.is_length(called.0) && arguments.iter().all(|read| self.is_read(read))
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the range stands in the text, whose characters are a byte each, and the bytes there. The arguments of the
     /// call give the same after this.
     fn view(&mut self, arguments: &mut [Expression]) -> Option<(Expression, Expression)> {
@@ -83,14 +142,15 @@ impl Views<'_> {
             return None;
         };
         let text = stripped(of);
-        let Expression::Local(local) = text else {
-            return None;
-        };
-        let mut writes = false;
-        for argument in [&*from, &*to] {
-            each(argument, &mut |node| changed_by(node, &mut |changed| writes |= changed == local));
-        }
-        if writes {
+        if let Expression::Local(local) = text {
+            let mut writes = false;
+            for argument in [&*from, &*to] {
+                each(argument, &mut |node| changed_by(node, &mut |changed| writes |= changed == local));
+            }
+            if writes {
+                return None;
+            }
+        } else if ![&text, &*from, &*to].iter().all(|read| self.is_read(read)) {
             return None;
         }
         let mut to = to;

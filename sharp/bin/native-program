@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -8795,6 +8795,117 @@ true false 6
 OUTPUT
 echo "Structs made with an initializer are values like others"
 }
+
+texts_asked_in_place() {
+# What a text says of a literal and of a part of another text, which a field, a list or a local holds
+cd "$project"
+"$sharp" new console texts-asked-in-place-app
+cd texts-asked-in-place-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.ArgumentOutOfRangeException;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string grown(Word word)
+    {
+        word.text += "!";
+
+        return word.text;
+    }
+
+    public ExitCode main()
+    {
+        const texts = ["", "a", "ab", "abc", "abcabcab", "xxabcd", "é", "aébc", "0123456789abcdefabc", "abababababababababababababababababac"];
+        for (const text of texts) {
+            List<string> found = [];
+            for (const other of texts) {
+                found.add(`${text.contains(other) ? 1 : 0}${text.startsWith(other) ? 1 : 0}${text.endsWith(other) ? 1 : 0}`);
+            }
+            const asked = [
+                text.contains("ab"), text.startsWith("ab"), text.endsWith("ab"), text.startsWith(""), text.endsWith("bc"),
+                text.startsWith("é"), text.contains("abac"), text.endsWith("0123456789abcdefabc"),
+            ];
+            this.console.writeLine(`${found.join(" ")} ${asked.map(held => held ? "y" : "n").join("")}`);
+        }
+        List<Word> words = texts.slice(2, 10).map(text => new Word(text));
+        for (let i = 0; i < words.count(); i++) {
+            List<string> shown = [];
+            for (let j = 0; j < words.count(); j++) {
+                const isIn = words[i].text.contains(words[j].text.substring(0, 1));
+                const ends = words[i].text.endsWith(words[j].text.substring(words[j].text.length() - 1, words[j].text.length()));
+                const same = words[i].text.substring(0, 1) == words[j].text.substring(0, 1);
+                shown.add(`${isIn ? 1 : 0}${ends ? 1 : 0}${same ? 1 : 0}${words[i].starts(1, words[j].text) ? 1 : 0}`);
+            }
+            this.console.writeLine(`${shown.join(" ")} ${words[i].cut(1)}`);
+        }
+        const word = new Word("grow");
+        this.console.writeLine(`${word.text.substring(0, 2)}${this.grown(word)}${word.text.substring(3, 5)}${this.grown(word)}`);
+        this.console.writeLine(`${this.grown(word).contains(word.text.substring(5, 7))} ${word.text.startsWith(word.text.substring(0, 7))}`);
+        try {
+            this.console.writeLine(`${texts[3].contains(texts[2].substring(1, 9))}`);
+        } catch (ArgumentOutOfRangeException failure) {
+            this.console.writeLine("no such part");
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Word.sharp <<'SHARP'
+namespace App;
+
+internal class Word
+{
+    internal string text { get; set; }
+
+    internal Word(string text)
+    {
+        this.text = text;
+    }
+
+    internal bool starts(int count, string of) => of.startsWith(this.text.substring(0, count));
+
+    internal string cut(int from) => this.text.substring(from, this.text.length()) + "|" + this.text.substring(0, from);
+}
+SHARP
+"$sharp" debug native "$project/texts-asked-in-place" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/texts-asked-in-place" > texts-asked-in-place.out
+diff - texts-asked-in-place.out <<'OUTPUT'
+111 000 000 000 000 000 000 000 000 000 nnnynnnn
+111 111 000 000 000 000 000 000 000 000 nnnynnnn
+111 110 111 000 000 000 000 000 000 000 yyyynnnn
+111 110 110 111 000 000 000 000 000 000 yynyynnn
+111 110 111 110 111 000 000 000 000 000 yyyynnnn
+111 100 100 100 000 111 000 000 000 000 ynnynnnn
+111 000 000 000 000 000 111 000 000 000 nnnynynn
+111 110 000 000 000 000 100 111 000 000 nnnyynnn
+111 100 100 101 000 000 000 000 111 000 ynnyynny
+111 110 110 000 000 000 000 000 000 111 yynynnyn
+1111 1011 1111 0000 0000 1011 0000 1011 b|a
+1011 1111 1011 0000 0000 1111 0100 1111 bc|a
+1111 1011 1111 0000 0000 1011 0000 1011 bcabcab|a
+1000 1000 1000 1111 0000 1000 0000 1000 xabcd|x
+0000 0000 0000 0000 1111 0000 0000 0000 |é
+1011 1111 1011 0000 1000 1111 0100 1111 ébc|a
+1000 1100 1000 0000 0000 1100 1111 1100 123456789abcdefabc|0
+1011 1111 1011 0000 0000 1111 0100 1111 bababababababababababababababababac|a
+grgrow!w!grow!!
+true true
+no such part
+OUTPUT
+echo "Texts answer about parts of each other"
+}
+
+
+
 
 cut_texts() {
 # Loops over the letters of texts, and what hashes, files and the clock give, in a native build.

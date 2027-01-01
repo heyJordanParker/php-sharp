@@ -427,7 +427,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 Some([start.into(), length.into()])
             }
             Expression::Runtime("sharp_text_part", _, taken) if let [text, start, end] = taken.as_slice() => {
-                if !matches!(text, Expression::Local(_)) || !self.is_at_hand(text) {
+                if !self.is_at_hand(text) {
                     return Ok(None);
                 }
                 let measured = self.measured(text)?;
@@ -501,7 +501,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<Option<IntValue<'context>>, Failure> {
         // Reading bytes in place does nothing else, so it can come after the other text is worked out.
         let is_literal = |text: &Expression| matches!(bare(text), Expression::Text(_));
-        let is_part = |text: &Expression| matches!(bare(text), Expression::Runtime("sharp_text_part", _, taken) if matches!(taken[0], Expression::Local(_)) && self.is_at_hand(&taken[0]));
+        let is_part = |text: &Expression| matches!(bare(text), Expression::Runtime("sharp_text_part", _, taken) if self.is_at_hand(&taken[0]));
         let (read, text) = match (is_literal(one) || is_part(one), is_literal(other) || is_part(other)) {
             (true, true) => {
                 let [Some([one, first]), Some([other, second])] = [self.in_place(one)?, self.in_place(other)?] else {
@@ -549,6 +549,40 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.let_go(value, lent)?;
 
         Ok(Some(equal))
+    }
+
+    /// Whether the text starts, or ends, with the bytes, of which there is one or more.
+    pub(super) fn has_at_its_end(
+        &mut self,
+        text: &'body Expression,
+        bytes: &'body [u8],
+        is_start: bool,
+    ) -> Result<IntValue<'context>, Failure> {
+        let (value, lent) = if self.is_at_hand(text) { self.glance(text)? } else { self.lend(text)? };
+        let [start, held] = self.text_words(value.into_pointer_value())?.map(BasicValueEnum::into_int_value);
+        let (other, length) = self.constant_bytes(bytes);
+        let has_as_many = self.builder.build_int_compare(IntPredicate::UGE, held, length, "")?;
+        let before = self.current()?;
+        let (reads, after) = (self.block("reads"), self.block("after"));
+        self.builder.build_conditional_branch(has_as_many, reads, after)?;
+        self.builder.position_at_end(reads);
+        let first = if is_start {
+            start
+        } else {
+            let end = self.builder.build_int_add(start, held, "")?;
+
+            self.builder.build_int_sub(end, length, "")?
+        };
+        let first = self.builder.build_int_to_ptr(first, self.context.ptr_type(AddressSpace::default()), "")?;
+        let same = self.same_bytes([first.into(), other.into()], [length.into(), length.into()])?;
+        let last = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let has = self.builder.build_phi(self.context.bool_type(), "")?;
+        has.add_incoming(&[(&self.context.bool_type().const_zero(), before), (&same, last)]);
+        self.let_go(value, lent)?;
+
+        Ok(has.as_basic_value().into_int_value())
     }
 
     /// Whether as many bytes stand at both places, and are the same.
@@ -673,11 +707,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 values.push(Value::Bytes(self.character_bytes(number)?));
                 continue;
             }
-            if let Some((condition, part, called)) = views::view_of(leaf) {
+            // Code that runs for a later part can write the field or the element that holds the text.
+            let stays = |text: &Expression| matches!(text, Expression::Local(_)) || glances && self.is_at_hand(text);
+            let is_read = |part: &Expression| match bare(part) {
+                Expression::Runtime("sharp_text_part", _, taken) => stays(&taken[0]),
+                _ => true,
+            };
+            if let Some((condition, part, called)) = views::view_of(leaf)
+                && is_read(part)
+            {
                 values.push(Value::Bytes(self.view(condition, part, called)?));
                 continue;
             }
-            if let Some([start, length]) = self.in_place(leaf)? {
+            if is_read(leaf)
+                && let Some([start, length]) = self.in_place(leaf)?
+            {
                 let word = match bare(leaf) {
                     Expression::Text(bytes) => integer.const_int(layouts::text_word(bytes), false),
                     _ => self.part_word(length.into_int_value(), 0)?,

@@ -4378,6 +4378,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             {
                 self.characters(text)?.into()
             }
+            Expression::Runtime(symbol @ ("sharp_str_starts_with" | "sharp_str_ends_with"), _, taken)
+                if let [text, Expression::Text(bytes)] = taken.as_slice()
+                    && !bytes.is_empty() =>
+            {
+                self.has_at_its_end(text, bytes, *symbol == "sharp_str_starts_with")?.into()
+            }
             Expression::Runtime(symbol, returns, arguments) if symbol.starts_with(compact::COMPACT) => {
                 self.of_numbers(symbol, *returns, arguments)?
             }

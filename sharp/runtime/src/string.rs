@@ -571,19 +571,55 @@ pub(crate) fn places<'text>(needle: &'text [u8], text: &'text [u8]) -> impl Iter
     })
 }
 
-/// Where the needle of one byte or more first starts in a text of few.
-#[inline(always)]
+/// Where the needle of one byte or more first starts in a text of few: at one of the places its first and its last byte
+/// are as far apart as in the needle, which eight places are asked for at once.
+#[expect(clippy::little_endian_bytes, reason = "the first byte is in the lowest bits")]
 fn find_near(text: &[u8], needle: &[u8]) -> Option<usize> {
+    const LOW: u64 = 0x0101_0101_0101_0101;
     let starts = (text.len() + 1).checked_sub(needle.len())?;
-    let mut at = find_byte(text, 0, needle[0]);
+    let (&first, &last) = (needle.first()?, needle.last()?);
+    let (first, last) = (LOW * u64::from(first), LOW * u64::from(last));
+    let end = last_eight(text);
+    // The eight bytes from a place in the text on, the first one the lowest, and zeros for those after its end.
+    let from = |at: usize| match text.get(at..at + 8).and_then(|eight| eight.try_into().ok()) {
+        Some(eight) => u64::from_le_bytes(eight),
+        None => end.checked_shr(8 * (at + 8 - text.len()) as u32).unwrap_or(0),
+    };
+    let mut at = 0;
     while at < starts {
-        if are_same(&text[at..at + needle.len()], needle) {
-            return Some(at);
+        let differs = (from(at) ^ first) | (from(at + needle.len() - 1) ^ last);
+        let mut found = differs.wrapping_sub(LOW) & !differs & (LOW << 7);
+        if starts - at < 8 {
+            found &= (1 << (8 * (starts - at))) - 1;
         }
-        at = find_byte(text, at + 1, needle[0]);
+        while found != 0 {
+            let place = at + found.trailing_zeros() as usize / 8;
+            if are_same(&text[place..place + needle.len()], needle) {
+                return Some(place);
+            }
+            found &= found - 1;
+        }
+        at += 8;
     }
 
     None
+}
+
+/// The last eight bytes, the last one the highest, in which zeros stand for those a shorter text lacks.
+#[inline(always)]
+#[expect(clippy::little_endian_bytes, reason = "the first byte is in the lowest bits")]
+fn last_eight(text: &[u8]) -> u64 {
+    if let Some(eight) = text.last_chunk::<8>() {
+        return u64::from_le_bytes(*eight);
+    }
+    if let (Some(first), Some(last)) = (text.first_chunk::<4>(), text.last_chunk::<4>()) {
+        let [first, last] = [first, last].map(|bytes| u64::from(u32::from_le_bytes(*bytes)));
+
+        return (first << (8 * (8 - text.len()))) | (last << 32);
+    }
+    let byte = |back: usize| text.len().checked_sub(back).map_or(0, |at| u64::from(text[at]));
+
+    (byte(1) << 56) | (byte(2) << 48) | (byte(3) << 40)
 }
 
 /// [`str_replace`], which adds to `count` each text it gave way.

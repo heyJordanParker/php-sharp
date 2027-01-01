@@ -1700,6 +1700,22 @@ pub extern "C" fn sharp_text_has_range(text: ManuallyDrop<Text>, from: i64, to: 
     0 <= from && from <= to && to as u64 <= text.len() as u64 && text.has_one_byte_each()
 }
 
+/// Asks about the bytes of `of` from `start` to `end`, which it has, what the function asks about a whole text.
+macro_rules! of_part {
+    ($($symbol:ident $asks:path,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(text: ManuallyDrop<Text>, of: ManuallyDrop<Text>, start: i64, end: i64) -> bool {
+            $asks(&text, &of[start as usize..end as usize])
+        }
+    )* };
+}
+
+of_part! {
+    sharp_text_contains_part crate::string::str_contains,
+    sharp_text_starts_with_part crate::string::str_starts_with,
+    sharp_text_ends_with_part crate::string::str_ends_with,
+}
+
 /// Has `put` stand in the text in the place of its bytes between `from` and `to`, which it has.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_splice(text: &mut Text, from: i64, to: i64, put: ManuallyDrop<Text>) {

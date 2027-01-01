@@ -11,6 +11,7 @@ use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
+use crate::take::bare;
 use crate::take::is_plain;
 use crate::take::stripped;
 
@@ -26,10 +27,37 @@ pub(crate) fn splice(program: &mut Program) {
     }
 }
 
-/// Which functions are the library's `substring` and `length`.
+/// Which functions are the library's `substring` and `length`, and which ask one text about another.
 pub(crate) struct Library {
     part: Vec<bool>,
     length: Vec<bool>,
+    asks: Vec<Option<Asks>>,
+}
+
+/// The runtime's function that asks one text about another, and the one that asks it about a part of another.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Asks {
+    pub(crate) whole: &'static str,
+    pub(crate) part: &'static str,
+}
+
+const ASKS: [Asks; 3] = [
+    Asks { whole: "sharp_str_contains", part: "sharp_text_contains_part" },
+    Asks { whole: "sharp_str_starts_with", part: "sharp_text_starts_with_part" },
+    Asks { whole: "sharp_str_ends_with", part: "sharp_text_ends_with_part" },
+];
+
+/// What the function asks its first text about its second, if it does no more.
+fn asked(function: &Function) -> Option<Asks> {
+    let [Statement::Return(Some(value))] = function.body.as_slice() else {
+        return None;
+    };
+    let Expression::Runtime(symbol, Type::Bool, taken) = bare(value) else {
+        return None;
+    };
+    let is_given = taken.iter().map(bare).eq([&Expression::Local(Local(0)), &Expression::Local(Local(1))]);
+
+    ASKS.into_iter().find(|asks| is_given && asks.whole == *symbol)
 }
 
 fn statements(body: &mut [Statement], library: &Library, locals: &mut Vec<Type>) {
@@ -139,7 +167,11 @@ impl Library {
             program.functions.iter().map(ends).collect()
         };
 
-        Self { part: named(b"StringMembers::substring"), length: named(b"StringMembers::length") }
+        Self {
+            part: named(b"StringMembers::substring"),
+            length: named(b"StringMembers::length"),
+            asks: program.functions.iter().map(asked).collect(),
+        }
     }
 
     /// Whether the program takes a part of a text anywhere.
@@ -149,6 +181,16 @@ impl Library {
 
     pub(crate) fn is_part(&self, function: usize) -> bool {
         self.part[function]
+    }
+
+    /// What the function asks one text about another.
+    pub(crate) fn asks(&self, function: usize) -> Option<Asks> {
+        self.asks[function]
+    }
+
+    /// Whether the function gives how many characters a text has.
+    pub(crate) fn is_length(&self, function: usize) -> bool {
+        self.length[function]
     }
 
     /// From where to where the expression takes characters of the text, to its end where the second is none.
