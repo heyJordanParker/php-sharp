@@ -506,6 +506,8 @@ const STRING: u64 = 16;
 const ARRAY: u64 = 32;
 const OBJECT: u64 = 64;
 const STRICT: u64 = 128;
+/// What `mixed` takes.
+const ANY: u64 = NULL | BOOL | INT | FLOAT | STRING | ARRAY | OBJECT;
 /// An object of `stdClass`, where `OBJECT` takes one of any class.
 const STD_CLASS: u64 = 256;
 
@@ -649,7 +651,6 @@ fn holds(word: u64, tag: u64, tables: &[*const c_void]) -> bool {
 ///
 /// The mask of a type as PHP's stubs write it.
 pub(crate) fn mask(written: &str) -> u64 {
-    const ANY: u64 = NULL | BOOL | INT | FLOAT | STRING | ARRAY | OBJECT;
     if let Some(rest) = written.strip_prefix('?') {
         return NULL | mask(rest);
     }
@@ -672,13 +673,13 @@ pub(crate) fn mask(written: &str) -> u64 {
 /// Whether one of PHP's own functions reads a null as the zero of a scalar it takes, which a user's function doesn't.
 /// PHP deprecates it.
 pub(crate) fn reads_null(mask: u64) -> bool {
-    mask != self::mask("mixed") && mask & NULL == 0 && mask & (STRING | INT | FLOAT | BOOL) != 0
+    mask != ANY && mask & NULL == 0 && mask & (STRING | INT | FLOAT | BOOL) != 0
 }
 
 /// The value as a parameter of one of PHP's own functions takes it, or the value back where PHP throws a `TypeError`.
 pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     // A value of any type, a resource among them.
-    if mask == self::mask("mixed") {
+    if mask == ANY {
         return Ok(value);
     }
     if matches!(value, Mixed::Null) && reads_null(mask) {
