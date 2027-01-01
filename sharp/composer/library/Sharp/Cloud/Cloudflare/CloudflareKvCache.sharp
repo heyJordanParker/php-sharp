@@ -1,0 +1,98 @@
+namespace Sharp.Cloud.Cloudflare;
+
+import Sharp.Async;
+import Sharp.Data.Cache;
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.Url;
+import Sharp.Security.Secret;
+import Sharp.Time.Duration;
+
+/// A `Cache` in one Workers KV namespace, over Cloudflare's REST API.
+public effect class CloudflareKvCache : Cache
+{
+    private CloudflareApi api;
+    private string values;
+
+    public CloudflareKvCache(Http http, string accountId, string namespaceId, Secret<string> apiToken)
+    {
+        this.api = new CloudflareApi(http, apiToken);
+        this.values = `/accounts/${Url.encode(accountId)}/storage/kv/namespaces/${Url.encode(namespaceId)}/values/`;
+    }
+
+    public override async Bytes? get(string key)
+    {
+        const response =
+            await this.api.send(HttpMethod.Get, this.values + Url.encode(CloudflareKvCache.checked("get", key)));
+        if (response.status == 404) {
+            return null;
+        }
+        if (!response.successful) {
+            throw new IOException(`CloudflareKvCache.get: ${CloudflareApi.refusal(response).message}`);
+        }
+
+        return response.body;
+    }
+
+    public override async void set(string key, Bytes value, Duration? expiresAfter = null, List<string> tags = [])
+    {
+        if (tags.isNotEmpty()) {
+            throw new ArgumentException("CloudflareKvCache.set: Workers KV keeps no tags, so it takes none");
+        }
+        const query = expiresAfter is Duration after ? `?expiration_ttl=${after.seconds}` : "";
+        const response =
+            await this.api.send(
+                HttpMethod.Put,
+                this.values + Url.encode(CloudflareKvCache.checked("set", key)) + query,
+                value,
+                "application/octet-stream",
+            );
+        CloudflareKvCache.succeeded("set", response);
+    }
+
+    public override async void remove(string key)
+    {
+        CloudflareKvCache.succeeded(
+            "remove",
+            await this.api.send(HttpMethod.Delete, this.values + Url.encode(CloudflareKvCache.checked("remove", key))),
+        );
+    }
+
+    public override async int increment(string key, int by = 1, Duration? expiresAfter = null)
+    {
+        throw new InvalidOperationException(
+            "CloudflareKvCache.increment: Workers KV has no atomic increment, so a count kept in it would lose hits",
+        );
+    }
+
+    public override async void removeByTag(string tag)
+    {
+        throw new InvalidOperationException("CloudflareKvCache.removeByTag: Workers KV keeps no tags");
+    }
+
+    public override async Bytes getOrCreate(
+        string key,
+        Function<Async<Bytes>()> create,
+        Duration? expiresAfter = null,
+        List<string> tags = [],
+    ) {
+        if (await this.get(key) is Bytes value) {
+            return value;
+        }
+        const created = await create();
+        await this.set(key, created, expiresAfter, tags);
+
+        return created;
+    }
+
+    private static string checked(string member, string key) =>
+        key != "" ? key : throw new ArgumentException(`CloudflareKvCache.${member}: the key is empty`);
+
+    private static void succeeded(string member, HttpResponse response)
+    {
+        if (CloudflareApi.result(response).ok() == null) {
+            throw new IOException(`CloudflareKvCache.${member}: ${CloudflareApi.refusal(response).message}`);
+        }
+    }
+}

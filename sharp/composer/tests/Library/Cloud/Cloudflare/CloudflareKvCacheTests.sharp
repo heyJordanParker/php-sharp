@@ -1,0 +1,170 @@
+namespace Sharp.Tests.Cloud.Cloudflare;
+
+import Sharp.Cloud.Cloudflare.CloudflareKvCache;
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpResponse;
+import Sharp.Security.Secret;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Time.Duration;
+
+module : Sharp.Tests.Cloud.Cloudflare
+{
+    singleton ScriptedHttp = ScriptedHttp;
+    singleton Http(ScriptedHttp http) = http;
+    singleton CloudflareKvCache(Http http) = new CloudflareKvCache(http, "acc", "ns1", new Secret<string>("api-token"));
+}
+
+public synchronized final class CloudflareKvCacheTests
+{
+    private const string VALUES = "https://api.cloudflare.com/client/v4/accounts/acc/storage/kv/namespaces/ns1/values/";
+
+    public CloudflareKvCacheTests(
+        private ScriptedHttp http,
+        private CloudflareKvCache cache,
+    ) {}
+
+    [Test]
+    public async void getGivesTheStoredBytesAndNullForAMissingKey()
+    {
+        this.http.script([
+            new HttpResponse(200, ["content-type" : ["application/octet-stream"]], "ada".toBytes()),
+            CloudflareKvCacheTests.json([
+                "success": false,
+                "errors": [["code": 10009, "message": "get: 'key not found'"]],
+            ], 404),
+        ]);
+
+        const found = await this.cache.get("user/1");
+        const missing = await this.cache.get("user/2");
+
+        Expect.that(this.http.sent[0].method == HttpMethod.Get);
+        Expect.that(this.http.sent[0].url == CloudflareKvCacheTests.VALUES + "user%2F1");
+        Expect.that(this.http.sent[0].headers["authorization"] == "Bearer api-token");
+        Expect.that(found?.toText() == "ada");
+        Expect.that(missing == null);
+    }
+
+    [Test]
+    public async void setPutsTheValueWithItsTimeToLive()
+    {
+        this.http.script([CloudflareKvCacheTests.done(), CloudflareKvCacheTests.done()]);
+
+        await this.cache.set("name", "ada".toBytes(), Duration.ofMinutes(5));
+        await this.cache.set("forever", "grace".toBytes());
+
+        Expect.that(this.http.sent[0].method == HttpMethod.Put);
+        Expect.that(this.http.sent[0].url == CloudflareKvCacheTests.VALUES + "name?expiration_ttl=300");
+        Expect.that(this.http.sent[0].headers["content-type"] == "application/octet-stream");
+        Expect.that(this.http.sent[0].body?.toText() == "ada");
+        Expect.that(this.http.sent[1].url == CloudflareKvCacheTests.VALUES + "forever");
+    }
+
+    [Test]
+    public async void removeDeletesTheKey()
+    {
+        this.http.script([CloudflareKvCacheTests.done()]);
+
+        await this.cache.remove("name");
+
+        Expect.that(this.http.sent[0].method == HttpMethod.Delete);
+        Expect.that(this.http.sent[0].url == CloudflareKvCacheTests.VALUES + "name");
+    }
+
+    [Test]
+    public async void getOrCreateCreatesOnceAndKeepsTheValue()
+    {
+        this.http.script([
+            CloudflareKvCacheTests.json([
+                "success": false,
+                "errors": [["code": 10009, "message": "key not found"]],
+            ], 404),
+            CloudflareKvCacheTests.done(),
+            new HttpResponse(200, [:], "made".toBytes()),
+        ]);
+        int created = 0;
+
+        const first =
+            await this.cache.getOrCreate("k", async () => {
+                created += 1;
+
+                return "made".toBytes();
+            });
+        const second =
+            await this.cache.getOrCreate("k", async () => {
+                created += 1;
+
+                return "again".toBytes();
+            });
+
+        Expect.that(first.toText() == "made" && second.toText() == "made");
+        Expect.that(created == 1);
+    }
+
+    [Test]
+    public async void aRefusalOfCloudflareThrowsWithItsReason()
+    {
+        this.http.script([
+            CloudflareKvCacheTests.json([
+                "success": false,
+                "errors": [["code": 10000, "message": "Authentication error"]],
+            ], 403),
+            CloudflareKvCacheTests.json([
+                "success": false,
+                "errors": [["code": 10000, "message": "Authentication error"]],
+            ], 403),
+        ]);
+        List<string> refused = [];
+
+        try {
+            await this.cache.get("name");
+        } catch (IOException failure) {
+            refused.add(failure.getMessage());
+        }
+        try {
+            await this.cache.set("name", "ada".toBytes());
+        } catch (IOException failure) {
+            refused.add(failure.getMessage());
+        }
+
+        Expect.that(
+            refused == [
+                "CloudflareKvCache.get: Cloudflare refused the request with 403: 10000: Authentication error",
+                "CloudflareKvCache.set: Cloudflare refused the request with 403: 10000: Authentication error",
+            ],
+        );
+    }
+
+    [Test]
+    public async void whatKvCannotDoIsRefusedAndNothingIsSent()
+    {
+        this.http.script([]);
+        List<string> refused = [];
+
+        try {
+            await this.cache.set("name", "ada".toBytes(), tags: ["users"]);
+        } catch (ArgumentException failure) {
+            refused.add(failure.getMessage());
+        }
+        try {
+            await this.cache.increment("hits");
+        } catch (InvalidOperationException failure) {
+            refused.add(failure.getMessage());
+        }
+        try {
+            await this.cache.removeByTag("users");
+        } catch (InvalidOperationException failure) {
+            refused.add(failure.getMessage());
+        }
+
+        Expect.that(refused.count() == 3);
+        Expect.that(refused[2] == "CloudflareKvCache.removeByTag: Workers KV keeps no tags");
+        Expect.that(this.http.sent.isEmpty());
+    }
+
+    private static HttpResponse done() => CloudflareKvCacheTests.json(["success": true, "errors": [], "result": null]);
+
+    private static HttpResponse json(Map<string, Any?> body, int status = 200) =>
+        HttpResponse.json<Map<string, Any?>>(body, status);
+}

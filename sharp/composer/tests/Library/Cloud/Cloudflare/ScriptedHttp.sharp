@@ -1,0 +1,41 @@
+namespace Sharp.Tests.Cloud.Cloudflare;
+
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+
+// A `FakeHttp` whose answers a test sets, for the effect classes that only a module binding creates.
+public synchronized class ScriptedHttp : Http
+{
+    public List<HttpRequest> sent {
+        get;
+        private set;
+    } = [];
+
+    private List<HttpResponse> answers = [];
+
+    public void script(List<HttpResponse> answers)
+    {
+        this.answers = answers;
+        this.sent = [];
+    }
+
+    public override async HttpResponse get(string url)
+    {
+        return await this.send(new HttpRequest(HttpMethod.Get, url));
+    }
+
+    public override async HttpResponse send(HttpRequest request)
+    {
+        const answered = this.sent.count();
+        if (answered >= this.answers.count()) {
+            throw new InvalidOperationException(
+                `ScriptedHttp.send: no answer is left for ${request.method.value} ${request.url}`,
+            );
+        }
+        this.sent.add(request);
+
+        return this.answers[answered];
+    }
+}
