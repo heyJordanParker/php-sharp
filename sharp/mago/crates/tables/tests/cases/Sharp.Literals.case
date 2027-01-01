@@ -1,0 +1,34 @@
+namespace Sharp;
+
+extern global.in_array uses none;
+
+public class Literals
+{
+    public T ofParameter<T>(T value) => [1.5]; // expect: invalid-return-statement
+
+    public async T awaited<T>(Async<T> value) => [1.5]; // expect: invalid-return-statement
+
+    public Map<string, Any?> ofMap() => [1.5]; // expect: invalid-array-element, invalid-return-statement
+
+    public Map<int|string, Any?> ofMixedKeys() => [1.5]; // expect: invalid-array-element
+
+    public void local()
+    {
+        Map<string, Any?> values = [1.5]; // expect: invalid-array-element, invalid-local-assignment-value
+    }
+
+    public Set<int> ofSet() => [1.5]; // expect: invalid-return-statement
+
+    public Literals? ofClass() => [1.5]; // expect: invalid-return-statement
+
+    public List<T> ofList<T>(T value) => [1.5]; // expect: invalid-return-statement
+
+    public Map<string, Any?> kept()
+    {
+        Map<string, Any?> result = [1.5]; // expect: invalid-array-element, invalid-local-assignment-value
+
+        return result;
+    }
+
+    public bool passed(string scheme) => global.in_array(scheme, ["data", "file"], true);
+}

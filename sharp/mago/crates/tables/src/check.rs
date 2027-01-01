@@ -263,6 +263,8 @@ struct Checker<'tables> {
     lambdas: u32,
     /// The row of a call that is a statement of its own.
     alone: Option<At>,
+    /// Whether the arguments being checked go to a plain function or method.
+    plain_arguments: bool,
     /// The row of the last use of a name nothing declares.
     missed: Option<At>,
     /// Whether the assignment being checked reads what it writes, as `+=` does.
@@ -358,6 +360,7 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
         bounding: false,
         declared_read: false,
         alone: None,
+        plain_arguments: false,
         missed: None,
         compound: false,
         either: Vec::new(),
@@ -1062,7 +1065,9 @@ impl Checker<'_> {
         if to == Shape::Union {
             return asked.iter().any(|&one| self.fits(value, one));
         }
-        if from == Shape::Parameter || to == Shape::Parameter {
+        // A collection or a scalar is no value of a type parameter, which only a value of it is.
+        let made = matches!(from, Shape::List | Shape::Map | Shape::Set | Shape::Tuple | Shape::Float | Shape::Literal);
+        if from == Shape::Parameter || (to == Shape::Parameter && !made) {
             return true;
         }
         match (from, to) {
@@ -3047,7 +3052,9 @@ impl Checker<'_> {
                 TRUE | FALSE if self.declared_read && wanted.is_none() => BOOL,
                 other => other,
             };
-            let now = if value.is_some() && !self.declared_read { got } else { declared };
+            // A value that doesn't go into the local leaves it at what it is declared as.
+            let goes = value.is_some() && !self.declared_read && wanted.is_none_or(|wanted| self.fits(got, wanted));
+            let now = if goes { got } else { declared };
             // A local written without a type takes one for its whole life, which its name answers.
             self.answer(named, declared);
             self.declare(called, declared, now);
@@ -3603,7 +3610,7 @@ impl Checker<'_> {
 
                 if falsable { self.types.unite(held, NULL) } else { held }
             }
-            NodeKind::Array => self.array(&parts, wanted),
+            NodeKind::Array => self.array(at, &parts, wanted),
             NodeKind::Binary => self.binary(at, &parts, wanted),
             NodeKind::UnaryPrefix if parts.len() == 2 => {
                 let operator = self.text(self.name(parts[0])).to_vec();
@@ -4182,7 +4189,7 @@ impl Checker<'_> {
         }
     }
 
-    fn array(&mut self, parts: &[At], wanted: TypeId) -> TypeId {
+    fn array(&mut self, at: At, parts: &[At], wanted: TypeId) -> TypeId {
         let wanted = self.types.without(wanted, NULL);
         let shape = self.types.shape(wanted);
         if shape == Shape::Tuple {
@@ -4285,7 +4292,12 @@ impl Checker<'_> {
         if !self.types.is_any(asked_value) && !open && !function && self.fits(values, asked_value) {
             values = asked_value;
         }
-        if keyed || shape == Shape::Map {
+        // A Map takes no value without its key. A list still goes where the keys asked for are its places.
+        let unkeyed = shape == Shape::Map && !elements.is_empty() && !self.plain_arguments;
+        if unkeyed {
+            self.found("invalid-array-element", at);
+        }
+        if keyed || shape == Shape::Map && (!unkeyed || self.fits(INT, asked_key)) {
             if !self.types.is_any(asked_key) && self.fits(keys, asked_key) {
                 keys = asked_key;
             }
@@ -4949,7 +4961,11 @@ impl Checker<'_> {
 
     fn given(&mut self, member: u32, arguments: Option<At>, given: &mut Given, at: At) {
         let fixed = std::mem::take(&mut self.fixed_arguments);
+        // A plain function's `array` takes a list as readily as a map, so only PHP# code asks a Map for its keys.
+        let outer = self.plain_arguments;
+        self.plain_arguments = self.declarations.members[member as usize].at.file as usize >= self.tables.files.len();
         self.given_each(member, arguments, given, at);
+        self.plain_arguments = outer;
         self.fixed_arguments = fixed;
     }
 
