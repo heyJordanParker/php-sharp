@@ -81,6 +81,7 @@ mod goto;
 mod keys;
 mod layouts;
 mod parse;
+mod split;
 mod trace;
 mod units;
 mod web;
@@ -88,6 +89,7 @@ mod web;
 pub use browser::write_browser_program;
 pub use layouts::Measured;
 pub use layouts::measured;
+pub use split::Pages;
 
 /// Why a program can't be written: what LLVM refuses, or what the front end should not have written.
 struct Failure(String);

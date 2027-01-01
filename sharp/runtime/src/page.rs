@@ -6,6 +6,7 @@
 //! other nodes, and `<!--[-->` and `<!--]-->` around a place another block goes.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
@@ -21,6 +22,23 @@ const MARK: u8 = 1;
 
 /// The flags of an escape: `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`.
 const ESCAPES: i64 = 11;
+
+/// What the build wrote for each page, by its name: the modules it runs alone, and the tags of the components of
+/// JavaScript's it shows.
+fn loads() -> &'static HashMap<&'static [u8], (&'static str, &'static str)> {
+    static LOADS: OnceLock<HashMap<&'static [u8], (&'static str, &'static str)>> = OnceLock::new();
+
+    LOADS.get_or_init(|| {
+        let text: &'static str = std::fs::read_to_string("public/_app/.loads").unwrap_or_default().leak();
+        let pages = text.lines().filter_map(|line| {
+            let (page, rest) = line.split_once('\t')?;
+
+            Some((page.as_bytes(), rest.split_once('\t')?))
+        });
+
+        pages.collect()
+    })
+}
 
 /// A block whose HTML is written up to `at`.
 struct Block {
@@ -370,24 +388,23 @@ pub extern "C" fn sharp_page_starts(
 ) -> Text {
     let body = memchr::memmem::rfind(&markup, b"</body>").unwrap_or(markup.len());
     let (before, after) = markup.split_at(body);
-    // The page's program is the one file its own script starts to load, so the page names it.
     let program = files().split_once("data-program=\"").and_then(|(_, rest)| rest.split_once('"'));
-    let program = program.map_or("", |(program, _)| program);
-    static LOADS: OnceLock<String> = OnceLock::new();
-    let loads = LOADS.get_or_init(|| std::fs::read_to_string("public/_app/.loads").unwrap_or_default());
-    let loads = loads.lines().filter_map(|line| line.split_once(' ')).find(|(page, _)| page.as_bytes() == &**name);
-    let script = [
-        b"<link rel=\"preload\" as=\"fetch\" crossorigin href=\"".as_slice(),
-        program.as_bytes(),
-        b"\">",
-        loads.map_or("", |(_, tags)| tags).as_bytes(),
-        b"<script type=\"application/json\" id=\"sharp-page\" data-page=\"",
-        &name,
-        b"\">",
-        &given,
-        b"</script>",
-    ]
-    .concat();
+    let (parts, links) = loads().get(&**name).copied().unwrap_or_default();
+    let mut script = Vec::new();
+    // The browser asks for each file the page starts with at once, where the page's script would ask for it later.
+    for file in program.map(|(program, _)| program).into_iter().chain(parts.split_terminator(' ')) {
+        script.extend_from_slice(b"<link rel=\"preload\" as=\"fetch\" crossorigin href=\"");
+        script.extend_from_slice(file.as_bytes());
+        script.extend_from_slice(b"\">");
+    }
+    script.extend_from_slice(links.as_bytes());
+    script.extend_from_slice(b"<script type=\"application/json\" id=\"sharp-page\" data-page=\"");
+    script.extend_from_slice(&name);
+    script.extend_from_slice(b"\" data-parts=\"");
+    script.extend_from_slice(parts.as_bytes());
+    script.extend_from_slice(b"\">");
+    script.extend_from_slice(&given);
+    script.extend_from_slice(b"</script>");
 
     Text::new([before, &script, after].concat())
 }

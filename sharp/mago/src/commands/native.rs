@@ -46,6 +46,7 @@ use mago_syntax::parser::parse_file;
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
 use crate::commands::restore::Install;
+use crate::commands::script::Packed;
 use crate::commands::script::declare;
 use crate::commands::script::pack;
 use crate::commands::script::scripts;
@@ -126,11 +127,11 @@ impl NativeCommand {
         };
         // A page's program holds the files its view reaches, and any other all of the app's.
         let mut reached = None;
-        let mut pages = BTreeMap::new();
+        let (mut pages, mut shown) = (Vec::new(), BTreeMap::new());
         if self.pages {
-            pages = server.database().page_views_of_each();
+            shown = server.database().page_views_of_each();
             match compile_pages(server.database_mut(), &scripts) {
-                Ok(files) => reached = Some(files),
+                Ok((files, names)) => (reached, pages) = (Some(files), names),
                 Err(message) => return Ok(refuse(&message)),
             }
             self.program = Some(PAGE_PROGRAM.to_owned());
@@ -207,6 +208,8 @@ impl NativeCommand {
                 }
             }
         }
+        // One thread lowers a page's program, so two builds of one app give it the same bytes, which a browser keeps.
+        let one = rayon::ThreadPoolBuilder::new().num_threads(1).stack_size(configuration.stack_size).build()?;
         // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
@@ -227,9 +230,9 @@ impl NativeCommand {
                 let mut functions = Vec::new();
                 let mut plain = BTreeSet::new();
                 let mut found = used.clone();
-                for file in
-                    server.checked_programs(sources, |checked, codebase| front::lower(checked, codebase, &tables))?
-                {
+                let lower =
+                    || server.checked_programs(sources, |checked, codebase| front::lower(checked, codebase, &tables));
+                for file in if self.pages { one.install(lower) } else { lower() }? {
                     match file {
                         Ok(Ok(lowered)) => {
                             functions.extend(lowered.functions);
@@ -316,13 +319,19 @@ impl NativeCommand {
             let written = std::fs::read(&self.runtime)
                 .map_err(|error| format!("{} could not be read: {error}.", self.runtime.display()))
                 .and_then(|runtime| {
-                    mago_native::llvm::write_browser_program(&program, &runtime, &self.system, &self.executable)
+                    mago_native::llvm::write_browser_program(
+                        &program,
+                        pages.len(),
+                        &runtime,
+                        &self.system,
+                        &self.executable,
+                    )
                 })
-                .and_then(|()| {
-                    std::fs::read(&self.executable)
-                        .map_err(|error| format!("{} could not be read: {error}.", self.executable.display()))
-                })
-                .and_then(|program| pack(&workspace, &workspace.join(PAGE_FILES), &program, found.as_ref(), &pages));
+                .and_then(|written| {
+                    let asked = Packed { found: found.as_ref(), pages: &pages, shown: &shown };
+
+                    pack(&workspace, &workspace.join(PAGE_FILES), &written, &asked)
+                });
             server.leak();
 
             return Ok(written.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS));
@@ -991,8 +1000,8 @@ fn compile_library(
 const PAGE_PROGRAM: &str = "app/PageProgram.sharp";
 
 /// Makes each view of the app's pages the one the browser draws, adds the class that starts a page by its name, and
-/// gives the files of the app the pages' program holds: each whose class one of them names.
-fn compile_pages(database: &mut Database<'_>, scripts: &Scripts) -> Result<BTreeSet<Vec<u8>>, String> {
+/// gives the files of the app the pages' program holds, each whose class one of them names, and the pages' names.
+fn compile_pages(database: &mut Database<'_>, scripts: &Scripts) -> Result<(BTreeSet<Vec<u8>>, Vec<String>), String> {
     database.draw_pages(Side::Browser, scripts);
     let mut pages: Vec<String> = database
         .files()
@@ -1008,15 +1017,18 @@ fn compile_pages(database: &mut Database<'_>, scripts: &Scripts) -> Result<BTree
         );
     }
     pages.sort_unstable();
-    let (mut imports, mut starts) = (String::new(), String::new());
+    let (mut imports, mut starts, mut each) = (String::new(), String::new(), String::new());
     for (place, page) in pages.iter().enumerate() {
         imports.push_str(&format!("import {page} as Page{place};\n"));
         starts.push_str(&format!(
-            "        if (Drawing.starts(\"{page}\")) {{\n            Page{place}.sharpStart();\n        }}\n"
+            "        if (Drawing.starts(\"{page}\")) {{\n            PageProgram.page{place}();\n        }}\n"
+        ));
+        each.push_str(&format!(
+            "\n    private static void page{place}()\n    {{\n        Page{place}.sharpStart();\n    }}\n"
         ));
     }
     let source = format!(
-        "namespace SharpPages;\n\n{imports}import Sharp.Web.Drawing;\n\npublic class PageProgram\n{{\n    public void main()\n    {{\n{starts}    }}\n}}\n",
+        "namespace SharpPages;\n\n{imports}import Sharp.Web.Drawing;\n\npublic class PageProgram\n{{\n    public void main()\n    {{\n{starts}    }}\n{each}}}\n",
     );
     let program =
         File::new(Cow::Borrowed(PAGE_PROGRAM.as_bytes()), FileType::Host, None, Cow::Owned(source.into_bytes()));
@@ -1050,7 +1062,7 @@ fn compile_pages(database: &mut Database<'_>, scripts: &Scripts) -> Result<BTree
         }
     }
 
-    Ok(reached)
+    Ok((reached, pages))
 }
 
 /// Each class the host's file declares, as the program makes it, and each method and `get` hook it declares.

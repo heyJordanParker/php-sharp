@@ -45,7 +45,10 @@ fn header_table(context: &Context) -> BasicTypeEnum<'_> {
 }
 
 /// The address of an object's table as the object's second field holds it.
-pub(super) fn table_of<'context>(context: &'context Context, table: PointerValue<'context>) -> BasicValueEnum<'context> {
+pub(super) fn table_of<'context>(
+    context: &'context Context,
+    table: PointerValue<'context>,
+) -> BasicValueEnum<'context> {
     if is_browser() {
         return context.const_struct(&[table.into(), context.i32_type().const_zero().into()], false).into();
     }
@@ -139,14 +142,7 @@ pub(super) fn string(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
 
     context.struct_type(
-        &[
-            integer.into(),
-            header_table(context),
-            pointer.into(),
-            size(context).into(),
-            pointer.into(),
-            integer.into(),
-        ],
+        &[integer.into(), header_table(context), pointer.into(), size(context).into(), pointer.into(), integer.into()],
         false,
     )
 }

@@ -252,6 +252,8 @@ semver = "1"
 tar = "0.4"
 flate2 = "1"
 brotli = "8"
+wasm-encoder = { version = "0.264", default-features = false, features = ["std", "wasmparser"] }
+wasmparser = { version = "0.264", default-features = false, features = ["std", "validate"] }
 zstd = { version = "0.13", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tempfile = "3.15.0"

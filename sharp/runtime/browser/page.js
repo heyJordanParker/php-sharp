@@ -323,6 +323,25 @@ export async function start(source, root = document, more = {}) {
   })
   Object.assign(sharp, extra?.imports)
 
+  // The modules only some pages run, each of which takes what it calls from those before it.
+  const shared = {}, compiled = new Map(), joined = new Set()
+  const prepare = (given) => {
+    const files = given?.dataset.parts?.split(' ').filter((file) => file && !joined.has(file)) ?? []
+    return Promise.all(files.map(async (file) => {
+      if (!compiled.has(file)) compiled.set(file, WebAssembly.compileStreaming(fetch(file)))
+      return [file, await compiled.get(file)]
+    }))
+  }
+  const join = async (given) => {
+    for (const [file, module] of await prepare(given)) {
+      if (joined.has(file)) continue
+      joined.add(file)
+      Object.assign(shared, new WebAssembly.Instance(module, { sharp, m: shared }).exports)
+    }
+  }
+  const first = root === document && document.getElementById('sharp-page')
+  if (first) prepare(first)
+
   const made = await (source instanceof WebAssembly.Module
     ? WebAssembly.instantiate(source, { sharp }).then((instance) => ({ instance }))
     : WebAssembly.instantiateStreaming(fetch(source), { sharp }))
@@ -330,6 +349,8 @@ export async function start(source, root = document, more = {}) {
   memory = page.memory
   bytes = new Uint8Array(memory.buffer)
   fixed = page.__heap_base.value
+  Object.assign(shared, page)
+  await join(first)
   const begin = () => {
     const given = document.getElementById('sharp-page')
     // The page's block goes before this node, and is the whole document where the server sent one.
@@ -345,7 +366,7 @@ export async function start(source, root = document, more = {}) {
     extra?.flush()
   }
   begin()
-  return { ...page, begin }
+  return { ...page, begin, prepare, join }
 }
 
 // A pattern as PHP# writes it, delimiters and modifiers among it, as JavaScript's.
@@ -448,10 +469,14 @@ export async function open(more) {
   const load = (url) => {
     let found = seen.get(url)
     if (!found) {
-      seen.set(url, found = fetch(url, { headers: { accept: 'text/html' } }).then(async (answer) => ({
-        url: answer.url,
-        html: /^text\/html/.test(answer.headers.get('content-type')) && await answer.text(),
-      })))
+      seen.set(url, found = fetch(url, { headers: { accept: 'text/html' } }).then(async (answer) => {
+        if (!/^text\/html/.test(answer.headers.get('content-type'))) return {}
+        const next = new DOMParser().parseFromString(await answer.text(), 'text/html')
+        // What the page runs is on its way before the page is asked to show.
+        app?.then(({ prepare }) => prepare(next.getElementById('sharp-page')))
+        for (const { href } of next.querySelectorAll('link[rel=modulepreload]')) import(/* @vite-ignore */ href)
+        return { url: answer.url, next }
+      }))
       // What a pointer on a link asked for is what its click shows, and no later one.
       setTimeout(() => seen.delete(url), 5000)
     }
@@ -462,10 +487,12 @@ export async function open(more) {
     const mine = ++turn
     const answer = await load(url.href.split('#')[0]).catch(() => ({}))
     if (mine !== turn) return
-    const next = answer.html && new DOMParser().parseFromString(answer.html, 'text/html')
+    const { next } = answer
     // A page of another build runs another program.
     if (!next || files(next)?.dataset.program !== program) return location.assign(url)
     seen.clear()
+    await (await app)?.join(next.getElementById('sharp-page'))
+    if (mine !== turn) return
     if (push) {
       history.replaceState({ top: scrollY }, '')
       history.pushState({ top: 0 }, '', answer.url + url.hash)

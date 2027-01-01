@@ -19,6 +19,7 @@ use mago_database::markup::script_tags;
 use mago_database::script::ENDINGS;
 use mago_database::script::Given;
 use mago_database::script::Scripts;
+use mago_native::llvm::Pages;
 use mago_packages::npm::FOLDER;
 use serde_json::Value;
 use serde_json::json;
@@ -43,7 +44,8 @@ const STYLE: &str = "app/Web.css";
 /// The tags each page's head ends with.
 const HEAD: &str = ".head";
 
-/// A line for each page that shows a component of JavaScript's: its name, and the tags that load what it shows.
+/// A line for each page: its name, its own modules in the order they start, and the tags that load the components of
+/// JavaScript's it shows, with a tab between each two.
 const LOADS: &str = ".loads";
 
 /// What the name of a file ends in that a browser is sent compressed.
@@ -128,6 +130,8 @@ pub fn declare(workspace: &Path, database: &mut Database<'_>, scripts: &Scripts)
     // The types are read again only where what they are read from changed.
     let mut read = Sha256::new();
     read.update(PACK.as_bytes());
+    // What is read names the project's files by their whole paths.
+    read.update(workspace.as_os_str().as_encoded_bytes());
     read.update(input.to_string().as_bytes());
     for path in scripts.sources().map(|(_, source)| source).chain(["sharp.lock"]) {
         read.update(std::fs::read(workspace.join(path)).unwrap_or_default());
@@ -162,47 +166,62 @@ fn told(database: &Database<'_>, error: &Value) -> String {
     format!("{name}:{}: {message}", line.unwrap_or(1))
 }
 
-/// Writes the files the project's pages load into `out`, each named after what it holds and compressed beside itself:
-/// `program`, their WebAssembly module, their script with what `found` says they use, and their style sheet. `.head`
-/// holds the tags that load them, which the server writes at the end of each page's head. `pages` names the views each
-/// page shows.
-pub fn pack(
-    workspace: &Path,
-    out: &Path,
-    program: &[u8],
-    found: Option<&Value>,
-    pages: &BTreeMap<String, Vec<String>>,
-) -> Result<(), String> {
-    let failed = |path: &Path, error: std::io::Error| format!("sharp can't write {}: {error}.", path.display());
-    let named = |ending: &str, text: &[u8]| {
-        let hash: String = Sha256::digest(text).iter().take(5).map(|byte| format!("{byte:02x}")).collect();
+/// What [`pack`] packs beside the pages' modules.
+pub struct Packed<'build> {
+    /// What the app uses of JavaScript, as [`declare`] found it.
+    pub found: Option<&'build Value>,
+    /// The name of each page, in the order the modules number them.
+    pub pages: &'build [String],
+    /// The files of the views each page shows, by its name.
+    pub shown: &'build BTreeMap<String, Vec<String>>,
+}
 
-        format!("app-{hash}.{ending}")
+/// Writes the files the project's pages load into `out`, each named after what it holds and compressed beside itself:
+/// the modules of `pages`, their script with what the app uses of JavaScript, and their style sheet. `.head` holds the
+/// tags that load what every page does, which the server writes at the end of each page's head, and `.loads` what each
+/// page loads alone.
+pub fn pack(workspace: &Path, out: &Path, pages: &Pages, asked: &Packed<'_>) -> Result<(), String> {
+    let failed = |path: &Path, error: std::io::Error| format!("sharp can't write {}: {error}.", path.display());
+    let mut files = Vec::new();
+    let mut keep = |kind: &str, ending: &str, text: &[u8]| {
+        let hash: String = Sha256::digest(text).iter().take(5).map(|byte| format!("{byte:02x}")).collect();
+        let name = format!("{kind}-{hash}.{ending}");
+        let path = out.join(&name);
+        std::fs::write(&path, text).map_err(|error| failed(&path, error))?;
+        files.push(name.clone());
+
+        Ok::<_, String>(name)
     };
-    let program_name = named("wasm", program);
-    let mut files = vec![program_name.clone()];
-    let mut loads = String::new();
     std::fs::create_dir_all(out).map_err(|error| failed(out, error))?;
-    std::fs::write(out.join(&program_name), program).map_err(|error| failed(out, error))?;
+    let program = keep("app", "wasm", &pages.program)?;
+    let mut parts: Vec<Vec<String>> = vec![Vec::new(); asked.pages.len()];
+    for part in &pages.parts {
+        let name = keep("page", "wasm", &part.module)?;
+        for page in &part.pages {
+            parts[*page].push(name.clone());
+        }
+    }
+    let mut links: BTreeMap<&str, String> = BTreeMap::new();
     if npm_of(workspace)?.dependencies.is_empty() {
-        let script = format!("{}\nopen()\n", bare(PAGE));
-        let style = std::fs::read(workspace.join(STYLE)).ok();
-        for (ending, text) in [("js", Some(script.into_bytes())), ("css", style)] {
-            let Some(text) = text else { continue };
-            let name = named(ending, &text);
-            let path = out.join(&name);
-            std::fs::write(&path, text).map_err(|error| failed(&path, error))?;
-            files.push(name);
+        keep("app", "js", format!("{}\nopen()\n", bare(PAGE)).as_bytes())?;
+        if let Ok(style) = std::fs::read(workspace.join(STYLE)) {
+            keep("app", "css", &style)?;
         }
     } else {
-        let bundled =
-            ask(workspace, "bundle", json!({ "found": found.unwrap_or(&json!({})), "out": out, "pages": pages }))?;
+        let input = json!({ "found": asked.found.unwrap_or(&json!({})), "out": out, "pages": asked.shown });
+        let bundled = ask(workspace, "bundle", input)?;
         files.extend(bundled["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
-        for (page, held) in bundled["loads"].as_object().into_iter().flatten() {
-            let held = held.as_array().into_iter().flatten().filter_map(Value::as_str);
-            let links = held.map(|file| format!("<link rel=\"modulepreload\" href=\"/_app/{file}\">"));
-            loads.push_str(&format!("{page} {}\n", links.collect::<String>()));
+        for page in asked.pages {
+            let held = bundled["loads"][page].as_array().into_iter().flatten().filter_map(Value::as_str);
+            let tags = held.map(|file| format!("<link rel=\"modulepreload\" href=\"/_app/{file}\">"));
+            links.insert(page, tags.collect());
         }
+    }
+    let mut loads = String::new();
+    for (page, parts) in asked.pages.iter().zip(&parts) {
+        let parts: Vec<String> = parts.iter().map(|part| format!("/_app/{part}")).collect();
+        let links = links.get(page.as_str()).map(String::as_str).unwrap_or_default();
+        loads.push_str(&format!("{page}\t{}\t{links}\n", parts.join(" ")));
     }
     for name in files.iter().filter(|name| PACKED.iter().any(|ending| name.ends_with(ending))) {
         let text = std::fs::read(out.join(name)).map_err(|error| failed(&out.join(name), error))?;
@@ -214,9 +233,8 @@ pub fn pack(
     let of = |ending: &str| files.iter().find(|name| name.starts_with("app-") && name.ends_with(ending));
     let style = of(".css").map(|name| format!("<link rel=\"stylesheet\" href=\"/_app/{name}\">")).unwrap_or_default();
     let script = of(".js").map(String::as_str).unwrap_or_default();
-    let head = format!(
-        "{style}<script type=\"module\" src=\"/_app/{script}\" data-program=\"/_app/{program_name}\"></script>"
-    );
+    let head =
+        format!("{style}<script type=\"module\" src=\"/_app/{script}\" data-program=\"/_app/{program}\"></script>");
     for (name, text) in [(HEAD, head), (LOADS, loads)] {
         std::fs::write(out.join(name), text).map_err(|error| failed(&out.join(name), error))?;
     }

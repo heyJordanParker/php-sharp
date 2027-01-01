@@ -229,7 +229,7 @@ impl<'program> Front<'program, '_> {
         let function = match tables.reflection(NAMED) {
             Some(function) => function,
             None => {
-                let name = self.name_of_value(tables, &mir::Expression::Local(mir::Local(0)));
+                let name = Self::name_of_value(&mir::Expression::Local(mir::Local(0)));
 
                 tables.reflecting(NAMED, 1, vec![Type::Mixed], Type::Text, name)
             }
@@ -238,14 +238,13 @@ impl<'program> Front<'program, '_> {
         mir::Expression::Call(function, vec![value.clone()])
     }
 
-    fn name_of_value(&self, tables: &Tables, value: &mir::Expression) -> mir::Expression {
+    fn name_of_value(value: &mir::Expression) -> mir::Expression {
         let held = || Box::new(value.clone());
         let said = |words: &[u8]| Box::new(mir::Expression::Text(words.to_vec()));
-        let named: Vec<(mir::ClassId, Vec<u8>)> = classes(tables)
-            .into_iter()
-            .filter_map(|(instance, text)| Some((self.info(tables, &instance)?.id, text)))
-            .collect();
-        let mut name = class_name(&named, value);
+        // An object's table holds the value of its class, which is its name.
+        let class = mir::Expression::ClassOf(Box::new(mir::Expression::Unboxed(Type::Object, held())));
+        let is = mir::Expression::IsKind(Type::Object, held());
+        let mut name = mir::Expression::Conditional(Box::new(is), Box::new(class), said(b"array"));
         for (kind, words) in [(Type::Int, &b"int"[..]), (Type::Float, b"float"), (Type::Text, b"string")] {
             let is = mir::Expression::IsKind(kind, held());
             name = mir::Expression::Conditional(Box::new(is), said(words), Box::new(name));
@@ -259,29 +258,5 @@ impl<'program> Front<'program, '_> {
         name = mir::Expression::Conditional(Box::new(is), Box::new(truth), Box::new(name));
 
         mir::Expression::Conditional(Box::new(mir::Expression::IsNull(held())), said(b"null"), Box::new(name))
-    }
-}
-
-/// The text of the class of the object `value` holds, or `array` for one of none, halved on the classes so that a
-/// program of many classes nests no deeper than the compiler's stack takes.
-fn class_name(classes: &[(mir::ClassId, Vec<u8>)], value: &mir::Expression) -> mir::Expression {
-    let is = |classes: &[(mir::ClassId, Vec<u8>)]| {
-        let ids = classes.iter().map(|(id, _)| *id).collect();
-
-        Box::new(mir::Expression::IsOf(ids, Box::new(value.clone())))
-    };
-    match classes {
-        [] => mir::Expression::Text(b"array".to_vec()),
-        [(_, text)] => {
-            let said = Box::new(mir::Expression::Text(text.clone()));
-
-            mir::Expression::Conditional(is(classes), said, Box::new(class_name(&[], value)))
-        }
-        _ => {
-            let (lower, upper) = classes.split_at(classes.len() / 2);
-            let below = Box::new(class_name(lower, value));
-
-            mir::Expression::Conditional(is(lower), below, Box::new(class_name(upper, value)))
-        }
     }
 }

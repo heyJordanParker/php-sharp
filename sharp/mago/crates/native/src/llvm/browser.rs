@@ -7,6 +7,7 @@ use std::ffi::c_char;
 use std::ffi::c_int;
 use std::path::Path;
 
+use inkwell::AddressSpace;
 use inkwell::OptimizationLevel;
 use inkwell::attributes::Attribute;
 use inkwell::attributes::AttributeLoc;
@@ -28,9 +29,12 @@ use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValue;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::FunctionValue;
+use inkwell::values::InstructionValue;
 
 use super::Failure;
 use super::layouts;
+use super::split;
+use super::split::Pages;
 use crate::link::run_lld;
 use crate::mir::Program;
 
@@ -69,17 +73,24 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Ok((triple, machine))
 }
 
-/// Writes `program` to `file`, a WebAssembly module, with `runtime`, the bitcode of sharp/runtime/browser, and
-/// `builtins`, the archive of what the compiler of that bitcode leaves to its linker.
+/// Writes `program`, which starts one of `pages` pages, as the modules its pages load, with `runtime`, the bitcode of sharp/runtime/browser, and
+/// `builtins`, the archive of what the compiler of that bitcode leaves to its linker. `file` is the one module of all of
+/// it, with the names of its functions.
 ///
 /// # Errors
 ///
 /// Returns what LLVM or lld refuses, or what the program calls that no browser can answer.
-pub fn write_browser_program(program: &Program, runtime: &[u8], builtins: &Path, file: &Path) -> Result<(), String> {
-    layouts::for_browser(|| write(program, runtime, builtins, file))
+pub fn write_browser_program(
+    program: &Program,
+    pages: usize,
+    runtime: &[u8],
+    builtins: &Path,
+    file: &Path,
+) -> Result<Pages, String> {
+    layouts::for_browser(|| write(program, pages, runtime, builtins, file))
 }
 
-fn write(program: &Program, runtime: &[u8], builtins: &Path, file: &Path) -> Result<(), String> {
+fn write(program: &Program, pages: usize, runtime: &[u8], builtins: &Path, file: &Path) -> Result<Pages, String> {
     let (triple, machine) = machine()?;
     let context = Context::create();
     let module = context.create_module("page");
@@ -88,6 +99,7 @@ fn write(program: &Program, runtime: &[u8], builtins: &Path, file: &Path) -> Res
     super::emit(&context, &module, program, None).map_err(|failure| failure.0)?;
     // The names and lines an exception says are in the code, and no debugger reads this one.
     module.strip_debug_info();
+    apart(&context, &module, pages).map_err(|failure| failure.0)?;
 
     let buffer = MemoryBuffer::create_from_memory_range(runtime, "runtime");
     let library = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|message| message.to_string())?;
@@ -103,28 +115,77 @@ fn write(program: &Program, runtime: &[u8], builtins: &Path, file: &Path) -> Res
         for name in ["target-cpu", "target-features"] {
             function.remove_string_attribute(AttributeLoc::Function, name);
         }
-        for name in std::env::var("GOALC_ATTR").unwrap_or("optsize".into()).split(',').filter(|n| !n.is_empty()) {
-            let kind = Attribute::get_named_enum_kind_id(name);
-            function.add_attribute(AttributeLoc::Function, context.create_enum_attribute(kind, 0));
-        }
+        let small = Attribute::get_named_enum_kind_id("optsize");
+        function.add_attribute(AttributeLoc::Function, context.create_enum_attribute(small, 0));
     }
 
     // A page has one thread, so its counts need no atomic steps, which no pass may take away.
     let kept = EXPORTS.map(|name| format!("preserve-gv={name}")).join(";");
-    let passes = format!(
-        "internalize<{kept}>,function(lower-atomic),globaldce,{},globaldce",
-        std::env::var("GOALC_OPT").unwrap_or("default<O2>".into())
-    );
+    let passes = format!("internalize<{kept}>,function(lower-atomic),globaldce,default<O2>,globaldce");
     module.run_passes(&passes, &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
     if let Some((name, from)) = outside(&module) {
         return Err(format!("`{from}` runs in the browser, which has no {name}: call a method of the server for it."));
     }
+    let exports: Vec<_> = EXPORTS.iter().filter_map(|name| module.get_function(name)).collect();
+    let starts: Vec<_> = (0..pages).filter_map(|page| module.get_global(&holder_of(page))).collect();
+    let sets = split::sets(&module, &exports, &starts);
     let object = file.with_extension("o");
     machine.write_to_file(&module, FileType::Object, &object).map_err(|message| message.to_string())?;
     let linked = link(&object, builtins, file);
     std::fs::remove_file(&object).ok();
+    linked?;
+    let module = std::fs::read(file).map_err(|error| format!("{} could not be read: {error}.", file.display()))?;
 
-    linked
+    split::split(&module, &sets)
+}
+
+/// The instruction a value is, or none for a constant.
+fn instruction(value: AnyValueEnum<'_>) -> Option<InstructionValue<'_>> {
+    match value {
+        AnyValueEnum::InstructionValue(value) => Some(value),
+        AnyValueEnum::PointerValue(value) => value.as_instruction(),
+        AnyValueEnum::StructValue(value) => value.as_instruction(),
+        AnyValueEnum::IntValue(value) => value.as_instruction(),
+        AnyValueEnum::FloatValue(value) => value.as_instruction(),
+        _ => None,
+    }
+}
+
+/// The static method of the page's program that starts the page at a place of its list.
+fn start_of(page: usize) -> String {
+    format!("PageProgram::page{page}")
+}
+
+/// The global that holds the start of the page.
+fn holder_of(page: usize) -> String {
+    format!("page.{page}")
+}
+
+/// Has the program start each page through a global, so that nothing else names a page's code.
+fn apart<'context>(context: &'context Context, module: &Module<'context>, pages: usize) -> Result<(), Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let builder = context.create_builder();
+    for page in 0..pages {
+        let start = module.get_function(&start_of(page)).ok_or(Failure::new("a page has no start"))?;
+        let holder = module.add_global(pointer, None, &holder_of(page));
+        holder.set_linkage(Linkage::Internal);
+        let mut used = start.as_global_value().as_pointer_value().get_first_use();
+        while let Some(one) = used {
+            used = one.get_next_use();
+            let Some(call) = instruction(one.get_user()) else { continue };
+            builder.position_before(&call);
+            let held = builder.build_load(pointer, holder.as_pointer_value(), "page")?;
+            // What it loads is known, and LLVM would call it by name again.
+            held.as_instruction_value()
+                .ok_or(Failure::new("a load is no instruction"))?
+                .set_volatile(true)
+                .map_err(|message| Failure(message.to_string()))?;
+            call.set_operand(call.get_num_operands() - 1, held);
+        }
+        holder.set_initializer(&start.as_global_value().as_pointer_value());
+    }
+
+    Ok(())
 }
 
 /// What the code still calls that no browser answers, in words, and the function of the program that reaches it.
@@ -138,10 +199,8 @@ fn outside(module: &Module<'_>) -> Option<(String, String)> {
             let mut used = called.as_global_value().as_pointer_value().get_first_use();
             while let Some(one) = used {
                 used = one.get_next_use();
-                let caller = match one.get_user() {
-                    AnyValueEnum::InstructionValue(call) => call.get_parent().and_then(|block| block.get_parent()),
-                    _ => None,
-                };
+                let caller = instruction(one.get_user());
+                let caller = caller.and_then(|call| call.get_parent()).and_then(|block| block.get_parent());
                 let Some(caller) = caller else { continue };
                 let named = caller.get_name().to_string_lossy().into_owned();
                 // A function of the library's has a mangled name, or one of `sharp_`.
@@ -299,7 +358,10 @@ fn link(object: &Path, builtins: &Path, file: &Path) -> Result<(), String> {
         "wasm-ld".to_owned(),
         "--no-entry".to_owned(),
         "--gc-sections".to_owned(),
-        (if std::env::var_os("GOALC_NAMES").is_some() { "--strip-debug" } else { "--strip-all" }).to_owned(),
+        "--no-merge-data-segments".to_owned(),
+        "--strip-debug".to_owned(),
+        // The names are LLVM's, by which the parts of it are told.
+        "--no-demangle".to_owned(),
     ];
     arguments.extend(["-O2", "-z", "stack-size=262144", "--export=__heap_base", "-o"].map(str::to_owned));
     arguments.push(text(file));
