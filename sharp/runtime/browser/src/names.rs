@@ -4,6 +4,7 @@ use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
 use crate::mixed::Mixed;
+use crate::value::Reference;
 
 /// A value of any type as a slot holds it, with its holder.
 #[repr(C)]
@@ -78,7 +79,7 @@ pub fn raise(_: &[u8], _: &str) -> bool {
     false
 }
 
-pub fn type_name(value: &Mixed) -> &'static str {
+pub fn type_name(value: &Mixed) -> String {
     match value {
         Mixed::Null => "null",
         Mixed::Bool(_) => "bool",
@@ -87,6 +88,47 @@ pub fn type_name(value: &Mixed) -> &'static str {
         Mixed::String(_) => "string",
         _ => "object",
     }
+    .to_owned()
+}
+
+pub const NO_CLASS_NAME: &str = "Class name must be a valid object or a string";
+
+pub fn has_method(_: &[u8], _: &[u8]) -> bool {
+    false
+}
+
+pub(crate) fn thrown_by_sharp(_: &Mixed) -> bool {
+    false
+}
+
+pub fn instance_of(_: &Mixed, _: &Mixed) -> Option<bool> {
+    Some(false)
+}
+
+pub fn is_of_another(_: &Mixed, _: &[u8]) -> bool {
+    false
+}
+
+pub fn reaches(_: Visibility, _: &[u8], _: &[u8]) -> bool {
+    false
+}
+
+pub fn warn(_: &str) {}
+
+/// The properties of an object that says them by name, as none of a page's does.
+pub struct Shape {
+    pub properties: Vec<Property>,
+}
+
+pub struct Property {
+    pub name: Vec<u8>,
+    pub declared_by: Vec<u8>,
+    pub visibility: Visibility,
+    pub value: Mixed,
+}
+
+pub fn shape(_: &Reference) -> Option<Shape> {
+    None
 }
 
 pub(crate) fn fatal(_: &str, _: &Mixed) -> Option<String> {

@@ -17,3 +17,7 @@ pub(crate) struct Shape {
 pub(crate) fn shape(_: &Reference) -> Option<Shape> {
     None
 }
+
+pub fn unserialize(_: &[u8], _: &mut dyn FnMut(&str)) -> Result<Mixed, ()> {
+    Err(())
+}

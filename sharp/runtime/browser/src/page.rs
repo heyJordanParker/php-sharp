@@ -177,7 +177,7 @@ impl Handlers {
 thread_local! {
     static HANDLERS: RefCell<Handlers> = const { RefCell::new(Handlers { held: Vec::new(), free: Vec::new() }) };
     /// The calls that wait, each of which every turn goes on with.
-    static TASKS: RefCell<Vec<Reference>> = const { RefCell::new(Vec::new()) };
+    static TASKS: RefCell<Vec<Task>> = const { RefCell::new(Vec::new()) };
     /// What draws the page.
     static DRAW: RefCell<Option<Reference>> = const { RefCell::new(None) };
     static ROOT: Kept<*mut Block> = const { Kept::new(std::ptr::null_mut()) };
@@ -573,6 +573,12 @@ pub extern "C" fn sharp_page_rows_end(number: i64) {
     unsafe { rows(number) }.end();
 }
 
+/// A call that waits, and the chain that holds what it entered.
+struct Task {
+    call: Reference,
+    chain: i64,
+}
+
 /// The entries of an object's table before its methods.
 const ENTRIES: usize = 7;
 
@@ -628,16 +634,24 @@ fn run(function: &Reference, waits: bool) {
     // SAFETY: as above.
     let Given { value, thrown } = unsafe { code(function.object().cast()) };
     report(thrown);
-    if let Some(task) = value
-        && !goes_on(&task)
-    {
+    if let Some(call) = value {
+        goes_on(Task { call, chain: crate::owners::new_chain() });
+    }
+}
+
+/// Runs the call to its next wait, and keeps it for the next turn unless it ended.
+fn goes_on(task: Task) {
+    let before = crate::owners::sharp_chain_run(task.chain);
+    let ended = resumed(&task.call);
+    crate::owners::sharp_chain_run(before);
+    if !ended {
         TASKS.with_borrow_mut(|tasks| tasks.push(task));
     }
 }
 
 /// Runs the call to its next wait, and says whether it ended.
-fn goes_on(task: &Reference) -> bool {
-    let held = task.object().cast_mut().cast::<Async>();
+fn resumed(call: &Reference) -> bool {
+    let held = call.object().cast_mut().cast::<Async>();
     // SAFETY: the task is an `Async` that no other code runs now.
     unsafe {
         (*held).ran = 1;
@@ -676,9 +690,7 @@ pub extern "C" fn sharp_page_turn() {
     SOONEST.set(f64::INFINITY);
     let waiting = TASKS.take();
     for task in waiting {
-        if !goes_on(&task) {
-            TASKS.with_borrow_mut(|tasks| tasks.push(task));
-        }
+        goes_on(task);
     }
     redraw();
     if SOONEST.get() < f64::INFINITY {

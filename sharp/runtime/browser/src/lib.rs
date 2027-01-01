@@ -13,6 +13,8 @@ pub mod builtin;
 pub mod class_value;
 pub mod classes;
 pub mod clock;
+#[path = "../../src/compiled.rs"]
+pub mod compiled;
 pub mod console;
 #[path = "../../src/csv.rs"]
 pub mod csv;
@@ -41,8 +43,11 @@ pub mod number;
 pub mod outside;
 #[path = "../../src/pack.rs"]
 pub mod pack;
+pub mod owners;
 pub mod page;
 pub mod parallel;
+#[path = "../../src/parse.rs"]
+pub mod parse;
 #[path = "../../src/record.rs"]
 pub mod record;
 pub mod resource;

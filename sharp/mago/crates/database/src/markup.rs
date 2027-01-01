@@ -732,6 +732,8 @@ struct Emitter<'source> {
     builders: usize,
     /// The view's parameters of the type `Html`, which hold markup.
     html_members: Vec<Vec<u8>>,
+    /// The names of the view's parameters.
+    members: Vec<Vec<u8>>,
 }
 
 const IMPORTS: &str = "import Sharp.Net.Url;\nimport Sharp.Text.Component;\nimport Sharp.Text.Html;\nimport Sharp.Text.Markup;\nimport Sharp.Text.View;\n";
@@ -752,6 +754,7 @@ impl<'source> Emitter<'source> {
             pending_anchor: 0,
             builders: 0,
             html_members: Vec::new(),
+            members: Vec::new(),
         }
     }
 

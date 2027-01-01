@@ -243,6 +243,7 @@ impl Emitter<'_> {
             if kind.trim_ascii() == b"Html" {
                 self.html_members.push(self.source[name.0..name.1].to_vec());
             }
+            self.members.push(self.source[name.0..name.1].to_vec());
         }
     }
 
@@ -418,9 +419,17 @@ impl Emitter<'_> {
                 self.scaffold(end, &format!("{after});\n"));
             }
             Step::Listen { event, value: (start, end), cell, node } => {
-                self.scaffold(start, &format!("        Drawing.listen(b{number}, {cell}, {node}, \"{event}\", "));
+                // A method of the view's own runs on the view, and a parameter is the function itself.
+                let method = self.source[start..end].strip_prefix(b"this.").is_some_and(|name| {
+                    name.iter().all(|&byte| super::is_name_part(byte)) && !self.members.iter().any(|held| held == name)
+                });
+                let (before, after) = if method { ("() => ", "()") } else { ("", "") };
+                self.scaffold(
+                    start,
+                    &format!("        Drawing.listen(b{number}, {cell}, {node}, \"{event}\", {before}"),
+                );
                 self.copy(start, end);
-                self.scaffold(end, ");\n");
+                self.scaffold(end, &format!("{after});\n"));
             }
             Step::Bind { value: (start, end), checked, cell, node } => {
                 let (call, name, event) =
