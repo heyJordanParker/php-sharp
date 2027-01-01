@@ -15269,6 +15269,31 @@ echo $word;
     Ok(())
 }
 
+#[test]
+fn a_text_reads_and_tests_offsets_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
+    let text = br#"
+class Warned { public static string $all = ''; }
+function warned(int $level, string $message) { Warned::$all .= "[$message]"; }
+set_error_handler('warned');
+$word = 'abc';
+echo $word['1'], $word[-1], $word[1.9], $word[null], $word[9], $word['2x'], ';';
+foreach (['1', 2, 1.5, 9, 'x', '1x'] as $at) { echo isset($word[$at]) ? 'y' : 'n'; }
+echo Warned::$all;
+"#;
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    let said = concat!(
+        "bcbac;yyynnn",
+        "[String offset cast occurred][String offset cast occurred]",
+        "[Uninitialized string offset 9][Illegal string offset \"2x\"]",
+    );
+    assert_eq!(String::from_utf8(output)?, said);
+
+    Ok(())
+}
+
 #[cfg(feature = "llvm")]
 #[test]
 fn a_fault_after_a_loop_jumps_back_is_thrown_on_its_own_line() -> Result<(), Box<dyn std::error::Error>> {
