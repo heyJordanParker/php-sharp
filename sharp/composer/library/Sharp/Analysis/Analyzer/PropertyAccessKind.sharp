@@ -1,7 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public enum PropertyAccessKind
-{
-    case Read;
-    case Write;
-}
