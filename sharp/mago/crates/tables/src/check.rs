@@ -3280,7 +3280,7 @@ impl Checker<'_> {
                     self.nullable(over, part, "possibly-null-iterator", "null-iterator");
                     let over = self.types.without(over, NULL);
                     let over = self.unfalse(over, part, "possibly-false-iterator", "false-iterator");
-                    let element = self.element(over, part);
+                    let element = if self.types.is_lost(over) { over } else { self.element(over, part) };
                     if let Some(target) = self.child(at, NodeKind::ForOfTarget) {
                         // `[k, v]` reads a map's keys, or unpacks each pair a list or a set holds.
                         if self.child(target, NodeKind::ForOfUnpackTarget).is_some()
@@ -4977,6 +4977,12 @@ impl Checker<'_> {
         self.bare_new(before);
         let guarded = self.kind(at) == NodeKind::NullSafePropertyAccess;
         let (of, named, optional) = self.receiver(at, before, guarded);
+        // What a missing name gives has no member either, which only the name is refused for.
+        if self.types.is_lost(of) {
+            self.missed = Some(at);
+
+            return of;
+        }
         let called = self.name(after);
         if !named && self.lacks_case(of, called, false) {
             self.found("invalid-machine", after);
@@ -5427,6 +5433,12 @@ impl Checker<'_> {
         let (of, named, optional) = self.receiver(at, before, guarded);
         let called = self.name(after);
         let arguments = self.child(at, NodeKind::ArgumentList);
+        if self.types.is_lost(of) {
+            self.untyped_lambdas(arguments);
+            self.missed = Some(at);
+
+            return of;
+        }
         self.search_selects(at, before, of, called, arguments);
         if named {
             self.case_built(of, called, at);

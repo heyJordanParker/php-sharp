@@ -1,0 +1,17 @@
+namespace Sharp;
+
+extern global.str_contains uses none;
+
+public class Lost
+{
+    public void filtered() {
+        const columns = this.gone; // expect: non-existent-property
+        const read = columns.filter(name => global.str_contains("a", `${name}`)); // expect: invalid-operand, missing-parameter-type
+    }
+
+    public void looped(ValueBox box) {
+        for (const issue of this.gone) { // expect: non-existent-property
+            box.count(issue.notes); // expect: missing-template-parameter
+        }
+    }
+}
