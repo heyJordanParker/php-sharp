@@ -1848,7 +1848,7 @@ impl Parts<'_> {
 }
 
 /// A number in decimal that takes sixteen bytes at most, with the first byte lowest, and how many they are.
-#[inline]
+#[inline(always)]
 fn digits(value: i64) -> Option<(u128, usize)> {
     let size = value.unsigned_abs();
     let (digits, count) = if let Some((digits, count)) = few_digits_above(size) {
@@ -2286,6 +2286,47 @@ fn lay_cut(
     let header = Header { holders: Cell::new(IN_ROOM), table: TableCell::new(table) };
     // SAFETY: the room is the caller's own, and nothing else names it.
     unsafe { room.write(Object { header, body: Bytes { start: start.unwrap_or(rest.cast()), length } }) };
+}
+
+/// `value` in decimal after as many of the byte `padding` as make it `length` long, where that takes two words at most,
+/// with the first byte lowest, and how long it is.
+fn padded(value: i64, length: i64, padding: u8) -> Option<(u128, usize)> {
+    let (digits, count) = digits(value)?;
+    let length = usize::try_from(length).unwrap_or_default().max(count);
+    if length == count {
+        return Some((digits, count));
+    }
+    let bits = 8 * (length - count) as u32;
+    let before = u128::from_ne_bytes([padding; 16]) & u128::MAX.checked_shr(u128::BITS.checked_sub(bits)?)?;
+
+    (length <= UNKEPT).then(|| (before | (digits << bits), length))
+}
+
+/// `value` in decimal after as many of the byte `padding`, which is ASCII, as make it `length` long.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_int_padded(value: i64, length: i64, padding: i64) -> Text {
+    let padding = padding as u8;
+    if let Some((words, length)) = padded(value, length, padding) {
+        return Text::of_words((words as u64, (words >> 64) as u64), length);
+    }
+
+    crate::builtin::padded_before(value.to_string().as_bytes(), length, padding)
+}
+
+/// As [`sharp_text_int_padded`], as a text that lies in the caller's room. Gives false where that is too small.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_int_padded_cut(
+    room: &mut std::mem::MaybeUninit<CutRoom>,
+    value: i64,
+    length: i64,
+    padding: i64,
+) -> bool {
+    let Some((words, length)) = padded(value, length, padding as u8) else {
+        return false;
+    };
+    lay_cut(room, &INLINE, None, length, (words as u64, (words >> 64) as u64));
+
+    true
 }
 
 /// A text that lives on, of one that may lie in the room of a compiled function.

@@ -31,6 +31,7 @@ use super::loops::Turns;
 use super::parts;
 use super::signs;
 use super::value_type;
+use super::written;
 use crate::mir::Binary;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -59,6 +60,7 @@ const WRITE_CUT: &str = "sharp_text_write_cut";
 const APPEND_NUMBER: &str = "sharp_text_append_int";
 const WRITE_NUMBER: &str = "sharp_text_write_int";
 const CUT: &str = "sharp_text_cut";
+const PADDED_CUT: &str = "sharp_text_int_padded_cut";
 /// How many bytes a character is written with at most.
 const WORD: u64 = 8;
 /// How many words sharp/runtime's `CutRoom` has.
@@ -1869,6 +1871,36 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         // The release of the one in the room does nothing.
         Ok((self.lay(text, [of, start, end])?, false))
+    }
+
+    /// The `int` with what it is padded with in the function's own room, for code that only reads its bytes. None for any
+    /// other part.
+    pub(super) fn padded_to_read(
+        &mut self,
+        part: &'body Expression,
+    ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+        let Expression::Runtime(written::PADDED, _, given) = without_site(part) else {
+            return Ok(None);
+        };
+        let given = given.iter().map(|given| self.value(given)).collect::<Result<Vec<_>, _>>()?;
+        let room = self.room(self.context.i64_type().array_type(CUT_WORDS).into())?;
+        let mut passed = vec![room.into()];
+        passed.extend(&given);
+        let function = self.letter_function(PADDED_CUT, &passed, Some(Type::Bool));
+        let passed: Vec<BasicMetadataValueEnum<'context>> = passed.into_iter().map(Into::into).collect();
+        let fits = self.called(function, &passed)?.into_int_value();
+        let (from, longer, after) = (self.current()?, self.block("longer"), self.block("after"));
+        self.expect(fits, after, longer)?;
+        self.builder.position_at_end(longer);
+        let function = self.letter_function(written::PADDED, &given, Some(Type::Text));
+        let given: Vec<BasicMetadataValueEnum<'context>> = given.into_iter().map(Into::into).collect();
+        let made = self.called(function, &given)?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let read = self.builder.build_phi(self.context.ptr_type(AddressSpace::default()), "")?;
+        read.add_incoming(&[(&room, from), (&made, longer)]);
+
+        Ok(Some(read.as_basic_value()))
     }
 
     /// The part of a text that a local holds for code that only reads its bytes.

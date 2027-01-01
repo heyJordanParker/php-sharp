@@ -138,6 +138,7 @@ mod turns;
 mod unused;
 mod web;
 mod wide;
+mod written;
 
 pub use layouts::Measured;
 pub use layouts::measured;
@@ -559,6 +560,7 @@ fn emit<'context>(
         made::with_allocated,
         spelled::with_spelled,
         patterned::with_patterned,
+        written::with_written,
         last::with_last,
         joined::with_joined,
         parted::with_parted,
@@ -4699,8 +4701,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 continue;
             }
             let after = &parts[place + 1..];
-            let (value, lent) =
-                if stays { self.read_beside(part, after)? } else { self.lend_beside(part, after, false)? };
+            let (value, lent) = if let Some(padded) = self.padded_to_read(part)? {
+                (padded, false)
+            } else if stays {
+                self.read_beside(part, after)?
+            } else {
+                self.lend_beside(part, after, false)?
+            };
             if !lent {
                 self.keep(value);
             }

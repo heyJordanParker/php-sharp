@@ -30,6 +30,7 @@ use crate::value::Reference;
 use crate::value::Text;
 use crate::value::Wide;
 use crate::value::are_same;
+pub(crate) use text::padded_before;
 
 /// The functions of one float that give one.
 macro_rules! of_one_float {
@@ -803,6 +804,14 @@ mod text {
     cased! {
         sharp_mb_ucfirst mb_ucfirst to_ascii_uppercase,
         sharp_mb_lcfirst mb_lcfirst to_ascii_lowercase,
+    }
+
+    /// The text after as many of the byte `padding` as make it `width` characters long.
+    pub(crate) fn padded_before(text: &[u8], width: i64, padding: u8) -> Text {
+        let side = mbstring::STR_PAD_LEFT;
+        let padded = quietly(|warn| mbstring::mb_str_pad::<[u8]>(text, width, &[padding], side, Some(b"UTF-8"), warn));
+
+        Text::new(padded.unwrap_or_default())
     }
 
     #[unsafe(no_mangle)]

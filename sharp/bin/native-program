@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield ordered_letters passed_functions parsed_parts matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield written_texts ordered_letters passed_functions parsed_parts matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6044,6 +6044,95 @@ teajam
 xy
 OUTPUT
 echo "The native program's yields ran as expected."
+}
+
+# The texts that small functions write into a longer one, and the numbers that are padded.
+written_texts() {
+cd "$project"
+"$sharp" new console writtentexts-app
+cd writtentexts-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private int asked = 0;
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string padded(int number, int width) => `${number}`.padStart(width, "0");
+
+    private static string clock(int seconds) =>
+        `${Commands.padded(seconds / 3600, 2)}:${Commands.padded(seconds / 60 % 60, 2)}:`
+            + Commands.padded(seconds % 60, 2);
+
+    private static string half(int seconds, bool isShort, string zone) =>
+        `${seconds / 3600 % 12}${isShort ? "" : `:${Commands.padded(seconds / 60 % 60, 2)}`}${seconds < 43200 ? "am" : "pm"}${zone}`;
+
+    private static string column(int number) => `|${`${number}`.padStart(6)}|${`${number}`.padStart(18, "*")}|`;
+
+    private static string other(int number) => `${`${number}`.padStart(5, "é")} ${`${number}`.padStart(7, "ab")}`;
+
+    private int next()
+    {
+        this.asked++;
+
+        return this.asked * 61;
+    }
+
+    public ExitCode main()
+    {
+        List<int> times = [0, 59, 3600, 86399, 360000, -61];
+        let all = "";
+        for (const time of times) {
+            this.console.writeLine(`${Commands.clock(time)} ${Commands.half(time, time % 3600 == 0, " UTC")}`);
+            all += `${Commands.clock(time)},`;
+            all += Commands.padded(time, 4);
+        }
+        this.console.writeLine(all);
+        this.console.writeLine(`${Commands.clock(this.next())} ${this.next()} ${Commands.clock(this.next())} ${this.asked}`);
+        for (const number of [7, -7, 123456, 1234567, 1234567890123456, 9223372036854775807]) {
+            this.console.writeLine(`${Commands.column(number)}${Commands.other(number)}`);
+        }
+        for (const width of [-3, 0, 1, 2, 16, 17, 40]) {
+            this.console.writeLine(`${Commands.padded(42, width)}<`);
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/writtentexts" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/writtentexts" > writtentexts.out
+diff - writtentexts.out <<'OUTPUT'
+00:00:00 0am UTC
+00:00:59 0:00am UTC
+01:00:00 1am UTC
+23:59:59 11:59pm UTC
+100:00:00 4pm UTC
+00:-1:-1 0:-1am UTC
+00:00:00,000000:00:59,005901:00:00,360023:59:59,86399100:00:00,36000000:-1:-1,0-61
+00:01:01 122 00:03:03 3
+|     7|*****************7|éééé7 ababab7
+|    -7|****************-7|ééé-7 ababa-7
+|123456|************123456|123456 a123456
+|1234567|***********1234567|1234567 1234567
+|1234567890123456|**1234567890123456|1234567890123456 1234567890123456
+|9223372036854775807|9223372036854775807|9223372036854775807 9223372036854775807
+42<
+42<
+42<
+42<
+0000000000000042<
+00000000000000042<
+0000000000000000000000000000000000000042<
+OUTPUT
+echo "The native program's written texts ran as expected."
 }
 
 # The order of characters, which the program holds as numbers.
