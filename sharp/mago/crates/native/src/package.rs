@@ -35,6 +35,8 @@ pub struct Offsets<'links> {
     pub count: usize,
     /// The functions of the packages, which a call the program of PHP# writes by name is joined to.
     pub links: Option<&'links [Linked]>,
+    /// The first number and the classes of plain PHP, which a `catch` of the program of PHP# names.
+    pub caught: Option<(usize, &'links [Class])>,
 }
 
 /// A function of a package that a program of PHP# calls.
@@ -158,6 +160,17 @@ fn catches(list: &mut [Catch], offsets: Offsets<'_>) {
     for catch in list {
         for tag in &mut catch.types {
             offsets.tag(tag);
+        }
+        if let Some((first, classes)) = offsets.caught {
+            for name in catch.plain.drain(..) {
+                for (at, class) in classes.iter().enumerate() {
+                    if class.spelled().eq_ignore_ascii_case(&name)
+                        || class.above.iter().any(|held| held.eq_ignore_ascii_case(&name))
+                    {
+                        catch.types.push(Exception::tag_of(ClassId(first + at)));
+                    }
+                }
+            }
         }
         statements(&mut catch.body, offsets);
     }
@@ -585,6 +598,7 @@ pub fn join(
         slots: program.classes.iter().map(|class| class.methods.len()).max().unwrap_or(0),
         count: classes.len(),
         links: None,
+        caught: None,
     };
     shift(&mut classes, &mut functions, base);
     // The package's code writes fields of the program's objects by rules of its own.
@@ -615,7 +629,8 @@ pub fn join(
     let mut links = with_inherited(links, &classes);
     settle(&mut links, &below, children);
     let links = with_children(links, children);
-    let linking = Offsets { classes: 0, functions: 0, slots: 0, count: 0, links: Some(&links) };
+    let caught = Some((base.classes, classes.as_slice()));
+    let linking = Offsets { classes: 0, functions: 0, slots: 0, count: 0, links: Some(&links), caught };
     for function in &mut program.functions {
         statements(&mut function.body, linking);
     }

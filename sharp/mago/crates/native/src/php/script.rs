@@ -845,7 +845,7 @@ impl<'program> Front<'program> {
                 None => None,
             };
             let taken = self.statements(body, clause.block.statements.as_slice())?;
-            catches.push(mir::Catch { types, local, body: taken });
+            catches.push(mir::Catch { types, plain: Vec::new(), local, body: taken });
         }
         let finally = match &attempt.finally_clause {
             Some(clause) => self.statements(body, clause.block.statements.as_slice())?,
