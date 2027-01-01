@@ -206,15 +206,52 @@ impl BaseDocument {
         let controls: Vec<NodeId> = self.nodes.iter().filter(|(_, node)| node.flags.is_in_document()).map(|(id, _)| id).collect();
         self.held.labels.clear();
         for id in controls {
-            if let Some(text) = controls::label(self, id).filter(|text| !text.is_empty()) {
+            if let Some(text) = controls::label(self, id).or_else(|| controls::placeholder(self, id)).filter(|text| !text.is_empty()) {
                 let layout = controls::shaped(self, id, &text);
                 self.held.labels.insert(id, layout);
             }
         }
     }
 
+    /// The value a script or a visitor gave a control that holds no text of its own.
+    pub fn held_text(&self, node_id: NodeId) -> Option<&str> {
+        self.held.texts.get(&node_id).map(String::as_str)
+    }
+
     pub fn held_label(&self, node_id: NodeId) -> Option<&parley::Layout<TextBrush>> {
         self.held.labels.get(&node_id)
+    }
+
+    /// The source of an inline `<svg>`, with each symbol of another one that it uses, as an icon sheet's.
+    pub(crate) fn svg_with_what_it_uses(&self, node_id: NodeId) -> String {
+        let mut source = self.nodes[node_id].svg_source();
+        let (mut used, mut looked_in) = (vec![node_id], 0);
+        while let Some(&one) = used.get(looked_in) {
+            looked_in += 1;
+            let mut inside = vec![one];
+            while let Some(id) = inside.pop() {
+                let node = &self.nodes[id];
+                inside.extend(&node.children);
+                let Some(element) = node.element_data().filter(|element| &*element.name.local == "use") else { continue };
+                let href = element.attrs().iter().find(|attribute| &*attribute.name.local == "href");
+                let wanted = href.and_then(|href| href.value.strip_prefix('#')).and_then(|name| self.get_element_by_id(name));
+                let Some(wanted) = wanted.filter(|wanted| !used.contains(wanted) && used.len() < 64) else { continue };
+                let mut above = Some(wanted);
+                while let Some(id) = above.filter(|id| *id != node_id) {
+                    above = self.nodes[id].parent;
+                }
+                if above.is_none() {
+                    used.push(wanted);
+                }
+            }
+        }
+        if used.len() > 1
+            && let Some(end) = source.rfind("</svg>")
+        {
+            let symbols: String = used[1..].iter().map(|id| self.nodes[*id].svg_source()).collect();
+            source.insert_str(end, &format!("<defs>{symbols}</defs>"));
+        }
+        source
     }
 
     /// Turns a state of an element on or off, and says whether a style depends on it.
@@ -282,16 +319,25 @@ impl BaseDocument {
         styled
     }
 
-    /// Whether a transition, or an animation that has an end, is still on its way there.
-    pub fn is_moving_to_an_end(&self) -> bool {
+    /// Whether a style asks which fields hold what they should, as `:invalid` does.
+    pub fn asks_for_validity(&self) -> bool {
+        let asked = ElementState::VALID | ElementState::INVALID | ElementState::USER_VALID | ElementState::USER_INVALID;
+        self.stylist.iter_origins().any(|(data, _)| data.has_state_dependency(asked))
+    }
+
+    /// When a transition, or an animation that has an end, next starts, turns or ends after `now`, in seconds of the
+    /// document's time. `None` when nothing is on its way to an end.
+    pub fn next_turn(&self, now: f64) -> Option<f64> {
         let under_way = |state: &AnimationState| matches!(state, AnimationState::Pending | AnimationState::Running);
-        self.animations.sets.read().values().any(|set| {
-            set.transitions.iter().any(|transition| under_way(&transition.state))
-                || set.animations.iter().any(|animation| {
-                    under_way(&animation.state)
-                        && !matches!(animation.iteration_state, KeyframesIterationState::Infinite(_))
-                })
-        })
+        let sets = self.animations.sets.read();
+        let transitions = sets.values().flat_map(|set| &set.transitions).filter(|one| under_way(&one.state));
+        let animations = sets.values().flat_map(|set| &set.animations).filter(|one| {
+            under_way(&one.state) && !matches!(one.iteration_state, KeyframesIterationState::Infinite(_))
+        });
+        let spans = transitions
+            .map(|one| (one.start_time, one.property_animation.duration))
+            .chain(animations.map(|one| (one.started_at, one.current_iteration_duration())));
+        spans.map(|(start, lasts)| if start > now { start } else { (start + lasts).max(now) }).min_by(f64::total_cmp)
     }
 
     /// Shows a text in a field, in place of what its attribute says.
@@ -306,6 +352,8 @@ impl BaseDocument {
         {
             let mut fonts = self.font_ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             input.set_text(&mut fonts, &mut self.layout_ctx, text);
+        } else if element.text_input_data().is_none() {
+            self.held.texts.insert(node_id, text.to_owned());
         }
     }
 

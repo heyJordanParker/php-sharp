@@ -660,7 +660,7 @@ const page = {
     drain();
     if (leaving) return true;
     const timer = nextTimer(until, true);
-    const next = Math.min(timer?.at ?? Infinity, frames.length || native.moving() ? clock.now + 16 : Infinity);
+    const next = Math.min(timer?.at ?? Infinity, frames.length ? clock.now + 16 : nextTurn(native.moving()));
     if (next > until) return false;
     setNow(next);
     if (next !== timer?.at) callFrames();

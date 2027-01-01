@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Builds the browser that `sharp test` opens pages in, sharp/browser-engine, and puts it in the folder $1, which is
+# libexec/sharp of an install. cargo fetches its crates and V8's library, so it needs the network the first time.
+folder=${1:?the libexec/sharp of an install, such as sharp/build/install/libexec/sharp}
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+target="$root/sharp/build/browser-engine"
+cargo build --release --locked --jobs "$("$root/sharp/bin/jobs")" \
+  --manifest-path "$root/sharp/browser-engine/Cargo.toml" --target-dir "$target"
+mkdir -p "$folder"
+# A new file in place of the old one, since a running browser keeps its file open.
+cp "$target/release/browser-engine" "$folder/browser-engine.part.$$"
+mv "$folder/browser-engine.part.$$" "$folder/browser-engine"

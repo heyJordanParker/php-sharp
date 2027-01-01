@@ -408,6 +408,10 @@ function callFrames() {
   for (const one of ready) attempt(() => calling(() => one.run(clock.now - clock.origin)));
 }
 
+// When a transition or an animation that `moving` is the next turn of has turned. With no script that draws frames, nobody
+// sees what is between a movement's start and its end.
+const nextTurn = (moving) => moving ? Math.max(Math.floor(moving), clock.now) + 1 : Infinity;
+
 // Moves the page's time only as far as it still has something to do: a task, a timer that runs once within a second,
 // a drawing loop that changes something, or a transition on its way to its end.
 function settle(limit) {
@@ -428,7 +432,7 @@ function settle(limit) {
     const moving = native.moving();
     if (!timer && !drawing && !moving) return;
     drawn = 0;
-    const next = drawing || moving ? clock.now + (clock.now - start > 1000 ? 100 : 16) : Infinity;
+    const next = drawing ? clock.now + (clock.now - start > 1000 ? 100 : 16) : nextTurn(moving);
     if (timer && timer.at <= next) {
       // What only comes back still has its turns on the way.
       setNow(Math.min(timer.at, nextTimer(timer.at, true).at));
@@ -451,7 +455,7 @@ function advance(until) {
     drain();
     if (leaving) return;
     const timer = nextTimer(until, true);
-    const next = Math.min(timer?.at ?? Infinity, frames.length || native.moving() ? clock.now + 16 : Infinity);
+    const next = Math.min(timer?.at ?? Infinity, frames.length ? clock.now + 16 : nextTurn(native.moving()));
     if (next > until) break;
     setNow(next);
     if (next !== timer?.at) { callFrames(); draw(); }

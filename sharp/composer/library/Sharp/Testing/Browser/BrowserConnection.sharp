@@ -25,7 +25,7 @@ internal synchronized class BrowserConnection
     private static BrowserConnection opened()
     {
         if (global.getenv("SHARP_TEST_BROWSER") is not string path) {
-            throw new BrowserException("`TestBrowser` opens pages in a test that `sharp test` runs.");
+            throw new BrowserException("no browser runs. `sharp test` starts one where its install has libexec/sharp/browser-engine.");
         }
         const stream = global.stream_socket_client(`unix://${path}`);
         if (!global.is_resource(stream)) {

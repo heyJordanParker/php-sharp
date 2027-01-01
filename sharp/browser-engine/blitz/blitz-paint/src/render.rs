@@ -1169,18 +1169,51 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// Draws how far a slider, a progress or a meter is.
+    fn draw_amount(&self, scene: &mut impl PaintScene, pos: Point) {
+        let name = &self.element.name.local;
+        let is_slider = *name == local_name!("input") && self.element.attr(local_name!("type")) == Some("range");
+        if !is_slider && *name != local_name!("progress") && *name != local_name!("meter") {
+            return;
+        }
+        let number = |text: Option<&str>| text.and_then(|text| text.trim().parse::<f64>().ok());
+        let least = number(self.element.attr(local_name!("min"))).unwrap_or(0.0);
+        let most = number(self.element.attr(local_name!("max"))).unwrap_or(if is_slider { 100.0 } else { 1.0 });
+        let set = self.context.dom.held_text(self.node.id).or_else(|| self.element.attr(local_name!("value")));
+        let value = number(set).unwrap_or(if is_slider { f64::midpoint(least, most) } else { least });
+        let part = if most > least { ((value - least) / (most - least)).clamp(0.0, 1.0) } else { 0.0 };
+        let size = self.node.final_layout().size;
+        let (wide, top) = (f64::from(size.width), pos.y + f64::from(size.height) / 2.0);
+        let transform = self.transform * Affine::scale(self.scale);
+        let mut fill = |to: f64, color: Color| {
+            let bar = Rect::new(pos.x, top - 4.0, pos.x + to, top + 4.0).to_rounded_rect(4.0);
+            scene.fill(Fill::NonZero, transform, color, None, &bar, AntiAliasing::Enabled);
+        };
+        let blue = Color::from_rgb8(0, 117, 255);
+        fill(wide, Color::from_rgb8(225, 225, 225));
+        fill(wide * part, if *name == local_name!("meter") { Color::from_rgb8(16, 124, 16) } else { blue });
+        if is_slider {
+            let knob = kurbo::Circle::new((pos.x + 8.0 + (wide - 16.0) * part, top), 8.0);
+            scene.fill(Fill::NonZero, transform, blue, None, &knob, AntiAliasing::Enabled);
+        }
+    }
+
     /// Draws what a select or a button shows, in the middle of its height.
     fn draw_label(&self, scene: &mut impl PaintScene, pos: Point) {
-        let Some(label) = self.context.dom.held_label(self.node.id) else { return };
         let layout = self.node.final_layout();
+        self.draw_amount(scene, pos);
+        let Some(label) = self.context.dom.held_label(self.node.id) else { return };
         let (padding, border) = (layout.padding, layout.border);
         let room = f64::from(layout.size.height - padding.top - padding.bottom - border.top - border.bottom);
         let wide = f64::from(layout.size.width - padding.left - padding.right - border.left - border.right);
         let scale = f64::from(label.scale());
         let (width, height) = (f64::from(label.full_width()) / scale, f64::from(label.height()) / scale);
         let is_button = self.element.name.local == local_name!("input");
-        let left = if is_button { (wide - width) / 2.0 } else { 4.0 };
-        let pos = Point { x: pos.x + left, y: pos.y + (room - height) / 2.0 };
+        let is_placeholder = self.text_input.is_some();
+        let left = if is_placeholder { 0.0 } else if is_button { (wide - width) / 2.0 } else { 4.0 };
+        let top = if self.element.name.local == local_name!("textarea") { 0.0 } else { (room - height) / 2.0 };
+        let pos = Point { x: pos.x + left, y: pos.y + top };
+        let brush_override = is_placeholder.then(|| Color::from_rgb8(117, 117, 117));
         let transform = self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
         let mut draw_text_context = self.context.draw_text_context.borrow_mut();
         crate::text::stroke_text(
@@ -1188,7 +1221,7 @@ impl ElementCx<'_, '_> {
             label.lines(),
             self.context.dom,
             transform,
-            TextPaintOptions { scale: self.scale, brush_override: None, hint: false },
+            TextPaintOptions { scale: self.scale, brush_override, hint: false },
             self.node.id,
             &mut draw_text_context,
         );

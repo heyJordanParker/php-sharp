@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use blitz_dom::{BaseDocument, CopyStyleGetters, LocalName, Node, NodeData, NodeId};
+use blitz_dom::{BaseDocument, CopyStyleGetters, Node, NodeData, NodeId};
 use serde::Deserialize;
 use style::computed_values::visibility::T as Visibility;
 
@@ -594,10 +594,5 @@ fn is_named_by_content(role: &str) -> bool {
         "button" | "cell" | "checkbox" | "columnheader" | "gridcell" | "heading" | "link" | "menuitem" | "menuitemcheckbox"
             | "menuitemradio" | "option" | "radio" | "row" | "rowheader" | "switch" | "tab" | "tooltip" | "treeitem"
     )
-}
-
-/// An attribute's name as the tree holds it.
-pub fn plain(name: &str) -> blitz_dom::QualName {
-    blitz_dom::QualName::new(None, markup5ever::ns!(), LocalName::from(name))
 }
 

@@ -48,6 +48,13 @@ pub(crate) fn label(document: &BaseDocument, id: NodeId) -> Option<String> {
     }
 }
 
+/// What an empty field says of itself.
+pub(crate) fn placeholder(document: &BaseDocument, id: NodeId) -> Option<String> {
+    let element = document.nodes[id].element_data()?;
+    let input = element.text_input_data().filter(|input| input.editor.raw_text().is_empty());
+    input.and_then(|_| element.attr(local_name!("placeholder"))).map(ToOwned::to_owned)
+}
+
 fn button_text(element: &ElementData) -> Option<&str> {
     let text = element.attr(local_name!("value"));
     match element.attr(local_name!("type"))? {

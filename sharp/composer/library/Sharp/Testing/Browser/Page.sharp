@@ -102,7 +102,11 @@ public final class Page : Disposable
 
     public async List<string> dialogs() => this.texts("dialogs");
 
+    /// The address of each page the page opened in a new window.
     public async List<string> popups() => this.texts("popups");
+
+    /// The address of each file the page downloaded.
+    public async List<string> downloads() => this.texts("downloads");
 
     public async List<string> errors() => this.texts("errors");
 

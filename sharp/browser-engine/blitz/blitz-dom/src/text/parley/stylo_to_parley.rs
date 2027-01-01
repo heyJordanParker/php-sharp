@@ -45,7 +45,6 @@ pub(crate) mod parley {
     pub(crate) use parley::BaseDirection;
     pub(crate) use parley::FontFeature;
     pub(crate) use parley::FontVariation;
-    pub(crate) use parley::fontique::QueryFamily;
     pub(crate) use parley::layout::Alignment;
     pub(crate) use parley::setting::*;
     pub(crate) use parley::style::*;

@@ -46,7 +46,6 @@ pub struct Session {
 enum Given<'a> {
     Number(f64),
     Node(NodeId),
-    Is(bool),
     Text(&'a str),
     Maybe(Option<&'a str>),
     Texts(&'a [String]),
@@ -361,7 +360,6 @@ impl Session {
             .map(|one| match one {
                 Given::Number(number) => v8::Number::new(scope, *number).into(),
                 Given::Node(id) => v8::Integer::new(scope, open.page.number(*id)).into(),
-                Given::Is(is) => v8::Boolean::new(scope, *is).into(),
                 Given::Text(text) | Given::Maybe(Some(text)) => scripts::text(scope, text).into(),
                 Given::Maybe(None) => v8::null(scope).into(),
                 Given::Texts(texts) => {
@@ -558,7 +556,9 @@ impl Session {
             match self.page()?.leave.take() {
                 Some(leave) => self.follow(leave)?,
                 None => {
-                    self.call("validity", &[])?;
+                    if self.page()?.document.asks_for_validity() {
+                        self.call("validity", &[])?;
+                    }
                     return Ok(());
                 }
             }

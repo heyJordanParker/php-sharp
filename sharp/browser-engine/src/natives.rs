@@ -1563,7 +1563,9 @@ fn draw(scope: Scope, _: Args, mut give: Give) {
 }
 
 fn moving(_: Scope, _: Args, mut give: Give) {
-    give.set_bool(document().is_moving_to_an_end());
+    let page = page();
+    let since = (page.now() - page.origin_time) / 1000.0;
+    give.set_double(page.document.next_turn(since).map_or(0.0, |at| page.origin_time + at * 1000.0));
 }
 
 fn now(scope: Scope, args: Args, _: Give) {
