@@ -1,0 +1,65 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int worth(List<Card> hand)
+    {
+        Map<int, int> counts = [:];
+        for (const card of hand) {
+            counts[card.rank] = (counts[card.rank] ?? 0) + 1;
+        }
+        const suit = hand[0].suit;
+        const isFlush = hand.all((card) => card.suit == suit);
+        const ranks = hand.map((card) => card.rank).sortedBy((rank) => rank);
+        const isStraight = counts.count() == 5 && ranks[4] - ranks[0] == 4;
+        let most = 0;
+        for (const [rank, count] of counts) {
+            most = count > most ? count : most;
+        }
+        if (isFlush && isStraight) {
+            return 8;
+        }
+        if (most == 4) {
+            return 7;
+        }
+        if (most == 3) {
+            return counts.count() == 2 ? 6 : 3;
+        }
+        if (isFlush) {
+            return 5;
+        }
+        if (isStraight) {
+            return 4;
+        }
+
+        return most == 2 ? (counts.count() == 3 ? 2 : 1) : 0;
+    }
+
+    public ExitCode main()
+    {
+        let x = 7;
+        List<int> found = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (let turn = 0; turn < 40000; turn++) {
+            List<Card> hand = [];
+            while (hand.count() < 5) {
+                x = x * 48271 % 2147483647;
+                const card = new Card(x % 13, x / 13 % 4);
+                if (!hand.any((held) => held.rank == card.rank && held.suit == card.suit)) {
+                    hand.add(card);
+                }
+            }
+            const worth = Commands.worth(hand);
+            found[worth] = found[worth] + 1;
+        }
+        this.console.writeLine(found.map((count) => `${count}`).join(" "));
+
+        return ExitCode.success;
+    }
+}

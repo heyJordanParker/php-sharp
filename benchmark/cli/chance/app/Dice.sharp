@@ -1,0 +1,15 @@
+namespace App;
+
+internal class Dice
+{
+    internal Dice(
+        private int state,
+    ) {}
+
+    internal float next()
+    {
+        this.state = this.state * 48271 % 2147483647;
+
+        return this.state / 2147483647.0;
+    }
+}

@@ -1,0 +1,33 @@
+namespace App;
+
+internal class Parser
+{
+    private List<int> bytes;
+    private int at = 0;
+
+    internal Parser(string text)
+    {
+        this.bytes = text.codePoints();
+    }
+
+    internal Node parsed()
+    {
+        if (this.bytes[this.at] != 91) {
+            let held = 0;
+            while (this.at < this.bytes.count() && this.bytes[this.at] >= 48 && this.bytes[this.at] <= 57) {
+                held = held * 10 + this.bytes[this.at] - 48;
+                this.at++;
+            }
+
+            return new Node(held, false);
+        }
+        const node = new Node(0, true);
+        while (this.bytes[this.at] != 93) {
+            this.at++;
+            node.add(this.parsed());
+        }
+        this.at++;
+
+        return node;
+    }
+}

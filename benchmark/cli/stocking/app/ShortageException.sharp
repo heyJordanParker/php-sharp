@@ -1,0 +1,8 @@
+namespace App;
+
+import Sharp.InvalidOperationException;
+
+internal class ShortageException : InvalidOperationException
+{
+    internal ShortageException(string said) : super(said) {}
+}

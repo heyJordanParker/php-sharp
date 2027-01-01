@@ -1,0 +1,61 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int reach(List<string> letters, int left, int right)
+    {
+        let low = left;
+        let high = right;
+        while (low >= 0 && high < letters.count() && letters[low] == letters[high]) {
+            low--;
+            high++;
+        }
+
+        return high - low - 1;
+    }
+
+    private static string longest(string text)
+    {
+        const letters = text.characters();
+        let start = 0;
+        let length = 0;
+        for (let i = 0; i < letters.count(); i++) {
+            const odd = Commands.reach(letters, i, i);
+            const even = Commands.reach(letters, i, i + 1);
+            const best = odd > even ? odd : even;
+            if (best > length) {
+                length = best;
+                start = i - (best - 1) / 2;
+            }
+        }
+
+        return text.substring(start, start + length);
+    }
+
+    public ExitCode main()
+    {
+        const parts = ["ab", "ba", "a", "aa", "b"];
+        let x = 41;
+        let sum = 0;
+        let last = "";
+        for (let turn = 0; turn < 400; turn++) {
+            List<string> text = [];
+            for (let i = 0; i < 200; i++) {
+                x = x * 48271 % 2147483647;
+                text.add(parts[x % 5]);
+            }
+            last = Commands.longest(text.join(""));
+            sum += last.length();
+        }
+        this.console.writeLine(`${sum} ${last}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,49 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string filled(string template, Map<string, string> values)
+    {
+        let out = "";
+        let at = 0;
+        while (true) {
+            const open = template.indexOf("{", at);
+            if (open == null) {
+                return out + template.substring(at);
+            }
+            const close = template.indexOf("}", open) ?? open;
+            out += template.substring(at, open);
+            out += values[template.substring(open + 1, close)] ?? "?";
+            at = close + 1;
+        }
+    }
+
+    public ExitCode main()
+    {
+        const template = "Dear {name}, your order {order} of {count} {thing} ships on {day}. {missing} Regards, {shop}";
+        let length = 0;
+        let last = "";
+        for (let i = 0; i < 20000; i++) {
+            Map<string, string> values = [
+                "name": ["Ada", "Grace", "Edsger"][i % 3],
+                "order": `${i * 7}`,
+                "count": `${i % 9 + 1}`,
+                "thing": ["lamps", "chairs"][i % 2],
+                "day": ["Monday", "Tuesday", "Friday"][i / 3 % 3],
+                "shop": "The Shop",
+            ];
+            last = Commands.filled(template, values);
+            length += last.length();
+        }
+        this.console.writeLine(`${length} ${last}`);
+
+        return ExitCode.success;
+    }
+}

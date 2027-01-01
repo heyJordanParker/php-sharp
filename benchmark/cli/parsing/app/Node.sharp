@@ -1,0 +1,24 @@
+namespace App;
+
+internal class Node
+{
+    private List<Node> nodes = [];
+
+    internal Node(
+        private int held,
+        private bool isList,
+    ) {}
+
+    internal void add(Node node)
+    {
+        this.nodes.add(node);
+    }
+
+    internal int summed(int depth) =>
+        this.isList ? this.nodes.sumOf((node) => node.summed(depth + 1)) : this.held * depth;
+
+    internal int count() => 1 + this.nodes.sumOf((node) => node.count());
+
+    internal string shown() =>
+        this.isList ? `[${this.nodes.map((node) => node.shown()).join(",")}]` : `${this.held}`;
+}

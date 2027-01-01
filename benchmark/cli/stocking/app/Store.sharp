@@ -1,0 +1,38 @@
+namespace App;
+
+internal class Store
+{
+    private Map<string, Item> items = [:];
+
+    internal void add(string name, int count, int price)
+    {
+        const item = this.items[name] ?? null;
+        if (item == null) {
+            this.items[name] = new Item(count, price);
+
+            return;
+        }
+        item.count += count;
+        item.price = price;
+    }
+
+    internal void take(string name, int count)
+    {
+        const item = this.items[name] ?? null;
+        const held = item == null ? 0 : item.count;
+        if (item == null || held < count) {
+            throw new ShortageException(`${count} of ${name} were asked for, and ${held} are there`);
+        }
+        item.count -= count;
+    }
+
+    internal int worth()
+    {
+        let sum = 0;
+        for (const [name, item] of this.items) {
+            sum += item.count * item.price;
+        }
+
+        return sum;
+    }
+}

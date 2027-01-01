@@ -1,0 +1,9 @@
+namespace App;
+
+internal class Card
+{
+    internal Card(
+        internal int rank { get; },
+        internal int suit { get; },
+    ) {}
+}

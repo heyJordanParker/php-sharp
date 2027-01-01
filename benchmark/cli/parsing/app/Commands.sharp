@@ -1,0 +1,41 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string made(int seed, int depth)
+    {
+        const next = seed * 48271 % 2147483647;
+        if (depth == 0 || next % 7 == 0) {
+            return `${next % 1000}`;
+        }
+        List<string> parts = [];
+        for (let i = 0; i < next % 4 + 1; i++) {
+            parts.add(Commands.made(next + i, depth - 1));
+        }
+
+        return `[${parts.join(",")}]`;
+    }
+
+    public ExitCode main()
+    {
+        const text = Commands.made(17, 9);
+        let sum = 0;
+        for (let turn = 0; turn < 30; turn++) {
+            const node = new Parser(text).parsed();
+            sum = (sum + node.summed(1)) % 1000003;
+            if (turn == 29) {
+                this.console.writeLine(`${node.shown() == text} ${node.count()}`);
+            }
+        }
+        this.console.writeLine(`${text.length()} ${sum}`);
+
+        return ExitCode.success;
+    }
+}

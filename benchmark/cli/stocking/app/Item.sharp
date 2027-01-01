@@ -1,0 +1,9 @@
+namespace App;
+
+internal class Item
+{
+    internal Item(
+        internal int count { get; set; },
+        internal int price { get; set; },
+    ) {}
+}

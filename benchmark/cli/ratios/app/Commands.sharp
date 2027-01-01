@@ -1,0 +1,46 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int common(int one, int two)
+    {
+        let a = one;
+        let b = two;
+        while (b != 0) {
+            const rest = a % b;
+            a = b;
+            b = rest;
+        }
+
+        return a;
+    }
+
+    public ExitCode main()
+    {
+        Set<int> seen = [];
+        let coprime = 0;
+        let sum = 0;
+        for (let over = 1; over <= 900; over++) {
+            for (let under = over; under <= 900; under++) {
+                const by = Commands.common(under, over);
+                if (by == 1) {
+                    coprime++;
+                }
+                sum += over / by + under / by;
+                if (under < 250) {
+                    seen.add(over / by * 1000 + under / by);
+                }
+            }
+        }
+        this.console.writeLine(`${coprime} ${sum} ${seen.count()}`);
+
+        return ExitCode.success;
+    }
+}

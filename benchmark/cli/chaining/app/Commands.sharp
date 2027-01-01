@@ -1,0 +1,46 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const count = 180;
+        List<int> sizes = [];
+        let x = 51;
+        for (let i = 0; i <= count; i++) {
+            x = x * 48271 % 2147483647;
+            sizes.add(x % 60 + 5);
+        }
+        List<List<int>> costs = [];
+        for (let i = 0; i < count; i++) {
+            List<int> row = [];
+            for (let j = 0; j < count; j++) {
+                row.add(0);
+            }
+            costs.add(row);
+        }
+        for (let length = 2; length <= count; length++) {
+            for (let from = 0; from + length <= count; from++) {
+                const to = from + length - 1;
+                let best = 9000000000000;
+                for (let at = from; at < to; at++) {
+                    const cost = costs[from][at] + costs[at + 1][to] + sizes[from] * sizes[at + 1] * sizes[to + 1];
+                    if (cost < best) {
+                        best = cost;
+                    }
+                }
+                costs[from][to] = best;
+            }
+        }
+        this.console.writeLine(`${costs[0][count - 1]} ${costs[10][50]}`);
+
+        return ExitCode.success;
+    }
+}
