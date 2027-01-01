@@ -50,6 +50,7 @@ use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::CompositeString;
 use mago_syntax::cst::ComputedProperty;
+use mago_syntax::cst::Conditional;
 use mago_syntax::cst::ConstantAccess;
 use mago_syntax::cst::Emit;
 use mago_syntax::cst::EnumCase;
@@ -4485,6 +4486,16 @@ fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
     mir::Function { name, parameters: 0, locals: Vec::new(), returns, asynchronous: false, yields: None, body }
 }
 
+/// The values of which one is what `value` gives.
+fn branches<'code, 'program>(value: &'code Expression<'program>) -> Vec<&'code Expression<'program>> {
+    match value.unparenthesized() {
+        Expression::Conditional(Conditional { then: Some(then), r#else, .. }) => {
+            [branches(then), branches(r#else)].concat()
+        }
+        _ => vec![value],
+    }
+}
+
 /// The values the `return`s of a lambda's block give, those of the lambdas inside it left out.
 fn returned<'code, 'program>(block: &'code Block<'program>) -> Vec<&'code Expression<'program>> {
     let inner: Vec<Span> = Node::Block(block)
@@ -6477,10 +6488,18 @@ impl<'program, 'check> Front<'program, 'check> {
             }));
         }
         if !computed {
-            // What a class holds in a field is read from it. Anything else an interface states runs through its slot.
+            // What a class holds in a field is read from it. Anything else an interface states runs through its slot, but
+            // for a method, whose name alone is a function.
             let held = template.is_some_and(|template| template.fields.iter().any(|(field, _)| field == name.value));
+            let states = |interface: &&Instance| {
+                let declared = body.tables.interfaces.get(&interface.class);
+                let method = declared.and_then(|held| held.methods.iter().find(|method| method.name == name.value));
+
+                method.is_none_or(|method| method.computed)
+            };
             let slot = Self::implemented_by(body.tables, &instance)
                 .iter()
+                .filter(states)
                 .find_map(|interface| self.slot(body.tables, interface, name.value));
             let Some(slot) = slot.filter(|_| !held && !on_a_class) else {
                 return Ok(None);
@@ -8514,6 +8533,7 @@ impl<'program, 'check> Front<'program, 'check> {
             b"offsetSeconds" => Some(("sharp_zone_offset", Type::Int)),
             b"changes" => Some(("sharp_zone_changes", Type::Bool)),
             b"hasRules" => Some(("sharp_zone_has_rules", Type::Bool)),
+            b"isKnown" => Some(("sharp_zone_is_known", Type::Bool)),
             _ => None,
         };
         let zone = zone.filter(|_| owner == b"TimeZone");
@@ -12028,10 +12048,14 @@ impl<'program, 'check> Front<'program, 'check> {
             Pattern::Not(not) => (true, not.pattern),
             other => (false, other),
         };
-        if matches!(inner, Pattern::Value(Expression::Literal(Literal::Null(_))))
-            && (kind.is_maybe() || kind.is_counted() && self.may_be_null(body, value))
-        {
-            let test = mir::Expression::IsNull(Box::new(self.expression(body, value)?));
+        if matches!(inner, Pattern::Value(Expression::Literal(Literal::Null(_)))) {
+            let held = Box::new(self.expression(body, value)?);
+            // A generic method runs for a type with no null too, such as `Order` in place of its `T`.
+            let test = if kind.is_maybe() || kind.is_counted() {
+                mir::Expression::IsNull(held)
+            } else {
+                mir::Expression::Then(held, Box::new(mir::Expression::Bool(false)))
+            };
 
             return Ok(if negated { mir::Expression::Unary(mir::Unary::Not, Box::new(test)) } else { test });
         }
@@ -15058,8 +15082,8 @@ impl<'program, 'check> Front<'program, 'check> {
         // A lambda that gives a `T` where a `T|Async<T>` is read is compiled as an `async` one.
         let answers = match &code {
             _ if is_async || returns != Some(Type::Async) => Vec::new(),
-            Lambda::Value(value) => vec![*value],
-            Lambda::Block(block) => returned(block),
+            Lambda::Value(value) => branches(value),
+            Lambda::Block(block) => returned(block).into_iter().flat_map(branches).collect(),
             Lambda::Listed(_) => Vec::new(),
         };
         let mut ready = None;
@@ -15098,6 +15122,16 @@ impl<'program, 'check> Front<'program, 'check> {
 
     /// The value a `return` in `body` gives.
     fn given_back(&self, body: &mut Body<'_>, value: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        if body.awaits
+            && let Expression::Conditional(conditional) = value.unparenthesized()
+            && let Some(then) = conditional.then
+        {
+            return Ok(mir::Expression::Conditional(
+                Box::new(self.expression(body, conditional.condition)?),
+                Box::new(self.given_back(body, then)?),
+                Box::new(self.given_back(body, conditional.r#else)?),
+            ));
+        }
         let waited = body.awaits
             && matches!(
                 self.concrete(self.checked.types().expression_type(value), body.arguments),
@@ -15203,7 +15237,7 @@ impl<'program, 'check> Front<'program, 'check> {
         statements.append(&mut self.shared_parameters(&mut inner, &declared));
         match code {
             Lambda::Value(value) if returns.is_some() => {
-                let value = self.expression_as(&mut inner, value, returns)?;
+                let value = self.given_back(&mut inner, value)?;
                 statements.push(mir::Statement::Return(Some(value)));
             }
             Lambda::Value(value) => statements.push(self.effect(&mut inner, value)?),

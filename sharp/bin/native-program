@@ -2949,7 +2949,8 @@ if [[ $(sed 's| /[^ ]*/php[A-Za-z0-9]*$||' <<< "$posted") != "$expected" ]]; the
   exit 1
 fi
 echo "The native web program read a posted form and its uploaded files."
-# The app `sharp new web` creates, with a typed route in a group whose filter may answer for it.
+# The app `sharp new web` creates, with a typed route in a group whose filter may answer for it, and a query that a
+# service behind an interface answers.
 cd "$project"
 "$sharp" new web routed
 cd routed
@@ -2966,6 +2967,22 @@ internal struct ItemRoute
     }
 }
 SHARP
+cat > app/Home/Items.sharp <<'SHARP'
+namespace App.Home;
+
+internal interface Items
+{
+    async int count(ItemRoute route);
+}
+SHARP
+cat > app/Home/FixedItems.sharp <<'SHARP'
+namespace App.Home;
+
+internal class FixedItems : Items
+{
+    public async int count(ItemRoute route) => route.id * 2;
+}
+SHARP
 cat > app/Home/HomeRoutes.sharp <<'SHARP'
 namespace App.Home;
 
@@ -2977,6 +2994,8 @@ import Sharp.Net.Routes;
 
 public static class HomeRoutes
 {
+    private static Items items() => new FixedItems();
+
     private static HttpResponse about(HttpContext c, ItemRoute route) => HttpResponse.text(`about ${route.id}`);
 
     public static void map(HttpContext context)
@@ -3002,6 +3021,12 @@ public static class HomeRoutes
                         return HttpResponse.text(`item ${route.id}, then ${next}`);
                     });
                 },
+            )
+            .group(
+                "/count",
+                (HttpContext c, next) =>
+                    c.request.method == HttpMethod.Delete ? HttpResponse.statusCode(403) : next(c),
+                counts => counts.query(new RoutePath<ItemRoute>("/count/{id}"), HomeRoutes.items().count),
             );
     }
 }
@@ -3013,26 +3038,21 @@ mkfifo routes-address
 server=$!
 read -r -t 30 _ _ _ address < routes-address
 local asked answers=""
-for asked in "GET /" "GET /about/3" "GET /shop/7" "GET /shop/x" "POST /shop/7" "DELETE /shop/7" "GET /none"; do
+for asked in "GET /" "GET /about/3" "GET /shop/7" "GET /shop/x" "POST /shop/7" "DELETE /shop/7" "GET /count/4" \
+  "GET /none"; do
   output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --request "${asked% *}" \
     --write-out ' %{http_code}' "${address%/}${asked#* }")"
   answers+="$asked:$output"$'\n'
 done
 kill "$server"
 wait "$server"
-expected='GET /:<!doctype html>
-<html>
-<head><title>routed</title></head>
-<body><h1>routed</h1></body>
-</html>
-
-
- 200
+expected='GET /:<!doctype html><html><head><title>routed</title></head><body><h1>routed</h1></body></html> 200
 GET /about/3:about 3 200
 GET /shop/7:item 7, then 8 200
 GET /shop/x:404
 POST /shop/7:405
 DELETE /shop/7:403
+GET /count/4:8 200
 GET /none:404'
 # A segment that is no `int` matches no route, as the field's type is its constraint.
 if [[ $(sed 's|: \([0-9]*\)$|:\1|' <<< "${answers%$'\n'}") != "$expected" ]]; then

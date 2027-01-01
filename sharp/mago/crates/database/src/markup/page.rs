@@ -973,7 +973,10 @@ impl Writer<'_> {
         }
         let content = ("content", &element.children);
         for (parameter, nodes) in element.slots.iter().map(|(name, nodes)| (name.as_str(), nodes)).chain([content]) {
-            if self.items(nodes).is_empty() {
+            let is_empty = self.items(nodes).is_empty();
+            if is_empty
+                && !(parameter == "content" && !element.is_single && self.components.needs_content(&element.name))
+            {
                 continue;
             }
             let content = self.block(nodes, drawing);

@@ -134,6 +134,7 @@ fn with_body(nodes: Vec<Node>) -> Vec<Node> {
                 attributes: Vec::new(),
                 children: vec![node],
                 slots: Vec::new(),
+                is_single: false,
             })),
         }
     }

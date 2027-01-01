@@ -18,6 +18,7 @@ use mago_database::markup::is_markup_name;
 use mago_database::markup::lower_page;
 use mago_hash::HashMap;
 use mago_native::front;
+use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_server::Server;
 
@@ -43,17 +44,25 @@ struct Browsed {
     views: BTreeSet<FileId>,
 }
 
+/// The program of an app's pages.
+pub(crate) struct Program {
+    /// The file of the class whose `main` shows the first page.
+    pub file: String,
+    /// The app's own files, as its developer wrote them.
+    pub app: Vec<Arc<File>>,
+}
+
 /// Leaves of the app what its pages run in the browser, with the class the browser runs in place of each view, which
-/// the analysis of `server` has the types of, and writes each into the folder `sources`. Gives the file of the class whose `main` shows the first page.
+/// the analysis of `server` has the types of, and writes each into the folder `sources`.
 ///
 /// Gives the mistakes of the views in place of it where there are any.
 pub(crate) fn draw_views(
     server: &mut Server,
     sources: Option<&Path>,
-) -> Result<Result<String, IssueCollection>, Error> {
+) -> Result<Result<Program, IssueCollection>, Error> {
     let app: Vec<Arc<File>> = server.database().files().filter(|file| is_compiled(file, false)).collect();
     let web = app.iter().find(|file| file.name.as_ref() == WEB);
-    let browsed = web.map_or_else(|| one_page(&app), |web| routed(&app, web));
+    let (browsed, unmapped) = web.map_or_else(|| (one_page(&app), Vec::new()), |web| routed(&app, web));
     let drawn = server.checked_programs(
         |file| browsed.views.contains(&file.id),
         |checked, codebase| {
@@ -68,7 +77,10 @@ pub(crate) fn draw_views(
         },
     )?;
     let (mut views, mut mistakes) = (Vec::new(), IssueCollection::new());
-    mistakes.extend(unheard(&app, |view| browsed.views.contains(&view.id)));
+    if unmapped.is_empty() {
+        mistakes.extend(unheard(&app, |view| browsed.views.contains(&view.id)));
+    }
+    mistakes.extend(unmapped);
     for (view, issues) in drawn.into_iter().flatten() {
         views.push(view);
         mistakes.extend(issues);
@@ -95,7 +107,7 @@ pub(crate) fn draw_views(
         database.add(file);
     }
 
-    Ok(Ok(PROGRAM.to_owned()))
+    Ok(Ok(Program { file: PROGRAM.to_owned(), app }))
 }
 
 /// A file with other contents, as `file` is in the project.
@@ -121,24 +133,53 @@ fn one_page(app: &[Arc<File>]) -> Browsed {
         app,
         File::new(Cow::Borrowed(PROGRAM.as_bytes()), FileType::Host, None, Cow::Owned(program.into_bytes())),
         BTreeMap::new(),
+        &routes::Services::new(),
     )
 }
 
-/// What a web app runs: the routes of its pages, the pages, and what those use.
-fn routed(app: &[Arc<File>], web: &File) -> Browsed {
+/// What a web app runs: the routes of its pages, the pages, and what those use. Gives the mistakes of its routes too.
+fn routed(app: &[Arc<File>], web: &File) -> (Browsed, Vec<Issue>) {
     let pages: BTreeSet<Vec<u8>> = app.iter().filter(|file| is_page(file)).flat_map(|file| names_of(file)).collect();
-    let (source, services) = routes::of_browser(web, |name| pages.contains(name));
-    let program = like(web, PROGRAM.as_bytes().to_vec(), source);
-    let program = like(web, PROGRAM.as_bytes().to_vec(), routes::with_used_services(&program));
-    let asking = app
-        .iter()
-        .filter_map(|file| {
-            let class = names_of(file).into_iter().find(|name| services.contains_key(name))?;
-
-            Some((file.id, like(file, file.name.to_vec(), routes::asking(file, &services[&class], web))))
-        })
-        .collect();
-    let mut browsed = Browsed::of(app, program, asking);
+    let mut mappers = routes::mappers(app);
+    mappers.extend(names_of(web));
+    let (mut services, mut opened) = (routes::Services::new(), BTreeSet::new());
+    let (mut replaced, mut mistakes) = (BTreeMap::new(), Vec::new());
+    let mut program = like(web, PROGRAM.as_bytes().to_vec(), web.contents());
+    for file in app.iter().filter(|file| !is_markup_name(&file.name) && !is_module(file)) {
+        if !names_of(file).iter().any(|class| mappers.contains(class)) {
+            continue;
+        }
+        let mapped = routes::of_browser(file, &mappers, |name| pages.contains(name));
+        mistakes.extend(mapped.problems.into_iter().map(|(place, message)| mistake(file, place, message)));
+        opened.extend(mapped.opened);
+        for (service, served) in mapped.services {
+            services.entry(service).or_default().extend(served);
+        }
+        let is_web = file.id == web.id;
+        let name = if is_web { PROGRAM.as_bytes().to_vec() } else { file.name.to_vec() };
+        let held = like(file, name.clone(), mapped.source);
+        let held = like(file, name, routes::with_used_services(&held));
+        if is_web {
+            program = held;
+        } else {
+            replaced.insert(file.id, held);
+        }
+    }
+    for page in app.iter().filter(|file| is_page(file)) {
+        let class = class_name(page);
+        if !names_of(page).iter().any(|name| opened.contains(name)) {
+            let message = format!(
+                "No route opens `{class}` in the browser. Map it with `.page(path, (Route route) => new {class}(…))`."
+            );
+            mistakes.push(mistake(page, 0..0, message));
+        }
+    }
+    for file in app {
+        if let Some(class) = names_of(file).into_iter().find(|name| services.contains_key(name)) {
+            replaced.insert(file.id, like(file, file.name.to_vec(), routes::asking(file, &services[&class])));
+        }
+    }
+    let mut browsed = Browsed::of(app, program, replaced, &services);
     for module in app.iter().filter(|file| is_module(file)) {
         let named: BTreeSet<Vec<u8>> = browsed.files.values().flat_map(routes::named_in).collect();
         if let Some(source) = routes::bound(module, &services, |class| named.contains(class)) {
@@ -146,7 +187,7 @@ fn routed(app: &[Arc<File>], web: &File) -> Browsed {
         }
     }
 
-    browsed
+    (browsed, mistakes)
 }
 
 fn is_module(file: &File) -> bool {
@@ -154,14 +195,14 @@ fn is_module(file: &File) -> bool {
 }
 
 /// The classes the file declares, in lowercase.
-fn names_of(file: &File) -> Vec<Vec<u8>> {
+pub(crate) fn names_of(file: &File) -> Vec<Vec<u8>> {
     declared_classes(file).into_iter().map(|name| name.to_ascii_lowercase()).collect()
 }
 
 impl Browsed {
     /// The program, and every file of the app it names a class of, and so on. `replaced` holds the files the browser
-    /// runs as others.
-    fn of(app: &[Arc<File>], program: File, mut replaced: BTreeMap<FileId, File>) -> Self {
+    /// runs as others, and a module makes nothing for a service of `asking`, which asks the server.
+    fn of(app: &[Arc<File>], program: File, mut replaced: BTreeMap<FileId, File>, asking: &routes::Services) -> Self {
         let mut declared: HashMap<Vec<u8>, usize> = HashMap::default();
         let modules: Vec<&Arc<File>> = app.iter().filter(|file| is_module(file)).collect();
         for (place, file) in app.iter().enumerate() {
@@ -179,7 +220,9 @@ impl Browsed {
                 continue;
             }
             // What a module makes for the service.
-            next.extend(modules.iter().flat_map(|module| routes::made_by(module, |service| service == name)));
+            if !asking.contains_key(&name) {
+                next.extend(modules.iter().flat_map(|module| routes::made_by(module, |service| service == name)));
+            }
             let Some(file) = declared.get(&name).map(|&place| &app[place]) else {
                 continue;
             };

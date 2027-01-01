@@ -1,5 +1,6 @@
 //! Links a program's object with sharp/runtime into one executable, with lld.
 
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_int;
@@ -28,6 +29,23 @@ pub enum System {
     /// Nothing: a browser's page gives a program what it imports. `named` says whether the program keeps the names of
     /// its functions.
     Browser { named: bool },
+}
+
+/// The names an archive of objects declares, which its first part lists.
+///
+/// # Errors
+///
+/// Returns the error of a file that can't be read.
+pub fn declared(archive: &Path) -> std::io::Result<BTreeSet<Vec<u8>>> {
+    // The mark of an archive, then the part's own head, which ends in its size as text.
+    const HEAD: usize = 8 + 60;
+    let held = std::fs::read(archive)?;
+    let number = |at: usize| held.get(at..at + 4).and_then(|four| four.try_into().ok()).map_or(0, u32::from_be_bytes);
+    let size = held.get(8 + 48..8 + 58).map(|size| String::from_utf8_lossy(size).trim().parse().unwrap_or(0));
+    let names = HEAD + 4 + 4 * number(HEAD) as usize;
+    let names = held.get(names..HEAD + size.unwrap_or(0)).unwrap_or_default();
+
+    Ok(names.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect())
 }
 
 /// The functions a page calls in its program, where the program holds them.

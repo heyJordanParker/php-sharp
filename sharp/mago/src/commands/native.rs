@@ -25,12 +25,13 @@ use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
-use mago_native::browser_only;
-use mago_native::browser_only::Owners;
 use mago_native::front;
 use mago_native::link::Library;
 use mago_native::link::System;
+use mago_native::mir::Owners;
 use mago_native::mir::Program;
+use mago_native::reach;
+use mago_native::reach::Lacks;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_sharp_bridge::CheckedProgram;
@@ -52,6 +53,7 @@ use crate::commands::compile::report;
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
 use crate::commands::page::draw_views;
+use crate::commands::page::names_of;
 use crate::commands::restore::Install;
 use crate::commands::views::has_pages;
 use crate::commands::views::is_page;
@@ -133,9 +135,13 @@ impl NativeCommand {
             Some(server) => server,
             None => restored_server(&configuration, &orchestrator, None)?.0,
         };
+        let mut app = Vec::new();
         if self.browser {
             match draw_views(&mut server, self.sources.as_deref())? {
-                Ok(program) => self.program = Some(program),
+                Ok(program) => {
+                    self.program = Some(program.file);
+                    app = program.app;
+                }
                 Err(mistakes) => {
                     report(mistakes, server.database().read_only(), &configuration, color_choice)?;
 
@@ -326,12 +332,13 @@ impl NativeCommand {
             break (program, owners);
         };
 
-        if !self.browser
-            && let Some(mistake) = calls_a_package(&mut program, &owners, server.database())
-        {
-            report(IssueCollection::from([mistake]), server.database().read_only(), &configuration, color_choice)?;
-
-            return Ok(ExitCode::FAILURE);
+        let lacking = if self.browser {
+            calls_an_unmapped_method(&mut program, &owners, &app)
+        } else {
+            calls_a_package(&mut program, &owners, server.database())
+        };
+        if let Some(mistake) = lacking {
+            return refuse_mistake(mistake, &mut server, app, &configuration, color_choice);
         }
         let system = match self.system {
             None => System::Browser { named: self.names },
@@ -348,6 +355,12 @@ impl NativeCommand {
         } else {
             mago_native::llvm::write_object(&program, &object)
         };
+        if self.browser
+            && written.is_ok()
+            && let Some(mistake) = calls_the_server(&mut program, &owners, &app, &self.runtime, &object)
+        {
+            return refuse_mistake(mistake, &mut server, app, &configuration, color_choice);
+        }
         // The program exits or becomes another next, so the analysis is not freed piece by piece.
         server.leak();
         let linked = written
@@ -1103,41 +1116,117 @@ fn what_a_class_extends(file: &File) -> Option<Extended> {
     extended.first().copied()
 }
 
-/// Whether the class of this name in `Sharp` is an exception the compiler writes.
+/// Prints the mistake in a file of the app, which the browser's program has others in place of.
+fn refuse_mistake(
+    mistake: Issue,
+    server: &mut Server,
+    app: Vec<Arc<File>>,
+    configuration: &Configuration,
+    color_choice: ColorChoice,
+) -> Result<ExitCode, Error> {
+    for file in app {
+        server.database_mut().add(Arc::unwrap_or_clone(file));
+    }
+    report(IssueCollection::from([mistake]), server.database().read_only(), configuration, color_choice)?;
+
+    Ok(ExitCode::FAILURE)
+}
+
 /// Where the app's own code calls a package from npm in what the server runs, which has no JavaScript.
 fn calls_a_package(program: &mut Program, owners: &Owners, database: &Database<'_>) -> Option<Issue> {
-    let lowercase = |class: Vec<u8>| class.to_ascii_lowercase();
-    let classes_of = |file: &File| declared_classes(file).into_iter().map(lowercase).collect::<Vec<_>>();
-    let app: Vec<(Vec<Vec<u8>>, Arc<File>)> =
-        database.files().filter(|file| is_compiled(file, false)).map(|file| (classes_of(&file), file)).collect();
-    let pages = app.iter().filter(|(_, file)| is_page(file)).flat_map(|(classes, _)| classes);
-    let way = browser_only::called(program, owners, &pages.cloned().collect())?;
+    let app: Vec<Arc<File>> = database.files().filter(|file| is_compiled(file, false)).collect();
+    let pages = app.iter().filter(|file| is_page(file)).flat_map(|file| names_of(file)).collect();
+    let way = reach::way(program, owners, &Lacks::Packages { pages: &pages })?;
+    let (_, found) = last_of_app(program, owners, &app, &way, |caller, package| {
+        format!("The server runs `{caller}`, which calls `{package}` of a package from npm.")
+    })?;
+
+    Some(found.with_help(
+        "No JavaScript runs on the server: call it from a page that starts with `@rendermode InteractiveWebAssembly`.",
+    ))
+}
+
+/// Where a page calls a method of a service of the server's that no route maps.
+fn calls_an_unmapped_method(program: &mut Program, owners: &Owners, app: &[Arc<File>]) -> Option<Issue> {
+    let way = reach::way(program, owners, &Lacks::Unmapped)?;
+    // The last function says only that no route maps the one before.
+    let (_, way) = way.split_last()?;
+    let (method, found) = last_of_app(program, owners, app, way, |caller, method| {
+        format!("The browser runs `{caller}`, which calls `{method}`, and no route maps that.")
+    })?;
+    let method = method.rsplit('.').next().unwrap_or_default().to_owned();
+
+    Some(found.with_help(format!(
+        "Map it beside the app's other routes, with `.query(path, service.{method})`, or `.command` for one that changes something."
+    )))
+}
+
+/// Where a page runs what only the server has, as its files: a function of the runtime that the page's `object` calls
+/// and the browser's `runtime` doesn't have.
+fn calls_the_server(
+    program: &mut Program,
+    owners: &Owners,
+    app: &[Arc<File>],
+    runtime: &Path,
+    object: &Path,
+) -> Option<Issue> {
+    let held = mago_native::link::declared(runtime).ok()?;
+    let mut lacking = reach::runtime_functions(program);
+    lacking.retain(|function| !held.contains(function.as_bytes()));
+    let object = std::fs::read(object).ok()?;
+    lacking.retain(|function| object.windows(function.len()).any(|part| part == function.as_bytes()));
+    let way = reach::way(program, owners, &Lacks::Functions(&lacking))?;
+    let (_, found) = last_of_app(program, owners, app, &way, |caller, called| {
+        format!("The browser runs `{caller}`, which calls `{called}`, and only the server has that.")
+    })?;
+
+    Some(found.with_help(
+        "Map the method of the service that the page calls with `.query` or `.command`, and the browser asks the server for its answer.",
+    ))
+}
+
+/// What the last function of the app on the `way` calls, and the mistake of that call, which `says` tells by the names of
+/// both.
+fn last_of_app(
+    program: &Program,
+    owners: &Owners,
+    app: &[Arc<File>],
+    way: &[usize],
+    says: impl Fn(&str, &str) -> String,
+) -> Option<(String, Issue)> {
+    let files: Vec<(Vec<Vec<u8>>, &Arc<File>)> =
+        app.iter().filter(|file| is_app(file)).map(|file| (names_of(file), file)).collect();
     let own = |function: usize| {
         let class = owners.get(&function)?;
 
-        app.iter().find(|(classes, file)| is_app(file) && classes.contains(class)).map(|(_, file)| file)
+        files.iter().find(|(classes, _)| classes.contains(class)).map(|(_, file)| *file)
     };
-    let at = way.iter().rposition(|function| own(*function).is_some())?;
-    let file = own(way[at])?;
-    let package = way[at + 1..].iter().find(|function| owners.contains_key(function))?;
-    let written = |function: usize| String::from_utf8_lossy(&program.functions[function].name).replace("::", ".");
-    let (caller, package) = (written(way[at]), written(*package));
-    let place = place_of(file.contents(), package.split('.').next().unwrap_or_default());
-    let message = format!("The server runs `{caller}`, which calls `{package}` of a package from npm.");
-    let through: Vec<String> = way[..at]
-        .iter()
-        .filter(|function| own(**function).is_some())
-        .map(|function| format!("`{}`", written(*function)))
-        .collect();
-    let found = mistake(file, place, message).with_help(
-        "No JavaScript runs on the server: call it from a page that starts with `@rendermode InteractiveWebAssembly`.",
-    );
+    let written = |function: usize| {
+        let name = String::from_utf8_lossy(&program.functions[function].name).replace("::", ".");
 
-    Some(if through.is_empty() {
+        // A page's own function for what it shows is the page to who wrote it.
+        name.strip_suffix(".pageDraw").map_or_else(|| name.clone(), str::to_owned)
+    };
+    let at = way[..way.len().saturating_sub(1)].iter().rposition(|function| own(*function).is_some())?;
+    let file = own(way[at])?;
+    let called = written(*way[at + 1..].iter().find(|function| owners.contains_key(function))?);
+    let caller = written(way[at]);
+    let place = place_of(file.contents(), called.rsplit('.').next().unwrap_or_default());
+    let found = mistake(file, place, says(&caller, &called));
+    let mut through: Vec<String> = Vec::new();
+    for function in way[..at].iter().filter(|function| own(**function).is_some()) {
+        let name = format!("`{}`", written(*function));
+        if through.last() != Some(&name) {
+            through.push(name);
+        }
+    }
+    let found = if through.is_empty() {
         found
     } else {
-        found.with_note(format!("The server gets there through {}.", through.join(", then ")))
-    })
+        found.with_note(format!("It gets there through {}.", through.join(", then ")))
+    };
+
+    Some((called, found))
 }
 
 /// Whether the file is one the app's developer writes.
@@ -1145,20 +1234,15 @@ fn is_app(file: &File) -> bool {
     file.name.starts_with(b"app/")
 }
 
-/// Where the file first uses the name past its imports, or its start.
-fn place_of(source: &[u8], name: &str) -> std::ops::Range<usize> {
-    let mut from = 0;
-    for line in source.split_inclusive(|byte| *byte == b'\n') {
-        let held = line.trim_ascii_start();
-        let found =
-            line.windows(name.len() + 1).position(|part| part.starts_with(name.as_bytes()) && part.ends_with(b"."));
-        if let Some(at) = found.filter(|_| !held.starts_with(b"import ") && !held.starts_with(b"@import ")) {
-            return from + at..from + at + name.len();
-        }
-        from += line.len();
-    }
+/// Where the file first names the member, or its start.
+fn place_of(source: &[u8], member: &str) -> std::ops::Range<usize> {
+    let is_part = |at: usize| source.get(at).is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+    let named = [b".", member.as_bytes()].concat();
+    let found = (source.windows(named.len()).enumerate())
+        .find(|(at, word)| *word == named && !is_part(at + named.len()))
+        .map(|(at, _)| at + 1..at + named.len());
 
-    0..0
+    found.unwrap_or(0..0)
 }
 
 fn is_built_in(name: &[u8]) -> bool {

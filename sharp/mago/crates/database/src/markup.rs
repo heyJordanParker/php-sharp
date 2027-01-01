@@ -202,6 +202,8 @@ struct Element {
     children: Vec<Node>,
     /// What a component is given for each parameter that an element in it names with `slot`.
     slots: Vec<(String, Vec<Node>)>,
+    /// It has no closing tag, as `<Input />`.
+    is_single: bool,
 }
 
 #[derive(Debug)]
@@ -705,7 +707,8 @@ impl Parser<'_> {
 
         let written = self.source[name_start..name_end].to_vec();
         let shown = String::from_utf8_lossy(&written).into_owned();
-        let mut element = Element { at, name: shown.clone(), attributes, children: Vec::new(), slots: Vec::new() };
+        let mut element =
+            Element { at, name: shown.clone(), attributes, children: Vec::new(), slots: Vec::new(), is_single: true };
 
         if !closed {
             self.problems.push((at, format!("The tag `<{shown}` is never closed by a `>`.")));
@@ -717,6 +720,7 @@ impl Parser<'_> {
             return Some(vec![Node::Element(element)]);
         }
 
+        element.is_single = false;
         open.push(written.clone());
         if !component && (written == b"script" || written == b"style") {
             let end = find_closing(self.source, self.position, &written).unwrap_or(self.source.len());
@@ -1408,7 +1412,8 @@ impl Emitter<'_> {
             }
         }
 
-        let content = (!element.children.is_empty()).then_some(("content", &element.children));
+        let is_given = !element.children.is_empty() || !element.is_single && self.components.needs_content(name);
+        let content = is_given.then_some(("content", &element.children));
         let slots = element.slots.iter().map(|(name, nodes)| (name.as_str(), nodes));
         let mut contents = Vec::new();
         for (name, nodes) in slots.chain(content) {

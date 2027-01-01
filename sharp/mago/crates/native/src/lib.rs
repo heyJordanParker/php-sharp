@@ -18,10 +18,10 @@ pub mod php;
 pub mod web;
 
 #[cfg(feature = "llvm")]
-pub mod browser_only;
-#[cfg(feature = "llvm")]
 pub mod link;
 #[cfg(feature = "llvm")]
 pub mod llvm;
+#[cfg(feature = "llvm")]
+pub mod reach;
 #[cfg(feature = "llvm")]
 mod remember;

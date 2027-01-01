@@ -17,6 +17,9 @@ pub struct Program {
     pub worker: Option<Worker>,
 }
 
+/// The class of each function that one declares, by the function's place in [`Program::functions`]. Each is in lowercase.
+pub type Owners = std::collections::BTreeMap<usize, Vec<u8>>;
+
 /// The hash of a name, FNV-1a, which sharp/runtime's `class_value` takes too.
 #[must_use]
 pub fn text_hash(value: &[u8]) -> u64 {

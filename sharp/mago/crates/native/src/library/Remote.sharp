@@ -17,6 +17,9 @@ public static class Remote
         await Remote.sent(method, address, body);
     }
 
+    /// The mistake of a call of the server's that no route maps, which the compiler refuses.
+    public static Exception unmapped() => new IOException("No route maps this call.");
+
     private static async string sent(string method, string address, string body)
     {
         const number = Dom.request(`${method} ${address}\n${body}`);

@@ -775,7 +775,7 @@ impl Tables {
 
     /// Each interface of the program with a method a call goes through, with the columns of its methods.
     #[must_use]
-    pub fn owners(&self) -> crate::browser_only::Owners {
+    pub fn owners(&self) -> mir::Owners {
         self.signatures.iter().map(|((instance, ..), method)| (method.id.0, instance.class.clone())).collect()
     }
 

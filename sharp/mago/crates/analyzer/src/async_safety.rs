@@ -21,6 +21,7 @@ use mago_codex::this_field::this_field;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::union::TUnion;
+use mago_database::markup::is_markup_name;
 use mago_hash::HashMap;
 use mago_names::ResolvedNames;
 use mago_reporting::Annotation;
@@ -325,6 +326,11 @@ impl<'ctx, 'arena> Safety<'ctx, 'arena> {
             return;
         }
         if receiver.is_none() && self.class.is_synchronized {
+            return;
+        }
+        // A page shows what it holds again after each step, and no thread but the browser's one runs its events.
+        let is_view = self.codebase.file_name(span.file_id).is_some_and(|name| is_markup_name(name.as_bytes()));
+        if is_view || self.class.methods.contains(&self.class.method_key(mago_word::word(b"pageDraw"))) {
             return;
         }
         if receiver.is_some_and(|receiver| self.is_synchronized(receiver)) {

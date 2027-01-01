@@ -1,4 +1,5 @@
-//! Finds where the server's program would call a package from npm, which only a browser runs.
+//! Finds how a program gets to what the place it runs in doesn't have: the server to a package from npm, and the browser
+//! to what only the server has.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -6,6 +7,7 @@ use std::collections::VecDeque;
 
 use crate::mir::Class;
 use crate::mir::Expression;
+use crate::mir::Owners;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::walk;
@@ -14,9 +16,34 @@ use crate::mir::walk::Node;
 /// The function of the library that asks the browser for a package, as every call of one does.
 const ASKS: (&[u8], &[u8]) = (b"sharp\\browser\\dom", b"Dom::ask");
 
+/// The function of the library that stands in the browser for a method of the server's that no route maps.
+const UNMAPPED: (&[u8], &[u8]) = (b"sharp\\browser\\remote", b"Remote::unmapped");
+
+/// What a program can't get to.
+pub enum Lacks<'program> {
+    /// A package from npm, for a server. The browser alone draws the classes of `pages`.
+    Packages { pages: &'program BTreeSet<Vec<u8>> },
+    /// A method no route maps, for a browser.
+    Unmapped,
+    /// These functions of the runtime.
+    Functions(&'program BTreeSet<&'static str>),
+}
+
+/// The functions of the runtime that the program names.
+pub fn runtime_functions(program: &mut Program) -> BTreeSet<&'static str> {
+    let mut runs = Runs::default();
+    for function in &mut program.functions {
+        runs.block(&mut function.body);
+    }
+
+    runs.symbols
+}
+
 /// What a function may run.
 #[derive(Default)]
 struct Runs {
+    /// The functions of the runtime.
+    symbols: BTreeSet<&'static str>,
     functions: BTreeSet<usize>,
     /// The slots of interface methods, and of function values, that it calls.
     slots: BTreeSet<usize>,
@@ -24,15 +51,20 @@ struct Runs {
     classes: BTreeSet<usize>,
 }
 
-/// The class of each function that one declares, by the function's place in [`Program::functions`]. Each is in lowercase.
-pub type Owners = BTreeMap<usize, Vec<u8>>;
-
-/// The functions from one the program starts with to the one that asks the browser, each of which calls the next. None
-/// where no such way exists, but through a class of `pages`, which the browser draws.
-pub fn called(program: &mut Program, owners: &Owners, pages: &BTreeSet<Vec<u8>>) -> Option<Vec<usize>> {
-    let (class, name) = ASKS;
-    let asks = owners.iter().find(|(at, owner)| *owner == class && program.functions[**at].name == name);
-    let asks = *asks?.0;
+/// The functions from one the program starts with to one it lacks, or that calls what it lacks. Each calls the next.
+pub fn way(program: &mut Program, owners: &Owners, lacks: &Lacks<'_>) -> Option<Vec<usize>> {
+    let (none, symbols) = (BTreeSet::new(), BTreeSet::new());
+    let (pages, symbols, named) = match lacks {
+        Lacks::Packages { pages } => (*pages, &symbols, Some(ASKS)),
+        Lacks::Unmapped => (&none, &symbols, Some(UNMAPPED)),
+        Lacks::Functions(symbols) => (&none, *symbols, None),
+    };
+    let ends = named.and_then(|(class, name)| {
+        owners.iter().find(|(at, owner)| *owner == class && program.functions[**at].name == name).map(|(at, _)| *at)
+    });
+    if ends.is_none() && symbols.is_empty() {
+        return None;
+    }
     let runs: Vec<Runs> = program
         .functions
         .iter_mut()
@@ -53,7 +85,7 @@ pub fn called(program: &mut Program, owners: &Owners, pages: &BTreeSet<Vec<u8>>)
     // A call of an interface's method runs that of each class whose objects the program has made.
     let (mut slots, mut made) = (BTreeMap::new(), BTreeMap::new());
     while let Some(function) = waiting.pop_front() {
-        if function == asks {
+        if ends == Some(function) || !runs[function].symbols.is_disjoint(symbols) {
             let mut way = vec![function];
             while let Some(Some(caller)) = callers.get(way.last()?) {
                 way.push(*caller);
@@ -119,6 +151,9 @@ impl Runs {
                     }
                     Expression::Call(function, _) | Expression::Parallel(function, ..) => {
                         self.functions.insert(function.0);
+                    }
+                    Expression::Runtime(symbol, ..) => {
+                        self.symbols.insert(symbol);
                     }
                     Expression::Invoke(slot, ..) => {
                         self.slots.insert(*slot);

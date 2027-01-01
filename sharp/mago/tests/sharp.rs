@@ -1017,6 +1017,14 @@ fn a_component_that_hands_nothing_on_refuses_an_event() {
 }
 
 #[test]
+fn a_component_with_nothing_between_its_tags_has_no_content() {
+    let view = "<th>@this.content</th>\n\n@code {\n    [Parameter] public Html content { get; init; }\n}\n";
+
+    assert_eq!(component_errors("Head.sharphtml", view, "<Head></Head>\n"), Vec::<String>::new());
+    assert_eq!(component_errors("Head.sharphtml", view, "<Head />\n").len(), 1);
+}
+
+#[test]
 fn a_component_takes_a_number_and_a_link_as_they_are_written() {
     let view = "@import Sharp.Net.Url;\n<a href=@this.href>@this.size</a>\n\n@code {\n    [Parameter] public Url? href { get; init; } = null;\n    [Parameter] public int size { get; init; }\n}\n";
     let given =
@@ -1044,6 +1052,14 @@ fn an_event_that_no_page_hears_is_refused() {
     assert!(unused.status.success(), "{unused:?}");
     assert!(String::from_utf8_lossy(&refused.stdout).contains("its `@onclick` is never heard"), "{refused:?}");
     assert!(run(root.path(), "build", &[]).status.success());
+}
+
+/// No class of a view can be `synchronized`, and a page shows what it holds again after each step.
+#[test]
+fn a_page_changes_what_it_shows_after_an_await() {
+    let page = "@rendermode InteractiveWebAssembly\n<button @onclick=@this.load>@this.count</button>\n\n@code {\n    private int count = 0;\n\n    private async void load()\n    {\n        this.count = await this.next();\n        this.count++;\n    }\n\n    private async int next() => 1;\n}\n";
+
+    assert_eq!(component_errors("Link.sharphtml", "<p>x</p>\n", page), Vec::<String>::new());
 }
 
 #[test]

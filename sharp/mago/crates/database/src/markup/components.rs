@@ -19,6 +19,8 @@ struct Taken {
     parameters: HashMap<String, String>,
     /// An element of the component has `@attributes`.
     hands_on: bool,
+    /// It shows what stands between its tags, and states nothing to show where a tag has nothing there.
+    needs_content: bool,
     /// It is a component of a package from npm, which hears events as its own props say.
     is_package: bool,
     /// An element of the component has a `name` of its own, as an input of a form has.
@@ -59,6 +61,7 @@ impl Components {
                     tag,
                     Taken {
                         parameters: parameters(&view),
+                        needs_content: needs_content(&view),
                         hands_on: takes_attributes(&view),
                         is_package,
                         names_fields: find(&view, 0, b" name=").is_some(),
@@ -95,6 +98,11 @@ impl Components {
             "Url" => link(text),
             _ => None,
         }
+    }
+
+    /// Whether each tag of the component gives it content, which an element with nothing in it gives as nothing.
+    pub(super) fn needs_content(&self, tag: &str) -> bool {
+        self.0.get(tag).is_some_and(|taken| taken.needs_content)
     }
 
     /// Whether the component is one of a package from npm.
@@ -186,6 +194,16 @@ fn link(text: &str) -> Option<String> {
         part("query", query),
         part("fragment", fragment)
     ))
+}
+
+/// Whether the view has a `content` parameter with no default.
+fn needs_content(source: &[u8]) -> bool {
+    let Some(at) = find(source, 0, b" Html content {") else {
+        return false;
+    };
+    let end = source[at..].iter().position(|byte| *byte == b'\n').map_or(source.len(), |length| at + length);
+
+    !source[at..end].contains(&b'=')
 }
 
 /// The type of each of the view's `[Parameter]` properties, by its name.
