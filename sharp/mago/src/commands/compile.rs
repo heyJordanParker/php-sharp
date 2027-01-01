@@ -135,9 +135,11 @@ use crate::commands::analyze::server_settings;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::extension_list;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::outcome::OnChange;
 use crate::commands::packages;
 use crate::commands::project_shape;
 use crate::commands::task;
+use crate::commands::test_run;
 use crate::commands::test_store;
 use crate::config::Configuration;
 use crate::config::Environment;
@@ -2290,7 +2292,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     // The run's one map of real paths, which every classification of a vendor file in the run reads.
     let folders = CanonicalFolders::default();
     if !configuration.extension_hosts.values().any(|host| host.enabled) {
-        let (outcome, database, ..) = compiled(configuration, color_choice, None, Keeping::Nothing, &folders)?;
+        let (outcome, database, ..) = compiled(configuration, color_choice, None, Keeping::Nothing, &folders, None)?;
 
         return outcome.print(database, configuration, color_choice);
     }
@@ -2299,7 +2301,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let key = hosts_key(configuration);
     let keeping = Keeping::Hosts(key);
     let (outcome, compiled_database, loaded, started, mut kept) =
-        compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders)?;
+        compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders, None)?;
     if outcome.refused() {
         write_pending(configuration, kept)?;
 
@@ -2769,7 +2771,7 @@ pub(crate) type Started = Option<Arc<ExternalAnalyzerHandle>>;
 /// the `.sharp` folder, and what the run reports from when `analysis` is set, as a run that analyzes the files as the
 /// compile reads them sets it: the compile's analysis when no host is enabled, and the whole project's analysis with
 /// the hosts after the compile, as [`hosted`] runs it, when one is. With `analysis` unset, the run reports from the
-/// files it loaded.
+/// files it loaded. `on_change` starts once the compile finds that something it reads changed.
 ///
 /// # Errors
 ///
@@ -2779,6 +2781,7 @@ pub(crate) fn compile_with_hosts(
     color_choice: ColorChoice,
     analysis: bool,
     keeps_hosts_run: bool,
+    on_change: Option<&OnChange>,
 ) -> Result<(Started, Outcome, Loaded), Error> {
     let hosts = HostsCompile::new(configuration)?;
     let keeping = match (analysis, hosts.enabled) {
@@ -2788,8 +2791,14 @@ pub(crate) fn compile_with_hosts(
     };
     // The run's one map of real paths, which every classification of a vendor file in the run reads.
     let folders = CanonicalFolders::default();
-    let (outcome, _, loaded, started, mut kept) =
-        compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping, &folders)?;
+    let (outcome, _, loaded, started, mut kept) = compiled(
+        &without_hosts(configuration),
+        color_choice,
+        hosts.enabled.then_some(&hosts),
+        keeping,
+        &folders,
+        on_change,
+    )?;
     if !(analysis && hosts.enabled) || outcome.refused {
         write_pending(configuration, kept)?;
 
@@ -2852,9 +2861,12 @@ fn compiled(
     hosts: Option<&HostsCompile>,
     keeping: Keeping,
     folders: &CanonicalFolders,
+    on_change: Option<&OnChange>,
 ) -> Result<CompiledProject, Error> {
     loop {
-        if let Some(compiled) = compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders)? {
+        if let Some(compiled) =
+            compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders, on_change)?
+        {
             return Ok(compiled);
         }
     }
@@ -2968,6 +2980,7 @@ fn compiled_unless_overtaken(
     hosts: Option<&HostsCompile>,
     keeping: Keeping,
     folders: &CanonicalFolders,
+    on_change: Option<&OnChange>,
 ) -> Result<Option<CompiledProject>, Error> {
     let start = || {
         hosts.and_then(|hosts| {
@@ -3105,6 +3118,9 @@ fn compiled_unless_overtaken(
             (!refused && hosts_errors.is_none()).then(start).flatten(),
             Some(Kept { marker, names, analysis, hosts_errors, pending: None }),
         )));
+    }
+    if let Some(on_change) = on_change {
+        on_change.start();
     }
     // A record whose analysis is current names it, which this compile restores
     // and rechecks the changed files from, as watch mode does, with the analysis of the hosts after it when one follows.
@@ -3606,6 +3622,8 @@ fn compiled_unless_overtaken(
                     compiled_folder.join(sharp::OBJECTS),
                     compiled_folder.join(task::RECORDS),
                     compiled_folder.join(test_store::STORE),
+                    compiled_folder.join(test_run::RUNNER),
+                    test_run::own_folder(&compiled_folder),
                 ])
                 .chain(old_generations(&compiled_folder)?)
                 .chain(generated)
@@ -5762,7 +5780,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             compile(&configuration, ColorChoice::Never).unwrap();
         };
         let whole_analyze = || {
-            compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
+            compile_with_hosts(&configuration, ColorChoice::Never, true, false, None).unwrap();
         };
 
         mago_compile();
@@ -5778,10 +5796,10 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (_directory, root, configuration) = boxed_project();
         let hosted = sources_folder(&configuration, &root.join(unit::COMPILED_FOLDER)).join(HOSTED);
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, false).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, false, None).unwrap();
         assert!(!hosted.exists(), "the analyze that keeps nothing");
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, true).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, true, None).unwrap();
         assert!(hosted.exists(), "the analyze that keeps the hosts' run");
     }
 

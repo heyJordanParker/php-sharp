@@ -47,6 +47,26 @@ pub(crate) struct Carries {
     pub(crate) server: Option<KeptServer>,
 }
 
+/// What a command does once the build before it finds that something changed, while that build goes on.
+#[derive(Clone)]
+pub struct OnChange(Arc<dyn Fn() + Send + Sync>);
+
+impl OnChange {
+    pub(crate) fn new(starts: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(starts))
+    }
+
+    pub(crate) fn start(&self) {
+        (self.0)();
+    }
+}
+
+impl std::fmt::Debug for OnChange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("OnChange")
+    }
+}
+
 /// The analysis server of a run, which the command that follows takes over.
 pub(crate) struct KeptServer(pub(crate) Server);
 

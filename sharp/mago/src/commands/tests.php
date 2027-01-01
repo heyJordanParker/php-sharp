@@ -1,16 +1,42 @@
 <?php
 
-$root = dirname(__DIR__);
-require __DIR__ . '/autoload.php';
-
 const TEST = 'Sharp\Testing\Test';
+
+// `sharp test` starts some of its processes while it still builds the project, so a process reads nothing of the
+// project before `sharp test` says which tests to run. The library is the install's, which no build writes, so its
+// files that every test reads are read before that.
+// Opened without waiting for a writer, so a process whose `sharp test` is gone reads the end and ends too.
+$deals = fopen(getenv('SHARP_TEST_DEALS'), 'rn');
+stream_set_blocking($deals, true);
+$library = \Sharp\Internal\libraryFolder() . '/library/Sharp';
+include_once "$library/Internal/Expectations.sharp";
+include_once "$library/Testing/Test.sharp";
+// So is the project's class map, which stands when the build leaves it as it is.
+$written = @file_get_contents(__DIR__ . '/classes.php');
+try {
+    $classes = eval('?>' . $written);
+} catch (ParseError) {
+    $written = false;
+}
+$list = fgets($deals);
+if ($list === false) {
+    exit(0);
+}
+if ($written !== false && $written === @file_get_contents(__DIR__ . '/classes.php')) {
+    spl_autoload_register(static function (string $class) use ($classes): void {
+        if (isset($classes[$class])) {
+            include_once $classes[$class];
+        }
+    });
+}
+require __DIR__ . '/autoload.php';
 
 // The cases of the tests the command that starts the runner lists, in a file, as `Class::method`. Only their classes are
 // loaded. A test that no case can be read for is a case of its own, with why as its failure.
-function test_cases(): array
+function test_cases(string $list): array
 {
     $listed = [];
-    foreach (json_decode(file_get_contents(getenv('SHARP_TEST_LIST')), true) as $test) {
+    foreach (json_decode(file_get_contents(rtrim($list, "\n")), true) as $test) {
         [$class, $method] = explode('::', $test, 2);
         $listed[$class][$method] = $test;
     }
@@ -51,22 +77,22 @@ pcntl_signal(SIGUSR2, function () use (&$running) {
     echo "\x1e", json_encode(['at' => $running, 'stuck' => array_map(fn ($step) => $step['file'] . ':' . $step['line'], $stack)]), "\n";
     exit(1);
 });
-$mode = $_SERVER['argv'][1] ?? '';
-if ($mode === 'run') {
-    $share = (int) $_SERVER['argv'][2];
-    $of = (int) $_SERVER['argv'][3];
-    // The cases are dealt in turn, so a slow class spreads over the processes.
-    $from = (int) getenv('SHARP_TEST_FROM');
-    $detailed = getenv('SHARP_TEST_DETAILED') !== false;
-    $mine = array_filter(test_cases(), fn (int $at): bool => $at % $of === $share && $at >= $from, ARRAY_FILTER_USE_KEY);
-    // Named before the first one runs, so each one this process ends without reporting still fails. Each report starts
-    // with a record separator, which ends whatever was printed before it.
-    $named = [];
-    foreach ($mine as $at => [, , , $label, $test]) {
-        $named[] = ['at' => $at, 'label' => $label, 'test' => $test];
+$detailed = getenv('SHARP_TEST_DETAILED') !== false;
+$cases = test_cases($list);
+// Each report starts with a record separator, which ends whatever was printed before it.
+echo "\x1e", json_encode(['ready' => true]), "\n";
+// A line asks for the name of every case, or deals cases by their places. An empty one ends the process.
+while (($told = fgets($deals)) !== false && $told !== "\n") {
+    if ($told === "name\n") {
+        $named = [];
+        foreach ($cases as $at => [, , , $label, $test]) {
+            $named[] = ['at' => $at, 'label' => $label, 'test' => $test];
+        }
+        echo "\x1e", json_encode(['cases' => $named]), "\n";
+        continue;
     }
-    echo "\x1e", json_encode(['cases' => $named]), "\n";
-    foreach ($mine as $at => [$class, $method, $values, , , $failure]) {
+    foreach (array_map(intval(...), explode(' ', rtrim($told, "\n"))) as $at) {
+        [$class, $method, $values, , , $failure] = $cases[$at];
         if ($failure !== null) {
             echo "\x1e", json_encode(['at' => $at, 'failure' => $failure]), "\n";
             continue;
@@ -95,8 +121,4 @@ if ($mode === 'run') {
         }
         echo "\x1e", json_encode(['at' => $at, 'failure' => $failure]), "\n";
     }
-    exit(0);
 }
-
-fwrite(fopen('php://stderr', 'w'), "usage: tests.php run <share> <of>\n");
-exit(2);

@@ -86,6 +86,7 @@ use crate::commands::compile::restored_unchanged;
 use crate::commands::fix::host_failure;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::outcome::KeptServer;
+use crate::commands::outcome::OnChange;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -185,6 +186,10 @@ pub struct AnalyzeCommand {
     /// Ends at once with the last whole build, when nothing that build read changed since, which `build` sets.
     #[arg(skip)]
     pub stands_for_last: bool,
+
+    /// What starts once the compile finds that something changed.
+    #[arg(skip)]
+    pub on_change: Option<OnChange>,
 }
 
 impl AnalyzeCommand {
@@ -321,8 +326,13 @@ impl AnalyzeCommand {
             (external_analyzer, None, Loaded::Nothing)
         } else {
             let analysis = !self.no_stubs;
-            let (external_analyzer, outcome, loaded) =
-                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
+            let (external_analyzer, outcome, loaded) = compile_with_hosts(
+                &configuration,
+                color_choice,
+                analysis,
+                self.keeps_hosts_run,
+                self.on_change.as_ref(),
+            )?;
             // A fix pass goes on without a host that failed, so the fix of what made it fail still runs.
             if let Some(host) = outcome.failed_host().filter(|_| self.reporting.fix) {
                 return Err(Error::FailedExtensionHost(host.to_owned()));

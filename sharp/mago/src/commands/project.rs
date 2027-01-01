@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -18,8 +19,10 @@ use mago_database::clock::SystemClock;
 
 use crate::commands::build;
 use crate::commands::build::BuildCommand;
+use crate::commands::outcome::OnChange;
 use crate::commands::restore::Install;
 use crate::commands::run::run_generated;
+use crate::commands::test_run::Ahead;
 use crate::commands::test_run::TestRun;
 use crate::commands::test_store::Passed;
 use crate::commands::test_store::project_key;
@@ -443,7 +446,14 @@ impl TestCommand {
         };
         let threads = configuration.threads.max(1);
         let sources = configuration.source.paths.clone();
-        let build = BuildCommand::default();
+        let detailed = self.output == TestOutput::Detailed;
+        let ahead = Arc::new(Ahead::default());
+        let starting = (Arc::clone(&ahead), install.clone(), root.clone());
+        let on_change = OnChange::new(move || {
+            let (ahead, install, root) = &starting;
+            ahead.start(install.clone(), root.clone(), threads, detailed);
+        });
+        let build = BuildCommand { on_change: Some(on_change), ..BuildCommand::default() };
         let outcome = build.execute(configuration, color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
@@ -458,10 +468,10 @@ impl TestCommand {
             threads,
             limit: Duration::from_secs(self.test_timeout),
             maximum_failed: self.maximum_failed_tests,
-            detailed: self.output == TestOutput::Detailed,
+            detailed,
         };
 
-        let exit_code = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed, &SystemClock);
+        let exit_code = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed, &ahead, &SystemClock);
         if let Err(error) = passed.write(&root) {
             tracing::warn!("sharp can't keep which tests passed, so the next run runs them again: {error}.");
         }
