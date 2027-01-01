@@ -2,7 +2,8 @@
 //! the files it includes.
 //!
 //! A workspace is Cargo's virtual workspace: a root whose `sharp.toml` lists `members` and holds no app, and members
-//! that each name it as `[workspace] root` and share its one `sharp.lock`.
+//! that share its one `sharp.lock`. A member finds its root above it, takes what the root's
+//! `[workspace.dependencies]` holds with `{ workspace = true }`, and takes the root's `requires-sharp`.
 
 use std::path::Component;
 use std::path::Path;
@@ -18,11 +19,21 @@ use crate::project::LOCK;
 pub const INCLUDE: &str = "include";
 
 /// The keys of `[workspace]` the root of a workspace takes.
-const ROOT_KEYS: [&str; 7] =
-    ["name", "members", "channels", "channel-priority", "exclude-newer", "prerelease-mode", "solve-strategy"];
+const ROOT_KEYS: [&str; 10] = [
+    "name",
+    "members",
+    "exclude",
+    "dependencies",
+    "requires-sharp",
+    "channels",
+    "channel-priority",
+    "exclude-newer",
+    "prerelease-mode",
+    "solve-strategy",
+];
 
 /// The tables the root of a workspace takes.
-const ROOT_TABLES: [&str; 5] = ["workspace", "tasks", "constraints", "dependency-overrides", "advisories"];
+const ROOT_TABLES: [&str; 6] = ["workspace", "tasks", "target", "constraints", "dependency-overrides", "advisories"];
 
 /// The keys and tables that are written at the root alone, and hold for every member.
 const AT_THE_ROOT: [&str; 8] = [
@@ -117,12 +128,28 @@ pub enum Scope {
     Member(Workspace, usize),
 }
 
-/// The settings of the `sharp.toml` in `folder`, or `None` when it holds none.
+/// The settings of the `sharp.toml` in `folder`, or `None` when it holds none, with what a member takes from its
+/// workspace's root in place.
 ///
 /// # Errors
 ///
 /// When a file can't be read or parsed, or a key is set in two of them.
 pub fn settings(folder: &Path) -> Result<Option<Settings>, String> {
+    let Some(mut own) = read(folder)? else {
+        return Ok(None);
+    };
+    if own.key("members").is_none() && !lists_composer_packages(folder) {
+        let folder = absolute(folder)?;
+        if let Some((root, settings)) = root_of(&folder, &own)? {
+            inherit(&root, &settings, &folder, &mut own.table)?;
+        }
+    }
+
+    Ok(Some(own))
+}
+
+/// The settings as the files in `folder` write them.
+fn read(folder: &Path) -> Result<Option<Settings>, String> {
     let file = folder.join(FILE);
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
@@ -216,25 +243,33 @@ fn strings(value: &Value) -> Option<Vec<String>> {
 ///
 /// When a `sharp.toml` can't be read, or the workspace it names or lists is not whole.
 pub fn find(from: &Path) -> Result<Option<Scope>, String> {
-    let from = std::path::absolute(from).map_err(|error| format!("sharp can't read {}: {error}.", from.display()))?;
+    let from = absolute(from)?;
     let Some(folder) = project_above(&from) else {
         return Ok(None);
     };
-    let Some(own) = settings(&folder)? else {
+    let Some(own) = read(&folder)? else {
         return Ok(Some(Scope::Alone(folder)));
     };
     if own.key("members").is_some() {
         return Ok(Some(Scope::Root(workspace(folder, own)?)));
     }
-    let Some(root) = own.key("root") else {
-        return Ok(Some(Scope::Alone(folder)));
-    };
     if lists_composer_packages(&folder) {
         return Ok(Some(Scope::Alone(folder)));
     }
-    let root = root.as_str().ok_or_else(|| format!("{FILE}'s [workspace] root is a folder."))?;
-    let above = normalized(&folder.join(root));
-    let Some(settings) = self::settings(&above)?.filter(|settings| settings.key("members").is_some()) else {
+    let Some((above, settings)) = root_of(&folder, &own)? else {
+        let Some(root) = own.key("root").and_then(Value::as_str) else {
+            return Ok(Some(Scope::Alone(folder)));
+        };
+        let above = normalized(&folder.join(root));
+        if read(&above)?.is_some_and(|settings| settings.key("members").is_some()) {
+            if excluded(&above, &folder)? {
+                return Ok(Some(Scope::Alone(folder)));
+            }
+
+            return Err(format!(
+                "{FILE}'s [workspace] root is {root}, and the members of that {FILE} don't list this folder."
+            ));
+        }
         let path = folder.strip_prefix(&above).map_or_else(|_| folder.display().to_string(), slashed);
 
         return Err(format!(
@@ -244,12 +279,128 @@ pub fn find(from: &Path) -> Result<Option<Scope>, String> {
     };
     let workspace = workspace(above, settings)?;
     let Some(index) = workspace.members.iter().position(|member| member.folder == folder) else {
-        return Err(format!(
-            "{FILE}'s [workspace] root is {root}, and the members of that {FILE} don't list this folder."
-        ));
+        return Ok(Some(Scope::Alone(folder)));
     };
 
     Ok(Some(Scope::Member(workspace, index)))
+}
+
+fn absolute(path: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(path)
+        .map(|path| normalized(&path))
+        .map_err(|error| format!("sharp can't read {}: {error}.", path.display()))
+}
+
+/// The root of the workspace the project in `folder`, with the settings `own`, is a member of: the one its
+/// `[workspace] root` names, or else the nearest folder above whose `members` lists it.
+fn root_of(folder: &Path, own: &Settings) -> Result<Option<(PathBuf, Settings)>, String> {
+    let above: Vec<PathBuf> = match own.key("root") {
+        Some(root) => {
+            let root = root.as_str().ok_or_else(|| format!("{FILE}'s [workspace] root is a folder."))?;
+
+            vec![normalized(&folder.join(root))]
+        }
+        None => folder.ancestors().skip(1).map(Path::to_path_buf).collect(),
+    };
+    for root in above {
+        let Some(settings) = read(&root)?.filter(|settings| settings.key("members").is_some()) else {
+            continue;
+        };
+        if lists(&root, &settings, folder)? {
+            return Ok(Some((root, settings)));
+        }
+    }
+
+    Ok(None)
+}
+
+/// Whether the `members` of the root `root` name `folder` and its `exclude` doesn't.
+fn lists(root: &Path, settings: &Settings, folder: &Path) -> Result<bool, String> {
+    for entry in settings.key("members").and_then(strings).unwrap_or_default() {
+        if matching(root, &entry)?.iter().any(|found| found == folder) {
+            return Ok(!left_out(root, settings, folder)?);
+        }
+    }
+
+    Ok(false)
+}
+
+/// Whether the root in `root` leaves `folder` out of its workspace.
+fn excluded(root: &Path, folder: &Path) -> Result<bool, String> {
+    match read(root)? {
+        Some(settings) => left_out(root, &settings, folder),
+        None => Ok(false),
+    }
+}
+
+/// Whether `[workspace] exclude` of the root's `settings` names `folder` or a folder above it.
+fn left_out(root: &Path, settings: &Settings, folder: &Path) -> Result<bool, String> {
+    let Some(value) = settings.key("exclude") else {
+        return Ok(false);
+    };
+    let entries = strings(value).ok_or_else(|| format!("{FILE}'s [workspace] exclude is a list of folders."))?;
+    for entry in entries {
+        if matching(root, &entry)?.iter().any(|found| folder.starts_with(found)) {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+/// Puts into `table`, the settings of the member in `folder`, what it takes from its root's `settings`.
+fn inherit(root: &Path, settings: &Settings, folder: &Path, table: &mut Table) -> Result<(), String> {
+    if let Some(requires) = settings.key("requires-sharp")
+        && let Some(workspace) = table.entry("workspace").or_insert_with(|| Value::Table(Table::new())).as_table_mut()
+    {
+        workspace.insert("requires-sharp".to_owned(), requires.clone());
+    }
+    let shared = settings.key("dependencies").and_then(Value::as_table);
+
+    take(root, shared, folder, table, "")
+}
+
+/// Puts the root's entry of `shared` in place of each `{ workspace = true }` in the dependency tables of `table`, which
+/// sit under `under`.
+fn take(root: &Path, shared: Option<&Table>, folder: &Path, table: &mut Table, under: &str) -> Result<(), String> {
+    for (key, value) in table.iter_mut() {
+        let Some(value) = value.as_table_mut() else {
+            continue;
+        };
+        match key.as_str() {
+            "dependencies" => {
+                for (name, entry) in value.iter_mut() {
+                    if !entry.as_table().is_some_and(|entry| entry.contains_key("workspace")) {
+                        continue;
+                    }
+                    let written = format!("[{under}dependencies] \"{name}\"");
+                    if entry
+                        .as_table()
+                        .is_none_or(|entry| entry.len() != 1 || entry.get("workspace") != Some(&Value::Boolean(true)))
+                    {
+                        return Err(format!("{FILE}'s {written} takes the workspace's as {{ workspace = true }}."));
+                    }
+                    let mut taken = shared.and_then(|shared| shared.get(name)).cloned().ok_or_else(|| {
+                        format!(
+                            "{FILE}'s {written} takes the workspace's, and the root's {FILE} has no \"{name}\" in \
+                             [workspace.dependencies]."
+                        )
+                    })?;
+                    // A path of the root starts at the root's folder.
+                    if let Some(Value::String(path)) = taken.as_table_mut().and_then(|taken| taken.get_mut("path")) {
+                        *path = relative(folder, &normalized(&root.join(&*path)));
+                    }
+                    *entry = taken;
+                }
+            }
+            "feature" | "target" => take(root, shared, folder, value, &format!("{under}{key}."))?,
+            // The names of features and platforms.
+            _ if !under.is_empty() => take(root, shared, folder, value, &format!("{under}{key}."))?,
+            _ => {}
+        }
+    }
+
+    Ok(())
 }
 
 /// The nearest folder at or above `from` that holds a project.
@@ -302,22 +453,26 @@ fn workspace(root: PathBuf, settings: Settings) -> Result<Workspace, String> {
         let is_pattern = entry.contains('*');
         for folder in matching(&root, entry)? {
             let path = folder.strip_prefix(&root).map_or_else(|_| folder.display().to_string(), slashed);
-            if members.iter().any(|member| member.folder == folder) || skipped.contains(&path) {
+            if left_out(&root, &settings, &folder)?
+                || members.iter().any(|member| member.folder == folder)
+                || skipped.contains(&path)
+            {
                 continue;
             }
             if lists_composer_packages(&folder) {
                 skipped.push(path);
                 continue;
             }
-            let Some(settings) = self::settings(&folder)? else {
+            let Some(mut own) = read(&folder)? else {
                 if is_pattern {
                     continue;
                 }
 
                 return Err(format!("{FILE}'s [workspace] members lists {entry}, and no {FILE} is there."));
             };
-            check_a_member(&root, &folder, &path, &settings)?;
-            members.push(Member { folder, path, settings });
+            check_a_member(&root, &settings, &folder, &path, &own)?;
+            inherit(&root, &settings, &folder, &mut own.table)?;
+            members.push(Member { folder, path, settings: own });
         }
     }
     members.sort_by(|a, b| a.path.cmp(&b.path));
@@ -330,6 +485,14 @@ fn check_the_root(settings: &Settings) -> Result<(), String> {
     let refused = |key: &str| format!("{FILE} has `members`, so it holds no app. Write `{key}` in a member.");
     if let Some(table) = settings.table.keys().find(|key| !ROOT_TABLES.contains(&key.as_str())) {
         return Err(refused(table));
+    }
+    for (platform, tables) in settings.table.get("target").and_then(Value::as_table).into_iter().flatten() {
+        if let Some(key) = tables.as_table().into_iter().flatten().map(|(key, _)| key).find(|key| *key != "tasks") {
+            return Err(refused(&format!("[target.{platform}.{key}]")));
+        }
+    }
+    for (name, entry) in settings.key("dependencies").and_then(Value::as_table).into_iter().flatten() {
+        crate::project::check_dependency(name, entry)?;
     }
     let workspace = settings.workspace().into_iter().flatten();
     for (key, _) in workspace {
@@ -344,17 +507,21 @@ fn check_the_root(settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-fn check_a_member(root: &Path, folder: &Path, path: &str, settings: &Settings) -> Result<(), String> {
+fn check_a_member(root: &Path, above: &Settings, folder: &Path, path: &str, settings: &Settings) -> Result<(), String> {
     if settings.key("members").is_some() {
         return Err(format!("{path}/{FILE} is a member of a workspace, so it has no `members`."));
     }
     let named = settings.key("root").and_then(Value::as_str);
-    if named.map(|named| normalized(&folder.join(named))).as_deref() != Some(root) {
+    if named.is_some_and(|named| normalized(&folder.join(named)) != root) {
         let up = vec![".."; path.split('/').count()].join("/");
 
         return Err(format!(
-            "{path}/{FILE} needs [workspace] root = \"{up}\", since the root's {FILE} lists it as a member."
+            "{path}/{FILE}'s [workspace] root is another folder, and the root's {FILE} lists it as a member. Write \
+             \"{up}\", or leave `root` out."
         ));
+    }
+    if above.key("requires-sharp").is_some() && settings.key("requires-sharp").is_some() {
+        return Err(format!("{path}/{FILE} has `requires-sharp`, which the root's {FILE} sets for every member."));
     }
     let at_the_root = AT_THE_ROOT.iter().find(|key| settings.table.contains_key(**key) || settings.key(key).is_some());
     if let Some(key) = at_the_root {
@@ -504,9 +671,25 @@ mod tests {
             ),
             (
                 ROOT.to_owned(),
-                "[workspace]\nname = \"acme/api\"\nnamespace = \"Acme\"\n".to_owned(),
-                "services/api/sharp.toml needs [workspace] root = \"../..\", since the root's sharp.toml lists it as \
-                 a member.",
+                "[workspace]\nname = \"acme/api\"\nnamespace = \"Acme\"\nroot = \"..\"\n".to_owned(),
+                "services/api/sharp.toml's [workspace] root is another folder, and the root's sharp.toml lists it as a \
+                 member. Write \"../..\", or leave `root` out.",
+            ),
+            (
+                format!("{ROOT}requires-sharp = \"0.25\"\n"),
+                format!("{}requires-sharp = \"0.24\"\n", member("api")),
+                "services/api/sharp.toml has `requires-sharp`, which the root's sharp.toml sets for every member.",
+            ),
+            (
+                format!("{ROOT}[target.linux.dependencies]\n\"a/b\" = \"^1\"\n"),
+                member("api"),
+                "sharp.toml has `members`, so it holds no app. Write `[target.linux.dependencies]` in a member.",
+            ),
+            (
+                ROOT.to_owned(),
+                format!("{}[dependencies]\n\"a/b\" = {{ workspace = true }}\n", member("api")),
+                "sharp.toml's [dependencies] \"a/b\" takes the workspace's, and the root's sharp.toml has no \"a/b\" \
+                 in [workspace.dependencies].",
             ),
             (
                 ROOT.to_owned(),
@@ -524,6 +707,50 @@ mod tests {
 
             assert_eq!(find(shop.path()).unwrap_err(), error);
         }
+    }
+
+    #[test]
+    fn a_member_takes_the_roots_dependencies_and_requires_sharp_and_finds_the_root_itself() {
+        let root = format!(
+            "{ROOT}requires-sharp = \"0.25\"\n[workspace.dependencies]\n\"a/http\" = \"^1.2\"\n\"a/log\" = {{ path = \
+             \"libs/log\" }}\n"
+        );
+        let api =
+            "[workspace]\nname = \"acme/api\"\nnamespace = \"Acme\"\n[dependencies]\n\"a/http\" = {{ workspace = \
+                   true }}\n[target.linux.dependencies]\n\"a/log\" = {{ workspace = true }}\n"
+                .replace("{{", "{")
+                .replace("}}", "}");
+        let shop = folder(&[("sharp.toml", &root), ("services/api/sharp.toml", &api)]);
+        let api = shop.path().join("services/api");
+
+        let table = settings(&api).unwrap().unwrap().table;
+
+        assert_eq!(table["workspace"]["requires-sharp"].as_str(), Some("0.25"));
+        assert_eq!(table["dependencies"]["a/http"].as_str(), Some("^1.2"));
+        assert_eq!(table["target"]["linux"]["dependencies"]["a/log"]["path"].as_str(), Some("../../libs/log"));
+        let Some(Scope::Member(found, index)) = find(&api).unwrap() else {
+            panic!("not a member");
+        };
+        assert_eq!(found.members[index].settings.table, table);
+    }
+
+    #[test]
+    fn the_root_excludes_member_folders() {
+        let root = format!("{ROOT}exclude = [\"services/wip\"]\n");
+        let wip = "[workspace]\nname = \"acme/wip\"\nnamespace = \"Acme\"\n";
+        let shop = folder(&[
+            ("sharp.toml", &root),
+            ("services/api/sharp.toml", &member("api")),
+            ("services/wip/sharp.toml", wip),
+        ]);
+
+        let Some(Scope::Root(found)) = find(shop.path()).unwrap() else {
+            panic!("not the root");
+        };
+
+        assert_eq!(found.members.iter().map(|one| one.path.as_str()).collect::<Vec<_>>(), ["services/api"]);
+        let wip = shop.path().join("services/wip");
+        assert_eq!(find(&wip).unwrap(), Some(Scope::Alone(wip.clone())));
     }
 
     #[test]
