@@ -809,7 +809,7 @@ const WRITES_BY_NAME: [&str; 9] = [
 ];
 
 /// What the functions of sharp/runtime start with that work on texts and numbers, and run no code of the program's.
-const ONLY_READS: [&str; 28] = [
+const ONLY_READS: [&str; 29] = [
     "sharp_letter_",
     "sharp_mb_",
     "sharp_int",
@@ -837,6 +837,7 @@ const ONLY_READS: [&str; 28] = [
     "sharp_list_most_",
     "sharp_list_counted_",
     "sharp_list_some_",
+    "sharp_order_",
     "sharp_text_",
 ];
 
