@@ -5959,6 +5959,17 @@ impl<'program, 'check> Front<'program, 'check> {
 
             return Some(Concrete::Map(Box::new(key), Box::new(value)));
         }
+        // A variable that two branches gave a collection of its own type holds that type.
+        if let [first, rest @ ..] = found.types.as_ref()
+            && !rest.is_empty()
+            && found.types.iter().all(|one| matches!(one, TAtomic::Array(_)))
+            && let Some(held) = self.concrete(&TUnion::from_atomic(first.clone()), arguments)
+            && rest
+                .iter()
+                .all(|one| self.concrete(&TUnion::from_atomic(one.clone()), arguments).as_ref() == Some(&held))
+        {
+            return Some(held);
+        }
         // The array a test of a value narrows to, beside the `Map` object `new` makes, is the one `Map` they both are.
         if let [left, right] = found.types.as_ref() {
             for (array, object) in [(left, right), (right, left)] {
@@ -9444,6 +9455,13 @@ impl<'program, 'check> Front<'program, 'check> {
             return Ok(kind);
         }
         match self.concrete(self.checked.types().expression_type(expression), body.arguments) {
+            // A local is held as its declared type, also where the checker joins several into one of any type.
+            Some(Concrete::Value(Type::Mixed))
+                if let Expression::ConstantAccess(name) = expression.unparenthesized()
+                    && let Some((_, kind @ (Type::List(_) | Type::Table { .. }))) = body.read(name.name.value()) =>
+            {
+                Ok(kind)
+            }
             Some(found) => Ok(found.kind()),
             None => match expression.unparenthesized() {
                 // A local holding a value of any type, as a call of the runtime's table gives one of a union.

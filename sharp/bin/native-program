@@ -3674,6 +3674,7 @@ public class Commands
         holder.hold(tags);
         this.console.writeLine(`${holder.holds()}`);
     }
+
 }
 SHARP
 cat > app/Reader.sharp <<'SHARP'
@@ -3762,6 +3763,46 @@ if ((memory > 32)); then
   exit 1
 fi
 echo "The native program's values of any type held $memory MB."
+
+# A variable that two branches each gave a `Map` of its own type is held as the one `Map` it was declared.
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+import Sharp.Testing.FakeLogger;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const logger = new FakeLogger();
+        logger.warning("kept", ["order": 7]);
+        logger.error("broke");
+        this.console.writeLine(Json.encode(logger.records));
+        this.console.writeLine(`${Json.encode(this.named(null))} ${Json.encode(this.named("lamp"))}`);
+    }
+
+    private Map<string, Any?> named(string? name)
+    {
+        Map<string, Any?> held = [:];
+        if (name != null) {
+            held = ["name": name];
+        }
+
+        return ["held": held, "maybe": name == null ? null : held];
+    }
+}
+SHARP
+"$sharp" debug native "$project/joined" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/joined") - <<'OUTPUT'
+[{"level":"Warning","message":"kept","fields":{"order":7},"exception":null},{"level":"Error","message":"broke","fields":{},"exception":null}]
+{"held":{},"maybe":null} {"held":{"name":"lamp"},"maybe":{"name":"lamp"}}
+OUTPUT
 }
 
 transactions() {
