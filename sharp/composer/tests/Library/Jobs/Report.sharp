@@ -1,3 +1,0 @@
-namespace Sharp.Tests.Jobs;
-
-public event Report(int id, string body);

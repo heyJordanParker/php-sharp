@@ -1,7 +1,0 @@
-namespace App;
-
-internal struct Line
-{
-    internal string sku { get; init; }
-    internal int quantity { get; init; }
-}

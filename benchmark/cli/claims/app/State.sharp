@@ -1,9 +1,0 @@
-namespace App;
-
-internal enum State
-{
-    case Filed;
-    case Checked;
-    case Paid;
-    case Refused;
-}

@@ -1,8 +1,0 @@
-namespace App;
-
-internal struct State
-{
-    internal int turn { get; init; }
-    internal List<int> values { get; init; }
-    internal string note { get; init; }
-}

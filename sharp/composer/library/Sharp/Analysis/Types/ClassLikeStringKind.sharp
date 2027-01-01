@@ -1,9 +1,0 @@
-namespace Sharp.Analysis.Types;
-
-public enum ClassLikeStringKind : string
-{
-    case ClassString = "class-string";
-    case Interface = "interface-string";
-    case Enum = "enum-string";
-    case Trait = "trait-string";
-}
