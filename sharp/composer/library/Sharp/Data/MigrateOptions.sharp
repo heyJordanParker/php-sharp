@@ -1,8 +1,0 @@
-namespace Sharp.Data;
-
-public struct MigrateOptions
-{
-    public MigrateOptions(
-        public string? target { get; } = null,
-    ) {}
-}
