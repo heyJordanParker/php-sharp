@@ -137,7 +137,7 @@ fn listen_address(urls: &str) -> Result<String, String> {
 
 /// The `NAME=value` lines of the `.env` file at `path`, none when there is no file. A blank line and a line that begins
 /// with `#` are skipped, and a value in matching quotes loses them.
-pub(crate) fn read_environment_file(path: &Path) -> Result<Vec<(String, String)>, String> {
+fn read_environment_file(path: &Path) -> Result<Vec<(String, String)>, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

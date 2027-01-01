@@ -1,27 +1,19 @@
-//! `sharp task` runs a task of `sharp.toml`'s `[tasks]` after the tasks it depends on, as `pixi run` does. Tasks that
-//! don't depend on each other run at once, each in a `sharp task` of its own, so what each one worked is counted apart.
-//! `--watch` runs the task again after each change to what it reads.
+//! `sharp task` runs a task of `sharp.toml`'s `[tasks]` after the tasks it depends on, as `pixi run` does.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::num::NonZeroU32;
-use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::process::Command;
 use std::process::ExitCode;
-use std::sync::mpsc;
-use std::time::Duration;
 
 use clap::Parser;
 use deno_task_shell::KillSignal;
 use deno_task_shell::SignalKind;
 use globset::GlobBuilder;
 use globset::GlobMatcher;
-use notify::EventKind;
-use notify::RecursiveMode;
 use sha2::Digest;
 use sha2::Sha256;
 use walkdir::WalkDir;
@@ -32,14 +24,11 @@ use mago_database::project;
 use mago_database::project::DependencyArgument;
 use mago_database::project::Task;
 use mago_database::project::TaskCommandLine;
-use mago_database::watcher::start_watcher;
-use mago_extension_api::ForegroundProcess;
 
 use crate::commands::activity;
 use crate::commands::activity::Count;
 use crate::commands::activity::Counted;
 use crate::commands::activity::processes::Started;
-use crate::commands::run::read_environment_file;
 use crate::consts;
 
 /// The folder of the `.sharp` folder that records what each task with inputs or outputs last ran on.
@@ -62,34 +51,11 @@ const CLEAN_ENVIRONMENT: [&str; 14] = [
     "XPC_FLAGS",
 ];
 
-/// How long no change must come after one before the task runs again, so one save starts one run.
-const SETTLE: Duration = Duration::from_millis(30);
-
 const SYSTEM_PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 #[derive(Parser, Debug)]
 #[command(name = "task", about = "Run a task from sharp.toml, or list them")]
 pub struct TaskCommand {
-    /// The project of the workspace to run the task in, by its name.
-    #[arg(long, short = 'p', value_name = "PROJECT")]
-    pub project: Option<String>,
-
-    /// Run the task again each time a file its `inputs` match changes.
-    #[arg(long)]
-    pub watch: bool,
-
-    /// Runs one task of the plan, for the `sharp task` that runs several at once.
-    #[arg(long, hide = true, requires = "result")]
-    pub step: Option<usize>,
-
-    /// The folder the user started `sharp task` in, for a `sharp task` that another one runs.
-    #[arg(long, hide = true, value_name = "DIRECTORY")]
-    pub from: Option<PathBuf>,
-
-    /// Where `--step` writes what its task took.
-    #[arg(long, hide = true, value_name = "FILE")]
-    pub result: Option<PathBuf>,
-
     /// The task and its arguments. With none, the tasks are listed.
     #[arg(value_name = "TASK", trailing_var_arg = true, allow_hyphen_values = true)]
     pub words: Vec<String>,
@@ -105,8 +71,6 @@ struct Step<'tasks> {
     name: &'tasks str,
     task: &'tasks Task,
     arguments: Arguments,
-    /// The steps that end before this one starts, by their places in the plan.
-    after: Vec<usize>,
 }
 
 /// How a step of a task ended, and what it took.
@@ -139,267 +103,41 @@ impl TaskCommand {
 
             return Ok(0);
         };
-        let started_in = match &self.from {
-            Some(from) => from.clone(),
-            None => std::env::current_dir().map_err(|error| error.to_string())?,
-        };
-        let project = Project { root, started_in };
-        if self.watch {
-            return self.watch(&project);
-        }
-        let steps = plan(&project, &tasks, name, words)?;
-        if let Some(at) = self.step {
-            return self.run_step(&project, &steps, at);
-        }
-        let (code, counted, longest) = if one_after_another(&steps) {
-            let (code, counted) = one_by_one(&project, &steps)?;
+        let Some((name, task)) = tasks.get_key_value(name) else {
+            let names = tasks.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
 
-            (code, counted, None)
-        } else {
-            let (code, counted, longest) = self.at_once(&project, &steps)?;
-
-            (code, counted, Some(longest))
+            return Err(if names.is_empty() {
+                format!("sharp.toml has no task `{name}`. It has no tasks.")
+            } else {
+                format!("sharp.toml has no task `{name}`. It has: {names}.")
+            });
         };
-        if let Some(table) = activity::table(name, &counted, longest) {
+        let project = Project { root, started_in: std::env::current_dir().map_err(|error| error.to_string())? };
+        let mut steps = Vec::new();
+        order(&project, &tasks, name, task, from_command_line(name, task, words)?, &mut steps)?;
+        let mut counted = Vec::new();
+        let mut code = 0;
+        for step in &steps {
+            let ran = project.run(step)?;
+            code = ran.code;
+            if let Some(step) = ran.step {
+                if step.ended
+                    && let Some(limit) = step.limit
+                {
+                    eprintln!("error: {} was ended at its limit of {}.", step.name, activity::of_limit(limit));
+                }
+                counted.push(step);
+            }
+            if code != 0 {
+                break;
+            }
+        }
+        if let Some(table) = activity::table(name, &counted) {
             eprint!("{table}");
         }
 
         Ok(code)
     }
-
-    /// Runs the task at `at` alone, and writes what it took where `--result` says.
-    fn run_step(&self, project: &Project<'_>, steps: &[Step<'_>], at: usize) -> Result<u8, String> {
-        let step = steps.get(at).ok_or_else(|| "sharp.toml's tasks changed while they ran.".to_owned())?;
-        let ran = project.run(step)?;
-        if let (Some(step), Some(result)) = (ran.step, &self.result) {
-            let Counted { all_cores, slowest_core, waits } = step.counted;
-            let text = format!(
-                "{} {} {} {}",
-                all_cores.as_nanos(),
-                slowest_core.as_nanos(),
-                waits.as_nanos(),
-                u8::from(step.ended)
-            );
-            std::fs::write(result, text)
-                .map_err(|error| format!("sharp can't write {}: {error}.", result.display()))?;
-        }
-
-        Ok(ran.code)
-    }
-
-    /// Runs each task once every task it depends on ended, as many at once as the computer has cores. After one fails
-    /// no other starts.
-    fn at_once(&self, project: &Project<'_>, steps: &[Step<'_>]) -> Result<(u8, Vec<activity::Step>, Counted), String> {
-        let most = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-        let results = tempfile::tempdir().map_err(|error| format!("sharp can't make a folder: {error}."))?;
-        let mut started = vec![false; steps.len()];
-        let mut done = vec![false; steps.len()];
-        let mut took: Vec<Option<activity::Step>> = steps.iter().map(|_| None).collect();
-        let mut code = 0;
-        let (sender, ended) = mpsc::channel();
-        std::thread::scope(|scope| {
-            let mut running = 0;
-            loop {
-                for (at, step) in steps.iter().enumerate() {
-                    if code != 0 || started[at] || !step.after.iter().all(|before| done[*before]) {
-                        continue;
-                    }
-                    if step.task.command.is_none() {
-                        started[at] = true;
-                        done[at] = true;
-                        continue;
-                    }
-                    if running == most {
-                        break;
-                    }
-                    let mut command = project.sharp_task(&[
-                        OsString::from("--step"),
-                        at.to_string().into(),
-                        "--result".into(),
-                        results.path().join(at.to_string()).into(),
-                    ])?;
-                    command.args(&self.words);
-                    let mut child = ForegroundProcess::spawn(&mut command)
-                        .map_err(|error| format!("sharp can't start `{}`: {error}.", step.name))?;
-                    let sender = sender.clone();
-                    scope.spawn(move || sender.send((at, child.wait())));
-                    started[at] = true;
-                    running += 1;
-                }
-                if running == 0 {
-                    return Ok::<_, String>(());
-                }
-                let Ok((at, status)) = ended.recv() else {
-                    return Ok(());
-                };
-                running -= 1;
-                done[at] = true;
-                let status = status.map_err(|error| format!("sharp can't wait for a task: {error}."))?;
-                if !status.success() && code == 0 {
-                    code = status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1);
-                }
-                let step = &steps[at];
-                if let Some(counted) = read_result(&results.path().join(at.to_string())) {
-                    let (counted, ended) = counted;
-                    let cores = step.task.cores.unwrap_or(NonZeroU32::MIN);
-                    let limit = step.task.limit;
-                    let name = step.name.to_owned();
-                    report_limit(&name, limit, ended);
-                    took[at] = Some(activity::Step { name, cores, counted, limit, ended });
-                }
-            }
-        })?;
-
-        let longest = longest_chain(steps, &took);
-
-        Ok((code, took.into_iter().flatten().collect(), longest))
-    }
-
-    /// Runs the task, then again after each change to a file that it or a task it depends on reads, until `sharp` is
-    /// stopped. A run still going is ended first.
-    fn watch(&self, project: &Project<'_>) -> Result<u8, String> {
-        let Some((name, words)) = self.words.split_first() else {
-            return Err("`--watch` takes a task.".to_owned());
-        };
-        loop {
-            let tasks = project::read_tasks(project.root)?;
-            let steps = plan(project, &tasks, name, words)?;
-            let watched = project.watched(&steps)?;
-            if watched.read.is_empty() {
-                return Err(format!(
-                    "`{name}` and what it depends on name no `inputs`, so `--watch` has nothing to watch."
-                ));
-            }
-            let (sender, events) = mpsc::channel();
-            let folders = watched.folders.clone();
-            let _watcher = start_watcher(
-                move |event| {
-                    let _ = sender.send(event);
-                },
-                &[(project.root.to_path_buf(), RecursiveMode::Recursive)],
-                move |path: &Path, folder: bool| {
-                    !folder || folders.iter().any(|read| read.starts_with(path) || path.starts_with(read))
-                },
-            )
-            .map_err(|error| format!("sharp can't watch the project: {error}."))?;
-            let mut command = project.sharp_task(&[])?;
-            command.args(&self.words);
-            let running = ForegroundProcess::spawn(&mut command)
-                .map_err(|error| format!("sharp can't start `{name}`: {error}."))?;
-            let changed = loop {
-                let event = events.recv().map_err(|_| "sharp's watch of the project stopped.".to_owned())?;
-                let Ok(event) = event else {
-                    continue;
-                };
-                if matches!(event.kind, EventKind::Access(_)) {
-                    continue;
-                }
-                let changed = event.paths.iter().find_map(|path| watched.changed(project.root, path));
-                if let Some(changed) = changed {
-                    break changed;
-                }
-            };
-            while events.recv_timeout(SETTLE).is_ok() {}
-            // The task's programs first, which would outlive it.
-            Started::new().end();
-            drop(running);
-            eprintln!("{} changed.", changed.display());
-        }
-    }
-}
-
-/// The tasks to run for `name` with the words after it, each after the ones it depends on.
-fn plan<'tasks>(
-    project: &Project<'_>,
-    tasks: &'tasks BTreeMap<String, Task>,
-    name: &str,
-    words: &[String],
-) -> Result<Vec<Step<'tasks>>, String> {
-    let Some((name, task)) = tasks.get_key_value(name) else {
-        let names = tasks.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
-
-        return Err(if names.is_empty() {
-            format!("sharp.toml has no task `{name}`. It has no tasks.")
-        } else {
-            format!("sharp.toml has no task `{name}`. It has: {names}.")
-        });
-    };
-    let mut steps = Vec::new();
-    order(project, tasks, name, task, from_command_line(name, task, words)?, &mut steps)?;
-
-    Ok(steps)
-}
-
-/// Whether each task with a command depends on the one before it, so none can run beside another.
-fn one_after_another(steps: &[Step<'_>]) -> bool {
-    // The tasks each one comes after, through every task between them.
-    let mut before: Vec<BTreeSet<usize>> = Vec::new();
-    for step in steps {
-        let mut all = BTreeSet::new();
-        for at in &step.after {
-            all.insert(*at);
-            all.extend(before.get(*at).into_iter().flatten().copied());
-        }
-        before.push(all);
-    }
-    let commands: Vec<usize> = (0..steps.len()).filter(|at| steps[*at].task.command.is_some()).collect();
-
-    commands.windows(2).all(|pair| before[pair[1]].contains(&pair[0]))
-}
-
-fn one_by_one(project: &Project<'_>, steps: &[Step<'_>]) -> Result<(u8, Vec<activity::Step>), String> {
-    let mut counted = Vec::new();
-    let mut code = 0;
-    for step in steps {
-        let ran = project.run(step)?;
-        code = ran.code;
-        if let Some(step) = ran.step {
-            report_limit(&step.name, step.limit, step.ended);
-            counted.push(step);
-        }
-        if code != 0 {
-            break;
-        }
-    }
-
-    Ok((code, counted))
-}
-
-/// What the chain of steps that took the longest took, each step of it waiting for the one before.
-fn longest_chain(steps: &[Step<'_>], took: &[Option<activity::Step>]) -> Counted {
-    let mut chains: Vec<Counted> = Vec::new();
-    for (step, took) in steps.iter().zip(took) {
-        let mut chain = step
-            .after
-            .iter()
-            .filter_map(|before| chains.get(*before).copied())
-            .max_by_key(Counted::time)
-            .unwrap_or_default();
-        if let Some(took) = took {
-            chain.all_cores += took.counted.all_cores;
-            chain.slowest_core += took.counted.slowest_core;
-            chain.waits += took.counted.waits;
-        }
-        chains.push(chain);
-    }
-
-    chains.into_iter().max_by_key(Counted::time).unwrap_or_default()
-}
-
-fn report_limit(name: &str, limit: Option<Duration>, ended: bool) {
-    if ended && let Some(limit) = limit {
-        eprintln!("error: {name} was ended at its limit of {}.", activity::of_limit(limit));
-    }
-}
-
-/// What the `sharp task` that ran one step wrote of it.
-fn read_result(file: &Path) -> Option<(Counted, bool)> {
-    let text = std::fs::read_to_string(file).ok()?;
-    let mut numbers = text.split(' ').map(|number| number.parse::<u64>().ok());
-    let mut time = || numbers.next().flatten().map(Duration::from_nanos);
-    let counted = Counted { all_cores: time()?, slowest_core: time()?, waits: time()? };
-
-    Some((counted, numbers.next().flatten() == Some(1)))
 }
 
 fn list(tasks: &BTreeMap<String, Task>) {
@@ -472,11 +210,10 @@ fn order<'tasks>(
     task: &'tasks Task,
     arguments: Arguments,
     steps: &mut Vec<Step<'tasks>>,
-) -> Result<usize, String> {
-    if let Some(at) = steps.iter().position(|step| step.name == name && step.arguments == arguments) {
-        return Ok(at);
+) -> Result<(), String> {
+    if steps.iter().any(|step| step.name == name && step.arguments == arguments) {
+        return Ok(());
     }
-    let mut after = Vec::new();
     for dependency in &task.depends_on {
         let Some((needed, needed_task)) = tasks.get_key_value(&dependency.task) else {
             return Err(format!("sharp.toml has no task `{}`.", dependency.task));
@@ -494,11 +231,11 @@ fn order<'tasks>(
         } else {
             bind(needed, needed_task, given)?
         };
-        after.push(order(project, tasks, needed, needed_task, needed_arguments, steps)?);
+        order(project, tasks, needed, needed_task, needed_arguments, steps)?;
     }
-    steps.push(Step { name, task, arguments, after });
+    steps.push(Step { name, task, arguments });
 
-    Ok(steps.len() - 1)
+    Ok(())
 }
 
 impl Project<'_> {
@@ -639,56 +376,11 @@ impl Project<'_> {
         variables.insert("PATH".into(), path);
         // Lets a database server that keeps its times only once switched on be switched on.
         variables.insert("SHARP_STARTED".into(), "1".into());
-        if let Some(file) = self.environment_file(step)? {
-            if !file.is_file() {
-                return Err(format!("`{}`'s `env-file` {} is no file.", step.name, file.display()));
-            }
-            variables
-                .extend(read_environment_file(&file)?.into_iter().map(|(name, value)| (name.into(), value.into())));
-        }
         for (name, value) in &step.task.env {
             variables.insert(name.into(), self.render(step.name, value, &step.arguments)?.into());
         }
 
         Ok(variables)
-    }
-
-    fn environment_file(&self, step: &Step<'_>) -> Result<Option<PathBuf>, String> {
-        step.task
-            .env_file
-            .as_ref()
-            .map(|file| Ok(self.root.join(self.render(step.name, file, &step.arguments)?)))
-            .transpose()
-    }
-
-    /// `sharp task` for this project, with `options` before the task's words.
-    fn sharp_task(&self, options: &[OsString]) -> Result<Command, String> {
-        let sharp = std::env::current_exe().map_err(|error| format!("sharp can't find its own path: {error}."))?;
-        let mut command = Command::new(sharp);
-        command.arg("task").arg("--from").arg(&self.started_in).args(options).current_dir(self.root);
-
-        Ok(command)
-    }
-
-    /// What `--watch` watches for `steps`: what each one's `inputs` match, and the settings' files.
-    fn watched(&self, steps: &[Step<'_>]) -> Result<Watched, String> {
-        let mut watched = Watched {
-            read: Vec::new(),
-            written: Vec::new(),
-            settings: mago_database::workspace::files_read(self.root),
-            folders: BTreeSet::new(),
-        };
-        for step in steps {
-            if !step.task.inputs.is_empty() {
-                let patterns = self.patterns(step, &step.task.inputs)?;
-                watched.folders.extend(patterns.fixed.iter().map(|fixed| self.root.join(fixed)));
-                watched.read.push(patterns);
-            }
-            watched.written.push(self.patterns(step, &step.task.outputs)?);
-        }
-        watched.folders.extend(watched.settings.iter().filter_map(|file| file.parent().map(Path::to_path_buf)));
-
-        Ok(watched)
     }
 
     fn record(&self, step: &Step<'_>) -> Option<PathBuf> {
@@ -713,8 +405,7 @@ impl Project<'_> {
         add(&mut hasher, line.as_bytes());
         add(&mut hasher, consts::VERSION.as_bytes());
         let locks = ["composer.lock", "sharp.lock"].map(|lock| self.root.join(lock));
-        let files = locks.into_iter().chain(self.environment_file(step)?);
-        for read in files.chain(mago_database::workspace::files_read(self.root)) {
+        for read in locks.into_iter().chain(mago_database::workspace::files_read(self.root)) {
             add(&mut hasher, &std::fs::read(read).unwrap_or_default());
         }
         for patterns in [&step.task.inputs, &step.task.outputs] {
@@ -736,9 +427,9 @@ impl Project<'_> {
         Ok(Some(hex(hasher, 32)))
     }
 
-    /// The globs of `patterns`, rendered, those after `!` apart.
-    fn patterns(&self, step: &Step<'_>, patterns: &[String]) -> Result<Patterns, String> {
-        let mut read = Patterns { included: Vec::new(), excluded: Vec::new(), fixed: Vec::new() };
+    fn files(&self, step: &Step<'_>, patterns: &[String]) -> Result<BTreeSet<PathBuf>, String> {
+        let mut files = BTreeSet::new();
+        let mut excluded: Vec<GlobMatcher> = Vec::new();
         for pattern in patterns {
             let rendered = self.render(step.name, pattern, &step.arguments)?;
             let (negated, glob) = rendered.strip_prefix('!').map_or((false, rendered.as_str()), |glob| (true, glob));
@@ -748,24 +439,13 @@ impl Project<'_> {
                 .map_err(|error| format!("`{}`'s pattern `{glob}` is no glob: {error}.", step.name))?
                 .compile_matcher();
             if negated {
-                read.excluded.push(matcher);
+                excluded.push(matcher);
                 continue;
             }
-            let fixed = Path::new(glob)
+            let fixed: PathBuf = Path::new(glob)
                 .components()
                 .take_while(|part| !part.as_os_str().to_string_lossy().contains(['*', '?', '[', '{']))
                 .collect();
-            read.included.push(matcher);
-            read.fixed.push(fixed);
-        }
-
-        Ok(read)
-    }
-
-    fn files(&self, step: &Step<'_>, patterns: &[String]) -> Result<BTreeSet<PathBuf>, String> {
-        let patterns = self.patterns(step, patterns)?;
-        let mut files = BTreeSet::new();
-        for (matcher, fixed) in patterns.included.iter().zip(&patterns.fixed) {
             for entry in WalkDir::new(self.root.join(fixed)).into_iter().filter_map(Result::ok) {
                 if entry.file_type().is_file()
                     && let Ok(relative) = entry.path().strip_prefix(self.root)
@@ -775,48 +455,9 @@ impl Project<'_> {
                 }
             }
         }
-        files.retain(|file| !patterns.excluded.iter().any(|matcher| matcher.is_match(file)));
+        files.retain(|file| !excluded.iter().any(|matcher| matcher.is_match(file)));
 
         Ok(files)
-    }
-}
-
-/// A list of globs from the project's folder.
-struct Patterns {
-    included: Vec<GlobMatcher>,
-    excluded: Vec<GlobMatcher>,
-    /// The folder or file each included glob starts at, before its first wildcard.
-    fixed: Vec<PathBuf>,
-}
-
-impl Patterns {
-    fn matches(&self, path: &Path) -> bool {
-        self.included.iter().any(|matcher| matcher.is_match(path))
-            && !self.excluded.iter().any(|matcher| matcher.is_match(path))
-    }
-}
-
-/// What a change must touch to run a watched task again.
-struct Watched {
-    read: Vec<Patterns>,
-    /// What the tasks write, so a run doesn't start the next one.
-    written: Vec<Patterns>,
-    settings: Vec<PathBuf>,
-    /// The folders that can hold such a file.
-    folders: BTreeSet<PathBuf>,
-}
-
-impl Watched {
-    /// `path` from the project's folder `root`, when a change to it runs the task again.
-    fn changed(&self, root: &Path, path: &Path) -> Option<PathBuf> {
-        if self.settings.iter().any(|file| file == path) {
-            return Some(path.strip_prefix(root).unwrap_or(path).to_path_buf());
-        }
-        let real = root.canonicalize().ok()?;
-        let relative = path.strip_prefix(root).or_else(|_| path.strip_prefix(real)).ok()?;
-        let read = self.read.iter().any(|patterns| patterns.matches(relative));
-
-        (read && !self.written.iter().any(|patterns| patterns.matches(relative))).then(|| relative.to_path_buf())
     }
 }
 

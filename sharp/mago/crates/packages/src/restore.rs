@@ -57,9 +57,6 @@ pub struct Source {
     pub folder: Option<bool>,
     /// What its `[target.<platform>]` table names. `None` for a table every platform takes.
     pub platform: Option<String>,
-    /// Whether `[dependency-overrides]` names it. It stands on every platform, and the lock holds it only where some
-    /// package asks for it.
-    pub overrides: bool,
 }
 
 impl Source {
@@ -203,12 +200,11 @@ impl Project<'_> {
         let sourced = self.sources.iter().map(|source| (&source.name, source.platform.as_deref()));
         let named: Vec<_> = listed.chain(sourced).collect();
         let kept = self.sources.iter().filter(|source| {
-            source.overrides
-                || closeness(source.platform.as_deref(), platform).is_some_and(|own| {
-                    !named.iter().any(|(name, table)| {
-                        **name == source.name && closeness(*table, platform).is_some_and(|other| other > own)
-                    })
+            closeness(source.platform.as_deref(), platform).is_some_and(|own| {
+                !named.iter().any(|(name, table)| {
+                    **name == source.name && closeness(*table, platform).is_some_and(|other| other > own)
                 })
+            })
         });
 
         Self {
@@ -248,15 +244,7 @@ impl Project<'_> {
     /// Whether the lock still answers the project.
     fn answers(&self, lock: &Lock) -> bool {
         let sources_hold = self.sources.iter().all(|source| {
-            let locked = lock.packages.iter().find(|package| package.name == source.name);
-
-            locked.map_or(source.overrides, |package| source.is_at(&package.url))
-        });
-        // A folder or a git repository the project names no more is not where its package comes from.
-        let dropped = lock.packages.iter().any(|package| {
-            let sourced = (package.h1.is_empty() && !package.url.is_empty()) || package.url.starts_with("git+");
-
-            sourced && !self.sources.iter().any(|source| source.name == package.name)
+            lock.packages.iter().any(|package| package.name == source.name && source.is_at(&package.url))
         });
 
         // A neighbor is read as it is now, so a change to what it asks for is a lock that no longer answers.
@@ -271,7 +259,7 @@ impl Project<'_> {
         // A lock `sharp init` wrote holds each version and no address, so a restore resolves it, keeping those versions.
         let fetched = lock.packages.iter().all(|package| !package.url.is_empty());
 
-        sources_hold && !dropped && fetched && lock.satisfies(&request)
+        sources_hold && fetched && lock.satisfies(&request)
     }
 
     /// The request with each source's one release, and the hash of each source the cache now holds.
