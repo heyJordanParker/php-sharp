@@ -1,4 +1,5 @@
-//! Writes a middle form program as the objects of its units for this machine, in one archive.
+//! Writes a middle form program as the objects of its units for this machine, in one archive, or as the one object of a
+//! module of WebAssembly.
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -94,6 +95,7 @@ use crate::mir::Width;
 use crate::numbers;
 use crate::paused;
 use crate::php::library::row_alone;
+use crate::php::library::row_in_module;
 use crate::presence::Presence;
 use crate::ranges::Ranges;
 use crate::ranges::Sure;
@@ -142,11 +144,14 @@ mod tags;
 mod texts;
 mod trace;
 mod units;
+mod wasm;
 mod web;
 
 pub use bitcode::split;
 pub use layouts::Measured;
 pub use layouts::measured;
+pub use wasm::javascript;
+pub use wasm::write_module;
 
 /// Why a program can't be written: what LLVM refuses, or what the front end should not have written.
 struct Failure(String);
@@ -191,10 +196,10 @@ pub fn write_web_object(program: &Program, settings: &[u8], runtime: &Path, obje
     write(program, Some(settings), runtime, object)
 }
 
-/// The machine the executable runs on, and its target triple.
 /// Sets LLVM's own options once, before any code is written.
 static OPTIONS: std::sync::Once = std::sync::Once::new();
 
+/// The machine the executable runs on, and its target triple.
 fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     OPTIONS.call_once(|| {
@@ -316,7 +321,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     compact::hold(&mut program);
     let ranges = Ranges::of(&mut program);
     let presence = Presence::of(&program);
-    let traces = emit(&context, &module, &program, (&ranges, &presence), settings).map_err(|failure| failure.0)?;
+    let traces = emit(&context, &module, &program, (&ranges, &presence), settings, &[]).map_err(|failure| failure.0)?;
     let destructs = program.classes.iter().any(|class| class.destructs);
     memory::leave_alone(&context, &module, destructs).map_err(|failure| failure.0)?;
 
@@ -529,6 +534,7 @@ fn emit<'context>(
     program: &Program,
     (ranges, presence): (&Ranges, &Presence),
     settings: Option<&[u8]>,
+    exports: &[mir::Export],
 ) -> Result<Option<trace::Traces<'context>>, Failure> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
@@ -649,6 +655,7 @@ fn emit<'context>(
         for values in &class.cases {
             let count = context.i64_type().const_int(layouts::HELD_FOR_GOOD, false);
             let mut fields: Vec<BasicValueEnum<'context>> = vec![count.into(), layout.table.into()];
+            fields.extend(layouts::after_table(context, module));
             fields.extend(class.numbered.then(|| BasicValueEnum::from(context.i64_type().const_zero())));
             // A field the case gives no value, as each of a class's statics, starts as zero or null.
             fields.extend(layout.fields.iter().enumerate().map(|(index, kind)| match values.get(index) {
@@ -659,8 +666,9 @@ fn emit<'context>(
                 Some(CaseValue::Text(text)) => literal_object(context, module, literal, text).into(),
                 None => value_type(context, *kind).const_zero(),
             }));
-            let case = module.add_global(layout.object, None, "case");
-            case.set_initializer(&layout.object.const_named_struct(&fields));
+            let fields = context.const_struct(&fields, false);
+            let case = module.add_global(fields.get_type(), None, "case");
+            case.set_initializer(&fields);
             case.set_linkage(Linkage::Private);
             layout.cases.push(case.as_pointer_value());
         }
@@ -1132,12 +1140,21 @@ fn emit<'context>(
 
     let status = context.i32_type();
     let pointer = context.ptr_type(AddressSpace::default());
-    let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
+    // A module's host starts it with no arguments, and no module can walk its own stack.
+    let hosted = wasm::is_target(module);
+    let takes: &[BasicMetadataTypeEnum<'context>] = if hosted { &[] } else { &[status.into(), pointer.into()] };
+    // LLVM gives a `main` of WebAssembly the arguments C's has.
+    let name = if hosted { "program" } else { "main" };
+    let main = module.add_function(name, status.fn_type(takes, false), None);
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(main, "entry"));
     let plain = by_name::leave_out(context, module, program, names_declared.is_some())?;
-    keep_arguments(context, module, &builder, main)?;
-    if !plain {
+    if hosted {
+        main.add_attribute(AttributeLoc::Function, context.create_string_attribute("wasm-export-name", "$main"));
+    } else {
+        keep_arguments(context, module, &builder, main)?;
+    }
+    if !plain && !hosted {
         trace::hand(context, module, &builder, main)?;
     }
     if let Some(declare) = names_declared {
@@ -1165,7 +1182,7 @@ fn emit<'context>(
     builder.build_call(runtime.uncaught, &[thrown.into()], "")?;
     builder.build_unreachable()?;
     builder.position_at_end(returns);
-    if closes {
+    if closes && exports.is_empty() {
         // What is still paused runs its `finally` as the program ends.
         builder.build_call(runtime.paused_end, &[], "")?;
         let thrown = builder.build_call(runtime.pending_take, &[], "")?.try_as_basic_value().basic();
@@ -1178,13 +1195,22 @@ fn emit<'context>(
         builder.build_unreachable()?;
         builder.position_at_end(fine);
     }
-    builder.build_call(runtime.shutdown, &[], "")?;
+    if exports.is_empty() {
+        builder.build_call(runtime.shutdown, &[], "")?;
+    } else {
+        // The host calls the program's methods from here on, so it doesn't end.
+        let started = module.add_function("sharp_module_started", context.void_type().fn_type(&[], false), None);
+        builder.build_call(started, &[], "")?;
+    }
     let code = match code {
         Some(code) => builder.build_int_truncate(code, status, "status")?,
         None => status.const_zero(),
     };
     builder.build_return(Some(&code))?;
 
+    if hosted {
+        wasm::exports(context, module, exports, &functions)?;
+    }
     traces.finish();
 
     Ok((!plain).then_some(traces))
@@ -1774,7 +1800,14 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let own = if shared { layouts::SHARED_DROP } else { 0 };
                 let drop = builder.build_struct_gep(entries, table, own, "")?;
                 let drop = builder.build_load(pointer, drop, "")?.into_pointer_value();
-                let frees = builder.build_indirect_call(signature, drop, &[object.into()], "")?;
+                // A module has a small stack, so its runtime frees what leads to more of its own kind without end.
+                let frees = if function == release && !acyclic && wasm::is_target(module) {
+                    let deep = module.get_function("sharp_drop");
+                    let deep = deep.unwrap_or_else(|| module.add_function("sharp_drop", signature, None));
+                    builder.build_call(deep, &[object.into()], "")?
+                } else {
+                    builder.build_indirect_call(signature, drop, &[object.into()], "")?
+                };
                 // What frees an object keeps no address of it, but a `__destruct` may. LLVM knows then what stands in a new
                 // object that nothing else holds, whatever the code calls.
                 if function == release_plain || !destructs {
@@ -4806,6 +4839,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Runtime(symbol, returns, arguments) if symbol.starts_with(compact::COMPACT) => {
                 self.of_numbers(symbol, *returns, arguments)?
             }
+            Expression::Runtime(symbol, _, arguments)
+                if symbol.starts_with("sharp_suspend") && self.coroutine.is_some() =>
+            {
+                self.suspended(symbol, arguments)?
+            }
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
@@ -5369,7 +5407,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let Some((callers, arguments)) = arguments.split_at_checked(callers) else {
             return Err(Failure::new("a call of the library names no caller"));
         };
-        let alone = row_alone(*number).filter(|_| callers.is_empty());
+        let hosted = wasm::is_target(self.module);
+        let alone = if hosted { row_in_module(*number) } else { row_alone(*number).filter(|_| callers.is_empty()) };
         let number = u64::try_from(*number).map_err(|_| Failure::new("a row's number is below zero"))?;
         let mark = self.kept.len();
         let values = self.values(arguments)?;
@@ -5383,10 +5422,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let integer = self.context.i64_type();
         if let Some(symbol) = alone {
             let function = self.module.get_function(&symbol).unwrap_or_else(|| {
-                let signature = value_type(self.context, Type::Mixed).fn_type(&[pointer.into(), integer.into()], false);
+                let mut taken: Vec<BasicMetadataTypeEnum<'context>> = vec![pointer.into(), integer.into()];
+                taken.extend(callers.iter().map(|class| BasicMetadataTypeEnum::from(class.get_type())));
+                let signature = value_type(self.context, Type::Mixed).fn_type(&taken, false);
                 self.module.add_function(&symbol, signature, None)
             });
-            let result = self.called(function, &[held.into(), integer.const_int(count, false).into()])?;
+            let mut passed: Vec<BasicMetadataValueEnum<'context>> =
+                vec![held.into(), integer.const_int(count, false).into()];
+            passed.extend(callers.iter().map(|class| BasicMetadataValueEnum::from(*class)));
+            let result = self.called(function, &passed)?;
             self.crossed()?;
 
             return Ok(result);
@@ -6152,12 +6196,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.build_store(slot, *value)?;
         }
 
-        let signature = pointer.fn_type(&[pointer.into(), integer.into()], false);
+        let place = layouts::length(self.context, self.module);
+        let signature = pointer.fn_type(&[pointer.into(), place.into()], false);
         let item = self.module.add_function("parallel.item", signature, Some(Linkage::Internal));
         let after = self.builder.get_insert_block().ok_or(Failure::new("a call stands in no block"))?;
         self.builder.position_at_end(self.context.append_basic_block(item, "entry"));
         let given = item.get_nth_param(0).ok_or(Failure::new("a run takes no values"))?.into_pointer_value();
-        let index = item.get_nth_param(1).ok_or(Failure::new("a run takes no index"))?;
+        let index = item.get_nth_param(1).ok_or(Failure::new("a run takes no index"))?.into_int_value();
+        let index = self.builder.build_int_z_extend_or_bit_cast(index, integer, "")?;
         let mut passed: Vec<BasicMetadataValueEnum<'context>> = Vec::new();
         for (place, kind) in types.iter().enumerate() {
             let slot = self.builder.build_struct_gep(

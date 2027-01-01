@@ -2,10 +2,28 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::io::StdoutLock;
 use std::io::Write;
 
 use crate::Warn;
+
+/// Standard output and standard error.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod standard {
+    use std::io::Stderr;
+    use std::io::StdoutLock;
+
+    pub(crate) type Output = StdoutLock<'static>;
+
+    pub(crate) fn output() -> Output {
+        std::io::stdout().lock()
+    }
+
+    pub(crate) fn errors() -> Stderr {
+        std::io::stderr()
+    }
+}
+#[cfg(target_arch = "wasm32")]
+pub(crate) use crate::wasm::standard;
 
 /// Writes `length` bytes at `text` to standard output. A closed standard output ends the process with the exit code of
 /// an uncaught exception.
@@ -28,13 +46,13 @@ pub extern "C" fn sharp_console_write_int(value: i64) {
 
 thread_local! {
     /// The hold on standard output while this thread writes a line in parts.
-    static LINE: Cell<Option<StdoutLock<'static>>> = const { Cell::new(None) };
+    static LINE: Cell<Option<standard::Output>> = const { Cell::new(None) };
 }
 
 /// Starts a line, so that no other thread writes into it until `sharp_console_end_line`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_console_begin_line() {
-    LINE.set(Some(std::io::stdout().lock()));
+    LINE.set(Some(standard::output()));
 }
 
 /// Writes a newline where the line `breaks`, and sends it on.
@@ -99,7 +117,7 @@ fn buffered(answers: bool, written: impl FnOnce(&mut dyn Write) -> std::io::Resu
         Some(buffer) => written(buffer),
         None => PAGE.with_borrow_mut(|page| match page {
             Some(page) if answers => written(page),
-            _ => written(&mut std::io::stdout().lock()),
+            _ => written(&mut standard::output()),
         }),
     });
     if written.is_err() {
@@ -154,13 +172,12 @@ pub fn ob_end_flush(warn: &mut Warn<'_>) -> bool {
 /// Ends the process as an exception nothing catches does, with `message` on standard error.
 pub(crate) fn end(message: &str) -> ! {
     // With standard error closed too, the exit code alone tells.
-    let _ = writeln!(std::io::stderr(), "{message}");
-    #[expect(clippy::exit, reason = "an uncaught exception ends the program, and no caller can handle it")]
-    std::process::exit(101);
+    let _ = standard::errors().write_all(&[message.as_bytes(), b"\n"].concat());
+    crate::process::exit(101);
 }
 
 /// PHP's `flush`, which sends on what was written and no buffer of the program holds.
 pub fn flush() {
     // A closed output takes nothing, as PHP's does.
-    drop(std::io::stdout().lock().flush());
+    drop(standard::output().flush());
 }

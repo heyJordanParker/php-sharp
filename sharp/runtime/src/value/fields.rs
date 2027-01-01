@@ -20,12 +20,15 @@ use super::wanted;
 use super::wanted_ahead;
 use crate::cycles::Each;
 use crate::cycles::Visit;
+use crate::layout::Rest;
 
 /// The elements of a list, which start, count and have room for as [`super::Elements`] says of any other's.
 #[repr(C)]
 struct Fields {
     start: NonNull<u64>,
+    _start: Rest,
     length: usize,
+    _length: Rest,
     capacity: u32,
     around: Around,
     shape: Shape,
@@ -130,7 +133,15 @@ impl Fields {
 
         let capacity = places(words.capacity() / shape.size());
 
-        Self { start, length: words.len() / shape.size(), capacity, around: Around::behind(0), shape }
+        Self {
+            start,
+            _start: Rest::ZERO,
+            length: words.len() / shape.size(),
+            _length: Rest::ZERO,
+            capacity,
+            around: Around::behind(0),
+            shape,
+        }
     }
 
     /// Whether the elements stand in the room behind the object.
@@ -318,10 +329,9 @@ impl Drop for Fields {
 unsafe extern "C" fn visit(object: NonNull<Header>, each: Each, context: *mut c_void) {
     // SAFETY: only a list of fields that may lead to a cycle has this visit in its table.
     let fields = unsafe { &object.cast::<Object<Leading>>().as_ref().body.0 };
-    let start = fields.start.as_ptr().cast::<*mut Header>();
     fields.shape.each(fields.length * fields.shape.size(), |at| {
         // SAFETY: the word is one of the list's own.
-        let slot = unsafe { start.add(at) };
+        let slot = unsafe { fields.start.add(at) }.as_ptr().cast::<*mut Header>();
         // SAFETY: as above, and it is a counted reference or null.
         unsafe { each(slot, context) };
     });
@@ -426,7 +436,15 @@ impl FieldList {
     /// A list of no elements with room for so many, one or more, in its own object.
     fn first(shape: Shape, room: usize, leads: bool) -> Self {
         let behind = room * shape.size();
-        let fields = |start| Fields { start, length: 0, capacity: places(room), around: Around::behind(behind), shape };
+        let fields = |start| Fields {
+            start,
+            _start: Rest::ZERO,
+            length: 0,
+            _length: Rest::ZERO,
+            capacity: places(room),
+            around: Around::behind(behind),
+            shape,
+        };
 
         Self(if leads {
             Reference::with_room(behind, |start| Leading(fields(start)))

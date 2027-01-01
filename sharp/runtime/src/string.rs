@@ -19,6 +19,8 @@ use crate::DEPRECATION;
 use crate::ValueError;
 use crate::Warn;
 use crate::value::Text;
+#[cfg(target_arch = "wasm32")]
+use crate::wasm::libc;
 
 /// PHP's `strlen`.
 #[must_use]
@@ -1125,6 +1127,22 @@ pub fn basename<'path>(path: &'path [u8], suffix: &[u8]) -> &'path [u8] {
         Some(rest) if !rest.is_empty() => rest,
         _ => name,
     }
+}
+
+/// PHP's `pathinfo` with `PATHINFO_EXTENSION`: what follows the last `.` of the path's last part.
+#[must_use]
+pub fn pathinfo_extension(path: &[u8]) -> &[u8] {
+    let name = basename(path, b"");
+
+    memrchr(b'.', name).map_or(&[], |dot| &name[dot + 1..])
+}
+
+/// PHP's `pathinfo` with `PATHINFO_FILENAME`: the path's last part up to its last `.`.
+#[must_use]
+pub fn pathinfo_filename(path: &[u8]) -> &[u8] {
+    let name = basename(path, b"");
+
+    memrchr(b'.', name).map_or(name, |dot| &name[..dot])
 }
 
 /// PHP's `dirname`: the folder `levels` above `path`.

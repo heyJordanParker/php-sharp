@@ -708,7 +708,7 @@ const NEW: &[u8] = b"new object";
 
 /// What starts the name of the function that holds the body of a method with `yield`. The class that declares it and
 /// the method's own name follow, each after a byte no PHP name has.
-const YIELDS: &[u8] = b"\x03yields\x03";
+pub(crate) const YIELDS: &[u8] = b"\x03yields\x03";
 /// What starts the name of the function of a method declared with `&`, which gives back the shared value it returns.
 /// The method's own name follows.
 const REFERENCED: &[u8] = b"\x04reference\x04";
@@ -4173,7 +4173,7 @@ impl<'program> Front<'program> {
         let turn = [first, self.statements(body, each.body.statements())?].concat();
         body.set = before;
         written.push(mir::Statement::ForEach { array: held, site, key, value, body: turn });
-        if self.script {
+        if self.script || loose {
             // A generator the loop walked goes with the loop, which runs its `finally`.
             written.push(mir::Statement::Set(held, mir::Expression::Null(Type::Mixed)));
         }

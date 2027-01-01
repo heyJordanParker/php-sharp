@@ -35,7 +35,11 @@ of_the_c_library! {
     "tanh" tanh tanh,
 }
 
+#[cfg(target_arch = "wasm32")]
+use libm as c_library;
+
 /// The three of PHP's C library's functions that Rust's std works out on its own, to another last bit.
+#[cfg(not(target_arch = "wasm32"))]
 mod c_library {
     unsafe extern "C" {
         pub(super) safe fn acosh(value: f64) -> f64;

@@ -68,10 +68,27 @@ fn number(key: &Key) -> Option<u32> {
     }
 }
 
-/// Drops the entries of an object that is freed, by its number, from every map that holds it.
+#[cfg(target_arch = "wasm32")]
+static MAPS: crate::wasm::Part<fn(u32)> = crate::wasm::Part::new();
+
+/// Has every map and the weak reference that name an object that is freed let go of it, by its number.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_weak_freed(number: u32) {
-    weak_reference::freed(number);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        weak_reference::freed(number);
+        freed(number);
+    }
+    #[cfg(target_arch = "wasm32")]
+    for part in [&weak_reference::MADE, &MAPS] {
+        if let Some(freed) = part.get() {
+            freed(number);
+        }
+    }
+}
+
+/// Drops the entries of an object that is freed, by its number, from every map that holds it.
+fn freed(number: u32) {
     let maps = HELD.try_with(|held| held.borrow_mut().remove(&number)).ok().flatten().unwrap_or_default();
     let key = Key::Word(i64::from(number));
     let values: Vec<Option<Mixed>> = maps
@@ -256,6 +273,8 @@ pub extern "C" fn sharp_weak_map_count(map: ManuallyDrop<Reference>) -> i64 {
 /// Puts `value` under `key`, whose free then takes it out.
 fn set(entries: &Entries, key: &Reference, value: Mixed) {
     let number = key.watch();
+    #[cfg(target_arch = "wasm32")]
+    MAPS.take_up(freed);
     let old = entries.values.borrow().get(&Key::Word(i64::from(number)));
     if old.is_none() {
         HELD.with(|held| held.borrow_mut().entry(number).or_default().push(std::ptr::from_ref(entries)));

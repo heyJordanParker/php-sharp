@@ -24,6 +24,7 @@ use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::union::TUnion;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
+use mago_names::EXPORT;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::binding::Binding;
 use mago_names::binding::php_operator_name;
@@ -39,6 +40,7 @@ use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::ArrowFunction;
 use mago_syntax::cst::AssignmentOperator;
+use mago_syntax::cst::Attribute;
 use mago_syntax::cst::AttributeList;
 use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
@@ -1075,6 +1077,8 @@ struct DeclaredMethod {
     /// Each run of a `[Test]` method, with the argument it takes when the attribute gives arguments. None for a method
     /// that is no test.
     test: Option<Vec<Option<Fallback>>>,
+    /// The name its `[Export]` gives it, by which code outside the program calls it.
+    exported: Option<Vec<u8>>,
 }
 
 /// Every class of the program, with the ids of its class and of its functions.
@@ -1104,6 +1108,7 @@ pub struct Tables {
     hashes: HashMap<Instance, mir::FunctionId>,
     equality_functions: Vec<(mir::FunctionId, mir::Function)>,
     start: mir::Function,
+    exports: Vec<mir::Export>,
     /// The function that runs the web app's front controller on a context, which a test of a web project calls.
     front: Option<mir::FunctionId>,
     /// The class of a web app's singletons, what builds them, and what disposes them.
@@ -1841,6 +1846,7 @@ impl Tables {
         bindings: &[Bound],
         tests: bool,
         plain: HashMap<Vec<u8>, Plain>,
+        hosted: bool,
     ) -> Result<Self, String> {
         let unknown = |name: &[u8]| format!("The type of `{}` is not compiled yet.", String::from_utf8_lossy(name));
         let (interfaces, declared): (Vec<Declared>, Vec<Declared>) =
@@ -2491,6 +2497,23 @@ impl Tables {
             disposed: Vec::new(),
         });
         let mut worker = None;
+        let mut exported = Vec::new();
+        // The methods a module's host calls, in the order of their names.
+        let methods = templates.values().filter(|class| hosted && class.type_parameters.is_empty());
+        let methods = methods.flat_map(|class| class.methods.iter().map(move |method| (class, method)));
+        let mut methods: Vec<_> =
+            methods.filter_map(|(class, method)| Some((method.exported.as_ref()?, class, method))).collect();
+        methods.sort_by_key(|&(name, ..)| name);
+        for (name, class, method) in methods {
+            let instance = Instance { class: class.key.clone(), arguments: Vec::new() };
+            let signature = signatures.get(&(instance, method.name.clone(), Vec::new()));
+            let signature = signature.ok_or_else(|| unknown(&method.name))?;
+            let id = mir::FunctionId(next);
+            next += 1;
+            let (export, function) = export(name, class, method, signature, id)?;
+            equality_functions.push((id, function));
+            exported.push(export);
+        }
         let start = match entry_point {
             // A test program starts the tests, so the program's own `main` and what it takes are left out.
             Some((instance, (main, gives, returns, is_static, exits))) if !tests => {
@@ -2958,6 +2981,7 @@ impl Tables {
             hashes,
             equality_functions,
             start,
+            exports: exported,
             front,
             worker,
             expressions,
@@ -3147,6 +3171,12 @@ impl Tables {
         root.implements.iter().find_map(|(base, _)| self.plain.get(base))
     }
 
+    /// The methods a module's host calls, once the program's `main` ran.
+    #[must_use]
+    pub fn exports(&self) -> &[mir::Export] {
+        &self.exports
+    }
+
     /// The program of the functions [`lower`] wrote for each file. `whole` says that no package's code joins it, which
     /// calls what no code here does.
     #[must_use]
@@ -3187,6 +3217,7 @@ impl Tables {
                 roots.extend([worker.start, worker.stop]);
                 held.push(worker.kept);
             }
+            roots.extend(self.exports.iter().map(|export| export.function));
             made = crate::live::keep(&mut classes, &mut functions, &roots, &held);
         }
         let changed = cycles::Changed::of(&classes, &functions);
@@ -4571,6 +4602,61 @@ fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
     mir::Function { name, parameters: 0, locals: Vec::new(), returns, asynchronous: false, yields: None, body }
 }
 
+/// The runtime's function that gives the `string` at an address, whose holder comes with it.
+const PASSED_TEXT: &str = "sharp_module_text";
+
+/// The `[Export(name)]` method of `class` as the host of a module calls it, and the function it calls, whose id is `id`.
+fn export(
+    name: &[u8],
+    class: &Declared,
+    method: &DeclaredMethod,
+    signature: &Signature,
+    id: mir::FunctionId,
+) -> Result<(mir::Export, mir::Function), String> {
+    let of =
+        [String::from_utf8_lossy(&class.name).replace('\\', "."), String::from_utf8_lossy(&method.name).into_owned()];
+    let of = of.join(".");
+    let passed = |written: &Written| -> Result<mir::Passed, String> {
+        let (written, nullable) = match written {
+            Written::Nullable(inner) => (&**inner, true),
+            written => (written, false),
+        };
+        match written {
+            Written::Value(kind @ (Type::Int | Type::Float | Type::Bool)) if !nullable => {
+                Ok(mir::Passed { kind: *kind, nullable })
+            }
+            Written::Value(Type::Text) => Ok(mir::Passed { kind: Type::Text, nullable }),
+            _ => Err(format!(
+                "{of} can't be exported: a module passes an `int`, a `float`, a `bool`, a `string` and a \
+                 `string?`, and no value of another type."
+            )),
+        }
+    };
+    if signature.gives.is_some() || signature.yields.is_some() || signature.variadic.is_some() {
+        return Err(format!("{of} can't be exported: it is `async`, has a `yield` or takes `...`."));
+    }
+    let parameters = method.parameters.iter().map(passed).collect::<Result<Vec<_>, _>>()?;
+    let returns = method.returns.as_ref().map(passed).transpose()?;
+    let mut arguments = Vec::new();
+    let mut locals = Vec::new();
+    for passed in &parameters {
+        let local = mir::Expression::Local(mir::Local(locals.len()));
+        locals.push(if passed.kind == Type::Text { Type::Int } else { passed.kind });
+        arguments.push(match passed.kind {
+            Type::Text => mir::Expression::Runtime(PASSED_TEXT, Type::Text, vec![local]),
+            _ => local,
+        });
+    }
+    let function = mir::Function {
+        name: [b"export ", name].concat(),
+        parameters: locals.len(),
+        locals,
+        ..start_of(mir::Expression::Call(signature.id, arguments), signature.returns)
+    };
+
+    Ok((mir::Export { name: name.to_vec(), function: id, parameters, returns }, function))
+}
+
 /// The values the `return`s of a lambda's block give, those of the lambdas inside it left out.
 fn returned<'code, 'program>(block: &'code Block<'program>) -> Vec<&'code Expression<'program>> {
     let inner: Vec<Span> = Node::Block(block)
@@ -5458,6 +5544,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         receives: false,
                         by_ref: false,
                         test: None,
+                        exported: None,
                     });
                 }
                 ClassLikeMember::Indexer(indexer) => {
@@ -5631,6 +5718,7 @@ impl<'program, 'check> Front<'program, 'check> {
             receives: false,
             by_ref: false,
             test: None,
+            exported: None,
         })
     }
 
@@ -5678,6 +5766,7 @@ impl<'program, 'check> Front<'program, 'check> {
             receives: false,
             by_ref: false,
             test: self.test_runs(method)?,
+            exported: self.exported(method)?,
         })
     }
 
@@ -5716,7 +5805,30 @@ impl<'program, 'check> Front<'program, 'check> {
             receives: false,
             by_ref: false,
             test: None,
+            exported: None,
         })
+    }
+
+    /// The name the `[Export]` of a method gives it.
+    fn exported(&self, method: &Method<'_>) -> Result<Option<Vec<u8>>, Unsupported> {
+        let mut attributes = method.attribute_lists.iter().flat_map(|list| list.attributes.iter());
+        let named = |attribute: &&Attribute<'_>| {
+            self.checked.names().get(&attribute.name).eq_ignore_ascii_case(EXPORT.as_bytes())
+        };
+        let Some(attribute) = attributes.find(named) else {
+            return Ok(None);
+        };
+        match attribute
+            .argument_list
+            .as_ref()
+            .and_then(|list| list.arguments.first())
+            .and_then(|argument| argument.value())
+        {
+            Some(Expression::Literal(Literal::String(text))) if text.value.is_some() => {
+                Ok(text.value.map(<[u8]>::to_vec))
+            }
+            _ => self.refuse(method, "An `[Export]` whose name is no written `string`"),
+        }
     }
 
     /// The runs of a method `[Test]` marks: one, or one for each of its `arguments`.
@@ -5816,6 +5928,7 @@ impl<'program, 'check> Front<'program, 'check> {
             receives: false,
             by_ref: false,
             test: None,
+            exported: None,
             is_async: false,
             yields: false,
             variadic: false,
@@ -5905,6 +6018,7 @@ impl<'program, 'check> Front<'program, 'check> {
             receives: false,
             by_ref: false,
             test: None,
+            exported: None,
         })
     }
 
@@ -6780,6 +6894,7 @@ impl<'program, 'check> Front<'program, 'check> {
             receives: false,
             by_ref: false,
             test: None,
+            exported: None,
         };
         let mut constructs = false;
         let mut empty_constructor = false;
@@ -7360,6 +7475,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         receives: false,
                         by_ref: false,
                         test: None,
+                        exported: None,
                     });
                     item.name.value
                 }
@@ -16779,6 +16895,7 @@ fn declared_accessor(name: Vec<u8>, kind: Written, is_static: bool) -> DeclaredM
         receives: false,
         by_ref: false,
         test: None,
+        exported: None,
     }
 }
 

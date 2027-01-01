@@ -225,7 +225,8 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
                     [b'b', ..] => (1, 1),
                     [b'?', b'b', ..] => (2, 1),
                     [b'?', b'i' | b'f', ..] | [b'a', ..] => (16, 8),
-                    _ => (8, 8),
+                    [b'i' | b'f', ..] => (8, 8),
+                    _ => (size_of::<Reference>(), align_of::<Reference>()),
                 };
                 offset = offset.next_multiple_of(alignment);
                 entry(&index.to_string().into_bytes(), indent, out);
@@ -363,7 +364,7 @@ pub(crate) unsafe fn elements(value: *const u8, element: &[u8]) -> (*const u8, u
         _ => {
             // SAFETY: the caller's contract above.
             let list = unsafe { read::<ManuallyDrop<List<Reference>>>(value) };
-            (list.as_ptr().cast(), list.len(), 8)
+            (list.as_ptr().cast(), list.len(), size_of::<Reference>())
         }
     }
 }

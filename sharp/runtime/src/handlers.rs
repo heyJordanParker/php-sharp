@@ -216,8 +216,7 @@ fn handle(exception: &dyn Fn() -> Mixed) {
         return;
     }
     sharp_shutdown();
-    #[expect(clippy::exit, reason = "PHP ends the program once the handler of an uncaught exception returns")]
-    std::process::exit(0);
+    crate::process::exit(0);
 }
 
 /// PHP's `spl_autoload_register`, which keeps one of each loader.
@@ -308,8 +307,7 @@ pub fn exit(status: &Mixed) {
         return;
     }
     sharp_shutdown();
-    #[expect(clippy::exit, reason = "PHP's `exit` ends the program")]
-    std::process::exit(i32::try_from(code).unwrap_or_default());
+    crate::process::exit(i32::try_from(code).unwrap_or_default());
 }
 
 /// PHP's `register_shutdown_function`.
@@ -343,7 +341,7 @@ pub extern "C" fn sharp_shutdown() {
     // A request's output is its response, so only a console program has some there. With standard output closed, there is
     // nothing to tell it.
     if !crate::ending::serving() {
-        let _ = std::io::stdout().flush();
+        let _ = crate::console::standard::output().flush();
     }
     SHUTTING.set(false);
 }

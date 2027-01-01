@@ -26,6 +26,7 @@ use super::fields::FieldList;
 use super::heads_of;
 use crate::cycles::Each;
 use crate::cycles::Visit;
+use crate::layout::Rest;
 
 /// What the entries of a table are.
 #[derive(Clone, Copy)]
@@ -76,9 +77,12 @@ const HEAD: usize = 1;
 struct Entries {
     /// How many entries there are, which compiled code reads.
     length: usize,
+    _length: Rest,
     start: NonNull<u64>,
+    _start: Rest,
     /// How many places are filled, the removed ones included.
     places: usize,
+    _places: Rest,
     room: u32,
     /// A hash's product shifted by this is its chain.
     shift: u32,
@@ -199,7 +203,18 @@ const fn words_for(room: usize, size: usize) -> usize {
 
 impl Entries {
     fn new(shape: &'static Shape) -> Self {
-        Self { length: 0, start: NonNull::dangling(), places: 0, room: 0, heads: NO_HEADS.as_ptr(), shift: 63, shape }
+        Self {
+            length: 0,
+            _length: Rest::ZERO,
+            start: NonNull::dangling(),
+            _start: Rest::ZERO,
+            places: 0,
+            _places: Rest::ZERO,
+            room: 0,
+            heads: NO_HEADS.as_ptr(),
+            shift: 63,
+            shape,
+        }
     }
 
     /// The entry at a place, which the table has.

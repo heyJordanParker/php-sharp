@@ -1,0 +1,7 @@
+namespace App;
+
+public class Commands
+{
+    /// The page that starts the module calls what `Counter` exports.
+    public void main() {}
+}

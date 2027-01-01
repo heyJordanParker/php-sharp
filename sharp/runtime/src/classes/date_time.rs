@@ -8,8 +8,6 @@ use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_longlong;
 use std::ffi::c_void;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use super::reflection_class::passed;
 use super::reflection_class::taken;
@@ -685,7 +683,7 @@ fn string(values: &[Mixed], at: usize) -> Vec<u8> {
 /// parse's message where the text is no time.
 fn parsed(written: &[u8], format: Option<&CStr>, zone: Option<&Mixed>) -> Result<Moment, String> {
     let zone = zone.and_then(zone_of).unwrap_or(std::ptr::null_mut());
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let now = crate::clock::since_1970();
     let seconds = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
     let mut message = [0; 256];
     // Reading by a format, timelib reads the NUL that ends a PHP string.

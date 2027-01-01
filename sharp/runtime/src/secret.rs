@@ -62,7 +62,7 @@ struct Ring {
 
 /// The key of `SHARP_KEYS` whose id is `id`, or with none its newest.
 fn key(id: Option<&[u8]>) -> Result<Ring, Refusal> {
-    let ring = std::env::var_os("SHARP_KEYS").map(std::ffi::OsString::into_encoded_bytes);
+    let ring = crate::process::getenv(b"SHARP_KEYS");
     let ring = ring.filter(|ring| !ring.is_empty()).ok_or(Refusal::Unset)?;
     for (number, entry) in (1..).zip(ring.split(|&byte| byte == b',')) {
         let malformed = Refusal::Malformed(number);
@@ -99,6 +99,12 @@ type Encrypts = fn(&[u8], &[u8]) -> Result<Vec<u8>, Refusal>;
 /// What engine/parts.c gives. A program with no `Secret` links none of it.
 #[unsafe(export_name = "sharp_every_secret")]
 static EVERY_SECRET: Encrypts = encrypted;
+
+/// What wasm.rs gives in place of engine/parts.c.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn every_secret_here() -> *const c_void {
+    (&raw const EVERY_SECRET).cast()
+}
 
 unsafe extern "C" {
     safe fn sharp_secrets() -> *const c_void;

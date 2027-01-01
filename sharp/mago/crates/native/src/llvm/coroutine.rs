@@ -34,6 +34,7 @@ use inkwell::llvm_sys::prelude::LLVMValueRef;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::types::AsTypeRef;
+use inkwell::types::BasicType;
 use inkwell::types::BasicTypeEnum;
 use inkwell::types::StructType;
 use inkwell::values::AsValueRef;
@@ -94,9 +95,9 @@ impl Frame<'_> {
 
 fn layout<'context>(context: &'context Context, gives: Option<Type>, taken: &[Type]) -> StructType<'context> {
     let pointer = context.ptr_type(AddressSpace::default());
-    let (count, ran) = (context.i64_type().into(), context.i8_type().into());
-    let mut slots: Vec<BasicTypeEnum<'_>> =
-        vec![count, pointer.into(), pointer.into(), ran, pointer.into(), pointer.into()];
+    let ran: BasicTypeEnum<'_> = context.i8_type().into();
+    let mut slots = super::layouts::header(context).get_field_types();
+    slots.extend([pointer.into(), ran, pointer.into(), pointer.into()]);
     slots.extend(gives.into_iter().chain(taken.iter().copied()).map(|kind| value_type(context, kind)));
 
     context.struct_type(&slots, false)
@@ -588,6 +589,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let value = self.value(value)?;
         let slot = self.builder.build_struct_gep(frame.layout, frame.object, VALUE, "")?;
         self.store(slot, value)?;
+        self.stop(frame, &[])
+    }
+
+    /// Stops a method with `yield` until it is read on, or until its object's release, which then ends it here and lets
+    /// go of what it `kept`.
+    fn stop(&mut self, frame: Frame<'context>, kept: &[BasicValueEnum<'context>]) -> Result<(), Failure> {
         let open = self.scopes.iter().any(|scope| matches!(scope, Scope::Try { finally, .. } if !finally.is_empty()));
         if open {
             let close = frame.close.ok_or(Failure::new("a paused body has no close"))?;
@@ -597,6 +604,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (resumed, closes) = (self.block("resumed"), self.block("closes"));
         self.suspend(frame, false, resumed, closes)?;
         self.builder.position_at_end(closes);
+        for value in kept.iter().rev() {
+            self.release(*value)?;
+        }
         if open {
             self.builder.build_call(self.runtime.resumed, &[frame.object.into()], "")?;
             self.run_open_finally()?;
@@ -609,6 +619,65 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         Ok(())
+    }
+
+    /// A `yield` of plain PHP in a module, where the body is a coroutine in place of a stack of its own: the runtime's
+    /// function of the name a native program calls for it, which src/wasm/generator.rs of the runtime splits at the stop.
+    pub(super) fn suspended(
+        &mut self,
+        symbol: &str,
+        arguments: &'body [Expression],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let frame = self.coroutine.ok_or(Failure::new("a `yield` outside a body that gives values"))?;
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let nothing = self.context.void_type();
+        let any = value_type(self.context, Type::Mixed);
+        let mark = self.kept.len();
+        let values = self.values(arguments)?;
+        self.kept.truncate(mark);
+        let mut slots = Vec::with_capacity(values.len());
+        for value in values {
+            slots.push(self.array(value.get_type(), &[value])?);
+        }
+        let function = |name: &str, signature| {
+            self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, signature, None))
+        };
+        let (Some(&last), from) = (slots.last(), symbol == "sharp_suspend_from") else {
+            return Err(Failure::new("a `yield` gives no value"));
+        };
+        if !from {
+            let yields = function("sharp_body_yields", nothing.fn_type(&[pointer.into(); 2], false));
+            let goes_on = function("sharp_body_goes_on", any.fn_type(&[], false));
+            let key = if slots.len() > 1 { slots[0] } else { pointer.const_null() };
+            self.builder.build_call(yields, &[key.into(), last.into()], "")?;
+            self.stop(frame, &self.kept.clone())?;
+            let sent = self.called(goes_on, &[])?;
+            self.crossed()?;
+
+            return Ok(sent);
+        }
+        let delegates = function("sharp_body_delegates", any.fn_type(&[pointer.into()], false));
+        let next = function("sharp_body_delegate_next", self.context.bool_type().fn_type(&[pointer.into()], false));
+        let end = function("sharp_body_delegate_end", any.fn_type(&[pointer.into()], false));
+        let delegate = self.called(delegates, &[last.into()])?;
+        self.crossed()?;
+        self.keep(delegate);
+        let slot = self.array(delegate.get_type(), &[delegate])?;
+        let (asks, stops, ended) = (self.block("asks"), self.block("stops"), self.block("ended"));
+        self.builder.build_unconditional_branch(asks)?;
+        self.builder.position_at_end(asks);
+        let more = self.called(next, &[slot.into()])?.into_int_value();
+        self.crossed()?;
+        self.builder.build_conditional_branch(more, stops, ended)?;
+        self.builder.position_at_end(stops);
+        self.stop(frame, &self.kept.clone())?;
+        self.builder.build_unconditional_branch(asks)?;
+        self.builder.position_at_end(ended);
+        let returned = self.called(end, &[slot.into()])?;
+        self.kept.truncate(mark);
+        self.release(delegate)?;
+
+        Ok(returned)
     }
 
     /// Runs the `Async` to its end, and gives its value once what it threw is thrown on. A call that pauses it pauses

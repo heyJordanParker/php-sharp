@@ -14,6 +14,7 @@ use inkwell::values::FunctionValue;
 use inkwell::values::PointerValue;
 
 use crate::llvm::Failure;
+use crate::llvm::layouts;
 use crate::llvm::signature;
 use crate::llvm::value_type;
 use crate::mir::Class;
@@ -215,6 +216,9 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             } else {
                 let call = Expression::Call(FunctionId(place), arguments);
                 match function.returns {
+                    Some(_) if function.yields.is_some() => {
+                        vec![Statement::Return(Some(boxed(Type::Object, call)))]
+                    }
                     Some(kind) => vec![Statement::Return(Some(boxed(kind, call)))],
                     None => vec![Statement::Evaluate(call), Statement::Return(Some(Expression::Null(Type::Mixed)))],
                 }
@@ -411,13 +415,14 @@ pub(super) fn called<'context>(
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
     let mixed = value_type(context, Type::Mixed);
-    let table = [pointer.into(), pointer.into(), integer.into()];
+    let table = [pointer.into(), pointer.into(), layouts::length(context, module).into()];
     let function =
         module.add_function("called", mixed.into_struct_type().fn_type(&table, false), Some(Linkage::Internal));
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(function, "entry"));
     let mut arguments = function.get_nth_param(1).ok_or(Failure::new("a function has no parameter"))?;
-    let mut count = function.get_nth_param(2).ok_or(Failure::new("a function has no parameter"))?.into_int_value();
+    let count = function.get_nth_param(2).ok_or(Failure::new("a function has no parameter"))?.into_int_value();
+    let mut count = builder.build_int_z_extend_or_bit_cast(count, integer, "")?;
     let total = integer.const_int(taken.len() as u64, false);
     let mut holds = total;
     if let Some((signature, first)) = signature {

@@ -447,9 +447,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.position_at_end(reads);
         let pointer = self.context.ptr_type(AddressSpace::default());
         let word = self.context.i32_type();
-        let signature = word.fn_type(&[pointer.into(), pointer.into(), self.context.i64_type().into()], false);
+        let size = layouts::length(self.context, self.module);
+        let signature = word.fn_type(&[pointer.into(), pointer.into(), size.into()], false);
         let compare = self.runtime_function("bcmp", signature);
         let length = if first.is_const() { first } else { second };
+        let length = self.builder.build_int_cast(length, size, "")?;
         let order = self.called(compare, &[starts[0].into(), starts[1].into(), length.into()])?.into_int_value();
         let same = self.builder.build_int_compare(IntPredicate::EQ, order, word.const_zero(), "")?;
         self.builder.build_unconditional_branch(after)?;

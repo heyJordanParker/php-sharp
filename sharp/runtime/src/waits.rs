@@ -26,7 +26,7 @@ pub fn pause_with(pause: Pause) {
 pub(crate) fn pause(longest: Duration) {
     match PAUSE.get() {
         Some(pause) => pause(Some(longest)),
-        None => std::thread::sleep(longest),
+        None => crate::clock::sleep(longest),
     }
 }
 
@@ -55,10 +55,13 @@ pub extern "C" fn sharp_wait() {
     if let Some(pause) = PAUSE.get() {
         return pause(longest);
     }
-    if !crate::database::wait(longest)
-        && let Some(longest) = longest
-    {
-        std::thread::sleep(longest);
+    // A module reaches no database, so none of its calls waits for one.
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::database::wait(longest) {
+        return;
+    }
+    if let Some(longest) = longest {
+        crate::clock::sleep(longest);
     }
 }
 

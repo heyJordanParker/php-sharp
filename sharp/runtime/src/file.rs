@@ -22,7 +22,6 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 
 use memchr::memchr;
-use memchr::memrchr;
 
 use crate::ValueError;
 use crate::Warn;
@@ -643,20 +642,4 @@ pub fn sys_get_temp_dir() -> Vec<u8> {
         }
         _ => b"/tmp".to_vec(),
     }
-}
-
-/// PHP's `pathinfo` with `PATHINFO_EXTENSION`: what follows the last `.` of the path's last part.
-#[must_use]
-pub fn pathinfo_extension(path: &[u8]) -> &[u8] {
-    let name = basename(path, b"");
-
-    memrchr(b'.', name).map_or(&[], |dot| &name[dot + 1..])
-}
-
-/// PHP's `pathinfo` with `PATHINFO_FILENAME`: the path's last part up to its last `.`.
-#[must_use]
-pub fn pathinfo_filename(path: &[u8]) -> &[u8] {
-    let name = basename(path, b"");
-
-    memrchr(b'.', name).map_or(name, |dot| &name[..dot])
 }

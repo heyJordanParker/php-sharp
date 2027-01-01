@@ -9,6 +9,7 @@ use super::Function;
 use super::bytes;
 use super::given;
 use super::int;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::classes::fiber;
 use crate::console;
 use crate::mixed::Array;
@@ -270,6 +271,7 @@ pub(crate) fn running() -> Option<Vec<Running>> {
             }
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fiber::resumers(&mut running);
 
     Some(running)

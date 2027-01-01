@@ -25,9 +25,12 @@ use crate::classes::append_iterator;
 use crate::classes::array_object;
 use crate::classes::caching_iterator;
 use crate::classes::date_time;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::classes::directory;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::classes::dom;
 use crate::classes::dual_iterator;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::classes::fiber;
 use crate::classes::fixed_array;
 use crate::classes::hash_context;
@@ -51,6 +54,7 @@ use crate::classes::weak_map;
 use crate::classes::weak_reference;
 use crate::compiled::with_key;
 use crate::handlers;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::library::curl;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -366,7 +370,7 @@ type HashMap<K, V> = hashbrown::HashMap<K, V, foldhash::fast::RandomState>;
 type HashSet<K> = hashbrown::HashSet<K, foldhash::fast::RandomState>;
 
 #[derive(Default)]
-struct Names {
+pub(crate) struct Names {
     functions: HashMap<Vec<u8>, Callable>,
     classes: HashMap<Vec<u8>, Class>,
     /// What [`declare_members`] gave, which only a text's classes have so far. A class is not declared by it.
@@ -505,6 +509,9 @@ fn declare_program() {
     }
     DECLARED.call_once(|| {
         DECLARES.set(true);
+        // What the program's own classes extend and implement comes before them.
+        #[cfg(target_arch = "wasm32")]
+        crate::wasm::named::declare();
         if let Some(declare) = PROGRAM.get() {
             declare();
         }
@@ -532,6 +539,7 @@ pub struct BuiltIns {
 }
 
 /// What engine/parts.c gives.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(export_name = "sharp_every_built_in")]
 static EVERY_BUILT_IN: BuiltIns =
     BuiltIns { classes: declare_built_ins, date: date_time::array, functions: crate::library::declare_all };
@@ -587,6 +595,12 @@ unsafe extern "C" {
     safe fn sharp_named_classes() -> *const c_void;
 }
 
+/// What wasm.rs gives in place of engine/parts.c.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn named_classes_here() -> *const c_void {
+    (&raw const EVERY_NAMED_CLASS).cast()
+}
+
 fn named_classes() -> Option<&'static NamedClasses> {
     // SAFETY: it gives the static above, or none.
     unsafe { sharp_named_classes().cast::<NamedClasses>().as_ref() }
@@ -597,7 +611,47 @@ pub(crate) fn answer(method: &[u8], object: &Mixed) -> Mixed {
     named_classes().map_or(Mixed::Null, |asked| (asked.answer)(method, object))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn declare_built_ins(names: &mut Names) {
+    declare_built_in_interfaces(names);
+    declare_dates(names);
+    declare_international(names);
+    declare_documents(names);
+    declare_reflection(names);
+    declare_collections(names);
+    declare_folders(names);
+    declare_weak(names);
+    names.declare_built_in(&curl::CLASS);
+    names.declare_built_in(&fiber::CLASS);
+
+    names.declare_built_in_constants();
+}
+
+/// PHP's own interfaces, which a module's names hold from their start, and the classes only as
+/// [`crate::wasm::named`] says.
+#[cfg(target_arch = "wasm32")]
+pub(crate) static EVERY_BUILT_IN: BuiltIns = BuiltIns {
+    classes: declare_built_in_interfaces,
+    date: |object| {
+        declare_program();
+
+        DATES.get().and_then(|array| array(object))
+    },
+    functions: || {},
+};
+
+#[cfg(target_arch = "wasm32")]
+static DATES: crate::wasm::Part<fn(&Reference) -> Option<Array>> = crate::wasm::Part::new();
+
+/// Declares the classes that `classes` declares, where a module names one of them.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn declare_classes(classes: fn(&mut Names)) {
+    let mut names = changing();
+    classes(&mut names);
+    names.declare_built_in_constants();
+}
+
+fn declare_built_in_interfaces(names: &mut Names) {
     for (name, extends) in BUILT_IN_INTERFACES {
         let above = names.listed(&extends.iter().map(|above| above.as_bytes().to_vec()).collect::<Vec<_>>());
         let held = names.classes.entry(folded(name.as_bytes())).or_default();
@@ -605,6 +659,11 @@ fn declare_built_ins(names: &mut Names) {
         held.declares = Declares::Interface;
         held.above = above;
     }
+}
+
+pub(crate) fn declare_dates(names: &mut Names) {
+    #[cfg(target_arch = "wasm32")]
+    DATES.take_up(date_time::array);
     for class in [&date_time::CLASS, &date_time::IMMUTABLE_CLASS] {
         names.declare_built_in(class);
         let above = names.listed(&[b"DateTimeInterface".to_vec()]);
@@ -612,8 +671,22 @@ fn declare_built_ins(names: &mut Names) {
     }
     names.declare_built_in(&date_time::ZONE_CLASS);
     names.declare_built_in(&date_time::INTERVAL_CLASS);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn declare_international(names: &mut Names) {
     names.declare_built_in(&locale::CLASS);
     names.declare_built_in(&intl_time_zone::CLASS);
+    names.declare_built_in(&intl_date_formatter::CLASS);
+    names.declare_built_in(&intl_calendar::GREGORIAN_CLASS);
+    let calendar = names.classes.entry(folded(b"IntlCalendar")).or_default();
+    calendar.name = b"IntlCalendar".to_vec();
+    let gregorian = names.classes.entry(folded(intl_calendar::GREGORIAN_CLASS.name)).or_default();
+    gregorian.parent = folded(b"IntlCalendar");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn declare_documents(names: &mut Names) {
     names.declare_built_in(&dom::DOCUMENT_CLASS);
     names.declare_built_in(&dom::ELEMENT_CLASS);
     names.declare_built_in(&dom::TEXT_CLASS);
@@ -621,22 +694,21 @@ fn declare_built_ins(names: &mut Names) {
     let above = [b"IteratorAggregate".as_slice(), b"Traversable", b"Countable"].map(<[u8]>::to_vec);
     let above = names.listed(&above);
     names.classes.entry(folded(dom::LIST_CLASS.name)).or_default().above = above;
-    names.declare_built_in(&intl_date_formatter::CLASS);
-    names.declare_built_in(&intl_calendar::GREGORIAN_CLASS);
-    let calendar = names.classes.entry(folded(b"IntlCalendar")).or_default();
-    calendar.name = b"IntlCalendar".to_vec();
-    let gregorian = names.classes.entry(folded(intl_calendar::GREGORIAN_CLASS.name)).or_default();
-    gregorian.parent = folded(b"IntlCalendar");
+}
+
+pub(crate) fn declare_reflection(names: &mut Names) {
     names.declare_built_in(&reflection_attribute::CLASS);
     names.declare_built_in(&reflection_class::CLASS);
     names.declare_built_in(&reflection_class::OBJECT_CLASS);
     names.classes.entry(folded(reflection_class::OBJECT_CLASS.name)).or_default().parent =
         folded(reflection_class::CLASS.name);
-    names.declare_built_in(&sensitive_parameter_value::CLASS);
-    names.declare_built_in(&hash_context::CLASS);
-    names.declare_built_in(&curl::CLASS);
     names.declare_built_in(&reflection_function::CLASS);
     names.declare_built_in(&reflection_property::CLASS);
+    names.declare_built_in(&reflection_method::CLASS);
+}
+
+/// The collections and the iterators over them.
+pub(crate) fn declare_collections(names: &mut Names) {
     let walked: [(&BuiltIn, &[u8]); 2] =
         [(&array_object::OBJECT_CLASS, b"IteratorAggregate"), (&array_object::ITERATOR_CLASS, b"Iterator")];
     for (class, walks) in walked {
@@ -711,6 +783,16 @@ fn declare_built_ins(names: &mut Names) {
     let held = names.classes.entry(folded(branching.name)).or_default();
     held.above = above;
     held.parent = folded(dual_iterator::FILTERED_CLASS.name);
+    for (name, call) in heap::QUEUE_METHODS {
+        names.declare_built_in_method(heap::QUEUE_CLASS.name, name, call, true);
+    }
+    for (name, call) in linked_list::QUEUE_METHODS {
+        names.declare_built_in_method(linked_list::QUEUE_CLASS.name, name, call, true);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn declare_folders(names: &mut Names) {
     let files = [
         &directory::INFO_CLASS,
         &directory::DIRECTORY_CLASS,
@@ -743,18 +825,14 @@ fn declare_built_ins(names: &mut Names) {
             held.parent = folded(files[place - 1].name);
         }
     }
-    for (name, call) in heap::QUEUE_METHODS {
-        names.declare_built_in_method(heap::QUEUE_CLASS.name, name, call, true);
-    }
-    for (name, call) in linked_list::QUEUE_METHODS {
-        names.declare_built_in_method(linked_list::QUEUE_CLASS.name, name, call, true);
-    }
-    names.declare_built_in(&reflection_method::CLASS);
-    names.declare_built_in(&fiber::CLASS);
+}
+
+/// What holds an object weakly, and the small classes the engine itself makes.
+pub(crate) fn declare_weak(names: &mut Names) {
     names.declare_built_in(&weak_map::CLASS);
     names.declare_built_in(&weak_reference::CLASS);
-
-    names.declare_built_in_constants();
+    names.declare_built_in(&sensitive_parameter_value::CLASS);
+    names.declare_built_in(&hash_context::CLASS);
 }
 
 /// PHP finds a function, a class and a method without the case of ASCII letters.
@@ -1175,11 +1253,8 @@ pub fn class_constant(class: &[u8], name: &[u8]) -> Option<ClassConstant> {
 
 /// The address of the table the object holds after its count.
 fn table(object: *const c_void) -> usize {
-    let header = object.cast::<*const c_void>();
-    // SAFETY: the table follows the count.
-    let table = unsafe { header.add(1) };
     // SAFETY: the object lives while the caller holds it.
-    unsafe { table.read() }.addr()
+    unsafe { crate::value::table_of(object) }.addr()
 }
 
 /// What every object of a class the interpreter runs is stored by, so `serialize` reads it once for the class.
@@ -2151,6 +2226,16 @@ fn of_named_class(value: Mixed, written: &str) -> Result<Mixed, Mixed> {
     if !any && is_of_another(&value, classes.as_bytes()) { Err(value) } else { Ok(value) }
 }
 
+/// A copy of a curl handle, or none for any other value.
+fn cloned_handle(
+    #[cfg_attr(target_arch = "wasm32", expect(unused_variables, reason = "a module holds none"))] value: &Mixed,
+) -> Option<Mixed> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return curl::cloned(value);
+    #[cfg(target_arch = "wasm32")]
+    return None;
+}
+
 /// A copy of the object with its properties, which `__clone` has not run on.
 ///
 /// It gives nothing for what the interpreter does not copy: a value that is no object, and an object of a class that
@@ -2161,7 +2246,7 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
         return None;
     };
     if let Some(copy) =
-        date_time::cloned(object).or_else(|| hash_context::cloned(value)).or_else(|| curl::cloned(value))
+        date_time::cloned(object).or_else(|| hash_context::cloned(value)).or_else(|| cloned_handle(value))
     {
         return Some(copy);
     }

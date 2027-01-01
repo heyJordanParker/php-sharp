@@ -10,6 +10,12 @@ use std::time::Duration;
 
 use crate::ValueError;
 
+/// Ends the process with the exit code, where no caller can go on.
+pub fn exit(code: i32) -> ! {
+    #[expect(clippy::exit, reason = "PHP's `exit` and an exception no code catches end the program")]
+    std::process::exit(code);
+}
+
 /// PHP's `getenv` of one name, or `None` where it returns false.
 #[must_use]
 pub fn getenv(name: &[u8]) -> Option<Vec<u8>> {
@@ -18,6 +24,11 @@ pub fn getenv(name: &[u8]) -> Option<Vec<u8>> {
     }
 
     std::env::var_os(OsStr::from_bytes(name)).map(OsStringExt::into_vec)
+}
+
+/// Each variable of the environment, by its name.
+pub fn environment() -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> {
+    std::env::vars_os().map(|(name, value)| (name.into_vec(), value.into_vec()))
 }
 
 /// PHP's `putenv`: `NAME=value` sets a variable, and `NAME` alone removes it.

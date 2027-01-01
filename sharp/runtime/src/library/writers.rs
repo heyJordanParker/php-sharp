@@ -15,12 +15,16 @@ use super::written;
 use crate::ValueError;
 use crate::array;
 use crate::value::no_object_key;
+#[cfg(not(target_arch = "wasm32"))]
 use std::os::fd::RawFd;
 use std::time::Duration;
 
 use crate::child;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::child::Descriptor;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::child::Program;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::child::Setting;
 use crate::compiled::key_value;
 use crate::ini;
@@ -34,6 +38,7 @@ use crate::pcre;
 use crate::process;
 use crate::resource::Resource;
 use crate::scan;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::socket;
 use crate::sort;
 use crate::stream;
@@ -74,29 +79,41 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
     ("array_unshift(array &$array, mixed ...$values)", array_unshift),
     ("array_splice(array &$array, int $offset, ?int $length=, mixed $replacement=)", array_splice),
     ("settype(mixed &$var, string $type)", settype),
+    #[cfg(not(target_arch = "wasm32"))]
     ("exec(path $command, mixed &$output=, &$result_code=)", exec),
+    #[cfg(not(target_arch = "wasm32"))]
     ("stream_select(mixed &$read, mixed &$write, mixed &$except, ?int $seconds, ?int $microseconds=)", stream_select),
+    #[cfg(not(target_arch = "wasm32"))]
     (
         "proc_open(array|string $command, array $descriptor_spec, &$pipes=, ?string $cwd=, ?array $env_vars=, \
          ?array $options=)",
         proc_open,
     ),
+    #[cfg(not(target_arch = "wasm32"))]
     ("system(path $command, &$result_code=)", system),
+    #[cfg(not(target_arch = "wasm32"))]
     ("fsockopen(string $hostname, int $port=, &$error_code=, &$error_message=, ?float $timeout=)", fsockopen),
+    #[cfg(not(target_arch = "wasm32"))]
     (
         "stream_socket_client(string $address, &$error_code=, &$error_message=, ?float $timeout=, int $flags=, \
          $context=)",
         stream_socket_client,
     ),
+    #[cfg(not(target_arch = "wasm32"))]
     (
         "stream_socket_server(string $address, &$error_code=, &$error_message=, int $flags=, $context=)",
         stream_socket_server,
     ),
+    #[cfg(not(target_arch = "wasm32"))]
     ("stream_socket_accept($socket, ?float $timeout=, &$peer_name=)", stream_socket_accept),
+    #[cfg(not(target_arch = "wasm32"))]
     ("pcntl_sigprocmask(int $mode, array $signals, &$old_signals=)", pcntl_sigprocmask),
     ("sscanf(string $string, string $format, mixed &...$vars=)", sscanf),
+    #[cfg(not(target_arch = "wasm32"))]
     ("fscanf($stream, string $format, mixed &...$vars=)", fscanf),
+    #[cfg(not(target_arch = "wasm32"))]
     ("flock($stream, int $operation, &$would_block=)", flock),
+    #[cfg(not(target_arch = "wasm32"))]
     ("passthru(path $command, &$result_code=)", passthru),
     ("parse_str(string $string, &$result=)", |a| {
         let [text, result, ..] = a else {
@@ -153,6 +170,7 @@ fn word(descriptor: &Array, place: i64, name: &str) -> Result<Vec<u8>, (&'static
 }
 
 /// What one entry of `$descriptor_spec` asks for, or `None` once it has warned that it can't be had.
+#[cfg(not(target_arch = "wasm32"))]
 fn descriptor(entry: &Mixed) -> Result<Option<Descriptor>, (&'static [u8], String)> {
     let listed = match entry {
         Mixed::Resource(resource) => {
@@ -198,6 +216,7 @@ fn descriptor(entry: &Mixed) -> Result<Option<Descriptor>, (&'static [u8], Strin
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn proc_open(arguments: &mut [Mixed]) -> Given {
     if arguments.len() < 3 {
         let why = format!("proc_open() expects at least 3 arguments, {} given", arguments.len());
@@ -282,6 +301,7 @@ fn proc_open(arguments: &mut [Mixed]) -> Given {
 }
 
 /// The streams of one of `stream_select`'s arrays, each under its key with the descriptor to watch.
+#[cfg(not(target_arch = "wasm32"))]
 fn watched(array: &Mixed) -> Vec<(Key, Mixed, RawFd, bool)> {
     let Mixed::Array(array) = array else {
         return Vec::new();
@@ -299,6 +319,7 @@ fn watched(array: &Mixed) -> Vec<(Key, Mixed, RawFd, bool)> {
 }
 
 /// Leaves in the array the streams `kept` says, under their keys.
+#[cfg(not(target_arch = "wasm32"))]
 fn keep(place: &mut Mixed, streams: Vec<(Key, Mixed, RawFd, bool)>, kept: impl Fn(RawFd, bool) -> bool) {
     if matches!(place, Mixed::Null) {
         return;
@@ -312,6 +333,7 @@ fn keep(place: &mut Mixed, streams: Vec<(Key, Mixed, RawFd, bool)>, kept: impl F
     *place = Mixed::Array(left);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stream_select(arguments: &mut [Mixed]) -> Given {
     let [read, write, except, rest @ ..] = arguments else {
         let why = format!("stream_select() expects at least 4 arguments, {} given", arguments.len());
@@ -368,6 +390,7 @@ fn stream_select(arguments: &mut [Mixed]) -> Given {
 }
 
 /// The command of `function`, run, with its exit code written where the program asked for it.
+#[cfg(not(target_arch = "wasm32"))]
 fn ran(function: &str, arguments: &mut [Mixed], code_at: usize) -> Result<Option<Vec<u8>>, (&'static [u8], String)> {
     let command = bytes(at(arguments, 0));
     if command.is_empty() {
@@ -394,6 +417,7 @@ fn lines(output: &[u8]) -> impl Iterator<Item = &[u8]> {
     output.split_inclusive(|&byte| byte == b'\n').map(line_end_trimmed)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn exec(arguments: &mut [Mixed]) -> Given {
     let Some(output) = ran("exec", arguments, 2)? else {
         return Ok(Mixed::Bool(false));
@@ -412,6 +436,7 @@ fn exec(arguments: &mut [Mixed]) -> Given {
     Ok(Mixed::text(lines(&output).last().unwrap_or_default()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn system(arguments: &mut [Mixed]) -> Given {
     let Some(output) = ran("system", arguments, 1)? else {
         return Ok(Mixed::Bool(false));
@@ -421,6 +446,7 @@ fn system(arguments: &mut [Mixed]) -> Given {
     Ok(Mixed::text(lines(&output).last().unwrap_or_default()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn passthru(arguments: &mut [Mixed]) -> Given {
     let Some(output) = ran("passthru", arguments, 1)? else {
         return Ok(Mixed::Bool(false));
@@ -430,6 +456,7 @@ fn passthru(arguments: &mut [Mixed]) -> Given {
     Ok(Mixed::Null)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn flock(arguments: &mut [Mixed]) -> Given {
     let operation = int(at(arguments, 1));
     let act = match operation & 3 {
@@ -494,6 +521,7 @@ fn sscanf(arguments: &mut [Mixed]) -> Given {
     scanned(arguments, &text, "sscanf")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fscanf(arguments: &mut [Mixed]) -> Given {
     let line = streamed(arguments, "fscanf", stream::Stream::fgets)?;
 
@@ -533,6 +561,7 @@ fn scanned(arguments: &mut [Mixed], text: &[u8], function: &str) -> Given {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pcntl_sigprocmask(arguments: &mut [Mixed]) -> Given {
     let refused = |why: String| (b"ValueError".as_slice(), format!("pcntl_sigprocmask(): Argument #{why}"));
     let mode = int(at(arguments, 0));
@@ -592,6 +621,7 @@ fn waited(arguments: &[Mixed], place: usize) -> Duration {
 }
 
 /// The stream a socket opened as, or false with a warning and why in the arguments at `told`.
+#[cfg(not(target_arch = "wasm32"))]
 fn opened(
     arguments: &mut [Mixed],
     told: usize,
@@ -618,6 +648,7 @@ fn opened(
     socket.map_or(Mixed::Bool(false), |socket| Mixed::Resource(Resource::new(socket)))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fsockopen(arguments: &mut [Mixed]) -> Given {
     let host = bytes(at(arguments, 0));
     let port = arguments.get(1).map_or(-1, int);
@@ -628,6 +659,7 @@ fn fsockopen(arguments: &mut [Mixed]) -> Given {
     Ok(opened(arguments, 2, socket, "fsockopen", &named))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stream_socket_client(arguments: &mut [Mixed]) -> Given {
     let address = bytes(at(arguments, 0));
     let socket = socket::connect(&address, waited(arguments, 3), waited(arguments, usize::MAX));
@@ -636,6 +668,7 @@ fn stream_socket_client(arguments: &mut [Mixed]) -> Given {
     Ok(opened(arguments, 1, socket, "stream_socket_client", &named))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stream_socket_server(arguments: &mut [Mixed]) -> Given {
     let address = bytes(at(arguments, 0));
     let socket = socket::listen(&address);
@@ -644,6 +677,7 @@ fn stream_socket_server(arguments: &mut [Mixed]) -> Given {
     Ok(opened(arguments, 1, socket, "stream_socket_server", &named))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stream_socket_accept(arguments: &mut [Mixed]) -> Given {
     let (limit, wait) = (waited(arguments, 1), waited(arguments, usize::MAX));
     let taken = streamed(arguments, "stream_socket_accept", |listener| {

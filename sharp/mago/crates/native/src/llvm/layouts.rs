@@ -3,8 +3,11 @@
 
 use inkwell::AddressSpace;
 use inkwell::context::Context;
+use inkwell::module::Module;
 use inkwell::types::BasicTypeEnum;
+use inkwell::types::IntType;
 use inkwell::types::StructType;
+use inkwell::values::BasicValueEnum;
 
 /// The size of one object as LLVM lays it out on the machine the executable runs on, and the offset of each field.
 pub struct Measured {
@@ -50,31 +53,27 @@ pub fn measured() -> Result<Vec<Measured>, String> {
     Ok(objects.into_iter().map(measure).collect())
 }
 
-/// The count and table every object starts with.
+/// The count and table every object starts with. The table takes the eight bytes of an `int` where an address is
+/// narrower too, as in sharp/runtime, so what follows starts at one place on every machine.
+fn start(context: &Context) -> [BasicTypeEnum<'_>; 2] {
+    [context.i64_type().into(), context.i64_type().into()]
+}
+
+/// The [`start`] of every object.
 pub(super) fn header(context: &Context) -> StructType<'_> {
-    context.struct_type(&[context.i64_type().into(), context.ptr_type(AddressSpace::default()).into()], false)
+    context.struct_type(&start(context), false)
 }
 
 /// The count of an object that is never freed, as sharp/runtime's `HELD_FOR_GOOD` says it.
 pub(super) const HELD_FOR_GOOD: u64 = 1 << 62;
 
-/// The first entries of an object's table: what frees it, what visits what it holds, whether it is numbered,
-/// what `Json.encode` writes, how it is compared as a key, and its class value.
+/// The first entries of an object's table, each as wide as an address: what frees it, what visits what it holds, whether
+/// it is numbered, what `Json.encode` writes, how it is compared as a key, its class value, and what frees it while
+/// threads share it.
 pub(super) fn table(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(
-        &[
-            pointer.into(),
-            pointer.into(),
-            context.i64_type().into(),
-            pointer.into(),
-            pointer.into(),
-            pointer.into(),
-            pointer.into(),
-        ],
-        false,
-    )
+    context.struct_type(&[pointer.into(); 7], false)
 }
 
 /// Where [`table`] holds the function that frees an object while its holders are counted atomically.
@@ -95,7 +94,7 @@ pub(super) fn string(context: &Context) -> StructType<'_> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[integer.into(), pointer.into(), integer.into(), pointer.into()], false)
+    context.struct_type(&[start(context).as_slice(), &[integer.into(), pointer.into()]].concat(), false)
 }
 
 /// The bits of a [`string`]'s word that hold its length.
@@ -123,7 +122,20 @@ pub(super) fn list(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
     let elements = [pointer.into(), integer.into(), half.into(), half.into()];
 
-    context.struct_type(&[&[integer.into(), pointer.into()], elements.as_slice()].concat(), false)
+    context.struct_type(&[start(context).as_slice(), &elements].concat(), false)
+}
+
+/// What follows the table in the constant of an object, where an address is narrower than the eight bytes it takes.
+pub(super) fn after_table<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+) -> Option<BasicValueEnum<'context>> {
+    super::wasm::is_target(module).then(|| context.i32_type().const_zero().into())
+}
+
+/// The type of a length the runtime takes or gives, as wide as an address.
+pub(super) fn length<'context>(context: &'context Context, module: &Module<'context>) -> IntType<'context> {
+    if super::wasm::is_target(module) { context.i32_type() } else { context.i64_type() }
 }
 
 /// The start of a `Map` or a `Set`, which compiled code reads: the number of its entries, and the places that hold them.
@@ -132,7 +144,7 @@ pub(super) fn keyed(context: &Context) -> StructType<'_> {
 
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[integer.into(), pointer.into(), integer.into(), pointer.into(), integer.into()], false)
+    context.struct_type(&[start(context).as_slice(), &[integer.into(), pointer.into(), integer.into()]].concat(), false)
 }
 
 /// An entry of a `Map` or a `Set`: its value, the word of its key, what tells its key's hash, and the next one of its
@@ -166,17 +178,7 @@ pub(super) fn exception(context: &Context) -> Vec<BasicTypeEnum<'_>> {
     let text = text(context);
 
     let word = integer.into();
-    let count = integer.into();
+    let said = [word, integer.into(), text.into(), pointer.into(), text.into(), integer.into(), pointer.into()];
 
-    vec![
-        count,
-        pointer.into(),
-        word,
-        integer.into(),
-        text.into(),
-        pointer.into(),
-        text.into(),
-        integer.into(),
-        pointer.into(),
-    ]
+    start(context).into_iter().chain(said).collect()
 }

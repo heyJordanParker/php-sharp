@@ -7,7 +7,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
-use std::os::unix::ffi::OsStringExt;
 use std::sync::OnceLock;
 
 use crate::mixed::Array;
@@ -275,8 +274,8 @@ fn first_of(name: &[u8]) -> Mixed {
         return Mixed::Null;
     }
     if name == b"$_SERVER" || name == b"$_ENV" {
-        for (key, value) in std::env::vars_os() {
-            held.insert(key_of(&Text::new(key.into_vec())), text(value.into_vec()));
+        for (key, value) in crate::process::environment() {
+            held.insert(key_of(&Text::new(key)), text(value));
         }
     }
     if name == b"$_SERVER" {
@@ -290,7 +289,7 @@ fn first_of(name: &[u8]) -> Mixed {
             all.push(text(argument.clone()));
         }
         let count = i64::try_from(arguments.len()).unwrap_or_default();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let now = crate::clock::since_1970();
         let seconds = i64::try_from(now.as_secs()).unwrap_or_default();
         held.insert(Key::Text(Text::new(b"argv".to_vec())), Mixed::Array(all));
         held.insert(Key::Text(Text::new(b"argc".to_vec())), Mixed::Int(count));

@@ -4,6 +4,7 @@
 
 mod typed;
 
+use crate::layout::Rest;
 use crate::value::no_object_key;
 use crate::value::push_int;
 use std::borrow::Borrow;
@@ -357,7 +358,7 @@ pub(crate) struct Described {
     /// The family's key and the variant's name, both empty for a class that is no variant.
     tag_key: Words,
     tag: Words,
-    count: usize,
+    count: u64,
     fields: *const DescribedField,
     /// The `jsonSerialize` of a class that implements `JsonSerializable`, or none.
     writes: Option<Read>,
@@ -370,7 +371,7 @@ pub(crate) struct Described {
 struct DescribedField {
     key: Words,
     shape: Words,
-    offset: usize,
+    offset: u64,
     omits_null: u64,
     /// The function that gives the field's value, or none for one the object holds at `offset`.
     read: Option<Read>,
@@ -415,13 +416,14 @@ unsafe impl Sync for Described {}
 #[repr(C)]
 struct Words {
     at: *const u8,
-    length: usize,
+    _at: Rest,
+    length: u64,
 }
 
 impl Words {
     fn get(&self) -> &'static [u8] {
         // SAFETY: compiled code writes each with the count of the bytes it points at, which are constants.
-        unsafe { std::slice::from_raw_parts(self.at, self.length) }
+        unsafe { std::slice::from_raw_parts(self.at, self.length as usize) }
     }
 }
 
@@ -440,7 +442,7 @@ fn field_of(object: &Reference, field: &DescribedField) -> Result<Mixed, JsonErr
         return run(read, object);
     }
     // SAFETY: the offset is of a slot the object has.
-    let at = unsafe { object.object().cast::<u8>().add(field.offset) };
+    let at = unsafe { object.object().cast::<u8>().add(field.offset as usize) };
 
     // SAFETY: the slot holds a value of the field's shape.
     Ok(unsafe { boxed(at, field.shape.get()) })
@@ -561,7 +563,7 @@ impl Encoder {
     fn stored_object(&mut self, object: &Reference) -> Result<Mixed, JsonError> {
         let Some(class) = object.described() else { return Err(JsonError::UnsupportedType) };
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
-        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
+        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count as usize) };
         if let Some(writes) = class.writes {
             let given = run(writes, object)?;
             // An object that gives itself writes its own fields.
@@ -767,7 +769,7 @@ impl Encoder {
     /// Works out what [`Self::plain_members`] gives, and keeps it for the thread.
     fn members_of(&mut self, class: &'static Described) -> Result<Option<Members>, JsonError> {
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
-        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
+        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count as usize) };
         let is_plain = class.writes.is_none() && class.value == 0 && class.tag_key.get().is_empty();
         let are_plain =
             |field: &DescribedField| field.read.is_none() && field.omits_null == 0 && field.path.length == 0;
@@ -775,7 +777,7 @@ impl Encoder {
             let keys = self.keys_of(class, fields)?;
             let members = fields.iter().zip(&*keys).enumerate().map(|(at, (field, key))| PlainMember {
                 before: [if at == 0 { b"{" } else { b"," }, &**key].concat().into(),
-                offset: field.offset,
+                offset: field.offset as usize,
                 kind: match field.shape.get() {
                     b"i" => MemberKind::Int,
                     b"f" => MemberKind::Float,
@@ -832,7 +834,7 @@ impl Encoder {
             class
         };
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
-        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
+        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count as usize) };
         if let Some(writes) = class.writes {
             let given = run(writes, object)?;
             // An object that gives itself writes its own fields.
@@ -866,7 +868,7 @@ impl Encoder {
             if field.read.is_none() && field.omits_null == 0 && field.path.length == 0 {
                 self.next(&mut written, key);
                 // SAFETY: the offset is of a slot the object has, which holds a value of the field's shape.
-                unsafe { self.shaped(object.object().cast::<u8>().add(field.offset), field.shape.get()) }?;
+                unsafe { self.shaped(object.object().cast::<u8>().add(field.offset as usize), field.shape.get()) }?;
                 continue;
             }
             let value = field_of(object, field)?;

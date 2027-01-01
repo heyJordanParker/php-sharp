@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Stands in for the sharp of sharp/bin/native-program and sharp/bin/spec --native, so each of their programs runs as
+# WebAssembly: `debug native <executable>` writes the module to <executable>.wasm and <executable> itself as the script
+# that runs it in Node. Any other command is sharp's own. sharp/bin/wasm-program builds the
+# runtime's bitcode it links.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+sharp="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/mago-native/debug/sharp"
+arguments=()
+executable=
+while (($#)); do
+  case $1 in
+    native)
+      executable=$2
+      arguments+=(native "$2.wasm" --wasm --runtime "$root/sharp/build/wasm32/sharp_runtime.bc")
+      shift
+      ;;
+    # The runtime and the system a native program links.
+    --runtime | --system) shift ;;
+    *) arguments+=("$1") ;;
+  esac
+  shift
+done
+"$sharp" "${arguments[@]}"
+if [[ -n $executable ]]; then
+  printf '#!/bin/sh\nexec node "%s" "$0.wasm" "$@"\n' "$root/sharp/runtime/wasm/run.mjs" > "$executable"
+  chmod +x "$executable"
+fi

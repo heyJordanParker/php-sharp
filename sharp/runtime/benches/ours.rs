@@ -200,7 +200,7 @@ fn text_cases() {
             |v| joined(&v.into_iter().flatten().collect::<Vec<_>>()),
             csv::str_getcsv(black_box(record.as_bytes()), b',', b'"', None)
         );
-        answered!("pathinfo", size, |v| v.to_vec(), file::pathinfo_extension(black_box(path.as_bytes())));
+        answered!("pathinfo", size, |v| v.to_vec(), string::pathinfo_extension(black_box(path.as_bytes())));
         answered!("is_dir", size, |v| flag(v).to_vec(), file::is_dir(black_box(path.as_bytes())));
     }
 }

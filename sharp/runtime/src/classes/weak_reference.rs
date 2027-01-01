@@ -49,6 +49,9 @@ fn unheld(object: &Reference) -> ManuallyDrop<Reference> {
     ManuallyDrop::new(unsafe { std::ptr::read(object) })
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) static MADE: crate::wasm::Part<fn(u32)> = crate::wasm::Part::new();
+
 /// Clears the reference to an object that is freed, by its number.
 pub(crate) fn freed(number: u32) {
     let reference = REFERENCES.try_with(|references| references.borrow_mut().remove(&number)).ok().flatten();
@@ -69,6 +72,8 @@ fn reference_to(value: &Mixed) -> Mixed {
         return Mixed::Null;
     };
     let key = object.watch();
+    #[cfg(target_arch = "wasm32")]
+    MADE.take_up(freed);
     let found = REFERENCES.with(|references| references.borrow().get(&key).map(|held| Reference::clone(held)));
     let reference = found.unwrap_or_else(|| {
         let referent = Box::new(Referent { key, object: RefCell::new(Some(unheld(object))) });

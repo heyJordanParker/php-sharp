@@ -9,6 +9,17 @@ pub struct Layout {
     pub size: Option<usize>,
 }
 
+/// What stands beside a pointer and a length in an object compiled code reads, so each of them takes the eight bytes of
+/// an `int`: nothing but where an address is narrower, as in WebAssembly. Behind a length it is always zero, since
+/// compiled code reads the two as one number.
+#[derive(Debug, Clone, Copy)]
+#[repr(transparent)]
+pub(crate) struct Rest([u32; (size_of::<u64>() - size_of::<usize>()) / size_of::<u32>()]);
+
+impl Rest {
+    pub(crate) const ZERO: Self = Self([0; _]);
+}
+
 pub use crate::throw::EXCEPTION;
 pub use crate::throw::EXCEPTION_TEXT;
 pub use crate::value::ANY;
