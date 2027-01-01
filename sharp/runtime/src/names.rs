@@ -526,7 +526,6 @@ struct NamedClasses {
     raise: fn(&[u8], &str) -> bool,
     is_a: fn(&Reference, &[u8]) -> bool,
     class_of: fn(&Reference) -> Option<Vec<u8>>,
-    name_of: fn(&Reference) -> Option<Vec<u8>>,
     slots: fn(&Reference) -> Option<Shape>,
     reaches: fn(Visibility, &[u8], &[u8]) -> bool,
     answer: fn(&[u8], &Mixed) -> Mixed,
@@ -539,7 +538,6 @@ static EVERY_NAMED_CLASS: NamedClasses = NamedClasses {
     raise: |class, message| made(class, message).is_some_and(throw),
     is_a: is_one_of,
     class_of: declared_class,
-    name_of: declared_name,
     slots: declared_slots,
     reaches: reaches_declared,
     answer: |method, value| invoke_method(method, vec![value.clone()], &class_of(value, b"")),
@@ -2217,16 +2215,6 @@ pub fn type_name(value: &Mixed) -> String {
         Mixed::Object(_) => return String::from_utf8_lossy(&class_of(value, b"object")).into_owned(),
     }
     .to_owned()
-}
-
-fn declared_name(object: &Reference) -> Option<Vec<u8>> {
-    let names = known();
-    let key = match object.declared() {
-        Some(declared) => names.interpreted.get(declared as usize),
-        None => names.tables.get(&table(object.object())),
-    };
-
-    key.and_then(|key| names.classes.get(key)).map(|class| class.name.clone())
 }
 
 /// Where the running call is made: its file and line, the class whose code makes it, and the class `static` means
