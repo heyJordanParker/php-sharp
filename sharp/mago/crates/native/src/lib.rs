@@ -51,6 +51,8 @@ pub mod package;
 mod paused;
 pub mod php;
 #[cfg(feature = "llvm")]
+mod points;
+#[cfg(feature = "llvm")]
 mod presence;
 #[cfg(feature = "llvm")]
 mod range;

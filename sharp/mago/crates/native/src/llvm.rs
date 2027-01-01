@@ -92,6 +92,7 @@ use crate::mir::Width;
 use crate::numbers;
 use crate::paused;
 use crate::php::library::row_alone;
+use crate::points;
 use crate::presence::Presence;
 use crate::ranges::Ranges;
 use crate::ranges::Sure;
@@ -289,6 +290,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     paused::unpause(&mut program);
     slices::slice(&mut program);
     asked::branch(&mut program);
+    points::read(&mut program);
     characters::hold(&mut program);
     choices::branch(&mut program);
     splice::splice(&mut program);

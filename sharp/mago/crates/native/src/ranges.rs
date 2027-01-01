@@ -1525,6 +1525,9 @@ impl<'program> Finder<'program> {
             "sharp_text_character_at" | "sharp_text_character_of" => {
                 Value::of(Range { least: 0, most: i64::from(u32::MAX) })
             }
+            "sharp_text_character_numbered" => Value::of(Range { least: -1, most: i64::from(u32::MAX) }),
+            "sharp_text_character_point" => Value::of(Range { least: 0, most: 0x10_FFFF }),
+            "sharp_text_point_at" => Value::of(Range { least: -1, most: 0x10_FFFF }),
             "sharp_number_compare" | "sharp_bccomp" => Value::of(Range { least: -1, most: 1 }),
             "sharp_byte_values" | "sharp_byte_values_small" | "sharp_byte_values_halves" => {
                 let made = Some(self.made(place));

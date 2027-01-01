@@ -18,6 +18,7 @@ use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
+use crate::points::POINT;
 use crate::walk::Child;
 use crate::walk::Node;
 use crate::walk::children;
@@ -61,8 +62,10 @@ pub(crate) fn hold(program: &mut Program) {
 fn reads_characters(function: &Function) -> bool {
     let mut reads = false;
     each_in(&function.body, &mut |node| {
-        reads |=
-            matches!(node, Node::Expression(Expression::Runtime("sharp_text_letter" | "sharp_text_character_end", ..)));
+        reads |= matches!(
+            node,
+            Node::Expression(Expression::Runtime("sharp_text_letter" | "sharp_text_character_end" | WRITTEN, ..))
+        );
     });
 
     reads
@@ -241,7 +244,7 @@ impl Writer<'_> {
     fn is_character(&self, value: &Expression) -> bool {
         match value {
             Expression::Local(local) | Expression::Assign(local, _) => self.held.contains(local),
-            Expression::Runtime("sharp_text_letter", ..) => true,
+            Expression::Runtime("sharp_text_letter" | WRITTEN, ..) => true,
             Expression::Runtime("sharp_text_part", _, taken) => {
                 matches!(taken.as_slice(), [_, _, Expression::Local(end)] if self.ends.contains(end))
             }
@@ -259,6 +262,11 @@ impl Writer<'_> {
     /// Has the expression give the number of the character it gives.
     fn number(&mut self, value: &mut Expression) {
         match value {
+            Expression::Runtime(WRITTEN, _, taken) => {
+                let mut number = taken.pop().unwrap_or(Expression::Int(-1));
+                self.text(&mut number);
+                *value = number;
+            }
             Expression::Runtime(symbol, kind, taken) => {
                 let is_walked = *symbol == "sharp_text_part";
                 (*symbol, *kind) = (if is_walked { WALKED } else { "sharp_text_character_at" }, Type::Int);
@@ -333,6 +341,12 @@ impl Writer<'_> {
                 *expression = Expression::Binary(Binary::Equal, Type::Text, Box::new(number), Box::new(text));
                 self.asked(expression, "sharp_text_has_character");
             }
+            // A character has the code point that is asked for.
+            Expression::Conditional(asks, ..) if self.point(asks).is_some() => {
+                let mut number = self.point(asks).cloned().unwrap_or(Expression::Int(0));
+                self.number(&mut number);
+                *expression = Expression::Runtime("sharp_text_character_point", Type::Int, vec![number]);
+            }
             // Nobody reads what the first gives.
             Expression::Then(first, value) if self.is_character(first) => {
                 self.number(first);
@@ -365,6 +379,22 @@ impl Writer<'_> {
                 }
             }
             expression => children(expression, &mut |child| self.child(child)),
+        }
+    }
+
+    /// The character whose first code point the condition asks for.
+    fn point<'asks>(&self, asks: &'asks Expression) -> Option<&'asks Expression> {
+        let Expression::Binary(Binary::GreaterOrEqual, _, point, _) = asks else {
+            return None;
+        };
+        let Expression::Assign(_, point) = &**point else {
+            return None;
+        };
+        match &**point {
+            Expression::Runtime(POINT, _, taken) if taken[1] == Expression::Int(0) && self.is_character(&taken[0]) => {
+                taken.first()
+            }
+            _ => None,
         }
     }
 

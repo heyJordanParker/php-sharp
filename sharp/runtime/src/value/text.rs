@@ -1895,6 +1895,47 @@ pub extern "C" fn sharp_text_of_character(number: i64) -> Text {
     Text::of_character(number as u32)
 }
 
+/// The bytes of the character of the code point as a number, the first one the lowest, or -1 where no character has it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_character_numbered(point: i64) -> i64 {
+    if (0..0x80).contains(&point) { point } else { wide_number(point) }
+}
+
+#[cold]
+#[inline(never)]
+fn wide_number(point: i64) -> i64 {
+    let character = u32::try_from(point).ok().and_then(char::from_u32);
+
+    character.map_or(-1, |character| {
+        let mut bytes = [0; 4];
+        character.encode_utf8(&mut bytes);
+
+        u32::from_le_bytes(bytes).into()
+    })
+}
+
+/// The code point of the character whose bytes the number holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_character_point(number: i64) -> i64 {
+    if (0..0x80).contains(&number) { number } else { wide_point(character_bytes(&number.to_le_bytes()), 0) }
+}
+
+/// The code point of the character at the index, or -1 where the text has none.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_point_at(text: ManuallyDrop<Text>, index: i64) -> i64 {
+    match text.first() {
+        Some(&first) if index == 0 && first < 0x80 => first.into(),
+        _ => wide_point(&text, index),
+    }
+}
+
+/// [`sharp_text_point_at`] for characters that may take several bytes, or be none.
+#[cold]
+#[inline(never)]
+fn wide_point(text: &[u8], index: i64) -> i64 {
+    String::from_utf8_lossy(text).chars().nth(index as usize).map_or(-1, |character| u32::from(character).into())
+}
+
 /// The kinds of the characters of 128 places at a time: the block of each such run, then the blocks, of half a byte a
 /// character. No character past the last run is of any.
 static LETTERS: &[u8; 14152] = include_bytes!("letters.bin");

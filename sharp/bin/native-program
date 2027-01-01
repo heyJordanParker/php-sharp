@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts initialized_structs lists_written_whole divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts initialized_structs lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -8422,6 +8422,106 @@ OUTPUT
 echo "Divisions whose checks are asked at once fail where they always did"
 }
 
+code_points() {
+# The code point of a character, and the character of a code point
+cd "$project"
+"$sharp" new console code-points-app
+cd code-points-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.ArgumentException;
+import Sharp.ArgumentOutOfRangeException;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int first(string text)
+    {
+        return text.codePoints()[0];
+    }
+
+    private static string shifted(string text, int by)
+    {
+        let changed = "";
+        for (const letter of text.characters()) {
+            const point = letter.codePoints()[0];
+            changed += point >= 97 && point <= 122 ? ((point - 97 + by) % 26 + 97).toCharacter() : letter;
+        }
+
+        return changed;
+    }
+
+    public ExitCode main()
+    {
+        this.console.writeLine(Commands.shifted("hello, wörld 😀 xyz", 3));
+        for (const text of ["a", "é", "€uro", "😀", "zebra"]) {
+            this.console.writeLine(`${Commands.first(text)} ${text.codePoints()[0]} ${text.characters()[0].codePoints()[0]}`);
+        }
+        this.console.writeLine(`${"añb".codePoints()[1]} ${"añb".codePoints()[2]}`);
+        try {
+            this.console.writeLine(`${Commands.first("")}`);
+        } catch (ArgumentOutOfRangeException failure) {
+            this.console.writeLine("none first");
+        }
+        try {
+            this.console.writeLine(`${"ab".codePoints()[2]}`);
+        } catch (ArgumentOutOfRangeException failure) {
+            this.console.writeLine("none third");
+        }
+        const kept = Commands.shifted("x", 0).length().toCharacter();
+        for (const point of [1, 65, 0x7F, 0x80, 0xE9, 0x20AC, 0xD7FF, 0xD800, 0xE000, 0x1F600, 0x10FFFF, 0x110000, -1]) {
+            try {
+                const character = point.toCharacter();
+                this.console.writeLine(`${character.length()} ${character.codePoints()[0]} ${character == kept} ${"x€y".contains(character)}`);
+            } catch (ArgumentException failure) {
+                this.console.writeLine(failure.getMessage());
+            }
+        }
+        List<string> made = [];
+        for (let i = 0; i < 5; i++) {
+            made.add((97 + i).toCharacter());
+        }
+        this.console.writeLine(made.join("-"));
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/code-points" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/code-points" > code-points.out
+diff - code-points.out <<'OUTPUT'
+khoor, zöuog 😀 abc
+97 97 97
+233 233 233
+8364 8364 8364
+128512 128512 128512
+122 122 122
+241 98
+none first
+none third
+1 1 true false
+1 65 false false
+1 127 false false
+1 128 false false
+1 233 false false
+1 8364 false true
+1 55295 false false
+`toCharacter` needs a Unicode scalar value, from 0 to 0x10FFFF and no surrogate, and the value is not one.
+1 57344 false false
+1 128512 false false
+1 1114111 false false
+`toCharacter` needs a Unicode scalar value, from 0 to 0x10FFFF and no surrogate, and the value is not one.
+`toCharacter` needs a Unicode scalar value, from 0 to 0x10FFFF and no surrogate, and the value is not one.
+a-b-c-d-e
+OUTPUT
+echo "Characters have the code points a program asks for"
+}
 
 lists_written_whole() {
 # Lists that the source writes with their elements, which are lists too, and code that changes what it was given
