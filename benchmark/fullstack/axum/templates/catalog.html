@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>{{ title }}</title></head>
+<body>
+<h1>{{ title }}</h1>
+<table>
+<tr><th>Id</th><th>Name</th><th>Description</th><th>Price</th><th>Stock</th></tr>
+{% for product in products %}<tr><td>{{ product.id }}</td><td>{{ product.name }}</td><td>{{ product.description }}</td><td>{{ product.price_cents }}</td><td>{{ product.stock }}</td></tr>
+{% endfor %}</table>
+</body>
+</html>

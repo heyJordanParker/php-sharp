@@ -1,15 +1,8 @@
 namespace Sharp;
 
-import Random.Randomizer;
-
 public effect class SystemRandom : Random
 {
-    private Randomizer randomizer;
-
-    public SystemRandom()
-    {
-        this.randomizer = new Randomizer();
-    }
+    public SystemRandom() {}
 
     public override int nextInt(int min, int max)
     {
@@ -17,10 +10,11 @@ public effect class SystemRandom : Random
             throw new ArgumentException(`Random.nextInt: max ${max} is less than min ${min}`);
         }
 
-        return max == min ? min : this.randomizer.getInt(min, max - 1);
+        return max == min ? min : global.random_int(min, max - 1);
     }
 
-    public override float nextFloat() => this.randomizer.nextFloat();
+    // The 53 bits a float between 0 and 1 holds.
+    public override float nextFloat() => global.random_int(0, 9_007_199_254_740_991) / 9_007_199_254_740_992.0;
 
     public override Bytes nextBytes(int length)
     {
@@ -28,11 +22,22 @@ public effect class SystemRandom : Random
             throw new ArgumentException(`Random.nextBytes: the length ${length} is less than 1`);
         }
 
-        return Bytes.held(this.randomizer.getBytes(length));
+        return Bytes.held(global.random_bytes(length));
     }
 
-    public override List<T> shuffle<T>(List<T> items) => this.randomizer.shuffleArray(items);
+    public override List<T> shuffle<T>(List<T> items)
+    {
+        List<T> shuffled = items;
+        for (int last = items.count() - 1; last > 0; last--) {
+            const at = global.random_int(0, last);
+            const taken = shuffled[at];
+            shuffled[at] = shuffled[last];
+            shuffled[last] = taken;
+        }
+
+        return shuffled;
+    }
 
     public override T? pick<T>(List<T> items) =>
-        items.count() == 0 ? null : items[this.randomizer.getInt(0, items.count() - 1)];
+        items.count() == 0 ? null : items[global.random_int(0, items.count() - 1)];
 }

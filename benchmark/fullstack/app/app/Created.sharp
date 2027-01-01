@@ -1,0 +1,9 @@
+namespace App;
+
+internal struct Created
+{
+    public Created(
+        internal int id { get; },
+        internal int totalCents { get; },
+    ) {}
+}

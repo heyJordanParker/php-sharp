@@ -1,0 +1,18 @@
+namespace App;
+
+import Sharp.Data.Column;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("world")]
+internal class World
+{
+    [Key]
+    internal late int id {
+        get;
+        private set;
+    }
+
+    [Column("random_number")]
+    internal late int randomNumber { get; set; }
+}

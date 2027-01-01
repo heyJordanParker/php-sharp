@@ -1,7 +1,5 @@
 namespace Sharp.Data;
 
-import Sharp.Internal;
-
 public final class DbSet<T : Object>
 {
     internal DbSet(
@@ -82,14 +80,14 @@ public final class DbSet<T : Object>
 
     public async List<T> toList() => await this.context.load(this.type, this.query);
 
-    public async T first() =>
-        global.array_first(Internal.nonEmpty(await this.context.load(this.type, this.query.withLimit(1))));
+    /// The one row the set is cut to, which `last` of an empty `List` refuses as `first` does.
+    public async T first() => (await this.context.load(this.type, this.query.withLimit(1))).last();
 
     public async T? firstOrNull()
     {
         const rows = await this.context.load(this.type, this.query.withLimit(1));
 
-        return rows.isEmpty() ? null : global.array_first(rows);
+        return rows.isEmpty() ? null : rows[0];
     }
 
     public async int count() => await this.context.count(this.type, this.query);

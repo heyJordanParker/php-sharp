@@ -1,0 +1,9 @@
+namespace App;
+
+internal struct NewLine
+{
+    public NewLine(
+        internal int productId { get; },
+        internal int quantity { get; },
+    ) {}
+}

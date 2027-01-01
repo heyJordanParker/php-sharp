@@ -8846,6 +8846,13 @@ impl<'program, 'check> Front<'program, 'check> {
         matches!(self.checked.names().binding(&name.name), Some(Binding::Field))
     }
 
+    /// Whether `object.name` is no field of the class of `object`, which a method of that class then is.
+    fn names_method(&self, body: &Body<'_>, object: &Expression<'_>, name: &[u8]) -> bool {
+        let info = self.class_of(body, object).and_then(|instance| self.info(body.tables, &instance));
+
+        info.is_some_and(|info| !info.fields.contains_key(name))
+    }
+
     /// The object, class, index and type of the field `access` reads or writes.
     fn field(
         &self,
@@ -10813,6 +10820,14 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 return Ok(value);
             }
+            if let Expression::Access(Access::Property(access)) = expression.unparenthesized()
+                && let ClassLikeMemberSelector::Identifier(name) = &access.property
+                && matches!(function_of(kind), Some((_, Some(Type::Async))))
+                && self.names_method(body, access.object, name.value)
+                && let Some(value) = self.method_reference(body, expression, access.object, name.value, true)?
+            {
+                return Ok(value);
+            }
             if let Expression::ConstantAccess(name) = expression.unparenthesized()
                 && body.read(name.name.value()).is_some_and(|(_, held)| held != kind)
             {
@@ -11197,6 +11212,13 @@ impl<'program, 'check> Front<'program, 'check> {
                     && let Some(read) = self.plain_property(body, expression, access)?
                 {
                     return Ok(read);
+                }
+                if value.is_none()
+                    && let ClassLikeMemberSelector::Identifier(name) = &access.property
+                    && self.names_method(body, access.object, name.value)
+                    && let Some(made) = self.method_reference(body, expression, access.object, name.value, false)?
+                {
+                    return Ok(made);
                 }
                 match value {
                     Some(found) => found,

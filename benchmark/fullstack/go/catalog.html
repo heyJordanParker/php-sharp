@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>{{.Title}}</title></head>
+<body>
+<h1>{{.Title}}</h1>
+<table>
+<tr><th>Id</th><th>Name</th><th>Description</th><th>Price</th><th>Stock</th></tr>
+{{range .Products}}<tr><td>{{.ID}}</td><td>{{.Name}}</td><td>{{.Description}}</td><td>{{.PriceCents}}</td><td>{{.Stock}}</td></tr>
+{{end}}</table>
+</body>
+</html>

@@ -156,6 +156,22 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Ok((triple, machine))
 }
 
+/// Writes the program's LLVM IR to `file`, as it is before LLVM optimizes it, for a reader of what the compiler writes.
+///
+/// # Errors
+///
+/// As [`write_object`].
+pub fn write_ir(program: &Program, settings: Option<&[u8]>, file: &Path) -> Result<(), String> {
+    let (triple, machine) = machine()?;
+    let context = Context::create();
+    let module = context.create_module("program");
+    module.set_triple(&triple);
+    module.set_data_layout(&machine.get_target_data().get_data_layout());
+    emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
+
+    module.print_to_file(file).map_err(|message| message.to_string())
+}
+
 fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<(), String> {
     let (triple, machine) = machine()?;
     let context = Context::create();
