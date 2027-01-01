@@ -1,9 +1,0 @@
-namespace Sharp.System;
-
-import Attribute;
-
-[Attribute(Attribute.TARGET_PARAMETER)]
-public class Argument
-{
-    public Argument() {}
-}

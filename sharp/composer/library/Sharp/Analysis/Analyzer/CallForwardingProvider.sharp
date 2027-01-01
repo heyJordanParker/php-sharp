@@ -1,6 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public interface CallForwardingProvider : TargetedProvider<MethodTarget>
-{
-    ForwardedCall? forwardedCall(CallForwardingProviderContext context);
-}

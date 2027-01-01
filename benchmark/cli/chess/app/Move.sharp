@@ -1,9 +1,0 @@
-namespace App;
-
-internal struct Move
-{
-    internal Move(
-        internal int from { get; },
-        internal int to { get; },
-    ) {}
-}
