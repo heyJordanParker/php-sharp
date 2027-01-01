@@ -64,6 +64,7 @@ fn whole_offset(offset: &[u8]) -> Option<(i64, bool)> {
 }
 
 /// PHP's `isset($text[$at])` of a string.
+#[must_use]
 pub fn has_byte(text: &[u8], at: &Mixed) -> bool {
     let index = match at {
         Mixed::Int(index) => Some(*index),
@@ -83,6 +84,7 @@ pub fn has_byte(text: &[u8], at: &Mixed) -> bool {
 /// # Panics
 ///
 /// Where the offset is none a string takes and the program holds no `TypeError` to throw.
+#[must_use]
 pub fn byte_at(text: &[u8], at: &Mixed) -> Mixed {
     let refused = || {
         refuse_offset(at);
