@@ -500,10 +500,6 @@ pub fn is_infinite(value: f64) -> bool {
 #[inline]
 pub fn max(values: &[i64]) -> Result<i64, ValueError> {
     let empty = ValueError("max(): Argument #1 ($value) must contain at least one element");
-    // A few values go one by one, which the groups of eight only delay.
-    if values.len() < 16 {
-        return values.iter().copied().max().ok_or(empty);
-    }
 
     furthest(values, i64::max).ok_or(empty)
 }
@@ -516,19 +512,41 @@ pub fn max(values: &[i64]) -> Result<i64, ValueError> {
 #[inline]
 pub fn min(values: &[i64]) -> Result<i64, ValueError> {
     let empty = ValueError("min(): Argument #1 ($value) must contain at least one element");
-    // A few values go one by one, which the groups of eight only delay.
-    if values.len() < 16 {
-        return values.iter().copied().min().ok_or(empty);
-    }
 
     furthest(values, i64::min).ok_or(empty)
 }
 
-/// The one of `values` that `pick` keeps over every other. It keeps eight answers side by side, so no comparison waits
-/// on the one before it.
-#[inline(never)]
+/// The one of `values` that `pick` keeps over every other.
+#[inline]
 fn furthest(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
-    let (rows, rest) = values.as_chunks::<8>();
+    // A few go one by one, which groups of them only delay.
+    if values.len() < 16 {
+        let (first, rest) = values.split_first()?;
+        // SAFETY: each is a value of the slice. A read that no other one joins keeps the compiler from making groups.
+        return Some(rest.iter().fold(*first, |kept, value| pick(kept, unsafe { std::ptr::read_volatile(value) })));
+    }
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has what the function is written for.
+        return unsafe { furthest_wide(values, pick) };
+    }
+
+    furthest_of(values, pick)
+}
+
+/// As [`furthest_of`], on a processor that compares four numbers at once.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline(never)]
+fn furthest_wide(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
+    furthest_of(values, pick)
+}
+
+/// As [`furthest`], of sixteen values or more. It keeps sixteen answers side by side, so no comparison waits on the one
+/// before it.
+#[inline(always)]
+fn furthest_of(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
+    let (rows, rest) = values.as_chunks::<16>();
     let (first, rows) = rows.split_first()?;
     let mut kept = *first;
     for row in rows {
@@ -666,4 +684,32 @@ fn grouped(negative: bool, digits: &[u8], separator: &[u8]) -> Vec<u8> {
     }
 
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::max;
+    use super::min;
+
+    #[test]
+    fn furthest_of_any_length() {
+        let mut number = 7i64;
+        for length in 1..120 {
+            for last in [i64::MIN, 0, i64::MAX] {
+                let mut values: Vec<i64> = std::iter::repeat_with(|| {
+                    number = number.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    number >> (length % 60)
+                })
+                .take(length)
+                .collect();
+                if last != 0 {
+                    values[length * 5 / 7] = last;
+                }
+                assert_eq!(max(&values).ok(), values.iter().copied().max());
+                assert_eq!(min(&values).ok(), values.iter().copied().min());
+            }
+        }
+        assert!(max(&[]).is_err());
+        assert!(min(&[]).is_err());
+    }
 }
