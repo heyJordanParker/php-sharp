@@ -7,6 +7,10 @@
 
 use super::borrow::Node;
 use super::borrow::each;
+use super::flattened::Unset;
+use super::flattened::is_safe_where;
+use super::flattened::is_set;
+use super::flattened::unset;
 use crate::mir::Binary;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -16,7 +20,6 @@ use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
-use crate::mir::Unary;
 use crate::walk;
 use crate::walk::Change;
 
@@ -39,12 +42,15 @@ const ONE: Local = Local(usize::MAX);
 const OTHER: Local = Local(usize::MAX - 1);
 
 pub(super) fn with_ranked(mut program: Program) -> Program {
+    let unset = unset(&program);
     for at in 0..program.functions.len() {
         if !program.functions[at].name.starts_with(SORT) {
             continue;
         }
         let sort = program.functions[at].clone();
-        let Some(order) = comparison(&sort).and_then(|compared| Ranks { program: &program }.order_of(&compared)) else {
+        let Some(order) =
+            comparison(&sort).and_then(|compared| Ranks { program: &program, unset: &unset }.order_of(&compared))
+        else {
             continue;
         };
         let merges = FunctionId(program.functions.len());
@@ -150,9 +156,15 @@ fn swapped(value: &Expression) -> Expression {
 
 struct Ranks<'program> {
     program: &'program Program,
+    unset: &'program Unset,
 }
 
 impl Ranks<'_> {
+    /// Whether working the expression out changes nothing and can't throw.
+    fn is_safe(&self, value: &Expression) -> bool {
+        is_safe_where(value, &|value| is_set(value, self.unset))
+    }
+
     fn order_of(&self, compared: &Expression) -> Option<Order> {
         let mut order = Order { keys: Vec::new(), is_whole: false };
         self.follow(compared, &mut order);
@@ -270,7 +282,7 @@ impl Ranks<'_> {
             Type::Text => how | TEXT,
             _ => return None,
         };
-        if swapped(one) != *two || !self.is_plain(one) {
+        if swapped(one) != *two || !self.is_safe(one) {
             return None;
         }
         let names = |local| {
@@ -285,23 +297,6 @@ impl Ranks<'_> {
             (true, false) => Some(Key { value: one.clone(), how }),
             (false, true) => Some(Key { value: two.clone(), how: how | DESCENDING }),
             _ => None,
-        }
-    }
-
-    /// Whether working the expression out changes nothing and can't throw.
-    fn is_plain(&self, value: &Expression) -> bool {
-        match value {
-            Expression::Local(_) | Expression::Int(_) | Expression::Text(_) => true,
-            Expression::Field(object, class, field) => {
-                let class = &self.program.classes[class.0];
-
-                class.late.iter().all(|late| late.field != *field) && self.is_plain(object)
-            }
-            Expression::TextLength(value)
-            | Expression::Count(value)
-            | Expression::Size(value)
-            | Expression::Unary(Unary::Not, value) => self.is_plain(value),
-            _ => false,
         }
     }
 }
