@@ -18,6 +18,7 @@ use mago_codex::metadata::module::ModuleKind;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileId;
+use mago_database::file::FileType;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_server::Server;
@@ -31,19 +32,35 @@ use crate::commands::graph::heard_by;
 use crate::commands::graph::is_own;
 use crate::commands::graph::is_test;
 use crate::commands::read::declaration;
+use crate::commands::show::Declaration;
 use crate::commands::show::What;
 use crate::commands::show::analyzed;
-use crate::commands::show::counted;
 use crate::commands::show::dotted;
+use crate::commands::show::named;
 use crate::commands::show::uses;
+use crate::commands::show::words;
 use crate::config::Configuration;
 use crate::error::Error;
 
 /// The most callers an answer names.
-const CALLERS: usize = 20;
+const CALLERS: usize = 8;
 
-/// The most methods of a class an answer names as not run.
+/// The part of an answer kept for the lines at its end, as one in this many of its characters.
+const END_SHARE: usize = 8;
+
+/// The most names of a list that says what an answer leaves out.
 const SKIPPED: usize = 12;
+
+/// The most names of a list of calls an answer doesn't follow to their end.
+const LEFT: usize = 30;
+
+/// The most methods of one name an answer prints for a name that names no single one.
+const NAMESAKES: usize = 3;
+
+/// A method called, or a class made, in more files than this is a helper of the whole project, unless the project is so large that more
+/// than one in [`HELPER_SHARE`] of its files have to call it.
+const HELPER_FILES: usize = 12;
+const HELPER_SHARE: usize = 40;
 
 /// Print the code a call of a method runs.
 #[derive(Parser, Debug)]
@@ -52,7 +69,8 @@ const SKIPPED: usize = 12;
     about = "Print the code a call of a method runs.",
     long_about = "Print every method of the project that a call of the given one can run, whole, with its line numbers, \
                   under the fields and constructor of its class. Calls are followed as the compiler resolves them: into \
-                  the class a module binds, into each override, and into the listeners of an event.\n\n\
+                  the class a module binds, into each override, and into the listeners of an event. What is left out is \
+                  named.\n\n\
                   A symbol is a name as `sharp show` takes it, as `Checkout.pay`. A class is each of its methods."
 )]
 pub struct TraceCommand {
@@ -60,9 +78,9 @@ pub struct TraceCommand {
     #[arg(required = true, value_name = "SYMBOL")]
     pub symbols: Vec<String>,
 
-    /// How many lines to print before the rest is named alone, the nearest calls first.
-    #[arg(long, value_name = "N", default_value_t = 400)]
-    pub lines: usize,
+    /// How many characters the answer takes at most. The nearest calls are printed first, and the rest is named.
+    #[arg(long, value_name = "N", default_value_t = 28_000)]
+    pub limit: usize,
 }
 
 impl TraceCommand {
@@ -75,40 +93,32 @@ impl TraceCommand {
         let server = analyzed(configuration, color_choice)?;
 
         let mut exit = ExitCode::SUCCESS;
-        let mut trace = Trace::of(&server, self.lines);
+        let mut trace = Trace::of(&server);
         let mut shown = String::new();
         for symbol in &self.symbols {
-            let declaration = match declaration(&server, symbol) {
-                Ok(declaration) => declaration,
-                Err(refused) => {
-                    eprintln!("error: {refused}");
+            let (declarations, refused) = starts(&server, symbol);
+            if let Some(refused) = refused {
+                eprintln!("error: {refused}");
+                if declarations.is_empty() {
                     exit = ExitCode::FAILURE;
-
-                    continue;
                 }
-            };
-            match declaration.what {
-                What::Callee(FunctionLikeIdentifier::Method(class, method)) => trace.call(class, method),
-                What::Callee(FunctionLikeIdentifier::Function(function)) => {
-                    trace.reach(Part::Method(word(""), function));
+            }
+            for declaration in declarations {
+                trace.start(&declaration);
+                let callers: Vec<String> = uses(&server, &declaration)
+                    .uses
+                    .iter()
+                    .filter(|used| !is_test(&used.path) && !used.within.is_empty())
+                    .map(|used| format!("{} ({}:{})", used.within, used.path, used.line))
+                    .collect();
+                let _ = write!(shown, "# {}", declaration.name);
+                if !callers.is_empty() {
+                    let _ = write!(shown, ", called by {}", first_of(&callers, CALLERS));
                 }
-                What::Callee(FunctionLikeIdentifier::Closure(..)) => {}
-                What::Class(class) | What::Member { class, .. } => trace.whole_class(class),
+                shown.push('\n');
             }
-
-            let callers: Vec<String> = uses(&server, &declaration)
-                .uses
-                .iter()
-                .filter(|used| !is_test(&used.path) && !used.within.is_empty())
-                .map(|used| format!("{} ({}:{})", used.within, used.path, used.line))
-                .collect();
-            let _ = write!(shown, "# {}", declaration.name);
-            if !callers.is_empty() {
-                let _ = write!(shown, ", called by {}", first_of(&callers, CALLERS));
-            }
-            shown.push('\n');
         }
-        trace.follow();
+        trace.follow(self.limit.saturating_sub(shown.len() + self.limit / END_SHARE));
         trace.write(&mut shown)?;
         print!("{shown}");
         // The process ends here, so the analysis is left for the system to free.
@@ -116,6 +126,32 @@ impl TraceCommand {
 
         Ok(exit)
     }
+}
+
+/// The declaration `symbol` names, or why it names none, then with each method of the project that has its last name when
+/// there are few.
+fn starts(server: &Server, symbol: &str) -> (Vec<Declaration>, Option<String>) {
+    let refused = match declaration(server, symbol) {
+        Ok(declaration) => return (vec![declaration], None),
+        Err(refused) => refused,
+    };
+    let last = symbol.rsplit('.').next().unwrap_or(symbol);
+    let mut namesakes = named(server, last);
+    namesakes.retain(|declaration| {
+        matches!(declaration.what, What::Callee(_))
+            && is_own(server, declaration.span)
+            && server
+                .database()
+                .get(&declaration.span.file_id)
+                .is_ok_and(|file| !is_test(&String::from_utf8_lossy(&file.name)))
+    });
+    if namesakes.len() > NAMESAKES {
+        let names: Vec<String> = namesakes.iter().map(|declaration| declaration.name.clone()).collect();
+
+        return (Vec::new(), Some(format!("{refused} `{last}` is a method of {}.", first_of(&names, LEFT))));
+    }
+
+    (namesakes, Some(refused))
 }
 
 /// One part of the project a call runs.
@@ -137,19 +173,26 @@ struct Written {
 /// The parts of the project some calls run, the nearest first.
 struct Trace<'s> {
     server: &'s Server,
-    limit: usize,
     heard_by: Vec<(String, Word, String)>,
     /// The classes that override or implement each method, by the class and the method they do it for.
     overriders: HashMap<(Word, Word), Vec<Word>>,
     files: HashMap<FileId, Written>,
-    queue: VecDeque<Part>,
+    /// The parts to print next, by how many calls from one class to another away they are.
+    queue: BTreeMap<usize, VecDeque<Part>>,
     seen: HashSet<Part>,
-    lines: usize,
+    /// How many such calls away the part is that is being followed, and its class.
+    distance: usize,
+    within: Option<Word>,
+    /// How many characters the printed code takes.
+    size: usize,
+    helpers: Helpers,
     /// The files to print, in the order the calls reach them.
     order: Vec<FileId>,
     printed: HashMap<FileId, Vec<Span>>,
     /// The parts that are past the limit.
     left: Vec<Part>,
+    /// The helpers the printed code calls.
+    helped: Vec<Part>,
     /// The classes the printed code names.
     named: Vec<Word>,
     /// Each call on a value whose type is unknown.
@@ -159,7 +202,7 @@ struct Trace<'s> {
 }
 
 impl<'s> Trace<'s> {
-    fn of(server: &'s Server, limit: usize) -> Self {
+    fn of(server: &'s Server) -> Self {
         let mut overriders: HashMap<(Word, Word), Vec<Word>> = HashMap::default();
         for class in server.codebase().class_likes.values().filter(|class| is_printed(server, class)) {
             for (method, overridden) in &class.overridden_method_ids {
@@ -177,25 +220,44 @@ impl<'s> Trace<'s> {
 
         Self {
             server,
-            limit,
             heard_by: heard_by(server),
             overriders,
             files: HashMap::default(),
-            queue: VecDeque::new(),
+            queue: BTreeMap::new(),
             seen: HashSet::default(),
-            lines: 0,
+            distance: 0,
+            within: None,
+            size: 0,
+            helpers: Helpers::of(server),
             order: Vec::new(),
             printed: HashMap::default(),
             left: Vec::new(),
+            helped: Vec::new(),
             named: Vec::new(),
             unknown: Vec::new(),
             held: Vec::new(),
         }
     }
 
+    /// Reaches a part one step further away, or as far away as its caller when both are of one class.
     fn reach(&mut self, part: Part) {
+        let (Part::Method(class, _) | Part::Class(class)) = part;
+        self.reach_at(part, self.distance + usize::from(self.within != Some(class)));
+    }
+
+    fn reach_at(&mut self, part: Part, distance: usize) {
         if self.seen.insert(part) {
-            self.queue.push_back(part);
+            self.queue.entry(distance).or_default().push_back(part);
+        }
+    }
+
+    /// Reaches what `declaration` names, a helper too.
+    fn start(&mut self, declaration: &Declaration) {
+        match declaration.what {
+            What::Callee(FunctionLikeIdentifier::Method(class, method)) => self.call(class, method),
+            What::Callee(FunctionLikeIdentifier::Function(function)) => self.reach(Part::Method(word(""), function)),
+            What::Callee(FunctionLikeIdentifier::Closure(..)) => {}
+            What::Class(class) | What::Member { class, .. } => self.whole_class(class),
         }
     }
 
@@ -217,8 +279,10 @@ impl<'s> Trace<'s> {
         if overriders.iter().any(|class| bound.contains(class)) {
             overriders.retain(|class| bound.contains(class));
         }
+        // Which of several runs is not known, so each is a step further away than the one that is.
+        let further = usize::from(overriders.len() > 1);
         for class in overriders {
-            self.reach(Part::Method(class, method));
+            self.reach_at(Part::Method(class, method), self.distance + 1 + further);
         }
     }
 
@@ -239,9 +303,10 @@ impl<'s> Trace<'s> {
         }
     }
 
-    /// Follows every call, the nearest first, until the lines of the answer are spent.
-    fn follow(&mut self) {
-        while let Some(part) = self.queue.pop_front() {
+    /// Follows every call, the nearest first. Once a part doesn't fit in the answer, none that is further away is printed.
+    fn follow(&mut self, limit: usize) {
+        let mut furthest = usize::MAX;
+        while let Some((part, distance)) = self.next() {
             let spans = self.spans(part);
             let Some(file) = spans.first().map(|span| span.file_id) else {
                 continue;
@@ -251,30 +316,58 @@ impl<'s> Trace<'s> {
                 continue;
             };
             let source = written.file.sharp_source();
-            let lines: usize = spans
+            // Each line prints after its number and a tab, which take about six characters.
+            let code: usize = spans
                 .iter()
                 .flat_map(|span| {
                     source[span.start.offset as usize..span.end.offset as usize].split(|byte| *byte == b'\n')
                 })
                 .filter(|line| !line.trim_ascii().is_empty())
-                .count();
-            if self.lines >= self.limit {
+                .map(|line| line.len() + 6)
+                .sum();
+            let header = if self.printed.contains_key(&file) { 0 } else { written.file.name.len() + 9 };
+            let size = code + header + self.left_out_size(part);
+            if distance > furthest || (self.size > 0 && self.size + size > limit) {
+                furthest = furthest.min(distance);
                 self.left.push(part);
 
                 continue;
             }
 
-            self.lines += lines;
+            self.size += size;
+            let (Part::Method(class, _) | Part::Class(class)) = part;
+            self.distance = distance;
+            self.within = Some(class);
             if !self.printed.contains_key(&file) {
                 self.order.push(file);
             }
             self.printed.entry(file).or_default().extend(&spans);
-            if let Part::Method(class, _) = part
-                && !class.is_empty()
-            {
+            if !class.is_empty() {
                 self.reach(Part::Class(class));
             }
             self.scan(file, &spans);
+        }
+    }
+
+    /// How many characters the line takes that names the methods of a class that are left out.
+    fn left_out_size(&self, part: Part) -> usize {
+        let Part::Class(class) = part else {
+            return 0;
+        };
+        let methods = self.server.codebase().get_class_like(class).map(|class| self.methods(class)).unwrap_or_default();
+
+        methods.iter().take(SKIPPED).map(|(name, _)| name.len() + 2).sum::<usize>() + 30
+    }
+
+    /// Takes the nearest part to print, with how many calls away it is.
+    fn next(&mut self) -> Option<(Part, usize)> {
+        loop {
+            let mut nearest = self.queue.first_entry()?;
+            let distance = *nearest.key();
+            if let Some(part) = nearest.get_mut().pop_front() {
+                return Some((part, distance));
+            }
+            nearest.remove();
         }
     }
 
@@ -430,6 +523,7 @@ impl<'s> Trace<'s> {
 
         for (_, part) in reached {
             match part {
+                Part::Method(class, method) if self.helpers.methods.contains(&(class, method)) => self.help(part),
                 Part::Method(class, method) if !class.is_empty() => self.call(class, method),
                 Part::Method(..) => self.reach(part),
                 Part::Class(class) => self.make(class),
@@ -446,12 +540,25 @@ impl<'s> Trace<'s> {
             .is_some_and(|property| !property.hooks.is_empty())
     }
 
+    /// Notes the helper `part` the printed code calls, unless its code is printed.
+    fn help(&mut self, part: Part) {
+        if !self.seen.contains(&part) && !self.helped.contains(&part) {
+            self.helped.push(part);
+        }
+    }
+
     /// Reaches the class a `new` makes, and, when it is an event, the methods that hear it.
     fn make(&mut self, class: Word) {
         let Some(class) = self.server.codebase().get_class_like(class) else {
             return;
         };
-        self.reach(Part::Class(class.name));
+        let part = Part::Class(class.name);
+        if self.helpers.classes.contains(&last(class.original_name)) {
+            self.help(part);
+
+            return;
+        }
+        self.reach(part);
         let event = dotted(class.original_name.as_bytes());
         let heard: Vec<(Word, Word)> = self
             .heard_by
@@ -467,26 +574,30 @@ impl<'s> Trace<'s> {
     /// The name of a part and its place.
     fn name_of(&self, part: Part) -> Option<String> {
         let codebase = self.server.codebase();
-        let short = |name: Word| dotted(name.as_bytes()).rsplit('.').next().unwrap_or_default().to_owned();
         let (Part::Method(class, _) | Part::Class(class)) = part;
         let class = codebase.get_class_like(class);
         let (name, span) = match (part, class) {
             (Part::Method(_, method), Some(class)) => {
                 let method = codebase.get_method(class.name, method)?;
 
-                (format!("{}.{}", short(class.original_name), short(method.original_name)), method.name_span?)
+                (format!("{}.{}", last(class.original_name), last(method.original_name)), method.name_span?)
             }
             (Part::Method(_, function), None) => {
                 let function = codebase.get_function(function)?;
 
-                (short(function.original_name), function.name_span?)
+                (last(function.original_name), function.name_span?)
             }
-            (Part::Class(_), class) => (short(class?.original_name), class?.name_span?),
+            (Part::Class(_), class) => (last(class?.original_name), class?.name_span?),
         };
         let file = self.server.database().get(&span.file_id).ok()?;
         let line = file.line_number(file.contents_offset(span.start.offset, false)) + 1;
 
         Some(format!("{name} ({}:{line})", String::from_utf8_lossy(&file.name)))
+    }
+
+    /// Whether the printed code calls no method that isn't printed.
+    fn is_complete(&self) -> bool {
+        self.left.is_empty() && self.helped.is_empty() && self.unknown.is_empty() && self.held.is_empty()
     }
 
     /// Writes each file's printed code, then what the answer leaves out.
@@ -517,9 +628,10 @@ impl<'s> Trace<'s> {
                     .collect();
                 if !skipped.is_empty() {
                     let named = first_of(&skipped, SKIPPED);
+                    let why = if self.is_complete() { "not run" } else { "not printed" };
                     lines
                         .entry(line_of(class.span.end.offset.saturating_sub(1)))
-                        .and_modify(|text| *text = format!("  not run: {named}\n{text}"));
+                        .and_modify(|text| *text = format!("  {why}: {named}\n{text}"));
                 }
             }
             for text in lines.values() {
@@ -528,33 +640,89 @@ impl<'s> Trace<'s> {
         }
 
         let _ = writeln!(shown, "===");
-        let left: Vec<String> = self.left.iter().filter_map(|part| self.name_of(*part)).collect();
-        if left.is_empty() && self.unknown.is_empty() && self.held.is_empty() {
+        if self.is_complete() {
             let _ = writeln!(shown, "Complete: every method of the project the code above calls is printed.");
         }
-        if !left.is_empty() {
-            let past = counted(self.limit, "line", "lines");
-            let _ = writeln!(shown, "Also run, past {past}, `sharp trace` prints them: {}", left.join(", "));
-        }
-        if !self.unknown.is_empty() {
-            let _ = writeln!(shown, "Not followed, because its type is unknown: {}", self.unknown.join(", "));
-        }
-        if !self.held.is_empty() {
-            let _ = writeln!(shown, "Not followed, because a property holds the function: {}", self.held.join(", "));
-        }
-        let named: Vec<String> = self
+        let names = |parts: &[Part]| parts.iter().filter_map(|part| self.name_of(*part)).collect::<Vec<_>>();
+        let named: Vec<Part> = self
             .named
             .iter()
             .filter_map(|name| codebase.get_class_like(*name))
             .filter(|class| is_printed(self.server, class) && !self.seen.contains(&Part::Class(class.name)))
-            .filter_map(|class| self.name_of(Part::Class(class.name)))
+            .map(|class| Part::Class(class.name))
             .collect();
-        if !named.is_empty() {
-            let _ = writeln!(shown, "Named above, with no method run: {}", named.join(", "));
+        for (why, names, most) in [
+            ("Called too, and past the limit, so `sharp trace` prints them by name", names(&self.left), LEFT),
+            ("Called too, and helpers of the whole project", names(&self.helped), SKIPPED),
+            ("Not followed, because its type is unknown", self.unknown.clone(), LEFT),
+            ("Not followed, because a property holds the function", self.held.clone(), LEFT),
+            ("Named above", names(&named), SKIPPED),
+        ] {
+            if !names.is_empty() {
+                let _ = writeln!(shown, "{why}: {}", first_of(&names, most));
+            }
         }
 
         Ok(())
     }
+}
+
+/// The methods and classes so many files of the project use that they say little about any one of them.
+struct Helpers {
+    methods: HashSet<(Word, Word)>,
+    /// The last part of each name `new` makes.
+    classes: HashSet<String>,
+}
+
+impl Helpers {
+    fn of(server: &Server) -> Self {
+        let files: Vec<Arc<File>> = server
+            .database()
+            .files()
+            .filter(|file| file.file_type == FileType::Host && !is_test(&String::from_utf8_lossy(&file.name)))
+            .collect();
+        let mut methods: HashMap<(Word, Word), usize> = HashMap::default();
+        let mut classes: HashMap<String, usize> = HashMap::default();
+        for file in &files {
+            let called: HashSet<(Word, Word)> = server
+                .call_targets(file.id)
+                .flat_map(|(_, targets)| targets)
+                .filter_map(|target| match target {
+                    CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, method), .. } => {
+                        Some((*class, *method))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for method in called {
+                *methods.entry(method).or_default() += 1;
+            }
+            let source = file.sharp_source();
+            let made: HashSet<String> = words(source, b"new")
+                .map(|at| {
+                    let name = source[at as usize + 3..].trim_ascii_start();
+                    let end =
+                        name.iter().position(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_' && *byte != b'.');
+
+                    last(word(&name[..end.unwrap_or(name.len())]))
+                })
+                .collect();
+            for class in made {
+                *classes.entry(class).or_default() += 1;
+            }
+        }
+        let most = HELPER_FILES.max(files.len() / HELPER_SHARE);
+
+        Self {
+            methods: methods.into_iter().filter(|(_, files)| *files > most).map(|(method, _)| method).collect(),
+            classes: classes.into_iter().filter(|(_, files)| *files > most).map(|(class, _)| class).collect(),
+        }
+    }
+}
+
+/// The last part of a name, as `Order` of `App.Shop.Order`.
+fn last(name: Word) -> String {
+    dotted(name.as_bytes()).rsplit('.').next().unwrap_or_default().to_owned()
 }
 
 /// The first `most` of `names` as a list, and how many more there are.

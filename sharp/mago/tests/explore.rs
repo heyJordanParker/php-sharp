@@ -441,13 +441,13 @@ fn trace_prints_what_a_call_runs_through_the_bound_class_and_the_listeners_and_n
 fn trace_names_what_runs_past_the_limit() {
     let project = shop();
 
-    let shown = stdout(&sharp(project.path(), &["trace", "Checkout.pay", "--lines", "9"]));
+    let shown = stdout(&sharp(project.path(), &["trace", "Checkout.pay", "--limit", "450"]));
 
     assert!(shown.contains("10\t        await emit new OrderPaid(3);\n"), "{shown}");
     assert!(!shown.contains("=== app/Shop/StripePayments.sharp"), "{shown}");
     assert!(
         shown
-            .contains("Also run, past 9 lines, `sharp trace` prints them: Payments.charge (app/Shop/Payments.sharp:5)"),
+            .contains("Called too, and past the limit, so `sharp trace` prints them by name: Payments.charge (app/Shop/Payments.sharp:5)"),
         "{shown}"
     );
     assert!(!shown.contains("Complete:"), "{shown}");
@@ -484,10 +484,47 @@ fn trace_follows_a_computed_property_and_names_a_call_of_a_held_function() {
     let output = sharp(project.path(), &["trace", "Till.due"]);
     let shown = stdout(&output);
 
-    assert!(shown.contains("7\t    private int sum() => 3;\n  not run: clear\n"), "{}", printed(&output));
+    assert!(shown.contains("7\t    private int sum() => 3;\n  not printed: clear\n"), "{}", printed(&output));
     assert!(
         shown.contains("Not followed, because a property holds the function: round (app/Shop/Till.sharp:7)\n"),
         "{shown}"
     );
     assert!(!shown.contains("Complete:"), "{shown}");
+}
+
+#[test]
+fn trace_of_a_method_on_the_wrong_class_prints_the_methods_of_that_name() {
+    let project = shop();
+
+    let output = sharp(project.path(), &["trace", "Basket.pay"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("nothing is named `Basket.pay`."), "{}", printed(&output));
+    assert!(stdout(&output).starts_with("# App.Shop.Checkout.pay, called by "), "{}", printed(&output));
+}
+
+#[test]
+fn trace_names_a_helper_the_whole_project_calls_and_prints_it_when_asked() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Cents.sharp",
+        "namespace App;\n\npublic static class Cents\n{\n    public static int of(int euros) => euros * 100;\n}\n",
+    );
+    for number in 0..13 {
+        write(
+            project.path(),
+            &format!("app/Price{number}.sharp"),
+            &format!(
+                "namespace App;\n\npublic class Price{number}\n{{\n    public int cents() => Cents.of({number});\n}}\n"
+            ),
+        );
+    }
+
+    let price = stdout(&sharp(project.path(), &["trace", "Price3.cents"]));
+    let cents = stdout(&sharp(project.path(), &["trace", "Cents.of"]));
+
+    assert!(price.contains("Called too, and helpers of the whole project: Cents.of (app/Cents.sharp:5)\n"), "{price}");
+    assert!(!price.contains("=== app/Cents.sharp"), "{price}");
+    assert!(cents.contains("5\t    public static int of(int euros) => euros * 100;\n"), "{cents}");
 }
