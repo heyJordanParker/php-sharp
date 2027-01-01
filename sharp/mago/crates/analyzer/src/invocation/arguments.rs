@@ -261,13 +261,15 @@ pub fn analyze_and_store_argument_type<'ctx, 'arena>(
         return Ok(());
     }
 
-    // A parameter typed `Expression<F>` takes a lambda that compiles to SQL, which is checked as an `F`.
+    // A parameter typed `Expression<F>` takes a lambda that compiles to SQL, which is checked as an `F`. One typed
+    // `Expression<F>|V` takes such a lambda or a value.
+    let is_lambda =
+        matches!(argument_expression.unparenthesized(), Expression::ArrowFunction(_) | Expression::Closure(_));
     let takes_expression = context.dialect.is_sharp()
         && argument_offset != usize::MAX
-        && invocation_target
-            .get_parameter(argument_offset)
-            .and_then(|parameter| parameter.get_type())
-            .is_some_and(|declared| query_lambda::expression_target(declared).is_some());
+        && invocation_target.get_parameter(argument_offset).and_then(|parameter| parameter.get_type()).is_some_and(
+            |declared| query_lambda::expression_target(declared).is_some() && (is_lambda || declared.types.len() == 1),
+        );
     let query = expected_type.and_then(query_lambda::expression_target);
     let expected_type = if takes_expression { query.as_ref() } else { expected_type };
     let expected_type = expected_type.map(|expected| (argument_expression.unparenthesized().span(), expected.clone()));

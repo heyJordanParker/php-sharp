@@ -328,7 +328,7 @@ fn is_migration_id(id: &str) -> bool {
 
 /// Builds the app with one more class, which `sharp database update` writes into the compiled folder for the build and
 /// the run alone and removes after them, then runs that class as the app's program: `Migrations.migrate`, with `Migrations` from the app's module,
-/// as `dotnet ef database update` takes its DbContext from the app's own host. With a migration's id it ends the schema
+/// as `dotnet ef database update` takes its model from the app's own host. With a migration's id it ends the schema
 /// there, as `dotnet ef database update <migration>` does. It exits as `migrate` does.
 #[derive(Parser, Debug)]
 #[command(name = "update", about = "Build the project and apply its pending migrations")]

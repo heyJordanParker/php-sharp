@@ -30,16 +30,12 @@ try {
             namespace App.Data;
 
             import Sharp.Data.Database;
-            import Sharp.Data.DbContext;
-            import Sharp.Data.DbSet;
 
-            public class Funnels : DbContext
+            public class Funnels
             {
-                public Funnels(Database database) : super(database) {}
+                public Funnels(private Database database) {}
 
-                public DbSet<Funnel> funnels => this.set<Funnel>();
-
-                public async List<Funnel> busy() => await this.funnels.filter(row => row.totals > 0).toList();
+                public async List<Funnel> busy() => await this.database.from<Funnel>().filter(row => row.totals > 0).toList();
             }
             SHARP,
     ]);

@@ -21,7 +21,7 @@ $scaffold = fn (string $class, string $snapshot, string $import = ''): string =>
 
         public async ExitCode add(string name) =>
             await new MigrationsScaffolder(this.files, this.console)
-                .add(name, "20261225000000", [typeof(Platforms)]$snapshot);
+                .add(name, "20261225000000", [typeof(Integration)]$snapshot);
     }
     SHARP;
 $root = container_project('family-migration', [
@@ -58,22 +58,6 @@ $root = container_project('family-migration', [
         {
             public string domain { get; set; } = "";
             public int sent { get; set; } = 0;
-        }
-        SHARP,
-    'app/Data/Platforms.sharp' => <<<'SHARP'
-        namespace App.Data;
-
-        import Sharp.Data.Database;
-        import Sharp.Data.DbContext;
-        import Sharp.Data.DbSet;
-
-        public class Platforms : DbContext
-        {
-            public Platforms(Database database) : super(database) {}
-
-            public DbSet<Integration> integrations => this.set<Integration>();
-            public DbSet<StripeIntegration> stripes => this.set<StripeIntegration>();
-            public DbSet<MailgunIntegration> mailguns => this.set<MailgunIntegration>();
         }
         SHARP,
     'app/Data/Queries.sharp' => $scaffold('Queries', ''),
