@@ -17,6 +17,7 @@ use std::ops::Deref;
 use std::ops::DerefMut;
 use std::ptr::NonNull;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU32;
@@ -501,15 +502,16 @@ impl Reference {
         self.numbered().map_or(0, |number| number.handle.get())
     }
 
-    /// Has the object's free tell the maps that hold it as a key, and gives its number.
+    /// Has the object's free call `freed`, which tells the maps that hold it as a key, and gives its number.
     ///
     /// # Panics
     ///
     /// Panics for an object with no number, which no map can hold yet.
-    pub(crate) fn watch(&self) -> u32 {
+    pub(crate) fn watch(&self, freed: extern "C" fn(u32)) -> u32 {
         let Some(number) = self.numbered().filter(|number| number.handle.get() != 0) else {
             panic!("a WeakMap holds no key without an object number yet");
         };
+        let _ = FREED.set(freed);
         number.flags.set(number.flags.get() | WATCHED);
 
         number.handle.get()
@@ -2231,6 +2233,9 @@ pub extern "C" fn give_handle(handle: u32) {
 /// The flag of a numbered object that a `WeakMap` holds as a key, which compiled code reads as any flag at all.
 const WATCHED: u32 = 1;
 
+/// What a free of such an object calls. Only a program that holds a key links the code of the maps.
+static FREED: OnceLock<extern "C" fn(u32)> = OnceLock::new();
+
 /// The flag of a numbered object whose `__destruct` has yet to run.
 const ARMED: u32 = 2;
 
@@ -2256,7 +2261,9 @@ impl Number {
         let (handle, flags) = (self.handle.get(), self.flags.get());
         if handle != 0 && flags & WATCHED != 0 {
             self.flags.set(flags & !WATCHED);
-            crate::classes::weak_map::sharp_weak_freed(handle);
+            if let Some(freed) = FREED.get() {
+                freed(handle);
+            }
         }
     }
 

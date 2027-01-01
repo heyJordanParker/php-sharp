@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 
 use crate::compiled;
 use crate::cycles::Each;
@@ -75,7 +76,7 @@ impl Shared {
     #[must_use]
     pub fn get(&self) -> Mixed {
         if let Some((object, name, _)) = self.property() {
-            return crate::names::property_value(object, name).unwrap_or(Mixed::Null);
+            return PROPERTY.get().map_or(Mixed::Null, |of| (of.read)(object, name));
         }
 
         Mixed::of_slot(&self.held().get())
@@ -83,8 +84,8 @@ impl Shared {
 
     pub fn set(&self, value: Mixed) {
         if let Some((object, name, declared_by)) = self.property() {
-            if let Some(value) = crate::names::write_field_by(object, name, value, declared_by, true) {
-                drop(crate::names::set_field(object, name, value));
+            if let Some(of) = PROPERTY.get() {
+                (of.write)(object, name, declared_by, value);
             }
 
             return;
@@ -191,8 +192,26 @@ pub fn of_property(object: &Mixed, name: &[u8]) -> Option<Shared> {
     let declared_by =
         crate::names::property_declared(&class, Some(object), name).map_or(class, |declared| declared.declared_by);
 
+    PROPERTY.get_or_init(|| OfProperty {
+        read: |object, name| crate::names::property_value(object, name).unwrap_or(Mixed::Null),
+        write: |object, name, declared_by, value| {
+            if let Some(value) = crate::names::write_field_by(object, name, value, declared_by, true) {
+                drop(crate::names::set_field(object, name, value));
+            }
+        },
+    });
+
     Some(Shared::of_property(object.clone(), name.to_vec(), declared_by))
 }
+
+/// How a shared value that is an object's property reads and writes it. Only making one sets it, so a program that
+/// never makes one links none of the code that finds a property by its name.
+struct OfProperty {
+    read: fn(&Reference, &[u8]) -> Mixed,
+    write: fn(&Reference, &[u8], &[u8], Mixed),
+}
+
+static PROPERTY: OnceLock<OfProperty> = OnceLock::new();
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_shared_get(shared: ManuallyDrop<Shared>) -> Words {

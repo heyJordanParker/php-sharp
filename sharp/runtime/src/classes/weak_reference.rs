@@ -68,7 +68,7 @@ fn reference_to(value: &Mixed) -> Mixed {
 
         return Mixed::Null;
     };
-    let key = object.watch();
+    let key = object.watch(super::weak_map::sharp_weak_freed);
     let found = REFERENCES.with(|references| references.borrow().get(&key).map(|held| Reference::clone(held)));
     let reference = found.unwrap_or_else(|| {
         let referent = Box::new(Referent { key, object: RefCell::new(Some(unheld(object))) });

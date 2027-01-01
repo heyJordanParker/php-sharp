@@ -255,7 +255,7 @@ pub extern "C" fn sharp_weak_map_count(map: ManuallyDrop<Reference>) -> i64 {
 
 /// Puts `value` under `key`, whose free then takes it out.
 fn set(entries: &Entries, key: &Reference, value: Mixed) {
-    let number = key.watch();
+    let number = key.watch(sharp_weak_freed);
     let old = entries.values.borrow().get(&Key::Word(i64::from(number)));
     if old.is_none() {
         HELD.with(|held| held.borrow_mut().entry(number).or_default().push(std::ptr::from_ref(entries)));
