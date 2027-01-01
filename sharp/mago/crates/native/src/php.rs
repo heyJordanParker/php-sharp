@@ -6551,6 +6551,10 @@ impl<'program> Front<'program> {
                 Ok(mir::Expression::Cast(Type::Text, Box::new(boxed(kind, value))))
             }
             (value, Type::Object) => Ok(self.text_of_object(value)),
+            // PHP reads an array in a text as "Array".
+            (value, Type::Array) if self.script => {
+                Ok(mir::Expression::Cast(Type::Text, Box::new(boxed(Type::Array, value))))
+            }
             _ => self.refuse(node, "A value of this type as text"),
         }
     }

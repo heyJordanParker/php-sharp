@@ -1549,6 +1549,12 @@ pub extern "C" fn sharp_list_extend_mixed(list: &mut List<Held>, more: ManuallyD
     list.change(|values| values.extend_from_slice(&more));
 }
 
+/// A run of the values of a `List` of values of any type, in a new `List`. The compiled code checks the range.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_slice_mixed(values: ManuallyDrop<List<Held>>, start: usize, length: usize) -> List<Held> {
+    List::new(values[start..start + length].to_vec())
+}
+
 /// Takes the value at an index the list the slot holds has out of it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize) -> bool {

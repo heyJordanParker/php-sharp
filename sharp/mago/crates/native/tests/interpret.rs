@@ -368,7 +368,7 @@ return 0;
     functions.insert(0, printing(call));
 
     let said = "Unsupported operand types: null + string;Unsupported operand types: int + string;Unsupported operand \
-                types: string + string;Unsupported operand types: string ** int;Cannot throw objects that do not implement Throwable;NULL\ndone0\n";
+                types: string + string;Unsupported operand types: string ** int;Generator::throw(): Argument #1 ($exception) must be of type Throwable, stdClass given;NULL\ndone0\n";
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
     assert_eq!(compiled(&program)?, said);
 
