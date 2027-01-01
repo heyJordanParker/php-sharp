@@ -15270,6 +15270,24 @@ echo $word;
 }
 
 #[test]
+fn a_text_loops_by_reference_over_an_object_s_properties() -> Result<(), Box<dyn std::error::Error>> {
+    let text = br#"
+class Prices { public int $apple = 1; public int $pear = 2; }
+$prices = new Prices();
+foreach ($prices as $name => &$price) { $price = $price * 10; echo $name, ' '; }
+unset($price);
+echo $prices->apple, ' ', $prices->pear;
+"#;
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "apple pear 10 20");
+
+    Ok(())
+}
+
+#[test]
 fn a_text_reads_and_tests_offsets_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
     let text = br#"
 class Warned { public static string $all = ''; }

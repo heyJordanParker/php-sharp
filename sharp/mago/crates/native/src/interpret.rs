@@ -2272,8 +2272,19 @@ fn turns<const WINDOW: usize>(
                     {
                         throw!(error);
                     }
-                    let key = compiled::key(&value!(key));
-                    let shared = array_mut(&mut value!(array))?.share(&key);
+                    // A loop by reference over an object that is no iterator names each property it walks.
+                    let property = walks_properties(&value!(array)).then(|| match &value!(key) {
+                        Mixed::String(name) => shared::of_property(&value!(array), name),
+                        Mixed::Int(name) => shared::of_property(&value!(array), name.to_string().as_bytes()),
+                        _ => None,
+                    });
+                    let shared = match property.flatten() {
+                        Some(shared) => shared,
+                        None => {
+                            let key = compiled::key(&value!(key));
+                            array_mut(&mut value!(array))?.share(&key)
+                        }
+                    };
                     value!(to) = shared.into_value();
                 }
                 Instruction::BindEntry { array, key, shared } => {
@@ -2856,6 +2867,11 @@ fn is_plain(value: &Mixed) -> bool {
         let class = names::class_of(value, b"");
         !names::has_method(&class, b"rewind") && !names::has_method(&class, b"getIterator")
     }
+}
+
+/// Whether `&$value[$key]` of the value is its property of the name: an object that is no iterator and answers no `[...]`.
+fn walks_properties(value: &Mixed) -> bool {
+    is_plain(value) && !names::has_method(&names::class_of(value, b""), b"offsetGet")
 }
 
 /// Whether the value is an object that is no iterator and gives one.
