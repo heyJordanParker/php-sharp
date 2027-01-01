@@ -8,7 +8,7 @@ PHP# turns each law into questions of typed values, and Z3 decides them inside `
 
 - **An answer that isn't a proof leaves the law unproven.** A case the solver gives up on, and a proof from facts that contradict each other, are errors that name the law.
 - **A case may take 1,282,000 steps of the solver to be proven,** and as many to find the values that break it. No procedure decides a law that multiplies unknowns, so some questions never end. The count is Dafny's resource limit: it counts steps and never time, so a law ends the same way on every machine and on any number of threads.
-- **Values that break a law are checked against the whole code** before an error names them.
+- **A law that isn't proven is run on small values,** the smallest first, and the error names the first ones that break it. Where none does, the solver looks for others, and they are checked against the whole code before an error names them.
 
 ## Options
 

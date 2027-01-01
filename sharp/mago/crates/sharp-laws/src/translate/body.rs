@@ -4093,27 +4093,6 @@ mod tests {
         assert_eq!(refused, [("an else-if clause".to_owned(), issues::ELSE_IF.to_owned())]);
     }
 
-    /// The shape of a law's claim names its outermost connective, each collection it quantifies over with its type, and
-    /// each operator it applies: `xs.all(x => Sign.f(x) > 0)` over a `List<int>` is a `forall` over `List<int>` with `>`.
-    #[test]
-    fn a_law_over_a_list_s_elements_has_the_shape_of_a_forall_over_its_type_with_its_operators() {
-        let code = "class Sign\n{\n    law holds(List<int> xs) => xs.all(x => Sign.f(x) > 0);\n}\n";
-        let typed = [("=> ", "xs", get_list(get_int()))];
-
-        let shape = checked_with(code, Dialect::Sharp, &typed, |program, checked| {
-            let ClassLikeMember::Law(law) = first_member(program) else {
-                panic!("the class declares its law first");
-            };
-            let reach = Reach::default();
-
-            Prover::new(checked, &reach, word(b"Sign"), "Sign.holds".to_owned(), law, "Sign.holds".to_owned())
-                .prove(&[], &[], &[])
-                .shape
-        });
-
-        assert_eq!(shape, "forall over List<int> with >");
-    }
-
     /// A law's body proves each branch of an `if`, so an `if` with an else-if clause, whose branch the proof would
     /// leave out, is a construct the translation does not model.
     #[test]

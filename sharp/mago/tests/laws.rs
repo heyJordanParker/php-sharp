@@ -1591,7 +1591,7 @@ fn a_false_law_over_the_classes_of_a_machine_s_cases_is_not_proven() {
     );
     assert!(
         printed(&output).contains(
-            "error[law-unproven]: law everyPairCloses is not proven\n = still to show: from != to && to == typeof(ClassOfRepro.Closed)\n = fails for: from = typeof(ClassOfRepro.Closed), to = typeof(ClassOfRepro.Open)\n"
+            "error[law-unproven]: law everyPairCloses is not proven\n = still to show: from != to && to == typeof(ClassOfRepro.Closed)\n = fails for: from = typeof(ClassOfRepro.Open), to = typeof(ClassOfRepro.Open)\n"
         ),
         "{}",
         printed(&output)
@@ -3604,6 +3604,43 @@ fn a_false_law_prints_the_small_values_that_break_it() {
         printed(&output)
     );
     assert!(printed(&output).contains(" = fails for: a = new Account(0), amount = -1\n"), "{}", printed(&output));
+}
+
+/// A false law shows the first small values its code breaks it on, over lists, maps, texts and ints, and over a number
+/// the code compares with.
+#[test]
+fn a_false_law_names_the_first_small_values_that_break_it() {
+    let laws = [
+        ("keepsEach(List<int> l) => Small.raised(l) == l;", "l = [0]"),
+        ("keepsNone(List<int> l) => Small.low(l).isEmpty();", "l = [0]"),
+        ("keepsAll(List<int> l) => Small.low(l).count() == l.count();", "l = [5]"),
+        ("joinsEitherWay(List<int> a, List<int> b) => [...a, ...b] == [...b, ...a];", "a = [0], b = [1]"),
+        ("holdsFewer(List<int> l) => l.count() < 3;", "l = [0, 1, -1]"),
+        ("keepsSome(Map<string, int> m) => Small.cheap(m).isNotEmpty();", "m = [:]"),
+        ("keepsEvery(Map<string, int> m) => Small.cheap(m).count() == m.count();", "m = [\"\": 7]"),
+        ("hasEachKey(Map<string, int> m, string k) => m.has(k);", "m = [:], k = \"\""),
+        ("hasNoneAbove(Map<string, int> m) => !m.any(v => v > 3);", "m = [\"\": 4]"),
+        ("addsNothingBelow(Map<string, int> m) => Small.total(m) >= 0;", "m = [\"\": -1]"),
+        ("readsEitherWay(string a, string b) => a + b == b + a;", "a = \"a\", b = \"b\""),
+        ("isOneDigit(int n) => `${n}`.length() == 1;", "n = -1"),
+        ("endsEarly(int n) => Small.down(n) < 7;", "n = 7"),
+    ];
+    let code = "    public static List<int> raised(List<int> l) => l.map(v => v + 1);\n    public static List<int> low(List<int> l) => l.filter(v => v < 5);\n    public static Map<string, int> cheap(Map<string, int> m) => m.filter(v => v < 7);\n    public static int down(int n) => n <= 0 ? 0 : 1 + Small.down(n - 1);\n    public static int total(Map<string, int> m)\n    {\n        let sum = 0;\n        for (const [key, value] of m) {\n            sum += value;\n        }\n        return sum;\n    }\n";
+    let stated: String = laws.iter().map(|(law, _)| format!("    law {law}\n")).collect();
+    let directory = lawful_project(&[(
+        "app/Shared/Small.sharp",
+        &format!("namespace App.Shared;\n\npublic static class Small\n{{\n{code}\n{stated}}}\n"),
+    )]);
+
+    let output = compile(directory.path());
+
+    let printed = printed(&output);
+    for (law, values) in laws {
+        let name = law.split('(').next().unwrap();
+        let shown = printed.split(&format!("law {name} is not proven\n")).nth(1).unwrap_or_else(|| panic!("{printed}"));
+        let shown = shown.split("error[").next().unwrap();
+        assert!(shown.contains(&format!(" = fails for: {values}\n")), "{law} {values}: {printed}");
+    }
 }
 
 /// A law no small value breaks is still not proven, and says it may be true and needs a proof body.

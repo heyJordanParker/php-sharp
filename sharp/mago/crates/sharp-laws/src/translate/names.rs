@@ -67,7 +67,9 @@ mod tests {
 
     #[test]
     fn a_string_is_its_bytes() {
-        assert_eq!(string(b"EUR"), "([69, 85, 82] : string)");
-        assert_eq!(string(b""), "([] : string)");
+        assert_eq!(string(b"EUR"), "\"EUR\"");
+        assert_eq!(string(b""), "\"\"");
+        assert_eq!(string(b"a\"b\\u{41}"), "\"a\"\"b\\u{5c}u{41}\"");
+        assert_eq!(string("\u{e9}".as_bytes()), "\"\\u{c3}\\u{a9}\"");
     }
 }

@@ -10,6 +10,7 @@ use super::build;
 use super::build::Answer;
 use super::build::Asked;
 use super::shown::Shown;
+use super::small::Small;
 use super::term;
 use super::term::Term;
 
@@ -160,6 +161,7 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool) -> Result<Ve
     let unfolded = term::unfold(written.to_vec());
     let definitions: Vec<Term> = written.iter().filter(|command| is_definition(command)).cloned().collect();
     let printer = Shown::new(written);
+    let small = Small::new(written);
     // A value found where a method is written out only a few calls deep is checked against the whole method.
     let shallow = unfolded.iter().any(|command| command.declares().is_some_and(|name| name.ends_with("!step")));
 
@@ -186,6 +188,15 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool) -> Result<Ve
                 }
             }
             steps += CASE_STEPS - left;
+            if proofs
+                && !matches!(answer, Answer::Proven)
+                && let Some(values) = small.breaking(as_written)
+            {
+                let values = values.iter().map(|(name, value)| (name.as_str(), value.as_str()));
+                let ended = Ended::Broken(Some(written_out(&printer, values)));
+                failing.push(Failing { at, ended, goal: printer.goal(as_written) });
+                continue;
+            }
             // Values that break the case are another question, so a case that took each step to prove still gets them.
             let mut left = CASE_STEPS;
             let builder = &mut asking.builder;
@@ -224,7 +235,10 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool) -> Result<Ve
                             || values.is_empty()
                             || builder.confirm(&definitions, as_written, values, &mut left)?;
                         // A value deeper than any the solver was told of can be one that no program makes.
-                        let text = written_out(&printer, values);
+                        let text = written_out(
+                            &printer,
+                            values.iter().map(|value| (value.name.as_str(), value.text.as_str())),
+                        );
                         if confirmed && !text.contains(build::BASE) {
                             broken = Some(text);
                             break;
@@ -255,17 +269,12 @@ fn states(shared: &[&Term], case: &[Term]) -> bool {
         .any(|command| matches!(command.head(), Some("assert" | "define-fun-rec" | "declare-fun-rec")))
 }
 
-/// Each of `values` as PHP# writes it, by its name.
-fn written_out(printer: &Shown, values: &[build::Value]) -> String {
+/// Each of `values`, a name and what the solver prints for it, as PHP# writes it.
+fn written_out<'value>(printer: &Shown, values: impl Iterator<Item = (&'value str, &'value str)>) -> String {
     let lines: Vec<String> = values
-        .iter()
-        .map(|value| {
-            let written = if value.name.starts_with("trace!state") {
-                printer.state(&value.text)
-            } else {
-                printer.value(&value.text)
-            };
-            format!("{} = {written}", value.name)
+        .map(|(name, value)| {
+            let written = if name.starts_with("trace!state") { printer.state(value) } else { printer.value(value) };
+            format!("{name} = {written}")
         })
         .collect();
 

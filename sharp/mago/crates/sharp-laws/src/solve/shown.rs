@@ -440,7 +440,9 @@ impl Shown {
             }
         }
 
-        Some(Written::new(format!("[{}]", entries.join(", ")), PRIMARY))
+        let entries = if entries.is_empty() { ":".to_owned() } else { entries.join(", ") };
+
+        Some(Written::new(format!("[{entries}]"), PRIMARY))
     }
 
     /// A constructor, a field or a method of the code, applied to `arguments`.
@@ -675,7 +677,7 @@ fn unlet(term: &Term, scope: &HashMap<String, Term>) -> Term {
 }
 
 /// A string as SMT-LIB writes it, with each `\u{…}` as its character.
-fn unescaped(text: &str) -> String {
+pub(super) fn unescaped(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find("\\u{") {

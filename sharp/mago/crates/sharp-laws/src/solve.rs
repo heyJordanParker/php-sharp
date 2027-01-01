@@ -6,6 +6,7 @@
 mod ask;
 mod build;
 mod shown;
+mod small;
 mod term;
 
 use mago_hash::HashMap;

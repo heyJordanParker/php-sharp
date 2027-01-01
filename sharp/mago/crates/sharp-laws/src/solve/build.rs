@@ -2158,7 +2158,7 @@ fn resolved(term: &Term, names: &HashMap<String, Term>) -> Term {
 
 /// The names a `forall` binds and the lists their places are in, when its claim holds only where each name is a place
 /// of a list: `0 <= i`, and `i < seq.len list` or `i < j` for a `j` that is one.
-fn places<'term>(rows: &'term Term, body: &'term Term) -> Option<(Vec<&'term str>, Vec<Term>)> {
+pub(super) fn places<'term>(rows: &'term Term, body: &'term Term) -> Option<(Vec<&'term str>, Vec<Term>)> {
     let names: Vec<&str> = rows
         .items()?
         .iter()
