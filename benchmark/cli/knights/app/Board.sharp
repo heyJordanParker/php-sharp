@@ -1,0 +1,35 @@
+namespace App;
+
+internal class Board
+{
+    private List<int> cells = [];
+    private List<int> moves = [-21, -19, -12, -8, 8, 12, 19, 21];
+
+    internal Board()
+    {
+        for (let row = 0; row < 9; row++) {
+            for (let column = 0; column < 10; column++) {
+                this.cells.add(row > 1 && row < 7 && column > 1 && column < 7 ? 0 : 1);
+            }
+        }
+        this.cells[44] = 1;
+    }
+
+    internal int tried(int at, int left)
+    {
+        if (left == 0) {
+            return 1;
+        }
+        let found = 0;
+        for (const move of this.moves) {
+            const next = at + move;
+            if (next >= 0 && next < this.cells.count() && this.cells[next] == 0) {
+                this.cells[next] = 1;
+                found += this.tried(next, left - 1);
+                this.cells[next] = 0;
+            }
+        }
+
+        return found;
+    }
+}

@@ -1,0 +1,41 @@
+namespace App;
+
+import Sharp.InvalidOperationException;
+
+internal class Depot
+{
+    private Map<string, Item> items = [:];
+
+    internal Depot() {}
+
+    internal void stores(string code, int count)
+    {
+        const item = this.items[code] ?? new Item(code);
+        item.count += count;
+        this.items[code] = item;
+    }
+
+    internal void takes(string code, int count)
+    {
+        const item = this.items[code] ?? null;
+        if (item == null) {
+            throw new InvalidOperationException(`no ${code}`);
+        }
+        if (item.count < count) {
+            throw new InvalidOperationException(`too few of ${code}`);
+        }
+        item.count -= count;
+    }
+
+    internal int total()
+    {
+        let sum = 0;
+        for (const [code, item] of this.items) {
+            sum += item.count;
+        }
+
+        return sum;
+    }
+
+    internal string fullest() => this.items.values().maxBy((item) => item.count).code;
+}

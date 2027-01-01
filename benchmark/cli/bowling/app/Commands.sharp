@@ -1,0 +1,56 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Math;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int scored(List<int> rolls)
+    {
+        let sum = 0;
+        let at = 0;
+        for (let frame = 0; frame < 10; frame++) {
+            if (rolls[at] == 10) {
+                sum += 10 + rolls[at + 1] + rolls[at + 2];
+                at++;
+            } else if (rolls[at] + rolls[at + 1] == 10) {
+                sum += 10 + rolls[at + 2];
+                at += 2;
+            } else {
+                sum += rolls[at] + rolls[at + 1];
+                at += 2;
+            }
+        }
+
+        return sum;
+    }
+
+    public ExitCode main()
+    {
+        let x = 61;
+        let total = 0;
+        let best = 0;
+        for (let game = 0; game < 10000; game++) {
+            List<int> rolls = [];
+            for (let frame = 0; frame < 12; frame++) {
+                x = x * 48271 % 2147483647;
+                const first = x % 11;
+                rolls.add(first);
+                if (first < 10) {
+                    rolls.add(x / 11 % (11 - first));
+                }
+            }
+            const sum = Commands.scored(rolls);
+            best = Math.max(best, sum);
+            total = (total + sum) % 1000003;
+        }
+        this.console.writeLine(`${total} ${best}`);
+
+        return ExitCode.success;
+    }
+}

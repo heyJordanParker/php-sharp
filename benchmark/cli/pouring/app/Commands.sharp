@@ -1,0 +1,51 @@
+namespace App;
+
+import Sharp.Collections.PriorityQueue;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Math;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        for (let goal = 1; goal <= 30; goal++) {
+            const first = 17 + goal % 5;
+            const second = 31;
+            const queue = new PriorityQueue<int, int>();
+            Map<int, int> steps = [0: 0];
+            queue.enqueue(0, 0);
+            let found = -1;
+            while (!queue.isEmpty()) {
+                const state = queue.dequeue();
+                const one = state / 100;
+                const two = state % 100;
+                const taken = steps[state] ?? 0;
+                if (one == goal || two == goal) {
+                    found = taken;
+                    break;
+                }
+                const into = Math.min(one, second - two);
+                const back = Math.min(two, first - one);
+                for (const next of [
+                    first * 100 + two, one * 100 + second, two, one * 100,
+                    (one - into) * 100 + two + into, (one + back) * 100 + two - back,
+                ]) {
+                    if (!steps.has(next)) {
+                        steps[next] = taken + 1;
+                        queue.enqueue(next, taken + 1);
+                    }
+                }
+            }
+            sum = (sum * 31 + found + 1) % 1000003;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

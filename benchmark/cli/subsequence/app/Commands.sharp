@@ -1,0 +1,68 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Math;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string longest(string one, string other)
+    {
+        const width = other.length() + 1;
+        List<int> lengths = [];
+        for (let i = 0; i < (one.length() + 1) * width; i++) {
+            lengths.add(0);
+        }
+        const left = one.characters();
+        const right = other.characters();
+        for (let i = 1; i <= left.count(); i++) {
+            for (let j = 1; j < width; j++) {
+                lengths[i * width + j] = left[i - 1] == right[j - 1]
+                    ? lengths[(i - 1) * width + j - 1] + 1
+                    : Math.max(lengths[(i - 1) * width + j], lengths[i * width + j - 1]);
+            }
+        }
+        let i = left.count();
+        let j = right.count();
+        List<string> found = [];
+        while (i > 0 && j > 0) {
+            if (left[i - 1] == right[j - 1]) {
+                found.add(left[i - 1]);
+                i--;
+                j--;
+            } else if (lengths[(i - 1) * width + j] >= lengths[i * width + j - 1]) {
+                i--;
+            } else {
+                j--;
+            }
+        }
+
+        return found.reversed().join("");
+    }
+
+    public ExitCode main()
+    {
+        const letters = "abcde".characters();
+        let x = 37;
+        let sum = 0;
+        let last = "";
+        for (let turn = 0; turn < 60; turn++) {
+            let one = "";
+            let other = "";
+            for (let i = 0; i < 70; i++) {
+                x = x * 48271 % 2147483647;
+                one += letters[x % 5];
+                other += letters[x / 5 % 5];
+            }
+            last = Commands.longest(one, other);
+            sum = (sum * 31 + last.length()) % 1000003;
+        }
+        this.console.writeLine(`${sum} ${last}`);
+
+        return ExitCode.success;
+    }
+}

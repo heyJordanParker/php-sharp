@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Item
+{
+    internal int count { get; set; } = 0;
+
+    internal Item(
+        internal string code { get; },
+    ) {}
+}

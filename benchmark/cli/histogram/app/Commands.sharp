@@ -1,0 +1,39 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<int> counts = [];
+        for (let i = 0; i < 20; i++) {
+            counts.add(0);
+        }
+        let x = 71;
+        let sum = 0;
+        let last = "";
+        for (let turn = 0; turn < 300; turn++) {
+            for (let i = 0; i < 200; i++) {
+                x = x * 48271 % 2147483647;
+                counts[(x % 20 + x / 20 % 20) / 2] += 1;
+            }
+            const most = counts.max();
+            List<string> lines = [];
+            for (let i = 0; i < counts.count(); i++) {
+                lines.add(`${`${i}`.padStart(2, " ")} |${"#".repeat(counts[i] * 40 / most).padEnd(40, " ")}| ${counts[i]}`);
+            }
+            const text = lines.join("\n");
+            sum = (sum * 31 + text.length()) % 1000003;
+            last = lines[9];
+        }
+        this.console.writeLine(`${sum} ${last}`);
+
+        return ExitCode.success;
+    }
+}
