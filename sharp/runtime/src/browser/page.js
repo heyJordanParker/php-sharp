@@ -134,12 +134,21 @@ export const start = async (module, root = document, extend = undefined) => {
     old.replaceWith(page);
   };
 
+  // Where a node is among the page's own, which a stand-in keeps while a component of a package has the node.
+  const place = (node) => node?.$stand ?? node;
   const each = (first, last, run) => {
-    for (let node = nodes[first], end = nodes[last], next; ; node = next) {
+    for (let node = place(nodes[first]), end = place(nodes[last]), next; ; node = next) {
       next = node.nextSibling;
-      run(node);
+      run(node.$of ?? node);
       if (node === end || !next) return;
     }
+  };
+  const remove = (node) => {
+    if (node.$stand) {
+      node.$stand.remove();
+      node.$stand = undefined;
+    }
+    node.remove();
   };
 
   const change = (at, count, from, length) => {
@@ -191,21 +200,24 @@ export const start = async (module, root = document, extend = undefined) => {
           i += 4;
           break;
         case 10: {
-          const before = words[i + 4] ? nodes[words[i + 4]] : null;
+          const before = words[i + 4] ? place(nodes[words[i + 4]]) : null;
           // A part that isn't in the page yet takes its own parts where it is.
           const parent = before?.parentNode ?? nodes[words[i + 3]];
           // A document holds no text, so what marks the end of a part stays outside of it.
           if (parent === document) each(words[i + 1], words[i + 2], (node) => node.nodeType === 1 && turnTo(node));
-          else if (words[i + 1] === words[i + 2]) parent.insertBefore(nodes[words[i + 1]], before);
-          else each(words[i + 1], words[i + 2], (node) => parent.insertBefore(node, before));
+          else {
+            each(words[i + 1], words[i + 2], (node) => {
+              if (node.$stand) remove(node);
+              parent.insertBefore(node, before);
+            });
+          }
           i += 5;
           break;
         }
         case 11:
           // The next page takes the place of the whole one.
           if (nodes[words[i + 1]] === document.documentElement);
-          else if (words[i + 1] === words[i + 2]) nodes[words[i + 1]].remove();
-          else each(words[i + 1], words[i + 2], (node) => node.remove());
+          else each(words[i + 1], words[i + 2], remove);
           i += 3;
           break;
         case 12:
@@ -222,7 +234,7 @@ export const start = async (module, root = document, extend = undefined) => {
           if (!held.content.firstChild) held.content.append('');
           nodes[words[i + 1]] = held.content.firstChild;
           nodes[words[i + 1] + 1] = held.content.lastChild;
-          const before = words[i + 3] ? nodes[words[i + 3]] : null;
+          const before = words[i + 3] ? place(nodes[words[i + 3]]) : null;
           (before?.parentNode ?? nodes[words[i + 2]]).insertBefore(held.content, before);
           i += 5;
           break;

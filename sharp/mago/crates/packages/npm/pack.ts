@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { Mistake } from "./project.ts";
 import type { Project, Tag } from "./project.ts";
 
 type Plugin = { name: string; [key: string]: unknown };
@@ -66,8 +67,16 @@ export async function pack(project: Project, tags: Tag[], called: Called, runtim
       : "start(program);",
   ].join("\n");
 
-  const styles = project.styles() !== undefined;
-  if (styles && project.styles()?.includes("tailwindcss")) {
+  // The app's stylesheet stands beside its packages, which it imports from, and Tailwind reads the classes of every view.
+  const styles = project.styles();
+  const sheet = path.join(project.npm, "styles.css");
+  if (styles !== undefined) {
+    const folders = [path.join(project.folder, "app"), ...project.packages.filter((one) => one.own).map((one) => one.folder)];
+    const sources = styles.includes("tailwindcss") ? folders.map((one) => `@source ${JSON.stringify(one)};\n`) : [];
+    const moved = styles.replaceAll(/(["'(])(\.\.?\/[^"')]+)/g, (_, open, file) => open + path.resolve(project.folder, "app", file));
+    fs.writeFileSync(sheet, moved + sources.join(""));
+  }
+  if (styles?.includes("tailwindcss")) {
     const { default: tailwind } = await import(pathToFileURL(Bun.resolveSync("@tailwindcss/vite", project.npm)).href);
     plugins.push(tailwind());
   }
@@ -88,7 +97,11 @@ export async function pack(project: Project, tags: Tag[], called: Called, runtim
   };
   const { build } = await import(pathToFileURL(Bun.resolveSync("vite", project.npm)).href);
   const own = project.packages.filter((one) => one.own);
-  await build({
+  // A file is named by what it holds, so the last build's are of no use but for the program.
+  for (const old of fs.existsSync(out) ? fs.readdirSync(out) : []) {
+    if (!/^app\.wasm(\.br)?$/.test(old)) fs.rmSync(path.join(out, old));
+  }
+  const built = build({
     configFile: false,
     root: project.npm,
     base: "/_sharp/",
@@ -108,14 +121,17 @@ export async function pack(project: Project, tags: Tag[], called: Called, runtim
       emptyOutDir: false,
       chunkSizeWarningLimit: 4096,
       rolldownOptions: {
-        input: { app: "sharp:app", ...(styles ? { styles: path.join(project.folder, "app/Web.css") } : {}) },
+        input: { app: "sharp:app", ...(styles === undefined ? {} : { styles: sheet }) },
         output: {
           entryFileNames: "[name].js",
-          chunkFileNames: "[name]-[hash].js",
-          assetFileNames: (asset: { names: string[] }) => (asset.names.some((one) => /^(styles|Web)\b.*\.css$/.test(one)) ? "app.css" : "[name]-[hash][extname]"),
+          chunkFileNames: ({ name }: { name: string }) => `${name.replace(/^_sharp_kit-/, "")}-[hash].js`,
+          assetFileNames: (asset: { names: string[] }) => (asset.names.some((one) => /^styles\b.*\.css$/.test(one)) ? "app.css" : "[name]-[hash][extname]"),
         },
       },
     },
+  });
+  await built.catch((error: Error) => {
+    throw new Mistake(`The packages from npm can't be packed for the browser.\n${error.message}`);
   });
   fs.rmSync(path.join(out, "styles.js"), { force: true });
 }

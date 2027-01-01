@@ -77,7 +77,16 @@ export class Declarer {
       lib: ["lib.esnext.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
       types: [],
       baseUrl: project.npm,
-      paths: Object.fromEntries(project.packages.filter((one) => one.own).map((one) => ["@/*", [`${one.folder}/*`]])),
+      paths: {
+        // The app's own folder has no types of React beside it, and its packages ask for them.
+        ...Object.fromEntries(
+          ["react", "react-dom"].flatMap((name) => {
+            const types = path.join(project.npm, "node_modules/@types", name);
+            return fs.existsSync(types) ? [[name, [types]], [`${name}/*`, [`${types}/*`]]] : [];
+          }),
+        ),
+        ...Object.fromEntries(project.packages.filter((one) => one.own).map((one) => ["@/*", [`${one.folder}/*`]])),
+      },
     };
     this.program = ts.createProgram(asked, options);
     this.checker = this.program.getTypeChecker();
@@ -506,7 +515,8 @@ export class Declarer {
           throw new Mistake(`${at(line)}: \`${name}\` of \`${one.short}\` takes ${values.length ? `${values.join(", ")} or ` : ""}${last}.`);
         }
         const written = types.map((held) => this.written(page, held, true, upper(name), takes));
-        const held = this.joined(written.length ? written : [ANY]);
+        const typed = this.joined(written.length ? written : [ANY]);
+        const held = typed === ANY && takes ? unknown(takes) : typed;
         const before = given.get(name);
         given.set(name, before && before.text !== held.text ? this.joined([before, held]) : held);
       }
@@ -589,6 +599,15 @@ function code(page: Page, head: string): string {
   const text = [head, "{", page.members.join("\n\n"), "}", ""].join("\n");
   const imports = page.lines(text);
   return [...space, ...imports, ...(imports.length ? [""] : []), text].join("\n");
+}
+
+/** A function whose type TypeScript doesn't know, as the app's own code says what it takes. */
+function unknown(takes: string[]): Written {
+  const values = takes.map((one): Written => {
+    const [, text, maybe] = /^(string|int|float|bool)(\?)?\s/.exec(one) ?? [];
+    return text ? { text, nullable: !!maybe } : ANY;
+  });
+  return { text: `Function<void(${values.map(nullable).join(", ")})>`, nullable: true, call: { takes: values } };
 }
 
 function fromLibrary(symbol: Symbol): boolean {

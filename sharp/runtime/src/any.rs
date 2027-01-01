@@ -7,8 +7,10 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::record::elements;
 use crate::record::read;
+use crate::value::Held;
 use crate::value::Key;
 use crate::value::Keyed;
+use crate::value::List;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
@@ -103,6 +105,34 @@ pub unsafe fn boxed(value: *const u8, shape: &[u8]) -> Mixed {
             Mixed::Map(held)
         }
         _ => Mixed::Null,
+    }
+}
+
+/// The list of values of any type that a list of values of one type is read as, or none for none.
+///
+/// # Safety
+///
+/// `value` points at a list as a value of any type, which keeps its holder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_as_any(value: *const Slot) -> Option<List<Held>> {
+    // SAFETY: the caller's contract above.
+    match Mixed::of_slot(unsafe { &*value }) {
+        Mixed::Array(array) => Some(List::new(array.iter().map(|(_, each)| Held::of(each)).collect())),
+        _ => None,
+    }
+}
+
+/// As [`sharp_list_as_any`], for a `Map`.
+///
+/// # Safety
+///
+/// As [`sharp_list_as_any`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_map_as_any(value: *const Slot) -> Option<Keyed> {
+    // SAFETY: the caller's contract above.
+    match Mixed::of_slot(unsafe { &*value }) {
+        Mixed::Map(held) => Some(held),
+        _ => None,
     }
 }
 

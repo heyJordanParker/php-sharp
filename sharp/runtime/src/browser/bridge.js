@@ -131,7 +131,13 @@ export const bridge = (modules, kits) => (page) => {
   const islands = (node, kit) =>
     (node.localName === 'sharp-island' && node.getAttribute('kit') === kit.name) ||
     [...node.querySelectorAll('sharp-island')].some((held) => held.getAttribute('kit') === kit.name);
-  const place = (kit, node) => kit.jsx('sharp-part', { 'data-of': hold(node) }, `${hold(node)}`);
+  const place = (kit, node) => {
+    const number = hold(node);
+    // The page moved the node, so it is the page's again until it stands in the component.
+    places.get(number)?.take(node);
+    return kit.jsx('sharp-part', { 'data-of': number }, `${number}`);
+  };
+  const places = new Map();
   const inside = (island, part) => {
     const { kit } = island;
     // A component that gives its own props to what it holds needs that element, and not the place of one.
@@ -139,7 +145,8 @@ export const bridge = (modules, kits) => (page) => {
     if (!given && !islands(part, kit)) return place(kit, part);
     const nodes = (parent, mirrored) => {
       const drawn = [];
-      for (const node of parent.childNodes) {
+      for (const held of parent.childNodes) {
+        const node = held.$of ?? held;
         if (node.nodeType === 3) {
           if (node.data) drawn.push(node.data);
         } else if (node.nodeType !== 1) {
@@ -222,11 +229,24 @@ export const bridge = (modules, kits) => (page) => {
   class Part extends HTMLElement {
     connectedCallback() {
       this.style.display = 'contents';
-      const held = objects[this.dataset.of];
-      if (held) {
-        held.style.display = 'contents';
-        this.replaceChildren(held);
+      const number = Number(this.dataset.of);
+      if (!number) return;
+      places.set(number, this);
+      this.take(objects[number]);
+    }
+    disconnectedCallback() {
+      if (places.get(Number(this.dataset.of)) === this) places.delete(Number(this.dataset.of));
+    }
+    take(node) {
+      if (node.parentNode === this) return;
+      if (node.localName === 'sharp-part') node.style.display = 'contents';
+      else if (!node.$stand && node.parentNode) {
+        const stand = document.createComment('');
+        stand.$of = node;
+        node.$stand = stand;
+        node.replaceWith(stand);
       }
+      this.replaceChildren(node);
     }
   }
 

@@ -11009,6 +11009,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 _ => {}
             }
         }
+        if let Some(converted) = self.collection_of_any(body, expression, kind)? {
+            return Ok(converted);
+        }
         let mut written = self.expression(body, expression)?;
         let Some(kind) = kind else {
             return Ok(written);
@@ -11025,6 +11028,35 @@ impl<'program, 'check> Front<'program, 'check> {
         }
 
         Ok(written)
+    }
+
+    /// A `List` or a `Map` of values of one type that lands where one of values of any type is read, which holds each in
+    /// another form.
+    fn collection_of_any(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        kind: Option<Type>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let symbol = match kind {
+            Some(Type::List(mir::Element::Mixed)) => "sharp_list_as_any",
+            Some(Type::Table { values: mir::Element::Mixed, .. }) => "sharp_map_as_any",
+            _ => return Ok(None),
+        };
+        let (Some(kind), Ok(held)) = (kind, self.type_of(body, expression)) else {
+            return Ok(None);
+        };
+        let other = match held {
+            Type::List(element) => element != mir::Element::Mixed,
+            Type::Table { values, .. } => values != mir::Element::Mixed,
+            _ => false,
+        };
+        if !other {
+            return Ok(None);
+        }
+        let value = self.boxed(body, expression)?;
+
+        Ok(Some(mir::Expression::Runtime(symbol, kind, vec![value])))
     }
 
     fn expression(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {

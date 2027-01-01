@@ -1157,6 +1157,11 @@ pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: 
 pub struct Held(Slot);
 
 impl Held {
+    /// The value, whose holder it becomes.
+    pub(crate) fn of(value: Mixed) -> Self {
+        Self(value.into_slot())
+    }
+
     /// The value in the slot, which it takes a holder of.
     fn taking(value: Slot) -> Self {
         if counts(false, true, value) {

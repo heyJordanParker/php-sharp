@@ -8,11 +8,11 @@ import Sharp.Internal.ParsesTypeArgument;
 public static class Js
 {
     public static string call(string target, [Encoded] List<Any?> given) =>
-        Js.answer(target, Dom.ask(`${target}\n${Js.text(given)}`));
+        Js.answer(target, Dom.ask(`${target}\n${Js.text("an argument", given)}`));
 
     public static async string wait(string target, [Encoded] List<Any?> given)
     {
-        const number = Dom.waitFor(`${target}\n${Js.text(given)}`);
+        const number = Dom.waitFor(`${target}\n${Js.text("an argument", given)}`);
         while (!Dom.answered(number)) {
             await Dom.pause();
         }
@@ -46,14 +46,14 @@ public static class Js
 
     public static void give([Encoded] Any? value)
     {
-        Dom.give(Js.text(value));
+        Dom.give(Js.text("what a function gives", value));
     }
 
-    public static string text([Encoded] Any? value)
+    public static string text(string name, [Encoded] Any? value)
     {
         const text = Dom.json(value);
         if (text == "") {
-            throw new PackageException("a value holds an object that JavaScript has nothing for");
+            throw new PackageException(`${name} holds an object that JavaScript has nothing for`);
         }
 
         return text;
