@@ -3384,6 +3384,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let length = self.builder.build_struct_gep(layout, object, 3, "")?;
         let length = self.builder.build_load(integer, length, "")?;
         self.tag(length, Memory::Length)?;
+        if let Some(read) = length.as_instruction_value() {
+            // Memory has no room for a list that is longer than the highest `int` says.
+            let [low, past] = [0, i64::MIN].map(|end| integer.const_int(end.cast_unsigned(), false).into());
+            let range = self.context.metadata_node(&[low, past]);
+            read.set_metadata(range, self.context.get_kind_id("range"))
+                .map_err(|_| Failure::new("a length takes no range"))?;
+        }
 
         Ok((start.into_pointer_value(), length.into_int_value()))
     }
