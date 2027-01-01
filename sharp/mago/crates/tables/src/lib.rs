@@ -281,7 +281,8 @@ impl Tables {
                 .map(|declaration| (declaration.kind as u16, declaration.name, declaration.row))
                 .collect(),
         };
-        let config = bincode::config::standard();
+        // A save decodes every file's rows, which numbers of one width cost fewer instructions to read.
+        let config = bincode::config::standard().with_fixed_int_encoding();
 
         Ok(Encoded {
             whole: bincode::encode_to_vec(&unit, config)?,
@@ -292,7 +293,9 @@ impl Tables {
     /// Reads into rows what [`Tables::encode`] gave of the file `name`, as [`Tables::read`] reads the file. False, with
     /// no file read, when `bytes` aren't such rows.
     pub fn append(&mut self, name: &[u8], bytes: &[u8]) -> bool {
-        let Ok((unit, _)) = bincode::decode_from_slice::<Unit, _>(bytes, bincode::config::standard()) else {
+        let Ok((unit, _)) =
+            bincode::decode_from_slice::<Unit, _>(bytes, bincode::config::standard().with_fixed_int_encoding())
+        else {
             return false;
         };
         let names: Vec<Name> =
