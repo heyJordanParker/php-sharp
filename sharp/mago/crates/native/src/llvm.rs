@@ -92,6 +92,7 @@ mod given;
 mod goto;
 mod gotten;
 mod grouped;
+mod hollow;
 mod joined;
 mod keys;
 mod known;
@@ -581,6 +582,7 @@ fn emit<'context>(
         called::with_called,
         single::with_single,
         ahead::with_ahead,
+        hollow::with_hollow,
     ] {
         program = change(program);
     }
