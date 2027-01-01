@@ -704,8 +704,8 @@ mod stops {
             let log = std::fs::File::create(&printed).unwrap();
             let sharp = process::spawn(
                 Command::new(&self.install.sharp)
-                    .args(["--no-version-check", "--colors", "never"])
                     .args(command)
+                    .args(["--no-version-check", "--colors", "never"])
                     .current_dir(self.project.path())
                     .stdin(Stdio::null())
                     .stdout(log.try_clone().unwrap())
