@@ -54,6 +54,8 @@ pub const MIXED: TypeId = 11;
 pub const INTERSECTION: u32 = 3;
 /// The key of an [`Shape::Any`] that is a plain `resource`, which only another of them is.
 const RESOURCE: u32 = 4;
+/// The key of a string that reads as a number.
+const NUMERIC: u32 = 5;
 
 #[derive(Clone)]
 pub struct Type {
@@ -157,6 +159,18 @@ impl Types {
         let held = &self.all[of as usize];
 
         held.shape == Shape::Any && held.key == RESOURCE
+    }
+
+    /// A string that reads as a number, which is a string everywhere a string is asked.
+    pub fn numeric(&mut self) -> TypeId {
+        self.make(Shape::Text, NUMERIC, &[])
+    }
+
+    #[must_use]
+    pub fn is_numeric(&self, of: TypeId) -> bool {
+        let held = &self.all[of as usize];
+
+        held.shape == Shape::Text && held.key == NUMERIC
     }
 
     /// The type `A & B`. Checking takes it as it takes what nothing types, and compiling writes its members.

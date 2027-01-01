@@ -1063,6 +1063,10 @@ impl Checker<'_> {
 
     fn fits_now(&mut self, value: TypeId, wanted: TypeId) -> bool {
         let (from, to) = (self.types.shape(value), self.types.shape(wanted));
+        // Only a string known to read as a number goes where one is asked.
+        if self.types.is_numeric(wanted) && from == Shape::Text && !self.types.is_numeric(value) {
+            return false;
+        }
         let taken = self.types.all[value as usize].arguments.clone();
         let asked = self.types.all[wanted as usize].arguments.clone();
         if from == Shape::Union {
@@ -1272,6 +1276,10 @@ impl Checker<'_> {
         if made && self.types.is_resource(wanted) {
             return self.found(code, at);
         }
+        // A number written as a string reads as one.
+        let written = (value == TEXT && self.kind(at) == NodeKind::LiteralString && self.numeric_text(at))
+            .then(|| self.types.numeric());
+        let value = written.unwrap_or(value);
         if self.fits(value, wanted) {
             self.holds_functions(value, wanted, at, code);
             return;
@@ -1316,6 +1324,11 @@ impl Checker<'_> {
             if members.iter().any(|&one| self.fits(one, wanted)) {
                 return "possibly-invalid-argument";
             }
+        }
+        // Any string may read as a number.
+        let numeric = self.types.numeric();
+        if argument && value == TEXT && self.fits(numeric, wanted) {
+            return "possibly-invalid-argument";
         }
         // A class above the one a property holds comes near it too.
         let stored = code == "invalid-property-assignment-value";
@@ -2362,9 +2375,15 @@ impl Checker<'_> {
                 }
             }
             NodeKind::MethodCall => {
-                let tested = self.resource_tested(condition);
+                let tested = self.tested_by(condition, b"is_resource");
                 if let Some(local) = tested.and_then(|tested| self.read(tested)) {
                     let test = (1 << 32) | u64::from(self.types.resource());
+                    out.push(Atom { local: local as u32, test, holds: yes });
+                }
+                // A string `is_numeric` refuses is still a string.
+                let tested = self.tested_by(condition, b"is_numeric").filter(|_| yes);
+                if let Some(local) = tested.and_then(|tested| self.read(tested)) {
+                    let test = (1 << 32) | u64::from(self.types.numeric());
                     out.push(Atom { local: local as u32, test, holds: yes });
                 }
             }
@@ -2377,15 +2396,23 @@ impl Checker<'_> {
         }
     }
 
-    /// The value `global.is_resource(…)` tests, when `at` is that call.
-    fn resource_tested(&mut self, at: At) -> Option<At> {
+    /// Whether the string literal at `at` reads as a number.
+    fn numeric_text(&self, at: At) -> bool {
+        let written = self.text(self.name(at));
+        let inner = written.get(1..written.len().saturating_sub(1)).unwrap_or_default();
+
+        std::str::from_utf8(inner).is_ok_and(|inner| inner.trim_start().parse::<f64>().is_ok_and(f64::is_finite))
+    }
+
+    /// The value `global.<function>(…)` tests, when `at` is that call.
+    fn tested_by(&mut self, at: At, function: &[u8]) -> Option<At> {
         let parts = self.parts(at);
         let (&before, &after) = (parts.first()?, parts.get(1)?);
         if self.kind(at) != NodeKind::MethodCall || !self.global(before) {
             return None;
         }
         let called = self.name(after);
-        if self.text(called) != b"is_resource" {
+        if self.text(called) != function {
             return None;
         }
         let argument = *self.parts(self.child(at, NodeKind::ArgumentList)?).first()?;
@@ -2403,9 +2430,9 @@ impl Checker<'_> {
                 _ => None,
             },
             NodeKind::Parenthesized => self.constant(*parts.first()?),
-            // A list is no resource.
+            // A list is no resource and no number.
             NodeKind::MethodCall => {
-                let tested = self.resource_tested(at)?;
+                let tested = self.tested_by(at, b"is_resource").or_else(|| self.tested_by(at, b"is_numeric"))?;
 
                 (self.kind(tested) == NodeKind::Array).then_some(false)
             }
@@ -2805,7 +2832,8 @@ impl Checker<'_> {
         if !self.fits(value, BOOL) {
             self.found("invalid-operand", at);
         }
-        if self.never == Some(at) {
+        let never_tested = self.kind(at) == NodeKind::MethodCall && self.constant(at) == Some(false);
+        if self.never == Some(at) || never_tested {
             self.found("impossible-condition", at);
         }
         self.paradox(at);

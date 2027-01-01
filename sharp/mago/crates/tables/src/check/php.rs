@@ -480,6 +480,7 @@ impl Checker<'_> {
                 },
                 TScalar::Integer(_) => INT,
                 TScalar::Float(_) => FLOAT,
+                TScalar::String(string) if string.is_numeric => self.types.numeric(),
                 TScalar::String(_) => TEXT,
                 TScalar::ArrayKey => self.types.unite(INT, TEXT),
                 TScalar::ClassLikeString(string) => {
