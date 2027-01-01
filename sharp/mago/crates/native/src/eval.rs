@@ -173,7 +173,7 @@ fn uncompiled(source: &[u8], refused: Unsupported) -> Box<dyn std::error::Error>
         return refused.into();
     }
     let before = source.get(..refused.offset as usize).unwrap_or(source);
-    let line = before.iter().filter(|&&byte| byte == b'\n').count() + 1;
+    let line = before.split(|&byte| byte == b'\n').count();
 
     format!("{} in {} on line {line}", refused.construct, refused.file).into()
 }
