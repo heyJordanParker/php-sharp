@@ -1,13 +1,8 @@
-# A `List` index fails the build unless its bounds are shown
+# A `List` index fails the build unless its bounds are shown, with safe `List` helpers
 
 ## Request
 
-From the 12-19 approval of the six safety features: a `List` read `x[i]` carries `when 0 <= i && i < x.count()`, so each read shows its index is in range or uses `getOrNull(i)`, landing after `when` preconditions with a migration of existing unproven reads.
-
-- `x[i]` on a `List`: an `Expression::ArrayAccess` whose receiver is a PHP# `List` (`TArray::List` with `tuple_names.is_none()`), not a tuple, `Map`, `Set`, or class indexer. Checked in `sharp/mago/crates/analyzer/src/facts.rs` and `sharp/mago/crates/analyzer/src/facts/proof.rs`.
-- `x[i] = v` on a `List`: an index write (or compound assignment / `++` / `--`) enforcing `0 <= i && i < x.count()` before the write, with write-specific help.
-- `getOrNull(i)`: `ListMembers.getOrNull(int index)` in `sharp/composer/library/Sharp/ListMembers.sharp`, named in the read error help.
-- Migration: existing unproven `List` accesses in `sharp/composer/library/Sharp/`, `docs/spec.md`, and tests are updated to prove bounds or call `getOrNull`.
+From the 12-19 safety features and the 01-01 holistic `List` API review: a `List` read `x[i]` and write `x[i] = v` carry `when 0 <= i && i < x.count()`, paired with complete safe `List` helpers (`firstOrNull()`, `lastOrNull()`, `singleOrNull()`, `removeFirstOrNull()`, `removeLastOrNull()`, `take()`, `drop()`, `indexed()`, `minOrNull`/`maxOrNull`/`minByOrNull`/`maxByOrNull`) and matching `when` preconditions on throwing `List` methods (`last`, `removeFirst`, `removeLast`, `removeAt`, `set`, `min`, `max`, `minBy`, `maxBy`). Full helper list and migration examples stand in `examples.md`.
 
 ## Related requests
 
@@ -86,6 +81,7 @@ After:
 - `sharp/mago/crates/analyzer/src/facts/proof.rs`:
   - Add `check_list_index(access, is_write, facts)` checking `0 <= i && i < count(x)` and reporting `IssueCode::UnshownCondition` (skipping tuples where `tuple_names.is_some()`, non-`List`, and non-`int` indices).
   - Resolve class-constant fixed-length `TList::known_count` in `count(...)`.
+- `sharp/composer/library/Sharp/ListMembers.sharp` (plus `IterableMembers.sharp`, `MapMembers.sharp`, `SetMembers.sharp`, `SortedSet.sharp`, `SortedMap.sharp`): add 0-arg `first`/`firstOrNull` default `predicate = null`, `lastOrNull`, `single`/`singleOrNull`, `removeFirstOrNull`/`removeLastOrNull`, `minOrNull`/`maxOrNull`/`minByOrNull`/`maxByOrNull`, clamping `take`/`drop`, `indexed()`, and `when` preconditions on `last`, `removeFirst`, `removeLast`, `removeAt`, `set`, `min`, `max`, `minBy`, `maxBy`.
 - Migrate `docs/spec.md`, `sharp/composer/library/Sharp/`, `sharp/mago/crates/analyzer/tests/sharp.rs`, and `Zend/tests/sharp/` (list in `examples.md`).
 
 ### Answers to the five architecture questions
@@ -264,4 +260,5 @@ none
 
 ## Revisions
 
+- Rev 2: Expanded with holistic `List` API helpers (`firstOrNull()`, `lastOrNull()`, `singleOrNull()`, `removeFirstOrNull()`, `removeLastOrNull()`, `take()`, `drop()`, `indexed()`, `minOrNull`/`maxOrNull`/`minByOrNull`/`maxByOrNull`) and matching `when` preconditions on throwing `List` methods.
 - Rev 1: Initial design enforcing `0 <= i && i < x.count()` on `List` reads and writes via `facts.rs` / `facts/proof.rs`.
