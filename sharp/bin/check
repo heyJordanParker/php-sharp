@@ -11,8 +11,8 @@ export GIT_OPTIONAL_LOCKS=0
 # PLAIN_PHP theirs.
 #
 # With `advisories`, it scans the lockfiles of sharp/mago, ext/sharp and sapi/http against the RustSec database, as
-# `sharp/bin/check advisories` and `sharp/bin/check advisories --base <commit>` explain below: no gate, since no land
-# run reads the database unless it changes a lockfile.
+# `sharp/bin/check advisories [--all | --base <commit>]` explains below: no gate, since no land run reads the database
+# unless it changes a lockfile.
 #
 # With --pre-land-steps, it prints the names of pre-land's steps, each of which sharp/bin/submit wants a note for.
 #
@@ -22,7 +22,7 @@ export GIT_OPTIONAL_LOCKS=0
 #
 usage() {
   echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | sharp-checks | linux | upstream | generated | mago-tests | plain-php | text-order | pre-land]..." >&2
-  echo "       sharp/bin/check advisories [--base <commit>]" >&2
+  echo "       sharp/bin/check advisories [--all | --base <commit>]" >&2
   echo "       sharp/bin/check --release" >&2
   echo "       sharp/bin/check --pre-land-steps" >&2
   echo "       sharp/bin/check ci-cost --landed" >&2
@@ -258,8 +258,8 @@ release() {
 }
 
 # No crate the Cargo.lock of sharp/mago, ext/sharp or sapi/http pins has a RustSec vulnerability, unsound or yanked
-# advisory: cargo deny checks each against the advisory database, by the deny.toml beside it, which allows no advisory by
-# its id. sharp's downloads and self-update ran over rustls 0.23.44, which had five, among them a TLS 1.3 handshake bug
+# advisory: cargo deny checks each against the advisory database, by the deny.toml beside it, which may ignore one until
+# a date, as advisory_config reads it. sharp's downloads and self-update ran over rustls 0.23.44, which had five, among them a TLS 1.3 handshake bug
 # (#786). An unmaintained advisory names no defect and no fixed version, so it prints as a warning and passes. The
 # database is the live one, so what passes today fails when its maintainers publish an advisory: no run of master reads it
 # for a commit that leaves every Cargo.toml, Cargo.lock and deny.toml alone, and a land that changes one fails only on an
@@ -283,6 +283,25 @@ advisory_tool() {
 }
 # One line for each finding in the workspace of folder $2 in tree $1, in the fields severity, code, advisory id, crate,
 # version and title, tab-separated. A tree with no such folder has none.
+# A deny.toml ignores an advisory in one line of its ignore list, as `{ id = "RUSTSEC-…", reason = "until YYYY-MM-DD: …" },`,
+# while that date is to come. The scan reads the config without any other line that names an advisory, and with
+# --all without any, so the daily run lists every advisory.
+advisory_config() {
+  awk -v today="$(date -u +%F)" -v all="$2" -v lock="$3" '
+    /RUSTSEC-/ && !/^[[:space:]]*#/ {
+      match($0, /RUSTSEC-[0-9]+-[0-9]+/)
+      id = substr($0, RSTART, RLENGTH)
+      dated = match($0, /^[[:space:]]*\{ id = "RUSTSEC-[0-9-]+", reason = "until [0-9]{4}-[0-9]{2}-[0-9]{2}: /)
+      until = ""
+      if (match($0, /until [0-9]{4}-[0-9]{2}-[0-9]{2}/)) until = substr($0, RSTART + 6, 10)
+      if (dated && until > today) { if (!all) print; next }
+      print lock "/deny.toml ignores " id " with no date to come, so the scan lists it. Write it as one line: " \
+        "{ id = \"" id "\", reason = \"until YYYY-MM-DD: why\" }," > "/dev/stderr"
+      next
+    }
+    { print }
+  ' "$1"
+}
 advisory_findings() {
   local metadata="$scratch/metadata.json" report="$scratch/deny.json"
   if [[ ! -f $1/$2/Cargo.toml ]]; then
@@ -292,8 +311,10 @@ advisory_findings() {
     echo "cargo metadata of $2 in $1 failed, so its lockfile wasn't scanned." >&2
     return 3
   fi
+  local config="$scratch/deny.toml"
+  advisory_config "$1/$2/deny.toml" "$3" "$2" > "$config" || return 3
   "$advisory_deny" --offline --format json --log-level warn --manifest-path "$1/$2/Cargo.toml" --metadata-path "$metadata" \
-    --config "$1/$2/deny.toml" \
+    --config "$config" \
     check --warn unmaintained advisories 2> "$report" > /dev/null || true
   if ! jq -e 'select(.type == "summary")' "$report" > /dev/null 2>&1; then
     echo "cargo-deny didn't finish scanning $2 in $1, and printed:" >&2
@@ -309,9 +330,10 @@ advisory_lines() {
   awk -F '\t' -v lock="$1" 'NF { printf "%s %s %s %s %s: %s\n", $1, lock, ($3 == "-" ? $2 : $3), $4, $5, $6 }'
 }
 advisories_command() {
-  local base="" commit lock before after introduced found=0
+  local base="" commit lock before after introduced found=0 all=0
   case $# in
     0) ;;
+    1) [[ $1 == --all ]] || usage; all=1 ;;
     2) [[ $1 == --base ]] || usage; base=$2 ;;
     *) usage ;;
   esac
@@ -327,7 +349,7 @@ advisories_command() {
     git -C "$root" worktree add --quiet --detach "$scratch/base" "$commit" || exit 3
   fi
   for lock in "${advisory_locks[@]}"; do
-    after="$(advisory_findings "$root" "$lock")" || exit 3
+    after="$(advisory_findings "$root" "$lock" "$all")" || exit 3
     if [[ -z $base ]]; then
       advisory_lines "$lock" <<< "$after"
       if grep -q '^error' <<< "$after"; then
@@ -335,7 +357,7 @@ advisories_command() {
       fi
       continue
     fi
-    before="$(advisory_findings "$scratch/base" "$lock")" || exit 3
+    before="$(advisory_findings "$scratch/base" "$lock" 0 2> /dev/null)" || exit 3
     introduced="$(awk -F '\t' 'FNR == NR { if ($1 == "error") seen[$2 FS $3 FS $4] = 1; next }
       $1 == "error" && !(($2 FS $3 FS $4) in seen)' <(printf '%s\n' "$before") <(printf '%s\n' "$after"))"
     if [[ -n $introduced ]]; then
@@ -568,31 +590,23 @@ sparse_checkouts_suit_their_mode() {
   done <<< "$listed"
   return "$status"
 }
-# A release run searches for no run: release 49487859348 searched the staging runs for its commit's, and the search
-# missed the run that had completed green 2.5 minutes earlier, so 0.16.55 didn't publish (#2823). Whoever starts a
-# release names the run of master as release.yml's input, and every download of that run's artifacts reads it.
-release_takes_its_run_as_input() {
-  local workflow="$root/.github/workflows/release.yml"
-  if ! awk '/^  workflow_dispatch:/{ in_dispatch = 1; next } in_dispatch && /^      run:/{ found = 1 } /^[a-z]/{ in_dispatch = 0 } END{ exit !found }' "$workflow"; then
-    echo "release.yml's workflow_dispatch has no run input." >&2
-    return 1
-  fi
-  if grep -nE 'gh run list.*--workflow sharp\.yml' "$workflow" > /dev/null; then
-    echo "release.yml searches for its run: $(grep -nE 'gh run list.*--workflow sharp\.yml' "$workflow" | head -1)" >&2
-    return 1
-  fi
-  if grep -nE 'run-id: \$\{\{ steps\.' "$workflow" > /dev/null; then
-    echo "release.yml downloads from a run a step found, not from its run input." >&2
+# VERSION finds the one run of master the release publishes, and every download of a run's artifacts reads that run.
+release_downloads_from_the_run_it_releases() {
+  local other
+  other="$(grep -E '^ +run-id: ' "$root/.github/workflows/release.yml" | grep -vF 'run-id: ${{ needs.VERSION.outputs.run }}' || true)"
+  if [[ -n $other ]]; then
+    echo "release.yml downloads from another run than the one VERSION found: $other" >&2
     return 1
   fi
 }
-# release.yml releases the commit of the run of master it is given, which need not be master's newest: the step that checks
-# that commit out runs in a checkout of master's tip, with a gh that answers from a fixture origin whose master is one
-# commit past the released one and whose production is one before it. It takes that commit and production itself, so a
-# later run finishes a release, and refuses a commit before production, one not on master, a run that failed, and a
-# run of master.
+# release.yml releases the commit of the run of master a trigger names, or else of master's newest passed run: the step
+# that checks that commit out runs in a checkout of master's tip, with a gh that answers from a fixture origin whose
+# master is one commit past the released one and whose production is one before it. It takes that commit and production
+# itself, so a later run finishes a release. It releases nothing, without failing, for a commit before production, or one
+# whose workflows master no longer holds, which GitHub would refuse a token to tag. It fails for a commit not on master,
+# a run that failed and a run of no master.
 release_takes_its_runs_commit() {
-  local folder="$TMPDIR/release-commit" origin seed older held released newest side case run commit branch
+  local folder="$TMPDIR/release-commit" origin seed older held released newest side case run expected commit branch
   mkdir -p "$folder/bin" "$folder/runs"
   origin="$folder/origin.git"
   seed="$folder/seed"
@@ -607,17 +621,16 @@ release_takes_its_runs_commit() {
   git -C "$seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m side
   side="$(git -C "$seed" rev-parse HEAD)"
   git -C "$seed" push -q "$origin" HEAD:refs/heads/side/x
+  git -C "$seed" switch -q --detach "$newest"
   for run in "1 success master $released" "2 success master $held" "3 success master $older" "4 success master $side" \
-    "5 failure master $released" "6 success master $released" "7 success side/th_check $released"; do
+    "5 failure master $released" "7 success side/th_check $released"; do
     read -r run case branch commit <<< "$run"
     printf '{"path":".github/workflows/sharp.yml","event":"push","conclusion":"%s","head_branch":"%s","head_sha":"%s"}\n' \
       "$case" "$branch" "$commit" > "$folder/runs/$run"
-    if [[ $run != 6 ]]; then
-      git -C "$seed" push -q "$origin" "$commit:refs/heads/release/$run"
-    fi
   done
   # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
   printf '%s\n' '#!/usr/bin/env bash' 'set -eu' \
+    'if [[ $1 == run ]]; then echo 1; exit; fi' \
     'case $2 in' \
     '  */actions/runs/*) json=$(cat "$RUNS/${2##*/}") ;;' \
     '  */compare/*) range=${2##*/compare/}; json="{\"behind_by\":$(git -C "$RELEASE_ORIGIN" rev-list --count "${range#*...}..${range%...*}")}" ;;' \
@@ -635,119 +648,66 @@ release_takes_its_runs_commit() {
     echo "release.yml has no step that checks out the commit its run checked." >&2
     return 1
   fi
-  for case in "1 $released" "2 $held" "3 refused" "4 refused" "5 refused" "6 refused" "7 refused"; do
-    read -r run commit <<< "$case"
-    git clone -q --depth 1 --branch master "file://$origin" "$folder/checkout-$run"
-    mkdir -p "$folder/checkout-$run/sharp/bin"
-    cp "$root/sharp/bin/network" "$folder/checkout-$run/sharp/bin/"
-    : > "$folder/output-$run"
-    if (cd "$folder/checkout-$run" && PATH="$folder/bin:$PATH" RUNS="$folder/runs" RELEASE_ORIGIN="$origin" MASTER_RUN="$run" \
-      GITHUB_REPOSITORY=example/repository GITHUB_OUTPUT="$folder/output-$run" __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
-      bash -eo pipefail "$folder/step.sh" > "$folder/step-$run.log" 2>&1); then
-      if [[ $commit == refused || $(< "$folder/output-$run") != "commit=$commit" \
-        || $(git -C "$folder/checkout-$run" rev-parse HEAD) != "$commit" ]]; then
-        echo "release.yml took run $run as $(< "$folder/output-$run"), where it should be $commit." >&2
-        return 1
-      fi
-    elif [[ $commit != refused ]]; then
-      echo "release.yml refused run $run, whose commit it should release, and printed:" >&2
-      tail -n 12 "$folder/step-$run.log" >&2
+  # takes <name> <MASTER_RUN> <expected run and commit, nothing or refused>
+  takes() {
+    local name=$1 given=$2 expected=$3 status=0 took
+    git clone -q --depth 1 --branch master "file://$origin" "$folder/checkout-$name"
+    mkdir -p "$folder/checkout-$name/sharp/bin"
+    cp "$root/sharp/bin/network" "$folder/checkout-$name/sharp/bin/"
+    : > "$folder/output-$name"
+    (cd "$folder/checkout-$name" && PATH="$folder/bin:$PATH" RUNS="$folder/runs" RELEASE_ORIGIN="$origin" MASTER_RUN="$given" \
+      GITHUB_REPOSITORY=example/repository GITHUB_OUTPUT="$folder/output-$name" __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
+      bash -eo pipefail "$folder/step.sh" > "$folder/step-$name.log" 2>&1) || status=$?
+    took="$(paste -sd ' ' "$folder/output-$name")"
+    ((status == 0)) || took=refused
+    if [[ $took != "$expected" ]]; then
+      echo "release.yml took $name as '$took', where it should be '$expected', and printed:" >&2
+      tail -n 12 "$folder/step-$name.log" >&2
+      return 1
+    fi
+  }
+  takes released 1 "run=1 commit=$released"
+  takes newest-passed "" "run=1 commit=$released"
+  takes productions 2 "run=2 commit=$held"
+  takes before-production 3 ""
+  takes off-master 4 refused
+  takes failed 5 refused
+  takes no-master 7 refused
+  git -C "$seed" push -q "$origin" "$newest:refs/heads/master"
+  mkdir -p "$seed/.github/workflows"
+  echo 'name: new' > "$seed/.github/workflows/new.yml"
+  git -C "$seed" add .github
+  git -C "$seed" -c user.name=check -c user.email=check@example.com commit -q -m workflows
+  git -C "$seed" push -q "$origin" HEAD:refs/heads/master
+  takes workflows-moved 1 ""
+}
+# The jobs a job of release.yml needs, as its `needs:` line lists them.
+release_needs() {
+  awk -v job="  $1:" '$0 == job { found = 1; next } found && /^    needs: / { sub(/^    needs: /, ""); gsub(/[][,]/, " "); print " " $0 " "; exit }' \
+    "$root/.github/workflows/release.yml"
+}
+# Continuous Delivery: a run of master, a day and a person start a release. Nothing builds while a lockfile holds an
+# advisory, and nothing is public before VERIFY_DRAFT and BOOT passed, with no person's approval in between.
+release_publishes_a_verified_draft_of_clean_lockfiles() {
+  local workflow="$root/.github/workflows/release.yml" trigger job
+  for trigger in workflow_run schedule workflow_dispatch; do
+    if ! grep -q "^  $trigger:" "$workflow"; then
+      echo "release.yml has no $trigger trigger." >&2
       return 1
     fi
   done
-  if ! grep -qF 'sharp/bin/release 6' "$folder/step-6.log"; then
-    echo "release.yml refused run 6, which has no release branch, without naming the command to run:" >&2
-    tail -n 12 "$folder/step-6.log" >&2
+  if [[ $(release_needs crate_metadata) != *" ADVISORIES "* ]]; then
+    echo "release.yml's build starts before ADVISORIES passed, since crate_metadata doesn't need it." >&2
     return 1
   fi
-}
-# sharp/bin/release on a fixture origin, with a gh that records the workflow it starts: a passed run of master gets its
-# release branch and one start, also the second time, and a failed run, a run of master or a commit off master gets neither.
-release_starts_on_a_branch_at_its_commit() {
-  local folder="$TMPDIR/release-start" origin seed released side case run commit conclusion branch
-  mkdir -p "$folder/bin" "$folder/runs"
-  origin="$folder/origin.git"
-  seed="$folder/seed"
-  git init -q --bare "$origin"
-  git init -q "$seed"
-  git -C "$seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m released
-  released="$(git -C "$seed" rev-parse HEAD)"
-  git -C "$seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m side
-  side="$(git -C "$seed" rev-parse HEAD)"
-  git -C "$seed" push -q "$origin" "$released:refs/heads/master" "$side:refs/heads/side/x"
-  for case in "1 success master $released" "2 failure master $released" "3 success master $side" \
-    "4 success side/th_check $released"; do
-    read -r run conclusion branch commit <<< "$case"
-    printf '{"path":".github/workflows/sharp.yml","event":"push","conclusion":"%s","head_branch":"%s","head_sha":"%s"}\n' \
-      "$conclusion" "$branch" "$commit" > "$folder/runs/$run"
-  done
-  # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
-  printf '%s\n' '#!/usr/bin/env bash' 'set -eu' \
-    'if [[ $1 == api ]]; then jq -r "$4" < "$RUNS/${2##*/}"; else echo "$*" >> "$STARTS"; fi' > "$folder/bin/gh"
-  chmod +x "$folder/bin/gh"
-  git clone -q "$origin" "$folder/checkout"
-  mkdir -p "$folder/checkout/sharp/bin"
-  cp "$root/sharp/bin/network" "$root/sharp/bin/release" "$folder/checkout/sharp/bin/"
-  # board-check lacks a finished thread for the commit bin/unfinished names.
-  # shellcheck disable=SC2016 # The program is the stand-in's own, whose variables the shell must not expand.
-  printf '%s\n' '#!/usr/bin/env bash' '[[ $1 == release ]] && ! grep -qx "$2" "$(dirname "$0")/unfinished" 2> /dev/null' \
-    > "$folder/bin/board-check"
-  chmod +x "$folder/bin/board-check"
-  : > "$folder/starts"
-  echo "$released" > "$folder/bin/unfinished"
-  if PATH="$folder/bin:$PATH" RUNS="$folder/runs" STARTS="$folder/starts" __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
-    "$folder/checkout/sharp/bin/release" 1 > "$folder/release-unfinished.log" 2>&1 ||
-    [[ -s $folder/starts || -n $(git -C "$origin" for-each-ref refs/heads/release) ]]; then
-    echo "sharp/bin/release went on with a release board-check refused, and printed:" >&2
-    tail -n 12 "$folder/release-unfinished.log" >&2
-    return 1
-  fi
-  : > "$folder/bin/unfinished"
-  for run in 1 1 2 3 4; do
-    if PATH="$folder/bin:$PATH" RUNS="$folder/runs" STARTS="$folder/starts" __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
-      "$folder/checkout/sharp/bin/release" "$run" > "$folder/release-$run.log" 2>&1; then
-      case=started
-    else
-      case=refused
-    fi
-    if [[ $run == 1 && $case == refused || $run != 1 && $case == started ]]; then
-      echo "sharp/bin/release $run was $case, and printed:" >&2
-      tail -n 12 "$folder/release-$run.log" >&2
+  for job in VERIFY_DRAFT BOOT; do
+    if [[ $(release_needs PUBLISH) != *" $job "* ]]; then
+      echo "release.yml's PUBLISH doesn't need $job." >&2
       return 1
     fi
   done
-  if [[ $(git -C "$origin" for-each-ref --format='%(refname) %(objectname)' refs/heads/release) \
-    != "refs/heads/release/1 $released" ]]; then
-    echo "sharp/bin/release left these release branches, not release/1 alone at $released:" >&2
-    git -C "$origin" for-each-ref refs/heads/release >&2
-    return 1
-  fi
-  if [[ $(< "$folder/starts") != $'workflow run release.yml --ref master -f run=1\nworkflow run release.yml --ref master -f run=1' ]]; then
-    echo "sharp/bin/release should have started run 1 twice, and nothing else, and started:" >&2
-    cat "$folder/starts" >&2
-    return 1
-  fi
-}
-# PUBLISH deletes the release's branch once the release is public and production holds its commit.
-publish_deletes_the_release_branch() {
-  local folder="$TMPDIR/release-branch"
-  mkdir -p "$folder/bin" "$folder/checkout/sharp/bin"
-  cp "$root/sharp/bin/network" "$folder/checkout/sharp/bin/"
-  # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
-  printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >> "$CALLS"' > "$folder/bin/gh"
-  chmod +x "$folder/bin/gh"
-  awk '
-    /^      - name: Delete the release.s branch$/ { found = 1; next }
-    found && /^        run: / { sub(/^        run: /, ""); print; exit }
-  ' "$root/.github/workflows/release.yml" > "$folder/step.sh"
-  if [[ ! -s $folder/step.sh ]]; then
-    echo "release.yml has no step that deletes the release's branch." >&2
-    return 1
-  fi
-  (cd "$folder/checkout" && PATH="$folder/bin:$PATH" CALLS="$folder/calls" MASTER_RUN=7 GITHUB_REPOSITORY=example/repository \
-    bash -eo pipefail "$folder/step.sh")
-  if [[ $(< "$folder/calls") != 'api -X DELETE repos/example/repository/git/refs/heads/release/7' ]]; then
-    echo "release.yml's step that deletes the release's branch called gh with: $(< "$folder/calls")" >&2
+  if grep -nE '^ +environment:' "$workflow"; then
+    echo "release.yml waits for a person's approval in the environment above." >&2
     return 1
   fi
 }
@@ -2115,10 +2075,9 @@ gate_workflows() {
   step syntax_frontend
   step lint_workflows
   step sparse_checkouts_suit_their_mode
-  step release_takes_its_run_as_input
+  step release_downloads_from_the_run_it_releases
   step release_takes_its_runs_commit
-  step release_starts_on_a_branch_at_its_commit
-  step publish_deletes_the_release_branch
+  step release_publishes_a_verified_draft_of_clean_lockfiles
   step release_failure_deletes_only_its_own_draft
   step publish_moves_production_without_its_history
   step workflow_steps_run_scripts_from_the_root
@@ -2407,7 +2366,7 @@ submit_pushes_one_commit_on_master() {
   fi
 }
 # A push master refused, because another builder's push came first, ends the submit with the branch where it was, and
-# names the rebase that the new master needs, which is submitted once it passed pre-land.
+# submitting again lands it, with no rebase and no new pre-land, since the other push changed none of its files.
 submit_that_lost_the_push_leaves_the_branch() {
   local folder="$TMPDIR/submit-lost" printed git head
   git=$(command -v git)
@@ -2432,15 +2391,12 @@ submit_that_lost_the_push_leaves_the_branch() {
     echo "sharp/bin/submit left the tree off its branch after a refused push: $printed" >&2
     return 1
   fi
-  if [[ $printed != *"git rebase --force-rebase --no-keep-empty origin/master"* ]]; then
-    echo "sharp/bin/submit ended a refused push without saying how to rebase: $printed" >&2
+  if [[ $printed != *"Run sharp/bin/submit again"* ]]; then
+    echo "sharp/bin/submit ended a refused push without saying to submit again: $printed" >&2
     return 1
   fi
-  git -C "$folder/tree" fetch -q origin master
-  git -C "$folder/tree" rebase -q --force-rebase --no-keep-empty origin/master
-  note_passed "$folder" mine
   if ! printed="$(submit_in "$folder" mine "chore: one")"; then
-    echo "sharp/bin/submit refused the rebased branch: $printed" >&2
+    echo "sharp/bin/submit refused the branch after another builder's push of another file: $printed" >&2
     return 1
   fi
 }
@@ -2535,18 +2491,19 @@ not_pushed() {
 # sharp.yml's CHANGES stops at 2 minutes, long before it could build an image ghcr.io lacks, so sharp/bin/submit refuses
 # such a commit, holding no turn, and names the command that publishes its images.
 submit_refuses_an_unpublished_image() {
-  local folder="$TMPDIR/land-image" printed commit
+  local folder="$TMPDIR/land-image" printed command
   submit_fixture "$folder"
   fixture_commit "$folder" one -m "chore: one"
   note_passed "$folder" imaged
-  commit="$(git -C "$folder/tree" rev-parse --short=12 HEAD)"
   echo php-sharp-linux-test > "$folder/bin/unpublished"
   if printed="$(submit_in "$folder" imaged "chore: one")"; then
     echo "sharp/bin/submit landed a commit whose test image ghcr.io lacks, and printed: $printed" >&2
     return 1
   fi
   not_pushed "$folder" imaged
-  if [[ $printed != *"lacks php-sharp-linux-test:"*"git push origin HEAD:refs/heads/image/$commit && gh workflow run base-images.yml --ref image/$commit"* ]]; then
+  command='git push origin ([0-9a-f]{12}):refs/heads/image/([0-9a-f]{12}) && gh workflow run base-images.yml --ref image/([0-9a-f]{12})'
+  if [[ ! $printed =~ $command || $printed != *"lacks php-sharp-linux-test:"* ||
+    $(git -C "$folder/tree" show "${BASH_REMATCH[1]}:one") != one ]]; then
     echo "sharp/bin/submit refused a missing image without naming the command that publishes it: $printed" >&2
     return 1
   fi
@@ -2643,27 +2600,48 @@ submit_reads_its_own_threads_note() {
     fi
   done
 }
-# sharp/bin/submit puts a branch on master's tip, also while that tip's run is red, and refuses, before it pushes, a
-# branch whose checked tree is not the one master's tip would hold with it, or that conflicts with the tip.
+# sharp/bin/submit puts a branch on master's tip, also while that tip's run is red, and also a branch master moved past
+# in files the branch leaves alone. It refuses, before it pushes, a branch that changes a file master's newer commits
+# changed, or that conflicts with the tip.
 submit_takes_a_branch_only_on_a_master_it_checked() {
   local folder="$TMPDIR/submit-behind" printed
   submit_fixture "$folder"
+  printf '%s\n' one two three four five six seven > "$folder/tree/shared"
+  git -C "$folder/tree" add shared
+  git -C "$folder/tree" commit -q -m "chore: a shared file"
+  git -C "$folder/tree" push -q origin HEAD:refs/heads/master
   git clone -q --branch master "$folder/origin.git" "$folder/other"
+  sed -i.bak 's/^one$/theirs/' "$folder/other/shared" && rm "$folder/other/shared.bak"
   echo theirs > "$folder/other/theirs"
-  fixture_git "$folder/other" add theirs
+  fixture_git "$folder/other" add shared theirs
   fixture_git "$folder/other" commit -q -m "chore: theirs"
   fixture_git "$folder/other" push -q origin master
-  git -C "$folder/tree" commit -q --allow-empty -m "chore: two"
+  git -C "$folder/tree" switch -q -c same
+  sed -i.bak 's/^seven$/mine/' "$folder/tree/shared" && rm "$folder/tree/shared.bak"
+  git -C "$folder/tree" commit -q -am "chore: two"
   note_passed "$folder" behind
   if printed="$(submit_in "$folder" behind "chore: two")"; then
-    echo "sharp/bin/submit took a branch that lacks master's newest commit, whose checks ran without it: $printed" >&2
+    echo "sharp/bin/submit took a branch that changes a file master changed since, whose checks ran without that change: $printed" >&2
     return 1
   fi
   not_pushed "$folder" behind
-  if [[ $printed != *"sharp/bin/check pre-land"*"git rebase --force-rebase --no-keep-empty origin/master"* ]]; then
-    echo "sharp/bin/submit refused a branch behind master without saying how to rebase it: $printed" >&2
+  if [[ $printed != *"shared"*"sharp/bin/check pre-land"*"git rebase --force-rebase --no-keep-empty origin/master"* ]]; then
+    echo "sharp/bin/submit refused a branch behind master without naming the file and how to rebase: $printed" >&2
     return 1
   fi
+  git -C "$folder/tree" switch -q -C apart origin/master^
+  fixture_commit "$folder" apart -m "chore: apart"
+  note_passed "$folder" behind
+  if ! printed="$(submit_in "$folder" behind "chore: apart")"; then
+    echo "sharp/bin/submit refused a branch whose files master's newer commit leaves alone: $printed" >&2
+    return 1
+  fi
+  git -C "$folder/tree" fetch -q origin master
+  if [[ $(git -C "$folder/tree" show origin/master:theirs) != theirs || $(git -C "$folder/tree" show origin/master:apart) != apart ]]; then
+    echo "sharp/bin/submit's commit doesn't hold both master's file and the branch's." >&2
+    return 1
+  fi
+  git -C "$folder/other" pull -q origin master
   echo red > "$folder/other/red"
   fixture_git "$folder/other" add red
   fixture_git "$folder/other" commit -q -m "chore: a tip with no passed run"
@@ -2875,7 +2853,8 @@ pre_land_formats_with_the_branch_formatter_once_it_differs() {
 # sharp/bin/check advisories prints the advisories of each lockfile's workspace and fails on one, and with --base <commit> it
 # fails only on an advisory the commit lacks, so an advisory published after a branch started fails no land that leaves
 # the lockfiles alone. It exits 3 when cargo-deny doesn't finish, which a daily run tells from a vulnerable crate. The
-# fixture's cargo-deny prints the findings file beside the deny.toml it is given, and its rustup an empty cargo metadata.
+# fixture's cargo-deny prints the findings file beside the manifest it is given, without the advisories its config
+# ignores, and its rustup an empty cargo metadata.
 advisories_fail_only_on_what_a_commit_adds() {
   local folder="$TMPDIR/advisories" tree lock status printed
   local flawed='{"type":"diagnostic","fields":{"severity":"error","code":"vulnerability","message":"flaw","advisory":{"id":"RUSTSEC-0000-0001","title":"A flaw"},"graphs":[{"Krate":{"name":"flawed","version":"1.0.0"}}]}}'
@@ -2885,7 +2864,7 @@ advisories_fail_only_on_what_a_commit_adds() {
   tree="$folder/tree"
   mkdir -p "$folder/bin" "$tree/sharp"
   cp -R "$root/sharp/bin" "$tree/sharp/"
-  printf '#!/bin/sh\nfor arg; do [ "$arg" = fetch ] && exit 0; [ "$config" = next ] && config=$arg; [ "$arg" = --config ] && config=next; done\ncat "$(dirname "$config")/findings" >&2\n' > "$folder/bin/cargo-deny"
+  printf '#!/usr/bin/env bash\nfor arg; do [ "$arg" = fetch ] && exit 0; [ "$last" = --config ] && config=$arg; [ "$last" = --manifest-path ] && manifest=$arg; last=$arg; done\ngrep -vFf <(grep -o "RUSTSEC-[0-9-]*" "$config") "$(dirname "$manifest")/findings" >&2\n' > "$folder/bin/cargo-deny"
   printf '#!/bin/sh\necho "{}"\n' > "$folder/bin/rustup"
   chmod +x "$folder/bin/cargo-deny" "$folder/bin/rustup"
   for lock in sharp/mago ext/sharp sapi/http; do
@@ -2924,6 +2903,30 @@ advisories_fail_only_on_what_a_commit_adds() {
     echo "sharp/bin/check advisories --base exited $status for a commit that leaves the lockfiles alone, and printed: $printed" >&2
     return 1
   fi
+  # ignored <reason>: sharp/mago's deny.toml ignores its one advisory for that reason.
+  ignored() {
+    printf '[advisories]\nignore = [\n    { id = "RUSTSEC-0000-0001", reason = "%s" },\n]\n' "$1" > "$tree/sharp/mago/deny.toml"
+  }
+  printf '%s\n' "$summary" > "$tree/ext/sharp/findings"
+  ignored "until 2999-01-01: nothing calls it"
+  advisories_run
+  if [[ $status != 0 ]]; then
+    echo "sharp/bin/check advisories exited $status for an advisory ignored until 2999, and printed: $printed" >&2
+    return 1
+  fi
+  advisories_run --all
+  if [[ $status != 1 || $printed != *RUSTSEC-0000-0001* ]]; then
+    echo "sharp/bin/check advisories --all exited $status for an ignored advisory, and printed: $printed" >&2
+    return 1
+  fi
+  for reason in "until 2000-01-01: nothing calls it" "nothing calls it"; do
+    ignored "$reason"
+    advisories_run
+    if [[ $status != 1 || $printed != *RUSTSEC-0000-0001* || $printed != *"sharp/mago/deny.toml ignores RUSTSEC-0000-0001 with no date to come"* ]]; then
+      echo "sharp/bin/check advisories exited $status for an ignore whose reason is '$reason', and printed: $printed" >&2
+      return 1
+    fi
+  done
   printf 'not json\n' > "$tree/sapi/http/findings"
   advisories_run
   if [[ $status != 3 ]]; then

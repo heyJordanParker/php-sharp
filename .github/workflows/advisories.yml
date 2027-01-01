@@ -2,7 +2,7 @@ name: Advisories
 
 # Scans the lockfiles of sharp/mago, ext/sharp and sapi/http against the RustSec database every day, on master, since a
 # run of master reads the database only when it changes a manifest, a lockfile or a deny.toml, and release.yml reads it for
-# each release. An advisory published after a land passed is found here, in one issue for each, where it fails no land
+# each release. It lists every advisory, the ones a deny.toml ignores for a release among them. An advisory published after a land passed is found here, in one issue for each, where it fails no land
 # that doesn't add it. sharp/bin/check advisories exits 1 with an advisory found and 3 when it couldn't scan, so a run that
 # couldn't reach the database or run cargo-deny says that, and opens no issue for a crate.
 on:
@@ -77,7 +77,7 @@ jobs:
         id: scan
         run: |
           status=0
-          sharp/bin/check advisories > "$RUNNER_TEMP/advisories.txt" || status=$?
+          sharp/bin/check advisories --all > "$RUNNER_TEMP/advisories.txt" || status=$?
           cat "$RUNNER_TEMP/advisories.txt"
           echo "status=$status" >> "$GITHUB_OUTPUT"
       # One issue for each advisory, which a later run of the same advisory updates, so the list of open issues is the
