@@ -2333,6 +2333,13 @@ pub(crate) fn resolve_method_value(
         (context.codebase.class_key(class_name), method.get_method_name()),
         false,
     );
+    // A read the lowering takes as the method's value has its method recorded already.
+    if artifacts.get_callees(&read_span).next().is_none() {
+        artifacts.record_call_target(
+            read_span.subspan(read_span.length() - method_name.len() as u32, read_span.length()),
+            CallTarget::Member { class: context.codebase.class_key(class_name), member: method.get_method_name() },
+        );
+    }
 
     let codebase = context.codebase;
     let declaring_class = codebase.get_class_like(class_name)?;

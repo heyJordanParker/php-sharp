@@ -432,3 +432,28 @@ fn a_namespaces_move_leaves_a_test_of_that_namespace_in_the_test_folder() {
     let tested = read(root, "tests/Shop/OrderTest.sharp");
     assert!(tested.starts_with("namespace App.Sales;"), "{tested}");
 }
+
+#[test]
+fn a_method_read_as_a_value_is_a_use_that_takes_the_new_name() {
+    let project = shop();
+    let root = project.path();
+    let till = "namespace App.Shop;\n\npublic class Till\n{\n    public Function<string(string)> by(Order order) => \
+                order.total;\n\n    public Function<int(int)> twice() => Till.double;\n\n    \
+                private static int double(int cents) => cents * 2;\n}\n";
+    write(root, "app/Shop/Till.sharp", till);
+
+    let shown = sharp(root, &["show", "Till.double"]);
+    let output = sharp(root, &["rename", "Order.total", "grandTotal"]);
+
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("1 use\n"), "{}", printed(&shown));
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Renamed App.Shop.Order.total to grandTotal: 2 uses in 2 files.\n"
+    );
+    assert!(
+        read(root, "app/Shop/Till.sharp").contains("=> order.grandTotal;"),
+        "{}",
+        read(root, "app/Shop/Till.sharp")
+    );
+}
