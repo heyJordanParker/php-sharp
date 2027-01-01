@@ -83,14 +83,14 @@ const resolved = (path) => {
   const [name, source] = fits.sort(([one], [two]) => two.length - one.length)[0]
   const rest = path.split('.').slice(name.split('.').length)
   const own = source.startsWith('app/')
-  if (own) return { source, module: join(input.project, source), own, name: rest[0], short: path.split('.').at(-1) }
+  if (own) return { source, module: join(input.project, source), own, name: rest[0], member: rest[1], short: path.split('.').at(-1) }
   // A part of a package, as `date-fns/locale`, is one of its exports.
   const exports = Object.keys(manifest(source)?.exports ?? {}).filter((one) => one.startsWith('./')).map((one) => one.slice(2))
   for (let count = rest.length; count > 0; count--) {
     const part = same(exports, rest.slice(0, count).join('/'))
-    if (part) return { source, module: `${source}/${part}`, name: rest[count], short: path.split('.').at(-1) }
+    if (part) return { source, module: `${source}/${part}`, name: rest[count], member: rest[count + 1], short: path.split('.').at(-1) }
   }
-  return { source, module: source, name: rest[0], short: path.split('.').at(-1) }
+  return { source, module: source, name: rest[0], member: rest[1], short: path.split('.').at(-1) }
 }
 
 const tags = (input.tags ?? []).map((tag) => ({ ...tag, from: resolved(tag.import) }))
@@ -155,19 +155,33 @@ const declare = async () => {
   const roots = (asked) => [...asked.keys()].map((name) => join(work, name))
   const first = ts.createProgram(roots(files), options, made(files))
   const known = first.getTypeChecker()
-  const exportsOf = new Map()
+  const exportsOf = new Map(), symbolOf = new Map()
+  // The components an export holds, as `Tabs` holds `Tabs.Root`.
+  const membersOf = (from, name) => {
+    const found = known.getExportsOfModule(symbolOf.get(from.module)).find((one) => one.name === name)
+    const whole = found.flags & ts.SymbolFlags.Alias ? known.getAliasedSymbol(found) : found
+    return (whole.flags & ts.SymbolFlags.Module ? known.getExportsOfModule(whole) : known.getPropertiesOfType(known.getTypeOfSymbolAtLocation(whole, asking))).map((one) => one.name)
+  }
   const asking = first.getSourceFile(join(work, 'modules.ts'))
   for (const [at, from] of modules.entries()) {
     const statement = asking.statements[at]
     const symbol = known.getSymbolAtLocation(statement.moduleSpecifier)
     exportsOf.set(from.module, symbol ? known.getExportsOfModule(symbol).map((one) => one.name) : undefined)
+    symbolOf.set(from.module, symbol)
   }
   // A module TypeScript can't read, as a `.svelte` file, gives its component as its default.
   const exportOf = ({ from, file, at }) => {
     const exports = exportsOf.get(from.module)
-    if (!exports?.length) return from.name ?? 'default'
-    const wanted = from.name ?? (same(exports, from.short) ?? 'default')
-    if (exports.includes(wanted)) return wanted
+    if (!exports?.length) return [from.name ?? 'default', from.member].filter(Boolean).join('.')
+    const named = from.name ?? (same(exports, from.short) ?? 'default')
+    const wanted = exports.includes(named) ? named : same(exports, named)
+    if (wanted && !from.member) return wanted
+    if (wanted) {
+      const members = membersOf(from, wanted), member = members.includes(from.member) ? from.member : same(members, from.member)
+      if (member) return `${wanted}.${member}`
+      wrong(file, at, `\`${wanted}\` of \`${from.source}\` has no \`${from.member}\`.${closest(from.member, members)}`)
+      return
+    }
     wrong(file, at, `\`${from.own ? from.source : from.module}\` has no \`${from.name ?? from.short}\`.${closest(from.name ?? from.short, exports)}`)
   }
   for (const tag of tags) tag.exported = exportOf(tag)
@@ -180,11 +194,13 @@ const declare = async () => {
     if (!jsx) continue
     const text = [`/** @jsxImportSource ${framework} */`, 'declare const given: any;']
     own.forEach((tag, at) => {
-      text.push(`import { ${tag.exported} as C${at} } from ${module(tag.from)};`)
+      const [name, member] = tag.exported.split('.')
+      text.push(`import { ${name} as C${at} } from ${module(tag.from)};`)
+      const C = member ? `C${at}.${member}` : `C${at}`
       const written = tag.given.filter(([name]) => name !== 'children').map(([name, kind, value]) =>
         kind === 'text' ? `${name}=${JSON.stringify(value).includes('\\') ? '{given}' : JSON.stringify(value)}` : kind === 'flag' ? name : `${name}={given}`)
       const children = tag.given.some(([name]) => name === 'children')
-      text.push(`export const t${at} = <C${at} ${written.join(' ')}${children ? `>{given}</C${at}>` : ' />'};`)
+      text.push(`export const t${at} = <${C} ${written.join(' ')}${children ? `>{given}</${C}>` : ' />'};`)
     })
     asked.set(`${framework.replaceAll('/', '_')}.tsx`, text.join('\n'))
   }
@@ -468,7 +484,10 @@ const bundle = async () => {
     const group = groups.get(shown) ?? { name: `shown-${groups.size}`, views, by: new Set(), lines: [] }
     groups.set(shown, group)
     group.by.add(by)
-    group.lines.push(`export { ${exported} as c${at} } from ${text(module)};`)
+    const [name, member] = exported.split('.')
+    group.lines.push(member
+      ? `import { ${name} as i${at} } from ${text(module)}; export const c${at} = i${at}.${member};`
+      : `export { ${name} as c${at} } from ${text(module)};`)
     return `  ${text(key)}: { by: ${text(by)}, load: () => import(${text(`sharp:${group.name}`)}).then((made) => made.c${at}) },`
   })
   for (const { name, lines } of groups.values()) virtual(name, lines.join('\n'))
@@ -482,7 +501,7 @@ const bundle = async () => {
     `import { ${members.map((name) => `${name} as m${at}_${name}`).join(', ')} } from ${text(module)};`)
   const held = Object.entries(modules).map(([module, members], at) => `  ${text(module)}: { ${members.map((name) => `${name}: m${at}_${name}`).join(', ')} },`)
   const style = join(input.project, 'app/Web.css')
-  const any = lazy.length || held.length
+  const any = lazy.length || held.length || input.reaches
   virtual('app', `${existsSync(style) ? `import ${text(style)};\n` : ''}import { open } from ${text(join(input.runtime, 'page.js'))};
 ${any ? `import { packages } from ${text(join(input.runtime, 'packages.js'))};\n` : ''}${imports.join('\n')}
 open(${any ? `{ packages: packages({

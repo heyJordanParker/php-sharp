@@ -358,9 +358,16 @@ impl Parser<'_> {
         index
     }
 
+    /// The end of the tag's name that starts at `index`. A component can be a member of an import, as `Tabs.Root`.
     fn name_end_with_dashes(&self, mut index: usize) -> usize {
+        let component = self.source.get(index).is_some_and(u8::is_ascii_uppercase);
+        let member = |index: usize| {
+            component
+                && self.source[index] == b'.'
+                && self.source.get(index + 1).is_some_and(|byte| byte.is_ascii_alphabetic())
+        };
         if self.source.get(index).is_some_and(u8::is_ascii_alphabetic) {
-            while self.source.get(index).is_some_and(|byte| is_name_part(*byte) || *byte == b'-') {
+            while self.source.get(index).is_some_and(|byte| is_name_part(*byte) || *byte == b'-' || member(index)) {
                 index += 1;
             }
         }

@@ -122,7 +122,7 @@ export const packages = (app) => (page) => {
       case MAKE: return new target(...given)
       case SET: target[name] = given[0]; return
       case PACKAGE: {
-        if (!(name in app.modules)) throw new Error(`The page's packages hold no ${name}.`)
+        if (!(name in (app.modules ?? {}))) throw new Error(`The page's packages hold no ${name}.`)
         return app.modules[name]
       }
       case GLOBAL: return globalThis[name]
@@ -303,7 +303,13 @@ export const packages = (app) => (page) => {
     return tag
   }
 
+  // The elements the page gives to a function of its own, each once it stands in the page.
+  const attached = []
   const flush = () => {
+    if (attached.length) {
+      const given = attached.splice(0)
+      queueMicrotask(() => { for (const [element, number] of given) called(number, [element]) })
+    }
     for (let again = true; again && changed.size;) {
       again = false
       const roots = new Set()
@@ -367,6 +373,7 @@ export const packages = (app) => (page) => {
       },
       hear(at, name, length, number) {
         const { tag } = nodes[at]
+        if (!tag) { attached.push([nodes[at], number]); return }
         const held = new Map()
         tag.props[text(name, length)] = (...given) => tag.gone ? undefined : shown(number, held, tag, given)
         changed.add(tag)

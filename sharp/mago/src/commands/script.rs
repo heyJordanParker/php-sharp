@@ -168,6 +168,9 @@ fn told(database: &Database<'_>, error: &Value) -> String {
     format!("{name}:{}: {message}", line.unwrap_or(1))
 }
 
+/// How a module names what it imports of packages.js: each name after its length.
+const REACHES: [&[u8]; 2] = [b"\x05sharp\x05reach", b"\x05sharp\x04hear"];
+
 /// What [`pack`] packs beside the pages' modules.
 pub struct Packed<'build> {
     /// What the app uses of JavaScript, as [`declare`] found it.
@@ -203,14 +206,28 @@ pub fn pack(workspace: &Path, out: &Path, pages: &Pages, asked: &Packed<'_>) -> 
             parts[*page].push(name.clone());
         }
     }
+    // A page that reads or calls a value of JavaScript's takes what does that, whether or not the app lists a package.
+    let reaches = std::iter::once(&pages.program)
+        .chain(pages.parts.iter().map(|part| &part.module))
+        .any(|module| REACHES.iter().any(|import| module.windows(import.len()).any(|word| word == *import)));
     let mut links: BTreeMap<&str, String> = BTreeMap::new();
     if npm_of(workspace)?.dependencies.is_empty() {
-        keep("app", "js", format!("{}\nopen()\n", bare(PAGE)).as_bytes())?;
+        let opens = if reaches {
+            let packages = bare(PACKAGES).replacen("export const", "const", 1);
+
+            format!(
+                "const packages = (() => {{\n{packages}\nreturn packages\n}})()\nopen({{ packages: packages({{}}) }})\n"
+            )
+        } else {
+            "open()\n".to_owned()
+        };
+        keep("app", "js", format!("{}\n{opens}", bare(PAGE)).as_bytes())?;
         if let Ok(style) = std::fs::read(workspace.join(STYLE)) {
             keep("app", "css", &style)?;
         }
     } else {
-        let input = json!({ "found": asked.found.unwrap_or(&json!({})), "out": out, "pages": asked.shown });
+        let input =
+            json!({ "found": asked.found.unwrap_or(&json!({})), "out": out, "pages": asked.shown, "reaches": reaches });
         let bundled = ask(workspace, "bundle", input)?;
         files.extend(bundled["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
         for page in asked.pages {

@@ -189,7 +189,11 @@ fn members_of(source: &[u8], name: &[u8]) -> Vec<(String, usize)> {
     let part = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
     let whole = [name, b"."].concat();
     let places = source.windows(whole.len()).enumerate().filter(|(at, word)| {
-        *word == whole && !at.checked_sub(1).is_some_and(|before| part(source[before]) || source[before] == b'.')
+        // A tag's name is no call.
+        *word == whole
+            && !source[..*at].ends_with(b"<")
+            && !source[..*at].ends_with(b"</")
+            && !at.checked_sub(1).is_some_and(|before| part(source[before]) || source[before] == b'.')
     });
 
     places

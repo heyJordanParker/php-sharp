@@ -27,6 +27,9 @@ use crate::script::Tag;
 
 const IMPORTS: &str = "import Sharp.Encoding.Json;\nimport Sharp.Net.Url;\nimport Sharp.Text.Component;\nimport Sharp.Text.Html;\nimport Sharp.Text.View;\nimport Sharp.Web.Drawing;\n";
 
+/// What a view that gives an element to JavaScript imports too.
+const ATTACHES: [&str; 2] = ["Sharp.Web.JsValue", "Sharp.Web.Packages"];
+
 /// What the children of a component of JavaScript's stand in, which white space beside a line's end is no part of.
 const TAG: &[u8] = b"sharp-tag";
 
@@ -102,6 +105,12 @@ enum Step<'nodes> {
     },
     Listen {
         event: String,
+        value: Range,
+        cell: usize,
+        node: usize,
+    },
+    /// `@attach`: gives the element to a function once it stands in the page.
+    Attach {
         value: Range,
         cell: usize,
         node: usize,
@@ -233,9 +242,10 @@ pub fn is_drawn(source: &[u8]) -> bool {
 #[must_use]
 pub fn shown_components(source: &[u8]) -> Vec<Vec<u8>> {
     let named = |before: &'static [u8]| {
-        let places = source.windows(before.len() + 1).enumerate().filter(move |(_, word)| {
-            word.starts_with(before) && word.last().is_some_and(u8::is_ascii_uppercase)
-        });
+        let places = source
+            .windows(before.len() + 1)
+            .enumerate()
+            .filter(move |(_, word)| word.starts_with(before) && word.last().is_some_and(u8::is_ascii_uppercase));
 
         places.map(move |(at, _)| {
             source[at + before.len()..].iter().copied().take_while(|&byte| super::is_name_part(byte)).collect()
@@ -279,6 +289,16 @@ impl Emitter<'_> {
         self.scaffold(0, IMPORTS);
         let only_tags = self.only_tags();
         self.imports(nodes, &only_tags);
+        if self.source.windows(8).any(|word| word == b"@attach=") {
+            for name in ATTACHES {
+                let held = nodes.iter().any(|node| {
+                    matches!(node, Node::Import((start, end)) if self.source[*start..*end].trim_ascii() == name.as_bytes())
+                });
+                if !held {
+                    self.scaffold(0, &format!("import {name};\n"));
+                }
+            }
+        }
         let imported = self.text.len();
         self.scaffold(0, &format!("\n[View]\npublic final class {class_name} : Component\n{{\n"));
         for (at, message) in problems {
@@ -532,9 +552,10 @@ impl Emitter<'_> {
 
     fn collect_element<'nodes>(&self, element: &'nodes Element, block: &mut Block<'nodes>, boxed: bool) {
         let name = String::from_utf8_lossy(&self.source[element.name.0..element.name.1]).into_owned();
-        if let Some(import) = self.scripts.iter().find(|import| script::short(import) == name) {
+        let (holder, member) = name.split_once('.').map_or((&*name, ""), |(holder, _)| (holder, &name[holder.len()..]));
+        if let Some(import) = self.scripts.iter().find(|import| script::short(import) == holder) {
             let (cell, node) = block.place();
-            block.steps.push(Step::Script { element, import: import.clone(), cell, node });
+            block.steps.push(Step::Script { element, import: format!("{import}{member}"), cell, node });
             return;
         }
         if name.starts_with(|first: char| first.is_ascii_uppercase()) {
@@ -612,6 +633,16 @@ impl Emitter<'_> {
             let cell = block.cell();
             block.cells += 1;
             block.steps.push(Step::Bind { value, checked, cell, node });
+            return;
+        }
+        if name == "@attach" {
+            let Value::Expression(value) = attribute.value else {
+                return problem(
+                    "`@attach` takes the function the element is given to, as `@attach=@this.draw`.".into(),
+                );
+            };
+            let cell = block.cell();
+            block.steps.push(Step::Attach { value, cell, node });
             return;
         }
         if name == "@key" {
@@ -696,6 +727,25 @@ impl Emitter<'_> {
                 );
                 self.copy(start, end);
                 self.scaffold(end, &format!("{after});\n"));
+            }
+            Step::Attach { value: (start, end), cell, node } => {
+                self.builders += 1;
+                let run = self.builders;
+                self.scaffold(start, "        ");
+                // A method of the view's own is called on the view.
+                let method = self.source[start..end].starts_with(b"this.");
+                if !method {
+                    self.scaffold(start, &format!("const sharpA{run} = "));
+                    self.copy(start, end);
+                    self.scaffold(end, ";\n        ");
+                }
+                self.scaffold(start, &format!("Packages.hear(sharpB{number}, {cell}, {node}, \"@attach\", () => {{ "));
+                if method {
+                    self.copy(start, end);
+                } else {
+                    self.scaffold(start, &format!("sharpA{run}"));
+                }
+                self.scaffold(end, "(Packages.argument<JsValue>(0)); });\n");
             }
             Step::Bind { value: (start, end), checked, cell, node } => {
                 let (call, name, event) =
