@@ -1070,6 +1070,9 @@ fn bump_spec(slot: &mut Option<usize>, s: usize) {
 /// The package name in the standard library's `composer.json`.
 pub const STANDARD_LIBRARY_PACKAGE: &str = "heyjordanparker/php-sharp-composer";
 
+/// The package of the rules of PHP#, `sharp/mago/rules`, which are PHP# that `sharp` links.
+const RULES_PACKAGE: &str = "heyjordanparker/php-sharp-rules";
+
 /// The nearest `composer.json` of each directory already looked up, so each one is read once.
 pub type Manifests = HashMap<PathBuf, Option<Arc<Manifest>>>;
 
@@ -1321,7 +1324,8 @@ fn read_manifest(directory: &Path, package: &serde_json::Value) -> Manifest {
     }
 
     let name = package.get("name").and_then(serde_json::Value::as_str);
-    let is_standard_library = name == Some(STANDARD_LIBRARY_PACKAGE);
+    // The rules of PHP# are part of `sharp`, so their files may name what the standard library's may.
+    let is_standard_library = name == Some(STANDARD_LIBRARY_PACKAGE) || name == Some(RULES_PACKAGE);
     let vendor =
         Path::new(package.pointer("/config/vendor-dir").and_then(serde_json::Value::as_str).unwrap_or("vendor"));
 
