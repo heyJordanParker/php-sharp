@@ -50,6 +50,11 @@ struct Divisions : llvm::PassInfoMixin<Divisions> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
 };
 
+// Has a loop that goes on in one half of what is left take that half with no jump.
+struct Halves : llvm::PassInfoMixin<Halves> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
 // Has a product with a small factor checked by the number it multiplies.
 struct ShortFactors : llvm::PassInfoMixin<ShortFactors> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);

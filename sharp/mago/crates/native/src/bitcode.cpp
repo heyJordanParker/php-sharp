@@ -578,6 +578,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       last.addPass(ShortFactors());
       last.addPass(EarlyCSEPass());
       last.addPass(SplitExits());
+      last.addPass(Halves());
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(last)));
     });
     return builder.buildPerModuleDefaultPipeline(OptimizationLevel::O3);

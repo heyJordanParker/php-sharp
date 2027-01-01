@@ -158,17 +158,18 @@ public static class ListMembers
 
         public int partitionPoint(Function<bool(T)> predicate)
         {
-            let low = 0;
-            let high = items.count();
-            while (low < high) {
-                const middle = (low + high) / 2;
-                if (predicate(items[middle])) {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
+            let left = items.count();
+            if (left == 0) {
+                return 0;
             }
-            return low;
+            // Each step halves what is left whatever the predicate says, so a processor has nothing to guess.
+            let low = 0;
+            while (left > 1) {
+                const half = left / 2;
+                low = predicate(items[low + half]) ? low + half : low;
+                left -= half;
+            }
+            return predicate(items[low]) ? low + 1 : low;
         }
 
         public List<T> reversed() => global.array_reverse(items);

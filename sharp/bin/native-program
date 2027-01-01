@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts sorts_that_subtract texts_of_two_words what_main_holds_last collections_in_constants rows_of_a_table sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts searches_by_halves sorts_that_subtract texts_of_two_words what_main_holds_last collections_in_constants rows_of_a_table sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10709,6 +10709,101 @@ OUTPUT
 echo "An order that subtracts one key and then another sorts by both, and throws only where it subtracts too far."
 }
 
+searches_by_halves() {
+# A search that goes on in one half takes that half with no jump, and finds the same places.
+cd "$project"
+"$sharp" new console searches-by-halves-app
+cd searches-by-halves-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int placeOf(List<int> numbers, int wanted)
+    {
+        let low = 0;
+        let high = numbers.count();
+        while (low < high) {
+            const middle = (low + high) / 2;
+            if (numbers[middle] < wanted) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+
+        return low;
+    }
+
+    private static int found(List<int> numbers, int wanted)
+    {
+        let low = 0;
+        let high = numbers.count() - 1;
+        while (low <= high) {
+            const middle = (low + high) / 2;
+            if (numbers[middle] == wanted) {
+                return middle;
+            }
+            if (numbers[middle] < wanted) {
+                low = middle + 1;
+            } else {
+                high = middle - 1;
+            }
+        }
+
+        return -1;
+    }
+
+    public ExitCode main()
+    {
+        for (const size of [0, 1, 2, 3, 7, 1000]) {
+            List<int> numbers = [];
+            for (let i = 0; i < size; i++) {
+                numbers.add(i * 3);
+            }
+            let sum = 0;
+            let x = 1;
+            for (let i = 0; i < 300000; i++) {
+                x = x * 48271 % 2147483647;
+                const wanted = x % (size * 3 + 2) - 1;
+                const at = Commands.placeOf(numbers, wanted);
+                if (at != numbers.partitionPoint(number => number < wanted)) {
+                    this.console.writeLine(`${wanted} stands at ${at} of ${size}`);
+                }
+                sum = (sum * 31 + at + Commands.found(numbers, wanted)) % 1000003;
+            }
+            this.console.writeLine(`${size} ${sum}`);
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/searches-by-halves" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/searches-by-halves" > searches-by-halves.out
+diff - searches-by-halves.out <<'OUTPUT'
+0 -663334
+1 -879108
+2 4373
+3 -907836
+7 986400
+1000 255516
+OUTPUT
+echo "A search by halves finds each place."
+}
 
 cut_texts() {
 # Loops over the letters of texts, and what hashes, files and the clock give, in a native build.

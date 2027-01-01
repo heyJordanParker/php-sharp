@@ -10,6 +10,7 @@ fn main() {
     println!("cargo::rerun-if-changed=src/factors.cpp");
     println!("cargo::rerun-if-changed=src/forwards.cpp");
     println!("cargo::rerun-if-changed=src/fronts.cpp");
+    println!("cargo::rerun-if-changed=src/halves.cpp");
     println!("cargo::rerun-if-changed=src/merges.cpp");
     println!("cargo::rerun-if-changed=src/arms.cpp");
     println!("cargo::rerun-if-changed=src/bools.cpp");
@@ -46,6 +47,7 @@ fn lld() {
         .file("src/factors.cpp")
         .file("src/forwards.cpp")
         .file("src/fronts.cpp")
+        .file("src/halves.cpp")
         .file("src/merges.cpp")
         .file("src/arms.cpp")
         .file("src/bools.cpp")
