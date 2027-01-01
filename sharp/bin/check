@@ -1232,6 +1232,64 @@ network_retries() {
     return 1
   fi
 }
+# A download that moves slower than 1 MB/s still finishes: SPEED's download of run 52727408207 was dropped on all 9
+# tries by --speed-limit, and each try started again from its first byte. The server here sends a 3 MB zip at about
+# 200 KB/s, so the transfer takes 15 s, and sharp/bin/download-artifact must end with the file.
+download_finishes_a_slow_transfer() {
+  local folder="$TMPDIR/slow-download" real port
+  rm -rf "$folder"
+  mkdir -p "$folder/bin"
+  real="$(command -v curl)"
+  cat > "$folder/serve.py" <<'PYTHON'
+import http.server, io, os, sys, time, zipfile
+
+archive = io.BytesIO()
+with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as zipped:
+    zipped.writestr("payload", os.urandom(3_000_000))
+body = archive.getvalue()
+
+class Slow(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        for at in range(0, len(body), 20_000):
+            self.wfile.write(body[at:at + 20_000])
+            self.wfile.flush()
+            time.sleep(0.1)
+
+    def log_message(self, *arguments):
+        pass
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+print(server.server_port, flush=True)
+server.serve_forever()
+PYTHON
+  python3 "$folder/serve.py" > "$folder/port" &
+  local server=$!
+  while [[ ! -s $folder/port ]]; do :; done
+  port="$(< "$folder/port")"
+  printf '#!/usr/bin/env bash\necho 7\n' > "$folder/bin/gh"
+  cat > "$folder/bin/curl" <<CURL
+#!/usr/bin/env bash
+arguments=()
+for argument in "\$@"; do
+  [[ \$argument == https://api.github.com/* ]] && argument=http://127.0.0.1:$port/zip
+  arguments+=("\$argument")
+done
+exec "$real" "\${arguments[@]}"
+CURL
+  chmod +x "$folder/bin/gh" "$folder/bin/curl"
+  local status=0
+  PATH="$folder/bin:$PATH" GITHUB_REPOSITORY=example/repository GITHUB_RUN_ID=1 GH_TOKEN=token \
+    __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 "$root/sharp/bin/download-artifact" slow "$folder/out" > "$folder/log" 2>&1 || status=$?
+  kill "$server"
+  if ((status != 0)) || [[ ! -f $folder/out/payload ]]; then
+    echo "sharp/bin/download-artifact exited $status for a download of 3 MB at 200 KB/s, and left no file:" >&2
+    tail -n 6 "$folder/log" >&2
+    return 1
+  fi
+}
 # Every network read CI runs goes through sharp/bin/network, so one HTTP 502, timeout or reset connection never fails a
 # job: COMPLETES' bare gh api read of the pull request's commits failed run 47772417208 on "gh: Server Error (HTTP
 # 502)", the fourth job a bare read failed after #1111, #1476 and #1635 (#2063). A read is gh api with no --method or
@@ -2227,6 +2285,7 @@ gate_workflows() {
   step image_leaves_sharp_as_given
   step versions_follow_history
   step network_retries
+  step download_finishes_a_slow_transfer
   step artifact_uploads_retry
   step publish_package_makes_no_draft
   step network_reads
