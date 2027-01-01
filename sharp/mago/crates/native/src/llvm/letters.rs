@@ -298,10 +298,21 @@ impl Characters<'_> {
 
 impl Change for Characters<'_> {
     fn replaces(&mut self, found: &mut Expression) -> bool {
-        let Expression::Call(called, _) = found else {
+        let Expression::Call(called, given) = found else {
             return false;
         };
         let called = *called;
+        if Some(called.0) == self.known.repeat
+            && let [one, times] = given.as_mut_slice()
+            && let Expression::Text(text) = without_site(one)
+            && let Some(number) = number(text).filter(|number| *number != 0)
+        {
+            let (one, mut times) = (one.clone(), std::mem::replace(times, Expression::Int(0)));
+            walk::expression(&mut times, self);
+            *found = repeated(Expression::Int(number), times, (called, one), self.locals);
+
+            return true;
+        }
         let Some(mut values) = self.called(found, self.known.character) else {
             return false;
         };
@@ -767,13 +778,7 @@ impl Numbers<'_> {
                 };
                 let mut times = values.swap_remove(1);
                 walk::expression(&mut times, self);
-                let count = held(self.locals);
-                // A longer text is one copy of many bytes at once, which the library makes.
-                let is_count = between(&Expression::Local(count), 0, 0xFF);
-                let given = vec![Expression::Local(local), Expression::Local(count)];
-                let repeated = Expression::Runtime(REPEAT, Type::Text, given);
-                let call = Expression::Call(called, vec![text_of(local), Expression::Local(count)]);
-                *found = after(count, times, either(is_count, repeated, call));
+                *found = repeated(Expression::Local(local), times, (called, text_of(local)), self.locals);
             }
         }
     }
@@ -834,6 +839,22 @@ impl Change for Numbers<'_> {
 
         false
     }
+}
+
+/// The text of the character that is `number` as often as `times` says. A longer text is one copy of many bytes at once,
+/// which the function of the library makes from the `text`.
+fn repeated(
+    number: Expression,
+    times: Expression,
+    (called, text): (FunctionId, Expression),
+    locals: &mut Vec<Type>,
+) -> Expression {
+    let count = held(locals);
+    let is_count = between(&Expression::Local(count), 0, 0xFF);
+    let short = Expression::Runtime(REPEAT, Type::Text, vec![number, Expression::Local(count)]);
+    let call = Expression::Call(called, vec![text, Expression::Local(count)]);
+
+    after(count, times, Expression::Conditional(Box::new(is_count), Box::new(short), Box::new(call)))
 }
 
 fn text_of(letter: Local) -> Expression {
