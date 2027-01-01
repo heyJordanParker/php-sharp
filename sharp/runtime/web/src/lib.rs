@@ -326,7 +326,10 @@ impl App for Program {
             return end(504, PROBLEM, GATEWAY_TIMEOUT);
         }
         let Some(exception) = thrown else {
-            return end(head.status(), &head.lines(), &body);
+            let (status, lines) = (head.status(), head.lines());
+            end(status, &lines, &body);
+            request::keep_lines(lines);
+            return console::keep_room(body);
         };
         // SAFETY: `handle` writes an exception and nothing else there.
         eprintln!("error: {}", unsafe { throw::describe(&exception) });

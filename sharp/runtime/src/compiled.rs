@@ -861,16 +861,16 @@ pub fn float_of(value: &Mixed) -> f64 {
     }
 }
 
-/// What `HttpHeaders` refuses in `values`, as the engine words it, or an empty `string` when it takes each header.
+/// What `HttpHeaders` refuses in `values`, as the engine words it, or null when it takes each header.
 ///
 /// A line break in a name or a value would start a header of its own, and two names that differ only in case are one.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
+pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Option<Text> {
     // Two names in lowercase differ in more than their case.
     let mut held: Vec<Text> = Vec::new();
     let is_lower = values.texts().all(|(name, _)| !name.iter().any(u8::is_ascii_uppercase));
     let breaks = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
-    let refusal = |parts: &[&[u8]]| Text::new(parts.concat());
+    let refusal = |parts: &[&[u8]]| Some(Text::of_parts(parts));
     for (name, value) in values.texts() {
         if breaks(&name) {
             return refusal(&[b"HttpRequest: a header name holds a line break"]);
@@ -887,7 +887,7 @@ pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
         held.push(Text::clone(&name));
     }
 
-    Text::new(Vec::new())
+    None
 }
 
 /// The two words a value of any type passes between compiled code and the runtime.

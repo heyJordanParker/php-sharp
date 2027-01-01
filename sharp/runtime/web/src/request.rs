@@ -34,6 +34,9 @@ enum Started {
     On(SystemTime),
 }
 
+/// The most bytes of room for header lines that a thread keeps.
+const MOST_LINES: usize = 4096;
+
 const HTML: &[u8] = b"content-type: text/html; charset=UTF-8\n";
 
 /// The status and the header lines of the response that is being written.
@@ -48,6 +51,12 @@ pub(crate) struct Head {
 impl Head {
     const fn new() -> Self {
         Self { status: 200, headers: Vec::new(), is_typed: false }
+    }
+
+    /// Starts the next response in the same room.
+    fn clear(&mut self) {
+        self.headers.clear();
+        (self.status, self.is_typed) = (200, false);
     }
 
     pub(crate) fn status(&self) -> i32 {
@@ -103,7 +112,7 @@ pub(crate) fn put(held: Held) {
 pub(crate) fn begin(request: &Request<'_>, now: Instant) -> Result<(), i32> {
     REQUEST.set(Some(NonNull::from(request).cast()));
     STARTED.set(Started::At(now));
-    drop(take_head());
+    HEAD.with_borrow_mut(Head::clear);
     let content_type = request.fields.iter().find(|field| field.name.bytes().eq_ignore_ascii_case(b"content-type"));
     match content_type {
         Some(field) if request.method.to_bytes() == b"POST" => upload::read(field.value.bytes(), request.body),
@@ -119,6 +128,19 @@ pub(crate) fn end() {
 
 pub(crate) fn take_head() -> Head {
     HEAD.replace(Head::new())
+}
+
+/// Keeps the room of the header lines that [`Head::lines`] gave, for the next response of this thread.
+pub(crate) fn keep_lines(mut lines: Vec<u8>) {
+    if lines.capacity() > MOST_LINES {
+        return;
+    }
+    lines.clear();
+    HEAD.with_borrow_mut(|head| {
+        if head.headers.capacity() == 0 {
+            head.headers = lines;
+        }
+    });
 }
 
 /// What `read` gives of the request this thread answers, or nothing outside a request.

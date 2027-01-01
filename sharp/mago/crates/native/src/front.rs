@@ -15181,9 +15181,8 @@ impl<'program, 'check> Front<'program, 'check> {
             b"headers" => {
                 let map = Type::Table { text: true, values: mir::Element::Counted };
                 let refused = runtime("sharp_headers_refusal", Type::Text, vec![read(0)]);
-                let empty = mir::Expression::Text(Vec::new());
-                let holds =
-                    mir::Expression::Binary(mir::Binary::NotEqual, Type::Text, Box::new(read(1)), Box::new(empty));
+                let none = Box::new(mir::Expression::IsNull(Box::new(read(1))));
+                let holds = mir::Expression::Unary(mir::Unary::Not, none);
                 let thrown = mir::Expression::Exception(mir::Exception::Argument, Box::new(read(1)));
                 let body = vec![
                     mir::Statement::Set(mir::Local(1), refused),

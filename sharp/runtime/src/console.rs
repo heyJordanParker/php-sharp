@@ -53,11 +53,24 @@ thread_local! {
 thread_local! {
     /// The response of the request this thread answers.
     static PAGE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+    /// The room of a small response that was sent, for the next one.
+    static ROOM: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
 }
+
+/// The most bytes of room a thread keeps for its next response.
+const MOST_ROOM: usize = 32 * 1024;
 
 /// Starts the response of a request, which holds what PHP writes until [`take_page`].
 pub fn begin_page() {
-    PAGE.set(Some(Vec::new()));
+    PAGE.set(Some(ROOM.take()));
+}
+
+/// Keeps the room of a response that [`take_page`] gave, once it is sent.
+pub fn keep_room(mut page: Vec<u8>) {
+    if page.capacity() <= MOST_ROOM {
+        page.clear();
+        ROOM.set(page);
+    }
 }
 
 /// Ends the response of the request, and gives it.
