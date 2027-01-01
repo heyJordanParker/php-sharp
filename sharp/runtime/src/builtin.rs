@@ -3,9 +3,12 @@
 
 use std::cmp::Ordering;
 use std::ffi::CStr;
+use std::ffi::OsStr;
 use std::ffi::c_char;
 use std::mem::ManuallyDrop;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::base64;
@@ -1628,9 +1631,40 @@ pub unsafe extern "C" fn sharp_keep_arguments(count: i32, values: *const *const 
     let _ = ARGUMENTS.set(arguments.collect());
 }
 
-/// The process's arguments, which `main` kept.
-pub(crate) fn arguments() -> &'static [Vec<u8>] {
+/// What a script that PHP's command line runs is given as `$argv`, in place of what `main` was started with.
+static SCRIPT: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+
+/// The arguments the process was started with, the program's path first.
+#[must_use]
+pub fn started_with() -> &'static [Vec<u8>] {
     ARGUMENTS.get().map_or(&[], Vec::as_slice)
+}
+
+/// Gives the script the arguments PHP's command line names, its own path first.
+pub fn keep_script_arguments(arguments: Vec<Vec<u8>>) {
+    let _ = SCRIPT.set(arguments);
+}
+
+/// The arguments a script reads as `$argv`.
+pub(crate) fn arguments() -> &'static [Vec<u8>] {
+    SCRIPT.get().map_or_else(started_with, Vec::as_slice)
+}
+
+/// PHP's `PHP_BINARY`: the path the program was started by when that is the name `php`, so a program it starts takes the
+/// same name, and else the program's own file.
+pub(crate) fn binary() -> Vec<u8> {
+    let program = started_with().first().map(|path| Path::new(OsStr::from_bytes(path)));
+    let named = program.filter(|path| path.file_name().is_some_and(|name| name == "php"));
+    let found = named.and_then(|path| {
+        if path.components().count() > 1 {
+            return std::path::absolute(path).ok();
+        }
+        let folders = std::env::var_os("PATH")?;
+
+        std::env::split_paths(&folders).map(|folder| folder.join(path)).find(|candidate| candidate.is_file())
+    });
+
+    found.or_else(|| std::env::current_exe().ok()).map_or_else(Vec::new, |path| path.into_os_string().into_vec())
 }
 
 /// The process's arguments, as `Environment.arguments` gives them.
