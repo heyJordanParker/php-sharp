@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::reach::ReferenceGraph;
+use mago_analyzer::reach::packages_on_the_server;
 use mago_analyzer::reach::walk_tests;
 use mago_analyzer::settings::Settings;
 use mago_codex::symbol::SymbolIdentifier;
@@ -191,6 +192,30 @@ fn a_test_that_runs_plain_php_declared_uses_any_has_no_hash() {
 
     let hashed: Vec<bool> = tests.iter().map(|test| test.hash.is_some()).collect();
     assert_eq!(hashed, [false, true]);
+}
+
+/// What is said of a program whose `code` may call `Test`, where the file that declares it is a package's.
+fn said_of_packages(code: &str) -> Vec<String> {
+    let service = analyzed(code, "");
+    let package = service.codebase().get_class_like(word("Sharp\\Testing\\Test")).map(|class| class.span.file_id);
+    let issues = packages_on_the_server(service.codebase(), service.symbol_references(), |file| Some(file) == package);
+
+    issues.into_iter().map(|issue| issue.message).collect()
+}
+
+#[test]
+fn a_package_the_server_calls_is_named_with_its_caller() {
+    let titles =
+        "import Sharp.Testing.Test;\n\npublic class Titles\n{\n    public Object shown() => new Test();\n}\n\n";
+    let program = |body: &str| {
+        said_of_packages(&format!("{titles}public class Web\n{{\n    public void main() {{ {body} }}\n}}\n"))
+    };
+
+    assert_eq!(
+        program("new Titles().shown();"),
+        ["`Titles.shown` runs on the server, and `new Test` runs in the browser alone."]
+    );
+    assert!(program("new Titles();").is_empty(), "nothing the program runs calls it");
 }
 
 /// Whether the one test of `code` gets another hash when `from` becomes `to`.

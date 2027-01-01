@@ -243,8 +243,9 @@ pub fn packages_on_the_server(
             let shown = |(class, member): SymbolIdentifier| {
                 let class = codebase.get_class_like(class).map_or(class, |class| class.original_name);
                 let member = codebase.get_method(class, member).map_or(member, |method| method.original_name);
+                let class = short_name(class);
 
-                format!("{}.{member}", short_name(class))
+                if member == word("__construct") { format!("new {class}") } else { format!("{class}.{member}") }
             };
             let (caller_name, called) = (shown(from.name), shown(called));
             issues.push(
