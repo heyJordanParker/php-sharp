@@ -15457,6 +15457,39 @@ class Made
 }
 
 #[test]
+fn a_text_answers_each_operator_on_ints_and_on_what_is_none_in_a_loop() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+function answers($a, $b): string {
+    $all = '';
+    for ($turn = 0; $turn < 2; $turn++) {
+        $sum = $a + $b;
+        $difference = 10 - $a;
+        $product = $sum * 3;
+        $remainder = $product % 4;
+        $all .= $sum . ' ' . $difference . ' ' . $product . ' ' . $remainder . ' ';
+        if ($a == $b) { $all .= 'eq '; }
+        if ($a != $b) { $all .= 'ne '; }
+        if ($a < $b) { $all .= 'lt '; }
+        if ($a <= $b) { $all .= 'le '; }
+        if ($a > $b) { $all .= 'gt '; }
+        if ($a >= $b) { $all .= 'ge '; }
+    }
+    return $all;
+}
+echo answers(7, 2), '|', answers(2, 2), '|', answers(1.5, '2');
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    let turn = |answers: &str| answers.repeat(2);
+    let expected = [turn("9 3 27 3 ne gt ge "), turn("4 8 12 0 eq le ge "), turn("3.5 8.5 10.5 2 ne lt le ")].join("|");
+    assert_eq!(String::from_utf8(output)?, expected);
+
+    Ok(())
+}
+
+#[test]
 fn a_text_s_loop_works_out_ints_in_any_variable_and_leaves_them_past_the_range()
 -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
