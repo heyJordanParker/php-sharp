@@ -38,6 +38,7 @@ use mago_syntax::cst::Foreach;
 use mago_syntax::cst::ForeachTarget;
 use mago_syntax::cst::FunctionCall;
 use mago_syntax::cst::FunctionLikeParameter;
+use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Identifier;
 use mago_syntax::cst::IfBody;
@@ -262,6 +263,7 @@ fn lower_reached(
     let mut traced = false;
     let mut unsets = HashSet::default();
     let mut names_arguments = false;
+    let mut references = 0;
     let mut constants = constant::Declared::default();
     let mut places = Vec::new();
     // For each file, whether it does more than declare.
@@ -288,6 +290,7 @@ fn lower_reached(
         traced = traced || arguments::reads_traces(Node::Program(program));
         unset::names(Node::Program(program), &mut unsets);
         names_arguments = names_arguments || parameters::names_some(Node::Program(program));
+        references |= parameters::references(Node::Program(program));
         constant::declared(Node::Program(program), &mut constants);
         constant::literals(program.statements.as_slice(), b"", &mut constants);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
@@ -374,6 +377,7 @@ fn lower_reached(
         lambdas: Vec::new(),
         free,
         signatures: if names_arguments { library::signatures(&arena) } else { HashMap::default() },
+        references,
         writing_hook: None,
         late,
         compiled_declarations: HashMap::default(),
@@ -843,6 +847,9 @@ struct Front<'program> {
     free: Vec<free::Free<'program>>,
     /// The parameters of each function of PHP's, where a call of the files names an argument.
     signatures: library::Signatures<'program>,
+    /// The places at which some function of the files takes its argument by reference, a bit for each, where a call of a
+    /// value may pass a reference.
+    references: u64,
     /// The names, in lower case, that stand for a class only once a statement ran.
     late: HashSet<Vec<u8>>,
     /// The hash of each declaration of a text that the program compiled, by the place of its left brace.
@@ -1739,19 +1746,28 @@ impl<'program> Front<'program> {
         let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
         let outer = self.enter((class, text));
         let written = self.method_written(class, method);
-        let taken = self.taken_of(&written, method.parameter_list.parameters.iter().zip(kinds));
+        let statements = match &method.body {
+            MethodBody::Concrete(block) => block.statements.as_slice(),
+            _ => &[],
+        };
+        let taken = self.taken_of(&written, &method.parameter_list, statements, kinds);
         self.enter(outer);
 
         taken
     }
 
     /// What a call by name gives each parameter, read where the parameters are written.
-    fn taken_of<'parameter>(
+    fn taken_of(
         &mut self,
         of: &[u8],
-        parameters: impl Iterator<Item = (&'parameter FunctionLikeParameter<'parameter>, Kind)>,
+        parameters: &FunctionLikeParameterList<'_>,
+        statements: &[Statement<'_>],
+        kinds: Vec<Kind>,
     ) -> Result<Vec<mir::Taken>, Unsupported> {
         parameters
+            .parameters
+            .iter()
+            .zip(kinds)
             .enumerate()
             .map(|(position, (parameter, kind))| {
                 let object = match kind {
@@ -1764,15 +1780,26 @@ impl<'program> Front<'program> {
                     Some(hint) if parameter.ellipsis.is_some() => self.property_type_written(hint),
                     hint => hint.map_or_else(Vec::new, type_written),
                 };
-                // A call by name passes each value as it is, so none passes a parameter by reference. None gathers into
-                // a variadic one whose class no name tells.
+                // A call by name writes a variable back as it ends, so none passes a parameter whose reference the
+                // function keeps. None gathers into a variadic one whose class no name tells.
                 let unnamed = parameter.ellipsis.is_some() && names_no_class(&written);
-                if parameter.ampersand.is_some() || unnamed {
+                let referenced = parameter.ampersand.is_some();
+                let kept = referenced
+                    && (parameter.ellipsis.is_some() || self.closure_keeps(statements, parameter.variable.name));
+                if kept || unnamed {
                     let name = parameter.variable.name.to_vec();
                     return Ok(mir::Taken { name, written, mask: Some(0), default: None, object: None, convert: None });
                 }
                 let mut name = parameter.variable.name.to_vec();
+                if referenced {
+                    name.insert(0, b'&');
+                }
                 let default = match &parameter.default_value {
+                    Some(default) if referenced => {
+                        let value = self.standing(default.value, (Type::Mixed, None))?;
+
+                        Some(Self::referenced_default(value, Type::Mixed))
+                    }
                     Some(default) => Some(self.standing(default.value, kind)?),
                     // A variadic parameter gathers what the call gives from its place on, and none as an empty array.
                     None if parameter.ellipsis.is_some() => {
@@ -5449,7 +5476,7 @@ impl<'program> Front<'program> {
                 // Only a call of the variable passes the variables its parameters by reference take.
                 let by_reference =
                     self.enclosing.closures.get(variable.name).is_some_and(|taken| taken.contains(&true));
-                if by_reference && !std::mem::take(&mut self.enclosing.calling) {
+                if by_reference && !std::mem::take(&mut self.enclosing.calling) && self.script {
                     return self.refuse(expression, lambda::BY_REFERENCE_VALUE);
                 }
                 let quiet = std::mem::take(&mut self.enclosing.quiet);
@@ -6309,7 +6336,7 @@ impl<'program> Front<'program> {
             return Ok(asked);
         }
         match (name, arguments) {
-            (b"call_user_func", [callee, passed @ ..]) => return self.value_call(body, callee, passed),
+            (b"call_user_func", [callee, passed @ ..]) => return self.value_called_with(body, callee, passed),
             (b"sqrt", [argument]) => {
                 let value = self.value_of(body, argument, Type::Float)?;
                 return Ok((mir::Expression::Unary(mir::Unary::SquareRoot, Box::new(value)), Type::Float));
@@ -6433,7 +6460,9 @@ impl<'program> Front<'program> {
     ) -> Result<Value, Unsupported> {
         // A call gives `null` in the place of a variable only where it names a later argument, so nothing is written.
         let left_out = |place: usize| matches!(arguments.get(place), Some(Expression::Literal(Literal::Null(_))));
-        let writes = |place: usize| place < 32 && written & (1 << place) != 0 && !left_out(place);
+        // What a call gives is no variable, so the function writes a value of its own.
+        let given = |place: usize| matches!(arguments.get(place), Some(Expression::Call(_)));
+        let writes = |place: usize| place < 32 && written & (1 << place) != 0 && !left_out(place) && !given(place);
         // These take the array out of its variable while they change it, so it isn't copied on every call.
         let takes: &[&[u8]] = &[
             b"array_pop",

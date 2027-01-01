@@ -95,7 +95,7 @@ final class Main
 
 #[test]
 fn a_class_whose_trait_no_file_declares_stops_only_the_code_that_makes_it() -> Result<(), Box<dyn std::error::Error>> {
-    let proxy = r#"<?php
+    let proxy = r"<?php
 namespace Vendor;
 
 final class Proxy extends \RedisCluster
@@ -107,8 +107,8 @@ final class Proxy extends \RedisCluster
         return new self();
     }
 }
-"#;
-    let cache = r#"<?php
+";
+    let cache = r"<?php
 namespace Vendor;
 
 final class Cache
@@ -118,7 +118,7 @@ final class Cache
         return $cluster ? get_class(Proxy::make()) : 'array';
     }
 }
-"#;
+";
     let main = r#"<?php
 final class Main
 {
@@ -279,7 +279,7 @@ final class Main
 
 #[test]
 fn a_closure_bound_to_a_class_reaches_what_only_that_class_may() -> Result<(), Box<dyn std::error::Error>> {
-    let source = r#"<?php
+    let source = r"<?php
 namespace Cache;
 
 final class Item
@@ -325,7 +325,7 @@ final class Pool
         return implode(',', array_map(\Closure::bind(fn (Item $item) => $item->key, null, Item::class), $items));
     }
 }
-"#;
+";
     let main = r#"<?php
 use Cache\Pool;
 
@@ -400,6 +400,107 @@ final class Main
                     Failed to create closure from callable: class Main does not have a method \"missing\"\n\
                     Failed to create closure from callable: no array or string given\n\
                     Call to undefined function nowhere()\n";
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+#[test]
+fn a_closure_that_takes_its_argument_by_reference_is_a_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+function add(array &$list, string $item = 'none'): int
+{
+    $list[] = $item;
+
+    return count($list);
+}
+final class Pool
+{
+    private array $held = ['n' => 1];
+    public array $log = [];
+
+    public function get(string $key, callable $callback, ?array &$metadata = null): mixed
+    {
+        $save = true;
+        $value = $callback($key, $save);
+        $this->log[] = $key . ($save ? ' kept' : ' dropped');
+        $metadata = ['key' => $key];
+
+        return $value;
+    }
+
+    public function each(Closure $change): string
+    {
+        $change($this->held['n'], 2);
+        $change($this->held['m'], 3);
+
+        return json_encode($this->held);
+    }
+
+    public function renamed(?string &$name = 'nobody'): string
+    {
+        $was = $name ?? 'null';
+        $name = strtoupper($was);
+
+        return $was;
+    }
+}
+final class Main
+{
+    private static array $steps = [];
+
+    private static function step(string $name): Closure
+    {
+        return self::$steps[$name] ??= static function (array &$list, &$count) use ($name): void {
+            $list[] = $name;
+            ++$count;
+        };
+    }
+
+    public static function run(): int
+    {
+        $pool = new Pool();
+        echo $pool->get('a', function (string $key, bool &$save) { $save = false; return $key . '!'; }, $metadata);
+        echo $pool->get('b', fn (string $key) => $key . '?'), ' ', implode(',', $pool->log), ' ', $metadata['key'], "\n";
+        echo $pool->each(function (?int &$value, int $by): void { $value = ($value ?? 10) + $by; }), "\n";
+
+        $list = ['first'];
+        (self::step('second'))($list, $count);
+        self::step('third')($list, $count);
+        echo implode(',', $list), ' ', $count, "\n";
+
+        $values = ['x' => 1, 'y' => 2];
+        $copy = $values;
+        array_walk($values, function (int &$value, string $key, int $by): void { $value = $key . $value * $by; }, 5);
+        echo json_encode([$values, $copy]), "\n";
+        $deep = [1, [2, ['three' => 3]]];
+        array_walk_recursive($deep, function (&$value, $key) { $value = "$key:$value"; });
+        echo json_encode($deep), "\n";
+        $seen = '';
+        array_walk($deep, function ($value, $key) use (&$seen) { $value = null; $seen .= $key; });
+        echo $seen, ' ', count($deep), "\n";
+
+        $callables = ['add', [$pool, 'renamed']];
+        $strings = ['s'];
+        echo $callables[0]($strings, 't'), $callables[0]($strings), ' ', implode(',', $strings), ' ';
+        $name = 'ann';
+        echo $callables[1]($name), $name, $callables[1](), "\n";
+        $wrong = 'text';
+        try {
+            $callables[0]($wrong);
+        } catch (TypeError $error) {
+            echo explode(' given', $error->getMessage())[0], ' ', $wrong, "\n";
+        }
+
+        return 0;
+    }
+}
+"#;
+    let expected = "a!b? a dropped,b kept a\n{\"n\":3,\"m\":13}\nfirst,second,third 2\n\
+                    [{\"x\":\"x5\",\"y\":\"y10\"},{\"x\":1,\"y\":2}]\n[\"0:1\",[\"0:2\",{\"three\":\"three:3\"}]]\n01 2\n\
+                    23 s,t,none annANNnobody\n\
+                    add(): Argument #1 ($list) must be of type array, string text\n";
 
     assert_eq!(printed(&[("Main.php", source)])?, expected);
 

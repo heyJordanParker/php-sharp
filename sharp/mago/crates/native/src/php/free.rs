@@ -348,7 +348,8 @@ impl<'program> Front<'program> {
             let (kinds, _) = self.function_signature(class, function)?;
             let outer = self.enter((class, class));
             let written = self.classes[class].full.to_vec();
-            let taken = self.taken_of(&written, function.parameter_list.parameters.iter().zip(kinds));
+            let statements = function.body.statements.as_slice();
+            let taken = self.taken_of(&written, &function.parameter_list, statements, kinds);
             self.enter(outer);
             match taken {
                 Ok(found) => signatures.push((mir::FunctionId(self.first + held), found)),

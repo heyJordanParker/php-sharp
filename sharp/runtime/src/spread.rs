@@ -28,7 +28,7 @@ pub fn ordered(signature: &[u8], arguments: &Array) -> Option<Array> {
             let mut fields = line.split(|&byte| byte == b'\t');
             let written = fields.next().unwrap_or_default();
             let variadic = written.starts_with(b"...");
-            let name = written.strip_prefix(b"...").unwrap_or(written);
+            let name = written.strip_prefix(b"...").or_else(|| written.strip_prefix(b"&")).unwrap_or(written);
             let name = name.strip_prefix(b"$").unwrap_or(name);
 
             Parameter { name, optional: fields.next_back() == Some(b"1"), variadic }

@@ -65,9 +65,33 @@ impl<'program> Front<'program> {
         false
     }
 
-    /// Whether the node keeps a reference to the variable. Each function it passes the variable to is added to
-    /// `waiting`.
+    /// Whether a closure of these statements keeps the reference its parameter of the name takes. A closure it passes
+    /// the parameter on to keeps none, since no other is a value.
+    pub(super) fn closure_keeps(&self, statements: &[Statement<'_>], name: &[u8]) -> bool {
+        let mut waiting = Vec::new();
+        let kept = |statement: &Statement<'_>, waiting: &mut _| {
+            let node = Node::Statement(statement);
+
+            scope::runs_text(node) || lists_variables(node) || self.kept_in(node, name, waiting, true)
+        };
+
+        statements.iter().any(|statement| kept(statement, &mut waiting))
+            || waiting.into_iter().any(|(reached, place)| self.keeps(vec![reached], place))
+    }
+
     fn kept_by(&self, node: Node<'_, 'program>, name: &[u8], waiting: &mut Vec<(Reached<'program>, usize)>) -> bool {
+        self.kept_in(node, name, waiting, false)
+    }
+
+    /// Whether the node keeps a reference to the variable. Each function it passes the variable to is added to
+    /// `waiting`. A call of a value may keep anything, unless `calls_closures` says it runs a closure.
+    fn kept_in(
+        &self,
+        node: Node<'_, '_>,
+        name: &[u8],
+        waiting: &mut Vec<(Reached<'program>, usize)>,
+        calls_closures: bool,
+    ) -> bool {
         let is_variable = |expression: &Expression<'_>| matches!(expression, Expression::Variable(Variable::Direct(one)) if one.name == name);
         match node {
             Node::Closure(closure) => {
@@ -85,14 +109,14 @@ impl<'program> Front<'program> {
         }
         if let Some(passed) = passed_by(node, name) {
             // A call of a value or of a computed name may keep anything.
-            let Some(called) = passed.name else { return true };
+            let Some(called) = passed.name else { return !calls_closures || passed.method };
             for place in passed.places {
                 let Some(place) = place else { return true };
                 waiting.extend(self.named_functions(called, passed.method).into_iter().map(|one| (one, place)));
             }
         }
         let mut kept = false;
-        node.visit_children(&mut |child| kept = kept || self.kept_by(child, name, waiting));
+        node.visit_children(&mut |child| kept = kept || self.kept_in(child, name, waiting, calls_closures));
 
         kept
     }

@@ -2094,6 +2094,14 @@ pub unsafe extern "C" fn sharp_arguments(
         return usize::MAX;
     }
     let gathers = parameters.last().and_then(|held| held.first()).is_some_and(|name| name.starts_with("..."));
+    let references = |place: usize| parameters.get(place).is_some_and(|held| held[0].starts_with(REFERENCE));
+    // A parameter by reference takes the value a caller shares, or else a value of its own.
+    for (place, value) in given.iter_mut().enumerate().skip(first) {
+        if place - first < passed && references(place - first) && !left(place - first) {
+            let held = std::mem::replace(value, Mixed::Null);
+            *value = Shared::of_value(&held).unwrap_or_else(|| Shared::new(held)).into_value();
+        }
+    }
     // A variadic parameter takes each argument from its place on, and checks each.
     let taking = |place: usize| parameters.get(place).or_else(|| parameters.last().filter(|_| gathers));
     for (place, held) in (0..passed).filter(|&place| !left(place)).filter_map(|place| Some((place, taking(place)?))) {
@@ -2106,13 +2114,21 @@ pub unsafe extern "C" fn sharp_arguments(
             continue;
         };
         let gathered = name.starts_with("...");
-        let read = crate::compiled::read_as(std::mem::replace(value, Mixed::Null), mask);
+        let shared = if references(place) { Shared::of_value(value) } else { None };
+        let read = match &shared {
+            Some(shared) => shared.get(),
+            None => std::mem::replace(value, Mixed::Null),
+        };
+        let read = crate::compiled::read_as(read, mask);
         match read.and_then(|read| if gathered { of_named_class(read, written) } else { Ok(read) }) {
-            Ok(read) => *value = read,
+            Ok(read) => match &shared {
+                Some(shared) => shared.set(read),
+                None => *value = read,
+            },
             Err(refused) => {
                 let was = type_name(&refused);
                 let position = place + 1;
-                let shown = name.trim_start_matches('.');
+                let shown = name.trim_start_matches(['.', REFERENCE]);
                 let why = format!("{method}(): Argument #{position} ({shown}) must be of type {written}, {was} given");
                 assert!(raise(b"typeerror", &why), "{why}");
 
@@ -2447,6 +2463,9 @@ pub fn any_destructor() -> bool {
     COMPILED_DESTRUCTORS.load(Ordering::Relaxed)
         || names.classes.values().any(|held| held.methods.contains_key(b"__destruct".as_slice()))
 }
+
+/// What stands before the name of a parameter by reference in a signature.
+const REFERENCE: char = '&';
 
 /// How many parameters a function declares, as reflection counts them.
 pub(crate) struct Parameters {
@@ -3871,10 +3890,45 @@ pub fn call_with(callee: &Mixed, arguments: &Array, from: &[u8], bound: &[u8]) -
     returned
 }
 
-/// The arguments in the order of what the value calls, or none where PHP throws for them, which this then has.
-fn by_name(callee: &Mixed, arguments: &Array) -> Option<Vec<Mixed>> {
+/// The places at which what the value calls takes its argument by reference, a bit for each.
+pub(crate) fn references(callee: &Mixed) -> u64 {
+    let signature = named_by(callee).and_then(|(class, method)| signature_reached(class, &method));
+    let lines = signature.iter().flat_map(|signature| signature.split(|&byte| byte == b'\n').skip(1));
+
+    lines.take(64).enumerate().filter(|(_, line)| line.starts_with(b"&")).map(|(at, _)| 1 << at).sum()
+}
+
+/// As `references`, for a call in compiled code.
+///
+/// # Safety
+///
+/// `callee` points at a value, which the caller keeps.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_references(callee: *const Words) -> i64 {
+    // SAFETY: the caller's contract above.
+    let callee = unsafe { &*callee };
+
+    references(&callee.lent()).cast_signed()
+}
+
+/// What the class's method of the name takes of a call by name, as it or the nearest class above it declares it.
+fn signature_reached(mut class: Vec<u8>, method: &[u8]) -> Option<Vec<u8>> {
+    loop {
+        let key = [folded(&class), folded(method)].join(b"::".as_slice());
+        let names = known();
+        if let Some(signature) = names.signatures.get(&key) {
+            return Some(signature.clone());
+        }
+        let parent = names.classes.get(&folded(&class)).map(|held| held.parent.clone());
+        class = parent.filter(|parent| !parent.is_empty())?;
+    }
+}
+
+/// The class and the method a value calls, with no class for a function.
+fn named_by(callee: &Mixed) -> Option<(Vec<u8>, Vec<u8>)> {
     let text = |value: &Mixed| text_of(value, &mut |_| {}).to_vec();
-    let (mut class, method) = match callee {
+
+    Some(match callee {
         Mixed::Object(_) => (class_of(callee, b""), b"__invoke".to_vec()),
         Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
             Some(at) => (name[..at].to_vec(), name[at + 2..].to_vec()),
@@ -3886,23 +3940,17 @@ fn by_name(callee: &Mixed, arguments: &Array) -> Option<Vec<Mixed>> {
                 Mixed::Object(_) => class_of(&holder, b""),
                 class => text(class),
             };
+
             (class, text(&pair.get(&Key::Word(1))?))
         }
         _ => (Vec::new(), Vec::new()),
-    };
-    let signature = loop {
-        let key = [folded(&class), folded(&method)].join(b"::".as_slice());
-        let names = known();
-        if let Some(signature) = names.signatures.get(&key) {
-            break Some(signature.clone());
-        }
-        let parent = names.classes.get(&folded(&class)).map(|held| held.parent.clone());
-        match parent.filter(|parent| !parent.is_empty()) {
-            Some(parent) => class = parent,
-            None => break None,
-        }
-    };
-    let signature = signature.unwrap_or_else(|| method.clone());
+    })
+}
+
+/// The arguments in the order of what the value calls, or none where PHP throws for them, which this then has.
+fn by_name(callee: &Mixed, arguments: &Array) -> Option<Vec<Mixed>> {
+    let (class, method) = named_by(callee)?;
+    let signature = signature_reached(class, &method).unwrap_or_else(|| method.clone());
     let ordered = crate::spread::ordered(&signature, arguments)?;
     let lines = || signature.split(|&byte| byte == b'\n');
     let gathers = lines().next_back().is_some_and(|line| line.starts_with(b"..."));

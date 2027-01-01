@@ -388,6 +388,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         lambdas: Vec::new(),
         free: Vec::new(),
         signatures: if names_arguments { super::library::signatures(&arena) } else { HashMap::default() },
+        // The interpreter passes each argument of a call of a value as it is.
+        references: 0,
         writing_hook: None,
         late: HashSet::default(),
         compiled_declarations,

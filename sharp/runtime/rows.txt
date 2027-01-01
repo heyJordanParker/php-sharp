@@ -419,8 +419,6 @@ mb_rtrim 0 0
 mb_convert_encoding 0 0
 iterator_to_array 0 0
 iterator_count 0 0
-array_walk 0 0
-array_walk_recursive 0 0
 phpversion 0 0
 get_cfg_var 0 0
 mb_encode_numericentity 0 0
@@ -608,6 +606,8 @@ array_push 1 1
 array_shift 1 1
 array_unshift 1 1
 array_splice 1 1
+array_walk 1 1
+array_walk_recursive 1 1
 settype 1 1
 exec 6 2
 stream_select 7 7

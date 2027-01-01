@@ -34,6 +34,7 @@ use crate::pcre;
 use crate::process;
 use crate::resource::Resource;
 use crate::scan;
+use crate::shared::Shared;
 use crate::socket;
 use crate::sort;
 use crate::stream;
@@ -73,6 +74,10 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
     ("array_shift(array &$array)", |a| Ok(array::array_shift(held(a)?).unwrap_or(Mixed::Null))),
     ("array_unshift(array &$array, mixed ...$values)", array_unshift),
     ("array_splice(array &$array, int $offset, ?int $length=, mixed $replacement=)", array_splice),
+    ("array_walk(array|object &$array, callable $callback, mixed $arg=)", |a| walk(a, "array_walk", false)),
+    ("array_walk_recursive(array|object &$array, callable $callback, mixed $arg=)", |a| {
+        walk(a, "array_walk_recursive", true)
+    }),
     ("settype(mixed &$var, string $type)", settype),
     ("exec(path $command, mixed &$output=, &$result_code=)", exec),
     ("stream_select(mixed &$read, mixed &$write, mixed &$except, ?int $seconds, ?int $microseconds=)", stream_select),
@@ -474,6 +479,36 @@ fn compared(arguments: &mut [Mixed], sort: fn(&mut Array, &mut array::Callback<'
 
         Mixed::Bool(true)
     })
+}
+
+/// PHP's `array_walk`, whose callback takes each value, its key, and the argument given. A callback that takes the value
+/// by reference writes the entry.
+fn walk(a: &mut [Mixed], function: &str, deep: bool) -> Given {
+    let (callback, more) = (at(a, 1).clone(), a.get(2).cloned());
+    let Some(Mixed::Array(array)) = a.first_mut() else {
+        return Err((b"Error", format!("{function}() of an object is not answered yet")));
+    };
+    let writes = names::references(&callback) & 1 != 0;
+    for (key, value) in array.clone().iter() {
+        if deep && matches!(value, Mixed::Array(_)) {
+            let mut deeper = vec![value, callback.clone()];
+            deeper.extend(more.clone());
+            walk(&mut deeper, function, deep)?;
+            if writes {
+                array.insert(key, deeper.swap_remove(0));
+            }
+            continue;
+        }
+        let shared = writes.then(|| Shared::new(value.clone()));
+        let passed = shared.clone().map_or(value, Shared::into_value);
+        let arguments = [passed, key_value(&key)].into_iter().chain(more.clone()).collect();
+        call(&callback, arguments)?;
+        if let Some(shared) = shared {
+            array.insert(key, shared.get());
+        }
+    }
+
+    Ok(Mixed::Bool(true))
 }
 
 fn shuffle(arguments: &mut [Mixed]) -> Given {

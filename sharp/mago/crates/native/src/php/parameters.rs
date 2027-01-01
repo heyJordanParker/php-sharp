@@ -6,6 +6,7 @@ use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::FunctionLikeParameterList;
+use mago_syntax::cst::Hint;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Variable;
 
@@ -34,6 +35,21 @@ pub(super) fn names_some(node: Node<'_, '_>) -> bool {
     node.visit_children(&mut |child| names = names || names_some(child));
 
     names
+}
+
+/// The places at which some function, method or closure in the node takes its argument by reference, a bit for each.
+pub(super) fn references(node: Node<'_, '_>) -> u64 {
+    let mut places = match node {
+        Node::FunctionLikeParameterList(list) => {
+            let parameters = list.parameters.iter().take(64).enumerate();
+
+            parameters.filter(|(_, one)| one.ampersand.is_some()).map(|(at, _)| 1 << at).sum()
+        }
+        _ => 0,
+    };
+    node.visit_children(&mut |child| places |= references(child));
+
+    places
 }
 
 /// What is called, then a line for each parameter: its name, and whether a call may give it nothing, as
@@ -124,7 +140,7 @@ impl Front<'_> {
             return if kept {
                 self.kept_part(body, parameter, argument, told)
             } else {
-                self.referenced_part(body, parameter, argument, told)
+                self.referenced_part(body, parameter.hint.as_ref(), argument, told)
             };
         };
         let shared = body.shared.contains_key(variable.name);
@@ -188,10 +204,10 @@ impl Front<'_> {
     }
 
     /// An entry or a property passed by reference, which the call's shared value starts as and is written back to.
-    fn referenced_part(
+    pub(super) fn referenced_part(
         &mut self,
         body: &mut Body,
-        parameter: &FunctionLikeParameter<'_>,
+        hint: Option<&Hint<'_>>,
         argument: &Expression<'_>,
         told: &[u8],
     ) -> Result<mir::Expression, Unsupported> {
@@ -204,10 +220,10 @@ impl Front<'_> {
         let Some(mut value) = value else {
             return self.refuse(argument, "A value passed by reference that is not a variable");
         };
-        if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
+        if let Some(mask) = self.check_of(hint) {
             value = self.check(mask, value, told);
             if let mir::Expression::Checked(.., classes) = &mut value {
-                *classes = self.script_classes(parameter.hint.as_ref())?;
+                *classes = self.script_classes(hint)?;
             }
         }
         let holder = body.temporary((Type::Object, None));
@@ -660,7 +676,7 @@ pub(super) fn spreads(arguments: &[Argument<'_>]) -> bool {
 }
 
 /// Whether naming the place runs no code, whenever it is named.
-fn steady(place: &Expression<'_>) -> bool {
+pub(super) fn steady(place: &Expression<'_>) -> bool {
     match place {
         Expression::Variable(Variable::Direct(_)) | Expression::Literal(_) => true,
         Expression::ArrayAccess(access) => steady(access.array) && steady(access.index),

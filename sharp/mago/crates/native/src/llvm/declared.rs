@@ -139,11 +139,17 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         let first = taken.len().saturating_sub(parameters.len());
         let checked = |index: usize| parameters.get(index.checked_sub(first)?)?.object.as_ref();
         let converted = |index: usize| parameters.get(index.checked_sub(first)?)?.convert;
+        // A parameter by reference takes a shared value, which `sharp_arguments` makes of any other.
+        let shared = |index: usize| {
+            let held = index.checked_sub(first).and_then(|at| parameters.get(at));
+
+            held.is_some_and(|held| held.name.starts_with(b"&"))
+        };
         let accepted = taken.iter().enumerate().all(|(index, kind)| {
             casts(*kind)
                 || kind.is_maybe()
                 || converted(index).is_some()
-                || (*kind == Type::Object && (index == 0 || thrown || checked(index).is_some()))
+                || (*kind == Type::Object && (index == 0 || thrown || shared(index) || checked(index).is_some()))
         });
         if !accepted {
             return None;

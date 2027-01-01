@@ -6,7 +6,9 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use mago_hash::HashMap;
+use mago_syntax::cst::Access;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::FunctionLikeReturnTypeHint;
 use mago_syntax::cst::Hint;
@@ -34,8 +36,8 @@ use crate::mir::Type;
 const CLOSURE: &[u8] = b"Closure";
 const INVOKE: &[u8] = b"__invoke";
 
-/// What a closure with a parameter by reference is refused as, where a call of its variable doesn't run it: the code
-/// that gets it could call it with a value.
+/// What a closure with a parameter by reference is refused as, where a call of its variable doesn't run it. The code
+/// that gets it writes a variable back as the call ends, so one that keeps the reference is refused too.
 pub(super) const BY_REFERENCE_VALUE: &str = "A closure that takes a parameter by reference, used as a value";
 const MAKE: &[u8] = b"__make";
 
@@ -80,6 +82,15 @@ fn closure_yields(expression: &Expression<'_>) -> bool {
         Expression::Closure(closure) => {
             closure.body.statements.iter().any(|statement| super::generator::yields(Node::Statement(statement)))
         }
+        _ => false,
+    }
+}
+
+/// Whether the expression is a variable, or a part of one that is read and written with no code of the program run.
+fn is_place(expression: &Expression<'_>) -> bool {
+    match expression {
+        Expression::Variable(Variable::Direct(variable)) => variable.name != b"$this",
+        Expression::Access(Access::Property(_)) | Expression::ArrayAccess(_) => super::parameters::steady(expression),
         _ => false,
     }
 }
@@ -141,7 +152,14 @@ impl Front<'_> {
         };
 
         let named = std::mem::take(&mut self.enclosing.named);
-        if !named && parameters.parameters.iter().any(|parameter| parameter.ampersand.is_some()) {
+        let statements = match expression {
+            Expression::Closure(closure) => closure.body.statements.as_slice(),
+            _ => &[],
+        };
+        let keeps = |parameter: &FunctionLikeParameter<'_>| {
+            parameter.ampersand.is_some() && (self.script || self.closure_keeps(statements, parameter.variable.name))
+        };
+        if !named && parameters.parameters.iter().any(keeps) {
             return self.refuse(expression, BY_REFERENCE_VALUE);
         }
         let mut taken = Vec::new();
@@ -272,6 +290,8 @@ impl Front<'_> {
                 let none = mir::Expression::ArrayOf(Vec::new());
                 default = Some(mir::Expression::Boxed(Type::Array, Box::new(none)));
                 taken.splice(0..0, *b"...");
+            } else if parameter.ampersand.is_some() {
+                taken.insert(0, b'&');
             }
             defaults.push(mir::Taken {
                 name: taken,
@@ -455,6 +475,82 @@ impl Front<'_> {
 
     /// A call of a value: a closure, a function's name, or a class or object and a method's name.
     pub(super) fn value_call(
+        &mut self,
+        body: &mut Body,
+        callee: &Expression<'_>,
+        arguments: &[&Expression<'_>],
+    ) -> Result<Value, Unsupported> {
+        let may_write = |(at, argument): (usize, &&Expression<'_>)| {
+            at < 64 && self.references & (1 << at) != 0 && is_place(argument)
+        };
+        if !arguments.iter().enumerate().any(may_write) {
+            return self.value_called_with(body, callee, arguments);
+        }
+
+        self.referencing_call(body, callee, arguments)
+    }
+
+    /// A call of a value that may take a variable by reference, which it says as the program runs. The variable then
+    /// passes as a shared value, and holds what the call left in that as it ends.
+    fn referencing_call(
+        &mut self,
+        body: &mut Body,
+        callee: &Expression<'_>,
+        arguments: &[&Expression<'_>],
+    ) -> Result<Value, Unsupported> {
+        let value_held = body.temporary((Type::Mixed, None));
+        let places = body.temporary((Type::Int, None));
+        let value = self.value_of(body, callee, Type::Mixed)?;
+        let asked = mir::Expression::Runtime("sharp_references", Type::Int, vec![mir::Expression::Local(value_held)]);
+        let before = vec![mir::Statement::Set(value_held, value), mir::Statement::Set(places, asked)];
+        let from = body.back.len();
+        let mut passed = vec![mir::Expression::Local(value_held)];
+        for (at, &argument) in arguments.iter().enumerate() {
+            if at >= 64 || self.references & (1 << at) == 0 || !is_place(argument) {
+                passed.push(self.value_of(body, argument, Type::Mixed)?);
+                continue;
+            }
+            let bit = mir::Expression::Int((1u64 << at).cast_signed());
+            let asked = Box::new(mir::Expression::Local(places));
+            let masked = mir::Expression::Binary(mir::Binary::BitwiseAnd, Type::Int, asked, Box::new(bit));
+            let none = Box::new(mir::Expression::Int(0));
+            let writes = mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, Box::new(masked), none);
+            let since = body.back.len();
+            let (value, shared) = match argument {
+                Expression::Variable(Variable::Direct(variable)) => {
+                    let name = variable.name;
+                    // A variable nothing set yet is one the call sets.
+                    let held = body.names.contains_key(name) || body.shared.contains_key(name);
+                    let value = if held {
+                        self.value_of(body, argument, Type::Mixed)?
+                    } else {
+                        mir::Expression::Null(Type::Mixed)
+                    };
+
+                    (value, self.referenced_variable(body, name, argument, (Type::Mixed, None), super::UNTOLD)?)
+                }
+                _ => {
+                    let value = self.value_of(body, argument, Type::Mixed)?;
+
+                    (value, self.referenced_part(body, None, argument, super::UNTOLD)?)
+                }
+            };
+            let then = body.back.split_off(since);
+            if !then.is_empty() {
+                body.back.push(mir::Statement::If { condition: writes.clone(), then, otherwise: Vec::new() });
+            }
+            let shared = boxed(Type::Object, shared);
+            passed.push(mir::Expression::Conditional(Box::new(writes), Box::new(shared), Box::new(value)));
+        }
+        let (ran, kind) = self.value_called(callee, passed)?;
+        let mut after = body.back.split_off(from);
+        after.push(mir::Statement::Set(value_held, mir::Expression::Null(Type::Mixed)));
+
+        Ok((mir::Expression::Around(before, Box::new(ran), after), kind))
+    }
+
+    /// A call of a value that takes each argument as it is.
+    pub(super) fn value_called_with(
         &mut self,
         body: &mut Body,
         callee: &Expression<'_>,

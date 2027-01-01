@@ -61,10 +61,6 @@ pub(super) const PROGRAM: &[(&str, Function)] = &[
 
         Ok(Mixed::Int(count))
     }),
-    ("array_walk(array|object $array, callable $callback, mixed $arg=)", |a| walk(a, "array_walk", false)),
-    ("array_walk_recursive(array|object $array, callable $callback, mixed $arg=)", |a| {
-        walk(a, "array_walk_recursive", true)
-    }),
     ("phpversion(?string $extension=)", |a| {
         let loaded = super::given(a, 0).is_none_or(|name| ini::extension_loaded(&bytes(name)));
         match constants::constant(b"PHP_VERSION") {
@@ -293,28 +289,6 @@ fn offset(value: &Mixed) -> Result<Key, Refusal> {
     }
 
     Ok(key(value))
-}
-
-/// PHP's `array_walk`, whose callback takes each value, its key, and the argument given.
-fn walk(a: &[Mixed], function: &str, deep: bool) -> Given {
-    let Mixed::Array(array) = at(a, 0) else {
-        return Err((b"Error", format!("{function}() of an object is not answered yet")));
-    };
-    for (key, value) in array.iter() {
-        if deep && matches!(value, Mixed::Array(_)) {
-            let mut deeper = a.to_vec();
-            if let Some(first) = deeper.first_mut() {
-                *first = value;
-            }
-            walk(&deeper, function, deep)?;
-            continue;
-        }
-        let mut arguments = vec![value, key_value(&key)];
-        arguments.extend(a.get(2).cloned());
-        call(at(a, 1), arguments)?;
-    }
-
-    Ok(Mixed::Bool(true))
 }
 
 /// The ranges of a numeric entity map: four numbers each.

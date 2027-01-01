@@ -621,7 +621,10 @@ pub fn join(
                 .map_or_else(Vec::new, |taken| taken.iter().map(|taken| taken.default.clone()).collect()),
             direct: signed.get(&(base.functions + at)).is_some_and(|taken| {
                 function.parameters == taken.len() + 1
-                    && taken.iter().all(|taken| taken.mask != Some(0) && !taken.name.starts_with(b"..."))
+                    && taken.iter().all(|taken| {
+                        taken.mask != Some(0)
+                            && ![b"...".as_slice(), b"&"].iter().any(|mark| taken.name.starts_with(mark))
+                    })
             }),
         })
         .collect();
