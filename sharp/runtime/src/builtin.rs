@@ -1596,7 +1596,7 @@ pub(crate) mod text {
                     for (search, replacement) in
                         [("ab", "c"), ("ab", ""), ("x", "long one"), ("abcabd", "abc"), ("-a", "--a")]
                     {
-                        let subject = format!("{}{search}", "-a".repeat(gap)).repeat(count) + "abcab";
+                        let subject = [&*format!("{}{search}", "-a".repeat(gap)).repeat(count), "abcab"].concat();
                         let replaced = sharp_str_replace(held(search), held(replacement), held(&subject));
                         assert_eq!(
                             &*replaced,

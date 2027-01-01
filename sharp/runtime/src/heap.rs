@@ -866,6 +866,7 @@ fn large(size: usize) -> *mut u8 {
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test stops on an answer it does not get")]
 mod tests {
     use std::alloc::GlobalAlloc;
     use std::alloc::Layout;
@@ -934,7 +935,7 @@ mod tests {
             |start: *mut u8, size: usize, byte: u8| bytes(start, size).iter().step_by(4096).all(|&found| found == byte);
         let mut held: Vec<(*mut u8, usize, u8)> = Vec::new();
         for round in 0..2000 {
-            let byte = (round % 251) as u8 + 1;
+            let byte = round.rem_euclid(251) as u8 + 1;
             let size = MAPPED + next(MAPPED * 8);
             match next(4) {
                 0 | 1 if held.len() > 4 => {

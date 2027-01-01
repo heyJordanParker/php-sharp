@@ -398,6 +398,7 @@ impl Decimal {
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test stops on an answer it does not get")]
 mod tests {
     use super::Decimal;
     use super::Number;

@@ -496,6 +496,7 @@ fn divided(high: u64, low: u64, divisor: u64) -> (u64, u64) {
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test stops on an answer it does not get")]
 mod tests {
     use std::str::FromStr;
 
@@ -520,12 +521,12 @@ mod tests {
                 2 => 1 << 63,
                 _ => other,
             };
-            let words = (0..length).map(|_| word(next(), next())).collect();
+            let words = std::iter::repeat_with(|| word(next(), next())).take(length).collect();
 
             Whole::new(next() % 2 == 0, words)
         };
 
-        (0..count).map(|_| integer()).collect()
+        std::iter::repeat_with(integer).take(count).collect()
     }
 
     fn text(whole: &Whole) -> String {

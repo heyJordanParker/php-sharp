@@ -386,6 +386,7 @@ fn compare(one: i64, more: More, other: i64, others: More) -> i64 {
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test stops on an answer it does not get")]
 mod tests {
     use std::mem::ManuallyDrop;
 
@@ -428,12 +429,12 @@ mod tests {
         (word, more)
     }
 
-    fn lent(text: &Option<Text>) -> Option<ManuallyDrop<Text>> {
+    fn lent(text: Option<&Text>) -> Option<ManuallyDrop<Text>> {
         // SAFETY: the text outlives the call it is lent to.
-        unsafe { std::ptr::read((&raw const *text).cast()) }
+        unsafe { text.map(|text| std::ptr::read(std::ptr::from_ref(text).cast())) }
     }
 
-    fn written(word: i64, more: &Option<Text>) -> Vec<u8> {
+    fn written(word: i64, more: Option<&Text>) -> Vec<u8> {
         if word == NONE { b"none".to_vec() } else { sharp_number_compact_written(word, lent(more)).to_vec() }
     }
 
@@ -441,38 +442,63 @@ mod tests {
     fn each_answer_is_the_one_of_the_texts() {
         for one in NUMBERS {
             let (first, more) = number(one);
-            assert_eq!(written(first, &more), one.as_bytes());
+            assert_eq!(written(first, more.as_ref()), one.as_bytes());
             let mut to = 0;
             for digits in [0, 1, 4] {
                 for mode in 0..8 {
-                    let found = sharp_number_compact_round(first, lent(&more), digits, mode, &mut to);
+                    let found = sharp_number_compact_round(first, lent(more.as_ref()), digits, mode, &mut to);
                     let text = ManuallyDrop::new(Text::of(one.as_bytes()));
                     let told = builtin::sharp_number_round(text, digits, mode).unwrap();
-                    assert_eq!(written(to, &found), &*told.digits(), "{one} to {digits}");
+                    assert_eq!(written(to, found.as_ref()), &*told.digits(), "{one} to {digits}");
                 }
             }
             for other in NUMBERS {
                 let (second, others) = number(other);
                 let texts = || [one, other].map(|text| ManuallyDrop::new(Text::of(text.as_bytes())));
                 let told = |text: Option<Text>| text.map_or(b"none".to_vec(), |text| text.digits().to_vec());
-                let found = sharp_number_compact_add(first, lent(&more), second, lent(&others), &mut to);
-                let [left, right] = texts();
-                assert_eq!(written(to, &found), told(builtin::sharp_number_add(left, right)), "{one} + {other}");
-                let found = sharp_number_compact_sub(first, lent(&more), second, lent(&others), &mut to);
-                let [left, right] = texts();
-                assert_eq!(written(to, &found), told(builtin::sharp_number_sub(left, right)), "{one} - {other}");
-                let found = sharp_number_compact_mul(first, lent(&more), second, lent(&others), &mut to);
-                let [left, right] = texts();
-                assert_eq!(written(to, &found), told(builtin::sharp_number_mul(left, right)), "{one} * {other}");
-                let found = sharp_number_compact_div(first, lent(&more), second, lent(&others), 3, &mut to);
-                let [left, right] = texts();
-                assert_eq!(written(to, &found), told(builtin::sharp_number_div(left, right, 3)), "{one} / {other}");
-                let found = sharp_number_compact_mod(first, lent(&more), second, lent(&others), -1, &mut to);
-                let [left, right] = texts();
-                assert_eq!(written(to, &found), told(builtin::sharp_number_mod(left, right, -1)), "{one} % {other}");
+                let found =
+                    sharp_number_compact_add(first, lent(more.as_ref()), second, lent(others.as_ref()), &mut to);
                 let [left, right] = texts();
                 assert_eq!(
-                    sharp_number_compact_compare(first, lent(&more), second, lent(&others)),
+                    written(to, found.as_ref()),
+                    told(builtin::sharp_number_add(left, right)),
+                    "{one} + {other}"
+                );
+                let found =
+                    sharp_number_compact_sub(first, lent(more.as_ref()), second, lent(others.as_ref()), &mut to);
+                let [left, right] = texts();
+                assert_eq!(
+                    written(to, found.as_ref()),
+                    told(builtin::sharp_number_sub(left, right)),
+                    "{one} - {other}"
+                );
+                let found =
+                    sharp_number_compact_mul(first, lent(more.as_ref()), second, lent(others.as_ref()), &mut to);
+                let [left, right] = texts();
+                assert_eq!(
+                    written(to, found.as_ref()),
+                    told(builtin::sharp_number_mul(left, right)),
+                    "{one} * {other}"
+                );
+                let found =
+                    sharp_number_compact_div(first, lent(more.as_ref()), second, lent(others.as_ref()), 3, &mut to);
+                let [left, right] = texts();
+                assert_eq!(
+                    written(to, found.as_ref()),
+                    told(builtin::sharp_number_div(left, right, 3)),
+                    "{one} / {other}"
+                );
+                let found =
+                    sharp_number_compact_mod(first, lent(more.as_ref()), second, lent(others.as_ref()), -1, &mut to);
+                let [left, right] = texts();
+                assert_eq!(
+                    written(to, found.as_ref()),
+                    told(builtin::sharp_number_mod(left, right, -1)),
+                    "{one} % {other}"
+                );
+                let [left, right] = texts();
+                assert_eq!(
+                    sharp_number_compact_compare(first, lent(more.as_ref()), second, lent(others.as_ref())),
                     builtin::sharp_number_compare(left, right),
                     "{one} against {other}"
                 );

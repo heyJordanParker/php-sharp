@@ -489,14 +489,14 @@ mod tests {
     fn numbers(count: usize, most: u64) -> Vec<u64> {
         let mut state = 88_172_645_463_325_252u64;
 
-        (0..count)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                state % most
-            })
-            .collect()
+        std::iter::repeat_with(|| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % most
+        })
+        .take(count)
+        .collect()
     }
 
     #[test]
@@ -539,7 +539,7 @@ mod tests {
         let places: Vec<usize> = ranked(&keys, false).into_iter().map(|(_, at)| at as usize).collect();
         let mut expected: Vec<usize> = (0..keys.len()).collect();
         expected.sort_by(|one, other| keys[*one].total_cmp(&(keys[*other] + 0.0)));
-        expected.sort_by(|one, other| keys[*one].partial_cmp(&keys[*other]).expect("no key is a NaN"));
+        expected.sort_by(|one, other| keys[*one].partial_cmp(&keys[*other]).unwrap_or(std::cmp::Ordering::Equal));
         assert!(places.iter().zip(&expected).all(|(one, other)| keys[*one] == keys[*other]));
         assert_eq!(places.iter().position(|at| *at == 1000).map(|at| places[at + 1]), Some(1001));
     }

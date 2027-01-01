@@ -461,7 +461,7 @@ mod tests {
             unsafe { std::slice::from_raw_parts(start, pages * PAGE) }.iter().all(|&found| found == byte)
         };
         for round in 0..4000 {
-            let byte = (round % 251) as u8 + 1;
+            let byte = round.rem_euclid(251) as u8 + 1;
             match next(3) {
                 0 if !held.is_empty() => {
                     let (start, pages, byte) = held.swap_remove(next(held.len()));

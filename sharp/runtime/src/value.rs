@@ -3286,7 +3286,7 @@ mod tests {
                         deque.push_back(one);
                     }
                     8 => {
-                        let more = seed as i64 % 9 + 1;
+                        let more = (seed as i64).rem_euclid(9) + 1;
                         list = if seed.is_multiple_of(2) { list.expect(more) } else { list.with_room() };
                     }
                     _ if seed.is_multiple_of(5) => {
