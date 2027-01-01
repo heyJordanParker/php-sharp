@@ -13620,7 +13620,10 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut place = *object;
         loop {
             place = match place.unparenthesized() {
-                Expression::Access(Access::Property(access)) => return Ok(Some(access.object)),
+                // A static stands in its class, whose name is no value to hold.
+                Expression::Access(Access::Property(access)) => {
+                    return Ok(Some(access.object).filter(|object| self.named_class(body, object).is_none()));
+                }
                 Expression::ArrayAccess(access) => access.array,
                 _ => return Ok(None),
             };

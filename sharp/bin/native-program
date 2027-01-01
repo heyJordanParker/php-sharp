@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -2503,6 +2503,80 @@ if ((answered != 2000 || connections < 2)); then
   exit 1
 fi
 echo "The native web program answered 2000 requests from one singleton database."
+}
+
+held_methods() {
+# A method of an object as a value, a lambda that a constructor makes of its own object, and the numbers of SystemRandom.
+cd "$project"
+"$sharp" new console held-methods-app
+cd held-methods-app
+cat > app/Counter.sharp <<'SHARP'
+namespace App;
+
+internal class Counter
+{
+    private int count = 0;
+    private Function<int(int)>? adding = null;
+
+    internal Counter(bool isAdding, int first)
+    {
+        this.adding = isAdding ? (int more) => this.add(more) : null;
+        this.add(first);
+    }
+
+    internal int add(int more)
+    {
+        this.count += more;
+
+        return this.count;
+    }
+
+    internal Function<int(int)> adder() => this.adding ?? this.add;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Random;
+
+public class Commands
+{
+    public Commands(private Console console, private Random random) {}
+
+    private static int twice(Function<int(int)> add)
+    {
+        add(1);
+
+        return add(1);
+    }
+
+    public void main()
+    {
+        for (let turn = 0; turn < 4; turn++) {
+            const counter = new Counter(turn % 2 == 0, turn);
+            const add = counter.adder();
+            this.console.writeLine(`${Commands.twice(add)} ${Commands.twice(counter.add)} ${add(10)}`);
+        }
+        let within = true;
+        for (let turn = 0; turn < 1000; turn++) {
+            const number = this.random.nextInt(-3, 4);
+            const share = this.random.nextFloat();
+            within = within && number >= -3 && number < 4 && share >= 0.0 && share < 1.0;
+        }
+        this.console.writeLine(`${within} ${this.random.nextBytes(16).length()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/held-methods" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/held-methods" 2>&1) - <<'OUTPUT'
+2 4 14
+3 5 15
+4 6 16
+5 7 17
+true 16
+OUTPUT
+echo "The native program held objects through their methods."
 }
 
 cycles() {

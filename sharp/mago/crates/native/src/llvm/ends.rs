@@ -14,6 +14,7 @@ use mago_hash::HashSet;
 
 use super::borrow::Lender;
 use super::borrow::changed_by;
+use super::borrow::constructors;
 use super::matters::Matters;
 use super::matters::leads;
 use crate::mir::Element;
@@ -111,8 +112,15 @@ pub(super) fn taken(program: &Program) -> Taken {
 
         taken
     };
+    let mut found: Taken = program.functions.iter().zip(known).map(of).collect();
+    // A `new` keeps its own holder of the object until the constructor is done, so a lambda in there counts another.
+    for constructor in constructors(program) {
+        if let Some(object) = found[constructor].first_mut() {
+            *object = false;
+        }
+    }
 
-    program.functions.iter().zip(known).map(of).collect()
+    found
 }
 
 /// Which of the function's locals each statement is the last to read, of those it holds itself.

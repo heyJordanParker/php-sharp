@@ -496,6 +496,9 @@ impl<'program> Front<'program, '_> {
             .collect();
         if every {
             named.extend([&b"int"[..], b"float", b"bool", b"string"].map(<[u8]>::to_vec));
+            // `typeof(int?)` is a class value of its own, as the type of a column that may hold null.
+            let nullable: Vec<Vec<u8>> = named.iter().map(|name| [name.as_slice(), b"?"].concat()).collect();
+            named.extend(nullable);
         }
 
         Some(named)
