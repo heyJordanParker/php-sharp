@@ -4706,13 +4706,11 @@ impl Checker<'_> {
             pattern = *self.parts(pattern).first()?;
         }
         if self.kind(pattern) != NodeKind::ListPattern {
-            eprintln!("NOT LISTED {:?}", self.kind(pattern));
             return None;
         }
         let mut wanted = Vec::new();
         for mut element in self.parts(pattern) {
-            eprintln!("ELEMENT {:?} {:?}", self.kind(element), self.parts(element).first().map(|&one| self.kind(one)));
-            while self.kind(element) == NodeKind::Pattern {
+            while matches!(self.kind(element), NodeKind::ListPatternElement | NodeKind::Pattern) {
                 element = *self.parts(element).first()?;
             }
             if self.kind(element) == NodeKind::TypePattern
@@ -4723,7 +4721,6 @@ impl Checker<'_> {
             }
         }
         let of = self.type_at(parts[0]);
-        eprintln!("LISTED {:?} {}", self.types.shape(of), wanted.len());
         let lists = match self.types.shape(of) {
             Shape::Union => self.types.all[of as usize].arguments.to_vec(),
             _ => vec![of],
