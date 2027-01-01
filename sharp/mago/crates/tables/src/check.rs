@@ -5130,6 +5130,11 @@ impl Checker<'_> {
             let owner = self.declarations.members[member as usize].class;
             if self.text(self.declarations.classes[owner as usize].name) == b"Sharp\\Class" {
                 got = self.thaw(got);
+                // `Class.of` takes an object, and a collection or a scalar is none.
+                if matches!(self.types.shape(got), Shape::List | Shape::Map | Shape::Set | Shape::Int | Shape::Float) {
+                    self.found("template-constraint-violation", value);
+                    continue;
+                }
             }
             let written = match self.text(self.name(value)) {
                 b"true" if self.kind(value) == NodeKind::Literal => TRUE,
