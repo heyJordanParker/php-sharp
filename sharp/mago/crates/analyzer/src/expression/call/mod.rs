@@ -386,7 +386,8 @@ fn analyze_invocation_targets<'ctx, 'ast, 'arena>(
         }
 
         if let Some(identifier) = target.get_function_like_identifier() {
-            if context.dialect.is_sharp() {
+            // `sharp show`, `sharp rename` and `sharp trace` read the calls of the project's plain PHP too.
+            if context.dialect.is_sharp() || context.source_file.file_type.is_host() {
                 let class = target.get_method_context().map(|method_context| method_context.class_like_metadata.name);
                 artifacts.record_call_target(call_span, CallTarget::FunctionLike { callee: *identifier, class });
             }

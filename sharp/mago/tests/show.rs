@@ -683,3 +683,24 @@ fn the_projects_own_tests_of_a_library_method_stand_first() {
     let library = shown.find("theFirstAndTheLastOfAnEmptySortedSetThrow").expect("the library's test is listed");
     assert!(own < library, "{shown}");
 }
+
+#[test]
+fn a_call_in_the_projects_plain_php_is_a_use() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Legacy.php",
+        "<?php\n\nnamespace App\\Shop;\n\nfinal class Legacy\n{\n    public function total(Order $order): string\n    {\n        return $order->total('EUR');\n    }\n\n    public function again(Order $order): string\n    {\n        $each = array_map($this->TOTAL(...), [$order]);\n\n        return $this->total($order) . Legacy::empty() . array_map(Legacy::empty(...), $each)[0];\n    }\n\n    public static function empty(): string\n    {\n        return '';\n    }\n}\n",
+    );
+
+    let order = String::from_utf8_lossy(&show(project.path(), "Order.total").stdout).into_owned();
+    let legacy = String::from_utf8_lossy(&show(project.path(), "Legacy.total").stdout).into_owned();
+    let empty = String::from_utf8_lossy(&show(project.path(), "Legacy.empty").stdout).into_owned();
+
+    assert!(order.contains("\n2 uses\n"), "{order}");
+    assert!(order.contains("app/Shop/Legacy.php:9 "), "{order}");
+    assert!(order.contains("in Legacy.total"), "{order}");
+    assert!(legacy.contains("\n2 uses\napp/Shop/Legacy.php:14 "), "{legacy}");
+    assert!(legacy.contains("\napp/Shop/Legacy.php:16 "), "{legacy}");
+    assert!(empty.contains("\n2 uses\napp/Shop/Legacy.php:16 "), "{empty}");
+}

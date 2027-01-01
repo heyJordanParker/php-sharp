@@ -324,7 +324,7 @@ struct Trace<'s> {
     unknown: Vec<String>,
     /// Each call of a function a property holds.
     held: Vec<String>,
-    /// The printed methods of plain PHP files, whose calls the analysis keeps no record of.
+    /// The printed methods of plain PHP files, where a string can name what a call runs.
     plain: Vec<Part>,
 }
 
@@ -941,7 +941,7 @@ impl<'s> Trace<'s> {
             ("Called too, and helpers of the whole project", names(&self.helped), SKIPPED),
             ("Not followed, because its type is unknown", self.unknown.clone(), LEFT),
             ("Not followed, because a property holds the function", self.held.clone(), LEFT),
-            ("Not followed, because they are plain PHP", names(&self.plain), LEFT),
+            ("Plain PHP, where a call by a name in a string is not followed", names(&self.plain), SKIPPED),
             ("Named above", names(&named), SKIPPED),
         ] {
             if !names.is_empty() {

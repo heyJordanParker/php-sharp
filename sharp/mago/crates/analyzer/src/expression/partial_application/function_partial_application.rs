@@ -19,6 +19,7 @@ use mago_word::WordMap;
 use mago_word::ascii_lowercase_word;
 use mago_word::word;
 
+use super::record_passed;
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
 use crate::code::IssueCode;
@@ -44,6 +45,16 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for FunctionPartialApplication<'aren
                 .into_iter()
                 .map(std::borrow::Cow::into_owned)
                 .collect();
+
+        for callable in &callables {
+            let callee = match callable {
+                TCallable::Alias(callee) => Some(*callee),
+                TCallable::Signature(signature) => signature.get_source(),
+            };
+            if let Some(callee) = callee {
+                record_passed(context, artifacts, self.span(), callee);
+            }
+        }
 
         let resulting_type = if self.argument_list.is_first_class_callable() {
             let callable_types: Vec<TAtomic> = callables

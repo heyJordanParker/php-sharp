@@ -597,7 +597,7 @@ fn trace_follows_a_method_the_code_reads_as_a_value() {
 }
 
 #[test]
-fn trace_names_a_plain_php_method_as_one_it_does_not_follow() {
+fn trace_follows_plain_php_and_says_what_it_cannot_see_there() {
     let project = shop();
     write(
         project.path(),
@@ -608,10 +608,13 @@ fn trace_names_a_plain_php_method_as_one_it_does_not_follow() {
     let shown = stdout(&sharp(project.path(), &["trace", "Legacy.pay"]));
 
     assert!(
-        shown.contains("Not followed, because they are plain PHP: Legacy.pay (app/Shop/Legacy.php:7)\n"),
+        shown.contains(
+            "Plain PHP, where a call by a name in a string is not followed: Legacy.pay (app/Shop/Legacy.php:7), Legacy.cents (app/Shop/Legacy.php:15)\n"
+        ),
         "{shown}"
     );
-    assert!(!shown.contains("The price."), "{shown}");
+    assert!(shown.contains("12\t    /**\n13\t     * The price.\n"), "{shown}");
+    assert!(shown.contains("17\t        return 3;\n"), "{shown}");
     assert!(!shown.contains("Complete:"), "{shown}");
 }
 

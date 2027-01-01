@@ -9,6 +9,7 @@ use mago_span::HasSpan;
 use mago_syntax::cst::MethodPartialApplication;
 use mago_word::WordMap;
 
+use super::record_passed;
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
 use crate::context::Context;
@@ -43,6 +44,8 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for MethodPartialApplication<'arena>
                 &block_context.scope,
                 &resolved_method.method_identifier,
             );
+            let (class, method) = resolved_method.method_identifier.get_key();
+            record_passed(context, artifacts, self.span(), FunctionLikeIdentifier::Method(class, method));
         }
 
         let resulting_type = if self.argument_list.is_first_class_callable() {
