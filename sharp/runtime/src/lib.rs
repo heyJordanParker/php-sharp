@@ -72,6 +72,7 @@ pub mod pcre;
 pub mod process;
 pub mod random;
 pub mod record;
+pub mod redis;
 pub mod runs;
 /// The attributes a program declares, which reflection reads.
 pub mod reflection {
