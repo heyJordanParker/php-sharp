@@ -103,8 +103,15 @@ impl TraceCommand {
                 eprintln!("error: no class of the project has a `main`. Name a method, as `sharp trace Checkout.pay`.");
             }
         }
+        // The namespaces of the names that stand for one declaration, which settle a name several declarations end in.
+        let namespaces: HashSet<String> = self
+            .symbols
+            .iter()
+            .filter_map(|symbol| declaration(&server, symbol).ok())
+            .filter_map(|declaration| namespace_of(&server, &declaration))
+            .collect();
         for symbol in &self.symbols {
-            let (starts, refused) = starts(&server, symbol);
+            let (starts, refused) = starts(&server, symbol, &namespaces);
             if let Some(refused) = refused {
                 eprintln!("error: {refused}");
                 if starts.is_empty() {
@@ -176,13 +183,32 @@ fn class_in(server: &Server, symbol: &str) -> Option<Word> {
     class(symbol).or_else(|| class(symbol.rsplit_once('.')?.0))
 }
 
-/// What `symbol` names, a method its class inherits too. When it names nothing, or several things, why, and each method of
+/// The namespace of the class `declaration` is or is a member of.
+fn namespace_of(server: &Server, declaration: &Declaration) -> Option<String> {
+    let class = match declaration.what {
+        What::Class(class) | What::Member { class, .. } | What::Callee(FunctionLikeIdentifier::Method(class, _)) => {
+            class
+        }
+        What::Callee(_) => return None,
+    };
+    let class = dotted(server.codebase().get_class_like(class)?.original_name.as_bytes());
+
+    Some(class.rsplit_once('.')?.0.to_owned())
+}
+
+/// What `symbol` names, a method its class inherits too. Of several declarations that end in it, it is the one in a
+/// namespace of `namespaces`. When it names nothing, or several things, why, and each method of
 /// the project that has its last name when there are few.
-fn starts(server: &Server, symbol: &str) -> (Vec<Declaration>, Option<String>) {
+fn starts(server: &Server, symbol: &str, namespaces: &HashSet<String>) -> (Vec<Declaration>, Option<String>) {
     let refused = match declaration(server, symbol) {
         Ok(declaration) => return (vec![declaration], None),
         Err(refused) => refused,
     };
+    let mut beside = named(server, symbol);
+    beside.retain(|declaration| namespace_of(server, declaration).is_some_and(|within| namespaces.contains(&within)));
+    if beside.len() == 1 {
+        return (beside, None);
+    }
     if let Some(inherited) = inherited(server, symbol) {
         return (vec![inherited], None);
     }
