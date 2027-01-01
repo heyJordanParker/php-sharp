@@ -2836,6 +2836,7 @@ dependencies = [
  "mago-syntax",
  "mago-word",
  "mimalloc",
+ "strum 0.28.0",
  "workspace-hack",
 ]
 

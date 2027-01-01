@@ -5,7 +5,10 @@ pub mod declarations;
 pub mod project;
 pub mod types;
 
+use std::sync::LazyLock;
+
 use mago_hash::HashMap;
+use strum::IntoEnumIterator;
 
 use mago_allocator::LocalArena;
 use mago_database::file::File;
@@ -60,6 +63,19 @@ impl Names {
     pub fn is_empty(&self) -> bool {
         self.numbers.is_empty()
     }
+}
+
+/// Each kind of node, at its number.
+static KINDS: LazyLock<Vec<NodeKind>> = LazyLock::new(|| NodeKind::iter().collect());
+
+/// The rows of one file as bytes hold them: its names in the order it first says them, numbered from 1, and each
+/// row, offset and declaration, which name them by those numbers.
+#[derive(bincode::Encode, bincode::Decode)]
+struct Unit {
+    names: Vec<Box<[u8]>>,
+    rows: Vec<(u16, Name, u32)>,
+    offsets: Vec<(u32, u32)>,
+    declarations: Vec<(u16, Name, u32)>,
 }
 
 /// One node of a file, in pre-order: its children are the rows of its file from the next one up to `end`.
@@ -183,10 +199,68 @@ impl Tables {
         let mut reader = Reader { tables: self, names: &resolved, program };
         reader.node(Node::Program(program));
         self.files.push(self.reading.as_slice().into());
-        self.places.push(Place::of(&file.name));
-        self.paths.push(file.name.as_ref().into());
-        self.module_files.push(module_file(&file.name));
+        self.place(&file.name);
         self.reading.clear();
+    }
+
+    /// The rows of `file` alone, as the bytes [`Tables::append`] reads.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of encoding them.
+    pub fn encode(arena: &LocalArena, file: &File) -> Result<Vec<u8>, bincode::error::EncodeError> {
+        let mut one = Self::default();
+        one.read(arena, file);
+        let rows = one.files.first().into_iter().flatten();
+        let unit = Unit {
+            rows: rows.map(|&Row { kind, name, end }| (kind as u16, name, end)).collect(),
+            names: one.names.texts,
+            offsets: one.offsets,
+            declarations: one
+                .declarations
+                .iter()
+                .map(|declaration| (declaration.kind as u16, declaration.name, declaration.row))
+                .collect(),
+        };
+
+        bincode::encode_to_vec(&unit, bincode::config::standard())
+    }
+
+    /// Reads into rows what [`Tables::encode`] gave of the file `name`, as [`Tables::read`] reads the file. False, with
+    /// no file read, when `bytes` aren't such rows.
+    pub fn append(&mut self, name: &[u8], bytes: &[u8]) -> bool {
+        let Ok((unit, _)) = bincode::decode_from_slice::<Unit, _>(bytes, bincode::config::standard()) else {
+            return false;
+        };
+        let names: Vec<Name> =
+            std::iter::once(0).chain(unit.names.iter().map(|text| self.names.intern(text))).collect();
+        let lookup = |local: Name| names.get(local as usize).copied();
+        let row = |&(kind, name, end): &(u16, Name, u32)| {
+            Some(Row { kind: *KINDS.get(usize::from(kind))?, name: lookup(name)?, end })
+        };
+        let file = self.files.len() as u32;
+        let declaration = |&(kind, name, row): &(u16, Name, u32)| {
+            Some(Declaration { kind: *KINDS.get(usize::from(kind))?, name: lookup(name)?, file, row })
+        };
+        let (Some(rows), Some(declarations)) = (
+            unit.rows.iter().map(row).collect::<Option<Box<[Row]>>>(),
+            unit.declarations.iter().map(declaration).collect::<Option<Vec<_>>>(),
+        ) else {
+            return false;
+        };
+        self.declarations.extend(declarations);
+        self.offsets = unit.offsets;
+        self.files.push(rows);
+        self.place(name);
+
+        true
+    }
+
+    /// What the name of the file just read says of it.
+    fn place(&mut self, name: &[u8]) {
+        self.places.push(Place::of(name));
+        self.paths.push(name.into());
+        self.module_files.push(module_file(name));
     }
 }
 

@@ -14,9 +14,11 @@ use super::types::RuntimeTests;
 
 /// The types the runtime tests of each PHP# file of `files` read, by where each test writes its type.
 ///
-/// `files` are every file of the project, since a type one file writes may be another's, and `plain` is the plain PHP they reach.
+/// `files` are every file of the project, since a type one file writes may be another's, `rows` gives the rows of one as
+/// [`Tables::encode`] does, and `plain` is the plain PHP they reach.
 pub fn runtime_tests<'files>(
     files: impl IntoIterator<Item = &'files File>,
+    rows: impl Fn(&File) -> Option<Vec<u8>>,
     plain: &dyn Plain,
 ) -> HashMap<FileId, RuntimeTests> {
     let mut files: Vec<&File> =
@@ -27,9 +29,11 @@ pub fn runtime_tests<'files>(
     // Where each row of each file stands, which its rows don't hold.
     let mut spans = Vec::with_capacity(files.len());
     for file in &files {
-        tables.read(&arena, file);
+        if !rows(file).is_some_and(|rows| tables.append(&file.name, &rows)) {
+            tables.read(&arena, file);
+            arena.reset();
+        }
         spans.push(tables.spans());
-        arena.reset();
     }
 
     let mut tests: HashMap<FileId, RuntimeTests> = HashMap::default();

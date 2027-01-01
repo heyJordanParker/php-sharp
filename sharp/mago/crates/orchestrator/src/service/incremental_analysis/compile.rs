@@ -94,6 +94,7 @@ use mago_syntax::dialect::Dialect;
 use mago_syntax::error::PARSE_ERROR_CODE;
 use mago_syntax::error::SYNTAX_ERROR_CODE;
 use mago_syntax::parser::parse_file_with_settings;
+use mago_tables::Tables;
 use mago_tables::project::Packages;
 use mago_word::Word;
 use mago_word::WordSet;
@@ -601,6 +602,94 @@ impl LawChecks {
         let blob = batch.write_blob(&super::encode_part(&checks)?).map_err(super::not_stored)?;
 
         Ok(Some((reach, blob)))
+    }
+}
+
+/// The rows the check over flat tables reads of each PHP# file, kept with the analysis by the file's name, so a save
+/// reads only the files it changed. Each file's blob is its contents' hash, then its rows as [`Tables::encode`] gives
+/// them.
+#[derive(Debug, Default)]
+pub(super) struct KeptRows {
+    /// The store the [`Rows::Stored`] blobs are in.
+    objects: Option<Objects>,
+    files: Mutex<HashMap<Vec<u8>, Rows>>,
+}
+
+#[derive(Debug)]
+enum Rows {
+    Stored(ObjectId),
+    Made(Vec<u8>),
+}
+
+impl KeptRows {
+    /// The rows the tree `tree` of `objects` holds, unread. A tree that doesn't read holds none.
+    pub(super) fn stored(objects: &Objects, tree: ObjectId) -> Self {
+        let files = objects.read_tree(tree).map_or_else(
+            |_| HashMap::default(),
+            |tree| tree.iter().map(|(name, _, blob)| (name.to_vec(), Rows::Stored(blob))).collect(),
+        );
+
+        Self { objects: Some(Objects::at(objects.folder())), files: Mutex::new(files) }
+    }
+
+    /// The rows of `file`, kept from the last time its contents were read, else read now and kept.
+    fn of(&self, file: &File) -> Option<Vec<u8>> {
+        let mut blob = self.blob(&file.name);
+        if blob.as_ref().is_none_or(|blob| !blob.starts_with(&file.source_hash())) {
+            let rows = Tables::encode(&LocalArena::new(), file).ok()?;
+            let made = [file.source_hash().as_slice(), &rows].concat();
+            let mut files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+            files.insert(file.name.to_vec(), Rows::Made(made.clone()));
+            blob = Some(made);
+        }
+
+        blob.map(|mut blob| blob.split_off(file.source_hash().len()))
+    }
+
+    fn blob(&self, name: &[u8]) -> Option<Vec<u8>> {
+        self.blob_of(self.files.lock().unwrap_or_else(PoisonError::into_inner).get(name)?)
+    }
+
+    /// The tree of the rows of each file `holds` names, in `objects`, writing into `batch` each blob the store doesn't
+    /// hold. None when there are no rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when a blob or the tree can't be written.
+    pub(super) fn store(
+        &self,
+        batch: &Batch,
+        objects: &Objects,
+        holds: impl Fn(&[u8]) -> bool,
+    ) -> Result<Option<ObjectId>, OrchestratorError> {
+        let held = self.objects.as_ref().filter(|held| held.folder() == objects.folder());
+        let files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tree = Tree::new();
+        for (name, rows) in files.iter().filter(|(name, _)| holds(name)) {
+            let id = match rows {
+                Rows::Made(blob) => batch.write_blob(blob).map_err(super::not_stored)?,
+                Rows::Stored(id) if held.is_some() => *id,
+                Rows::Stored(_) => {
+                    let Some(blob) = self.blob_of(rows) else {
+                        continue;
+                    };
+                    batch.write_blob(&blob).map_err(super::not_stored)?
+                }
+            };
+            tree.insert(name.clone(), Kind::Blob, id);
+        }
+        if tree.iter().next().is_none() {
+            return Ok(None);
+        }
+
+        batch.write_tree(&tree).map(Some).map_err(super::not_stored)
+    }
+
+    fn blob_of(&self, rows: &Rows) -> Option<Vec<u8>> {
+        match rows {
+            Rows::Made(blob) => Some(blob.clone()),
+            Rows::Stored(id) => self.objects.as_ref()?.read_blob(*id).ok(),
+        }
     }
 }
 
@@ -3587,7 +3676,7 @@ impl IncrementalAnalysisService {
         let tests = self.runtime_tests.get_or_init(|| {
             let all: Vec<Arc<File>> = self.database.files().collect();
 
-            runtime_tests(all.iter().map(AsRef::as_ref), &self.packages())
+            runtime_tests(all.iter().map(AsRef::as_ref), |file| self.file_rows.of(file), &self.packages())
         });
         let none = RuntimeTests::default();
         files

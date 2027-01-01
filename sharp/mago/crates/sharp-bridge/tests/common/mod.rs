@@ -51,6 +51,7 @@ use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file;
 use mago_syntax::parser::parse_file_with_dialect;
 use mago_syntax::settings::ParserSettings;
+use mago_tables::Tables;
 use mago_tables::check::load::Plain;
 use mago_word::WordSet;
 use mago_word::empty_word;
@@ -494,7 +495,9 @@ fn checked_file_with_effects<R>(
         .collect();
     let project = library_files.iter().chain(given.iter().map(|(given, _)| *given)).chain([file]);
     let plain = given.iter().map(|(given, _)| *given).filter(|given| !Dialect::of(given).is_sharp()).collect();
-    let tests = runtime_tests(project, &Given(plain)).remove(&file.id).unwrap_or_default();
+    let tests = runtime_tests(project, |file| Tables::encode(&LocalArena::new(), file).ok(), &Given(plain))
+        .remove(&file.id)
+        .unwrap_or_default();
     match check(file, program, names, &input, &metadata, &effects, forms, &tests, &issues) {
         Ok(checked) => Ok(then(&checked, &metadata, &effects)),
         Err(Refusal::Parse(errors)) => {
