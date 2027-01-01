@@ -513,7 +513,7 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        let mut integer = || {
+        let integer = || {
             let length = next() as usize % (most + 1);
             let word = |random: u64, other: u64| match random % 5 {
                 0 => 0,
