@@ -827,6 +827,8 @@ enum Refused {
     Unanswered(String),
     /// An object's data says no object of its class, which PHP throws as an `Error` of these words.
     Invalid(&'static str),
+    /// It holds an object of a class PHP refuses to unserialize, which PHP throws as an `Exception` of these words.
+    Forbidden(String),
 }
 
 /// PHP's `unserialize`: the value `text` holds, or `false` with PHP's warning.
@@ -834,7 +836,7 @@ enum Refused {
 /// # Errors
 ///
 /// Returns why for what it holds that is not answered yet: a reference to a property, or an object of some classes.
-pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, String> {
+pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, (&'static [u8], String)> {
     let mut reader = Reader::new(text, false, targets(text));
     let length = text.len();
     let value = reader.value();
@@ -852,8 +854,9 @@ pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, String> {
 
             Ok(value)
         }
-        Err(Refused::Unanswered(what)) => Err(format!("unserialize() of {what} is not answered yet")),
-        Err(Refused::Invalid(why)) => Err(why.to_owned()),
+        Err(Refused::Unanswered(what)) => Err((b"Error", format!("unserialize() of {what} is not answered yet"))),
+        Err(Refused::Invalid(why)) => Err((b"Error", why.to_owned())),
+        Err(Refused::Forbidden(why)) => Err((b"Exception", why)),
         Err(refused) => {
             let at = match refused {
                 Refused::Deep(at) => {
@@ -868,7 +871,7 @@ pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, String> {
                     at
                 }
                 Refused::At(at) => at,
-                Refused::Unanswered(_) | Refused::Invalid(_) => 0,
+                Refused::Unanswered(_) | Refused::Invalid(_) | Refused::Forbidden(_) => 0,
             };
             warn(&format!("unserialize(): Error at offset {at} of {length} bytes"));
 
@@ -971,6 +974,9 @@ impl<'text> Reader<'text> {
         }
         if kind == b'C' && self.text.get(start + 1) == Some(&b':') {
             let class = self.text[start..].split(|&byte| byte == b'"').nth(1).unwrap_or_default();
+            if class == b"Generator" {
+                return Err(forbidden(class));
+            }
             let class = String::from_utf8_lossy(class);
 
             return Err(Refused::Unanswered(format!("{class}, a Serializable object,")));
@@ -1053,6 +1059,9 @@ impl<'text> Reader<'text> {
         let class = &self.text[self.at..end];
         self.at = end;
         self.expect(b"\":").ok_or(Refused::At(start))?;
+        if class == b"Generator" {
+            return Err(forbidden(class));
+        }
         if self.dry {
             return self.array(start, true);
         }
@@ -1143,6 +1152,10 @@ impl<'text> Reader<'text> {
 
         Ok(Mixed::Array(array))
     }
+}
+
+fn forbidden(class: &[u8]) -> Refused {
+    Refused::Forbidden(format!("Unserialization of '{}' is not allowed", String::from_utf8_lossy(class)))
 }
 
 fn unmade(class: &[u8]) -> Refused {
