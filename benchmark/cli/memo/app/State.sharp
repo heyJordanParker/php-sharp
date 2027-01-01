@@ -1,9 +1,0 @@
-namespace App;
-
-internal struct State
-{
-    internal State(
-        internal int item { get; },
-        internal int room { get; },
-    ) {}
-}
