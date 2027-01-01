@@ -47,15 +47,17 @@ impl<'program> Front<'program> {
         self.outside.classes.contains(&name) || self.outside.classes.contains(&interface)
     }
 
-    /// The first class it extends or implements, or theirs, that no file declares.
+    /// The first class it extends or implements, or trait it uses, or theirs, that no file declares, where one of them
+    /// is a package's.
     pub(super) fn unloadable(&self, declared: usize) -> Option<&'program [u8]> {
         self.closure(declared).into_iter().find_map(|at| {
             let held = &self.classes[at];
-            let mut above = held.parent.iter().chain(&held.implements).chain(&held.traits);
+            let above = held.parent.iter().chain(&held.implements).chain(&held.traits);
+            let missing = above.filter(|name| self.class_named(name).is_none() && !self.of_program(name));
+            let missing: Vec<&'program [u8]> = missing.copied().collect();
+            let first = missing.first()?;
 
-            above
-                .find(|name| self.class_named(name).is_none() && !self.of_program(name))
-                .and_then(|name| of_a_package(name))
+            missing.iter().any(|name| of_a_package(name).is_some()).then(|| first.strip_prefix(b"\\").unwrap_or(first))
         })
     }
 

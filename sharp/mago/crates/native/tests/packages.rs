@@ -92,3 +92,54 @@ final class Main
 
     Ok(())
 }
+
+#[test]
+fn a_class_whose_trait_no_file_declares_stops_only_the_code_that_makes_it() -> Result<(), Box<dyn std::error::Error>> {
+    let proxy = r#"<?php
+namespace Vendor;
+
+final class Proxy extends \RedisCluster
+{
+    use ClusterTrait;
+
+    public static function make(): object
+    {
+        return new self();
+    }
+}
+"#;
+    let cache = r#"<?php
+namespace Vendor;
+
+final class Cache
+{
+    public static function open(bool $cluster): string
+    {
+        return $cluster ? get_class(Proxy::make()) : 'array';
+    }
+}
+"#;
+    let main = r#"<?php
+final class Main
+{
+    public static function run(): int
+    {
+        echo Vendor\Cache::open(false), "\n";
+        try {
+            echo Vendor\Cache::open(true), "\n";
+        } catch (Error $error) {
+            echo $error->getMessage(), "\n";
+        }
+
+        return 0;
+    }
+}
+"#;
+
+    assert_eq!(
+        printed(&[("Proxy.php", proxy), ("Cache.php", cache), ("Main.php", main)])?,
+        "array\nClass \"RedisCluster\" not found\n"
+    );
+
+    Ok(())
+}

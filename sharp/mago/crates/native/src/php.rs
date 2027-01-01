@@ -2525,7 +2525,15 @@ impl<'program> Front<'program> {
         if self.classes[declared].enumeration.is_some() {
             self.made.insert(declared);
         }
-        self.used[place].properties = properties?;
+        match properties {
+            Ok(properties) => self.used[place].properties = properties,
+            // The next use of the class is refused too.
+            Err(unsupported) => {
+                self.used.truncate(place);
+
+                return Err(unsupported);
+            }
+        }
 
         Ok(mir::ClassId(place))
     }
