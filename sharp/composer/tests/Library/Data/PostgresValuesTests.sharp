@@ -1,0 +1,83 @@
+namespace Sharp.Tests.Data;
+
+import Sharp.Data.SystemPostgresDatabase;
+import Sharp.System.Environment;
+import Sharp.System.SystemEnvironment;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+module : Sharp.Tests.Data
+{
+    singleton Environment = SystemEnvironment;
+    singleton SystemPostgresDatabase(Environment environment) = new SystemPostgresDatabase(
+        Servers.part(environment.variable("SHARP_TEST_POSTGRES"), 0),
+        Servers.part(environment.variable("SHARP_TEST_POSTGRES"), 1),
+        Servers.part(environment.variable("SHARP_TEST_POSTGRES"), 2),
+    );
+}
+
+// Each runs where the environment names a PostgreSQL server.
+public synchronized final class PostgresValuesTests
+{
+    public PostgresValuesTests(private Environment environment, private SystemPostgresDatabase postgres) {}
+
+    [Test]
+    public async void aQuestionMarkInATextANameOrACommentIsNoPlaceholder()
+    {
+        if (this.environment.variable("SHARP_TEST_POSTGRES") != null) {
+            const statements = [
+                "SELECT $$a?$$",
+                "SELECT $q$a?$q$",
+                "SELECT $q$$$ it's a? $q$",
+                "SELECT E'\\'a?'",
+                "SELECT 'a?' /* it's ? /* nested ? */ ? */",
+                "SELECT \"a?$$\" FROM (SELECT 'a?' AS \"a?$$\") AS named",
+            ];
+            const values = ["a?", "a?", "$$ it's a? ", "'a?", "a?", "a?"];
+            for (const [index, statement] of statements.entries()) {
+                Expect.that(await this.postgres.scalar(statement) == values[index]);
+            }
+            Expect.that(await this.postgres.scalar("SELECT ?::text || $$?$$ || ?::text", ["a", "b"]) == "a?b");
+        }
+    }
+
+    [Test]
+    public async void aValueIsTheTextPostgreSqlWritesOfIt()
+    {
+        if (this.environment.variable("SHARP_TEST_POSTGRES") != null) {
+            const texts = [
+                "3 days",
+                "1 year 2 mons 3 days 04:05:06.7",
+                "-1 year -2 mons +3 days -04:05:06",
+                "00:00:00",
+            ];
+            for (const text of texts) {
+                Expect.that(await this.postgres.scalar(`SELECT '${text}'::interval`) == text);
+            }
+
+            const values = [
+                "int4[]": "{5}",
+                "int4[][]": "{{1,2},{3,NULL}}",
+                "text[]": "{a,\"b c\",\"NULL\",NULL,\"d\\\"e\",\"\"}",
+                "bool[]": "{t,f}",
+                "float8[]": "{1.5,1e+300,-Infinity,1.5e-07}",
+                "interval[]": "{\"1 day\",00:00:01}",
+                "inet": "10.0.0.1/8",
+                "inet[]": "{10.0.0.1,::1,2001:db8::/32}",
+                "cidr": "10.0.0.1/32",
+                "macaddr": "08:00:2b:01:02:03",
+                "macaddr8": "08:00:2b:01:02:03:04:05",
+                "timetz": "12:34:56+02",
+                "numeric": "-Infinity",
+                "date": "0044-03-15 BC",
+                "timestamp": "0044-03-15 12:00:00 BC",
+            ];
+            for (const [type, value] of values) {
+                const text = value.replace("'", "''");
+                Expect.that(await this.postgres.scalar(`SELECT '${text}'::${type}`) == value);
+            }
+            Expect.that(await this.postgres.scalar("SELECT '9.8'::float4") == 9.8);
+            Expect.that(await this.postgres.scalar("SELECT '{}'::int4[]") == "{}");
+        }
+    }
+}

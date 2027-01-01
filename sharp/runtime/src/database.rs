@@ -31,12 +31,15 @@ use tokio_postgres::Statement;
 use tokio_postgres::types::Format;
 use tokio_postgres::types::FromSql;
 use tokio_postgres::types::IsNull;
+use tokio_postgres::types::Kind;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::types::Type;
 use tokio_postgres::types::to_sql_checked;
 
 use crate::compiled::Words;
 use crate::mixed::Mixed;
+use crate::postgres_text;
+use crate::postgres_text::integer;
 use crate::value::Held;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -315,44 +318,88 @@ fn parameter(value: &Held) -> Parameter {
     })
 }
 
-/// The statement with each `?` placeholder PDO reads written as PostgreSQL's `$n`, outside quotes and comments.
+/// The statement with each `?` placeholder PDO reads written as PostgreSQL's `$n`, outside texts, names and comments.
 fn numbered(sql: &str) -> String {
+    let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
     let mut count = 0;
-    let mut characters = sql.chars().peekable();
-    while let Some(character) = characters.next() {
-        match character {
-            '\'' | '"' => {
-                out.push(character);
-                for inner in characters.by_ref() {
-                    out.push(inner);
-                    if inner == character {
-                        break;
-                    }
-                }
-            }
-            '-' if characters.peek() == Some(&'-') => {
-                out.push(character);
-                for inner in characters.by_ref() {
-                    out.push(inner);
-                    if inner == '\n' {
-                        break;
-                    }
-                }
-            }
-            '?' if characters.peek() == Some(&'?') => {
-                characters.next();
-                out.push('?');
-            }
-            '?' => {
-                count += 1;
-                let _ = write!(out, "${count}");
-            }
-            _ => out.push(character),
+    let (mut at, mut copied) = (0, 0);
+    while at < bytes.len() {
+        if bytes[at] != b'?' {
+            at += unread(bytes, at);
+            continue;
         }
+        out.push_str(&sql[copied..at]);
+        if bytes.get(at + 1) == Some(&b'?') {
+            out.push('?');
+            at += 2;
+        } else {
+            count += 1;
+            let _ = write!(out, "${count}");
+            at += 1;
+        }
+        copied = at;
     }
+    out.push_str(&sql[copied..]);
 
     out
+}
+
+/// How many bytes from `at` hold no placeholder: a whole text, quoted name or comment as PostgreSQL reads it, else one.
+fn unread(sql: &[u8], at: usize) -> usize {
+    let named = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || !byte.is_ascii();
+    let follows_a_name = |place: usize| place > 0 && named(sql[place - 1]);
+    let rest = &sql[at..];
+    // Where the first `end` from `from` on ends, or the statement's end.
+    let past = |from: usize, end: &[u8]| {
+        rest[from..]
+            .windows(end.len())
+            .position(|window| window == end)
+            .map_or(rest.len(), |found| from + found + end.len())
+    };
+    match rest {
+        [quote @ (b'\'' | b'"'), ..] => {
+            // A backslash escapes only in a text written as `E'...'`.
+            let escapes = *quote == b'\''
+                && at > 0
+                && matches!(sql[at - 1], b'e' | b'E')
+                && !follows_a_name(at - 1);
+            let mut end = 1;
+            while end < rest.len() && rest[end] != *quote {
+                end += if escapes && rest[end] == b'\\' { 2 } else { 1 };
+            }
+
+            rest.len().min(end + 1)
+        }
+        [b'-', b'-', ..] => past(2, b"\n"),
+        [b'/', b'*', ..] => {
+            let (mut end, mut depth) = (2, 1);
+            while end < rest.len() && depth > 0 {
+                let (step, deeper) = match &rest[end..] {
+                    [b'/', b'*', ..] => (2, 1),
+                    [b'*', b'/', ..] => (2, -1),
+                    _ => (1, 0),
+                };
+                end += step;
+                depth += deeper;
+            }
+
+            end
+        }
+        // A text between dollars, as `$$...$$` or `$tag$...$tag$`. A `$` inside a name starts none.
+        [b'$', tail @ ..] if !follows_a_name(at) => {
+            let tag = tail
+                .iter()
+                .take_while(|byte| named(**byte) && **byte != b'$')
+                .count();
+            if tail.get(tag) != Some(&b'$') || tail.first().is_some_and(u8::is_ascii_digit) {
+                return 1;
+            }
+
+            past(tag + 2, &rest[..tag + 2])
+        }
+        _ => 1,
+    }
 }
 
 impl Connection {
@@ -511,6 +558,11 @@ pub extern "C" fn sharp_database_answer(call: i64) -> Text {
     Text::new(answer(&rows_of(call)))
 }
 
+/// Whether the type is an array of the database's own, as of an enum, which its OID alone doesn't tell.
+fn own_array(kind: &Type) -> bool {
+    matches!(kind.kind(), Kind::Array(_)) && Type::from_oid(kind.oid()).is_none()
+}
+
 /// The length that stands for a null value in an answer.
 const NULL_LENGTH: u32 = u32::MAX;
 
@@ -523,8 +575,10 @@ fn answer(rows: &[Row]) -> Vec<u8> {
     };
     word(&mut held, rows.len());
     word(&mut held, columns);
-    for column in rows.first().map(Row::columns).unwrap_or_default() {
-        word(&mut held, column.type_().oid() as usize);
+    let columns_of = rows.first().map(Row::columns).unwrap_or_default();
+    for column in columns_of {
+        let kind = if own_array(column.type_()) { &Type::TEXT } else { column.type_() };
+        word(&mut held, kind.oid() as usize);
     }
     held.resize(start, 0);
     let mut place = 8 + 4 * columns;
@@ -533,8 +587,13 @@ fn answer(rows: &[Row]) -> Vec<u8> {
             let offset = held.len();
             let length = match row.try_get::<_, Cell<'_>>(at) {
                 Ok(Cell(Some(raw))) => {
-                    held.extend_from_slice(raw);
-                    u32::try_from(raw.len()).unwrap_or(NULL_LENGTH)
+                    let kind = columns_of[at].type_();
+                    if own_array(kind) {
+                        held.extend_from_slice(&postgres_text::written(kind, raw));
+                    } else {
+                        held.extend_from_slice(raw);
+                    }
+                    u32::try_from(held.len() - offset).unwrap_or(NULL_LENGTH)
                 }
                 _ => NULL_LENGTH,
             };
@@ -656,13 +715,6 @@ fn cell(row: &Row, at: usize) -> Mixed {
     decoded(Some(row.columns()[at].type_()), raw)
 }
 
-/// A signed integer from its bytes, the most significant first.
-fn integer(bytes: &[u8]) -> i64 {
-    let sign = if bytes.first().is_some_and(|byte| *byte & 0x80 != 0) { -1 } else { 0 };
-
-    bytes.iter().fold(sign, |value, byte| (value << 8) | i64::from(*byte))
-}
-
 /// A value from its bytes and its column's type, or as its text for a type that is not built in.
 fn decoded(kind: Option<&Type>, raw: &[u8]) -> Mixed {
     let Some(kind) = kind else {
@@ -672,107 +724,8 @@ fn decoded(kind: Option<&Type>, raw: &[u8]) -> Mixed {
         Type::BOOL => Mixed::Bool(raw.first() == Some(&1)),
         Type::INT2 | Type::INT4 | Type::INT8 => Mixed::Int(integer(raw)),
         Type::OID => Mixed::Int(integer(raw) & 0xFFFF_FFFF),
-        Type::FLOAT4 => Mixed::Float(f64::from(f32::from_be_bytes(raw.try_into().unwrap_or_default()))),
+        Type::FLOAT4 => Mixed::Float(postgres_text::float4(raw).parse().unwrap_or(f64::NAN)),
         Type::FLOAT8 => Mixed::Float(f64::from_be_bytes(raw.try_into().unwrap_or_default())),
-        Type::NUMERIC => Mixed::text(numeric(raw).as_bytes()),
-        Type::TIMESTAMPTZ => Mixed::text(timestamp(integer(raw), true).as_bytes()),
-        Type::TIMESTAMP => Mixed::text(timestamp(integer(raw), false).as_bytes()),
-        Type::DATE => Mixed::text(date(integer(raw)).as_bytes()),
-        Type::TIME => Mixed::text(time_of_day(integer(raw)).as_bytes()),
-        Type::JSONB => Mixed::text(raw.get(1..).unwrap_or_default()),
-        Type::UUID => {
-            let mut text = String::with_capacity(36);
-            for (position, byte) in raw.iter().enumerate() {
-                if matches!(position, 4 | 6 | 8 | 10) {
-                    text.push('-');
-                }
-                let _ = write!(text, "{byte:02x}");
-            }
-
-            Mixed::text(text.as_bytes())
-        }
-        _ => Mixed::text(raw),
+        _ => Mixed::text(&postgres_text::written(kind, raw)),
     }
-}
-
-/// PostgreSQL's binary `numeric` as its text, with its scale's digits.
-fn numeric(raw: &[u8]) -> String {
-    let word =
-        |at: usize| u16::from_be_bytes([raw.get(at).copied().unwrap_or(0), raw.get(at + 1).copied().unwrap_or(0)]);
-    let count = usize::from(word(0));
-    let weight = i32::from(word(2).cast_signed());
-    let sign = word(4);
-    let scale = usize::from(word(6));
-    if sign == 0xC000 {
-        return "NaN".to_owned();
-    }
-    let group = |at: i32| usize::try_from(at).ok().filter(|at| *at < count).map_or(0, |at| word(8 + at * 2));
-    let mut text = if sign == 0x4000 { "-".to_owned() } else { String::new() };
-    if weight < 0 {
-        text.push('0');
-    } else {
-        let _ = write!(text, "{}", group(0));
-        for at in 1..=weight {
-            let _ = write!(text, "{:04}", group(at));
-        }
-    }
-    if scale > 0 {
-        let mut fraction = String::new();
-        let mut at = weight + 1;
-        while fraction.len() < scale {
-            let _ = write!(fraction, "{:04}", group(at));
-            at += 1;
-        }
-        fraction.truncate(scale);
-        text.push('.');
-        text.push_str(&fraction);
-    }
-
-    text
-}
-
-const DAY: i64 = 86_400_000_000;
-
-/// The date `days` after 2000-01-01.
-fn date(days: i64) -> String {
-    match days {
-        0x7FFF_FFFF => return "infinity".to_owned(),
-        -0x8000_0000 => return "-infinity".to_owned(),
-        _ => {}
-    }
-    let shifted = days + 10_957 + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let day_of_era = shifted.rem_euclid(146_097);
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
-fn time_of_day(micros: i64) -> String {
-    let seconds = micros / 1_000_000;
-    let fraction = micros.rem_euclid(1_000_000);
-    let mut text = format!("{:02}:{:02}:{:02}", seconds / 3600, (seconds / 60).rem_euclid(60), seconds.rem_euclid(60));
-    if fraction != 0 {
-        let digits = format!("{fraction:06}");
-        let _ = write!(text, ".{}", digits.trim_end_matches('0'));
-    }
-
-    text
-}
-
-/// A timestamp as PostgreSQL's ISO output in UTC gives it, with `+00` for one with a time zone.
-fn timestamp(micros: i64, zoned: bool) -> String {
-    match micros {
-        i64::MAX => return "infinity".to_owned(),
-        i64::MIN => return "-infinity".to_owned(),
-        _ => {}
-    }
-    let zone = if zoned { "+00" } else { "" };
-
-    format!("{} {}{zone}", date(micros.div_euclid(DAY)), time_of_day(micros.rem_euclid(DAY)))
 }

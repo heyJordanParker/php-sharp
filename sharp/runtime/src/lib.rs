@@ -69,6 +69,7 @@ pub mod parallel;
 pub mod parse;
 pub mod password;
 pub mod pcre;
+mod postgres_text;
 pub mod process;
 pub mod random;
 pub mod record;
