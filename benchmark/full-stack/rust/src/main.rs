@@ -255,7 +255,8 @@ macro_rules! pages {
                 Ok(Html(Catalog { title: "Catalog", products }.render()?))
             }
 
-            pub fn router(pool: Pool) -> Router {
+            /// `writes` is where orders are added.
+            pub fn router(pool: Pool, writes: Pool) -> Router {
                 Router::new()
                     .route("/plaintext", get(plaintext))
                     .route("/json", get(json))
@@ -263,7 +264,7 @@ macro_rules! pages {
                     .route("/queries/{count}", get(queries))
                     .route("/products/{id}", get(product))
                     .route("/orders/{id}", get(order))
-                    .route("/orders", post(add))
+                    .route("/orders", post(add).with_state(writes))
                     .route("/fortunes", get(fortunes))
                     .route("/catalog/{page}", get(catalog))
                     .with_state(pool)
@@ -289,17 +290,21 @@ async fn main() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(connections)
             .min_connections(connections)
-            .connect_with(options);
+            .connect_with(options.clone());
+        // SQLite lets one connection write at a time, so the writes wait in line for one, and not each for its lock.
+        let writes = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(options);
 
-        sqlite::router(pool.await.expect("the database opens"))
+        sqlite::router(pool.await.expect("the database opens"), writes.await.expect("the database opens"))
     } else {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(connections)
             .min_connections(connections)
             .test_before_acquire(false)
-            .connect(database);
+            .connect(database)
+            .await
+            .expect("the database opens");
 
-        postgres::router(pool.await.expect("the database opens"))
+        postgres::router(pool.clone(), pool)
     };
     let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await.expect("the port binds");
     axum::serve(listener, router).await.expect("the server runs");

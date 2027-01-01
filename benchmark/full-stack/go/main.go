@@ -212,9 +212,10 @@ func (s postgres) catalog(ctx context.Context, page int) ([]product, error) {
 	return productsOf(read)
 }
 
-// sqlite keeps each statement prepared, since database/sql prepares a query given as text on each call.
+// sqlite keeps each statement prepared, since database/sql prepares a query given as text on each call. SQLite lets one
+// connection write at a time, so the writes wait in line for the one of their pool, and not each for its lock.
 type sqlite struct {
-	pool                                                              *sql.DB
+	writes                                                            *sql.DB
 	worlds, products, orders, addOrder, cents, addLine, fortune, page *sql.Stmt
 }
 
@@ -238,7 +239,7 @@ func (s sqlite) order(ctx context.Context, id int) (order, error) {
 }
 
 func (s sqlite) add(ctx context.Context, placed newOrder) (made receipt, err error) {
-	transaction, err := s.pool.BeginTx(ctx, nil)
+	transaction, err := s.writes.BeginTx(ctx, nil)
 	if err != nil {
 		return
 	}
@@ -288,21 +289,29 @@ func opened(kind, database string, connections int) (store, error) {
 		pool, err := pgxpool.NewWithConfig(context.Background(), config)
 		return postgres{pool}, err
 	}
-	pool, err := sql.Open("sqlite3", "file:"+database+"?_journal_mode=WAL&_busy_timeout=5000&_txlock=immediate")
+	source := "file:" + database + "?_journal_mode=WAL&_synchronous=FULL&_busy_timeout=5000&_txlock=immediate"
+	reads, err := sql.Open("sqlite3", source)
 	if err != nil {
 		return nil, err
 	}
-	pool.SetMaxOpenConns(connections)
-	pool.SetMaxIdleConns(connections)
-	made := sqlite{pool: pool}
+	reads.SetMaxOpenConns(connections)
+	reads.SetMaxIdleConns(connections)
+	writes, err := sql.Open("sqlite3", source)
+	if err != nil {
+		return nil, err
+	}
+	writes.SetMaxOpenConns(1)
+	made := sqlite{writes: writes}
 	for _, each := range []struct {
 		into **sql.Stmt
+		pool *sql.DB
 		text string
 	}{
-		{&made.worlds, worldSQL}, {&made.products, productSQL}, {&made.orders, orderSQL}, {&made.addOrder, addOrderSQL},
-		{&made.cents, centsSQL}, {&made.addLine, addLineSQL}, {&made.fortune, fortuneSQL}, {&made.page, catalogSQL},
+		{&made.worlds, reads, worldSQL}, {&made.products, reads, productSQL}, {&made.orders, reads, orderSQL},
+		{&made.fortune, reads, fortuneSQL}, {&made.page, reads, catalogSQL},
+		{&made.addOrder, writes, addOrderSQL}, {&made.cents, writes, centsSQL}, {&made.addLine, writes, addLineSQL},
 	} {
-		if *each.into, err = pool.Prepare(each.text); err != nil {
+		if *each.into, err = each.pool.Prepare(each.text); err != nil {
 			return nil, err
 		}
 	}

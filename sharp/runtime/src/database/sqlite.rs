@@ -40,6 +40,8 @@ use crate::mixed::Mixed;
 use crate::value::Held;
 use crate::value::Text;
 
+mod memory;
+
 /// How many statements a connection keeps prepared.
 const KEPT: usize = 100;
 
@@ -159,13 +161,13 @@ impl Does {
         if let Some(begin) = begin
             && !connection.is_in_transaction()
         {
-            connection.exec(begin)?;
+            connection.control(begin)?;
         }
         match self {
             Does::Statement(id, text, values) => return connection.run(*id, text, values, is_apart),
             Does::Text(text) => connection.exec(text)?,
             // Some failures end the transaction themselves.
-            Does::End(text) if connection.is_in_transaction() => connection.exec(text)?,
+            Does::End(text) if connection.is_in_transaction() => connection.control(text)?,
             Does::End(_) | Does::Nothing => {}
         }
 
@@ -199,6 +201,8 @@ struct Connection {
     raw: *mut ffi::sqlite3,
     statements: HashMap<u32, Statement, foldhash::fast::RandomState>,
     clock: u64,
+    /// What begins and ends transactions, each prepared once.
+    controls: Vec<(&'static CStr, *mut ffi::sqlite3_stmt)>,
     /// How many looks the running statement has left.
     budget: Box<Cell<u32>>,
 }
@@ -292,6 +296,7 @@ fn failure(raw: *mut ffi::sqlite3, code: c_int) -> Failure {
 
 impl Connection {
     fn open(path: &CStr) -> Result<Self, Failure> {
+        memory::give();
         let flags = ffi::SQLITE_OPEN_READWRITE
             | ffi::SQLITE_OPEN_CREATE
             | ffi::SQLITE_OPEN_URI
@@ -301,7 +306,7 @@ impl Connection {
         // SAFETY: the path is a C string, and the place for the connection is this frame's.
         let code = unsafe { ffi::sqlite3_open_v2(path.as_ptr(), &raw mut raw, flags, std::ptr::null()) };
         let budget = Box::new(Cell::new(u32::MAX));
-        let connection = Self { raw, statements: HashMap::default(), clock: 0, budget };
+        let connection = Self { raw, statements: HashMap::default(), clock: 0, controls: Vec::new(), budget };
         if code != ffi::SQLITE_OK {
             return Err(Failure { connects: true, ..failure(raw, code) });
         }
@@ -324,6 +329,29 @@ impl Connection {
         let code = unsafe { ffi::sqlite3_exec(self.raw, sql.as_ptr(), None, null_mut(), null_mut()) };
 
         if code == ffi::SQLITE_OK { Ok(()) } else { Err(failure(self.raw, code)) }
+    }
+
+    /// Begins or ends a transaction.
+    fn control(&mut self, text: &'static CStr) -> Result<(), Failure> {
+        let known = self.controls.iter().find(|(known, _)| *known == text).map(|(_, raw)| *raw);
+        let raw = match known {
+            Some(raw) => raw,
+            None => {
+                let raw = self.prepared(text.to_bytes())?;
+                self.controls.push((text, raw));
+
+                raw
+            }
+        };
+        // SAFETY: the statement is this connection's and stands at its start, where the reset brings it back to.
+        let code = unsafe {
+            let code = ffi::sqlite3_step(raw);
+            ffi::sqlite3_reset(raw);
+
+            code
+        };
+
+        if code == ffi::SQLITE_DONE { Ok(()) } else { Err(failure(self.raw, code)) }
     }
 
     /// Runs `work` with the patience of a thread of its own, or that of the thread that asks.
@@ -354,22 +382,7 @@ impl Connection {
 
             return Ok(held.raw);
         }
-        let mut raw = null_mut();
-        let length = c_int::try_from(text.len()).unwrap_or(c_int::MAX);
-        // SAFETY: the text has `length` bytes, and the place for the statement is this frame's.
-        let code = unsafe {
-            ffi::sqlite3_prepare_v3(
-                self.raw,
-                text.as_ptr().cast::<c_char>(),
-                length,
-                ffi::SQLITE_PREPARE_PERSISTENT,
-                &raw mut raw,
-                null_mut(),
-            )
-        };
-        if code != ffi::SQLITE_OK {
-            return Err(failure(self.raw, code));
-        }
+        let raw = self.prepared(text)?;
         if raw.is_null() {
             return Err(Failure::general("the statement is empty"));
         }
@@ -383,6 +396,25 @@ impl Connection {
         self.statements.insert(id, Statement { raw, names: Arc::new([]), prepared: -1, used: self.clock });
 
         Ok(raw)
+    }
+
+    /// A statement of the text that is kept, or null for a text with none.
+    fn prepared(&self, text: &[u8]) -> Result<*mut ffi::sqlite3_stmt, Failure> {
+        let mut raw = null_mut();
+        let length = c_int::try_from(text.len()).unwrap_or(c_int::MAX);
+        // SAFETY: the text has `length` bytes, and the place for the statement is this frame's.
+        let code = unsafe {
+            ffi::sqlite3_prepare_v3(
+                self.raw,
+                text.as_ptr().cast::<c_char>(),
+                length,
+                ffi::SQLITE_PREPARE_PERSISTENT,
+                &raw mut raw,
+                null_mut(),
+            )
+        };
+
+        if code == ffi::SQLITE_OK { Ok(raw) } else { Err(failure(self.raw, code)) }
     }
 
     fn run(&mut self, id: u32, text: &[u8], values: &[Value], is_apart: bool) -> Result<Answered, Failure> {
@@ -494,8 +526,8 @@ impl Drop for Connection {
     fn drop(&mut self) {
         // SAFETY: nothing else holds the statements or the connection, which SQLite takes null too.
         unsafe {
-            for held in self.statements.values() {
-                ffi::sqlite3_finalize(held.raw);
+            for raw in self.statements.values().map(|held| held.raw).chain(self.controls.iter().map(|(_, raw)| *raw)) {
+                ffi::sqlite3_finalize(raw);
             }
             ffi::sqlite3_close(self.raw);
         }
