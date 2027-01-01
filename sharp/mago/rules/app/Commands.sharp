@@ -4,6 +4,8 @@ namespace App;
 extern global.sharp_rules_first uses none;
 extern global.sharp_rules_end uses none;
 extern global.sharp_rules_kind_byte uses none;
+extern global.sharp_rules_type uses none;
+extern global.sharp_rules_shape_byte uses none;
 extern global.sharp_rules_code uses none;
 extern global.sharp_rules_report uses none;
 
@@ -14,8 +16,11 @@ public class Commands
         const method = global.sharp_rules_first();
         const end = global.sharp_rules_end(method);
         for (let row = method; row < end; row++) {
-            if (global.strcmp(this.kind(row), "Return") == 0 && global.sharp_rules_end(row) == row + 1) {
-                this.report(row, "bare-return");
+            if (global.strcmp(this.kind(row), "Return") != 0 || global.sharp_rules_end(row) == row + 1) {
+                continue;
+            }
+            if (global.strcmp(this.shape(global.sharp_rules_type(row + 1)), "Null") == 0) {
+                this.report(row, "null-return");
             }
         }
     }
@@ -25,6 +30,16 @@ public class Commands
         let name = "";
         for (let place = 0; global.sharp_rules_kind_byte(row, place) >= 0; place++) {
             name += global.chr(global.sharp_rules_kind_byte(row, place));
+        }
+
+        return name;
+    }
+
+    private string shape(int type)
+    {
+        let name = "";
+        for (let place = 0; global.sharp_rules_shape_byte(type, place) >= 0; place++) {
+            name += global.chr(global.sharp_rules_shape_byte(type, place));
         }
 
         return name;
