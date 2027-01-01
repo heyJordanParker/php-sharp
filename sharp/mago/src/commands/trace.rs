@@ -13,6 +13,7 @@ use mago_analyzer::artifacts::CallTarget;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::metadata::module::ModuleKind;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileId;
@@ -30,6 +31,7 @@ use crate::commands::graph::bound;
 use crate::commands::graph::heard_by;
 use crate::commands::graph::is_own;
 use crate::commands::read::declaration;
+use crate::commands::show::Declaration;
 use crate::commands::show::What;
 use crate::commands::show::analyzed;
 use crate::commands::show::built_in;
@@ -78,26 +80,14 @@ impl TraceCommand {
             }
         }
         for declaration in entries {
-            let callers: BTreeSet<String> = uses(&server, &declaration)
-                .uses
-                .into_iter()
-                .filter(|used| used.call && !used.path.split('/').any(|part| part == "tests"))
-                .map(|used| if used.within.is_empty() { used.path } else { used.within })
-                .collect();
-            let callers: Vec<String> = callers.into_iter().collect();
+            let callers = callers(&server, &declaration);
             if !callers.is_empty() {
-                println!("{} is called by {}", declaration.name, callers.join(", "));
+                println!("{} is called by {callers}", declaration.name);
             }
             trace.namespace = namespace_of(&server, declaration.what).unwrap_or_default();
             match declaration.what {
                 What::Callee(FunctionLikeIdentifier::Method(class, method)) => trace.reach(class, method),
-                What::Class(name) => {
-                    if let Some(class) = server.codebase().get_class_like(name) {
-                        for method in &class.methods {
-                            trace.reach(class.name, *method);
-                        }
-                    }
-                }
+                What::Class(name) => trace.whole(name),
                 What::Member { class, member } => trace.member(class, member),
                 What::Callee(_) => {}
             }
@@ -109,6 +99,29 @@ impl TraceCommand {
 
         Ok(exit)
     }
+}
+
+/// The methods outside `tests/` that call `declaration`, under their classes, as `Checkout.pay, refund; Commands.main`.
+fn callers(server: &Server, declaration: &Declaration) -> String {
+    let mut callers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for used in uses(server, declaration).uses {
+        if !used.call || used.path.split('/').any(|part| part == "tests") {
+            continue;
+        }
+        let within = used.within.split(" through ").next().unwrap_or_default();
+        let (class, member) = within.rsplit_once('.').unwrap_or((used.path.as_str(), within));
+        callers.entry(class.to_owned()).or_default().insert(member.to_owned());
+    }
+
+    callers
+        .into_iter()
+        .map(|(class, members)| {
+            let members: Vec<String> = members.into_iter().filter(|member| !member.is_empty()).collect();
+
+            if members.is_empty() { class } else { format!("{class}.{}", members.join(", ")) }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// The namespace of the class that declares `what`.
@@ -204,6 +217,26 @@ impl<'s> Trace<'s> {
         signatures.insert(start, signature(&source[from..end as usize]).replace("( ", "(").replace(", )", ")"));
     }
 
+    /// Prints every member `name` declares, and what they run.
+    fn whole(&mut self, name: Word) {
+        let Some(class) = self.class(name) else {
+            return;
+        };
+        if !self.members.contains_key(&class.name) {
+            self.classes.push(class.name);
+            self.members.insert(class.name, BTreeMap::new());
+        }
+        for method in &class.methods {
+            self.reach(class.name, *method);
+        }
+        for member in class.properties.keys().chain(class.constants.keys()) {
+            self.member(class.name, *member);
+        }
+        for case in class.enum_cases.values() {
+            self.print(class.name, case.span.start.offset, case.span.end.offset);
+        }
+    }
+
     /// Prints the piece of `class` at `start..end`. Gives whether it is new.
     fn print(&mut self, class: Word, start: u32, end: u32) -> bool {
         if !self.members.contains_key(&class) {
@@ -232,7 +265,7 @@ impl<'s> Trace<'s> {
         if !self.seen.insert((class, method)) {
             return;
         }
-        let givers = self.givers(class, method);
+        let (givers, run) = self.givers(class, method);
         let abstracted = metadata.method_metadata.as_ref().is_some_and(|method| !method.has_body);
         if !givers.is_empty() {
             let names = givers.iter().map(|giver| name(*giver)).collect();
@@ -240,35 +273,36 @@ impl<'s> Trace<'s> {
         }
         self.print(class, start, end);
         self.next.push_back(Piece { file, start, end });
-        if abstracted && let [giver] = givers[..] {
-            self.reach(giver, method);
+        if abstracted {
+            for giver in run {
+                self.reach(giver, method);
+            }
         }
     }
 
-    /// The classes whose own method runs where `method` of `class` is called: those a module binds to the class, or
-    /// else each class under it that writes the method.
-    fn givers(&self, class: Word, method: Word) -> Vec<Word> {
+    /// The classes under `class` that write `method`, and those of them that run where it is called: the ones a module
+    /// of the app binds, or else the only one.
+    fn givers(&self, class: Word, method: Word) -> (Vec<Word>, Vec<Word>) {
         if method.as_bytes().eq_ignore_ascii_case(b"__construct") {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
-        let codebase = self.server.codebase();
-        let writes = |class: Word| self.method(class, method).is_some();
-        let mut givers: Vec<Word> = bound(self.server, class).into_iter().filter(|class| writes(*class)).collect();
-        if givers.is_empty() {
-            givers = codebase
-                .class_likes
-                .values()
-                .filter(|under| {
-                    under.all_parent_classes.contains(&class) || under.all_parent_interfaces.contains(&class)
-                })
-                .map(|under| under.name)
-                .filter(|class| writes(*class))
-                .collect();
-        }
+        let mut givers: Vec<Word> = self
+            .server
+            .codebase()
+            .class_likes
+            .values()
+            .filter(|under| under.all_parent_classes.contains(&class) || under.all_parent_interfaces.contains(&class))
+            .map(|under| under.name)
+            .filter(|class| self.method(*class, method).is_some())
+            .collect();
         givers.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-        givers.dedup();
+        let bound = bound(self.server, class, |kind| kind != ModuleKind::Test);
+        let mut run: Vec<Word> = givers.iter().copied().filter(|class| bound.contains(class)).collect();
+        if run.is_empty() && givers.len() == 1 {
+            run.clone_from(&givers);
+        }
 
-        givers
+        (givers, run)
     }
 
     /// Prints the property or constant `member` of `class`, with the constructor when that declares it.

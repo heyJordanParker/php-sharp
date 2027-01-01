@@ -186,7 +186,7 @@ impl Graph {
                     reached.push(format!("{} ({})", short(&written), String::from_utf8_lossy(&file.name)));
                 }
                 files.push_back((class.span.file_id, steps + 1));
-                next.extend(bound(server, class.name));
+                next.extend(bound(server, class.name, |_| true));
 
                 let mut heard = Vec::new();
                 for (event, listener, method) in &heard_by {
@@ -230,12 +230,12 @@ fn names(server: &Server, file: FileId) -> Vec<Word> {
     names
 }
 
-/// The classes the modules build the service `service` from.
-pub(crate) fn bound(server: &Server, service: Word) -> Vec<Word> {
+/// The classes the modules `read` build the service `service` from.
+pub(crate) fn bound(server: &Server, service: Word, read: impl Fn(ModuleKind) -> bool) -> Vec<Word> {
     let codebase = server.codebase();
     let named = |name: Word| codebase.get_class_like(name).map(|class| class.name);
     let mut bound = Vec::new();
-    for binding in codebase.modules.iter().flat_map(|module| &module.bindings) {
+    for binding in codebase.modules.iter().filter(|module| read(module.kind)).flat_map(|module| &module.bindings) {
         let Some(serves) = binding.service.type_union.get_single_named_object() else {
             continue;
         };

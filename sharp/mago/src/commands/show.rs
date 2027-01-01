@@ -439,9 +439,15 @@ pub(crate) fn listed(names: &[String]) -> String {
     }
 }
 
-/// The three names whose last part is nearest the last part of `name`, among those near enough to be a slip of it.
+/// The three names whose ending is nearest `name`, among those near enough to be a slip of it. An ending has as many
+/// parts as `name`, so `Ordre.total` is near `App.Shop.Order.total`, and no other `total`.
 pub(crate) fn nearest(names: impl Iterator<Item = String>, name: &str) -> Vec<String> {
-    let short = |name: &str| name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let parts = name.split('.').count();
+    let short = |name: &str| {
+        let start = name.rmatch_indices('.').nth(parts - 1).map_or(0, |(at, _)| at + 1);
+
+        name[start..].to_ascii_lowercase()
+    };
     let wanted = short(name);
     let most = (wanted.len() / 3).max(2);
     let mut near: Vec<(usize, String)> = names
@@ -485,13 +491,13 @@ pub(crate) fn dotted(name: &[u8]) -> String {
 }
 
 /// Every function, method, property, constant and enum case of the codebase that has a name.
-fn declarations<'s>(server: &'s Server, keep: impl Keep + 's) -> impl Iterator<Item = Declaration> + 's {
+pub(crate) fn declarations<'s>(server: &'s Server, keep: impl Keep + 's) -> impl Iterator<Item = Declaration> + 's {
     classes(server, keep).chain(functions(server, keep)).chain(members(server, keep))
 }
 
 /// Whether to make the declaration of this short name, as the answer writes it, at this span. A codebase holds far more
 /// declarations than one answer reads, and each one made is a new name.
-trait Keep: Fn(&[u8], Span) -> bool + Copy {}
+pub(crate) trait Keep: Fn(&[u8], Span) -> bool + Copy {}
 
 impl<F: Fn(&[u8], Span) -> bool + Copy> Keep for F {}
 

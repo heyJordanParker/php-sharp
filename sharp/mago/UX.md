@@ -211,7 +211,7 @@ Goes to: the shell.
 
 ## Read everything a method runs
 Sees: `sharp trace Checkout.pay` prints each method of the namespace that runs when it is called, once, under `=== app/Shop/Checkout.sharp` and its class, with the fields and constants they read, and exits 0. A line number stands before each member, a level of indentation is one space, and no blank line stands inside a member.
-Sees: " -> StripePayments" under a method names the classes whose own method runs there, and "=== Outside" names what runs in other namespaces by its signature.
+Sees: " -> StripePayments" under a method names the classes that write their own, and "=== Outside" names what runs in other namespaces by its signature.
 Sees: `sharp trace Checkout.pay Mailer.send` prints what each runs in its own namespace.
 Goes to: the shell.
 

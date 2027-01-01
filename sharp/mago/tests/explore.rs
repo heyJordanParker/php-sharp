@@ -482,3 +482,55 @@ App.Mail.Mailer app/Mail/Mailer.sharp
     assert!(!both.contains("=== Outside"), "{both}");
     assert!(both.contains("10 private void deliver(string to) {}\n"), "{both}");
 }
+
+#[test]
+fn trace_names_each_class_that_writes_a_method_and_follows_the_one_the_app_binds() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/PaperPayments.sharp",
+        "namespace App.Shop;
+
+public class PaperPayments : Payments
+{
+    public void charge(int amount) {}
+}
+",
+    );
+    compile(project.path());
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Payments.charge"]));
+
+    assert!(shown.starts_with("App.Shop.Payments.charge is called by Checkout.pay\n"), "{shown}");
+    assert!(shown.contains("5 void charge(int amount);\n -> PaperPayments, StripePayments\n"), "{shown}");
+    assert!(shown.contains("=== app/Shop/StripePayments.sharp\n"), "{shown}");
+    assert!(!shown.contains("=== app/Shop/PaperPayments.sharp\n"), "{shown}");
+}
+
+#[test]
+fn trace_prints_every_member_of_a_class_and_the_nearest_names_of_an_unknown_one() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/State.sharp",
+        "namespace App.Shop;
+
+public enum State
+{
+    case Open;
+    case Paid;
+}
+",
+    );
+    compile(project.path());
+
+    let output = sharp(project.path(), &["trace", "State", "Checkuot.pay"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_eq!(stdout(&output), "\n=== app/Shop/State.sharp\npublic enum State\n5 case Open;\n6 case Paid;\n");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("The nearest names are App.Shop.Checkout.pay.\n"),
+        "{}",
+        printed(&output)
+    );
+}

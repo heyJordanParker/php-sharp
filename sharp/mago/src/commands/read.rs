@@ -16,8 +16,10 @@ use mago_server::Server;
 use crate::commands::show::Declaration;
 use crate::commands::show::What;
 use crate::commands::show::analyzed;
+use crate::commands::show::declarations;
 use crate::commands::show::listed;
 use crate::commands::show::named;
+use crate::commands::show::nearest;
 use crate::config::Configuration;
 use crate::error::Error;
 
@@ -106,7 +108,12 @@ pub(crate) fn declaration(server: &Server, name: &str) -> Result<Declaration, St
         return Err(format!("{} declarations end in `{name}`: {}.", names.len(), listed(&names)));
     }
 
-    found.pop().ok_or_else(|| format!("nothing is named `{name}`, and no file is at that path."))
+    found.pop().ok_or_else(|| {
+        let near = nearest(declarations(server, |_, _| true).map(|declaration| declaration.name), name);
+        let near = if near.is_empty() { String::new() } else { format!(" The nearest names are {}.", listed(&near)) };
+
+        format!("nothing is named `{name}`, and no file is at that path.{near}")
+    })
 }
 
 /// Each of `files`, once, with its name from `root`.
