@@ -358,6 +358,34 @@ pub const PHP_QUERY_RFC1738: i64 = 1;
 /// `PHP_QUERY_RFC3986`, which writes a space as `%20`.
 pub const PHP_QUERY_RFC3986: i64 = 2;
 
+/// The names `parse_url` gives the parts of a URL.
+pub const PARTS: [&[u8]; 8] = [b"scheme", b"host", b"port", b"user", b"pass", b"path", b"query", b"fragment"];
+
+/// PHP's `parse_url`: the parts of the URL it has, each by its name, or `None` for one it can't read.
+#[must_use]
+pub fn parts(url: &[u8]) -> Option<Array> {
+    let found = parse_url(url)?;
+    let written = |bytes: Vec<u8>| Mixed::String(Text::new(bytes));
+    let parts = [
+        found.scheme.map(written),
+        found.host.map(written),
+        found.port.map(|port| Mixed::Int(port.into())),
+        found.user.map(written),
+        found.pass.map(written),
+        found.path.map(written),
+        found.query.map(written),
+        found.fragment.map(written),
+    ];
+    let mut held = Array::default();
+    for (name, part) in PARTS.iter().zip(parts) {
+        if let Some(part) = part {
+            held.insert(Key::Text(Text::copied(name)), part);
+        }
+    }
+
+    Some(held)
+}
+
 /// PHP's `http_build_query` of an array.
 ///
 /// # Panics

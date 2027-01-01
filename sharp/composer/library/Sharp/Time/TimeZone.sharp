@@ -18,7 +18,7 @@ public struct TimeZone : string
     public static TimeZone utc => new TimeZone("UTC");
 
     public static List<string> names() =>
-        TimeZone.listed(false).filter((string name) => TimeZone.databaseNames.contains(name));
+        TimeZone.listed(false).filter((string name) => TimeZone.isKnown(name));
 
     public static Result<TimeZone, ParseError> parse(string name) =>
         TimeZone.problem(name, "TimeZone.parse") is string problem
@@ -28,7 +28,7 @@ public struct TimeZone : string
     private static string? problem(string name, string subject)
     {
         if (
-            TimeZone.databaseNames.contains(name)
+            TimeZone.isKnown(name)
             || global.preg_match("/\\A[+-](?:(?:0[0-9]|1[0-7]):[0-5][0-9]|18:00)\\z/", name) == 1
         ) {
             return null;
@@ -71,6 +71,8 @@ public struct TimeZone : string
 
     private static List<string> listed(bool oldNames) =>
         global.array_values(global.timezone_identifiers_list(oldNames ? DateTimeZone.ALL_WITH_BC : DateTimeZone.ALL));
+
+    private static bool isKnown(string name) => TimeZone.databaseNames.contains(name);
 
     private static bool hasRules(string name) => new DateTimeZone(name).getTransitions(0, 0) is List<Any>;
 

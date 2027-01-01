@@ -2243,12 +2243,8 @@ fn strtr(arguments: &[Mixed]) -> Given {
 }
 
 /// PHP's `parse_url` of the whole URL, as compiled code calls it.
-pub(crate) fn parsed_url(url: &Text) -> Mixed {
-    parse_url(&[Mixed::String(url.clone())]).unwrap_or(Mixed::Bool(false))
-}
-
 fn parse_url(arguments: &[Mixed]) -> Given {
-    const PARTS: [&[u8]; 8] = [b"scheme", b"host", b"port", b"user", b"pass", b"path", b"query", b"fragment"];
+    const PARTS: [&[u8]; 8] = url::PARTS;
     let component = arguments.get(1).map_or(-1, int);
     let wanted = usize::try_from(component).ok();
     if component < -1 || wanted.is_some_and(|wanted| wanted >= PARTS.len()) {
@@ -2256,30 +2252,14 @@ fn parse_url(arguments: &[Mixed]) -> Given {
 
         return Err((b"ValueError", format!("{why}{component} given")));
     }
-    let Some(found) = url::parse_url(&bytes(at(arguments, 0))) else {
+    let Some(parts) = url::parts(&bytes(at(arguments, 0))) else {
         return Ok(Mixed::Bool(false));
     };
-    let parts = [
-        found.scheme.map(written),
-        found.host.map(written),
-        found.port.map(|port| Mixed::Int(port.into())),
-        found.user.map(written),
-        found.pass.map(written),
-        found.path.map(written),
-        found.query.map(written),
-        found.fragment.map(written),
-    ];
-    if let Some(wanted) = wanted {
-        return Ok(parts.into_iter().nth(wanted).flatten().unwrap_or(Mixed::Null));
-    }
-    let mut held = Array::default();
-    for (name, part) in PARTS.iter().zip(parts) {
-        if let Some(part) = part {
-            held.insert(key(&written(name.to_vec())), part);
-        }
-    }
 
-    Ok(Mixed::Array(held))
+    Ok(match wanted {
+        Some(wanted) => parts.get(&key(&written(PARTS[wanted].to_vec()))).unwrap_or(Mixed::Null),
+        None => Mixed::Array(parts),
+    })
 }
 
 fn version_compare(arguments: &[Mixed]) -> Given {

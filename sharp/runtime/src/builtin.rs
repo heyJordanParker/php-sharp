@@ -261,11 +261,9 @@ pub(crate) mod text {
     use crate::Scalar;
     use crate::Warn;
     use crate::base64;
-    #[cfg(not(target_arch = "wasm32"))]
     use crate::csv;
     #[cfg(not(target_arch = "wasm32"))]
     use crate::file;
-    #[cfg(not(target_arch = "wasm32"))]
     use crate::filter;
     use crate::format;
     #[cfg(not(target_arch = "wasm32"))]
@@ -291,6 +289,7 @@ pub(crate) mod text {
     use crate::secret;
     use crate::secret::Refusal;
     use crate::string;
+    use crate::url;
     #[cfg(not(target_arch = "wasm32"))]
     use crate::value::Key;
     use crate::value::Keyed;
@@ -578,6 +577,14 @@ pub(crate) mod text {
         crate::date::zone_of(&name, 0).is_some_and(|zone| zone.rules)
     }
 
+    /// Whether the time zone database has rules for the name, written as the database writes it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_zone_is_known(name: Taken) -> bool {
+        sharp_zone_has_rules(ManuallyDrop::new(Text::clone(&name)))
+            && crate::date::timezone_identifiers_list(true).iter().any(|listed| listed.as_bytes() == &name[..])
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strlen(text: Taken, encoding: Taken) -> i64 {
         quietly(|warn| mbstring::mb_strlen::<[u8]>(&text, Some(&encoding), warn)).unwrap_or_default()
@@ -786,14 +793,12 @@ pub(crate) mod text {
     }
 
     /// PHP's `parse_url`: the array of the URL's parts, or `false` for one it can't read.
-    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_parse_url(url: Taken) -> Words {
-        Words::new(library::parsed_url(&url))
+        Words::new(url::parts(&url).map_or(Mixed::Bool(false), Mixed::Array))
     }
 
     /// PHP's `filter_var` with `FILTER_VALIDATE_IP`, `_EMAIL` or `_URL`: the text, or null where it gives `false`.
-    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_filter_var(text: Taken, filter: i64) -> Option<Text> {
         let valid = match filter {
@@ -1120,7 +1125,6 @@ pub(crate) mod text {
     }
 
     /// A record's fields. The caller has checked that it is one, so no field is null.
-    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_getcsv(text: Taken, delimiter: Taken, enclosure: Taken, escape: Taken) -> List<Text> {
         let first = |text: &[u8]| text.first().copied();

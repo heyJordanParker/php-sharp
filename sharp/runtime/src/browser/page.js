@@ -399,7 +399,7 @@ export const start = async (module, root = document, extend = undefined) => {
     const open = pattern[0];
     const end = pattern.lastIndexOf({ '(': ')', '[': ']', '{': '}', '<': '>' }[open] ?? open);
     const modifiers = pattern.slice(end + 1);
-    let source = pattern.slice(1, end).replace(/\(\?P</g, '(?<').replace(/\\A/g, '^').replace(/\\[zZ]/g, '$').replace(/\\h/g, '[ \\t]');
+    let source = pattern.slice(1, end).replace(/\(\?P</g, '(?<').replace(/\\A/g, '^').replace(/\\[zZ]/g, '$').replace(/\\h/g, '[ \\t]').replace(/\\x\{/g, '\\u{');
     if (modifiers.includes('x')) source = source.replace(/\\.|\[(?:\\.|[^\]])*\]|\s+|#.*$/gm, (part) => (/^[\s#]/.test(part) ? '' : part));
     const flags = `g${[...modifiers].filter((one) => 'ims'.includes(one)).join('')}`;
     let made;
@@ -545,6 +545,7 @@ export const start = async (module, root = document, extend = undefined) => {
     }
   };
 
+  const zones = {};
   const fail = (at, length) => console.error(read(at, length));
   const imports = {
     change,
@@ -626,6 +627,29 @@ export const start = async (module, root = document, extend = undefined) => {
       if (out) new Uint8Array(memory.buffer, out, bytes.length).set(bytes);
       return bytes.length;
     },
+    entity: (at, length) => {
+      const name = `&${read(at, length)};`;
+      const held = document.createElement('textarea');
+      held.innerHTML = name;
+      if (held.value === name) return 0n;
+      const [first, second] = [...held.value].map((one) => BigInt(one.codePointAt(0)));
+      return first | ((second ?? 0n) << 32n);
+    },
+    zone_names: () => give(encoder.encode(['UTC', ...Intl.supportedValuesOf('timeZone')].join('\n'))),
+    zone_offset: (at, length, seconds) => {
+      const name = read(at, length);
+      let text = name;
+      if (!/^[+-]/.test(name)) {
+        try {
+          zones[name] ??= new Intl.DateTimeFormat('en', { timeZone: name, timeZoneName: 'longOffset' });
+        } catch {
+          return NaN;
+        }
+        text = zones[name].formatToParts(seconds * 1000).find((part) => part.type === 'timeZoneName').value.slice(3);
+      }
+      const [hours = 0, minutes = 0, rest = 0] = text.slice(1).split(':').map(Number);
+      return (text[0] === '-' ? -1 : 1) * (hours * 3600 + minutes * 60 + rest);
+    },
     wake_in: (milliseconds) => {
       clearTimeout(timer);
       timer = setTimeout(() => program.sharp_wake(), milliseconds);
@@ -690,7 +714,8 @@ export const start = async (module, root = document, extend = undefined) => {
       }
       let answer;
       try {
-        const response = await fetch(path, { method, headers, body });
+        // No answer of a query is kept, so none waits for the browser's cache on the disk.
+        const response = await fetch(path, { method, headers, body, cache: 'no-store' });
         answer = `${response.status}\n${await response.text()}`;
       } catch (error) {
         answer = `000\n${error.message}`;

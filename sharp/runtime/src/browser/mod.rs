@@ -11,6 +11,19 @@ pub mod patterns;
 pub mod remember;
 pub(crate) mod search;
 pub mod tasks;
+pub mod zones;
+
+/// PHP's regular expressions, which the browser's own engine reads.
+pub mod pcre {
+    use crate::Warn;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct PregError;
+
+    pub fn preg_test(pattern: &[u8], subject: &[u8], _: &mut Warn<'_>) -> Result<bool, PregError> {
+        super::patterns::test(pattern, subject).ok_or(PregError)
+    }
+}
 
 /// PHP's built-in classes, which no object in the browser is of.
 pub mod classes {

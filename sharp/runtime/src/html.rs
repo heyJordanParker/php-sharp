@@ -139,6 +139,7 @@ fn table_text(text: *const c_char, length: usize) -> Option<&'static [u8]> {
     (!text.is_null()).then(|| unsafe { std::slice::from_raw_parts(text.cast(), length) })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn basic_entity(flags: i64, code: u32) -> Option<&'static [u8]> {
     if code >= 64 {
         return None;
@@ -151,6 +152,7 @@ fn basic_entity(flags: i64, code: u32) -> Option<&'static [u8]> {
 }
 
 /// The two code points a named entity is, the second 0 for most.
+#[cfg(not(target_arch = "wasm32"))]
 fn named(all: bool, flags: i64, name: &[u8]) -> Option<(u32, u32)> {
     let hash = name.iter().fold(5381 as c_ulong, |hash, &byte| hash.wrapping_mul(33).wrapping_add(c_ulong::from(byte)));
     // SAFETY: every hash has a bucket.
@@ -164,6 +166,30 @@ fn named(all: bool, flags: i64, name: &[u8]) -> Option<(u32, u32)> {
         // SAFETY: the entry was not the last.
         entry = unsafe { entry.add(1) };
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn basic_entity(flags: i64, code: u32) -> Option<&'static [u8]> {
+    match code {
+        0x22 if flags & ENT_COMPAT != 0 => Some(b"quot"),
+        0x26 => Some(b"amp"),
+        0x27 if flags & ENT_QUOTES == ENT_QUOTES => Some(b"#039"),
+        0x3C => Some(b"lt"),
+        0x3E => Some(b"gt"),
+        _ => None,
+    }
+}
+
+/// As natively, where the browser knows every name.
+#[cfg(target_arch = "wasm32")]
+fn named(all: bool, _: i64, name: &[u8]) -> Option<(u32, u32)> {
+    if !all {
+        let basic = [(b"quot".as_slice(), 0x22), (b"amp", 0x26), (b"lt", 0x3C), (b"gt", 0x3E)];
+
+        return basic.iter().find(|(held, _)| *held == name).map(|(_, code)| (*code, 0));
+    }
+
+    crate::browser::packages::named_entity(name)
 }
 
 /// The code point at `at`, and where the next starts. `None` for bytes the charset does not allow.

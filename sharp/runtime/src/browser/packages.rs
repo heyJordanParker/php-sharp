@@ -17,6 +17,8 @@ unsafe extern "C" {
     safe fn ask(text: *const u8, length: usize) -> usize;
     /// As `ask`, for an answer that comes later, to the request of the number.
     safe fn wait_for(number: u32, text: *const u8, length: usize);
+    /// The first code point of the entity of the name, with the second of the few that have two above it, or 0.
+    safe fn entity(name: *const u8, length: usize) -> u64;
     /// What the callback that runs gives.
     safe fn gives(text: *const u8, length: usize);
 }
@@ -26,6 +28,13 @@ thread_local! {
     static CALLBACKS: RefCell<Vec<Reference>> = const { RefCell::new(Vec::new()) };
     /// What the package gives the callback that runs.
     static GIVEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The code points of the named entity of HTML, the second 0 for most.
+pub(crate) fn named_entity(name: &[u8]) -> Option<(u32, u32)> {
+    let code = entity(name.as_ptr(), name.len());
+
+    (code != 0).then_some((code as u32, (code >> 32) as u32))
 }
 
 #[unsafe(no_mangle)]

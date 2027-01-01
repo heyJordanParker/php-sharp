@@ -37,7 +37,6 @@ pub mod console;
 pub mod constants;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod context;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod csv;
 pub mod ctype;
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,7 +53,6 @@ pub mod defined;
 pub mod destructors;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod document;
-#[cfg(not(target_arch = "wasm32"))]
 mod email;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ending;
@@ -62,7 +60,6 @@ pub mod ending;
 pub mod file;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod files;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod filter;
 pub mod format;
 #[cfg(not(target_arch = "wasm32"))]
@@ -179,7 +176,7 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 pub use browser::tasks::clock;
 #[cfg(target_arch = "wasm32")]
-pub use browser::{classes, destructors, mt, parallel, resource, secret, var};
+pub use browser::{classes, destructors, mt, parallel, pcre, resource, secret, var};
 #[cfg(target_arch = "wasm32")]
 #[path = "browser/console.rs"]
 pub mod console;

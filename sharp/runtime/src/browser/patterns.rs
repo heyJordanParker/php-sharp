@@ -81,6 +81,11 @@ fn held(found: &Match) -> Keyed {
     groups
 }
 
+/// Whether the pattern matches, or nothing where it can't be read.
+pub(super) fn test(pattern: &[u8], text: &[u8]) -> Option<bool> {
+    matches(pattern, text, false).map(|found| !found.is_empty())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_preg_match(pattern: Taken, subject: Taken) -> i64 {
     matches(&pattern, &subject, false).map_or(-1, |found| found.len() as i64)
