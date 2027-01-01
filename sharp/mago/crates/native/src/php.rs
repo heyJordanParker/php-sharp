@@ -68,7 +68,7 @@ mod attributes;
 mod bridged;
 mod callable;
 mod celled;
-mod classes;
+pub(crate) mod classes;
 mod cloning;
 mod closures;
 mod computed;

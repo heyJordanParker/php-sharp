@@ -460,6 +460,18 @@ impl Named {
             _ => None,
         });
         self.made.extend(heritage.into_iter().flatten());
+        // A file that imports a class of `Sharp.Interop` calls its extensions, which name no class where they are
+        // called.
+        let interop = Node::Program(program).filter_map(|node| match node {
+            Node::UseItem(item) => {
+                let name = item.name.value().to_ascii_lowercase();
+                let name: Vec<u8> = name.iter().map(|&byte| if byte == b'.' { b'\\' } else { byte }).collect();
+
+                name.starts_with(b"sharp\\interop\\").then_some(name)
+            }
+            _ => None,
+        });
+        self.made.extend(interop);
         // A library method may call an interface it takes, whose implementers the program compiles none of.
         let taken = Node::Program(program).filter_map(|node| match node {
             Node::FunctionLikeParameter(parameter) if !members => match parameter.hint.as_ref() {
