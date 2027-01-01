@@ -22,8 +22,13 @@ public final class JsValue
         if (this is T same) {
             return same;
         }
-        if (this.held is T held) {
-            return held;
+
+        if (this.isNull) {
+            try {
+                return typeof(T).parse(this.held).unwrap();
+            } catch (InvalidOperationException problem) {
+                throw this.refused(typeof(T).name());
+            }
         }
 
         return JsValue.parsed(this.held)

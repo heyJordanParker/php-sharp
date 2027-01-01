@@ -279,7 +279,8 @@ pub fn add(
 pub type NpmAsked = (String, Option<String>);
 
 /// Lists the npm packages in `sharp.toml`, in `feature`'s table when one is named, and installs them. With no range
-/// asked, the one written is the newest version's. A component's package brings the packages that draw it.
+/// asked, the one written is the newest version's. A component's package brings the packages that draw it, and one without
+/// types the package that holds them.
 ///
 /// # Errors
 ///
@@ -307,7 +308,7 @@ pub fn add_npm(workspace: &Path, asked: &[NpmAsked], feature: Option<&str>) -> R
             from: Origin::Npm(range.clone()),
         });
         added.push((name.clone(), range));
-        for other in drawn_with(&name, &manifest)? {
+        for other in drawn_with(&name, &manifest)?.into_iter().chain(typed_with(&name, &manifest)?) {
             if !packages.dependencies.iter().any(|one| one.name == other) {
                 left.push((other, None));
             }
@@ -363,6 +364,21 @@ fn drawn_with(name: &str, manifest: &Value) -> Result<Vec<String>, String> {
     }
 
     Ok(found)
+}
+
+/// The package that holds the types of `name`, whose `package.json` is `manifest`, where the package has none of its own:
+/// DefinitelyTyped's, which npm names after it.
+fn typed_with(name: &str, manifest: &Value) -> Result<Option<String>, String> {
+    let own = ["types", "typings"].iter().any(|key| manifest[key].is_string())
+        || manifest["exports"].to_string().contains(".d.")
+        || name.starts_with("@types/");
+    if own {
+        return Ok(None);
+    }
+    let types = format!("@types/{}", name.trim_start_matches('@').replace('/', "__"));
+    let found = latest(&types).map_err(|error| error.to_string())?;
+
+    Ok(found.filter(|found| !found["deprecated"].is_string()).map(|_| types))
 }
 
 /// The range that takes `version` and each later one of its major, as npm numbers them: `^9` of `9.4.1`.

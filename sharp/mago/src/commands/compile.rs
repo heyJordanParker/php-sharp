@@ -4052,6 +4052,7 @@ impl Record {
     /// `sources`, and stamps each input the loader and the compile read apart from the analysis. Those are the
     /// `composer.json` and `sharp.toml` of each PHP# source's folder, or of the nearest folder above it that holds one,
     /// as the loader reads it, each absent one below it, Composer's `installed.json`, the autoload maps of `autoloader`,
+    /// each of the app's files of JavaScript,
     /// the `.sharp` folder of each folder that holds a package's PHP# file but the standard library's, whose package
     /// holds the one PHP# compiled it into, absent unless the compile refuses it, and that package's codex, so a codex
     /// that changes makes the next compile check it again, as cargo's fingerprint of a dependency does, each from the
@@ -4108,6 +4109,15 @@ impl Record {
                     }
                 }
                 None => {}
+            }
+        }
+        // A view's tags are checked against the types of the components that stand beside it.
+        let app = root.join("app");
+        for (folder, held) in listed.iter().filter(|(folder, _)| Path::new(folder).starts_with(&app)) {
+            for (name, _) in held.entries() {
+                if mago_database::script::ENDINGS.iter().any(|ending| name.ends_with(ending)) {
+                    inputs.push(stamp(source_name(root, &Path::new(folder).join(name)).as_bytes())?);
+                }
             }
         }
         inputs.push(stamp(b"vendor/composer/installed.json")?);

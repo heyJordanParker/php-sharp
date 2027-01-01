@@ -310,6 +310,7 @@ impl Emitter<'_> {
 
             !self.source.windows(member.len()).enumerate().any(|(at, word)| {
                 *word == *member
+                    && !script::of_an_import(self.source, at)
                     && at.checked_sub(1).is_none_or(|before| {
                         let before = self.source[before];
 

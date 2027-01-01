@@ -7,7 +7,7 @@ include!("src/digest.rs");
 fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let root = Path::new(&manifest).join("../..");
-    for input in ["crates", "src", "Cargo.lock", "Cargo.toml", "build.rs"] {
+    for input in ["crates", "src", "Cargo.lock", "Cargo.toml", "build.rs", "../runtime/browser"] {
         println!("cargo:rerun-if-changed={}", root.join(input).display());
     }
     let engine = std::env::var("DEP_PHP_ARCHIVE").expect("mago-engine's build script names the archive it links");

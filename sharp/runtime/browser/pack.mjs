@@ -37,8 +37,15 @@ for (const name of listed) {
   for (const dependency of Object.keys(held.dependencies ?? {})) if (isPlugin(dependency)) plugins.add(dependency)
 }
 
+// Whether the module itself takes something from the framework, where its package doesn't say so.
+const imports = (module, framework) => {
+  try {
+    return new RegExp(`(from|import|require\\()\\s*['"]${framework}(/[^'"]*)?['"]`).test(readFileSync(Bun.resolveSync(module, here), 'utf8'))
+  } catch { return false }
+}
+
 // The framework whose components the module holds.
-const frameworkOf = (source, file, at, name) => {
+const frameworkOf = ({ source, module, short: name }, file, at) => {
   if (source.startsWith('app/')) {
     const ending = source.split('.').at(-1)
     if (frameworks.has(ending)) return ending
@@ -56,7 +63,7 @@ const frameworkOf = (source, file, at, name) => {
   }
   const held = manifest(source)
   const needs = { ...held?.peerDependencies, ...held?.dependencies }
-  const found = [...frameworks.keys()].find((framework) => framework in needs)
+  const found = [...frameworks.keys()].find((framework) => framework in needs) ?? [...frameworks.keys()].find((framework) => imports(module, framework))
   if (!found) {
     const need = Object.keys(held?.peerDependencies ?? {}).find((peer) => !peer.startsWith('@types/') && !peer.endsWith('-dom'))
     wrong(file, at, need
@@ -87,7 +94,7 @@ const resolved = (path) => {
 }
 
 const tags = (input.tags ?? []).map((tag) => ({ ...tag, from: resolved(tag.import) }))
-for (const tag of tags) tag.framework = frameworkOf(tag.from.source, tag.file, tag.at, tag.from.short)
+for (const tag of tags) tag.framework = frameworkOf(tag.from, tag.file, tag.at)
 const called = (input.called ?? []).map((one) => ({ ...one, from: resolved(one.import) }))
 // The export a tag's component is, once the module's are known.
 const keyOf = ({ from, exported }) => `${from.own ? from.source : from.module}#${exported}`
@@ -122,6 +129,9 @@ const declare = async () => {
   // One file asks for every module, so each export is known, and one a framework writes the tags.
   const modules = [...new Map([...tags, ...called].map(({ from }) => [from.module, from])).values()]
   files.set('modules.ts', modules.map((from, at) => `export * as m${at} from ${module(from)};`).join('\n'))
+
+  // What a module that names one value as the whole of itself exports, which an import takes as its default.
+  files.set('defaults.ts', modules.map((from, at) => `import d${at} from ${module(from)};\nexport const v${at} = d${at};`).join('\n'))
 
   const options = {
     allowArbitraryExtensions: true, allowJs: true, jsx: ts.JsxEmit.ReactJSX, lib: ['lib.esnext.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'],
@@ -336,45 +346,71 @@ const declare = async () => {
   const asks = new Map()
   for (const one of called) {
     const held = asks.get(one.import) ?? { from: one.from, members: new Map() }
-    for (const [name, at] of one.members) if (!held.members.has(name)) held.members.set(name, { at, file: one.file })
+    for (const [name, at, given] of one.members) {
+      const before = held.members.get(name)
+      if (!before) held.members.set(name, { at, file: one.file, given })
+      else if (given) before.given = before.given ? [Math.min(before.given[0], given[0]), Math.max(before.given[1], given[1])] : given
+    }
     asks.set(one.import, held)
   }
   const place = program.getSourceFile(join(work, 'modules.ts'))
+  // The one of a function's signatures that takes each call of the app's, and asks for the least.
+  const signatureOf = (type, calls) => {
+    const needs = (signature) => signature.minArgumentCount ?? 0
+    const most = (signature) => signature.getParameters().some((one) => one.valueDeclaration?.dotDotDotToken) ? Infinity : signature.getParameters().length
+    const all = type?.getCallSignatures() ?? []
+    const fit = calls ? all.filter((one) => needs(one) <= calls[0] && most(one) >= calls[1]) : all
+    return (fit.length ? fit : all).toSorted((one, two) => needs(one) - needs(two))[0]
+  }
   for (const [path, { from, members }] of asks) {
     const statement = place.statements[modules.findIndex((one) => one.module === from.module)]
     let holder = checker.getSymbolAtLocation(statement.moduleSpecifier), reach = `JsValue.package("${from.module}")`
     const symbols = new Map((holder ? checker.getExportsOfModule(holder) : []).map((one) => [one.name, one]))
+    if (holder?.exports?.has('export=') && !symbols.has('default')) {
+      const defaults = program.getSourceFile(join(work, 'defaults.ts'))
+      const made = `v${modules.findIndex((one) => one.module === from.module)}`
+      symbols.set('default', checker.getSymbolAtLocation(defaults.statements.find((one) => one.declarationList?.declarations[0].name.text === made).declarationList.declarations[0].name))
+    }
     const lines = []
-    for (const [member, { at, file }] of members) {
+    for (const [member, { at, file, given: calls }] of members) {
       const symbol = symbols.get(member)
       if (!symbol && symbols.size) { wrong(file, at, `\`${from.module}\` has no \`${member}\`.${closest(member, [...symbols.keys()])}`); continue }
       const type = symbol && checker.getTypeOfSymbolAtLocation(symbol, place)
-      const signature = type?.getCallSignatures()[0]
+      const signature = signatureOf(type, calls)
+      if (!signature && calls) {
+        // No type says what it takes, so it takes what the app gives it.
+        const types = Array.from({ length: calls[1] }, (_, at) => letters(at))
+        const taken = types.map((type, at) => at < calls[0] ? `${type} given${at + 1}` : `JsValue? given${at + 1} = null`)
+        lines.push(`    public static JsValue ${member}${calls[0] ? `<${types.slice(0, calls[0]).join(', ')}>` : ''}(${taken.join(', ')}) => ${reach}.call("${member}", [${types.map((_, at) => `given${at + 1}`).join(', ')}]);`)
+        continue
+      }
       if (!signature) { lines.push(`    public static JsValue ${member} => ${reach}.get("${member}");`); continue }
       let count = 0, date
       const types = []
       const fresh = () => { types.push(letters(count)); return letters(count++) }
       const dated = () => date ??= (types.push('TDate'), 'TDate')
       const taken = [], given = [], before = []
-      for (const parameter of signature.getParameters()) {
+      for (const [index, parameter] of signature.getParameters().entries()) {
         const declaration = parameter.valueDeclaration, local = identifier(parameter.name)
         const found = kinds(checker.getTypeOfSymbolAtLocation(parameter, place))
         if (declaration?.dotDotDotToken) { taken.push(`List<${fresh()}> ${local}`); given.push(null, local); continue }
-        const may = found.empty || !!declaration?.questionToken || !!declaration?.initializer
+        // What each call of the app's gives is asked for, whatever the package can do without.
+        const always = index < (calls?.[0] ?? 0)
+        const may = !always && (found.empty || !!declaration?.questionToken || !!declaration?.initializer)
         if (found.names.size === 1 && found.names.has('function') && !may) {
           const type = checker.getTypeOfSymbolAtLocation(parameter, place)
-          const made = functionOf(type, local, flat(type)[0].getCallSignatures()[0].getParameters().length, false, fresh)
+          const made = functionOf(type, local, flat(type).flatMap((one) => [...one.getCallSignatures()])[0].getParameters().length, false, fresh)
           taken.push(`${made.type} ${local}`)
           given.push(`JsValue.function(${made.run})`)
           continue
         }
-        if (found.names.has('function') || may && !scalar(found) && !found.names.has('date')) {
+        if (may && !scalar(found) && !found.names.has('date')) {
           taken.push(`JsValue?${''} ${local} = null`)
           given.push(local)
           continue
         }
         const one = found.names.has('date') ? dated() : scalar(found) ?? fresh()
-        taken.push(`${optional(one, may)} ${local}${may ? ' = null' : ''}`)
+        taken.push(`${optional(one, may || found.empty && !!scalar(found))} ${local}${may ? ' = null' : ''}`)
         given.push(local)
       }
       const rest = given.indexOf(null)

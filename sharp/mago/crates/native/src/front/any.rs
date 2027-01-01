@@ -389,6 +389,21 @@ impl<'program> Front<'program, '_> {
 
                 (mir::Expression::Or(Box::new(null), Box::new(of_it)), taken.kind().maybe())
             }
+            // Beside an object too, and null is no object of the class.
+            Some(Concrete::Nullable(ref taken))
+                if let Concrete::Object(instance) = &**taken
+                    && instance.arguments.is_empty() =>
+            {
+                let null = Box::new(mir::Expression::IsNull(value.clone()));
+                let of_it = mir::Expression::IsOf(self.classes_of(body, hint, &instance.class)?, value.clone());
+                let read = mir::Expression::Conditional(
+                    null.clone(),
+                    Box::new(mir::Expression::Null(Type::Object)),
+                    Box::new(mir::Expression::Unboxed(Type::Object, value)),
+                );
+
+                return Ok((mir::Expression::Or(null, Box::new(of_it)), read, Type::Object));
+            }
             _ => return self.refuse(hint, "A type test of an `Any` for this type"),
         };
 

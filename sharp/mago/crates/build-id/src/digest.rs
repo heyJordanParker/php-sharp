@@ -8,7 +8,7 @@ use std::path::PathBuf;
 ///
 /// The inputs, hashed in path order, are every Rust source under `crates/` and `src/`, every
 /// `Cargo.toml`, `Cargo.lock`, the root `build.rs`, the prelude stubs under
-/// `crates/prelude/assets/` that it embeds, and every file of the Lean runtime library under
+/// `crates/prelude/assets/` that it embeds, the scripts of `../runtime/browser` that it embeds, and every file of the Lean runtime library under
 /// `crates/sharp-lean/lean/` that it embeds, leaving out Lake's build output in `.lake/`.
 ///
 /// # Panics
@@ -21,6 +21,9 @@ pub fn digest(root: &Path, engine: &Path, toolchain: &str) -> u128 {
     collect(&root.join("src"), Some("rs"), &mut files);
     collect(&root.join("crates/prelude/assets"), Some("php"), &mut files);
     collect(&root.join("crates/sharp-lean/lean"), None, &mut files);
+    for extension in ["js", "mjs"] {
+        collect(&root.join("../runtime/browser"), Some(extension), &mut files);
+    }
     let mut hasher = xxhash_rust::xxh3::Xxh3::new();
     hash_files(root, files, &mut hasher);
 

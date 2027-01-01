@@ -789,13 +789,14 @@ pub(super) fn check_super_call(
 
 /// Spec sections 10 and 31: the engine reads a field of a type through the type's own `parse` and takes its failure as
 /// a value, so a static `parse` a PHP# type declares is `static Result<Self, ParseError> parse(Any? value)`, and any
-/// other is refused at its declaration. The standard library declares its own, as `Int.parse(string text, int radix)`.
+/// other is refused at its declaration. The standard library declares its own, as `Int.parse(string text, int radix)`,
+/// and a static class is no type of a field.
 pub(super) fn check_own_parse(
     context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     members: &[ClassLikeMember<'_>],
 ) {
-    if class.name.as_bytes().to_ascii_lowercase().starts_with(b"sharp\\") {
+    if class.name.as_bytes().to_ascii_lowercase().starts_with(b"sharp\\") || class.flags.is_static() {
         return;
     }
     for member in members {

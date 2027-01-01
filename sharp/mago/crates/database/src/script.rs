@@ -46,11 +46,20 @@ pub struct Tag {
     pub at: usize,
 }
 
-/// The members of an import that a file calls, each with its place.
+/// The members of an import that a file uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Called {
     pub import: String,
-    pub members: Vec<(String, usize)>,
+    pub members: Vec<Member>,
+}
+
+/// A member of an import, with the place of its first use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub name: String,
+    pub at: usize,
+    /// The fewest and the most values it is called with, or none where it is only read.
+    pub given: Option<(usize, usize)>,
 }
 
 /// The namespace of an npm package: `ReactDayPicker` of `react-day-picker`, and `Stripe.StripeJs` of
@@ -129,10 +138,20 @@ impl Scripts {
             if !self.holds(written.as_bytes()) {
                 continue;
             }
-            let mut members: Vec<(String, usize)> = Vec::new();
-            for (name, place) in members_of(source, short(&written).as_bytes()) {
-                if place > end && !members.iter().any(|(held, _)| *held == name) {
-                    members.push((name, place));
+            let mut members: Vec<Member> = Vec::new();
+            for (name, at) in members_of(source, short(&written).as_bytes()) {
+                if at < end || of_an_import(source, at) {
+                    continue;
+                }
+                let given = given_at(&source[at + name.len()..]);
+                match members.iter_mut().find(|held| held.name == name) {
+                    Some(held) => {
+                        held.given = match (held.given, given) {
+                            (Some((least, most)), Some(count)) => Some((least.min(count), most.max(count))),
+                            (held, given) => held.or(given.map(|count| (count, count))),
+                        };
+                    }
+                    None => members.push(Member { name, at, given: given.map(|count| (count, count)) }),
                 }
             }
             if !members.is_empty() {
@@ -148,6 +167,21 @@ impl Scripts {
 #[must_use]
 pub fn short(import: &str) -> &str {
     import.rsplit('.').next().unwrap_or(import)
+}
+
+/// How many values the call gives whose text goes on with `rest` after its name, or none where it is no call.
+fn given_at(rest: &[u8]) -> Option<usize> {
+    let listed = if rest.starts_with(b"<") { &rest[counted(rest)?.1..] } else { rest };
+
+    listed.starts_with(b"(").then(|| counted(listed).map(|(count, _)| count)).flatten()
+}
+
+/// Whether the place in the source is in a line that imports a name.
+pub(crate) fn of_an_import(source: &[u8], place: usize) -> bool {
+    let start = source[..place].iter().rposition(|&byte| byte == b'\n').map_or(0, |end| end + 1);
+    let line = source[start..place].trim_ascii_start();
+
+    line.strip_prefix(b"@").unwrap_or(line).starts_with(b"import ")
 }
 
 /// Each name written after `name.` in the source, with its place.
@@ -276,11 +310,14 @@ mod tests {
     #[test]
     fn a_file_says_which_members_it_calls() {
         let scripts = Scripts::new(["date-fns"].into_iter(), std::iter::empty());
-        let source = b"import DateFns;\nimport Sharp.Time.Date;\nreturn DateFns.addDays(DateFns.addDays(day, 1), this.DateFns.no);";
+        let source = b"import DateFns;\nimport DateFns.Locale;\nimport Sharp.Time.Date;\nreturn DateFns.addDays(DateFns.addDays(day, 1), this.DateFns.no);";
         let called = scripts.called(source);
 
         assert_eq!(called.len(), 1);
-        assert_eq!(called[0].members.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["addDays"]);
+        assert_eq!(
+            called[0].members.iter().map(|one| (one.name.as_str(), one.given)).collect::<Vec<_>>(),
+            [("addDays", Some((2, 2)))]
+        );
     }
 
     #[test]

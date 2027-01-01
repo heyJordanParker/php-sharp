@@ -118,7 +118,9 @@ pub fn declare(workspace: &Path, database: &mut Database<'_>, scripts: &Scripts)
             }
         }
         for one in scripts.called(file.contents()) {
-            called.push(json!({ "import": one.import, "members": one.members, "file": name }));
+            let members: Vec<Value> =
+                one.members.iter().map(|member| json!([member.name, member.at, member.given])).collect();
+            called.push(json!({ "import": one.import, "members": members, "file": name }));
         }
     }
     if tags.is_empty() && called.is_empty() {
