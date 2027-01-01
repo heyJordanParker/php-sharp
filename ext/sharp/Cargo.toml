@@ -32,3 +32,8 @@ tokio-postgres = { version = "0.7", default-features = false, features = ["runti
 tower-service = "0.3"
 url = "2"
 mago-objects = { path = "../../sharp/mago/crates/objects" }
+
+# tokio-postgres 0.7.19 with one change: `Client::query_raw` asks for each result as text, as libpq does, so PostgreSQL
+# writes every value itself. The crate always asks for binary, which takes a decoder for each type.
+[patch.crates-io]
+tokio-postgres = { path = "tokio-postgres" }

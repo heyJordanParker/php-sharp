@@ -593,3 +593,8 @@ opt-level = 3
 # 0.47 s of its 0.98 CPU-seconds, and 0.25 s of 0.75 with blake3 at 3, medians of three on the build host (#1384).
 [profile.dev.package.blake3]
 opt-level = 3
+
+# tokio-postgres 0.7.19 with one change: `Client::query_raw` asks for each result as text, as libpq does, so PostgreSQL
+# writes every value itself. The crate always asks for binary, which takes a decoder for each type.
+[patch.crates-io]
+tokio-postgres = { path = "../../ext/sharp/tokio-postgres" }
