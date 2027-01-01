@@ -1,0 +1,10 @@
+namespace Sharp;
+
+public class Names
+{
+    public int misspelled(string text) =>
+        global.strlenZq(text); // expect: mixed-return-statement, non-existent-function
+
+    public int engine(string text) =>
+        Internal.compareZq(text, text); // expect: mixed-return-statement, non-existent-function
+}

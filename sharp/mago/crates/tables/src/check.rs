@@ -5474,8 +5474,9 @@ impl Checker<'_> {
     fn native_call(&mut self, called: Name, namespace: &[u8], arguments: Option<At>, at: At) -> TypeId {
         let Some(member) = self.outside_global(called) else {
             self.loose(arguments);
+            self.found("non-existent-function", at);
 
-            return self.unknown("a function nothing declares");
+            return MIXED;
         };
         self.runs(at, member, NEVER);
         let mut given = Given::new();
