@@ -50,3 +50,8 @@ cc = "1"
 [profile.dev]
 debug = false
 split-debuginfo = 'off'
+
+# tokio-postgres 0.7.19 with one change: `Client::query_raw` asks for each result as text, as libpq does, so PostgreSQL
+# writes every value itself. The crate always asks for binary, which takes a decoder for each type.
+[patch.crates-io]
+tokio-postgres = { path = "../../ext/sharp/tokio-postgres" }

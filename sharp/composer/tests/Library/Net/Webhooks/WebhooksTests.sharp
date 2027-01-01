@@ -1,0 +1,396 @@
+namespace Sharp.Tests.Net.Webhooks;
+
+import Sharp.Net.HttpHeaders;
+import Sharp.Net.Webhooks.VerifiedWebhook;
+import Sharp.Net.Webhooks.WebhookError;
+import Sharp.Net.Webhooks.Webhooks;
+import Sharp.Net.Webhooks.WebhookSecret;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.Test;
+import Sharp.Time.Duration;
+import Sharp.Time.Instant;
+
+// The signatures are those the specification's reference libraries give for the same secret, id, timestamp and payload.
+public final class WebhooksTests
+{
+    private const string SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+    private const string OLD_SECRET = "whsec_C2FVsBQIhrscChlQIMV+b5sSYspob7oD";
+    private const string ID = "msg_p5jXN8AQM9LWM0D4loKWxJek";
+    private const int SENT = 1_614_265_330;
+    private const string PAYLOAD = "{\"test\": 2432232314}";
+    private const string SIGNATURE = "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=";
+    private const string OTHER = "v1,Ceo5qEr07ixe2NLpvHk3FH9bwy/WavXrAFQ/9tdO6mc=";
+
+    [Test]
+    public void signGivesTheSignaturesOfTheReferenceLibraries()
+    {
+        const javascript =
+            Webhooks.sign(
+                WebhooksTests.secret(WebhooksTests.SECRET),
+                WebhooksTests.ID,
+                new Instant(WebhooksTests.SENT, 999_999_999),
+                WebhooksTests.PAYLOAD,
+            );
+        const rust =
+            Webhooks.sign(
+                WebhooksTests.secret(WebhooksTests.OLD_SECRET),
+                "msg_27UH4WbU6Z5A5EzD8u03UvzRbpk",
+                new Instant(1_649_367_553),
+                "{\"email\":\"test@example.com\",\"username\":\"test_user\"}",
+            );
+
+        Expect.that(
+            javascript.toMap() == [
+                "webhook-id": WebhooksTests.ID,
+                "webhook-timestamp": "1614265330",
+                "webhook-signature": WebhooksTests.SIGNATURE,
+            ],
+        );
+        Expect.that(rust.signature == "v1,tZ1I4/hDygAJgO5TYxiSd6Sd0kDW6hPenDe+bTa3Kkw=");
+    }
+
+    [Test]
+    public void signRefusesAnIdOrATimestampThatCouldMoveTheContentsParts()
+    {
+        Expect.that(
+            WebhooksTests.refusal("", WebhooksTests.SENT)
+            == "`Webhooks.sign` takes an id with no `.` in it, and it is empty or has one.",
+        );
+        Expect.that(
+            WebhooksTests.refusal("msg.1", WebhooksTests.SENT)
+            == "`Webhooks.sign` takes an id with no `.` in it, and it is empty or has one.",
+        );
+        Expect.that(
+            WebhooksTests.refusal(WebhooksTests.ID, -161_426_533)
+            == "`Webhooks.sign` takes a timestamp from 1970 on, and it is before.",
+        );
+        Expect.that(WebhooksTests.refusal(WebhooksTests.ID, 0) == null);
+    }
+
+    [Test]
+    public void verifyGivesTheIdTheTimestampAndThePayloadOfASignedWebhook()
+    {
+        const webhook = WebhooksTests.verified(WebhooksTests.headers()).unwrap();
+
+        Expect.that(webhook.id == WebhooksTests.ID);
+        Expect.that(webhook.timestamp == new Instant(WebhooksTests.SENT));
+        Expect.that(webhook.payload.toText() == WebhooksTests.PAYLOAD);
+    }
+
+    [Test]
+    public void aPayloadThatIsNotUtf8IsSignedAndVerifiedByteForByte()
+    {
+        const secret = WebhooksTests.secret(WebhooksTests.SECRET);
+        List<int> numbers = [];
+        for (int number = 0; number < 256; number += 1) {
+            numbers.add(number);
+        }
+        const every = numbers.toBytes();
+        const other = numbers.toBytes().slice(0, 255) + [254].toBytes();
+        const javascript = "v1,sEcZ042G8Crqgxbybb3y0eDxQR3TcfYsk11I1XULhSI=";
+        const rust =
+            Webhooks.sign(
+                WebhooksTests.secret(WebhooksTests.OLD_SECRET),
+                "msg_27UH4WbU6Z5A5EzD8u03UvzRbpk",
+                new Instant(1_649_367_553),
+                [255, 0, 254].toBytes() + " binary".toBytes(),
+            );
+        const signed = WebhooksTests.headers(signatures: javascript);
+
+        Expect.that(rust.signature == "v1,NA+Rgw+Rwt722cbZhIhCduYUxts324Ulywfz/K+wv/I=");
+        Expect.that(
+            Webhooks.sign(secret, WebhooksTests.ID, new Instant(WebhooksTests.SENT), every).signature == javascript,
+        );
+        Expect.that(WebhooksTests.verified(signed, payload: every).unwrap().payload == every);
+        Expect.that(WebhooksTests.failure(signed, payload: other) == WebhookError.NoMatchingSignature);
+        Expect.that(
+            WebhooksTests.failure(signed, payload: every.toText().toBytes()) == WebhookError.NoMatchingSignature,
+        );
+    }
+
+    [Test]
+    public void aPayloadsTextAndItsBytesGiveOneSignature()
+    {
+        const secret = WebhooksTests.secret(WebhooksTests.SECRET);
+        const sent = new Instant(WebhooksTests.SENT);
+        const text = WebhooksTests.PAYLOAD;
+        const byBytes = Webhooks.sign(secret, WebhooksTests.ID, sent, text.toBytes());
+        const verified = Webhooks.verify(secret, byBytes.toMap(), text, Duration.zero, new FakeClock(sent)).unwrap();
+
+        Expect.that(byBytes.signature == Webhooks.sign(secret, WebhooksTests.ID, sent, text).signature);
+        Expect.that(verified.payload == text.toBytes());
+    }
+
+    [Test]
+    public void verifyReadsTheHeadersOfARequest()
+    {
+        const clock = new FakeClock(new Instant(WebhooksTests.SENT));
+        const secret = WebhooksTests.secret(WebhooksTests.SECRET);
+        const tolerance = Duration.ofMinutes(5);
+        Map<string, string> titled =
+            [
+                "Webhook-Id": WebhooksTests.ID,
+                "Webhook-Timestamp": "1614265330",
+                "Webhook-Signature": WebhooksTests.SIGNATURE,
+            ];
+        const held = new HttpHeaders(titled);
+
+        Expect.that(
+            Webhooks.verify(secret, held, WebhooksTests.PAYLOAD, tolerance, clock).unwrap().id == WebhooksTests.ID,
+        );
+        for (const name of titled.keys()) {
+            let missing = titled;
+            missing.remove(name);
+            let empty = titled;
+            empty[name] = "";
+            const expected = WebhookError.MissingHeader(name.lowercase());
+
+            for (const headers of [new HttpHeaders(missing), new HttpHeaders(empty)]) {
+                const result = Webhooks.verify(secret, headers, WebhooksTests.PAYLOAD, tolerance, clock);
+
+                Expect.that(WebhooksTests.error(result) == expected);
+            }
+        }
+    }
+
+    [Test]
+    public void verifyReadsItsHeadersInAnyCaseAndBesideOthers()
+    {
+        Map<string, string> titled =
+            [
+                "Content-Type": "application/json",
+                "Webhook-Id": WebhooksTests.ID,
+                "Webhook-Timestamp": "1614265330",
+                "Webhook-Signature": WebhooksTests.SIGNATURE,
+            ];
+        Map<string, string> upper =
+            [
+                "WEBHOOK-SIGNATURE": WebhooksTests.SIGNATURE,
+                "WEBHOOK-TIMESTAMP": "1614265330",
+                "WEBHOOK-ID": WebhooksTests.ID,
+                "HOST": "example.com",
+            ];
+
+        Expect.that(WebhooksTests.verified(titled).unwrap().id == WebhooksTests.ID);
+        Expect.that(WebhooksTests.verified(upper).unwrap().id == WebhooksTests.ID);
+    }
+
+    [Test]
+    public void verifyTakesOneMatchingSignatureOfAnyNumber()
+    {
+        for (const signatures of [
+            `${WebhooksTests.OTHER} v2,Ceo5qEr07ixe2NLpvHk3FH9bwy/WavXrAFQ/9tdO6mc= ${WebhooksTests.SIGNATURE} ${WebhooksTests.OTHER}`,
+            `v1 ${WebhooksTests.SIGNATURE}`,
+            `v1, v1,,, v1,not-base64! ${WebhooksTests.SIGNATURE}`,
+            `,,, v1,not,base64  ${WebhooksTests.SIGNATURE}`,
+            `${WebhooksTests.SIGNATURE} v2a,kG9XaxZjAEpKB8KeQQb5G1Xp73YH5Rf5gxoWe7cg1kYMiyspdtZXe9w+dAwKeOurAwxfqmlOG/QR4m9s37DzAg==`,
+        ]) {
+            Expect.that(WebhooksTests.verified(WebhooksTests.headers(signatures: signatures)).ok() != null);
+        }
+    }
+
+    [Test]
+    public void aWebhookSignedWithTwoSecretsVerifiesWithEachWhileTheSecretChanges()
+    {
+        const sent = new Instant(WebhooksTests.SENT);
+        const old = WebhooksTests.secret(WebhooksTests.OLD_SECRET);
+        const next = WebhooksTests.secret(WebhooksTests.SECRET);
+        const byOld = Webhooks.sign(old, WebhooksTests.ID, sent, WebhooksTests.PAYLOAD).signature;
+        const byNext = Webhooks.sign(next, WebhooksTests.ID, sent, WebhooksTests.PAYLOAD).signature;
+        const both = WebhooksTests.headers(signatures: `${byOld} ${byNext}`);
+        const unknown = WebhooksTests.secret("whsec_" + "A".repeat(32));
+
+        Expect.that(byOld != byNext);
+        Expect.that(WebhooksTests.verified(both, secret: old).ok() != null);
+        Expect.that(WebhooksTests.verified(both, secret: next).ok() != null);
+        Expect.that(WebhooksTests.failure(both, secret: unknown) == WebhookError.NoMatchingSignature);
+    }
+
+    [Test]
+    public void verifyRefusesChangedContent()
+    {
+        const mismatch = WebhookError.NoMatchingSignature;
+
+        Expect.that(
+            WebhooksTests.failure(WebhooksTests.headers(), payload: "{\"test\": 2432232315}".toBytes()) == mismatch,
+        );
+        Expect.that(
+            WebhooksTests.failure(WebhooksTests.headers(), payload: "{\"test\":2432232314}".toBytes()) == mismatch,
+        );
+        Expect.that(WebhooksTests.failure(WebhooksTests.headers(), payload: "".toBytes()) == mismatch);
+        Expect.that(WebhooksTests.failure(WebhooksTests.headers(id: "msg_other")) == mismatch);
+        Expect.that(WebhooksTests.failure(WebhooksTests.headers(timestamp: "1614265331")) == mismatch);
+    }
+
+    [Test]
+    public void verifyRefusesASignatureThatIsOtherPartialLongerOrOfAnotherVersion()
+    {
+        const base64 = WebhooksTests.SIGNATURE.removePrefix("v1,");
+        for (const signatures of [
+            WebhooksTests.OTHER,
+            "v1,dawfeoifkpqwoekfpqoekf",
+            "v1,",
+            "v1",
+            " ",
+            WebhooksTests.SIGNATURE.substring(0, 8),
+            WebhooksTests.SIGNATURE.removeSuffix("="),
+            WebhooksTests.SIGNATURE + ",extra",
+            base64,
+            `v2,${base64}`,
+            `v1a,${base64}`,
+            `V1,${base64}`,
+            `v1=${base64}`,
+        ]) {
+            const failure = WebhooksTests.failure(WebhooksTests.headers(signatures: signatures));
+
+            Expect.that(failure == WebhookError.NoMatchingSignature);
+        }
+    }
+
+    [Test]
+    public void verifyNamesTheHeaderThatIsMissingOrEmpty()
+    {
+        for (const name of WebhooksTests.headers().keys()) {
+            let missing = WebhooksTests.headers();
+            missing.remove(name);
+            let empty = WebhooksTests.headers();
+            empty[name] = "";
+
+            Expect.that(WebhooksTests.failure(missing) == WebhookError.MissingHeader(name));
+            Expect.that(WebhooksTests.failure(empty) == WebhookError.MissingHeader(name));
+        }
+        Expect.that(WebhooksTests.failure([:]) == WebhookError.MissingHeader("webhook-id"));
+    }
+
+    [Test]
+    public void verifyRefusesATimestampThatIsNoWholeNumber()
+    {
+        for (const timestamp of [
+            "hello",
+            "1614265330.0",
+            " 1614265330",
+            "1614265330 ",
+            "0x6037b2f2",
+            "99999999999999999999",
+        ]) {
+            const failure = WebhooksTests.failure(WebhooksTests.headers(timestamp: timestamp));
+
+            Expect.that(failure == WebhookError.InvalidTimestamp);
+        }
+    }
+
+    [Test]
+    public void verifyTakesATimestampUpToTheToleranceOnEachSideOfTheClock()
+    {
+        const clock = new FakeClock(new Instant(WebhooksTests.SENT - 300));
+        const verify = () => WebhooksTests.verified(WebhooksTests.headers(), clock: clock);
+
+        Expect.that(verify().ok() != null);
+        clock.advance(Duration.ofMinutes(10));
+        Expect.that(verify().ok() != null);
+        clock.advance(new Duration(1));
+        Expect.that(WebhooksTests.error(verify()) == WebhookError.TimestampTooOld);
+        clock.advance(new Duration(-600_000_000_002));
+        Expect.that(WebhooksTests.error(verify()) == WebhookError.TimestampTooNew);
+    }
+
+    [Test]
+    public void verifyRefusesTheFirstAndTheLastTimestampAnIntHolds()
+    {
+        const oldest = WebhooksTests.failure(WebhooksTests.headers(timestamp: `${Int.MIN}`));
+        const newest = WebhooksTests.failure(WebhooksTests.headers(timestamp: `${Int.MAX}`));
+
+        Expect.that(oldest == WebhookError.TimestampTooOld);
+        Expect.that(newest == WebhookError.TimestampTooNew);
+    }
+
+    [Test]
+    public void theToleranceIsTheCallers()
+    {
+        const clock = new FakeClock(new Instant(WebhooksTests.SENT + 3600));
+
+        Expect.that(
+            WebhooksTests.verified(WebhooksTests.headers(), clock: clock, tolerance: Duration.ofHours(1)).ok() != null,
+        );
+        Expect.that(
+            WebhooksTests.failure(WebhooksTests.headers(), clock: clock, tolerance: Duration.zero)
+            == WebhookError.TimestampTooOld,
+        );
+    }
+
+    [Test]
+    public void eachErrorSaysWhatIsWrong()
+    {
+        List<WebhookError> errors =
+            [
+                WebhookError.MissingHeader("webhook-id"),
+                WebhookError.InvalidTimestamp,
+                WebhookError.TimestampTooOld,
+                WebhookError.TimestampTooNew,
+                WebhookError.NoMatchingSignature,
+            ];
+
+        Expect.that(
+            errors.map(error => error.message) == [
+                "the webhook has no `webhook-id` header",
+                "the webhook's `webhook-timestamp` is no whole number of seconds",
+                "the webhook was sent longer ago than the tolerance",
+                "the webhook was sent further in the future than the tolerance",
+                "no `v1` signature of the webhook matches its content",
+            ],
+        );
+    }
+
+    private static string? refusal(string id, int seconds)
+    {
+        try {
+            Webhooks.sign(WebhooksTests.secret(WebhooksTests.SECRET), id, new Instant(seconds), WebhooksTests.PAYLOAD);
+        } catch (ArgumentException refused) {
+            return refused.getMessage();
+        }
+
+        return null;
+    }
+
+    private static WebhookSecret secret(string raw) => WebhookSecret.parse(raw).unwrap();
+
+    private static Map<string, string> headers(
+        string? id = null,
+        string? timestamp = null,
+        string? signatures = null,
+    ) =>
+        [
+            "webhook-id": id ?? WebhooksTests.ID,
+            "webhook-timestamp": timestamp ?? "1614265330",
+            "webhook-signature": signatures ?? WebhooksTests.SIGNATURE,
+        ];
+
+    private static Result<VerifiedWebhook, WebhookError> verified(
+        Map<string, string> headers,
+        WebhookSecret? secret = null,
+        Bytes? payload = null,
+        Duration? tolerance = null,
+        FakeClock? clock = null,
+    ) =>
+        Webhooks.verify(
+            secret ?? WebhooksTests.secret(WebhooksTests.SECRET),
+            headers,
+            payload ?? WebhooksTests.PAYLOAD.toBytes(),
+            tolerance ?? Duration.ofMinutes(5),
+            clock ?? new FakeClock(new Instant(WebhooksTests.SENT)),
+        );
+
+    private static WebhookError failure(
+        Map<string, string> headers,
+        WebhookSecret? secret = null,
+        Bytes? payload = null,
+        Duration? tolerance = null,
+        FakeClock? clock = null,
+    ) => WebhooksTests.error(WebhooksTests.verified(headers, secret, payload, tolerance, clock));
+
+    private static WebhookError error(Result<VerifiedWebhook, WebhookError> result) => match (result) {
+            Result.Ok(VerifiedWebhook webhook) => throw new InvalidOperationException(`${webhook.id} verified`),
+            Result.Err(WebhookError error) => error,
+        };
+}

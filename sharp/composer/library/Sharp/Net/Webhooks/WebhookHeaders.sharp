@@ -1,0 +1,17 @@
+namespace Sharp.Net.Webhooks;
+
+public struct WebhookHeaders
+{
+    public WebhookHeaders(
+        public string id { get; },
+        public string timestamp { get; },
+        public string signature { get; },
+    ) {}
+
+    public Map<string, string> toMap() =>
+        [
+            "webhook-id": this.id,
+            "webhook-timestamp": this.timestamp,
+            "webhook-signature": this.signature,
+        ];
+}

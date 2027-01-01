@@ -1,0 +1,18 @@
+namespace Sharp.Net.Webhooks;
+
+public enum WebhookError : Error
+{
+    case MissingHeader(string name);
+    case InvalidTimestamp;
+    case TimestampTooOld;
+    case TimestampTooNew;
+    case NoMatchingSignature;
+
+    public string message => match (this) {
+        WebhookError.MissingHeader(string name) => `the webhook has no \`${name}\` header`,
+        WebhookError.InvalidTimestamp => "the webhook's `webhook-timestamp` is no whole number of seconds",
+        WebhookError.TimestampTooOld => "the webhook was sent longer ago than the tolerance",
+        WebhookError.TimestampTooNew => "the webhook was sent further in the future than the tolerance",
+        WebhookError.NoMatchingSignature => "no `v1` signature of the webhook matches its content",
+    };
+}
