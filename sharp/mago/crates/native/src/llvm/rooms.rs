@@ -60,11 +60,14 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
     let Statement::Loop { condition, body, step, test_first: true } = &statements[at] else {
         return at;
     };
-    let Some(Counted { from, to, ends }) = counted(condition, step, tries) else {
-        return at;
+    let long = fills(condition);
+    let (Counted { from, to, ends }, counts) = match (counted(condition, step, tries), long) {
+        (Some(counted), _) => (counted, true),
+        (None, Some((_, to))) => (Counted { from: &Expression::Int(0), to, ends: false }, false),
+        _ => return at,
     };
     // How many turns add an element is then not known, as where a condition says which do.
-    let all = !leaves(body);
+    let all = counts && !leaves(body);
     let mut filled: Vec<(Local, i64)> = Vec::new();
     for statement in body {
         if let Statement::Append(Place::Local(list), _) = statement {
@@ -84,6 +87,13 @@ fn before_loop(statements: &mut Vec<Statement>, at: usize, tries: bool) -> usize
     for list in perhaps {
         if !filled.iter().any(|(known, _)| *known == list) {
             filled.push((list, 0));
+        }
+    }
+    // A loop that goes on for as long as the list is a short one gives it that many.
+    if !counts {
+        filled.retain(|(list, _)| long.is_some_and(|(long, _)| *list == long));
+        for (_, times) in &mut filled {
+            *times = 1;
         }
     }
     let mut moved: Vec<(usize, Vec<Statement>)> = Vec::new();
@@ -172,6 +182,21 @@ fn names(expression: &Expression, local: Local) -> bool {
     });
 
     named
+}
+
+/// The list that the loop fills until it has as many elements as the condition says, and how many that is.
+fn fills(condition: &Expression) -> Option<(Local, &Expression)> {
+    match without_site(condition) {
+        Expression::And(one, two) => fills(one).or_else(|| fills(two)),
+        Expression::Binary(Binary::Less, Type::Int, count, to) if is_quiet(to) => match without_site(count) {
+            Expression::Count(list) => match without_site(list) {
+                Expression::Local(list) => Some((*list, &**to)),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// A loop that counts a local by one, with one turn for each number from one to the other.

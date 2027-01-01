@@ -10546,6 +10546,22 @@ public class Commands
         return numbers;
     }
 
+    private static string until(int most)
+    {
+        let x = 7;
+        List<int> held = [];
+        List<string> names = ["first"];
+        while (held.count() < most && x != 1) {
+            x = x * 48271 % 2147483647;
+            if (!held.contains(x % 11)) {
+                held.add(x % 11);
+            }
+            names.add(`${x % 3}`);
+        }
+
+        return `${Commands.shown(held)} ${names.count()}`;
+    }
+
     private static string byRow(List<List<int>> rows, int count)
     {
         let text = "";
@@ -10615,6 +10631,7 @@ public class Commands
 
     public ExitCode main()
     {
+        this.console.writeLine(`${Commands.until(0)}|${Commands.until(-3)}|${Commands.until(9)}`);
         this.console.writeLine(Commands.byRow([[1, 2, 3], [], [4]], 4));
         this.console.writeLine(`${Commands.shown(Commands.filled(5, 7))}|${Commands.shown(Commands.filled(0, 7))}|${Commands.filled(5000, 2).fold(0, (sum, one) => sum + one)}`);
         this.console.writeLine(Commands.chosen(11));
@@ -10628,6 +10645,7 @@ SHARP
 "$sharp" debug native "$project/roomyloops" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/roomyloops" > roomyloops.out
 diff - roomyloops.out <<'OUTPUT'
+ 1| 1|10,1,3,7,2,4,0,8,5 15
 2,4,6;;8;no row 7;
 7,7,7,7,7||10000
 71,20,28,37,45 -11,-10,-10,-9,-8,-7,-7,-6,-5,-4 11:11 10:11 8:31 7:51 5:71
