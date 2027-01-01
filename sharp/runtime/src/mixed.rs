@@ -1,5 +1,6 @@
 //! A PHP value of any type and PHP's array, with Zend/zend_operators.c's comparisons.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -418,8 +419,27 @@ pub(crate) fn object_order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
     if class != names::type_name(two) || class == "Closure" {
         return None;
     }
+    let Mixed::Object(inside) = one else {
+        return None;
+    };
 
-    Some(compare_arrays(&std_class::to_array(one), &std_class::to_array(two)))
+    // Zend marks the object it compares the properties of, and throws where a comparison reaches it again.
+    let inside = address(inside);
+    if COMPARING.with(|comparing| comparing.borrow().contains(&inside)) {
+        let _ = names::raise(b"Error", "Nesting level too deep - recursive dependency?");
+
+        return None;
+    }
+    COMPARING.with(|comparing| comparing.borrow_mut().push(inside));
+    let order = compare_arrays(&std_class::to_array(one), &std_class::to_array(two));
+    COMPARING.with(|comparing| comparing.borrow_mut().pop());
+
+    Some(order)
+}
+
+thread_local! {
+    /// The objects whose properties a comparison of this thread is inside, the nearest last.
+    static COMPARING: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
 /// PHP's `===` of two arrays where `strict`, and else `==`. It keeps the arrays still to compare in a list of its own,
