@@ -2617,6 +2617,45 @@ fn an_edit_keeps_the_namespace_classes_an_analysis_from_scratch_finds() {
     assert_eq!((only_incremental, only_clean), (Vec::<String>::new(), Vec::<String>::new()));
 }
 
+/// A native program compiles a version of its own of some of the library's files, each named by its path in the project,
+/// where the codex names the same file by its path in the package. Its classes take the place of the codex's.
+#[test]
+fn a_library_file_a_program_compiles_itself_takes_the_place_of_the_codexs() {
+    let words = |body: &str| format!("namespace Sharp;\n\npublic class Words\n{{\n{body}}}\n").into_bytes();
+    let add = |db: &mut Database<'_>, name: &'static str, body: &str| {
+        let mut file = File::new(Cow::Borrowed(name.as_bytes()), FileType::Host, None, Cow::Owned(words(body)));
+        file.is_standard_library = true;
+        db.add(file);
+    };
+    let mut released = make_database(vec![]);
+    add(&mut released, "library/Sharp/Words.sharp", "    public int count() => 1;\n");
+    let mut library = make_library_watch_service(&released);
+    library.analyze().expect("The library's analysis failed.");
+    let codex = Arc::new(library.library_codex(|issues| issues).expect("The library's codex failed."));
+    let page = "namespace App;\n\nimport Sharp.Words;\n\npublic class Page\n{\n    public int top() => new Words().total();\n}\n";
+
+    for name in ["/opt/library/Sharp/Words.sharp", "vendor/library/Sharp/Words.sharp"] {
+        let mut db = make_database(vec![("src/Page.sharp", page)]);
+        let mut service = make_library_watch_service(&db).with_library(Some(Arc::clone(&codex)));
+        service.analyze().expect("The project's analysis failed.");
+        add(&mut db, name, "    private int held = 2;\n\n    public int total() => this.held;\n");
+        service.update_database(db.read_only());
+        service.analyze_incremental(None).expect("Incremental analysis failed.");
+        let mut fresh = make_library_watch_service(&db).with_library(Some(Arc::clone(&codex)));
+        fresh.analyze().expect("Full analysis failed.");
+
+        for service in [&service, &fresh] {
+            let codes: Vec<_> = service
+                .last_issues()
+                .expect("the service holds an analysis")
+                .iter()
+                .map(|issue| issue.code.clone())
+                .collect();
+            assert_eq!(codes, Vec::<Option<String>>::new(), "{name}");
+        }
+    }
+}
+
 /// An extension member changes what a call of a member of its name means in any file, so adding or deleting one
 /// rechecks the files that call a member of that name, and no other.
 #[test]

@@ -3414,12 +3414,16 @@ impl IncrementalAnalysisService {
         scan.end();
 
         let populate = Phase::start("populate");
+        let library = self.library.as_deref().map(|library| &library.metadata);
         let staged: Vec<_> = per_file_results
             .into_iter()
             .map(|(file, content_hash, metadata, _, named)| {
                 let declared_keys = metadata.extract_owned_keys(&metadata);
                 let declared = declared_in(&metadata);
                 let bounds = named_in_bounds(&metadata);
+                if let Some(library) = library.filter(|_| file.is_standard_library) {
+                    merged_codebase.remove_entries_by_keys(&released_entries(library, &metadata));
+                }
                 merged_codebase.extend(metadata);
                 (file.id, content_hash, declared_keys, named, declared, bounds)
             })
@@ -3624,6 +3628,18 @@ impl IncrementalAnalysisService {
         let pass = self.recheck(changed_hint, &HashSet::default(), None, &CanonicalFolders::default())?;
 
         Ok(self.checked(pass))
+    }
+
+    /// Takes what [`released_entries`] gives of each scanned file of the standard library out of `codebase`.
+    fn remove_released_entries(&self, codebase: &mut CodebaseMetadata, scans: &[(FileId, CodebaseMetadata)]) {
+        let Some(library) = &self.library else { return };
+        for (file_id, metadata) in scans {
+            if !self.file_states.contains_key(file_id)
+                && self.database.get_ref(file_id).is_ok_and(|file| file.is_standard_library)
+            {
+                codebase.remove_entries_by_keys(&released_entries(&library.metadata, metadata));
+            }
+        }
     }
 
     /// [`Self::analyze_incremental`] but the project-wide passes, which [`Self::check_project`] runs, and the issues it
@@ -4277,6 +4293,7 @@ impl IncrementalAnalysisService {
                     merged_codebase.remove_entries_by_keys(&prev_state.entry_keys);
                 }
             }
+            self.remove_released_entries(&mut merged_codebase, &new_file_scans);
             self.apply_scan_results(&mut merged_codebase, &new_file_scans);
 
             let files_to_skip: HashSet<FileId> = unchanged_file_ids.iter().copied().collect();
@@ -4494,6 +4511,7 @@ impl IncrementalAnalysisService {
                 merged_codebase.remove_entries_by_keys(&prev_state.entry_keys);
             }
         }
+        self.remove_released_entries(&mut merged_codebase, &new_file_scans);
         self.apply_scan_results(&mut merged_codebase, &new_file_scans);
 
         merged_codebase.safe_symbols.clear();
@@ -5925,6 +5943,20 @@ fn reaches_extension(codebase: &CodebaseMetadata, references: &SymbolReferences)
     });
 
     reaches_extension
+}
+
+/// What `library`, the standard library's codex, holds by the names `metadata`, the scan of one of its files, declares. The
+/// codex names that file by its path in the package, and a native program compiles a version of its own of some of them,
+/// so the scan's declarations take the place of the codex's.
+fn released_entries(library: &CodebaseMetadata, metadata: &CodebaseMetadata) -> CodebaseEntryKeys {
+    let mut keys = metadata.extract_owned_keys(metadata);
+    keys.class_like_names.retain(|name| library.class_likes.contains_key(name));
+    keys.function_like_keys.retain(|key| library.function_likes.contains_key(key));
+    keys.constant_names.retain(|name| library.constants.contains_key(name));
+    keys.class_like_aliases.clear();
+    keys.file_ids.clear();
+
+    keys
 }
 
 fn scanned_class_likes(new_file_scans: &[(FileId, CodebaseMetadata)]) -> WordSet {
