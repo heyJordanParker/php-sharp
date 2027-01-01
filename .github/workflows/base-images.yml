@@ -105,7 +105,7 @@ jobs:
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
       - name: Build sharp/docker's images from the copies, and push each ghcr.io lacks
         run: sharp/docker/publish
-      - name: Delete the branch sharp/bin/land asked for, once its images are published
+      - name: Delete the branch sharp/bin/submit asked for, once its images are published
         if: startsWith(github.ref, 'refs/heads/image/')
         env:
           GH_TOKEN: ${{ github.token }}
@@ -121,7 +121,7 @@ jobs:
   # runs. A pushed branch never moves, so a pull request already open from it keeps the head its CI ran on.
   PIN:
     needs: MIRROR
-    # master's pins only: a run sharp/bin/land asks for publishes one commit's images from an image/** branch.
+    # master's pins only: a run sharp/bin/submit asks for publishes one commit's images from an image/** branch.
     if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-24.04
     permissions:

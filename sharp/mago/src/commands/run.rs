@@ -287,7 +287,7 @@ impl RunCommand {
             }
             _ => App::resolve(&root, &self.arguments, self.urls.as_deref(), !self.no_build),
         };
-        let app = match resolved {
+        let mut app = match resolved {
             Ok(app) => app,
             Err(message) => {
                 eprintln!("{message}");
@@ -295,6 +295,10 @@ impl RunCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
+        // The first line of the table of the program's steps names the command that runs it.
+        app.environment.push(("SHARP_COMMAND".to_owned(), "sharp run".to_owned()));
+        // Lets a database server that keeps its times only once switched on be switched on.
+        app.environment.push(("SHARP_STARTED".to_owned(), "1".to_owned()));
         #[cfg(feature = "native")]
         if let Program::File { file, arguments } = &app.program {
             return native_run(&app, file, arguments, !self.no_build, configuration, color_choice);

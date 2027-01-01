@@ -575,10 +575,14 @@ pub fn password_hash(password: &[u8]) -> String {
     hash.to_string()
 }
 
-/// PHP's `password_verify` of an Argon2 PHC string: false for any other text. The hash is computed with the options
-/// the string names.
+/// PHP's `password_verify` of a bcrypt hash or an Argon2 PHC string: false for any other text. An Argon2 hash is
+/// computed with the options the string names.
 #[must_use]
 pub fn password_verify(password: &[u8], hash: &[u8]) -> bool {
+    if hash.starts_with(b"$2") {
+        return crate::password::verify(password, hash);
+    }
+
     std::str::from_utf8(hash)
         .ok()
         .and_then(|hash| PasswordHash::new(hash).ok())

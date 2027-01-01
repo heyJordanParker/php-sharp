@@ -336,7 +336,7 @@ pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
             returns: Type::Text,
             missing: false,
         }),
-        // The value a `Hashed` hashes and checks is given as its stored text, which the call writes first.
+        // The value a `Hashed` hashes and checks is given as its text, which the call writes first.
         b"hashValue" => Some(Builtin {
             symbol: "sharp_hash_value",
             parameters: &[Type::Mixed],

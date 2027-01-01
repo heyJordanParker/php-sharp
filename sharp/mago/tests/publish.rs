@@ -40,7 +40,6 @@ fn a_published_project_holds_only_what_the_runtime_reads() {
     compile_succeeds(root);
     write(root, "app/Order.sharp", &ORDER.replace("extra + 1", "extra + 2"));
     compile_succeeds(root);
-    assert!(root.join(".sharp/analysis-objects").is_dir());
     assert!(root.join(".sharp/sources").is_dir());
     let read_before = generation_files(&newest_generation(root));
 

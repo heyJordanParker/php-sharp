@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
+use std::hash::DefaultHasher;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
@@ -27,10 +29,11 @@ use crate::native::sharp_native_str;
 /// The folder of the `.sharp` folder that holds the store of its generations' files.
 pub const OBJECTS: &str = "objects";
 
-/// A generation's store and the blob of each of its files, by its path under the generation, with `/` separators.
+/// A generation's store and the blob of each of its files, by its path under the generation, with `/` separators. The
+/// map hashes with one seed on every run, so the instructions a start retires are the same on every run.
 struct Files {
     objects: Objects,
-    blobs: HashMap<Vec<u8>, ObjectId>,
+    blobs: HashMap<Vec<u8>, ObjectId, BuildHasherDefault<DefaultHasher>>,
 }
 
 /// The folder of the `.sharp` folder that holds the ref of each generation under its number.
@@ -63,7 +66,7 @@ fn files(generation: &Path) -> io::Result<Option<Arc<Files>>> {
         return Ok(Some(Arc::clone(files)));
     }
     let objects = Objects::at(compiled.join(OBJECTS));
-    let mut blobs = HashMap::new();
+    let mut blobs = HashMap::default();
     let mut trees = vec![(Vec::new(), root)];
     while let Some((folder, tree)) = trees.pop() {
         for (name, kind, id) in objects.read_tree(tree)?.iter() {

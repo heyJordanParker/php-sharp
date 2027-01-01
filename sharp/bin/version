@@ -2,10 +2,10 @@
 set -euo pipefail
 
 # sharp/bin/version <commit>: the version the commit releases at, worked out from its history, as GitVersion works one
-# out from a trunk, so no commit of a landing names it and two merges in one second can't take the same number. It is
-# the newest `Version:` trailer on the commit's first-parent history, plus one patch for each merge after it, or the
-# next minor at patch 0 for a merge whose title has `!` before its colon, as a conventional commit marks a breaking
-# change. A commit pushed straight to master counts nothing. A history with no trailer counts from the newest public
+# out from a trunk, so no commit of a thread names it and two pushes in one second can't take the same number. It is
+# the newest `Version:` trailer on the commit's first-parent history, plus one patch for each commit after it, or the
+# next minor at patch 0 for a commit whose title has `!` before its colon, as a conventional commit marks a breaking
+# change. A history with no trailer counts from the newest public
 # release. In a shallow checkout that holds no trailer, as a CI checkout of master is, it first fetches the history
 # since the newest public release. When the checkout's first commit is the release's own, no history is newer, and the
 # server refuses a fetch that excludes the commit it is asked for.
@@ -33,25 +33,22 @@ public_version() {
   echo "$version $production"
 }
 
-# Sets `version` to the newest trailer, empty when there is none, and `titles` to the title of each merge after it,
-# newest first.
+# Sets `version` to the newest trailer, empty when there is none, and `titles` to the title of each commit after it,
+# newest first. With a commit named, as the public release's, it stops there, and counts nothing from it down.
 read_history() {
-  local hash parents trailer title
+  local stop=${1:-} hash trailer title
   version=
   titles=()
-  while IFS=$'\x1f' read -r hash parents trailer title; do
+  while IFS=$'\x1f' read -r hash trailer title; do
+    if [[ -n $stop && $hash == "$stop" ]]; then
+      return
+    fi
     if [[ -n $trailer ]]; then
       version=${trailer%% *}
       return
     fi
-    # git log shows a shallow boundary's commit with no parents, which the commit itself still names.
-    if [[ -z $parents ]]; then
-      parents=$(git cat-file commit "$hash" | sed -n '/^$/q;s/^parent //p' | paste -sd ' ' -)
-    fi
-    if [[ $parents == *' '* ]]; then
-      titles+=("$title")
-    fi
-  done < <(git log --first-parent --format='%H%x1f%P%x1f%(trailers:key=Version,valueonly,separator=%x20)%x1f%s' "$commit")
+    titles+=("$title")
+  done < <(git log --first-parent --format='%H%x1f%(trailers:key=Version,valueonly,separator=%x20)%x1f%s' "$commit")
 }
 
 read_history
@@ -66,7 +63,9 @@ if [[ -z $version && $(git rev-parse --is-shallow-repository) == true ]]; then
 fi
 if [[ -z $version ]]; then
   found=$(public_version)
-  read -r version _ <<< "$found"
+  read -r public released <<< "$found"
+  read_history "$released"
+  version=$public
 fi
 IFS=. read -r major minor patch <<< "$version"
 for ((at = ${#titles[@]} - 1; at >= 0; at--)); do

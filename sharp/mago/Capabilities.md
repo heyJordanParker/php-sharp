@@ -47,12 +47,14 @@
 - A PHP# developer can see the line of code each error is about.
 - A PHP# developer can trust that a program that builds holds no mistake the compiler knows of.
 - A PHP# developer can state what a method or a constructor takes.
-- A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
+- A PHP# developer can trust that every call meets that condition.
+- A PHP# developer can trust that no code stands twice in a project.
 - A PHP# developer can have a project's laws proven.
 - A PHP# developer can see the smallest value tried that breaks a law. (not built)
-- A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
+- A PHP# developer can trust that no method reads a table and then writes it outside a transaction. (not built)
 - A PHP# developer can compile a project.
 - A PHP# developer can have a project checked and compiled again after each save.
+- A PHP# developer can run any number of sharp commands on one project at once, and none waits for another.
 - A PHP# developer can format a project.
 - A PHP# developer can apply a project's fixes.
 - A PHP# developer can publish a project with only what the runtime reads.
@@ -76,6 +78,8 @@
 - A PHP# developer can have the tests an edit can reach run again after each save, or only checked and compiled.
 - A PHP# developer can run all of a project's tests.
 - A PHP# developer can see each failed test with its place, both values and what it printed.
+- A PHP# developer can see how long a test, a build and a task take on an idle computer, with the work of all cores, the work of the slowest one and the waits.
+- A PHP# developer can set a limit on a task's time, which ends the task and fails it.
 - A PHP# developer can have a test that never ends stopped, failed and named.
 - A PHP# developer can test an app against a real database or server.
 - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
@@ -102,8 +106,12 @@
 - A developer can write a highlighter from what each word of a file is.
 - A PHP# developer can see a file's outline.
 - A PHP# developer can see what a declaration is, by its name, and every use of it.
+- A PHP# developer can see which methods are like one, by its name.
 - A PHP# developer can draw a machine's graph.
 - A PHP# developer can check the effects a project declares against what its tests ran.
 - A PHP# developer can inspect the configured extensions.
 - A PHP# developer can list the files sharp processes.
 - A PHP# developer can get shell completions.
+- A PHP# developer can inspect a symbol's resolved call, route, event, and test graph with `sharp graph`.
+- A PHP# developer can read multiple classes or files in parallel with `sharp read`.
+- A PHP# developer can run parallel searches with enclosing files via `sharp search`.

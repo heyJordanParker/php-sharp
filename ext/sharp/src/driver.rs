@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use tokio::sync::OwnedSemaphorePermit;
@@ -73,7 +74,7 @@ impl<T: Default> PerProcess<T> {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -105,6 +106,20 @@ impl<T> Connections<T> {
         self.0
             .with(|open| open.get(&id).cloned())
             .ok_or_else(|| "the connection is not open".to_owned())
+    }
+
+    /// Each open connection, and whether a call runs on it.
+    pub fn all(&self) -> Vec<(Arc<T>, bool)> {
+        self.0.with(|open| {
+            open.values()
+                .map(|one| {
+                    // Counted before the clone below adds its own.
+                    let busy = Arc::strong_count(one) > 1;
+
+                    (Arc::clone(one), busy)
+                })
+                .collect()
+        })
     }
 
     /// Takes the connection out: it closes once the last call on it ends.
@@ -160,6 +175,28 @@ async fn before<T>(work: impl Future<Output = T>, deadline: impl Future<Output =
     .await
 }
 
+/// Runs `stop` when a call is dropped before it ended, as at a `timeout` or a step's limit: dropping it here leaves its
+/// statement running on the server.
+pub struct StopsStatement<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> StopsStatement<F> {
+    pub fn new(stop: F) -> Self {
+        StopsStatement(Some(stop))
+    }
+
+    pub fn ended(mut self) {
+        self.0 = None;
+    }
+}
+
+impl<F: FnOnce()> Drop for StopsStatement<F> {
+    fn drop(&mut self) {
+        if let Some(stop) = self.0.take() {
+            stop();
+        }
+    }
+}
+
 /// A connection one scope after another borrows.
 pub trait Pooled: Send + Sync + 'static {
     /// Whether an idle connection still reaches its server.
@@ -167,6 +204,19 @@ pub trait Pooled: Send + Sync + 'static {
 
     /// Takes away all a scope left on the connection. False closes it instead.
     fn reset(&self) -> impl Future<Output = bool> + Send;
+
+    /// Forgets what its server had done, when another borrows it.
+    fn forget(&self) {}
+
+    /// Reads what its server has done for `owner`, where the connection tells it.
+    fn count(&self, _owner: ThreadId) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
+    /// Reads the same while a statement runs on the connection, through a second one.
+    fn peek(&self, _owner: ThreadId) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 /// A connection a `Database` has borrowed, and its place among its address's connections.
@@ -174,6 +224,7 @@ pub struct Borrowed<T> {
     connection: T,
     place: OwnedSemaphorePermit,
     address: Arc<Address<T>>,
+    owner: ThreadId,
 }
 
 impl<T> std::ops::Deref for Borrowed<T> {
@@ -263,10 +314,16 @@ impl<T: Pooled, C: Clock> Pool<T, C> {
             }
         };
 
+        connection.forget();
+        if crate::servers::counting() {
+            connection.count(crate::servers::owner()).await;
+        }
+
         Ok(self.borrowed.open(Borrowed {
             connection,
             place,
             address,
+            owner: crate::servers::owner(),
         }))
     }
 
@@ -274,11 +331,29 @@ impl<T: Pooled, C: Clock> Pool<T, C> {
         self.borrowed.get(id)
     }
 
+    /// Reads what the server of each connection borrowed for `owner` has done. With `running`, one a statement runs on
+    /// is read through a second connection, and else once that statement has ended.
+    pub async fn count(&self, owner: ThreadId, running: bool) {
+        for (borrowed, busy) in self.borrowed.all() {
+            if borrowed.owner != owner {
+                continue;
+            }
+            if !busy {
+                borrowed.connection.count(owner).await;
+            } else if running {
+                borrowed.connection.peek(owner).await;
+            }
+        }
+    }
+
     /// Gives the connection back. One a call still runs on closes once that call ends.
     pub async fn close(&self, id: u64) {
         let Some(borrowed) = self.borrowed.close(id).and_then(Arc::into_inner) else {
             return;
         };
+        if crate::servers::counting() {
+            borrowed.connection.count(borrowed.owner).await;
+        }
         if !borrowed.connection.reset().await {
             return;
         }
@@ -286,6 +361,7 @@ impl<T: Pooled, C: Clock> Pool<T, C> {
             connection,
             place,
             address,
+            ..
         } = borrowed;
         let mut idle = lock(&address.idle);
         idle.connections.push((connection, self.clock.now()));

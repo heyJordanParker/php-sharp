@@ -11,7 +11,7 @@ set -euo pipefail
 # #1114, which has no entry (#1125).
 #
 # With --require <base>, it prints each feat, fix or perf commit from <base> to HEAD whose body has no ## Changelog
-# entry, and exits 1 when there is one, so the land run fails a change users see whose notes would say nothing.
+# entry, and exits 1 when there is one, so the run of master fails a change users see whose notes would say nothing.
 #
 # Usage: sharp/bin/release-notes [--require <base>]
 

@@ -50,10 +50,12 @@ export default defineRule({
         if (onlyDeletes(args.slice(1))) return
         const folder = command.folder ?? context.call?.cwd ?? ''
         if (!folder || !git(folder, 'remote', 'get-url', 'origin').includes('php-sharp')) return
-        const source = args.slice(1).find((arg) => arg.indexOf(':') > 0)?.split(':')[0] || 'HEAD'
+        const [source, destination] = (args.slice(1).find((arg) => arg.indexOf(':') > 0) ?? 'HEAD:master').split(':')
         const sha = git(folder, 'rev-parse', '--verify', `${source}^{commit}`).trim()
         if (!sha || passedInCi(sha)) return
-        const changed = git(folder, 'diff', '--name-only', `origin/master...${sha}`)
+        const target = destination.replace(/^refs\/heads\//, '')
+        const base = git(folder, 'rev-parse', '--verify', `origin/${target}^{commit}`).trim() ? `origin/${target}` : 'origin/master'
+        const changed = git(folder, 'diff', '--name-only', `${base}...${sha}`)
         const since = Date.parse(git(folder, 'log', '-1', '--format=%cI', sha).trim())
         if (Number.isNaN(since)) return
         const ran = readFileSync(records, 'utf8')
