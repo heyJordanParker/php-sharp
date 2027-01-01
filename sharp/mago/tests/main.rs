@@ -1,6 +1,7 @@
 //! Every integration test of `mago` but the suite, which has a harness of its own, in one test binary: each file of
 //! `tests/` is a module.
 
+mod checker_fuzz;
 mod common;
 mod compile;
 mod connection_pool;
