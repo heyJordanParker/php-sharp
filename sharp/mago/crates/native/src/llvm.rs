@@ -121,6 +121,7 @@ mod sources;
 mod spans;
 mod spelled;
 mod statics;
+mod tally;
 mod trace;
 mod turns;
 mod unused;

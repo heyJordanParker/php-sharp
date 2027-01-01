@@ -20,6 +20,7 @@ use super::borrow::without_site;
 use super::families;
 use super::letters;
 use super::numbers;
+use super::tally;
 use super::turns::leaves;
 use super::unused::finds_by_name;
 use crate::mir::Binary;
@@ -43,8 +44,8 @@ pub(super) struct Span {
     pub high: i128,
 }
 
-const LOWEST: i128 = i64::MIN as i128;
-const HIGHEST: i128 = i64::MAX as i128;
+pub(super) const LOWEST: i128 = i64::MIN as i128;
+pub(super) const HIGHEST: i128 = i64::MAX as i128;
 /// More elements than any list, table or text has.
 const LENGTHS: i128 = 1 << 47;
 /// The highest index that a check ahead of a loop is worth asking for.
@@ -106,12 +107,18 @@ impl Cell {
     /// Adds what a write gives, and says whether that is new. `limits` are the numbers that the function which the local
     /// is of compares with, in order.
     fn takes(&mut self, given: Span, limits: &[i128]) -> bool {
+        self.takes_within(given, limits, WHOLE)
+    }
+
+    /// As [`Self::takes`], of a number that the code never takes out of `all`.
+    fn takes_within(&mut self, given: Span, limits: &[i128], all: Span) -> bool {
         let Some(span) = self.span else {
             self.span = Some(given);
 
             return true;
         };
-        let mut next = span.with(given);
+        let least = span.with(given);
+        let mut next = least;
         if next == span {
             return false;
         }
@@ -139,7 +146,7 @@ impl Cell {
                 next.low = STOPS.into_iter().map(|stop| -stop).find(|stop| *stop <= next.low).unwrap_or(LOWEST);
             }
         }
-        self.span = Some(next);
+        self.span = Some(next.within(all).with(least));
 
         true
     }
@@ -289,6 +296,9 @@ struct Finds<'program> {
     lent: Vec<Vec<Local>>,
     /// The numbers that each function compares with.
     limits: Vec<Vec<i128>>,
+    /// What each local was given by any write but one that steps it.
+    bases: Vec<Vec<Cell>>,
+    steps: Vec<tally::Steps<'program>>,
     /// The function whose body is read.
     at: usize,
     changed: bool,
@@ -366,6 +376,8 @@ impl<'program> Finds<'program> {
             stays: !program.classes.iter().any(|class| class.destructs) && !runs_beside(program),
             lent: program.functions.iter().map(lent).collect(),
             limits: program.functions.iter().map(limits).collect(),
+            bases: Vec::new(),
+            steps: program.functions.iter().map(tally::Steps::of).collect(),
             at: 0,
             changed: false,
             marks: None,
@@ -389,6 +401,7 @@ impl<'program> Finds<'program> {
                 }
             }
         }
+        found.bases.clone_from(&found.locals);
 
         found
     }
@@ -469,7 +482,32 @@ impl<'program> Finds<'program> {
                         }
                     }
                     self.forget(&written);
+                    self.had(statement, &written);
                 }
+            }
+        }
+    }
+
+    /// Keeps that each index the statement read an element at is one that a list had, as it throws for any other.
+    fn had(&mut self, statement: &'program Statement, written: &Changes) {
+        let (mut indexes, mut may_skip) = (Vec::new(), false);
+        each_statement(statement, &mut |node| match node {
+            Node::Expression(Expression::Index(_, index, _) | Expression::SetElement(_, index, _)) => {
+                indexes.push(without_site(index));
+            }
+            Node::Expression(
+                Expression::And(..)
+                | Expression::Or(..)
+                | Expression::Conditional(..)
+                | Expression::Around(..)
+                | Expression::Leave(..),
+            ) => may_skip = true,
+            Node::Statement(held) => may_skip |= !std::ptr::eq(held, statement),
+            _ => {}
+        });
+        if !may_skip {
+            for index in indexes {
+                self.keep(index, Span { low: 0, high: LENGTHS }, written);
             }
         }
     }
@@ -724,7 +762,13 @@ impl<'program> Finds<'program> {
     }
 
     fn write(&mut self, local: Local, value: &'program Expression) {
-        if self.kind(local).is_some_and(is_known) {
+        if tally::step(local, value).is_some()
+            && let Some(given) = self.span(value)
+        {
+            let all = self.stepped(local).unwrap_or(WHOLE);
+            let cell = &mut self.locals[self.at][local.0];
+            self.changed |= cell.takes_within(given.within(all), &self.limits[self.at], all);
+        } else if self.kind(local).is_some_and(is_known) {
             let given = self.span(value);
             self.give(local, given);
         }
@@ -734,8 +778,29 @@ impl<'program> Finds<'program> {
         if self.kind(local).is_some_and(is_known)
             && let Some(given) = given
         {
+            self.changed |= self.bases[self.at][local.0].takes(given, &self.limits[self.at]);
             self.changed |= self.locals[self.at][local.0].takes(given, &self.limits[self.at]);
         }
+    }
+
+    /// Between which numbers the local is after every step the function takes it by, or none where a loop around one of
+    /// them may turn without end.
+    fn stepped(&mut self, local: Local) -> Option<Span> {
+        // What a condition says around one step is not so at another.
+        let held = std::mem::take(&mut self.held);
+        let steps = &self.steps[self.at];
+        let all = self.bases[self.at][local.0].span.and_then(|base| {
+            steps.of_local(local).try_fold(base, |all, step| {
+                let times = steps.times(step, &|number| self.span(number))?;
+                let by = self.span(step.by).unwrap_or(Span::one(0));
+                let by = if step.is_down { by.turned() } else { by };
+
+                Some(Span { low: all.low + by.low.min(0) * times, high: all.high + by.high.max(0) * times })
+            })
+        });
+        self.held = held;
+
+        all
     }
 
     fn write_field(&mut self, class: usize, field: usize, value: &'program Expression) {
@@ -758,6 +823,7 @@ impl<'program> Finds<'program> {
             if is_known(called.locals[parameter]) {
                 let given = given.get(parameter - first).copied().unwrap_or(Some(WHOLE));
                 if let Some(given) = given {
+                    self.changed |= self.bases[function][parameter].takes(given, &self.limits[function]);
                     self.changed |= self.locals[function][parameter].takes(given, &self.limits[function]);
                 }
             }
