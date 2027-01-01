@@ -1232,6 +1232,21 @@ network_retries() {
     return 1
   fi
 }
+# A land waits for CI's Mac job, MAC_TESTS, whose bar is 540 s. Each of the last six green runs of master takes at most
+# that long on it, so a builder gets the Mac's answer in the time the bar names.
+mac_job_fits_its_bar() {
+  local bar=540 runs id seconds slow=0
+  runs="$(gh run list --workflow sharp.yml --branch master --status success --limit 6 --json databaseId --jq '.[].databaseId')"
+  for id in $runs; do
+    seconds="$(gh run view "$id" --json jobs --jq '.jobs[]|select(.name=="MAC_TESTS")|(.completedAt|fromdate)-(.startedAt|fromdate)')"
+    echo "run $id: MAC_TESTS took $seconds s, against a bar of $bar s"
+    if ((seconds > bar)); then slow=$((slow + 1)); fi
+  done
+  if ((slow > 0)); then
+    echo "$slow of the last six green runs took the Mac job longer than $bar s." >&2
+    return 1
+  fi
+}
 # Every network read CI runs goes through sharp/bin/network, so one HTTP 502, timeout or reset connection never fails a
 # job: COMPLETES' bare gh api read of the pull request's commits failed run 47772417208 on "gh: Server Error (HTTP
 # 502)", the fourth job a bare read failed after #1111, #1476 and #1635 (#2063). A read is gh api with no --method or
