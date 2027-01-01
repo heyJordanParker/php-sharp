@@ -1,5 +1,7 @@
 namespace Sharp.System;
 
+import Sharp.CommandLine.Argument;
+
 internal struct CheckOptions
 {
     public CheckOptions(

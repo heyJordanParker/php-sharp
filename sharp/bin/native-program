@@ -17673,7 +17673,17 @@ then(b'closed', b'')
 _, status = os.waitpid(child, 0)
 print('exit', os.waitstatus_to_exitcode(status), 'all seen')
 PYTHON
-"$sharp" debug native ../asking --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+# Built as a developer builds it, by `sharp build` from an install, which analyzes the app against the library first.
+install="$project/asking-install"
+mkdir -p "$install/bin" "$install/libexec/sharp/native"
+ln "$sharp" "$install/bin/sharp" 2> /dev/null || cp "$sharp" "$install/bin/sharp"
+ln -s /usr/bin/true "$install/libexec/sharp/php-http"
+: > "$install/libexec/sharp/composer.phar"
+ln -s "$(dirname "$sharp")/library" "$install/libexec/sharp/library"
+ln -s "$SHARP_EVAL_ARCHIVE" "$install/libexec/sharp/native/libmago_native.a"
+ln -s "$SHARP_SYSTEM_LIBRARIES" "$install/libexec/sharp/native/system"
+"$install/bin/sharp" build
+cp bin/*/asking-app ../asking
 python3 ../person.py ../asking
 printf 'piped line\nsecond\n' | ../asking > ../asking.out
 diff ../asking.out - <<'OUT'
