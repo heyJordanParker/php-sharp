@@ -554,6 +554,7 @@ fn emit<'context>(
         "sharp_call_static",
         "sharp_new_built_in",
         "sharp_offset_get",
+        "sharp_engine_ask",
         "sharp_offset_isset",
         "sharp_offset_set",
         "sharp_object_offset_set",
@@ -4091,6 +4092,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_suspend_from"
                         | "sharp_object_equals"
                         | "sharp_zone_offsets"
+                        | "sharp_engine_ask"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;
