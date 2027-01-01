@@ -25,7 +25,7 @@ public final class Routes
     public Routes(HttpContext context)
     {
         this.context = context;
-        this.requestPath = context.request.address?.path ?? "";
+        this.requestPath = Url.pathOf(context.request.url) ?? context.request.address?.path ?? "";
         this.requestSegments = this.requestPath.split("/");
     }
 
@@ -33,35 +33,35 @@ public final class Routes
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
-    ) => this.route([HttpMethod.Get], path, handler, defaults);
+    ) => this.route(HttpMethod.Get, null, path, handler, defaults);
 
     public Routes post<TRoute : Object>(
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
-    ) => this.route([HttpMethod.Post], path, handler, defaults, disableAntiforgery);
+    ) => this.route(HttpMethod.Post, null, path, handler, defaults, disableAntiforgery);
 
     public Routes put<TRoute : Object>(
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
-    ) => this.route([HttpMethod.Put], path, handler, defaults, disableAntiforgery);
+    ) => this.route(HttpMethod.Put, null, path, handler, defaults, disableAntiforgery);
 
     public Routes patch<TRoute : Object>(
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
-    ) => this.route([HttpMethod.Patch], path, handler, defaults, disableAntiforgery);
+    ) => this.route(HttpMethod.Patch, null, path, handler, defaults, disableAntiforgery);
 
     public Routes delete<TRoute : Object>(
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
-    ) => this.route([HttpMethod.Delete], path, handler, defaults, disableAntiforgery);
+    ) => this.route(HttpMethod.Delete, null, path, handler, defaults, disableAntiforgery);
 
     public Routes map<TRoute : Object>(
         List<HttpMethod> methods,
@@ -69,7 +69,7 @@ public final class Routes
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
-    ) => this.route(methods, path, handler, defaults, disableAntiforgery);
+    ) => this.route(null, methods, path, handler, defaults, disableAntiforgery);
 
     public Routes mcp<TRoute : Object, TTools : Object>(RoutePath<TRoute> path, TTools tools)
     {
@@ -77,7 +77,7 @@ public final class Routes
             this.tools = tools;
         }
 
-        return this.route([HttpMethod.Post], path, this.answerMcp, [:]);
+        return this.route(HttpMethod.Post, null, path, this.answerMcp, [:]);
     }
 
     public void fallback(Function<HttpResponse|Async<HttpResponse>(HttpContext)> handler)
@@ -117,7 +117,8 @@ public final class Routes
     }
 
     private Routes route<TRoute : Object>(
-        List<HttpMethod> methods,
+        HttpMethod? one,
+        List<HttpMethod>? methods,
         RoutePath<TRoute> path,
         Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
         Map<string, Any?> defaults,
@@ -139,7 +140,8 @@ public final class Routes
 
             return this;
         }
-        if (!methods.any((HttpMethod each) => each == this.context.request.method)) {
+        const method = this.context.request.method;
+        if (one != method && !(methods?.any(each => each == method) ?? false)) {
             this.elsewhere = true;
             this.refuse();
 
@@ -171,7 +173,7 @@ public final class Routes
         const status = this.elsewhere ? 405 : 404;
         if (this.refused != status) {
             this.refused = status;
-            this.write(HttpResponse.statusCode(status));
+            this.context.response.status(status);
         }
     }
 
@@ -187,11 +189,6 @@ public final class Routes
 
     private async HttpResponse answerMcp(HttpContext context, Object route) =>
         await Mcp.answer(context, this.tools ?? throw new InvalidOperationException("No MCP tools are mapped"));
-
-    private void write(HttpResponse response)
-    {
-        Routes.written(this.context, response);
-    }
 
     private static void written(HttpContext context, HttpResponse response)
     {
@@ -211,9 +208,11 @@ public final class Routes
     private Map<int|string, Any?> withRequestValues(Map<int|string, Any?> path)
     {
         Map<int|string, Any?> values = path;
-        for (const [name, value] of this.context.request.address?.queryValues() ?? [:]) {
-            if (!values.has(name)) {
-                values[name] = value;
+        if (this.context.request.url.contains("?")) {
+            for (const [name, value] of this.context.request.address?.queryValues() ?? [:]) {
+                if (!values.has(name)) {
+                    values[name] = value;
+                }
             }
         }
         for (const [name, value] of this.body()) {
@@ -228,7 +227,7 @@ public final class Routes
     private Map<int|string, Any?> body()
     {
         const request = this.context.request;
-        if (!this.json()) {
+        if ((request.body == null && request.form.isEmpty()) || !this.json()) {
             return request.form;
         }
         Map<int|string, Any?> fields = [:];
