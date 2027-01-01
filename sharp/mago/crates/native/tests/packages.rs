@@ -585,3 +585,55 @@ final class Main
 
     Ok(())
 }
+
+#[test]
+fn code_with_no_object_has_no_this() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+class Named
+{
+    public function name(): string
+    {
+        return 'named';
+    }
+
+    public static function maker(): Closure
+    {
+        return function () {
+            $context = isset($this) ? $this->name() : 'none';
+
+            return $context . ($this->name ?? '!');
+        };
+    }
+
+    public static function asked(bool $asks): string
+    {
+        $text = isset($this) ? 'an object' : 'nothing';
+
+        return $asks ? $this->name() : $text;
+    }
+}
+final class Main
+{
+    public static function run(): int
+    {
+        echo Named::asked(false), "\n";
+        foreach ([fn () => Named::asked(true), Named::maker()] as $call) {
+            try {
+                echo $call(), "\n";
+            } catch (Error $error) {
+                echo $error->getLine(), ' ', $error->getMessage(), "\n";
+            }
+        }
+
+        return 0;
+    }
+}
+"#;
+
+    assert_eq!(
+        printed(&[("Main.php", source)])?,
+        "nothing\n22 Using $this when not in object context\n14 Using $this when not in object context\n"
+    );
+
+    Ok(())
+}

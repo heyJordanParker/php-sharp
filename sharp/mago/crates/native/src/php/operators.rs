@@ -210,6 +210,14 @@ impl Front<'_> {
         body: &mut Body,
         expression: &Expression<'_>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
+        if self.has_no_this(body, expression) {
+            return Ok(Some(self.value(body, expression)?.0));
+        }
+        if let Expression::Access(Access::Property(access)) = expression
+            && self.has_no_this(body, access.object)
+        {
+            return Ok(Some(self.value(body, access.object)?.0));
+        }
         // A quiet read of a variable that may hold nothing takes its local, whose nothing is null.
         if let Expression::Variable(Variable::Direct(variable)) = expression
             && self.is_unsettled(variable.name)
@@ -270,6 +278,9 @@ impl Front<'_> {
     }
 
     fn method_isset_one(&mut self, body: &mut Body, value: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        if self.has_no_this(body, value) {
+            return Ok(mir::Expression::Bool(false));
+        }
         if self.loose_property(body, value) {
             return self.loose_isset(body, std::iter::once(value));
         }

@@ -4260,6 +4260,11 @@ impl<'program> Front<'program> {
     }
 
     /// The value a method is called on: an object with its class, or a value of any type where its class is unknown.
+    /// Whether the expression is a `$this` in code that runs with no object.
+    fn has_no_this(&self, body: &Body, expression: &Expression<'_>) -> bool {
+        !self.script && is_this(expression) && !body.names.contains_key(b"$this".as_slice())
+    }
+
     fn receiver(
         &mut self,
         body: &mut Body,
@@ -5480,6 +5485,13 @@ impl<'program> Front<'program> {
             Expression::Variable(Variable::Direct(variable)) => {
                 if variable.name == b"$this" && !body.unset.is_empty() {
                     return self.refuse(expression, "`$this` before every property is set");
+                }
+                if self.has_no_this(body, expression) {
+                    let message = b"Using $this when not in object context".to_vec();
+                    let line = self.line_of(expression);
+                    let thrown = self.error_made(b"Error", line, mir::Expression::Text(message))?;
+
+                    return Ok((mir::Expression::Throw(Box::new(thrown), Type::Mixed), Type::Mixed));
                 }
                 // Only a call of the variable passes the variables its parameters by reference take.
                 let by_reference =
