@@ -4571,7 +4571,14 @@ impl<'program, 'check> Front<'program, 'check> {
                     methods.push(declared);
                 }
                 ClassLikeMember::Property(Property::Computed(property)) => {
-                    methods.push(self.computed_property(property, &type_parameters)?);
+                    let mut declared = self.computed_property(property, &type_parameters)?;
+                    // A library class's own read is compiled where it is read, as its method is. `Json.encode` reads
+                    // the public ones, and a base or an interface dispatches the rest.
+                    declared.when_used = self.key(class).starts_with(b"sharp\\")
+                        && !property.modifiers.contains_public()
+                        && !declared.is_virtual
+                        && (class.inheritance.is_none() || declared.is_static);
+                    methods.push(declared);
                 }
                 ClassLikeMember::Property(read @ Property::Hooked(property)) if self.accessors(property).is_some() => {
                     let Some(accessors) = self.accessors(property) else {

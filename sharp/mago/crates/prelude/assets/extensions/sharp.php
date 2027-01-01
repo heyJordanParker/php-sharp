@@ -675,7 +675,7 @@ final class ParsesTypeArgument {}
 final class ColumnType {}
 
 /**
- * Marks a standard library generic method whose type argument is an entity class, as `DbContext.set<T>` is. The checker
+ * Marks a standard library generic method whose type argument is an entity class, as `Database.from<T>` is. The checker
  * gives each call's type argument the entity check: the class names its table with `[Table]`, has a `late` key, holds
  * only what a column holds, and each `[ForeignKey]` is on a relation to an entity and has its key's type.
  */
@@ -1145,7 +1145,7 @@ function write(?object $receiver, string $class, string $property, mixed $value)
 
 /**
  * Writes `$value` into the instance property `$property` that `$class` declares on `$receiver`, from the scope of
- * `$class`, so that `Sharp.Data.DbContext` fills the `late` key and foreign key of an entity, which declare a
+ * `$class`, so that `Sharp.Data` fills the `late` key and foreign key of an entity, which declare a
  * `private set`. Only the code of `Sharp.Data` calls it.
  */
 function fill(object $receiver, string $class, string $property, mixed $value): void {}

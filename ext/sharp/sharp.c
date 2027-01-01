@@ -9481,7 +9481,7 @@ ZEND_FUNCTION(Sharp_Internal_write)
 }
 
 /* Spec section 25, for the library's `Sharp.Data` namespace alone: the write of `value` into the instance property `name`
- * that `class_name` declares on `receiver`, from the scope of the class that declares it, so that `DbContext` fills the
+ * that `class_name` declares on `receiver`, from the scope of the class that declares it, so that `Sharp.Data` fills the
  * `late` key and foreign key an entity declares with a `private set`, as an ORM fills what a row holds after `new`. Code
  * outside `Sharp\Data` gets the Error PHP gives a write it can't make, and the value is checked against the property's
  * type as `Property.set` checks it. */
@@ -9523,7 +9523,7 @@ ZEND_FUNCTION(Sharp_Internal_fill)
 /* Spec section 25, for the standard library alone: the read of the instance property or field `name` that `class_name`
  * declares on `receiver`, an object the app handed to the library, as a column of an entity or a field of a route. It
  * reads from the scope of the class that declares it, whatever the member's access, and runs a `get` as `Property.get`
- * does. The library declares it with no effects, so `saveChanges` runs inside `Database.transaction`. */
+ * does. The library declares it with no effects, so a write reads a row inside `Database.transaction`. */
 ZEND_FUNCTION(Sharp_Internal_readProperty)
 {
 	zend_object *receiver;
