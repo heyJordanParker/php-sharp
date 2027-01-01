@@ -403,9 +403,10 @@ impl Front<'_, '_> {
         let is_plain = !template.backed
             && template.fields.is_empty()
             && matches!(&template.json, Some(mir::Json::Object { fields, tag: None, .. }) if fields.is_empty())
-            && template.methods.iter().all(|method| {
-                method.name != b"parse" && (method.name != CONSTRUCTOR || method.parameters.is_empty())
-            })
+            && template
+                .methods
+                .iter()
+                .all(|method| method.name != b"parse" && (method.name != CONSTRUCTOR || method.parameters.is_empty()))
             && variants(tables, &instance.class).is_empty()
             && case_classes(&tables.templates, instance).is_empty();
         if !is_plain || template.kind == Kind::Enum {

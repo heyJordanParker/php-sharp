@@ -332,17 +332,20 @@ impl NativeCommand {
         let object = self.executable.with_extension("o");
         let settings = mago_native::web::serves(&program).then(|| serde_json::to_vec(&configuration.server));
         let settings = settings.transpose()?;
-        let written = mago_native::llvm::write_program(
-            &program,
-            settings.as_deref(),
-            &self.runtime,
-            &object,
-            self.ir.as_deref(),
-        );
+        let written =
+            mago_native::llvm::write_program(&program, settings.as_deref(), &self.runtime, &object, self.ir.as_deref());
         // The program exits or becomes another next, so the analysis is not freed piece by piece.
         server.leak();
         let linked = written.and_then(|ending| {
-            mago_native::link::link(&object, &self.runtime, ending, &libraries, &system, self.ir.is_some(), &self.executable)
+            mago_native::link::link(
+                &object,
+                &self.runtime,
+                ending,
+                &libraries,
+                &system,
+                self.ir.is_some(),
+                &self.executable,
+            )
         });
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))

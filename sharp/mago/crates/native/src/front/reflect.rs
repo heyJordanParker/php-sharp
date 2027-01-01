@@ -405,11 +405,7 @@ fn by_length(
 const FEW: usize = 8;
 
 /// The same of arms of one length, in the order of their texts.
-fn halved(
-    mut arms: Vec<(Vec<u8>, mir::Expression)>,
-    held: mir::Local,
-    none: &mir::Expression,
-) -> mir::Expression {
+fn halved(mut arms: Vec<(Vec<u8>, mir::Expression)>, held: mir::Local, none: &mir::Expression) -> mir::Expression {
     let compared = |operator, text: &[u8]| {
         let named = Box::new(mir::Expression::Text(text.to_vec()));
 

@@ -14714,9 +14714,9 @@ impl<'program, 'check> Front<'program, 'check> {
         // The driver writes a `PDOException`'s SQLSTATE into its message, as PDO does, and its code is that state.
         if name.value == b"getCode"
             && let Some(object) = object
-            && self.class_of(body, object).is_some_and(|instance| {
-                exception_of(&instance.class) == Some(mir::Exception::Database)
-            })
+            && self
+                .class_of(body, object)
+                .is_some_and(|instance| exception_of(&instance.class) == Some(mir::Exception::Database))
         {
             let exception = match receiver {
                 Some(receiver) => receiver,

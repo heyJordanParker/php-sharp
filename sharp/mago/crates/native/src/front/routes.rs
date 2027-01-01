@@ -42,7 +42,8 @@ impl Front<'_, '_> {
             }
             made => return made,
         };
-        let (mut before, routes) = started(body, std::mem::replace(&mut values[0], mir::Expression::Null(Type::Object)));
+        let (mut before, routes) =
+            started(body, std::mem::replace(&mut values[0], mir::Expression::Null(Type::Object)));
         let path = body.temporary(Type::Object);
         before.push(mir::Statement::Set(path, std::mem::replace(&mut values[1], mir::Expression::Local(path))));
         values[0] = mir::Expression::Local(routes);
@@ -108,7 +109,9 @@ fn is_idle(value: &mir::Expression) -> bool {
             entries.iter().all(|(key, value)| is_idle(key) && value.as_ref().is_none_or(is_idle))
         }
         mir::Expression::Field(object, ..) => is_idle(object),
-        mir::Expression::Initialize(object, _, fields) => is_idle(object) && fields.iter().all(|(_, value)| is_idle(value)),
+        mir::Expression::Initialize(object, _, fields) => {
+            is_idle(object) && fields.iter().all(|(_, value)| is_idle(value))
+        }
         _ => false,
     }
 }

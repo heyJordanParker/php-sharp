@@ -267,9 +267,12 @@ pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
             returns: Type::Int,
             missing: false,
         }),
-        b"randomBytes" => {
-            Some(Builtin { symbol: "sharp_random_bytes", parameters: &[Type::Int], returns: Type::Text, missing: false })
-        }
+        b"randomBytes" => Some(Builtin {
+            symbol: "sharp_random_bytes",
+            parameters: &[Type::Int],
+            returns: Type::Text,
+            missing: false,
+        }),
         b"text" => Some(Builtin {
             symbol: "sharp_text_of_bytes",
             parameters: &[Type::Text],
