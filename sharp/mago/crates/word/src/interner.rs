@@ -57,9 +57,9 @@ impl Entry {
 /// Number of shards. Each shard owns its own table, arena and writer lock, so concurrent insertions rarely contend.
 const NUM_SHARDS: usize = 64;
 
-/// Initial table capacity (slots) per shard. Sized so the prelude warm-up doesn't
-/// trigger many resizes.
-const INITIAL_TABLE_CAPACITY: usize = 1 << 14; // 16K slots/shard, 1M total
+/// Initial table capacity (slots) per shard. A run touches every page of the tables whatever it interns, so they hold
+/// the words of a small run, and a larger one grows them.
+const INITIAL_TABLE_CAPACITY: usize = 1 << 10; // 1K slots/shard, 64K total
 
 /// Initial bytes per shard arena. Grows by doubling on overflow.
 const INITIAL_ARENA_BYTES: usize = 64 * 1024;
