@@ -101,11 +101,11 @@ def ticks(process):
 
 
 def memory(process):
-    """The kB the processes hold, a page they share counted once."""
+    """The kB the processes hold, a page they share counted once, and one the kernel swapped out counted too."""
     total = 0
     for each in family(process):
         with open(f"/proc/{each}/smaps_rollup") as rollup:
-            total += int(re.search(r"^Pss:\s+(\d+)", rollup.read(), re.M)[1])
+            total += sum(int(held) for held in re.findall(r"^(?:Pss|SwapPss):\s+(\d+)", rollup.read(), re.M))
     return total
 
 
