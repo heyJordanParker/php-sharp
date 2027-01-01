@@ -448,9 +448,9 @@ fn trace_names_what_runs_past_the_limit() {
     assert!(shown.contains("10\t        await emit new OrderPaid(3);\n"), "{shown}");
     assert!(!shown.contains("=== app/Shop/StripePayments.sharp"), "{shown}");
     assert!(
-        shown
-            .contains("Called too, and past the limit, so `sharp trace` prints them by name: OrderPaid (app/Shop/OrderPaid.sharp:3), \
-             Payments.charge (app/Shop/Payments.sharp:5)"),
+        shown.contains(
+            "Called too, and past the limit, so `sharp trace` prints them by name: OrderPaid, Payments.charge"
+        ),
         "{shown}"
     );
     assert!(!shown.contains("Complete:"), "{shown}");
@@ -533,7 +533,7 @@ fn trace_names_a_helper_the_whole_project_calls_and_prints_it_when_asked() {
     let price = stdout(&sharp(project.path(), &["trace", "Price3.cents"]));
     let cents = stdout(&sharp(project.path(), &["trace", "Cents.of"]));
 
-    assert!(price.contains("Called too, and helpers of the whole project: Cents.of (app/Cents.sharp:5)\n"), "{price}");
+    assert!(price.contains("Called too, and helpers of the whole project: Cents.of\n"), "{price}");
     assert!(!price.contains("=== app/Cents.sharp"), "{price}");
     assert!(cents.contains("5\t    public static int of(int euros) => euros * 100;\n"), "{cents}");
 }
@@ -733,4 +733,24 @@ fn trace_prints_a_static_constructor_with_its_class() {
     assert!(shown.contains("7\t    static Rates()\n"), "{shown}");
     assert!(shown.contains("14\t    private static int read() => 2;\n"), "{shown}");
     assert!(!shown.contains("not run:"), "{shown}");
+}
+
+#[test]
+fn trace_past_the_limit_names_the_methods_to_ask_for_and_not_their_whole_class() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Desk.sharp",
+        "namespace App.Shop;\n\npublic class Desk\n{\n    public Desk(private Till till) {}\n\n    public int serve() => this.till.ring();\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Till.sharp",
+        "namespace App.Shop;\n\npublic class Till\n{\n    private int drawer = 3;\n\n    public int ring() => this.count();\n\n    public int refund() => 4;\n\n    private int count() => this.drawer;\n}\n",
+    );
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Desk.serve", "--limit", "330"]));
+
+    assert!(shown.contains("7\t    public int serve() => this.till.ring();\n"), "{shown}");
+    assert!(shown.contains("prints them by name: Till.count\n"), "{shown}");
 }

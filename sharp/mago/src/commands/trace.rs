@@ -852,12 +852,13 @@ impl<'s> Trace<'s> {
         }
     }
 
-    /// The name of a part and its place.
-    fn name_of(&self, part: Part) -> Option<String> {
+    /// The name of a part, as `sharp trace` takes it, and where the name stands.
+    fn named_at(&self, part: Part) -> Option<(String, Span)> {
         let codebase = self.server.codebase();
         let (Part::Method(class, _) | Part::Class(class)) = part;
         let class = codebase.get_class_like(class);
-        let (name, span) = match (part, class) {
+
+        Some(match (part, class) {
             (Part::Method(_, method), Some(class)) => {
                 let method = codebase.get_method(class.name, method)?;
 
@@ -869,11 +870,36 @@ impl<'s> Trace<'s> {
                 (last(function.original_name), function.name_span?)
             }
             (Part::Class(_), class) => (last(class?.original_name), class?.name_span?),
-        };
+        })
+    }
+
+    fn name_of(&self, part: Part) -> Option<String> {
+        self.named_at(part).map(|(name, _)| name)
+    }
+
+    /// The name of a part and its place.
+    fn place_of(&self, part: Part) -> Option<String> {
+        let (name, span) = self.named_at(part)?;
         let file = self.server.database().get(&span.file_id).ok()?;
         let line = file.line_number(file.contents_offset(span.start.offset, false)) + 1;
 
         Some(format!("{name} ({}:{line})", String::from_utf8_lossy(&file.name)))
+    }
+
+    /// The parts past the limit to ask for next. A class by its name is all of its methods, so one that has any is left
+    /// out beside the methods that are called.
+    fn next_names(&self) -> Vec<String> {
+        let names = |keep: &dyn Fn(Part) -> bool| {
+            self.left.iter().filter(|part| keep(**part)).filter_map(|part| self.name_of(*part)).collect::<Vec<_>>()
+        };
+        let methods = names(&|part| match part {
+            Part::Method(..) => true,
+            Part::Class(class) => {
+                self.server.codebase().get_class_like(class).is_some_and(|class| self.methods(class).is_empty())
+            }
+        });
+
+        if methods.is_empty() { names(&|_| true) } else { methods }
     }
 
     /// Whether the printed code calls no method that isn't printed.
@@ -936,12 +962,13 @@ impl<'s> Trace<'s> {
             .filter(|class| is_printed(self.server, class) && !self.seen.contains(&Part::Class(class.name)))
             .map(|class| Part::Class(class.name))
             .collect();
+        let plain: Vec<String> = self.plain.iter().filter_map(|part| self.place_of(*part)).collect();
         for (why, names, most) in [
-            ("Called too, and past the limit, so `sharp trace` prints them by name", names(&self.left), LEFT),
+            ("Called too, and past the limit, so `sharp trace` prints them by name", self.next_names(), LEFT),
             ("Called too, and helpers of the whole project", names(&self.helped), SKIPPED),
             ("Not followed, because its type is unknown", self.unknown.clone(), LEFT),
             ("Not followed, because a property holds the function", self.held.clone(), LEFT),
-            ("Plain PHP, where a call by a name in a string is not followed", names(&self.plain), SKIPPED),
+            ("Plain PHP, where a call by a name in a string is not followed", plain, SKIPPED),
             ("Named above", names(&named), SKIPPED),
         ] {
             if !names.is_empty() {
