@@ -370,6 +370,10 @@ fn utc_stamp(seconds: u64) -> String {
 #[derive(Parser, Debug)]
 #[command(name = "test", about = "Build the project and run its tests")]
 pub struct TestCommand {
+    /// The project of the workspace to test, by its name.
+    #[arg(long, short = 'p', value_name = "PROJECT")]
+    pub project: Option<String>,
+
     /// Run every test, those no edit since it passed can reach included.
     #[arg(long)]
     pub all: bool,
@@ -453,7 +457,7 @@ impl TestCommand {
             ended: false,
         };
         let say = |steps: &[activity::Step]| {
-            if let Some(table) = activity::table("sharp test", steps) {
+            if let Some(table) = activity::table("sharp test", steps, None) {
                 eprint!("{table}");
             }
         };

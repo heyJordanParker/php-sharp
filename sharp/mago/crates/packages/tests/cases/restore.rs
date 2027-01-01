@@ -38,6 +38,7 @@ fn restore(folder: &Path, shared: &str, range: &str, mode: Mode) -> Result<Resto
             address: format!("../{shared}"),
             folder: Some(false),
             platform: None,
+            overrides: false,
         }],
         neighbors: Vec::new(),
         update: Update::Nothing,
@@ -96,6 +97,76 @@ fn a_lock_behind_the_project_is_written_again_refused_or_installed_as_it_is() {
 }
 
 #[test]
+fn an_override_replaces_the_source_of_a_package_another_asks_for_until_it_is_dropped() {
+    let folder = cache("restore-override");
+    for (name, manifest) in [
+        ("app", r#"{"name": "acme/app", "version": "1.0.0", "require": {"acme/deep": "^1.0"}}"#),
+        ("deep", r#"{"name": "acme/deep", "version": "1.0.0"}"#),
+        ("fork", r#"{"name": "acme/deep", "version": "9.0.0"}"#),
+    ] {
+        let package = cache(&format!("restore-override-{name}"));
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("composer.json"), manifest).unwrap();
+    }
+    fs::create_dir_all(&folder).unwrap();
+    let source = |name: &str, at: &str, overrides: bool| Source {
+        name: format!("acme/{name}"),
+        address: format!("../restore-override-{at}"),
+        folder: Some(false),
+        platform: None,
+        overrides,
+    };
+    let restore = |mode: Mode, sources: Vec<Source>, overrides: Vec<(String, String)>| {
+        let project = Project {
+            folder: &folder,
+            root: Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) },
+            request: Request {
+                project: "acme/shop".to_owned(),
+                requires: vec![Listed {
+                    name: "acme/app".to_owned(),
+                    range: "*".to_owned(),
+                    channel: None,
+                    feature: None,
+                    platform: None,
+                }],
+                overrides,
+                ..Request::default()
+            },
+            sources,
+            neighbors: Vec::new(),
+            update: Update::Nothing,
+            production: false,
+            platform: "linux-64",
+        };
+
+        project.restore(mode, &Store::new(cache("restore-store")), || Ok(Vec::new())).map_err(|error| error.to_string())
+    };
+    let forked = || {
+        let sources = vec![source("app", "app", false), source("deep", "fork", true)];
+
+        (sources, vec![("acme/deep".to_owned(), "*".to_owned())])
+    };
+
+    let (sources, overrides) = forked();
+    assert_eq!(restore(Mode::Update, sources, overrides).unwrap(), Restored { locked: Some(2), installed: 2 });
+    let deep = fs::read_to_string(folder.join("vendor/acme/deep/composer.json")).unwrap();
+    assert!(deep.contains("9.0.0"), "{deep}");
+    let (sources, overrides) = forked();
+    assert_eq!(restore(Mode::Locked, sources, overrides).unwrap().locked, None);
+
+    // Without the override, the folder is no source of the package, so the lock is behind.
+    let listed = vec![source("app", "app", false), source("deep", "deep", false)];
+    let behind = restore(Mode::Locked, vec![source("app", "app", false)], Vec::new()).unwrap_err();
+    assert_eq!(behind, BEHIND);
+    assert_eq!(restore(Mode::Update, listed, Vec::new()).unwrap().locked, Some(2));
+
+    // An override of a package nothing asks for leaves the lock as it is.
+    let mut unused = vec![source("app", "app", false), source("deep", "deep", false)];
+    unused.push(source("unused", "fork", true));
+    assert_eq!(restore(Mode::Locked, unused, vec![("acme/unused".to_owned(), "*".to_owned())]).unwrap().locked, None);
+}
+
+#[test]
 fn a_production_restore_leaves_out_what_only_a_feature_lists() {
     let folder = cache("restore-production");
     for name in ["shared", "fixtures"] {
@@ -116,6 +187,7 @@ fn a_production_restore_leaves_out_what_only_a_feature_lists() {
         address: format!("../restore-production-{name}"),
         folder: Some(false),
         platform: None,
+        overrides: false,
     };
     let restore = |mode: Mode, production: bool| {
         let project = Project {
@@ -184,6 +256,7 @@ fn a_workspace_has_one_lock_and_reads_each_neighbor_as_it_is_now() {
                         address: "../billing".to_owned(),
                         folder: Some(false),
                         platform: None,
+                        overrides: false,
                     })
                     .collect(),
                 neighbors: requires.iter().map(|one| one.name.clone()).collect(),

@@ -147,8 +147,11 @@ pub(crate) struct Step {
     pub ended: bool,
 }
 
-/// The table of a command named `name`, whose steps ran one after another. None when nothing took any time.
-pub(crate) fn table(name: &str, steps: &[Step]) -> Option<String> {
+/// The table of a command named `name`. None when nothing took any time.
+///
+/// Its steps ran one after another, unless `longest` gives what the longest chain of steps that waited for each other
+/// took: steps beside it ran meanwhile, so the whole takes its slowest core and its waits, and the work of all of them.
+pub(crate) fn table(name: &str, steps: &[Step], longest: Option<Counted>) -> Option<String> {
     let mut lines: Vec<(String, u32, Counted, Option<Duration>, bool, usize)> = Vec::new();
     for step in steps {
         match lines.iter_mut().find(|line| line.0 == step.name) {
@@ -188,6 +191,10 @@ pub(crate) fn table(name: &str, steps: &[Step]) -> Option<String> {
     }
     if rows.is_empty() {
         return None;
+    }
+    if let Some(longest) = longest {
+        total[1] = ticks(longest.slowest_core);
+        total[2] = ticks(longest.waits);
     }
     let of_one = if alone { rows.remove(0).2 } else { String::new() };
     let unit = if cores == 1 { "core" } else { "cores" };
@@ -267,7 +274,7 @@ mod tests {
         ];
 
         assert_eq!(
-            table("release", &steps).unwrap(),
+            table("release", &steps, None).unwrap(),
             concat!(
                 "                      all cores   slowest core   waits    time\n",
                 "release, on 8 cores      239.9s          38.9s    2.8s   41.7s\n",
@@ -288,12 +295,12 @@ mod tests {
         };
 
         assert_eq!(
-            table("seed", std::slice::from_ref(&step)).unwrap(),
+            table("seed", std::slice::from_ref(&step), None).unwrap(),
             concat!(
                 "                  all cores   slowest core   waits    time\n",
                 "seed, on 1 core      12.3ms         12.3ms 400.1ms 412.4ms   of 2.0s\n",
             )
         );
-        assert_eq!(table("seed", &[Step { counted: Counted::default(), ..step }]), None);
+        assert_eq!(table("seed", &[Step { counted: Counted::default(), ..step }], None), None);
     }
 }

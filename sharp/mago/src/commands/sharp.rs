@@ -93,6 +93,10 @@ pub struct KeyCommand;
 #[derive(Parser, Debug, Default)]
 #[command(name = "format", about = "Apply every safe fix, then format the project")]
 pub struct SharpFormatCommand {
+    /// The project of the workspace to format, by its name.
+    #[arg(long, short = 'p', value_name = "PROJECT", conflicts_with = "path")]
+    pub project: Option<String>,
+
     /// Format these files and folders in place of the project's sources.
     #[arg(value_name = "PATH", conflicts_with_all = ["stdin_input_path", "staged"])]
     pub path: Vec<PathBuf>,
@@ -223,7 +227,7 @@ pub enum SharpCommand {
 
     /// Run a task from sharp.toml's [tasks], after the tasks it depends on, or list them.
     ///
-    /// **Usage**: `sharp task [<name> [<argument>...]]`
+    /// **Usage**: `sharp task [-p <project>] [--watch] [<name> [<argument>...]]`
     #[command(name = "task")]
     Task(TaskCommand),
 

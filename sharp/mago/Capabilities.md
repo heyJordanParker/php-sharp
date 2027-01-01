@@ -23,7 +23,7 @@
 - A PHP# developer can list a package for one platform alone.
 - A PHP# developer can choose the registries and their order, and pin a package to one of them.
 - A PHP# developer can limit the version of a package the project doesn't list.
-- A PHP# developer can force the version of a package, whatever another package asks for.
+- A PHP# developer can override any package's version or source (path, git, or url), whatever another package asks for.
 - A PHP# developer can hold back new releases, allow prereleases, or test the oldest allowed versions.
 - A PHP# developer can trust that no version with a known vulnerability is picked, unless the project lists it.
 - A PHP# developer can restore the exact files sharp.lock pins, offline once they are cached.
@@ -36,8 +36,9 @@
 - A PHP# developer can keep a registry's login outside the project.
 - A PHP# developer can keep several projects in one repository under one sharp.lock.
 - A PHP# developer can build, test, format and restore all of them at once.
+- A PHP# developer can inherit shared dependencies and `requires-sharp` from a workspace root, exclude member folders, and target one member with `-p`.
 - A PHP# developer can use one project of a workspace from another.
-- A PHP# developer can write a library, whose public classes need no user in its own project.
+- A PHP# developer can write a library with publish metadata (description, license, repository, readme), whose public classes need no user in its own project.
 - A PHP# developer can install a library that has only a sharp.toml from a folder, git or an archive.
 - A PHP# developer can run every command from any folder inside a project.
 - A PHP# developer can split sharp.toml across several files.
@@ -88,7 +89,7 @@
 - A PHP# developer can make an outside service fail in a test. (not built)
 - A PHP# developer can have a test with a parameter run on many values that meet its `when` condition, and see the smallest value that fails. (not built)
 - A PHP# developer can run a list's map or filter on every core.
-- A PHP# developer can run a task from sharp.toml, after the tasks it depends on.
+- A PHP# developer can run a task from sharp.toml, with independent dependencies running in parallel, platform-specific tasks, `env-file`, and `--watch`.
 - A PHP# developer can give a task arguments, with defaults and a list of allowed values.
 - A PHP# developer can set a task's folder and its environment variables.
 - A PHP# developer can run any installed package's program in a task, test-only packages included.
