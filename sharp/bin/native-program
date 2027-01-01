@@ -7925,6 +7925,22 @@ namespace App;
 
 internal class Other {}
 SHARP
+cat > app/Holding.sharp <<'SHARP'
+namespace App;
+
+internal interface Holding<out TItem>
+{
+    List<TItem> items { get; }
+}
+SHARP
+cat > app/Badges.sharp <<'SHARP'
+namespace App;
+
+internal class Badges : Holding<Badge>
+{
+    public List<Badge> items { get; } = [new Badge(), new Badge()];
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -7957,6 +7973,13 @@ public class Commands
         return tagged == null ? "untagged" : (held as Badge)?.kind ?? "other";
     }
 
+    // `is` of a generic interface asks for its type arguments too, and an `out` one takes each class below.
+    private string held(Object value) =>
+        value is Holding<Object> holding ? `holds ${holding.items.count()}` : "holds none";
+
+    // An `I<Badge>` of an `out` parameter is an `I<Object>` wherever one is taken.
+    private int count(Holding<Object> holding) => holding.items.count();
+
     private string badge(Tagged? held) => (held as Badge ?? throw new InvalidOperationException("no badge")).kind;
 
     public void main()
@@ -7972,6 +7995,7 @@ public class Commands
         this.console.writeLine(`${this.name(new Badge { kind: "new" })} ${this.name("a")}`);
         this.console.writeLine(`${this.given(7)} ${this.given(null)} ${this.given("s")}`);
         this.console.writeLine(`${this.tag(tagged)} ${this.tag(new Other())} ${this.badge(tagged)}`);
+        this.console.writeLine(`${this.held(new Badges())}, ${this.held(new Other())}, ${this.count(new Badges())}`);
         try {
             this.console.writeLine(this.badge(null));
         } catch (InvalidOperationException error) {
@@ -7990,6 +8014,7 @@ text
 new text
 7 none s
 sale untagged sale
+holds 2, holds none, 2
 no badge
 OUTPUT
 echo "The native program's unions ran as expected."
