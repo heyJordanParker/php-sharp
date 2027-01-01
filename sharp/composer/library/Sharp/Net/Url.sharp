@@ -38,6 +38,17 @@ public struct Url : string
     // Where the parts of a web address stand, which a native program finds without making one, or -1 for any other text.
     private static int places(string text) => -1;
 
+    /// The path of the address that `text` is, or null for any other text.
+    internal static string? pathOf(string text)
+    {
+        const places = Url.places(text);
+        if (places < 0) {
+            return Url.parse(text).ok()?.path;
+        }
+
+        return text.substring((places >> 5 & 4095) + (places >> 34 & 7), places >> 37 & 4095);
+    }
+
     private static Url? read(string text)
     {
         const places = Url.places(text);

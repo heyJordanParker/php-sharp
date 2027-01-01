@@ -64,7 +64,12 @@ enum Here {
 /// Each source of the process, by the driver, the settings, the user and the password.
 static SOURCES: Mutex<Vec<([Vec<u8>; 4], Arc<Source>)>> = Mutex::new(Vec::new());
 
+/// How many settings a thread knows the source of with no look at their bytes.
+const ASKED_MOST: usize = 8;
+
 thread_local! {
+    /// The source of each of the last settings this thread asked for.
+    static ASKED: RefCell<Vec<([Text; 4], i64)>> = const { RefCell::new(Vec::new()) };
     /// The sources this thread read, by their number.
     static KNOWN: RefCell<Vec<Option<Here>>> = const { RefCell::new(Vec::new()) };
     /// The loop of a program whose thread has none, as a console program's.
@@ -171,7 +176,29 @@ pub extern "C" fn sharp_database_source(
     user: ManuallyDrop<Text>,
     password: ManuallyDrop<Text>,
 ) -> i64 {
-    let asked = [&driver[..], &settings[..], &user[..], &password[..]];
+    let asked = [&*driver, &*settings, &*user, &*password];
+    // A literal is one object, and most programs write the settings as such, so this compares no bytes of them.
+    let known = ASKED.with_borrow(|known| {
+        let same = |(held, _): &&([Text; 4], i64)| held.iter().zip(asked).all(|(held, asked)| held.is(asked));
+
+        known.iter().find(same).map(|(_, source)| *source)
+    });
+    if let Some(source) = known {
+        return source;
+    }
+    let source = source_of(asked.map(|asked| &asked[..]));
+    ASKED.with_borrow_mut(|known| {
+        if known.len() == ASKED_MOST {
+            known.remove(0);
+        }
+        known.push((asked.map(Text::clone), source));
+    });
+
+    source
+}
+
+/// The number of the source that the four name, which the first to ask makes.
+fn source_of(asked: [&[u8]; 4]) -> i64 {
     let mut sources = SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
     let found = sources.iter().position(|(held, _)| held.iter().zip(asked).all(|(held, asked)| held == asked));
     let at = found.unwrap_or_else(|| {
@@ -314,6 +341,8 @@ pub extern "C" fn sharp_database_batch(source: i64, owner: i64, sql: ManuallyDro
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_close(source: i64, owner: i64) -> bool {
     calls::forget(owner);
+    // It is dropped after the borrow, since its end may run code that reads there.
+    drop(HELD.with_borrow_mut(|kept| if kept.is_empty() { None } else { kept.remove(&owner) }));
     match here(source) {
         Here::Postgres(pool) => pool.close(owner),
         Here::Sqlite(files) => files.close(owner),

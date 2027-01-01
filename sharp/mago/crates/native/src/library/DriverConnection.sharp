@@ -32,7 +32,6 @@ internal class DriverConnection
     public void close()
     {
         Internal.databaseClose(this.source, global.spl_object_id(this));
-        Internal.databaseHold(global.spl_object_id(this), null);
     }
 
     // The threads of an app run at once, so each has a turn of its own.

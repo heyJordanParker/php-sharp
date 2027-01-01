@@ -2109,7 +2109,7 @@ async fn connection(
             }
         }
         let counted = Window::open();
-        let head_deadline = tokio::time::Instant::now() + settings().request_headers_timeout;
+        let mut head_deadline = None;
         loop {
             match parse(&buffer, &mut head) {
                 Parsed::Complete => break,
@@ -2127,7 +2127,9 @@ async fn connection(
                     return Ok(());
                 }
             }
-            match read_by(&transport, &mut buffer, head_deadline, &mut timer).await? {
+            let deadline =
+                *head_deadline.get_or_insert_with(|| tokio::time::Instant::now() + settings().request_headers_timeout);
+            match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
                 None => {
                     refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
                     return Ok(());
@@ -2164,12 +2166,14 @@ async fn connection(
         if head.continues && has_body && !head.old {
             write_all(&transport, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
         }
-        let body_started = tokio::time::Instant::now();
+        let mut body_started = None;
         let consumed = match head.body {
             Body::Length(length) => {
                 while buffer.len() < head.length + length {
-                    let deadline =
-                        settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
+                    let deadline = settings().min_request_body_data_rate.deadline(
+                        *body_started.get_or_insert_with(tokio::time::Instant::now),
+                        buffer.len() - head.length,
+                    );
                     match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
@@ -2194,8 +2198,10 @@ async fn connection(
                     if chunks.ended {
                         break;
                     }
-                    let deadline =
-                        settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
+                    let deadline = settings().min_request_body_data_rate.deadline(
+                        *body_started.get_or_insert_with(tokio::time::Instant::now),
+                        buffer.len() - head.length,
+                    );
                     match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
                             refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
@@ -2269,7 +2275,10 @@ async fn connection(
             return Ok(());
         }
         buffer.drain(..consumed);
-        tokio::task::yield_now().await;
+        // With nothing left to read, the wait for more lets the others run.
+        if !buffer.is_empty() {
+            tokio::task::yield_now().await;
+        }
     }
 }
 

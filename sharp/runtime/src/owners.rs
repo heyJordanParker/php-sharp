@@ -7,7 +7,6 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -22,6 +21,9 @@ use std::time::Duration;
 use crate::value::HEADER;
 use crate::value::Text;
 use crate::waits;
+
+/// A map by the number of a chain or a thing it holds, which no client picks.
+type HashMap<Key, Value> = std::collections::HashMap<Key, Value, foldhash::fast::RandomState>;
 
 /// How long a chain that waits pauses before it looks again.
 const LOOKS: Duration = Duration::from_micros(100);
@@ -49,7 +51,7 @@ struct Held {
 type Part = HashMap<usize, Held>;
 
 /// What chains hold, each in the part its key falls on. A part is locked after the graph, never before it.
-static HELD: [LazyLock<Mutex<Part>>; 64] = [const { LazyLock::new(|| Mutex::new(HashMap::new())) }; 64];
+static HELD: [LazyLock<Mutex<Part>>; 64] = [const { LazyLock::new(|| Mutex::new(HashMap::default())) }; 64];
 
 /// How many branches of an `Async.parallel` run, whose chains hold for the chain that began them.
 static BRANCHES: AtomicUsize = AtomicUsize::new(0);
@@ -232,7 +234,7 @@ pub extern "C" fn sharp_chains_join(first: i64, count: i64) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_chain_mark() -> i64 {
     let (chain, mark) = (chain(), numbers(1));
-    let mut before = HashMap::new();
+    let mut before = HashMap::default();
     if may_hold(chain) {
         for part in parts() {
             before.extend(part.iter().filter(|(_, held)| held.chain == chain).map(|(key, held)| (*key, held.depth)));

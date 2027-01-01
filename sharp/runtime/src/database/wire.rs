@@ -689,7 +689,8 @@ impl Connection {
             }
         }
         let id = if is_alone { 0 } else { sql.id };
-        let made = Rc::new(Prepared { id, parsed: Cell::default(), era, columns: RefCell::default(), used: Cell::new(now) });
+        let made =
+            Rc::new(Prepared { id, parsed: Cell::default(), era, columns: RefCell::default(), used: Cell::new(now) });
         parse(out, id, &sql.text);
         put(out, b'D', |out| {
             out.push(b'S');

@@ -6,6 +6,9 @@ public final class RoutePath<TRoute : Object> : Endpoint
 {
     private List<RouteSegment> segments;
 
+    /// Whether no segment fills a field, so the path is `pattern` itself.
+    private bool isText;
+
     public RoutePath(
         public string pattern { get; },
     ) {
@@ -48,6 +51,7 @@ public final class RoutePath<TRoute : Object> : Endpoint
             }
         }
         this.segments = segments;
+        this.isText = !segments.any(segment => segment.name is not null);
     }
 
     public string path(TRoute? route = null)
@@ -106,8 +110,13 @@ public final class RoutePath<TRoute : Object> : Endpoint
     private static Any? read(Object route, Field field) =>
         Internal.readProperty(route, field.declaringClass, field.name);
 
-    internal Map<int|string, Any?>? values(List<string> given)
+    /// What the request's path fills the fields with, or null where the route takes another path.
+    internal Map<int|string, Any?>? values(Routes request)
     {
+        if (this.isText) {
+            return this.pattern == request.requestPath ? [:] : null;
+        }
+        const given = request.segments();
         const count = given.count();
         for (const [index, segment] of this.segments.entries()) {
             if (segment.name is null && (index >= count || segment.text != given[index])) {

@@ -18,16 +18,17 @@ public final class Routes
     private string prefix = "";
     private bool antiforgeryDisabled = false;
     private Object? tools = null;
-    private string requestPath;
-    private List<string> requestSegments;
+    internal string requestPath { get; }
+    private List<string>? requestSegments = null;
     private int refused = 0;
 
     public Routes(HttpContext context)
     {
         this.context = context;
-        this.requestPath = context.request.address?.path ?? "";
-        this.requestSegments = this.requestPath.split("/");
+        this.requestPath = Url.pathOf(context.request.url) ?? "";
     }
+
+    internal List<string> segments() => this.requestSegments ??= this.requestPath.split("/");
 
     public Routes get<TRoute : Object>(
         RoutePath<TRoute> path,
@@ -131,7 +132,7 @@ public final class Routes
         if (this.answered) {
             return this;
         }
-        const values = path.values(this.requestSegments);
+        const values = path.values(this);
         if (values is null) {
             if (this.refused != (this.elsewhere ? 405 : 404)) {
                 this.refuse();
@@ -171,7 +172,7 @@ public final class Routes
         const status = this.elsewhere ? 405 : 404;
         if (this.refused != status) {
             this.refused = status;
-            this.write(HttpResponse.statusCode(status));
+            this.context.response.status(status);
         }
     }
 
@@ -187,11 +188,6 @@ public final class Routes
 
     private async HttpResponse answerMcp(HttpContext context, Object route) =>
         await Mcp.answer(context, this.tools ?? throw new InvalidOperationException("No MCP tools are mapped"));
-
-    private void write(HttpResponse response)
-    {
-        Routes.written(this.context, response);
-    }
 
     private static void written(HttpContext context, HttpResponse response)
     {
@@ -211,9 +207,11 @@ public final class Routes
     private Map<int|string, Any?> withRequestValues(Map<int|string, Any?> path)
     {
         Map<int|string, Any?> values = path;
-        for (const [name, value] of this.context.request.address?.queryValues() ?? [:]) {
-            if (!values.has(name)) {
-                values[name] = value;
+        if (this.context.request.url.contains("?")) {
+            for (const [name, value] of this.context.request.address?.queryValues() ?? [:]) {
+                if (!values.has(name)) {
+                    values[name] = value;
+                }
             }
         }
         for (const [name, value] of this.body()) {
@@ -228,6 +226,9 @@ public final class Routes
     private Map<int|string, Any?> body()
     {
         const request = this.context.request;
+        if (request.body is null && request.form.isEmpty()) {
+            return [:];
+        }
         if (!this.json()) {
             return request.form;
         }

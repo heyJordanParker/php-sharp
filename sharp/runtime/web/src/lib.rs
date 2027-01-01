@@ -278,9 +278,10 @@ impl App for Program {
         console::begin_page();
         compiled::end_scopes();
         let seconds = u64::try_from(SECONDS.get()).ok().filter(|seconds| *seconds > 0);
-        DEADLINE.set(seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds)));
+        let now = Instant::now();
+        DEADLINE.set(seconds.map(|seconds| now + Duration::from_secs(seconds)));
         statics::forget();
-        if let Err(status) = request::begin(request) {
+        if let Err(status) = request::begin(request, now) {
             request::end();
             drop(console::take_page());
             if status == 500 {

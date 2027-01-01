@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::ptr::NonNull;
+use std::time::Instant;
 use std::time::SystemTime;
 
 use sharp_runtime::console;
@@ -19,8 +20,16 @@ use sharp_server::Request;
 
 thread_local! {
     static REQUEST: Cell<Option<NonNull<Request<'static>>>> = const { Cell::new(None) };
-    static STARTED: Cell<SystemTime> = const { Cell::new(SystemTime::UNIX_EPOCH) };
+    static STARTED: Cell<Started> = const { Cell::new(Started::Never) };
     static HEAD: RefCell<Head> = const { RefCell::new(Head::new()) };
+}
+
+/// When a request came in: by the clock its deadline is read on, until the program asks for the time of day.
+#[derive(Clone, Copy)]
+enum Started {
+    Never,
+    At(Instant),
+    On(SystemTime),
 }
 
 const HTML: &[u8] = b"content-type: text/html; charset=UTF-8\n";
@@ -58,7 +67,7 @@ fn names(line: &[u8], name: &[u8]) -> bool {
 /// What a waiting request takes off its thread.
 pub(crate) struct Held {
     request: Option<NonNull<Request<'static>>>,
-    started: SystemTime,
+    started: Started,
     head: Head,
     posted: upload::Posted,
     routed: routing::Routed,
@@ -82,14 +91,14 @@ pub(crate) fn put(held: Held) {
     routing::put(held.routed);
 }
 
-/// Starts the response to `request`, which stays where it is until [`end`], and reads the form a `POST` sends.
+/// Starts the response to `request`, which came `now`, which stays where it is until [`end`], and reads the form a `POST` sends.
 ///
 /// # Errors
 ///
 /// Gives the status of a request whose upload failed, which `main` doesn't run for.
-pub(crate) fn begin(request: &Request<'_>) -> Result<(), i32> {
+pub(crate) fn begin(request: &Request<'_>, now: Instant) -> Result<(), i32> {
     REQUEST.set(Some(NonNull::from(request).cast()));
-    STARTED.set(SystemTime::now());
+    STARTED.set(Started::At(now));
     drop(take_head());
     let content_type = request.fields.iter().find(|field| field.name.bytes().eq_ignore_ascii_case(b"content-type"));
     match content_type {
@@ -116,7 +125,14 @@ pub(crate) fn read<T: Default>(read: impl FnOnce(&Request<'_>) -> T) -> T {
 
 /// When the request this thread answers came in.
 pub(crate) fn started() -> SystemTime {
-    STARTED.get()
+    let on = match STARTED.get() {
+        Started::Never => SystemTime::UNIX_EPOCH,
+        Started::At(at) => SystemTime::now().checked_sub(at.elapsed()).unwrap_or(SystemTime::UNIX_EPOCH),
+        Started::On(on) => on,
+    };
+    STARTED.set(Started::On(on));
+
+    on
 }
 
 fn text(bytes: impl FnOnce(&Request<'_>) -> Vec<u8>) -> Text {
