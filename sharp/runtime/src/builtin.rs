@@ -1801,7 +1801,9 @@ fn place_with_avx2(values: &[i64], wanted: i64) -> Option<usize> {
 fn place_in_runs(values: &[i64], wanted: i64) -> Option<usize> {
     let mut runs = values.chunks_exact(16);
     // Each of a run is compared with no jump, so the processor does so at once.
-    let at = runs.by_ref().position(|run| run.iter().filter(|value| **value == wanted).count() > 0);
+    // A number as wide as the values says which ones are the same, so none is moved to another width.
+    let same = |value: &i64| -i64::from(*value == wanted);
+    let at = runs.by_ref().position(|run| run.iter().fold(0, |found, value| found | same(value)) != 0);
     let start = at.map_or(values.len() - runs.remainder().len(), |at| at * 16);
 
     values[start..].iter().position(|value| *value == wanted).map(|at| start + at)
