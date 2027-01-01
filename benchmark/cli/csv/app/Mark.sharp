@@ -1,7 +1,0 @@
-namespace App;
-
-internal enum Mark : string
-{
-    case Quote = "\"";
-    case Comma = ",";
-}
