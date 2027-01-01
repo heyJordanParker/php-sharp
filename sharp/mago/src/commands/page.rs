@@ -149,7 +149,7 @@ fn one_page(app: &[Arc<File>]) -> Browsed {
     let class = class_name(page);
     let import = namespace(page).map_or_else(String::new, |namespace| format!("import {namespace}.{class};\n"));
     let program = format!(
-        "namespace App;\n\nimport Sharp.Browser.Dom;\n{import}\npublic class PageProgram\n{{\n    public void main()\n    {{\n        const page = new {class}();\n        Dom.show(() => page.draw(), false);\n    }}\n}}\n"
+        "namespace App;\n\nimport Sharp.Browser.Dom;\n{import}\npublic class PageProgram\n{{\n    public void main()\n    {{\n        const page = new {class}();\n        Dom.show(() => page.pageDraw(), false);\n    }}\n}}\n"
     );
 
     Browsed::of(

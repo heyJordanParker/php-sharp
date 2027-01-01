@@ -2,5 +2,5 @@ namespace Sharp.Text;
 
 public interface Component
 {
-    void draw();
+    void pageDraw();
 }

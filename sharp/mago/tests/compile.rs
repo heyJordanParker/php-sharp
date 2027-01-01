@@ -8757,6 +8757,15 @@ fn a_method_on_an_index_read_after_a_check_that_throws_compiles() {
     compile_succeeds(&root);
 }
 
+/// The engine takes a `Map` as a property's first value in PHP# alone, which a view is.
+#[test]
+fn a_view_s_property_starts_as_a_map() {
+    let prices = "<p>@this.prices.count()</p>\n\n@code {\n    private Map<string, int> prices = [\"lamp\": 40];\n}\n";
+    let directory = lawful_project(&[("app/Prices.sharphtml", prices)]);
+
+    compile_succeeds(directory.path());
+}
+
 /// `sharp format` leaves a view as written, so for a parameter of a method in a view's `@code` an error names the type to
 /// write by hand, and `sharp format` rewrites nothing.
 #[test]

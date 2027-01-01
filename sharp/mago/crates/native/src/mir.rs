@@ -1,6 +1,9 @@
 //! The middle form: what each function does, with every type the checker found written out, so the code generator
 //! asks the checker nothing.
 
+#[cfg(feature = "llvm")]
+pub mod walk;
+
 /// A program: its functions, and the one `main` calls.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {

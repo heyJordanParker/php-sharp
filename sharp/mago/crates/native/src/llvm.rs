@@ -69,6 +69,7 @@ use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
 use crate::mir::Unset;
+use crate::remember::remember;
 
 mod any;
 mod borrow;
@@ -137,7 +138,9 @@ pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Re
 ///
 /// As [`write_object`].
 pub fn write_page_object(program: &Program, runtime: &Path, published: bool, object: &Path) -> Result<(), String> {
-    write(program, Kind::Page { runtime, published }, object)
+    let mut program = program.clone();
+    remember(&mut program);
+    write(&program, Kind::Page { runtime, published }, object)
 }
 
 /// The name of the module of a page that is published.
@@ -5277,7 +5280,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let object = values.first().ok_or(Failure::new("a call of an interface method takes no object"))?;
         let header = layouts::header(self.context);
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
-        let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
+        let table = self.fixed(held)?;
         // An object's table starts with `layouts::table`'s entries, so the slots start after them.
         let entries = layouts::table(self.context).count_fields();
         // The copies' methods come after all the program's.
@@ -5290,7 +5293,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let position = self.context.i64_type().const_int((row + slot) as u64 + u64::from(entries), false);
         // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
         let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
-        let method = self.builder.build_load(pointer, entry, "")?.into_pointer_value();
+        let method = self.fixed(entry)?;
         let parameters: Vec<BasicMetadataTypeEnum<'context>> =
             values.iter().map(|value| value.get_type().into()).collect();
         let signature = signature(self.context, returns, &parameters);
@@ -5299,6 +5302,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.returned(mark)?;
 
         self.result(call.try_as_basic_value().basic())
+    }
+
+    /// The pointer at a place that holds it as long as the program can read it, as an object's table and its entries do.
+    /// LLVM then calls the function of an object it sees made by its name.
+    fn fixed(&self, place: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        let read = self.builder.build_load(self.context.ptr_type(AddressSpace::default()), place, "")?;
+        let kind = self.context.get_kind_id("invariant.load");
+        let marked = read.as_instruction_value().map(|load| load.set_metadata(self.context.metadata_node(&[]), kind));
+        if marked.is_some_and(|marked| marked.is_err()) {
+            return Err(Failure::new("a load takes no metadata"));
+        }
+
+        Ok(read.into_pointer_value())
     }
 
     /// What [`Expression::Parallel`] gives. Each thread calls the function with its own holders of the values, which

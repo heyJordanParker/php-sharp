@@ -113,7 +113,7 @@ pub(super) fn written(
     put!(text, "\npublic final class {class_name} : Component\n{{\n");
     let code = nodes.iter().find_map(|node| if let Node::Code(range) = node { Some(*range) } else { None });
     writer.members(code, class_name, &mut text);
-    text += "\n    public void draw()\n    {\n";
+    text += "\n    public void pageDraw()\n    {\n";
     let block = writer.block(nodes, false);
     put!(text, "        Dom.open({});\n{}        Dom.close();\n    }}\n}}\n", block.template(), block.code);
 
@@ -349,7 +349,7 @@ impl Writer<'_> {
             let name = parameter.rsplit(char::is_whitespace).next().unwrap_or_default();
             put!(takes, ", {parameter}{default}");
             let member = name.trim_start_matches('@');
-            put!(sets, "            standing.{member} = {name};\n");
+            put!(sets, "            pageStanding.{member} = {name};\n");
             gives.push(format!("{member}: {name}"));
         }
         if !parameters.is_empty() {
@@ -362,7 +362,7 @@ impl Writer<'_> {
         }
         put!(
             text,
-            "\n    public static void show(Component? shown{takes})\n    {{\n        if (shown is {class_name} standing) {{\n{sets}            standing.draw();\n        }} else {{\n            const made = new {class_name}({});\n            Dom.hold(made);\n            made.draw();\n        }}\n    }}\n",
+            "\n    public static void pageShow(Component? pageShown{takes})\n    {{\n        if (pageShown is {class_name} pageStanding) {{\n{sets}            pageStanding.pageDraw();\n        }} else {{\n            const pageMade = new {class_name}({});\n            Dom.hold(pageMade);\n            pageMade.pageDraw();\n        }}\n    }}\n",
             gives.join(", "),
         );
     }
@@ -961,7 +961,7 @@ impl Writer<'_> {
             put!(block.code, "        const {content} = Html.drawn(Dom.keep(() => {{\n{drawn}        }}));\n");
             values.push((parameter.to_owned(), content));
         }
-        put!(block.code, "        {}.show(Dom.component({slot})", element.name);
+        put!(block.code, "        {}.pageShow(Dom.component({slot})", element.name);
         for (parameter, value) in values {
             put!(block.code, ", {parameter}: {value}");
         }

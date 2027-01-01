@@ -8,6 +8,7 @@ pub mod owners;
 pub mod packages;
 pub mod page;
 pub mod patterns;
+pub mod remember;
 pub(crate) mod search;
 pub mod tasks;
 

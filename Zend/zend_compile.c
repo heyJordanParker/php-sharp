@@ -257,13 +257,18 @@ void zend_assert_valid_class_name(const zend_string *name, const char *type) /* 
 }
 /* }}} */
 
-/* Whether the file being compiled is a .sharp file. */
-static bool zend_compiling_sharp_file(void)
+static bool zend_compiling_file_named(const char *extension, size_t length)
 {
 	const zend_string *file = CG(compiled_filename);
 
-	return file && ZSTR_LEN(file) > strlen(".sharp")
-		&& memcmp(ZSTR_VAL(file) + ZSTR_LEN(file) - strlen(".sharp"), ".sharp", strlen(".sharp")) == 0;
+	return file && ZSTR_LEN(file) > length
+		&& memcmp(ZSTR_VAL(file) + ZSTR_LEN(file) - length, extension, length) == 0;
+}
+
+/* Whether the file being compiled is PHP#, which a .sharp file and a view, a .sharphtml file, are. */
+static bool zend_compiling_sharp_file(void)
+{
+	return zend_compiling_file_named(ZEND_STRL(".sharp")) || zend_compiling_file_named(ZEND_STRL(".sharphtml"));
 }
 
 static bool zend_is_sharp_type_class(const zend_string *unqualified_name)

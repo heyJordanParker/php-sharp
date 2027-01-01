@@ -33,7 +33,7 @@ public static class PageHost
             }
         }
         if (Dom.page() is Component page) {
-            page.draw();
+            page.pageDraw();
         }
     }
 

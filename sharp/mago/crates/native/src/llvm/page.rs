@@ -20,6 +20,7 @@ use inkwell::types::BasicTypeEnum;
 use inkwell::types::IntType;
 use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValueEnum;
+use inkwell::values::CallSiteValue;
 use inkwell::values::InstructionOpcode;
 use inkwell::values::InstructionValue;
 use inkwell::values::IntValue;
@@ -173,10 +174,12 @@ pub(super) fn write<'context>(
         module.run_passes(passes, machine, PassBuilderOptions::create()).map_err(|message| message.to_string())
     };
     run("default<O2>")?;
-    for function in module.get_functions() {
-        for block in function.get_basic_block_iter() {
+    // A function that held values may only read once it holds none, so what calls it holds fewer too.
+    for _ in 0..2 {
+        for block in module.get_functions().flat_map(|function| function.get_basic_block_iter()) {
             drop_needless_holds(block);
         }
+        run("function(instcombine,adce),cgscc(function-attrs)")?;
     }
     run("function(instcombine,adce,simplifycfg)")?;
 
@@ -253,13 +256,17 @@ fn counted(instruction: InstructionValue<'_>) -> Option<(&'static str, PointerVa
     Some((name, value))
 }
 
-/// Whether the call runs none of the program's code, and frees nothing.
+/// Whether the call frees nothing: LLVM's own functions do not, and one that writes nowhere can't.
 fn is_harmless(instruction: InstructionValue<'_>) -> bool {
-    let callee = instruction
-        .get_num_operands()
-        .checked_sub(1)
-        .and_then(|last| instruction.get_operand(last)?.value())
-        .filter(|callee| callee.is_pointer_value());
+    let Ok(call) = CallSiteValue::try_from(instruction) else {
+        return false;
+    };
 
-    callee.is_some_and(|callee| callee.into_pointer_value().get_name().to_bytes().starts_with(b"llvm."))
+    call.get_called_fn_value().is_some_and(|called| {
+        let memory = called.get_enum_attribute(AttributeLoc::Function, Attribute::get_named_enum_kind_id("memory"));
+
+        called.get_name().to_bytes().starts_with(b"llvm.")
+            // Each kind of memory has two bits, the second of which says that the function writes it.
+            || memory.is_some_and(|memory| memory.get_enum_value() & 0xAAAA_AAAA == 0)
+    })
 }
