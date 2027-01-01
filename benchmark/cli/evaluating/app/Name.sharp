@@ -1,0 +1,12 @@
+namespace App;
+
+internal class Name : Term
+{
+    internal Name(
+        private int place,
+    ) {}
+
+    public int value(List<int> names) => names[this.place];
+
+    public string shown() => `v${this.place}`;
+}

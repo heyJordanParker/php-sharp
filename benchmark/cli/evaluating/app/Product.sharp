@@ -1,0 +1,13 @@
+namespace App;
+
+internal class Product : Term
+{
+    internal Product(
+        private Term left,
+        private Term right,
+    ) {}
+
+    public int value(List<int> names) => this.left.value(names) * this.right.value(names) % 1009;
+
+    public string shown() => `${this.left.shown()} * ${this.right.shown()}`;
+}

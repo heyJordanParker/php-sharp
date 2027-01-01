@@ -1,0 +1,35 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Term made(int seed, int depth)
+    {
+        const next = seed * 48271 % 2147483647;
+        if (depth == 0) {
+            return next % 3 == 0 ? new Name(next % 4) : new Number(next % 50);
+        }
+        const left = Commands.made(next, depth - 1);
+        const right = Commands.made(next + 1, depth - 1);
+
+        return next % 5 < 2 ? new Sum(left, right) : (next % 5 < 4 ? new Product(left, right) : new Choice(left, right));
+    }
+
+    public ExitCode main()
+    {
+        const term = Commands.made(12345, 9);
+        let sum = 0;
+        for (let turn = 0; turn < 3000; turn++) {
+            sum = (sum + term.value([turn % 7, turn % 11, turn % 13, turn % 17])) % 1000003;
+        }
+        this.console.writeLine(`${sum} ${term.shown().length()}`);
+
+        return ExitCode.success;
+    }
+}

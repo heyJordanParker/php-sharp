@@ -1,0 +1,55 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const size = 4000;
+        Map<string, List<string>> users = [:];
+        Map<string, int> needs = [:];
+        let x = 23;
+        for (let i = 0; i < size; i++) {
+            const name = `package-${i}`;
+            needs[name] = needs[name] ?? 0;
+            for (let j = 0; j < 4; j++) {
+                x = x * 48271 % 2147483647;
+                if (i == 0 || x % 5 == 0) {
+                    continue;
+                }
+                const needed = `package-${x % i}`;
+                let held = users[needed] ?? [];
+                held.add(name);
+                users[needed] = held;
+                needs[name] = (needs[name] ?? 0) + 1;
+            }
+        }
+        List<string> ready = [];
+        for (const [name, count] of needs) {
+            if (count == 0) {
+                ready.add(name);
+            }
+        }
+        let sum = 0;
+        for (let at = 0; at < ready.count(); at++) {
+            const name = ready[at];
+            sum = (sum * 31 + name.length() * at) % 1000003;
+            for (const user of users[name] ?? []) {
+                const left = (needs[user] ?? 0) - 1;
+                needs[user] = left;
+                if (left == 0) {
+                    ready.add(user);
+                }
+            }
+        }
+        this.console.writeLine(`${ready.count()} ${sum} ${ready[ready.count() - 1]}`);
+
+        return ExitCode.success;
+    }
+}

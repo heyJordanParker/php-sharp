@@ -1,0 +1,13 @@
+namespace App;
+
+internal class Sum : Term
+{
+    internal Sum(
+        private Term left,
+        private Term right,
+    ) {}
+
+    public int value(List<int> names) => this.left.value(names) + this.right.value(names);
+
+    public string shown() => `(${this.left.shown()} + ${this.right.shown()})`;
+}

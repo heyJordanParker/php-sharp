@@ -1,0 +1,11 @@
+namespace App;
+
+internal class Job
+{
+    internal Job(
+        internal int id { get; },
+        internal int due { get; },
+    ) {}
+
+    internal bool isBefore(Job other) => this.due < other.due || this.due == other.due && this.id < other.id;
+}

@@ -1,0 +1,63 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<string> words(int seed, int count)
+    {
+        List<string> made = [];
+        let x = seed;
+        for (let i = 0; i < count; i++) {
+            x = x * 48271 % 2147483647;
+            made.add(["return sum;", "}", "", "let i = 0;", "sum += i;", "if (sum > 9) {"][x % 6]);
+        }
+
+        return made;
+    }
+
+    public ExitCode main()
+    {
+        const before = Commands.words(3, 900);
+        const after = [...Commands.words(3, 400), ...Commands.words(8, 520)];
+        List<List<int>> longest = [];
+        for (let i = 0; i <= before.count(); i++) {
+            List<int> row = [];
+            for (let j = 0; j <= after.count(); j++) {
+                row.add(0);
+            }
+            longest.add(row);
+        }
+        for (let i = before.count() - 1; i >= 0; i--) {
+            for (let j = after.count() - 1; j >= 0; j--) {
+                longest[i][j] = before[i] == after[j]
+                    ? longest[i + 1][j + 1] + 1
+                    : (longest[i + 1][j] > longest[i][j + 1] ? longest[i + 1][j] : longest[i][j + 1]);
+            }
+        }
+        let i = 0;
+        let j = 0;
+        List<string> lines = [];
+        while (i < before.count() && j < after.count()) {
+            if (before[i] == after[j]) {
+                lines.add(`  ${before[i]}`);
+                i++;
+                j++;
+            } else if (longest[i + 1][j] >= longest[i][j + 1]) {
+                lines.add(`- ${before[i]}`);
+                i++;
+            } else {
+                lines.add(`+ ${after[j]}`);
+                j++;
+            }
+        }
+        this.console.writeLine(`${longest[0][0]} ${lines.count()} ${lines.join("|").length()}`);
+
+        return ExitCode.success;
+    }
+}

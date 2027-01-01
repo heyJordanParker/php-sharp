@@ -1,0 +1,56 @@
+namespace App;
+
+internal class Heap
+{
+    private List<Job> jobs = [];
+
+    internal int size() => this.jobs.count();
+
+    internal void add(Job job)
+    {
+        this.jobs.add(job);
+        let at = this.jobs.count() - 1;
+        while (at > 0) {
+            const above = (at - 1) / 2;
+            if (!this.jobs[at].isBefore(this.jobs[above])) {
+                break;
+            }
+            this.swap(at, above);
+            at = above;
+        }
+    }
+
+    internal Job take()
+    {
+        const first = this.jobs[0];
+        const last = this.jobs.removeLast();
+        if (this.jobs.isEmpty()) {
+            return first;
+        }
+        this.jobs[0] = last;
+        let at = 0;
+        while (true) {
+            const left = at * 2 + 1;
+            const right = left + 1;
+            let least = at;
+            if (left < this.jobs.count() && this.jobs[left].isBefore(this.jobs[least])) {
+                least = left;
+            }
+            if (right < this.jobs.count() && this.jobs[right].isBefore(this.jobs[least])) {
+                least = right;
+            }
+            if (least == at) {
+                return first;
+            }
+            this.swap(at, least);
+            at = least;
+        }
+    }
+
+    private void swap(int one, int two)
+    {
+        const held = this.jobs[one];
+        this.jobs[one] = this.jobs[two];
+        this.jobs[two] = held;
+    }
+}

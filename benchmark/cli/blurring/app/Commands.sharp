@@ -1,0 +1,68 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<List<float>> blurred(List<List<float>> image, List<float> weights)
+    {
+        const reach = weights.count() / 2;
+        List<List<float>> result = [];
+        for (let y = 0; y < image.count(); y++) {
+            List<float> row = [];
+            for (let x = 0; x < image[y].count(); x++) {
+                let sum = 0.0;
+                for (let k = -reach; k <= reach; k++) {
+                    const at = x + k;
+                    if (at >= 0 && at < image[y].count()) {
+                        sum += image[y][at] * weights[k + reach];
+                    }
+                }
+                row.add(sum);
+            }
+            result.add(row);
+        }
+
+        return result;
+    }
+
+    private static List<List<float>> turned(List<List<float>> image)
+    {
+        List<List<float>> result = [];
+        for (let x = 0; x < image[0].count(); x++) {
+            result.add(image.map((row) => row[x]));
+        }
+
+        return result;
+    }
+
+    public ExitCode main()
+    {
+        List<List<float>> image = [];
+        let x = 77;
+        for (let i = 0; i < 200; i++) {
+            List<float> row = [];
+            for (let j = 0; j < 300; j++) {
+                x = x * 48271 % 2147483647;
+                row.add((x % 256) / 255.0);
+            }
+            image.add(row);
+        }
+        const List<float> weights = [0.05, 0.1, 0.2, 0.3, 0.2, 0.1, 0.05];
+        for (let turn = 0; turn < 6; turn++) {
+            image = Commands.turned(Commands.blurred(image, weights));
+        }
+        let sum = 0.0;
+        for (const row of image) {
+            sum += row.sumOf((value) => value);
+        }
+        this.console.writeLine(`${image.count()} ${image[0].count()} ${(int) (sum * 1000)}`);
+
+        return ExitCode.success;
+    }
+}

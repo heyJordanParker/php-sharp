@@ -1,0 +1,33 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const heap = new Heap();
+        let x = 99;
+        let sum = 0;
+        let time = 0;
+        for (let i = 0; i < 2000; i++) {
+            x = x * 48271 % 2147483647;
+            heap.add(new Job(i, x % 10000));
+        }
+        for (let i = 0; i < 100000; i++) {
+            const job = heap.take();
+            time = job.due;
+            sum = (sum * 31 + job.id) % 1000003;
+            x = x * 48271 % 2147483647;
+            heap.add(new Job(job.id, time + x % 500 + 1));
+        }
+        this.console.writeLine(`${time} ${sum} ${heap.size()}`);
+
+        return ExitCode.success;
+    }
+}

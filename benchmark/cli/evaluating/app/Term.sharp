@@ -1,0 +1,8 @@
+namespace App;
+
+internal interface Term
+{
+    int value(List<int> names);
+
+    string shown();
+}

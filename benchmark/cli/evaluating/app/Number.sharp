@@ -1,0 +1,12 @@
+namespace App;
+
+internal class Number : Term
+{
+    internal Number(
+        private int held,
+    ) {}
+
+    public int value(List<int> names) => this.held;
+
+    public string shown() => `${this.held}`;
+}

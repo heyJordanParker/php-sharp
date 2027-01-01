@@ -1,0 +1,18 @@
+namespace App;
+
+internal class Choice : Term
+{
+    internal Choice(
+        private Term left,
+        private Term right,
+    ) {}
+
+    public int value(List<int> names)
+    {
+        const left = this.left.value(names);
+
+        return left > 500 ? left - 500 : this.right.value(names);
+    }
+
+    public string shown() => `max(${this.left.shown()}, ${this.right.shown()})`;
+}

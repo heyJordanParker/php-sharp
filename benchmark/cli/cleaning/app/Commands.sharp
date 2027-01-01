@@ -1,0 +1,48 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> lines = [];
+        let x = 31;
+        for (let i = 0; i < 20000; i++) {
+            x = x * 48271 % 2147483647;
+            const name = ["Ada", "Grace", "Alan", "Edsger"][x % 4];
+            const site = ["Example.com", "mail.Example.org", "nowhere", "a.b"][x / 5 % 4];
+            lines.add(`  ${name}.${x % 1000}${x % 11 == 0 ? " " : "@"}${site} `);
+        }
+        Map<string, int> sites = [:];
+        let wrong = 0;
+        let length = 0;
+        for (const line of lines) {
+            const mail = line.trim().lowercase();
+            const at = mail.indexOf("@");
+            if (at == null || mail.contains(" ")) {
+                wrong++;
+                continue;
+            }
+            const site = mail.substring(at + 1);
+            const user = mail.substring(0, at).replace(".", "-");
+            if (!site.contains(".") || site.startsWith("a.")) {
+                wrong++;
+                continue;
+            }
+            sites[site] = (sites[site] ?? 0) + 1;
+            length += user.length() + (user.endsWith("7") ? 100 : 0);
+        }
+        for (const [site, count] of sites) {
+            this.console.writeLine(`${site.padEnd(20)}${count}`);
+        }
+        this.console.writeLine(`${wrong} ${length}`);
+
+        return ExitCode.success;
+    }
+}

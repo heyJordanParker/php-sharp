@@ -1,0 +1,54 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string grown(string line, string grows, string doubles)
+    {
+        let next = "";
+        for (const letter of line.characters()) {
+            next += letter == grows ? "F+[[X]-X]-F[-FX]+X" : (letter == doubles ? "FF" : letter);
+        }
+
+        return next;
+    }
+
+    public ExitCode main()
+    {
+        const marks = "XF[]+-".characters();
+        let line = "X";
+        for (let turn = 0; turn < 8; turn++) {
+            line = Commands.grown(line, marks[0], marks[1]);
+        }
+        let depth = 0;
+        let deepest = 0;
+        let sum = 0;
+        List<int> held = [];
+        let at = 0;
+        for (const letter of line.characters()) {
+            if (letter == marks[2]) {
+                held.add(at);
+                depth++;
+                deepest = depth > deepest ? depth : deepest;
+            } else if (letter == marks[3]) {
+                at = held.removeLast();
+                depth--;
+            } else if (letter == marks[4]) {
+                at += 3;
+            } else if (letter == marks[5]) {
+                at -= 2;
+            } else {
+                sum = (sum + at * depth) % 1000003;
+            }
+        }
+        this.console.writeLine(`${line.length()} ${deepest} ${sum}`);
+
+        return ExitCode.success;
+    }
+}
