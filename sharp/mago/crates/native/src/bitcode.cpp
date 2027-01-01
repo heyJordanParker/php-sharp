@@ -561,6 +561,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
     });
     builder.registerVectorizerStartEPCallback([](FunctionPassManager &passes, OptimizationLevel) {
       passes.addPass(MergedPhis());
+      passes.addPass(OwnedLoops());
       passes.addPass(ForwardedReads());
       passes.addPass(KeptFields());
       passes.addPass(CheckedLoops());

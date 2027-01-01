@@ -14,6 +14,7 @@ fn main() {
     println!("cargo::rerun-if-changed=src/bools.cpp");
     println!("cargo::rerun-if-changed=src/cases.cpp");
     println!("cargo::rerun-if-changed=src/exits.cpp");
+    println!("cargo::rerun-if-changed=src/owns.cpp");
     println!("cargo::rerun-if-changed=src/parts.cpp");
     println!("cargo::rerun-if-changed=src/signs.cpp");
     println!("cargo::rerun-if-changed=src/registers.cpp");
@@ -48,6 +49,7 @@ fn lld() {
         .file("src/bools.cpp")
         .file("src/cases.cpp")
         .file("src/exits.cpp")
+        .file("src/owns.cpp")
         .file("src/parts.cpp")
         .file("src/signs.cpp")
         .file("src/registers.cpp")

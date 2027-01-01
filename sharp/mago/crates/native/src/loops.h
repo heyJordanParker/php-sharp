@@ -3,8 +3,9 @@
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/IR/PassManager.h"
 
-// The bytes of a list's object, which sharp/runtime lays out.
-constexpr uint64_t ListSize = 40;
+// The bytes of a list's object, which sharp/runtime lays out, and where in it the start of its elements and their count
+// are.
+constexpr uint64_t ListSize = 40, ListStart = 16, ListLength = 24;
 
 // Gives each innermost loop a copy without the checks that code before the loop can tell will pass.
 struct CheckedLoops : llvm::PassInfoMixin<CheckedLoops> {
@@ -61,6 +62,11 @@ struct WholeBools : llvm::PassInfoMixin<WholeBools> {
 
 // Has a loop that ends for one of two reasons say which it was by where it ends.
 struct SplitExits : llvm::PassInfoMixin<SplitExits> {
+  llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
+};
+
+// Gives each innermost loop that writes lists a copy for when no other holder reads them.
+struct OwnedLoops : llvm::PassInfoMixin<OwnedLoops> {
   llvm::PreservedAnalyses run(llvm::Function &function, llvm::FunctionAnalysisManager &analyses);
 };
 
