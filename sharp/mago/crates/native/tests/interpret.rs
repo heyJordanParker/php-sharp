@@ -15270,6 +15270,21 @@ echo $word;
 }
 
 #[test]
+fn a_text_s_jump_to_nowhere_is_refused_at_its_line() {
+    for (text, why) in [
+        ("\nbreak;", "'break' not in the 'loop' or 'switch' context"),
+        ("\nwhile (true) { continue 2; }", "Cannot 'continue' 2 levels"),
+        ("a: echo 1;\na: echo 2;", "Label 'a' already defined"),
+        ("\ngoto nowhere;", "'goto' to undefined label 'nowhere'"),
+    ] {
+        let refused = mago_native::eval::run(text.as_bytes(), &mut Vec::new()).map_err(|error| error.to_string());
+
+        let said = refused.err().unwrap_or_default();
+        assert!(said.starts_with(&format!("Fatal error: {why} in ")) && said.ends_with(" on line 2"), "{said}");
+    }
+}
+
+#[test]
 fn a_text_loops_by_reference_over_an_object_s_properties() -> Result<(), Box<dyn std::error::Error>> {
     let text = br#"
 class Prices { public int $apple = 1; public int $pear = 2; }

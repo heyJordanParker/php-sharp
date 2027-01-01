@@ -17,6 +17,7 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 
 use sharp_runtime::console;
+use sharp_runtime::handlers;
 use sharp_runtime::library;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
@@ -675,6 +676,13 @@ pub(crate) fn guarded<T>(
 
 /// Throws what PHP throws for the failure to the compiled code that ran the text.
 fn raise_failure(why: &str) -> bool {
+    // What PHP compiles none of ends the run, which no `catch` takes.
+    if why.starts_with("Fatal error: ") {
+        console::write(|output| writeln!(output, "\n{why}"));
+        handlers::exit(&Mixed::Int(255));
+
+        return true;
+    }
     let type_error = why.strip_prefix("TypeError: ");
     let operands = why.starts_with("Unsupported operand types") || why.starts_with("Illegal offset type");
     match type_error {
