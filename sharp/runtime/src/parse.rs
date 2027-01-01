@@ -584,35 +584,73 @@ pub unsafe extern "C" fn sharp_parse_problem(value: *const Slot, expected: Manua
     Text::new(problem)
 }
 
-/// Adds each problem of `found` whose path `at` gives one, at that path.
-pub(crate) fn add(problems: &mut Keyed, found: &Keyed, at: impl Fn(&[u8]) -> Option<Vec<u8>>) {
+/// Begins the problem of a struct or a class a read couldn't build. It stands only once an `int` key's entry writes
+/// its path bare, apart from the path of the class's own problems, as in PHP's engine.
+const UNBUILT: u8 = 0;
+
+/// The problem of the struct or class the read couldn't build from the value.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_unbuilt(value: *const Slot, expected: ManuallyDrop<Text>) -> Text {
+    // SAFETY: the caller's contract above.
+    let problem = unsafe { sharp_parse_problem(value, expected) };
+
+    Text::new([&[UNBUILT][..], &problem].concat())
+}
+
+/// Adds each problem of `found` that `at` gives a path and a text, at that path.
+pub(crate) fn add(problems: &mut Keyed, found: &Keyed, at: impl Fn(&[u8], &[u8]) -> Option<(Vec<u8>, Vec<u8>)>) {
     for (key, slot) in found.iter() {
         let Key::Text(own) = &*key else { continue };
-        let Some(path) = at(own) else { continue };
         // A `Map<string, string>` holds each `string` as its pointer alone.
         // SAFETY: the slot's first word is the pointer of a `string` the table holds.
         let held = ManuallyDrop::new(unsafe { std::mem::transmute::<usize, Text>(slot[0] as usize) });
-        let problem = Text::clone(&held);
-        problems.put(Key::Text(Text::new(path)), [pointer(problem), 0]);
+        let Some((path, problem)) = at(own, &held) else { continue };
+        problems.put(Key::Text(Text::new(path)), [pointer(Text::new(problem)), 0]);
     }
 }
 
 /// Adds each problem of `found` to `problems`, under `path` and then its own path.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_parse_merge(problems: &mut Keyed, found: ManuallyDrop<Keyed>, path: ManuallyDrop<Text>) {
-    add(problems, &found, |own| Some([&path[..], own].concat()));
+    add(problems, &found, |own, problem| {
+        (problem.first() != Some(&UNBUILT)).then(|| ([&path[..], own].concat(), problem.to_vec()))
+    });
+}
+
+/// Adds each problem of a `Map`'s entry to `problems`, writing the entry's path, `read`, as `written`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_parse_entry(
+    problems: &mut Keyed,
+    found: ManuallyDrop<Keyed>,
+    read: ManuallyDrop<Text>,
+    written: ManuallyDrop<Text>,
+) {
+    add(problems, &found, |own, problem| match own.strip_prefix(&read[..]) {
+        Some(below) if read[..] != written[..] => {
+            let problem = problem.strip_prefix(&[UNBUILT]).unwrap_or(problem);
+
+            Some(([&written[..], below].concat(), problem.to_vec()))
+        }
+        _ => Some((own.to_vec(), problem.to_vec())),
+    });
 }
 
 /// Adds each problem of `found` that has a path of its own, below `path`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_parse_under(problems: &mut Keyed, found: ManuallyDrop<Keyed>, path: ManuallyDrop<Text>) {
-    add(problems, &found, |own| {
-        (!own.is_empty()).then(|| if path.is_empty() { own.to_vec() } else { [&path[..], b".", own].concat() })
+    add(problems, &found, |own, problem| {
+        let below = || if path.is_empty() { own.to_vec() } else { [&path[..], b".", own].concat() };
+
+        (!own.is_empty()).then(|| (below(), problem.to_vec()))
     });
 }
 
 /// Adds the problem of `found` with the whole value, at `path`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_parse_here(problems: &mut Keyed, found: ManuallyDrop<Keyed>, path: ManuallyDrop<Text>) {
-    add(problems, &found, |own| own.is_empty().then(|| path.to_vec()));
+    add(problems, &found, |own, problem| own.is_empty().then(|| (path.to_vec(), problem.to_vec())));
 }

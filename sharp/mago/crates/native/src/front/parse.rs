@@ -86,6 +86,20 @@ impl Errors {
         mir::Statement::Evaluate(put)
     }
 
+    /// Adds each problem of a `Map`'s entry to the holder, writing the entry's path, `read`, as `written`.
+    fn merge_entry(
+        self,
+        holder: mir::Local,
+        found: mir::Expression,
+        read: mir::Expression,
+        written: mir::Expression,
+    ) -> mir::Statement {
+        let arguments = vec![found, read, written];
+        let merge = mir::Expression::Mutate("sharp_parse_entry", Box::new(self.place(holder)), arguments, None);
+
+        mir::Statement::Evaluate(merge)
+    }
+
     /// Adds each problem of the `Map` `found` to the holder, under `path`.
     fn merge(self, holder: mir::Local, found: mir::Expression, path: mir::Expression) -> mir::Statement {
         let merge = mir::Expression::Mutate("sharp_parse_merge", Box::new(self.place(holder)), vec![found, path], None);
@@ -670,7 +684,12 @@ impl Front<'_, '_> {
                 (local(each), mir::Expression::Join(vec![local(PATH), text("["), place, text("]")]))
             }
         };
-        let read = mir::Expression::Call(reader, vec![value, local(path), local(PROBLEMS), local(WALK)]);
+        // An entry of an `int` key has a holder of its own, whose paths are rewritten once its key is known.
+        let walk = match table {
+            Some((_, Keys::Int)) => written.local(Type::Object),
+            _ => WALK,
+        };
+        let read = mir::Expression::Call(reader, vec![value, local(path), local(PROBLEMS), local(walk)]);
         // A collection of a `T?` that is no pointer holds each as a value of any type.
         let kept_value = match held {
             Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => mir::Expression::Boxed(held, Box::new(local(item))),
@@ -694,23 +713,23 @@ impl Front<'_, '_> {
                 let problem = vec![text_of_key(), text("int")];
                 let problem = mir::Expression::Runtime("sharp_parse_problem", Type::Text, problem);
                 let problem = mir::Expression::Join(vec![text("key "), problem]);
-                // The path writes an `int` key bare. A class's own fields stay under the key's text, as in PHP's
-                // engine.
-                let place = vec![local(PATH), text("["), local(each), text("]")];
-                let mut bare = mir::Statement::Set(path, mir::Expression::Join(place));
-                if matches!(element, Concrete::Object(_)) {
-                    let given = vec![local(INPUT), local(each)];
-                    let value = mir::Expression::Runtime("sharp_parse_get", Type::Mixed, given);
-                    let shape = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![value]);
-                    bare = when(equal(Type::Int, shape, number(0)), vec![bare]);
-                }
+                // The entry is read under its key's text, and the problems of its value write an `int` key bare.
+                let bare = written.local(Type::Text);
+                let place = mir::Expression::Join(vec![local(PATH), text("["), local(each), text("]")]);
                 let checked = mir::Statement::If {
                     condition: mir::Expression::And(Box::new(is), Box::new(same)),
-                    then: vec![mir::Statement::Set(found, unboxed()), bare],
-                    otherwise: vec![errors.note(WALK, local(path), problem)],
+                    then: vec![mir::Statement::Set(found, unboxed()), mir::Statement::Set(bare, place)],
+                    otherwise: vec![errors.note(walk, local(path), problem)],
                 };
+                let early = vec![
+                    mir::Statement::Set(walk, errors.new_one()),
+                    mir::Statement::Set(bare, local(path)),
+                    mir::Statement::Set(read, converted),
+                    checked,
+                ];
+                let late = errors.merge_entry(WALK, errors.fields(walk), local(path), local(bare));
 
-                (found, vec![mir::Statement::Set(read, converted), checked], None)
+                (found, early, Some(late))
             }
             Some((_, Keys::Case(case))) => {
                 let reader = self.reader(tables, case, false, Source { sealed: b"", text: true })?;
@@ -1038,7 +1057,10 @@ impl Front<'_, '_> {
             }
         }
         let failed = mir::Expression::Binary(mir::Binary::Less, Type::Int, Box::new(local(before)), Box::new(count()));
-        written.body.push(when(failed, vec![give(mir::Expression::Null(Type::Object))]));
+        let given = vec![local(INPUT), text(expected)];
+        let unbuilt = mir::Expression::Runtime("sharp_parse_unbuilt", Type::Text, given);
+        let refused = vec![errors.note(WALK, local(PATH), unbuilt), give(mir::Expression::Null(Type::Object))];
+        written.body.push(when(failed, refused));
         let arguments =
             arguments.into_iter().collect::<Option<Vec<_>>>().ok_or("A `parse` of a class that takes a service")?;
         let built = written.local(Type::Object);

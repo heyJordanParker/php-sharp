@@ -273,7 +273,7 @@ fn placed(tree: Result<Node, String>, fields: &Keyed) -> Keyed {
         place(tree, &mut String::new(), &mut places);
     }
     let mut problems = Keyed::new(true);
-    parse::add(&mut problems, fields, |path| {
+    parse::add(&mut problems, fields, |path, problem| {
         let mut held = std::str::from_utf8(path).unwrap_or_default();
         let (line, column) = loop {
             if let Some(&at) = places.get(held) {
@@ -291,7 +291,7 @@ fn placed(tree: Result<Node, String>, fields: &Keyed) -> Keyed {
             key.extend_from_slice(path);
         }
 
-        Some(key)
+        Some((key, problem.to_vec()))
     });
 
     problems
