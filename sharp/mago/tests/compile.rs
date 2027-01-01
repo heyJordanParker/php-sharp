@@ -7823,7 +7823,7 @@ fn compiled_as_the_engine_finds_it(root: &Path, name: &str) -> PathBuf {
 }
 
 /// The standard library resolves its names when PHP# releases it, so a plain PHP class a package declares in a
-/// namespace of `Sharp` never changes what the library's code names: `Sharp.Data.SaveChangesError` takes PHP's
+/// namespace of `Sharp` never changes what the library's code names: `Sharp.Data.Database` takes PHP's
 /// `Throwable`, not the package's.
 #[test]
 fn a_plain_php_class_in_a_sharp_namespace_leaves_the_standard_library_naming_php_s_class() {
@@ -7839,15 +7839,12 @@ fn a_plain_php_class_in_a_sharp_namespace_leaves_the_standard_library_naming_php
 
     let error = generation_file(&compiled_as_the_engine_finds_it(
         &Path::new(env!("CARGO_BIN_EXE_sharp")).with_file_name("library"),
-        "library/Sharp/Data/SaveChangesError.sharp",
+        "library/Sharp/Data/Database.sharp",
     ))
     .unwrap();
     let names = |name: &[u8]| error.windows(name.len()).any(|window| window == name);
-    assert!(names(b"Throwable"), "Sharp.Data.SaveChangesError names no Throwable");
-    assert!(
-        !names(b"Sharp\\Data\\Throwable"),
-        "Sharp.Data.SaveChangesError takes the package's Sharp\\Data\\Throwable"
-    );
+    assert!(names(b"Throwable"), "Sharp.Data.Database names no Throwable");
+    assert!(!names(b"Sharp\\Data\\Throwable"), "Sharp.Data.Database takes the package's Sharp\\Data\\Throwable");
 }
 
 /// A compiled file of the standard library names the release that compiled it, and every `mago` of another release

@@ -1,5 +1,5 @@
 --TEST--
-A struct with a backing type is one column named as the property: a key the database fills in, a relation's key, a condition in a lambda, a value executeUpdate writes, and nullable, on each database
+A struct with a backing type is one column named as the property: a key the database fills in, a relation's key, a condition in a lambda, a value an update writes, and nullable, on each database
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -57,38 +57,24 @@ $root = container_project('backed-column', [
             public late Domain domain { get; set; }
         }
         SHARP,
-    'app/Data/Sites.sharp' => <<<'SHARP'
-        namespace App.Data;
-
-        import Sharp.Data.Database;
-        import Sharp.Data.DbContext;
-        import Sharp.Data.DbSet;
-
-        public class Sites : DbContext
-        {
-            public Sites(Database database) : super(database) {}
-
-            public DbSet<Domain> domains => this.set<Domain>();
-            public DbSet<Page> pages => this.set<Page>();
-        }
-        SHARP,
     'app/Data/Queries.sharp' => <<<'SHARP'
         namespace App.Data;
 
+        import Sharp.Data.Database;
+
         public class Queries
         {
-            public Queries(private Sites data) {}
+            public Queries(private Database database) {}
 
             public async int add()
             {
-                const domain = new Domain();
-                domain.owner = new Email("a@x.com");
+                const made = new Domain();
+                made.owner = new Email("a@x.com");
+                const domain = await this.database.insert(made).returningOne();
                 const page = new Page();
                 page.title = "home";
                 page.domain = domain;
-                this.data.domains.add(domain);
-                this.data.pages.add(page);
-                await this.data.saveChanges();
+                await this.database.insert(page).execute();
 
                 return domain.id.value;
             }
@@ -96,8 +82,8 @@ $root = container_project('backed-column', [
             public async List<string> read(int id)
             {
                 const wanted = new Id<Domain>(id);
-                const domain = await this.data.domains.filter(row => row.id == wanted).first();
-                const pages = await this.data.pages.filter(page => page.domainId == wanted).include(page => page.domain)
+                const domain = await this.database.from<Domain>().filter(row => row.id == wanted).first();
+                const pages = await this.database.from<Page>().filter(page => page.domainId == wanted).include(page => page.domain)
                     .toList();
 
                 return [
@@ -110,16 +96,18 @@ $root = container_project('backed-column', [
             {
                 const next = new Email(owner);
 
-                return await this.data.domains
+                return await this.database
+                    .update<Domain>()
+                    .set(domain => domain.owner, domain => next)
                     .filter(row => row.backup == null)
-                    .executeUpdate(row => row.set(domain => domain.owner, domain => next));
+                    .execute();
             }
 
             public async void change(int id)
             {
-                const domain = await this.data.domains.first();
+                const domain = await this.database.from<Domain>().first();
                 domain.backup = new Email("b@x.com");
-                await this.data.saveChanges();
+                await this.database.updateRow(domain).execute();
             }
         }
         SHARP,
@@ -141,7 +129,7 @@ foreach (query_connections() as $driver => $connect) {
     }
     BlockOn::run($database->execute("CREATE TABLE domains (id $key, owner $text NOT NULL, backup $text)"));
     BlockOn::run($database->execute("CREATE TABLE pages (id $key, title $text NOT NULL, domainId BIGINT NOT NULL)"));
-    $queries = fn () => new App\Data\Queries(new App\Data\Sites($database));
+    $queries = fn () => new App\Data\Queries($database);
     $id = BlockOn::run($queries()->add());
     $lines = ["added $id", ...BlockOn::run($queries()->read($id))];
     $lines[] = 'renamed ' . BlockOn::run($queries()->rename('c@x.com'));

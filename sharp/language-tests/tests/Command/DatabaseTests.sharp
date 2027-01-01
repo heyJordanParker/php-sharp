@@ -101,22 +101,24 @@ public class User
     public late int id { get; private set; }
 
     [InverseProperty(nameof(Post.author))]
-    public late List<Post> posts { get; private set; }
+    public late List<Post> posts { get; }
 }
 `;
         const seed =
             `namespace App.Seeding;
 
-import App.Data.AppData;
+import App.Data.Post;
+import App.Data.User;
+import Sharp.Data.Database;
 
 public class Seed
 {
-    public Seed(private AppData data) { }
+    public Seed(private Database database) { }
 
     public async string describe()
     {
-        const users = await this.data.users.include(user => user.posts).toList();
-        const posts = await this.data.posts.include(post => post.author).toList();
+        const users = await this.database.from<User>().include(user => user.posts).toList();
+        const posts = await this.database.from<Post>().include(post => post.author).toList();
 
         return users.map(user => \`\${user.id} \${user.email} \${user.createdAt} \${user.note ?? ""}\`).join(",")
             + posts.map(post => \`\${post.id} \${post.title} \${post.authorId} \${post.author.id}\`).join(",");
@@ -127,7 +129,6 @@ public class Seed
             await this.projects.create("migrations-model", [
                 "app/Module.sharp": `namespace App;
 
-import App.Data.AppData;
 import App.Seeding.Seed;
 import Sharp.Data.Database;
 import Sharp.Data.SystemSqliteDatabase;
@@ -135,7 +136,6 @@ import Sharp.Data.SystemSqliteDatabase;
 module
 {
     singleton Database = new SystemSqliteDatabase("app.sqlite");
-    scoped AppData = AppData;
     scoped Seed = Seed;
 }
 `,
@@ -165,20 +165,6 @@ public class Post
 
     [ForeignKey(nameof(Post.authorId))]
     public required late User author { get; set; }
-}
-`,
-                "app/Data/AppData.sharp": `namespace App.Data;
-
-import Sharp.Data.Database;
-import Sharp.Data.DbContext;
-import Sharp.Data.DbSet;
-
-public class AppData : DbContext
-{
-    public AppData(Database database) : super(database) { }
-
-    public DbSet<User> users => this.set<User>();
-    public DbSet<Post> posts => this.set<Post>();
 }
 `,
                 "app/Seeding/Seed.sharp": seed,
@@ -223,7 +209,6 @@ public class Commands
         // The module binds the migrations, which the compiler finds in app/Migrations/ now.
         await project.write("app/Module.sharp", `namespace App;
 
-import App.Data.AppData;
 import App.Seeding.Seed;
 import Sharp.Data.Database;
 import Sharp.Data.Migration;
@@ -234,7 +219,6 @@ import Sharp.IO.Console;
 module
 {
     singleton Database = new SystemSqliteDatabase("app.sqlite");
-    scoped AppData = AppData;
     scoped Seed = Seed;
     transient Migrations(Database database, Console console, List<Migration> all) =
         new Migrations(database, console, all);
@@ -442,7 +426,6 @@ public class M20261222130134_AddTables : Migration
             await this.projects.create("database-first", [
                 "app/Module.sharp": `namespace App;
 
-import App.Data.AppData;
 import Sharp.Data.Database;
 import Sharp.Data.Migrations;
 import Sharp.Data.SystemSqliteDatabase;
@@ -450,24 +433,24 @@ import Sharp.Data.SystemSqliteDatabase;
 module
 {
     singleton Database = new SystemSqliteDatabase("app.sqlite");
-    scoped AppData = AppData;
     transient Migrations = Migrations;
 }
 `,
                 "app/Query.sharp": DatabaseTests.QUERY,
                 "app/Words.sharp": `namespace App;
 
-import App.Data.AppData;
+import App.Data.Word;
+import Sharp.Data.Database;
 import Sharp.IO.Console;
 import Sharp.System.ExitCode;
 
 public class Words
 {
-    public Words(private AppData data, private Console console) {}
+    public Words(private Database database, private Console console) {}
 
     public async ExitCode main()
     {
-        const words = await this.data.words.toList();
+        const words = await this.database.from<Word>().toList();
         this.console.writeLine(words.map(word => \`\${word.id} \${word.text}\`).join(","));
 
         return ExitCode.success;
@@ -488,19 +471,6 @@ public class Word
     public string text { get; set; } = "";
 }
 `,
-                "app/Data/AppData.sharp": `namespace App.Data;
-
-import Sharp.Data.Database;
-import Sharp.Data.DbContext;
-import Sharp.Data.DbSet;
-
-public class AppData : DbContext
-{
-    public AppData(Database database) : super(database) { }
-
-    public DbSet<Word> words => this.set<Word>();
-}
-`,
             ]);
 
         const added = await project.sharp(["migrations", "add", "First"]);
@@ -511,6 +481,85 @@ public class AppData : DbContext
         Expect.that(updated.exitCode == 0);
         const tables = "SELECT group_concat(name) FROM sqlite_master WHERE name = 'words'";
         Expect.that(await this.query(project, tables) == "words");
+        await project.remove();
+    }
+
+    [Test]
+    public async void aTableOnlyItsNamespaceUsesIsInternalAndStillGetsItsMigration()
+    {
+        const project =
+            await this.projects.create("database-internal", [
+                "app/Module.sharp": `namespace App;
+
+import App.Data.WordList;
+import Sharp.Data.Database;
+import Sharp.Data.Migrations;
+import Sharp.Data.SystemSqliteDatabase;
+
+module
+{
+    singleton Database = new SystemSqliteDatabase("app.sqlite");
+    transient Migrations = Migrations;
+    transient WordList = WordList;
+}
+`,
+                "app/Words.sharp": `namespace App;
+
+import App.Data.WordList;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Words
+{
+    public Words(private WordList words, private Console console) {}
+
+    public async ExitCode main()
+    {
+        this.console.writeLine(await this.words.describe());
+
+        return ExitCode.success;
+    }
+}
+`,
+                "app/Data/WordList.sharp": `namespace App.Data;
+
+import Sharp.Data.Database;
+
+public class WordList
+{
+    public WordList(private Database database) {}
+
+    public async string describe()
+    {
+        const words = await this.database.from<Word>().toList();
+
+        return words.map(word => \`\${word.id} \${word.text}\`).join(",");
+    }
+}
+`,
+                "app/Data/Word.sharp": `namespace App.Data;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("words")]
+internal class Word
+{
+    [Key]
+    internal late int id { get; private set; }
+
+    internal string text { get; set; } = "";
+}
+`,
+            ]);
+
+        const added = await project.sharp(["migrations", "add", "First"]);
+        Expect.that(added.exitCode == 0);
+        const updated = await project.sharp(["database", "update"]);
+
+        Expect.that(updated.exitCode == 0);
+        const again = await project.sharp(["migrations", "add", "Again"]);
+        Expect.that(again.output == "No changes: the model matches app/Migrations/ModelSnapshot.sharp.");
         await project.remove();
     }
 

@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/test_database.inc';
 
-// The entities and context the query lambda tests share: users with a nullable note, their posts, and orders with a
+// The entities the query lambda tests share: users with a nullable note, their posts, and orders with a
 // `Decimal`, and the tables each database holds for them.
 function query_files(string $queries): array
 {
@@ -34,10 +34,10 @@ function query_files(string $queries): array
                 public late int id { get; private set; }
 
                 [InverseProperty(nameof(Post.author))]
-                public late List<Post> posts { get; private set; }
+                public late List<Post> posts { get; }
 
                 [InverseProperty(nameof(Comment.author))]
-                public late List<Comment> comments { get; private set; }
+                public late List<Comment> comments { get; }
             }
             SHARP,
         'app/Data/Post.sharp' => <<<'SHARP'
@@ -110,21 +110,20 @@ function query_files(string $queries): array
                 public late int id { get; private set; }
             }
             SHARP,
-        'app/Data/AppData.sharp' => <<<'SHARP'
+        'app/Data/Rows.sharp' => <<<'SHARP'
             namespace App.Data;
 
             import Sharp.Data.Database;
-            import Sharp.Data.DbContext;
-            import Sharp.Data.DbSet;
 
-            public class AppData : DbContext
+            // Stores the rows a test starts with, each returned as the database holds it.
+            public class Rows
             {
-                public AppData(Database database) : super(database) { }
+                public Rows(private Database database) {}
 
-                public DbSet<User> users => this.set<User>();
-                public DbSet<Post> posts => this.set<Post>();
-                public DbSet<Comment> comments => this.set<Comment>();
-                public DbSet<Order> orders => this.set<Order>();
+                public async User user(User row) => await this.database.insert(row).returningOne();
+                public async Post post(Post row) => await this.database.insert(row).returningOne();
+                public async Comment comment(Comment row) => await this.database.insert(row).returningOne();
+                public async Order order(Order row) => await this.database.insert(row).returningOne();
             }
             SHARP,
         'app/Data/Queries.sharp' => $queries,
@@ -132,16 +131,16 @@ function query_files(string $queries): array
 }
 
 // The connections of the databases this run can reach: SQLite always, PostgreSQL and MySQL where the environment names one.
-function query_connections(): array
+function query_connections(?object $model = null, array $committing = []): array
 {
-    $connections = ['sqlite' => fn () => new Sharp\Data\SystemSqliteDatabase(':memory:')];
+    $connections = ['sqlite' => fn () => new Sharp\Data\SystemSqliteDatabase(':memory:', [], $committing, $model)];
     if (is_string($named = getenv('SHARP_TEST_POSTGRES'))) {
         [$connection, $user, $password] = test_database($named, 'postgres');
-        $connections['pgsql'] = fn () => new Sharp\Data\SystemPostgresDatabase($connection, $user, $password);
+        $connections['pgsql'] = fn () => new Sharp\Data\SystemPostgresDatabase($connection, $user, $password, transactionInterceptors: $committing, model: $model);
     }
     if (is_string($named = getenv('SHARP_TEST_MYSQL'))) {
         [$connection, $user, $password] = test_database($named, 'mysql');
-        $connections['mysql'] = fn () => new Sharp\Data\SystemMySqlDatabase($connection, $user, $password);
+        $connections['mysql'] = fn () => new Sharp\Data\SystemMySqlDatabase($connection, $user, $password, transactionInterceptors: $committing, model: $model);
     }
 
     return $connections;

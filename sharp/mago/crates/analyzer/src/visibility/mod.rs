@@ -189,6 +189,9 @@ pub(crate) fn report_private_self_member(
 
 /// Checks that the code of `scope` reaches `class`, or its `member`, by [`reaches_internal`], and reports at `span`
 /// when it does not. No `member` checks the class itself: its name in a PHP# import, or its `new` in plain PHP.
+///
+/// A program the compiler writes into `.sharp/` for one run, as `sharp migrations add` does, reaches every class of
+/// the app it names.
 pub(crate) fn check_internal_reach(
     context: &mut Context<'_, '_>,
     scope: &ScopeContext<'_>,
@@ -196,6 +199,10 @@ pub(crate) fn check_internal_reach(
     member: Option<Member>,
     span: Span,
 ) -> bool {
+    if context.source_file.name.starts_with(b".sharp/") {
+        return true;
+    }
+
     let held = match member {
         None => class.flags.is_internal_reach(),
         Some(member) => context.codebase.is_held_to_namespace(class.name, member),

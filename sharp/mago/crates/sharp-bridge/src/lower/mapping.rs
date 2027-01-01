@@ -15,9 +15,6 @@ use mago_names::ENTITY_KEY;
 use mago_names::ENTITY_PRIMARY_KEY;
 use mago_names::ENTITY_TABLE;
 use mago_span::Span;
-use mago_syntax::cst::ClassLikeMember;
-use mago_syntax::cst::MethodBody;
-use mago_syntax::cst::Sequence;
 use mago_word::word;
 
 use super::IS_ARRAY;
@@ -44,7 +41,6 @@ use super::ZEND_ACC_PUBLIC;
 use super::ZEND_ACC_STATIC;
 use super::ZEND_ARRAY_SYNTAX_SHORT;
 use super::ZEND_NAME_FQ;
-use super::php_method_name;
 use super::sharp_value;
 
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
@@ -92,12 +88,10 @@ impl<'lowering> Lowering<'lowering, '_> {
         self.list_value(line, &[tag, own, table, rows])
     }
 
-    /// The hidden static methods of an entity, the class being lowered with `members`, none for a class with no
-    /// `[Table]`. `public static function __sharpMapping(): array` gives `EntityModel.mappingOf` its table, columns,
-    /// relations and lists, the property no column holds, and whether a row alone gives a later save
-    /// what the row's object held. `public static function __sharpRow(array $row)` makes an object from the
+    /// The hidden static methods of an entity, the class being lowered, none for a class with no `[Table]`. `public static function __sharpMapping(): array` gives `EntityModel.mappingOf` its table, columns,
+    /// relations and lists, and the property no column holds. `public static function __sharpRow(array $row)` makes an object from the
     /// value of each column, by its place.
-    pub(super) fn entity_mapping(&mut self, span: Span, members: &Sequence<ClassLikeMember>) -> Vec<u32> {
+    pub(super) fn entity_mapping(&mut self, span: Span) -> Vec<u32> {
         let codebase = self.types.codebase();
         let Some(class) = codebase.get_class_like(word(self.class)) else {
             return Vec::new();
@@ -110,7 +104,6 @@ impl<'lowering> Lowering<'lowering, '_> {
         };
         let line = self.line(span);
         let mut stored = Vec::new();
-        let mut hooked = false;
 
         let mut columns = Vec::new();
         let mut references = Vec::new();
@@ -202,7 +195,6 @@ impl<'lowering> Lowering<'lowering, '_> {
             } else {
                 self.shared_fields(line, &bare, &column)
             };
-            hooked |= property.hooks.contains_key(&word("set"));
             stored.push((declaring, name.clone()));
             let declaring = self.class_name(line, declaring);
             let property = self.string(0, line, &name);
@@ -231,10 +223,9 @@ impl<'lowering> Lowering<'lowering, '_> {
         let columns = self.list_value(line, &columns);
         let references = self.list_value(line, &references);
         let lists = self.list_value(line, &lists);
-        let (row, takes_promoted) = self.row_function(span, class, members, &stored);
-        let lazy = self.boolean(line, takes_promoted && !hooked);
+        let row = self.row_function(span, class, &stored);
         let family = self.family(line, class, table_class);
-        let mapping = self.list_value(line, &[table, columns, references, lists, unstored, lazy, family]);
+        let mapping = self.list_value(line, &[table, columns, references, lists, unstored, family]);
         let statements = [self.node(SHARP_AST_RETURN, 0, line, &[mapping])];
         let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &[]);
         let body = self.node(SHARP_AST_STMT_LIST, 0, line, &statements);
@@ -253,24 +244,11 @@ impl<'lowering> Lowering<'lowering, '_> {
     }
 
     /// `__sharpRow` of the entity `class` with `members`, whose columns hold the properties `stored`, each with the
-    /// class that declares it, and whether it holds each column's value as it is: by a promoted constructor parameter
-    /// or by a property it writes, with no other code of the class running.
-    fn row_function(
-        &mut self,
-        span: Span,
-        class: &'lowering ClassLikeMetadata,
-        members: &Sequence<ClassLikeMember>,
-        stored: &[(&[u8], Vec<u8>)],
-    ) -> (u32, bool) {
+    /// class that declares it.
+    fn row_function(&mut self, span: Span, class: &'lowering ClassLikeMetadata, stored: &[(&[u8], Vec<u8>)]) -> u32 {
         let codebase = self.types.codebase();
         let line = self.line(span);
         let constructor = codebase.get_declaring_method(class.name, word("__construct"));
-        let mut as_stored = constructor.is_none()
-            || members.iter().any(|member| {
-                matches!(member, ClassLikeMember::Method(method) if php_method_name(method) == b"__construct"
-                    && matches!(&method.body, MethodBody::Concrete(block) if block.statements.is_empty()))
-            });
-
         let mut arguments = Vec::new();
         let mut constructed = Vec::new();
         let mut skipped = false;
@@ -286,8 +264,6 @@ impl<'lowering> Lowering<'lowering, '_> {
 
                 continue;
             };
-            let promoted = class.properties.get(&parameter.name.0);
-            as_stored &= promoted.is_some_and(|property| property.flags.is_promoted_property());
             constructed.push(place);
             let value = self.row_value(span, place);
             arguments.push(if skipped {
@@ -349,16 +325,14 @@ impl<'lowering> Lowering<'lowering, '_> {
         let parameter = self.node(SHARP_AST_PARAM, 0, line, &[hint, name, NULL, NULL, NULL, NULL]);
         let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &[parameter]);
         let body = self.node(SHARP_AST_STMT_LIST, 0, line, &statements);
-        let method = self.declaration(
+        self.declaration(
             SHARP_AST_METHOD,
             ZEND_ACC_PUBLIC | ZEND_ACC_STATIC,
             span,
             span,
             b"__sharpRow",
             &[parameters, NULL, body, NULL, NULL],
-        );
-
-        (method, as_stored)
+        )
     }
 
     /// `$row[$place]`.

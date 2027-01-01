@@ -45,10 +45,9 @@ $root = container_project('isolation', query_files(<<<'SHARP'
                 this.console.writeLine(await this.database.readTransaction(() => this.title()));
                 this.console.writeLine(await this.refused(() => this.database.execute("DELETE FROM posts")));
                 this.console.writeLine(await this.refused(() => this.database.transaction(() => this.title())));
-                const data = new Blog(this.database);
-                const post = await data.posts.sortedBy(row => row.id).first();
+                const post = await this.database.from<Post>().sortedBy(row => row.id).first();
                 post.title = "changed";
-                this.console.writeLine(await this.refused(() => data.saveChanges()));
+                this.console.writeLine(await this.refused(() => this.database.updateRow(post).execute()));
             });
             await this.database.transaction(() => this.database.execute("UPDATE posts SET title = 'written after'"));
             this.console.writeLine(await this.title());
@@ -78,23 +77,7 @@ $root = container_project('isolation', query_files(<<<'SHARP'
             }
         }
     }
-    SHARP) + [
-    'app/Data/Blog.sharp' => <<<'SHARP'
-        namespace App.Data;
-
-        import Sharp.Data.Database;
-        import Sharp.Data.DbContext;
-        import Sharp.Data.DbSet;
-
-        public class Blog : DbContext
-        {
-            public Blog(Database database) : super(database) {}
-
-            public DbSet<User> users => this.set<User>();
-            public DbSet<Post> posts => this.set<Post>();
-        }
-        SHARP,
-]);
+    SHARP));
 
 use Sharp\Testing\BlockOn;
 
@@ -136,5 +119,5 @@ first
 first
 Database.execute: a readTransaction is open, which only reads. Write after it returns.
 Database.transaction: a readTransaction is open, which only reads. Write after it returns.
-Database.transaction: a readTransaction is open, which only reads. Write after it returns.
+Database.update: a readTransaction is open, which only reads. Write after it returns.
 written after

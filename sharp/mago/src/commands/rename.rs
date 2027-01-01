@@ -12,8 +12,6 @@ use clap::Parser;
 
 use mago_allocator::LocalArena;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
-use mago_codex::ttype::atomic::TAtomic;
-use mago_codex::ttype::atomic::object::TObject;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileId;
@@ -500,19 +498,7 @@ fn stored_name(server: &Server, declaration: &Declaration, owner: &str, short: &
     if metadata.flags.is_struct() && !property.has_attribute(codebase, word("Sharp\\Key")) {
         return Some(format!("`{short}` is also a key of the JSON of `{owner}`. Add `[Key(\"{short}\")]` to keep it."));
     }
-    let set = word("Sharp\\Data\\DbSet");
-    let is_entity = codebase.class_likes.values().flat_map(|context| context.properties.values()).any(|table| {
-        table.type_metadata.as_ref().is_some_and(|declared| {
-            declared.type_union.types.iter().any(|atomic| {
-                matches!(atomic, TAtomic::Object(TObject::Named(named))
-                if codebase.class_key(named.name) == codebase.class_key(set)
-                    && named.get_type_parameters().into_iter().flatten().flat_map(|entity| entity.types.iter()).any(
-                        |entity| matches!(entity, TAtomic::Object(TObject::Named(entity))
-                            if codebase.class_key(entity.name) == class),
-                    ))
-            })
-        })
-    });
+    let is_entity = codebase.table_class(metadata).is_some();
 
     (is_entity && !property.has_attribute(codebase, word("Sharp\\Data\\Column")))
         .then(|| format!("`{short}` is also a column of `{owner}`. Add `[Column(\"{short}\")]` to keep it."))
