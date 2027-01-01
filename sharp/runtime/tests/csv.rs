@@ -1,4 +1,11 @@
-use sharp_runtime::csv::str_getcsv;
+use sharp_runtime::csv;
+
+fn str_getcsv(text: &[u8], delimiter: u8, enclosure: u8, escape: Option<u8>) -> Vec<Option<Vec<u8>>> {
+    let mut fields = Vec::new();
+    csv::str_getcsv(text, delimiter, enclosure, escape, &mut |field| fields.push(field.map(<[u8]>::to_vec)));
+
+    fields
+}
 
 /// Each field, joined by `|`, a `null` field as `null`.
 fn fields(record: &str) -> String {

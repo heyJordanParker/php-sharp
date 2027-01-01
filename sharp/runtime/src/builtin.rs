@@ -1606,9 +1606,12 @@ mod text {
         let first = |text: &[u8]| text.first().copied();
         let delimiter = first(&delimiter).unwrap_or(b',');
         let enclosure = first(&enclosure).unwrap_or(b'"');
-        let fields = csv::str_getcsv(&text, delimiter, enclosure, first(&escape));
+        let mut fields = Vec::new();
+        csv::str_getcsv(&text, delimiter, enclosure, first(&escape), &mut |field| {
+            fields.push(Text::of(field.unwrap_or_default()));
+        });
 
-        List::new(fields.into_iter().map(|field| Text::new(field.unwrap_or_default())).collect())
+        List::new(fields)
     }
 
     #[cfg(test)]

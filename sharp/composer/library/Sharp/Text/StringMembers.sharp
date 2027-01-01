@@ -13,6 +13,37 @@ public static class StringMembers
             ? found == 1
             : throw new ArgumentException(`\`${member}\` reads UTF-8 text, and the text is not.`);
 
+    private static bool isCsvRecord(string text)
+    {
+        let at = global.strcspn(text, "\",", 0);
+        let opens = at == 0;
+        while (at < global.strlen(text)) {
+            let quotes = global.strspn(text, "\"", at);
+            if (quotes > 0 && !opens) {
+                return false;
+            }
+            at += quotes;
+            // A quote inside of a quoted field is written twice, so the field ends where their number is even.
+            while (quotes % 2 != 0) {
+                if (global.strpos(text, "\"", at) is not int next) {
+                    return false;
+                }
+                const more = global.strspn(text, "\"", next);
+                quotes += more;
+                at = next + more;
+            }
+            const commas = global.strspn(text, ",", at);
+            if (commas == 0) {
+                return at == global.strlen(text);
+            }
+            at += commas;
+            const plain = global.strcspn(text, "\",", at);
+            at += plain;
+            opens = plain == 0;
+        }
+        return true;
+    }
+
     extension(string text)
     {
         public string slug() => StringMembers.slugOf(text);
@@ -190,7 +221,7 @@ public static class StringMembers
         public Bytes toBytes() => Bytes.held(text);
 
         public Result<List<string>, ParseError> parseCsv() =>
-            global.preg_match("/\\A(?:\"(?:[^\"]|\"\")*\"|[^\",]*)(?:,(?:\"(?:[^\"]|\"\")*\"|[^\",]*))*\\z/", text) == 1
+            StringMembers.isCsvRecord(text)
                 ? Result.Ok(global.str_getcsv(text, ",", "\"", "") as List<string> ?? [""])
                 : Result.Err(new ParseError([
                     "": `\`string.parseCsv\` reads one CSV record, such as "a,\\"b, c\\"", and "${text}" is not one.`,

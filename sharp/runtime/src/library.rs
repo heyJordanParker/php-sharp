@@ -2410,14 +2410,20 @@ fn dialect(arguments: &[Mixed], place: usize, function: &str) -> Result<(u8, u8,
     Ok((separator, enclosure, escape))
 }
 
-fn listed(fields: Vec<Option<Vec<u8>>>) -> Mixed {
-    Mixed::Array(Array::list(fields.into_iter().map(|field| field.map_or(Mixed::Null, written))))
+/// The fields that `read` gives, as a list.
+fn listed(read: impl FnOnce(&mut dyn FnMut(Option<&[u8]>))) -> Mixed {
+    let mut fields = Vec::new();
+    read(&mut |field| fields.push(field.map_or(Mixed::Null, |field| written(field.to_vec()))));
+
+    Mixed::Array(Array::list(fields))
 }
 
 fn str_getcsv(arguments: &[Mixed]) -> Given {
     let (separator, enclosure, escape) = dialect(arguments, 1, "str_getcsv")?;
 
-    Ok(listed(csv::str_getcsv(&bytes(at(arguments, 0)), separator, enclosure, escape)))
+    let text = bytes(at(arguments, 0));
+
+    Ok(listed(|mut field| csv::str_getcsv(&text, separator, enclosure, escape, &mut field)))
 }
 
 fn fputcsv(arguments: &[Mixed]) -> Given {
@@ -2447,10 +2453,12 @@ fn fgetcsv(arguments: &[Mixed]) -> Given {
     let fields = streamed(arguments, "fgetcsv", |open| {
         let first = open.line(most)?;
 
-        Some(csv::record(first, separator, enclosure, escape, &mut || open.fgets()))
+        Some(listed(|mut field| {
+            csv::record(first.into(), separator, enclosure, escape, &mut || open.fgets(), &mut field);
+        }))
     })?;
 
-    Ok(fields.map_or(Mixed::Bool(false), listed))
+    Ok(fields.unwrap_or(Mixed::Bool(false)))
 }
 
 /// PHP's number of the object, which an object of a compiled class doesn't have yet.

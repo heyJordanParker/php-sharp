@@ -268,7 +268,8 @@ fn answer(name: &str, inputs: &mut Inputs, out: &mut Vec<u8>) {
             text(out, trim(&subject, characters.as_deref(), None, &mut quiet));
         }
         "str_getcsv" => {
-            let fields = csv::str_getcsv(&subject, b',', b'"', None);
+            let mut fields = Vec::new();
+            csv::str_getcsv(&subject, b',', b'"', None, &mut |field| fields.push(field.map(<[u8]>::to_vec)));
             out.extend_from_slice(format!("a{}:", fields.len()).as_bytes());
             for field in fields {
                 match field {

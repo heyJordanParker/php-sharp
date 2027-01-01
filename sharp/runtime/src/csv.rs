@@ -1,26 +1,35 @@
 //! ext/standard's CSV: `file.c`'s `php_fgetcsv` and `php_fputcsv`.
 
-use memchr::memchr;
+use std::borrow::Cow;
 
-/// PHP's `str_getcsv`: the fields of one record, `escape` being `None` for PHP's `""`. An empty record is one field
-/// that is `None`, as PHP answers `[null]`.
-#[must_use]
-pub fn str_getcsv(text: &[u8], delimiter: u8, enclosure: u8, escape: Option<u8>) -> Vec<Option<Vec<u8>>> {
-    record(text.to_vec(), delimiter, enclosure, escape, &mut || None)
+use memchr::memchr;
+use memchr::memchr2;
+
+/// PHP's `str_getcsv`: gives `field` each field of one record, `escape` being `None` for PHP's `""`. An empty record is
+/// one field that is `None`, as PHP answers `[null]`.
+pub fn str_getcsv(
+    text: &[u8],
+    delimiter: u8,
+    enclosure: u8,
+    escape: Option<u8>,
+    field: &mut impl FnMut(Option<&[u8]>),
+) {
+    record(Cow::Borrowed(text), delimiter, enclosure, escape, &mut || None, field);
 }
 
 /// PHP's `fgetcsv` of the line a stream gave, as [`str_getcsv`], where `more` gives the stream's next line to a field
 /// whose enclosure is still open.
 pub fn record(
-    mut text: Vec<u8>,
+    mut text: Cow<'_, [u8]>,
     delimiter: u8,
     enclosure: u8,
     escape: Option<u8>,
     more: &mut dyn FnMut() -> Option<Vec<u8>>,
-) -> Vec<Option<Vec<u8>>> {
+    field: &mut impl FnMut(Option<&[u8]>),
+) {
     let mut limit = text.len() - line_end(&text);
-    let mut fields = Vec::new();
     let mut at = 0;
+    let mut first = true;
     loop {
         if at < limit {
             let skipped = text[at..].iter().take_while(|&&byte| byte != delimiter && space(byte)).count();
@@ -28,20 +37,20 @@ pub fn record(
                 at += skipped;
             }
         }
-        if fields.is_empty() && at == limit {
-            return vec![None];
+        if first && at == limit {
+            return field(None);
         }
-        let field = if at < limit && text[at] == enclosure {
-            enclosed(&mut text, &mut at, &mut limit, [delimiter, enclosure], escape, more)
+        first = false;
+        if at < limit && text[at] == enclosure {
+            enclosed(&mut text, &mut at, &mut limit, [delimiter, enclosure], escape, more, field);
         } else {
             let end = memchr(delimiter, &text[at..limit]).map_or(limit, |found| at + found);
-            let field = &text[at..end];
+            let bytes = &text[at..end];
+            field(Some(&bytes[..bytes.len() - line_end(bytes)]));
             at = end;
-            field[..field.len() - line_end(field)].to_vec()
-        };
-        fields.push(Some(field));
+        }
         if at >= limit {
-            return fields;
+            return;
         }
         // The delimiter.
         at += 1;
@@ -109,26 +118,32 @@ fn character_length(text: &[u8]) -> Option<usize> {
     (continued && !surrogate && tail.first().is_some_and(|&second| second >= least)).then_some(length)
 }
 
-/// The field that opens with an enclosure at `at`, leaving `at` on the delimiter after it, or at `limit`.
+/// Gives `field` the one that opens with an enclosure at `at`, leaving `at` on the delimiter after it, or at `limit`.
 fn enclosed(
-    text: &mut Vec<u8>,
+    text: &mut Cow<'_, [u8]>,
     at: &mut usize,
     limit: &mut usize,
     [delimiter, enclosure]: [u8; 2],
     escape: Option<u8>,
     more: &mut dyn FnMut() -> Option<Vec<u8>>,
-) -> Vec<u8> {
-    let mut field = Vec::new();
+    field: &mut impl FnMut(Option<&[u8]>),
+) {
+    // What the field has before `from`, which most have nothing of.
+    let mut before = Vec::new();
     let mut from = *at + 1;
     let mut here = from;
     let mut escaped = false;
     loop {
+        if !escaped && here < *limit {
+            let ends = memchr2(enclosure, escape.unwrap_or(enclosure), &text[here..*limit]);
+            here = ends.map_or(*limit, |found| here + found);
+        }
         if here >= *limit {
-            field.extend_from_slice(&text[from..here]);
+            before.extend_from_slice(&text[from..here]);
             // An enclosure left open holds the line's end too, and the lines after it.
-            field.extend_from_slice(&text[*limit..]);
+            before.extend_from_slice(&text[*limit..]);
             if let Some(next) = more() {
-                *text = next;
+                *text = Cow::Owned(next);
                 *limit = text.len() - line_end(text);
                 (from, here, escaped) = (0, 0, false);
                 continue;
@@ -142,11 +157,21 @@ fn enclosed(
             escaped = false;
         } else if byte == enclosure {
             if here < *limit && text[here] == enclosure {
-                field.extend_from_slice(&text[from..here]);
+                before.extend_from_slice(&text[from..here]);
                 here += 1;
                 from = here;
             } else {
-                field.extend_from_slice(&text[from..here - 1]);
+                if here >= *limit || text[here] == delimiter {
+                    *at = here;
+                    return match &*before {
+                        [] => field(Some(&text[from..here - 1])),
+                        _ => {
+                            before.extend_from_slice(&text[from..here - 1]);
+                            field(Some(&before));
+                        }
+                    };
+                }
+                before.extend_from_slice(&text[from..here - 1]);
                 from = here;
                 break;
             }
@@ -156,10 +181,9 @@ fn enclosed(
     }
     let end =
         if here >= *limit { here } else { memchr(delimiter, &text[here..*limit]).map_or(*limit, |found| here + found) };
-    field.extend_from_slice(&text[from..end]);
+    before.extend_from_slice(&text[from..end]);
     *at = end;
-
-    field
+    field(Some(&before));
 }
 
 /// PHP's `fputcsv` line: each field, enclosed where it holds what would split it, and `end` after the last.
