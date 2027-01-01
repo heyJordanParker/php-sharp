@@ -7031,6 +7031,16 @@ public class Commands
     private static string rows(List<List<int>> rows, int at) =>
         rows.filter((row) => row[at] > 2).map((row) => `${row[0]}`).join("-");
 
+    private static string cut(List<int> values, int size)
+    {
+        const rises = values.windowed(size).filter((run) => run[run.count() - 1] > run[0]).count();
+        const any = values.chunked(size).any((run) => run.count() < size);
+        const sum = values.chunked(size).filter((run) => run.count() == size).sumOf((run) => run[0]);
+        const kept = values.windowed(size).filter((run) => run[0] % 2 == 1);
+
+        return `${rises} ${any} ${sum} ${values.chunked(size).count()} ${kept.map((run) => run.map((one) => `${one}`).join("+")).join(" ")}`;
+    }
+
     private string tried(Function<string()> runs)
     {
         try {
@@ -7070,6 +7080,9 @@ public class Commands
         for (const at of [0, 1, 2]) {
             this.console.writeLine(this.tried(() => Commands.rows(rows, at)));
         }
+        for (const size of [0, 1, 2, 3, 5, 6]) {
+            this.console.writeLine(this.tried(() => Commands.cut(values, size)));
+        }
 
         return ExitCode.success;
     }
@@ -7097,6 +7110,12 @@ Division by zero
 4-6
 4-6
 Undefined array key 2
+`windowed` takes a size of 1 or more, and it is smaller.
+0 false 55 5 7 29 3
+3 true 16 3 7+12 29+3
+2 true 4 2 7+12+29
+0 false 4 1 
+0 true 0 1 
 OUTPUT
 echo "The native program's chains of list methods ran as expected."
 }

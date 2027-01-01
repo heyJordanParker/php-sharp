@@ -341,7 +341,7 @@ const CHANGES: [&str; 6] = [
     "sharp_list_fit_",
 ];
 /// Those that give the next part of the list that is their first operand, and change the place they read it from.
-const PARTS: [&str; 2] = ["sharp_list_next_chunk_", "sharp_list_next_window_"];
+pub(super) const PARTS: [&str; 2] = ["sharp_list_next_chunk_", "sharp_list_next_window_"];
 
 pub(super) fn is_of(symbol: &str, starts: &[&str]) -> bool {
     starts.iter().any(|start| symbol.starts_with(start))

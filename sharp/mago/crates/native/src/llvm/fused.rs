@@ -23,6 +23,7 @@ use super::flattened::is_set;
 use super::flattened::unset;
 use super::joined::is_join;
 use super::lanes::literal;
+use super::spans::PARTS;
 use crate::mir::Binary;
 use crate::mir::Catch;
 use crate::mir::Element;
@@ -61,10 +62,19 @@ pub(super) fn with_fused(mut program: Program) -> Program {
     };
     fused.find_safe(&program.functions);
     fused.makers = program.functions.iter().map(|function| fused.maker(function)).collect();
+    for at in 0..program.functions.len() {
+        if let Some(cuts) = cutting(&program.functions[at], &program.functions) {
+            let found = fused.maker(&cuts);
+            fused.makers[at] = found.map(|found| Maker { of: Some(program.functions.len()), ..found });
+            fused.makers.push(None);
+            fused.safe.push(None);
+            program.functions.push(cuts);
+        }
+    }
     if fused.makers.iter().all(Option::is_none) {
         return program;
     }
-    for at in 0..program.functions.len() {
+    for at in 0..fused.written.len() - 1 {
         let mut body = std::mem::take(&mut program.functions[at].body);
         walk::statements(&mut body, &mut Calls { fused: &mut fused, functions: &mut program.functions });
         let mut function = program.functions[at].clone();
@@ -91,7 +101,7 @@ struct Maker {
     sees_changes: bool,
     /// Whether a turn can throw.
     throws: bool,
-    /// The function whose loop it is, where this one only runs that first.
+    /// The function whose loop it is, where that is another one.
     of: Option<usize>,
 }
 
@@ -277,17 +287,29 @@ impl Fused {
         let Statement::Loop { condition, body, step, test_first: true } = ends else {
             return None;
         };
-        let index = advanced(step)?;
-        let mut reads = Vec::new();
-        if !bounds(condition, index, &mut reads) || reads.iter().any(|read| read.0 >= function.parameters) {
+        let (index, reads, pairs, body) = if let Some((place, list, turn)) = cut(condition, body, step) {
+            (place, vec![list], Vec::new(), turn)
+        } else {
+            let index = advanced(step)?;
+            let mut reads = Vec::new();
+            if !bounds(condition, index, &mut reads) {
+                return None;
+            }
+            let pairs = reads.iter().map(|read| (*read, index)).collect();
+
+            (index, reads, pairs, body.as_slice())
+        };
+        if reads.iter().any(|read| read.0 >= function.parameters) {
             return None;
         }
-        let pairs: Vec<_> = reads.iter().map(|read| (*read, index)).collect();
+        let cuts = pairs.is_empty();
         let (mut begins, mut made) = (false, false);
         for statement in statements {
             match statement {
                 Statement::Set(local, value) if local == list => made = is_new(value),
                 Statement::Set(local, Expression::Int(0)) if *local == index => begins = true,
+                Statement::Set(local, _) if *local == index && cuts => begins = true,
+                Statement::If { then, .. } if cuts && matches!(then.as_slice(), [Statement::Throw(_)]) => {}
                 Statement::Set(local, value)
                     if local.0 >= function.parameters && self.works_out(value, &[], throws) => {}
                 _ => return None,
@@ -339,6 +361,9 @@ impl Fused {
         }
         match adds {
             Statement::Append(Place::Local(into), value) if *into == list => {
+                if matches!(without_site(value), Expression::Mutate(..)) {
+                    return before.is_empty().then_some(Gives::Each);
+                }
                 let is_safe = match literal(value) {
                     Some((_, parts)) => parts.iter().all(|(_, part)| self.works_out(part, reads, throws)),
                     None => self.works_out(value, reads, throws),
@@ -586,10 +611,22 @@ impl Fused {
         };
         // A value nothing reads is not worked out, as no code can tell.
         let is_read = names.get(&each) != Some(&1);
-        let held = |value| {
-            let is_told = is_read || maker.throws && !self.works_out(&value, &[], false);
+        let held = |mut value| {
+            if !is_read {
+                // A run is cut in each turn, which moves the place on.
+                let changes = maker.throws || matches!(without_site(&value), Expression::Mutate(..));
 
-            is_told.then_some(Statement::Set(each, value))
+                return (changes && !self.works_out(&value, &[], false)).then_some(Statement::Evaluate(value));
+            }
+            // The run of the turn before, where its memory can go to this one.
+            if let Expression::Mutate(symbol, _, given, _) = &mut value
+                && PARTS.iter().any(|part| symbol.starts_with(part))
+                && let Some(last) = given.last_mut()
+            {
+                *last = Expression::Local(each);
+            }
+
+            Some(Statement::Set(each, value))
         };
         let mut before = Vec::new();
         let mut joined = None;
@@ -600,6 +637,7 @@ impl Fused {
                     joined = Some(Statement::Loop { condition, body, step, test_first });
                 }
                 Statement::Set(local, value) if local != result => before.push(Statement::Set(local, value)),
+                throws @ Statement::If { .. } => before.push(throws),
                 _ => {}
             }
         }
@@ -638,6 +676,148 @@ impl Fused {
 
         true
     }
+}
+
+/// The place, the list and the rest of the turn of a loop that cuts a run of the list in each turn.
+fn cut<'body>(
+    condition: &Expression,
+    body: &'body [Statement],
+    step: &[Statement],
+) -> Option<(Local, Local, &'body [Statement])> {
+    let Expression::Binary(Binary::GreaterOrEqual, Type::Int, place, end) = without_site(condition) else {
+        return None;
+    };
+    let (Expression::Local(place), Expression::Int(0), []) = (without_site(place), without_site(end), step) else {
+        return None;
+    };
+    let (first, rest) = body.split_first()?;
+    let (cuts, rest) = match first {
+        Statement::Append(_, value) => (value, body),
+        Statement::Set(_, value) => (value, rest),
+        _ => return None,
+    };
+    let Expression::Mutate(symbol, at, given, _) = without_site(cuts) else {
+        return None;
+    };
+    let Some(Expression::Local(list)) = given.first().map(without_site) else {
+        return None;
+    };
+    let cuts = PARTS.iter().any(|part| symbol.starts_with(part)) && **at == Place::Local(*place);
+
+    cuts.then_some((*place, *list, rest))
+}
+
+/// The function that gives the runs `function` does, one after another in a loop, where that cuts a list into them.
+fn cutting(function: &Function, functions: &[Function]) -> Option<Function> {
+    let ([Type::List(element), Type::Int], Some(runs)) = (&function.locals[..function.parameters], function.returns)
+    else {
+        return None;
+    };
+    let statements: Vec<_> =
+        function.body.iter().filter(|statement| !matches!(statement, Statement::Line(_))).collect();
+    let (throws, least, symbol) = match statements.as_slice() {
+        [Statement::Return(Some(value))] => {
+            let Expression::Conditional(is_less, throws, cuts) = without_site(value) else {
+                return None;
+            };
+            let Expression::Runtime(symbol, _, given) = without_site(cuts) else {
+                return None;
+            };
+            let Expression::Throw(exception, _) = without_site(throws) else {
+                return None;
+            };
+            let chunks =
+                symbol.starts_with("sharp_list_chunk_") && is_below_one(is_less) && *given == [read(0), read(1)];
+            let throws = Statement::If {
+                condition: is_less.as_ref().clone(),
+                then: vec![Statement::Throw(exception.as_ref().clone())],
+                otherwise: Vec::new(),
+            };
+            let next = match element {
+                Element::Word => "sharp_list_next_chunk_words",
+                Element::Byte => "sharp_list_next_chunk_bytes",
+                Element::Counted => "sharp_list_next_chunk_references",
+                _ => return None,
+            };
+            if !chunks {
+                return None;
+            }
+
+            (throws, Expression::Int(1), next)
+        }
+        [
+            throws @ Statement::If { condition: is_less, then, otherwise },
+            Statement::Set(made, value),
+            Statement::Set(at, Expression::Int(0)),
+            Statement::Loop { condition, body, step, test_first: true },
+            Statement::Return(Some(Expression::Local(given))),
+        ] => {
+            let end = Expression::Binary(Binary::Add, Type::Int, Box::new(Expression::Local(*at)), Box::new(read(1)));
+            let is_end = |value: &Expression| *without_site(value) == end;
+            let ends = matches!(without_site(condition), Expression::Binary(Binary::LessOrEqual, Type::Int, one, two)
+                if is_end(one) && *without_site(two) == Expression::Count(Box::new(read(0))));
+            let turn: Vec<_> = body.iter().filter(|statement| !matches!(statement, Statement::Line(_))).collect();
+            let [Statement::Append(Place::Local(into), slice)] = turn.as_slice() else {
+                return None;
+            };
+            let Expression::Call(called, parts) = without_site(slice) else {
+                return None;
+            };
+            let slices = matches!(functions[called.0].body.last(), Some(Statement::Return(Some(value)))
+                if matches!(without_site(value), Expression::Runtime(symbol, ..) if symbol.starts_with("sharp_list_slice_")));
+            let of = matches!(parts.as_slice(), [list, from, Expression::Some(to)]
+                if *without_site(list) == read(0) && *without_site(from) == Expression::Local(*at) && is_end(to));
+            let next_start = advanced(step);
+            let is_list = is_new(value) && made == given && made == into && next_start == Some(*at);
+            let is_checked = is_below_one(is_less) && matches!(then.as_slice(), [Statement::Throw(_)]);
+            let next = match element {
+                Element::Word => "sharp_list_next_window_words",
+                Element::Byte => "sharp_list_next_window_bytes",
+                Element::Counted => "sharp_list_next_window_references",
+                _ => return None,
+            };
+            if !(ends && slices && of && is_list && is_checked && otherwise.is_empty()) {
+                return None;
+            }
+
+            ((*throws).clone(), read(1), next)
+        }
+        _ => return None,
+    };
+    let (made, place) = (Local(2), Local(3));
+    let count = Box::new(Expression::Count(Box::new(read(0))));
+    let is_short = Box::new(Expression::Binary(Binary::Less, Type::Int, count, Box::new(least)));
+    let begin = Expression::Conditional(is_short, Box::new(Expression::Int(-1)), Box::new(Expression::Int(0)));
+    let given = vec![read(0), read(1), Expression::Null(Type::List(*element))];
+    let run = Expression::Mutate(symbol, Box::new(Place::Local(place)), given, Some(Type::List(*element)));
+    let at = Box::new(Expression::Local(place));
+
+    Some(Function {
+        name: function.name.clone(),
+        parameters: 2,
+        locals: vec![Type::List(*element), Type::Int, runs, Type::Int],
+        returns: Some(runs),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            throws,
+            Statement::Set(made, Expression::List(Element::Counted, Vec::new())),
+            Statement::Set(place, begin),
+            Statement::Loop {
+                condition: Expression::Binary(Binary::GreaterOrEqual, Type::Int, at, Box::new(Expression::Int(0))),
+                body: vec![Statement::Append(Place::Local(made), run)],
+                step: Vec::new(),
+                test_first: true,
+            },
+            Statement::Return(Some(Expression::Local(made))),
+        ],
+    })
+}
+
+/// Whether the expression asks if the second parameter is below 1.
+fn is_below_one(value: &Expression) -> bool {
+    matches!(without_site(value), Expression::Binary(Binary::Less, Type::Int, size, one)
+        if *without_site(size) == read(1) && *without_site(one) == Expression::Int(1))
 }
 
 /// The function that runs `made`, whose number is `id`, and where that throws, the two it is written from: the one that
