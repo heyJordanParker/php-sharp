@@ -92,6 +92,7 @@ use mago_orchestrator::Autoloader;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::OrchestratorError;
 use mago_orchestrator::service::incremental_analysis::Scans;
+use mago_orchestrator::service::incremental_analysis::StoredAnalysis;
 use mago_orchestrator::service::incremental_analysis::codex::CodexError;
 use mago_orchestrator::service::incremental_analysis::codex::LIBRARY_CODEX;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
@@ -2931,9 +2932,26 @@ fn settings_hash(configuration: &Configuration) -> [u8; 16] {
     unit::source_hash(format!("{settings:?}").as_bytes())
 }
 
+/// The project a compile loads.
+struct LoadedProject {
+    database: Database<'static>,
+    /// The files under `includes`, which the compile reports nothing in.
+    included: HashSet<FileId>,
+    /// The files as they were loaded, for a run that loads them again.
+    loaded_files: Option<Database<'static>>,
+    /// The library, its codex and its classes, or the outcome of a project the compile refuses.
+    library: Result<LoadedLibrary, Box<Outcome>>,
+}
+
+/// The standard library, its codex, and each of its classes with the name the project gives its source.
+type LoadedLibrary = (unit::Library, Option<Arc<LibraryCodex>>, Vec<(Word, Vec<u8>)>);
+
 /// What a compile's published generation holds, which its outcome and its record name.
 struct Published {
-    plain_classes: Vec<(Word, Vec<u8>)>,
+    /// The bytes of [`CLASSES`].
+    class_map: Vec<u8>,
+    /// The sources of the compile in the `.sharp` folder.
+    generated: Vec<PathBuf>,
     stamped: Vec<Stamp>,
     accepted: usize,
     refused: IssueCollection,
@@ -3114,42 +3132,86 @@ fn compiled_unless_overtaken(
     // A record the compile can't delete is in a folder it then fails to write its compiled files to.
     let _ = std::fs::remove_file(&record_path);
     // A project with no PHP# file gets no `.sharp` folder to keep a record in.
-    // Its marker is made before a source is read, and its inputs are stamped while they are, with what the analysis
-    // takes of no file.
+    // Its marker is made before a source is read, and its inputs are stamped while they are.
     let marker =
         sources.keys().any(|name| is_project_sharp_name(name)).then(|| Record::mark(&compiled_folder)).flatten();
-    let ((mut record, settings), (database, prelude)) = rayon::join(
-        || {
-            rayon::join(
-                || {
-                    let listed = listing.folders().clone();
-                    Record::start_at(marker?, configuration, &root, &sources, listed, autoloader.as_deref(), &stamps)
-                },
-                || server_settings(&orchestrator),
-            )
-        },
-        || rayon::join(|| orchestrator.load_listed(workspace, &listing), prelude_files),
-    );
-    let database = database?.into_static();
-    let loaded_files = (keeping == Keeping::Files).then(|| database.clone());
-    let (database, included) = with_packages(database, prelude);
-    stamps.load(database.files());
-    load.end();
-
-    let mut errors = Vec::new();
-    // Spec section 35: a file outside the project's shape refuses the compile here, before the analysis, as a library
-    // the compile can't read does.
+    let compiled_files_path = kept_folder.join(COMPILED_FILES);
     let host_entries = configuration
         .extension_hosts
         .values()
         .chain(hosts.iter().flat_map(|(hosts, ..)| hosts.extension_hosts.values()));
-    let outside = outside_the_shape(
-        &database,
-        &configuration.source.workspace,
-        &configuration.project,
-        configuration.is_sharp_toml_project,
-        host_entries,
+    // Spec section 35: a file outside the project's shape refuses the compile here, before the analysis, as a library the
+    // compile can't read does.
+    let load_project = || -> Result<LoadedProject, Error> {
+        let (database, prelude) = rayon::join(|| orchestrator.load_listed(workspace, &listing), prelude_files);
+        let database = database?.into_static();
+        let loaded_files = (keeping == Keeping::Files).then(|| database.clone());
+        let (database, included) = with_packages(database, prelude);
+        let outside = outside_the_shape(
+            &database,
+            &configuration.source.workspace,
+            &configuration.project,
+            configuration.is_sharp_toml_project,
+            host_entries,
+        );
+        let library = match outside {
+            Some(outcome) => Err(Box::new(outcome)),
+            None => standard_library(&root, &database)
+                .and_then(|library| {
+                    let codex = library_codex(&root, &database)?;
+                    let classes = library_classes(&root, &database, codex.as_deref());
+
+                    Ok((library, codex, classes))
+                })
+                .map_err(|refusal| {
+                    Box::new(Outcome { summary: refusal, failed: true, refused: true, ..Outcome::default() })
+                }),
+        };
+
+        Ok(LoadedProject { database, included, loaded_files, library })
+    };
+    // What the last compile left is read while the project loads, and so is what the analysis takes of no file.
+    let ((last_analysis, last_compiled), ((mut record, settings), project)) = rayon::join(
+        || {
+            rayon::join(
+                || {
+                    let (tree, key) = analysis.as_ref()?;
+
+                    StoredAnalysis::read(&objects(&compiled_folder), *tree, key)
+                },
+                || {
+                    let bytes = std::fs::read(&compiled_files_path).ok();
+                    let hash = configuration_hash(configuration);
+
+                    (
+                        CompiledFiles::decode(bytes.as_deref().unwrap_or_default(), BUILD_ID, hash),
+                        bytes.as_deref().map(unit::source_hash),
+                    )
+                },
+            )
+        },
+        || {
+            rayon::join(
+                || {
+                    rayon::join(
+                        || {
+                            let listed = listing.folders().clone();
+                            let autoloader = autoloader.as_deref();
+
+                            Record::start_at(marker?, configuration, &root, &sources, listed, autoloader, &stamps)
+                        },
+                        || server_settings(&orchestrator),
+                    )
+                },
+                load_project,
+            )
+        },
     );
+    let LoadedProject { database, included, loaded_files, library } = project?;
+    stamps.load(database.files());
+    load.end();
+
+    let mut errors = Vec::new();
     // The library's own package, whose root is the project's, compiles the library once for every platform, as PHP#
     // releases it, so each of its compiled files names the release in place of this checker build.
     let releases_library = database.files().any(|file| {
@@ -3176,50 +3238,10 @@ fn compiled_unless_overtaken(
     // The analysis runs the node-analysis hooks in every file but the `.sharp` files under `includes`, as a whole `mago
     // analyze` reports them, so the one stored analysis holds what the compile and the analyze both report.
     let mut server = server.scoped_to(move |file: &File| !included.contains(&file.id)).recording_work();
-    let compiled_files_path = kept_folder.join(COMPILED_FILES);
     // The engine the changed files are compiled with starts meanwhile, and a file that needs it sooner waits for it.
     rayon::spawn(|| {
         let _ = code_engine();
     });
-    // The library and what the last compile compiled are read while the server reads the analysis that compile left.
-    let (library, (restored, last_compiled)) = rayon::join(
-        || match outside {
-            Some(outcome) => Err(Box::new(outcome)),
-            None => standard_library(&root, &database)
-                .and_then(|library| {
-                    let codex = library_codex(&root, &database)?;
-                    let classes = library_classes(&root, &database, codex.as_deref());
-
-                    Ok((library, codex, classes))
-                })
-                .map_err(|refusal| {
-                    Box::new(Outcome { summary: refusal, failed: true, refused: true, ..Outcome::default() })
-                }),
-        },
-        // The analysis the last compile left, restored, rechecks only what changed since. One it can't restore leaves
-        // the server to analyze the whole workspace.
-        || {
-            rayon::join(
-                || match &analysis {
-                    Some((tree, key)) => {
-                        let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
-
-                        server.restore(&objects(&compiled_folder), *tree, key, hosts, folders)
-                    }
-                    None => Ok(false),
-                },
-                || {
-                    let bytes = std::fs::read(&compiled_files_path).ok();
-                    let hash = configuration_hash(configuration);
-
-                    (
-                        CompiledFiles::decode(bytes.as_deref().unwrap_or_default(), BUILD_ID, hash),
-                        bytes.as_deref().map(unit::source_hash),
-                    )
-                },
-            )
-        },
-    );
     let (last, compiled_files_hash) = last_compiled;
     let (library, codex, library_classes) = match library {
         Ok(library) => library,
@@ -3239,7 +3261,11 @@ fn compiled_unless_overtaken(
             )));
         }
     };
-    restored?;
+    // The analysis the last compile left, taken as this one's, rechecks only what changed since. Without one the server
+    // analyzes the whole workspace.
+    if let Some(last) = last_analysis {
+        server.take_stored(last, hosts_key.as_ref().map(<[u8; 16]>::as_slice), folders)?;
+    }
     let mut server = server.with_library(codex.clone());
     let issues = server.analyze_changed()?.issues;
     #[cfg(test)]
@@ -3491,8 +3517,16 @@ fn compiled_unless_overtaken(
                 record.generation(&newest, &published);
             }
 
+            // The program a design-time build generates in the folder is a source of the compile, which it never wrote.
+            let generated = database
+                .files()
+                .map(|file| source_path(&root, &file))
+                .filter(|path| path.starts_with(&compiled_folder))
+                .collect();
+
             Ok(Some(Published {
-                plain_classes,
+                class_map: class_map(&compiled_files, &library_classes, &plain_classes),
+                generated,
                 stamped,
                 accepted: accepted.len(),
                 refused,
@@ -3511,7 +3545,8 @@ fn compiled_unless_overtaken(
         let (published, (stored_now, files_record)) =
             rayon::join(publish, || rayon::join(|| marker.map(&store).transpose(), record_files));
         let Some(Published {
-            plain_classes,
+            class_map,
+            generated,
             stamped,
             accepted,
             refused,
@@ -3548,7 +3583,7 @@ fn compiled_unless_overtaken(
             // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
             for (name, bytes) in codex_bytes.map(|bytes| (LIBRARY_CODEX, bytes)).into_iter().chain([
                 (AUTOLOAD, autoload_script(&root)?),
-                (CLASSES, class_map(&compiled_files, &library_classes, &plain_classes)),
+                (CLASSES, class_map),
                 (EXPORTS, exports_script(&compiled_files)),
             ]) {
                 let path = compiled_folder.join(name);
@@ -3573,13 +3608,7 @@ fn compiled_unless_overtaken(
                     compiled_folder.join(test_store::STORE),
                 ])
                 .chain(old_generations(&compiled_folder)?)
-                // The program a design-time build generates there is a source of the compile, which it never wrote.
-                .chain(
-                    database
-                        .files()
-                        .map(|file| source_path(&root, &file))
-                        .filter(|path| path.starts_with(&compiled_folder)),
-                )
+                .chain(generated)
                 .collect();
             clean_sources(&compiled_folder, SystemTime::now());
             delete_all_but(&compiled_folder, &kept, Some(&compiled_folder.join(PACKAGE_FOLDER)), SystemTime::now())?;

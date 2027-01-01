@@ -28,6 +28,7 @@ use mago_objects::Objects;
 use mago_orchestrator::error::OrchestratorError;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_orchestrator::service::incremental_analysis::Scans;
+use mago_orchestrator::service::incremental_analysis::StoredAnalysis;
 use mago_orchestrator::service::incremental_analysis::Work;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
 use mago_orchestrator::service::incremental_analysis::compile::Compiled;
@@ -293,6 +294,22 @@ impl Server {
         self.walked = Arc::default();
 
         Ok(self.service.restore(objects, root, key, hosts, folders)?)
+    }
+
+    /// As [`Self::restore`], with an analysis that is read already.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::restore`] returns.
+    pub fn take_stored(
+        &mut self,
+        stored: StoredAnalysis,
+        hosts: Option<&[u8]>,
+        folders: &CanonicalFolders,
+    ) -> Result<bool, ServerError> {
+        self.walked = Arc::default();
+
+        Ok(self.service.take(stored, hosts, folders)?)
     }
 
     /// Analyze with the extension hosts of `plugin_registry`, whose key is `hosts`, as their own analysis over the one

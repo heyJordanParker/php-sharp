@@ -96,7 +96,6 @@ pub struct BindingMetadata {
     /// The service it binds, as its type.
     pub service: TypeMetadata,
     /// The [`service_id`] of `service`, which the codebase's class keys decide. Made again on each population.
-    #[cfg_attr(feature = "serde", serde(skip, default = "mago_word::empty_word"))]
     pub service_id: Word,
     /// The full name of the one class it serves, when it says `for`.
     pub target: Option<Word>,

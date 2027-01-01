@@ -493,7 +493,8 @@ pub(crate) fn laws_must_be_pure(effects: &Effects, codebase: &CodebaseMetadata) 
         .impure_bodies()
         .filter(|(body, ..)| {
             matches!(body, Body::Method(class, method)
-                if codebase.get_class_like(*class).is_some_and(|class| class.laws.contains_key(method)))
+                if codebase.class_like_row(*class).is_some_and(|row| row.has_laws)
+                    && codebase.get_class_like(*class).is_some_and(|class| class.laws.contains_key(method)))
         })
         .map(|(body, member, imports, scope, impurity)| {
             let class_name = |class| sharp_class_like_name(codebase, imports, class);

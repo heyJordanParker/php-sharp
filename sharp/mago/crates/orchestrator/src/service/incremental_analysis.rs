@@ -349,14 +349,21 @@ fn asked_methods(
         return None;
     };
     // A class another file declares too is checked against that file's declaration, and runs whole.
-    let metadata = codebase.get_class_like(class.name).filter(|metadata| metadata.span.file_id == file_id)?;
+    let inherits = if codebase.stands_alone(class.name) {
+        codebase.class_like_row(class.name).filter(|row| row.file_id == file_id)?;
+        None
+    } else {
+        Some(codebase.get_class_like(class.name).filter(|metadata| metadata.span.file_id == file_id)?)
+    };
     let own = codebase.class_key(class.name);
     let inherited = |symbol: Word| {
         let key = codebase.class_key(symbol);
         key == own
-            || metadata.all_parent_classes.contains(&key)
-            || metadata.all_parent_interfaces.contains(&key)
-            || metadata.used_traits.contains(&key)
+            || inherits.is_some_and(|metadata| {
+                metadata.all_parent_classes.contains(&key)
+                    || metadata.all_parent_interfaces.contains(&key)
+                    || metadata.used_traits.contains(&key)
+            })
     };
     if readers.contains(&ReferenceOrigin::File(name)) || changed.iter().any(|(symbol, _)| inherited(*symbol)) {
         return None;
@@ -895,6 +902,132 @@ impl HeldGroups {
 
 /// The blobs of an effects solve: the effects', after the name of the analysis they are of, and the groups' answers'.
 type StoredSolve = (Option<(ObjectId, ObjectId)>, Option<ObjectId>);
+
+/// An analysis [`IncrementalAnalysisService::persist`] stored, decoded, for [`IncrementalAnalysisService::take`] to take
+/// as the state of its last analysis.
+pub struct StoredAnalysis {
+    objects: Objects,
+    tree: Tree,
+    key: Vec<u8>,
+    state: Persisted<'static>,
+    references: (ObjectId, ReferenceGraphs<'static>),
+    codebase: CodebaseMetadata,
+    prelude_entries: CodebaseEntries,
+    rest: StoredRest,
+    parts: HashMap<Vec<u8>, StoredPart>,
+    file_states: HashMap<FileId, Shared<FileState>>,
+    hosted_files: HashMap<FileId, Shared<HostedFile>>,
+    hosted_parts: HashMap<FileId, CodebaseMetadata>,
+}
+
+impl StoredAnalysis {
+    /// Reads the tree `root` of `objects`, which [`IncrementalAnalysisService::persist`] stored under `key`, and joins its
+    /// codebase again from its parts. It reads nothing of the project, so it runs while the project loads. Gives `None`
+    /// when the tree or one of its blobs is missing or holds no state, and when its state wasn't stored under `key`.
+    #[must_use]
+    pub fn read(objects: &Objects, root: ObjectId, key: &[u8]) -> Option<Self> {
+        let tree = objects.read_tree(root).ok()?;
+        let bytes = tree
+            .get(STATE)
+            .and_then(|(_, id)| objects.read_blob(id).ok())
+            .filter(|bytes| bytes.strip_prefix(key).is_some())?;
+        let named: Vec<(Vec<u8>, ObjectId)> = tree
+            .iter()
+            .filter(|(name, ..)| !TREE_NAMES.contains(name))
+            .map(|(name, _, id)| (name.to_vec(), id))
+            .collect();
+        // What takes long to decode is decoded at once.
+        let (((state, rest), references), (prelude, parts)) = rayon::join(
+            || {
+                rayon::join(
+                    || {
+                        (
+                            bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>),
+                            read_part::<CodebaseMetadata>(objects, &tree, REST),
+                        )
+                    },
+                    || read_part::<ReferenceGraphs<'static>>(objects, &tree, REFERENCES),
+                )
+            },
+            || {
+                rayon::join(
+                    || decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES),
+                    || {
+                        named
+                            .into_par_iter()
+                            .map(|(name, id)| {
+                                let bytes = objects.read_blob(id).ok()?;
+                                let mut blob = decode_part::<PartBlob>(&bytes).ok()?;
+                                if let Some((_, call_targets, state, _)) = &mut blob.0 {
+                                    state.call_targets = std::mem::take(call_targets);
+                                }
+
+                                Some((name, id, blob))
+                            })
+                            .collect::<Option<Vec<_>>>()
+                    },
+                )
+            },
+        );
+        let (Some(Ok(state)), Some((rest_id, rest)), Some((references_id, references)), Ok(prelude), Some(parts)) =
+            (state, rest, references, prelude, parts)
+        else {
+            return None;
+        };
+        let (maps, map_ids) = tree.get(MAPS).and_then(|(_, id)| {
+            let named = objects.read_tree(id).ok()?;
+            let maps = DerivedMaps::read(|name| objects.read_blob(named.get(name.as_bytes())?.1).ok())?;
+            let ids = DerivedMaps::NAMES.iter().map(|name| Some(named.get(name.as_bytes())?.1));
+
+            Some((maps, ids.collect::<Option<Vec<ObjectId>>>()?))
+        })?;
+        let mut file_states = HashMap::default();
+        let mut stored = HashMap::default();
+        let mut joined = Vec::with_capacity(parts.len());
+        let mut hosted_files = HashMap::default();
+        let mut hosted_parts = HashMap::default();
+        for (name, id, (file, part, hosted_part)) in parts {
+            let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
+            let (state, hosted) = match file {
+                Some((file_id, _, state, hosted)) => {
+                    file_states.insert(file_id, Shared::clone(&state));
+                    if let Some(hosted) = &hosted {
+                        hosted_files.insert(file_id, Shared::clone(hosted));
+                    }
+                    if let Some(hosted_part) = hosted_part {
+                        hosted_parts.insert(file_id, hosted_part);
+                    }
+                    (Some(state), hosted)
+                }
+                None => (None, None),
+            };
+            stored.insert(name, StoredPart { id, state, entries: part.shared_entries(), hosted, hosted_entries });
+            joined.push(part);
+        }
+        let prelude_entries = prelude.shared_entries();
+        let mut codebase = rest.clone();
+        codebase.put_derived_maps(maps.clone());
+        let decoded = maps.clone();
+        let stored_rest = StoredRest { id: rest_id, rest, maps, map_ids };
+        // What the parts are joined into is decoded meanwhile, with the other maps an edit reads.
+        rayon::join(|| codebase.join(std::iter::once(prelude).chain(joined)), || decoded.decode());
+
+        Some(Self {
+            objects: objects.clone(),
+            tree,
+            key: key.to_vec(),
+            state,
+            references: (references_id, references),
+            codebase,
+            prelude_entries,
+            rest: stored_rest,
+            parts: stored,
+            file_states,
+            hosted_files,
+            hosted_parts,
+        })
+    }
+}
 
 /// What no file owns of a stored codebase: the [`REST`] blob with what it holds, and each of the [`DerivedMaps`] with
 /// its blob.
@@ -2242,68 +2375,39 @@ impl IncrementalAnalysisService {
         hosts: Option<&[u8]>,
         folders: &CanonicalFolders,
     ) -> Result<bool, OrchestratorError> {
-        let Ok(tree) = objects.read_tree(root) else {
-            return Ok(false);
-        };
-        let Some(bytes) = tree
-            .get(STATE)
-            .and_then(|(_, id)| objects.read_blob(id).ok())
-            .filter(|bytes| bytes.strip_prefix(key).is_some())
-        else {
-            return Ok(false);
-        };
-        let named: Vec<(Vec<u8>, ObjectId)> = tree
-            .iter()
-            .filter(|(name, ..)| !TREE_NAMES.contains(name))
-            .map(|(name, _, id)| (name.to_vec(), id))
-            .collect();
-        // What takes long to decode is decoded at once.
-        let (((state, rest), references), (prelude, parts)) = rayon::join(
-            || {
-                rayon::join(
-                    || {
-                        (
-                            bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>),
-                            read_part::<CodebaseMetadata>(objects, &tree, REST),
-                        )
-                    },
-                    || read_part::<ReferenceGraphs<'static>>(objects, &tree, REFERENCES),
-                )
-            },
-            || {
-                rayon::join(
-                    || decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES),
-                    || {
-                        named
-                            .into_par_iter()
-                            .map(|(name, id)| {
-                                let bytes = objects.read_blob(id).ok()?;
-                                let mut blob = decode_part::<PartBlob>(&bytes).ok()?;
-                                if let Some((_, call_targets, state, _)) = &mut blob.0 {
-                                    state.call_targets = std::mem::take(call_targets);
-                                }
+        match StoredAnalysis::read(objects, root, key) {
+            Some(stored) => self.take(stored, hosts, folders),
+            None => Ok(false),
+        }
+    }
 
-                                Some((name, id, blob))
-                            })
-                            .collect::<Option<Vec<_>>>()
-                    },
-                )
-            },
-        );
-        let (Some(Ok(state)), Some((rest_id, rest)), Some((references_id, references)), Ok(prelude), Some(parts)) =
-            (state, rest, references, prelude, parts)
-        else {
-            return Ok(false);
-        };
-        let Some((maps, map_ids)) = tree.get(MAPS).and_then(|(_, id)| {
-            let named = objects.read_tree(id).ok()?;
-            let maps = DerivedMaps::read(|name| objects.read_blob(named.get(name.as_bytes())?.1).ok())?;
-            let ids = DerivedMaps::NAMES.iter().map(|name| Some(named.get(name.as_bytes())?.1));
-
-            Some((maps, ids.collect::<Option<Vec<ObjectId>>>()?))
-        }) else {
-            return Ok(false);
-        };
+    /// Takes `stored` as the state the service's last analysis left, as [`Self::restore`] says, with the database the
+    /// service was made with. Returns whether it took it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::restore`] returns.
+    pub fn take(
+        &mut self,
+        stored: StoredAnalysis,
+        hosts: Option<&[u8]>,
+        folders: &CanonicalFolders,
+    ) -> Result<bool, OrchestratorError> {
+        let StoredAnalysis {
+            objects,
+            tree,
+            key,
+            state,
+            references: (references_id, references),
+            codebase,
+            prelude_entries,
+            rest: stored_rest,
+            parts: stored,
+            file_states,
+            hosted_files,
+            hosted_parts,
+        } = stored;
+        let (objects, key) = (&objects, key.as_slice());
         let hosted_alone = state.hosted_alone.map(Cow::into_owned);
         if hosted_alone.is_some() && hosted_alone.as_deref() != hosts {
             return Ok(false);
@@ -2353,29 +2457,6 @@ impl IncrementalAnalysisService {
         }
         self.database.extend(autoloaded.iter().cloned());
         self.autoloaded = autoloaded;
-        let mut file_states = HashMap::default();
-        let mut stored = HashMap::default();
-        let mut joined = Vec::with_capacity(parts.len());
-        let mut hosted_files = HashMap::default();
-        let mut hosted_parts = HashMap::default();
-        for (name, id, (file, part, hosted_part)) in parts {
-            let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
-            let (state, hosted) = match file {
-                Some((file_id, _, state, hosted)) => {
-                    file_states.insert(file_id, Shared::clone(&state));
-                    if let Some(hosted) = &hosted {
-                        hosted_files.insert(file_id, Shared::clone(hosted));
-                    }
-                    if let Some(hosted_part) = hosted_part {
-                        hosted_parts.insert(file_id, hosted_part);
-                    }
-                    (Some(state), hosted)
-                }
-                None => (None, None),
-            };
-            stored.insert(name, StoredPart { id, state, entries: part.shared_entries(), hosted, hosted_entries });
-            joined.push(part);
-        }
         let behind: HashSet<FileId> = match tree.get(HOSTED_STALE) {
             Some((_, id)) => {
                 let Some(Ok(behind)) = objects.read_blob(id).ok().map(|bytes| decode_part::<Vec<FileId>>(&bytes))
@@ -2399,14 +2480,8 @@ impl IncrementalAnalysisService {
         self.last_change = None;
         self.hosted_alone = hosted_alone;
         self.file_states = file_states;
-        self.prelude_entries = prelude.shared_entries();
-        let mut codebase = rest.clone();
-        codebase.put_derived_maps(maps.clone());
-        let decoded = maps.clone();
-        *self.stored_rest.get_mut().unwrap_or_else(PoisonError::into_inner) =
-            Some(StoredRest { id: rest_id, rest, maps, map_ids });
-        // What the parts are joined into is decoded meanwhile, with the other maps an edit reads.
-        rayon::join(|| codebase.join(std::iter::once(prelude).chain(joined)), || decoded.decode());
+        self.prelude_entries = prelude_entries;
+        *self.stored_rest.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(stored_rest);
         self.codebase = codebase;
         self.effects.take();
         *self.queries.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredQueries {

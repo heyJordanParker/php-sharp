@@ -398,11 +398,13 @@ fn builds_in_sharp(codebase: &CodebaseMetadata, body: Body) -> bool {
         (None, Body::Method(class, method)) if generated_parse(class, method) => class,
         _ => return false,
     };
-    let is_sharp = |class: Word| codebase.get_class_like(class).is_some_and(|class| class.flags.is_sharp());
+    let is_sharp = |class: Word| codebase.class_like_row(class).is_some_and(|row| row.flags.is_sharp());
 
-    codebase.get_class_like(class).is_some_and(|metadata| {
-        is_sharp(class) && metadata.all_parent_classes.iter().all(|parent| is_sharp(codebase.class_key(*parent)))
-    })
+    is_sharp(class)
+        && (codebase.stands_alone(class)
+            || codebase.get_class_like(class).is_some_and(|metadata| {
+                metadata.all_parent_classes.iter().all(|parent| is_sharp(codebase.class_key(*parent)))
+            }))
 }
 
 /// The calls of a method that maps routes which run after its first `Routes` call.
@@ -1421,25 +1423,28 @@ impl Effects {
     /// laws from `codebase`. Each message names classes as the file of the getter or law it refuses does.
     #[must_use]
     pub fn issues(&self, codebase: &CodebaseMetadata) -> IssueCollection {
-        let mut issues = check::plain_php_has_extern_lines(self, codebase);
-        issues.extend(check::getters_never_write_this(self, codebase));
-        issues.extend(check::laws_must_be_pure(self, codebase));
-        issues.extend(check::conditions_must_be_pure(self, codebase));
-        issues.extend(check::function_values_must_fit_their_types(self, codebase));
-        issues.extend(check::implementations_must_fit_their_declarations(self, codebase));
-        issues.extend(check::bodies_write_no_uses_none(self, codebase));
-        issues.extend(check::nothing_runs_after_routes(self));
-        issues.extend(check::constructors_have_no_effects(self, codebase));
-        issues.extend(check::accessors_have_no_effects(self, codebase));
-        issues.extend(check::builds_have_pure_constructions(self, codebase));
-        issues.extend(check::readonly_values_call_readonly_methods(self, codebase));
-        issues.extend(check::fixed_calls_have_no_effects(self, codebase));
-        issues.extend(check::values_have_no_effects(self, codebase));
-        issues.extend(check::attributes_have_no_effects(self, codebase));
-        issues.extend(check::parallel_functions_share_nothing(self, codebase));
-        issues.extend(check::transaction_bodies_count_nothing(self));
+        let checks: [fn(&Self, &CodebaseMetadata) -> IssueCollection; 17] = [
+            check::plain_php_has_extern_lines,
+            check::getters_never_write_this,
+            check::laws_must_be_pure,
+            check::conditions_must_be_pure,
+            check::function_values_must_fit_their_types,
+            check::implementations_must_fit_their_declarations,
+            check::bodies_write_no_uses_none,
+            |effects, _| check::nothing_runs_after_routes(effects),
+            check::constructors_have_no_effects,
+            check::accessors_have_no_effects,
+            check::builds_have_pure_constructions,
+            check::readonly_values_call_readonly_methods,
+            check::fixed_calls_have_no_effects,
+            check::values_have_no_effects,
+            check::attributes_have_no_effects,
+            check::parallel_functions_share_nothing,
+            |effects, _| check::transaction_bodies_count_nothing(effects),
+        ];
+        let found: Vec<IssueCollection> = checks.par_iter().map(|check| check(self, codebase)).collect();
 
-        issues
+        found.into_iter().flatten().collect()
     }
 
     /// Each call of a method without `readonly` through a readonly value, with what the method changes in `this`, the
@@ -1688,6 +1693,9 @@ impl Effects {
                 let (Body::Method(class, method) | Body::Default(class, method, _)) = *body else {
                     return None;
                 };
+                if codebase.stands_alone(class) {
+                    return None;
+                }
                 let metadata = codebase.get_class_like(class)?;
 
                 metadata.all_parent_classes.iter().chain(&metadata.all_parent_interfaces).find_map(|ancestor| {
