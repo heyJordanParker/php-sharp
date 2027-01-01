@@ -13591,6 +13591,12 @@ impl<'program, 'check> Front<'program, 'check> {
             return Ok(cases);
         }
         if let Some(object) = object
+            && names_global(object)
+            && let Some(value) = self.rules_call(body, name.value, arguments)?
+        {
+            return Ok(value);
+        }
+        if let Some(object) = object
             && (names_global(object) || self.names_internal(object))
         {
             if !names_global(object)
@@ -15204,6 +15210,30 @@ impl<'program, 'check> Front<'program, 'check> {
         let facts = name.value == b"methodFacts" && self.names_internal(call.object);
 
         facts.then(|| Some((read_on.value, method.value, usize::try_from(place.value?).ok()?)))?
+    }
+
+    /// A call of a function `sharp` gives the rules it links, by the function's name.
+    fn rules_call(
+        &self,
+        body: &mut Body<'_>,
+        name: &[u8],
+        arguments: &'program ArgumentList<'program>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let (function, result) = match name {
+            b"sharp_rules_first" => ("sharp_rules_first", Type::Int),
+            b"sharp_rules_end" => ("sharp_rules_end", Type::Int),
+            b"sharp_rules_kind" => ("sharp_rules_kind", Type::Int),
+            b"sharp_rules_kind_byte" => ("sharp_rules_kind_byte", Type::Int),
+            b"sharp_rules_code" => ("sharp_rules_code", Type::Int),
+            b"sharp_rules_report" => ("sharp_rules_report", Type::Int),
+            _ => return Ok(None),
+        };
+        let mut values = Vec::with_capacity(arguments.arguments.len());
+        for argument in &arguments.arguments {
+            values.push(self.expression_as(body, argument.value(), Some(Type::Int))?);
+        }
+
+        Ok(Some(mir::Expression::Runtime(function, result, values)))
     }
 
     fn names_internal(&self, expression: &Expression<'_>) -> bool {
