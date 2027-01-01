@@ -12280,7 +12280,7 @@ module : App.Shop
 
 public class CheckoutTest
 {
-    public CheckoutTest(private Checkout checkout, private Mailer mailer) { }
+    public CheckoutTest(private Checkout checkout, private FakeMailer mailer) { }
 
     [Test]
     public void sendsTheReceipt()
