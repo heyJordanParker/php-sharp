@@ -61,6 +61,7 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 bincode = { workspace = true }
 mago-prelude = { workspace = true, features = ["serde"] }
 mago-semantics = { workspace = true }
+mago-tables = { workspace = true }
 indoc = { workspace = true }
 criterion = { workspace = true }
 
