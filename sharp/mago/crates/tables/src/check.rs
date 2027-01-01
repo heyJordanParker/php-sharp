@@ -263,6 +263,8 @@ struct Checker<'tables> {
     lambdas: u32,
     /// The row of a call that is a statement of its own.
     alone: Option<At>,
+    /// The type arguments of the value whose method the arguments being checked go to.
+    rigid: Vec<TypeId>,
     /// Whether the arguments being checked go to a plain function or method.
     plain_arguments: bool,
     /// The row of the last use of a name nothing declares.
@@ -361,6 +363,7 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
         declared_read: false,
         alone: None,
         plain_arguments: false,
+        rigid: Vec::new(),
         missed: None,
         compound: false,
         either: Vec::new(),
@@ -1149,6 +1152,8 @@ impl Checker<'_> {
                 // A written type argument says what its parameter is.
                 Some(_) if self.written_arguments.contains(&wanted) => {}
                 Some(_) if self.fixed_arguments.contains(&wanted) => {}
+                // A value's own type parameter stands for itself, which no argument changes.
+                Some(at) if given[at].1 == wanted && self.rigid.contains(&wanted) => {}
                 Some(at) => given[at].1 = self.types.unite(given[at].1, value),
                 None => given.push((wanted, value)),
             }
@@ -1239,6 +1244,13 @@ impl Checker<'_> {
             if let Some(code) = code {
                 return self.found(code, at);
             }
+        }
+        let made = matches!(
+            self.types.shape(value),
+            Shape::List | Shape::Map | Shape::Set | Shape::Tuple | Shape::Int | Shape::Float | Shape::Text
+        );
+        if made && self.types.is_resource(wanted) {
+            return self.found(code, at);
         }
         if self.fits(value, wanted) {
             self.holds_functions(value, wanted, at, code);
@@ -5410,7 +5422,13 @@ impl Checker<'_> {
         self.parallel_call((!named).then_some(before), member);
         let site = self.parallel_start(member, of, arguments);
         let held = self.values_held();
+        let rigid = match self.types.shape(of) {
+            Shape::Class if !named => self.types.all[of as usize].arguments.to_vec(),
+            _ => Vec::new(),
+        };
+        let outer = std::mem::replace(&mut self.rigid, rigid);
         self.given(member, arguments, &mut given, at);
+        self.rigid = outer;
         self.inferred_bounds(member, &given, at);
         self.written_arguments.truncate(open);
         if site == Some(true) {

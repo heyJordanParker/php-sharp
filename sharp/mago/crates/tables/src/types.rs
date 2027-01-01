@@ -52,6 +52,8 @@ pub const FALSE: TypeId = 10;
 pub const MIXED: TypeId = 11;
 /// The key of an [`Shape::Any`] that is an `A & B`, whose arguments are its members.
 pub const INTERSECTION: u32 = 3;
+/// The key of an [`Shape::Any`] that is a plain `resource`, which only another of them is.
+const RESOURCE: u32 = 4;
 
 #[derive(Clone)]
 pub struct Type {
@@ -146,6 +148,17 @@ impl Types {
         self.make(Shape::Any, 1, &[])
     }
 
+    pub fn resource(&mut self) -> TypeId {
+        self.make(Shape::Any, RESOURCE, &[])
+    }
+
+    #[must_use]
+    pub fn is_resource(&self, of: TypeId) -> bool {
+        let held = &self.all[of as usize];
+
+        held.shape == Shape::Any && held.key == RESOURCE
+    }
+
     /// The type `A & B`. Checking takes it as it takes what nothing types, and compiling writes its members.
     pub fn intersection(&mut self, members: &[TypeId]) -> TypeId {
         self.make(Shape::Any, INTERSECTION, members)
@@ -156,7 +169,8 @@ impl Types {
     pub fn holds_unwritable(&self, of: TypeId) -> bool {
         let held = &self.all[of as usize];
 
-        held.shape == Shape::Any && held.key == 1 || held.arguments.iter().any(|&one| self.holds_unwritable(one))
+        held.shape == Shape::Any && matches!(held.key, 1 | RESOURCE)
+            || held.arguments.iter().any(|&one| self.holds_unwritable(one))
     }
 
     pub fn unite(&mut self, left: TypeId, right: TypeId) -> TypeId {

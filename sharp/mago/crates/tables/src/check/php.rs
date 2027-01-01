@@ -494,7 +494,7 @@ impl Checker<'_> {
                 }
                 TScalar::Generic | TScalar::Numeric => self.types.unwritable(),
             },
-            TAtomic::Resource(_) => self.types.unwritable(),
+            TAtomic::Resource(_) => self.types.resource(),
             TAtomic::Object(TObject::WithProperties(_) | TObject::HasMethod(_) | TObject::HasProperty(_)) => {
                 self.types.unwritable()
             }

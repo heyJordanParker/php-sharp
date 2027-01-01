@@ -1,0 +1,14 @@
+namespace Sharp;
+
+extern global.fclose uses none;
+
+public class Fixed<TKey>
+{
+    private int position(TKey key) => 0;
+
+    public int wrong() => this.position([1.5]); // expect: invalid-argument
+
+    public int right(TKey key) => this.position(key);
+
+    public void closes() => global.fclose([1.5]); // expect: invalid-argument
+}
