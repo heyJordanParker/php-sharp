@@ -119,6 +119,7 @@ mod rows;
 mod scattered;
 mod settled;
 mod single;
+mod sliced;
 mod sources;
 mod spans;
 mod spelled;
@@ -564,6 +565,7 @@ fn emit<'context>(
         fused::with_fused,
         ranked::with_ranked,
         laid::with_laid,
+        sliced::with_sliced,
         lanes::with_lanes,
         scattered::with_scattered,
         flattened::with_flattened,

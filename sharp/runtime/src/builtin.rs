@@ -905,8 +905,7 @@ mod text {
             return Text::copied(sorted);
         }
         let characters = split(&text, 1, b"UTF-8");
-        let sorted =
-            super::sorted_by_texts(super::Source { values: &characters, is_last: false }, &characters, descending);
+        let sorted = super::sorted_by_texts(super::Source::whole(&characters, false), &characters, descending);
 
         Text::of_parts(sorted.iter().map(|character| &**character))
     }
@@ -1811,6 +1810,14 @@ struct Source<'list, T> {
     /// Whether no code reads the `List` after this. Its values then go over to the new one where no other holder reads
     /// them, so no value gets a holder or loses one.
     is_last: bool,
+    /// How many values from the first on the new one takes at most.
+    most: usize,
+}
+
+impl<'list, T> Source<'list, T> {
+    const fn whole(values: &'list List<T>, is_last: bool) -> Self {
+        Self { values, is_last, most: usize::MAX }
+    }
 }
 
 /// The value of each place, one after another. No place is given twice.
@@ -1819,6 +1826,7 @@ where
     T: Element + Clone,
 {
     let values = from.values;
+    let places = places.take(from.most);
     if from.is_last && values.holders() == 1 && places.len() == values.len() {
         // SAFETY: the list has a value at each place, and gives each away once, as it is empty right after.
         let moved = List::beside(places.len(), places.map(|place| unsafe { std::ptr::read(&raw const values[place]) }));
@@ -1836,7 +1844,7 @@ macro_rules! list_reversed {
     ($($symbol:ident $element:ty, $is_last:literal;)*) => { $(
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol(values: ManuallyDrop<List<$element>>) -> List<$element> {
-            placed(Source { values: &values, is_last: $is_last }, (0..values.len()).rev())
+            placed(Source::whole(&values, $is_last), (0..values.len()).rev())
         }
     )* };
 }
@@ -1899,7 +1907,8 @@ where
     let range = most.abs_diff(least);
     let above = |place: usize| if descending { most.abs_diff(key(place)) } else { key(place).abs_diff(least) };
     let digits = (u64::BITS - range.leading_zeros()).div_ceil(DIGIT) as usize;
-    if count >= digits * 512 && u32::try_from(count).is_ok() {
+    let takes_few = values.most < count / 8;
+    if !takes_few && count >= digits * 512 && u32::try_from(count).is_ok() {
         return placed(values, by_digits(count, digits, above).into_iter().map(|place| place as usize));
     }
     let width = usize::BITS - count.leading_zeros();
@@ -1922,6 +1931,10 @@ where
         return placed(values, few.iter().map(|held| (held & below) as usize));
     }
     let mut order: Vec<u64> = held.collect();
+    if takes_few {
+        order.select_nth_unstable(values.most);
+        order.truncate(values.most);
+    }
     order.sort_unstable();
 
     placed(values, order.into_iter().map(|held| (held & below) as usize))
@@ -2024,7 +2037,7 @@ pub extern "C" fn sharp_list_sorted_ints(values: ManuallyDrop<List<i64>>, descen
 /// The texts of a `List` in their order.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_sorted_texts(values: ManuallyDrop<List<Text>>, descending: bool) -> List<Text> {
-    sorted_by_texts(Source { values: &values, is_last: false }, &values, descending)
+    sorted_by_texts(Source::whole(&values, false), &values, descending)
 }
 
 /// The functions that give a `List`'s values in the order of the keys beside them.
@@ -2036,9 +2049,31 @@ macro_rules! list_sorted {
             keys: ManuallyDrop<List<$key>>,
             descending: bool,
         ) -> List<$element> {
-            $sorted(Source { values: &values, is_last: $is_last }, &keys, descending)
+            $sorted(Source::whole(&values, $is_last), &keys, descending)
         }
     )* };
+}
+
+/// The functions that give the first of a `List`'s objects in the order of the keys beside them, up to `most`.
+macro_rules! list_first {
+    ($($symbol:ident $key:ty, $sorted:expr;)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(
+            values: ManuallyDrop<List<Reference>>,
+            keys: ManuallyDrop<List<$key>>,
+            descending: bool,
+            most: usize,
+        ) -> List<Reference> {
+            $sorted(Source { values: &values, is_last: false, most }, &keys, descending)
+        }
+    )* };
+}
+
+list_first! {
+    sharp_list_first_references_by_ints i64, sorted_by_ints;
+    sharp_list_first_references_by_floats f64, sorted_by_floats;
+    sharp_list_first_references_by_texts Text, sorted_by_texts;
+    sharp_list_first_references_by_nullables Held, sorted_by_nullables;
 }
 
 fn floats(left: &f64, right: &f64) -> Ordering {
