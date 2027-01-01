@@ -14377,12 +14377,18 @@ impl<'program, 'check> Front<'program, 'check> {
             mir::Element::Word => 0,
             mir::Element::Byte => 1,
             mir::Element::Counted => 2,
+            mir::Element::Mixed if name == b"array_slice" => 3,
             mir::Element::Mixed => return self.refuse(expression, "This function over a `List` of `Any?`"),
         };
 
         Ok(Some(match (name, values.get(1), values.get(2)) {
             (b"array_slice", Some(start), Some(length)) => {
-                let symbols = ["sharp_list_slice_words", "sharp_list_slice_bytes", "sharp_list_slice_references"];
+                let symbols = [
+                    "sharp_list_slice_words",
+                    "sharp_list_slice_bytes",
+                    "sharp_list_slice_references",
+                    "sharp_list_slice_mixed",
+                ];
                 let start = self.expression_as(body, start, Some(Type::Int))?;
                 let length = self.expression_as(body, length, Some(Type::Int))?;
 

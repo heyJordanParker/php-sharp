@@ -4953,6 +4953,10 @@ public class Commands
         list.add(holder);
         list[0] = "first";
         this.console.writeLine(`${list.count()} ${holder.each(list)} ${holder.describe(holder.fresh())}`);
+        this.console.writeLine(holder.each(list.slice(1, 3)));
+        List<int|string> ids = [1, "b"];
+        int one = 1;
+        this.console.writeLine(`${ids.contains(one)} ${ids.indexOf(one + 1) == null}`);
         Any boxed = holder.row();
         Any listed = list;
         this.console.writeLine(`${boxed is string} ${listed is string} ${local.get(none) == null} ${local.get(gone) == null}`);
@@ -5038,6 +5042,8 @@ echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 10
 diff - mixed.out <<'OUTPUT'
 id=int;name=string;none=null;nested=other;price=other; id=int;name=string;none=null;nested=other;
 5 string;string;null;other;other; a=string;b=null;
+string;null;
+true true
 false false true true
 5
 OUTPUT
