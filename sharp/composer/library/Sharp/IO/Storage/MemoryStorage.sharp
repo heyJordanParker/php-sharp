@@ -1,0 +1,86 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.Security.Hash;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+public synchronized class MemoryStorage : ObjectStorage
+{
+    private Map<string, [Bytes contents, ObjectMeta meta]> objects = [:];
+
+    public MemoryStorage(
+        private Clock clock,
+    ) {}
+
+    public override async void put(string key, Bytes contents, string contentType = "application/octet-stream")
+    {
+        StorageArguments.key("put", key);
+        this.store(key, contents, StorageArguments.contentType("put", contentType));
+    }
+
+    public override async void putStream(
+        string key,
+        Iterable<Bytes> contents,
+        string contentType = "application/octet-stream",
+    ) {
+        StorageArguments.key("putStream", key);
+        StorageArguments.contentType("putStream", contentType);
+        List<string> chunks = [];
+        for (const chunk of contents) {
+            chunks.add(chunk.data);
+        }
+        this.store(key, Bytes.held(chunks.join("")), contentType);
+    }
+
+    public override async Bytes get(string key) => this.found("get", key).contents;
+
+    public override async ObjectMeta head(string key) => this.found("head", key).meta;
+
+    public override async void delete(string key)
+    {
+        this.objects.remove(StorageArguments.key("delete", key));
+    }
+
+    public override async ListPage list(string prefix = "", string? continuationToken = null, int limit = 1_000)
+    {
+        StorageArguments.limit(limit);
+        const after = continuationToken ?? "";
+        const keys =
+            this
+                .objects
+                .keys()
+                .filter(key => key.startsWith(prefix) && key > after)
+                .sortedWith((a, b) => a <=> b);
+        List<ObjectMeta> objects = [];
+        string last = "";
+        for (const key of keys) {
+            if (objects.count() == limit) {
+                return new ListPage(objects, last);
+            }
+            const meta = this.found("list", key).meta;
+            objects.add(new ObjectMeta(key, meta.size, meta.etag, null, meta.lastModified));
+            last = key;
+        }
+
+        return new ListPage(objects);
+    }
+
+    public override string presignGet(string key, Duration expiresAfter) =>
+        StorageArguments.unsigned("memory://", "presignGet", "GET", key, expiresAfter, this.clock.now());
+
+    public override string presignPut(string key, Duration expiresAfter) =>
+        StorageArguments.unsigned("memory://", "presignPut", "PUT", key, expiresAfter, this.clock.now());
+
+    private void store(string key, Bytes contents, string contentType)
+    {
+        const meta = new ObjectMeta(key, contents.length(), Hash.sha256(contents), contentType, this.clock.now());
+        this.objects[key] = [contents, meta];
+    }
+
+    private [Bytes contents, ObjectMeta meta] found(string member, string key) =>
+        this.objects.get(StorageArguments.key(member, key)) ?? throw new StorageError(
+            StorageErrorKind.NotFound,
+            key,
+            `ObjectStorage.${member}: "${key}" does not exist`,
+        );
+}

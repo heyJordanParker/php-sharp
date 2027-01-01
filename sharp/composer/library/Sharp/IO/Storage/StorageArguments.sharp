@@ -1,0 +1,87 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.Net.Url;
+import Sharp.Time.Duration;
+import Sharp.Time.Instant;
+
+internal static class StorageArguments
+{
+    private const int LONGEST_KEY = 1_024;
+
+    private const int LONGEST_EXPIRY = 604_800;
+
+    internal static string key(string member, string key)
+    {
+        const problem = StorageArguments.problem(key);
+        if (problem != null) {
+            throw new StorageError(
+                StorageErrorKind.InvalidKey,
+                key,
+                `ObjectStorage.${member}: the key "${key}" ${problem}`,
+            );
+        }
+
+        return key;
+    }
+
+    internal static string? problem(string key) =>
+        key == ""
+            ? "is empty"
+            : global.strlen(key) > StorageArguments.LONGEST_KEY
+                ? "is longer than 1024 bytes"
+                : global.preg_match("/[\\x00-\\x1f\\x7f]/", key) == 1
+                    ? "holds a control character"
+                    : key.split("/").any(part => part == "" || part == "." || part == "..")
+                        ? "has an empty, `.` or `..` part between its slashes"
+                        : null;
+
+    internal static string contentType(string member, string contentType)
+    {
+        if (contentType == "" || global.preg_match("/[^\\x20-\\x7e]/", contentType) == 1) {
+            throw new ArgumentException(`ObjectStorage.${member}: "${contentType}" is no content type`);
+        }
+
+        return contentType;
+    }
+
+    internal static int limit(int limit)
+    {
+        if (limit < 1 || limit > 1_000) {
+            throw new ArgumentOutOfRangeException(
+                "limit",
+                `ObjectStorage.list: limit is ${limit}, and it must be from 1 to 1000`,
+            );
+        }
+
+        return limit;
+    }
+
+    internal static int expiry(string member, Duration expiresAfter)
+    {
+        if (expiresAfter.seconds < 1 || expiresAfter.seconds > StorageArguments.LONGEST_EXPIRY) {
+            throw new ArgumentOutOfRangeException(
+                "expiresAfter",
+                `ObjectStorage.${member}: expiresAfter is ${expiresAfter.toString()}, and it must be from 1 second to 7 days`,
+            );
+        }
+
+        return expiresAfter.seconds;
+    }
+
+    internal static string path(string key) => key.split("/").map(part => Url.encode(part)).join("/");
+
+    // A URL that says what a presigned URL of S3 does, for a store no server signs for.
+    internal static string unsigned(
+        string folder,
+        string member,
+        string method,
+        string key,
+        Duration expiresAfter,
+        Instant now,
+    ) {
+        const path = StorageArguments.path(StorageArguments.key(member, key));
+        const expires = now.epochSeconds + StorageArguments.expiry(member, expiresAfter);
+
+        return `${folder}/${path}?method=${method}&expires=${expires}`;
+    }
+}

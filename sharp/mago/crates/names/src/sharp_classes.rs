@@ -176,7 +176,6 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 191] = [
     "abs",
     "acos",
     "addcslashes",
-    "array_chunk",
     "array_first",
     "array_last",
     "array_reduce",
@@ -214,6 +213,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 191] = [
     "fastcgi_finish_request",
     "fclose",
     "feof",
+    "fflush",
     "fgets",
     "file_get_contents",
     "filter_var",
@@ -254,7 +254,6 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 191] = [
     "http_build_query",
     "http_response_code",
     "implode",
-    "in_array",
     "inet_ntop",
     "inet_pton",
     "ini_get_all",
@@ -346,6 +345,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 191] = [
     "strpos",
     "strrev",
     "strrpos",
+    "strspn",
     "strtolower",
     "strtr",
     "strval",
@@ -403,7 +403,7 @@ pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 30] = [
 
 /// The standard effects, spec section 29: each `effect abstract` class of the standard library, which a bare name in
 /// `uses` names by default, as a bare name of `Sharp` names its class. Sorted.
-pub(crate) const STANDARD_EFFECTS: [&str; 20] = [
+pub(crate) const STANDARD_EFFECTS: [&str; 21] = [
     "Sharp\\Data\\Cache",
     "Sharp\\Data\\Database",
     "Sharp\\Data\\Locks",
@@ -411,6 +411,7 @@ pub(crate) const STANDARD_EFFECTS: [&str; 20] = [
     "Sharp\\Diagnostics\\ActivitySource",
     "Sharp\\IO\\Console",
     "Sharp\\IO\\Files",
+    "Sharp\\IO\\Storage\\ObjectStorage",
     "Sharp\\Interop\\PhpGlobals",
     "Sharp\\Logging\\Logger",
     "Sharp\\Net\\Dns",

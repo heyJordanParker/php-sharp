@@ -1,0 +1,271 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.Async;
+import Sharp.Encoding.Json;
+import Sharp.IO.Files;
+import Sharp.IO.Path;
+import Sharp.Security.Hash;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+import Sharp.Time.Instant;
+
+public effect class LocalStorage : ObjectStorage
+{
+    // What the folder holds beside its objects: each object's etag and content type, and the files being written.
+    private const string STATE = ".sharp-storage";
+
+    public LocalStorage(
+        private Files files,
+        private Clock clock,
+        private string folder,
+    ) {
+        if (folder == "") {
+            throw new ArgumentException("LocalStorage: the folder is empty");
+        }
+    }
+
+    public override async void put(string key, Bytes contents, string contentType = "application/octet-stream")
+    {
+        await this.store("put", key, [contents], contentType);
+    }
+
+    public override async void putStream(
+        string key,
+        Iterable<Bytes> contents,
+        string contentType = "application/octet-stream",
+    ) {
+        await this.store("putStream", key, contents, contentType);
+    }
+
+    public override async Bytes get(string key)
+    {
+        const path = this.path("get", key);
+        Bytes? contents = null;
+        try {
+            contents = await this.files.readBytes(path);
+        } catch (IOException failure) {
+            throw new StorageError(
+                StorageErrorKind.PermissionDenied,
+                key,
+                `ObjectStorage.get: "${key}" cannot be read`,
+                failure,
+            );
+        }
+
+        return contents ?? throw LocalStorage.missing("get", key);
+    }
+
+    public override async ObjectMeta head(string key) =>
+        await this.meta(key, this.path("head", key)) ?? throw LocalStorage.missing("head", key);
+
+    public override async void delete(string key)
+    {
+        const path = this.path("delete", key);
+        await this.files.delete(path);
+        await this.files.delete(this.statePath(key));
+    }
+
+    public override async ListPage list(string prefix = "", string? continuationToken = null, int limit = 1_000)
+    {
+        StorageArguments.limit(limit);
+        const after = continuationToken ?? "";
+        const keys =
+            (await this.keys(prefix))
+                .filter(key => key.startsWith(prefix) && key > after)
+                .sortedWith((a, b) => a <=> b);
+        List<ObjectMeta> objects = [];
+        string last = "";
+        for (const key of keys) {
+            // A folder and a file deleted since the walk have no size.
+            if (await this.meta(key, Path.join(this.folder, key)) is ObjectMeta meta) {
+                if (objects.count() == limit) {
+                    return new ListPage(objects, last);
+                }
+                objects.add(new ObjectMeta(key, meta.size, meta.etag, null, meta.lastModified));
+                last = key;
+            }
+        }
+
+        return new ListPage(objects);
+    }
+
+    public override string presignGet(string key, Duration expiresAfter) =>
+        StorageArguments.unsigned(this.address(), "presignGet", "GET", key, expiresAfter, this.clock.now());
+
+    public override string presignPut(string key, Duration expiresAfter) =>
+        StorageArguments.unsigned(this.address(), "presignPut", "PUT", key, expiresAfter, this.clock.now());
+
+    private async void store(string member, string key, Iterable<Bytes> contents, string contentType)
+    {
+        const path = this.path(member, key);
+        StorageArguments.contentType(member, contentType);
+        const folder = Path.join(this.folder, LocalStorage.STATE, "staged");
+        const staged = Path.join(folder, global.bin2hex(global.random_bytes(16)));
+        const state = this.statePath(key);
+        bool stored = false;
+        try {
+            await this.files.createDirectory(folder);
+            await this.files.createDirectory(Path.directory(state));
+            await this.files.write(staged, "");
+            List<string> hashes = [];
+            int size = 0;
+            for (const chunk of contents) {
+                await this.files.append(staged, chunk.data);
+                hashes.add(Hash.sha256(chunk));
+                size += chunk.length();
+            }
+            const etag =
+                hashes.count() == 1 ? hashes[0] : `${Hash.sha256(hashes.join("").toBytes())}-${hashes.count()}`;
+            const modified = (await this.files.lastModified(staged))?.epochSeconds ?? 0;
+            const written = Json.encode(new LocalObject(size, modified, etag, contentType));
+            await this.files.write(`${staged}.json`, written);
+            await this.place(member, key, staged, path);
+            await this.files.move(`${staged}.json`, state);
+            stored = true;
+        } finally {
+            if (!stored) {
+                await this.discard(staged);
+                await this.discard(`${staged}.json`);
+            }
+        }
+    }
+
+    // Renames the whole object into its place, so a reader finds the old one or the new one.
+    private async void place(string member, string key, string staged, string path)
+    {
+        if (await this.files.isDirectory(path)) {
+            await this.clear(member, key, path);
+        }
+        try {
+            await this.files.createDirectory(Path.directory(path));
+            await this.files.move(staged, path);
+        } catch (IOException failure) {
+            for (let at = key.indexOf("/"); at != null; at = key.indexOf("/", at + 1)) {
+                const parent = key.substring(0, at);
+                if (await this.files.exists(Path.join(this.folder, parent))) {
+                    throw new StorageError(
+                        StorageErrorKind.InvalidKey,
+                        key,
+                        `ObjectStorage.${member}: "${key}" needs the folder "${parent}", which is an object`,
+                        failure,
+                    );
+                }
+            }
+
+            throw failure;
+        }
+    }
+
+    // Deletes the folders that deleted objects left where the object goes.
+    private async void clear(string member, string key, string path)
+    {
+        List<string> folders = [path];
+        if (await this.files.walk(path) is Iterable<string> entries) {
+            for (const entry of entries) {
+                if (!await this.files.isDirectory(entry)) {
+                    throw new StorageError(
+                        StorageErrorKind.InvalidKey,
+                        key,
+                        `ObjectStorage.${member}: "${key}" is the folder of other objects, as "${entry}"`,
+                    );
+                }
+                folders.add(entry);
+            }
+        }
+        for (const folder of folders.reversed()) {
+            await this.files.deleteDirectory(folder);
+        }
+    }
+
+    private async List<string> keys(string prefix)
+    {
+        const slash = prefix.lastIndexOf("/");
+        const parent = slash == null ? "" : prefix.substring(0, slash);
+        if (parent != "" && StorageArguments.problem(parent) != null || slash == 0) {
+            return [];
+        }
+        const start = parent == "" ? this.folder : Path.join(this.folder, parent);
+        const root = Path.join(this.folder, "x").length() - 1;
+        List<string> keys = [];
+        try {
+            if (await this.files.walk(start) is Iterable<string> paths) {
+                for (const path of paths) {
+                    const key = path.substring(root);
+                    if (key != LocalStorage.STATE && !key.startsWith(`${LocalStorage.STATE}/`)) {
+                        keys.add(key);
+                    }
+                }
+            }
+        } catch (IOException failure) {
+            throw new StorageError(
+                StorageErrorKind.PermissionDenied,
+                prefix,
+                `ObjectStorage.list: "${prefix}" cannot be read`,
+                failure,
+            );
+        }
+
+        return keys;
+    }
+
+    private async ObjectMeta? meta(string key, string path)
+    {
+        if (
+            await this.files.size(path) is not int size || await this.files.lastModified(path) is not Instant modified
+        ) {
+            return null;
+        }
+        const text = await this.files.read(this.statePath(key));
+        const held = text == null ? null : Json.parse<LocalObject>(text).ok();
+        // A file another program wrote has no record here, or one of the object it replaced.
+        const known = held?.size == size && held?.lastModified == modified.epochSeconds ? held : null;
+
+        return new ObjectMeta(
+            key,
+            size,
+            known?.etag ?? `${modified.epochSeconds}-${size}`,
+            known?.contentType ?? "application/octet-stream",
+            modified,
+        );
+    }
+
+    private string path(string member, string key)
+    {
+        StorageArguments.key(member, key);
+        // A Mac's disk reads a name in any case.
+        if (`${key.lowercase()}/`.startsWith(`${LocalStorage.STATE}/`)) {
+            throw new StorageError(
+                StorageErrorKind.InvalidKey,
+                key,
+                `ObjectStorage.${member}: "${key}" is where LocalStorage keeps its records`,
+            );
+        }
+
+        return Path.join(this.folder, key);
+    }
+
+    private string statePath(string key)
+    {
+        const name = Hash.sha256(key.toBytes());
+
+        return Path.join(this.folder, LocalStorage.STATE, "objects", name.substring(0, 2), `${name}.json`);
+    }
+
+    private string address()
+    {
+        const folder = this.folder.startsWith("/") ? this.folder : Path.absolute(this.folder);
+
+        return `file://${StorageArguments.path(folder)}`;
+    }
+
+    private async void discard(string path)
+    {
+        try {
+            await this.files.delete(path);
+        } catch (IOException failure) {
+        }
+    }
+
+    private static StorageError missing(string member, string key) =>
+        new StorageError(StorageErrorKind.NotFound, key, `ObjectStorage.${member}: "${key}" does not exist`);
+}

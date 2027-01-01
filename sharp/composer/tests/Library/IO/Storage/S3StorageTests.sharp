@@ -1,0 +1,225 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Security.Secret;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.Test;
+import Sharp.Time.Duration;
+import Sharp.Time.Instant;
+
+module : Sharp.IO.Storage
+{
+    singleton FakeClock = new FakeClock(new Instant(1_369_353_600));
+    singleton MockS3(FakeClock clock) = new MockS3(clock, folder: "/", host: "bucket.s3.us-east-1.amazonaws.com");
+    singleton S3Storage(MockS3 server, FakeClock clock) = new S3Storage(
+        server,
+        clock,
+        new S3Config(
+            "bucket",
+            "us-east-1",
+            "mock-key",
+            new Secret<string>(MockS3.SECRET),
+            partSize: MockS3.SMALLEST_PART,
+        ),
+    );
+}
+
+public final class S3StorageTests
+{
+    public S3StorageTests(
+        private S3Storage storage,
+        private MockS3 server,
+        private FakeClock clock,
+    ) {}
+
+    [Test(arguments: [0, 900, 901])]
+    public async void aPresignedUrlReadsItsObjectUntilItExpires(int secondsLater)
+    {
+        const url = this.storage.presignGet("in voice/é.txt", Duration.ofMinutes(15));
+        this.clock.advance(Duration.ofSeconds(secondsLater));
+        await this.storage.put("in voice/é.txt", "text".toBytes());
+        await this.storage.put("in voice/è.txt", "other".toBytes());
+
+        const opened = await this.server.get(url);
+        const other = await this.server.get(url.replace("%C3%A9", "%C3%A8"));
+
+        Expect.that(url.startsWith("https://bucket.s3.us-east-1.amazonaws.com/in%20voice/%C3%A9.txt?X-Amz-Algorithm="));
+        Expect.that(opened.status == (secondsLater > 900 ? 403 : 200));
+        Expect.that((opened.body.toText() == "text") == (secondsLater <= 900));
+        Expect.that(other.status == 403);
+    }
+
+    [Test]
+    public async void aPresignedUrlWritesItsObjectAndReadsNone()
+    {
+        const url = this.storage.presignPut("upload.txt", Duration.ofMinutes(15));
+
+        const written = await this.server.send(new HttpRequest(HttpMethod.Put, url, body: "sent".toBytes()));
+        const read = await this.server.get(url);
+
+        Expect.that(written.status == 200);
+        Expect.that((await this.storage.get("upload.txt")).toText() == "sent");
+        Expect.that(read.status == 403);
+    }
+
+    [Test]
+    public async void aStreamPastOnePartSendsEachPartAndCompletesTheUpload()
+    {
+        const part = "x".repeat(MockS3.SMALLEST_PART);
+
+        await this.storage.putStream("big", [part.toBytes(), part.toBytes(), "end".toBytes()]);
+        await this.storage.putStream("whole", [part.toBytes()]);
+
+        Expect.that(
+            this.server.received == [
+                "POST /big?uploads=",
+                "PUT /big?partNumber=1&uploadId=upload%261",
+                "PUT /big?partNumber=2&uploadId=upload%261",
+                "PUT /big?partNumber=3&uploadId=upload%261",
+                "POST /big?uploadId=upload%261",
+                "PUT /whole",
+            ],
+        );
+    }
+
+    [Test]
+    public async void anUploadTheStoreFailsToJoinIsAFailureThoughItAnswers200()
+    {
+        const part = "x".repeat(MockS3.SMALLEST_PART);
+        await this.storage.put("big", "old".toBytes());
+
+        string message = "";
+        try {
+            await this.storage.putStream("big", this.failingAtTheEnd(part.toBytes()));
+        } catch (IOException failure) {
+            message = failure.getMessage();
+        }
+
+        Expect.that(message
+        == "ObjectStorage.putStream: \"big\" was refused with 200, InternalError: It's InternalError.");
+        Expect.that((await this.storage.get("big")).toText() == "old");
+        Expect.that(this.server.openUploads() == 0);
+    }
+
+    [Test(arguments: [401, 403, 404, 408, 429, 500, 502, 503, 504])]
+    public async void eachRefusalHasItsKind(int status)
+    {
+        this.server.next = MockS3.refusal(status, "Refused");
+
+        StorageErrorKind? kind = null;
+        string message = "";
+        try {
+            await this.storage.get("a");
+        } catch (StorageError failure) {
+            kind = failure.kind;
+            message = failure.getMessage();
+        }
+
+        const expected =
+            status == 404
+                ? StorageErrorKind.NotFound
+                : status < 404 ? StorageErrorKind.PermissionDenied : StorageErrorKind.Network;
+        Expect.that(kind == expected);
+        Expect.that(message == `ObjectStorage.get: "a" was refused with ${status}, Refused: It's Refused.`);
+    }
+
+    [Test]
+    public async void anyOtherRefusalIsAnIOExceptionWithTheStoresReason()
+    {
+        this.server.next = MockS3.refusal(400, "EntityTooLarge");
+
+        string message = "";
+        bool typed = false;
+        try {
+            await this.storage.put("a", "a".toBytes());
+        } catch (IOException failure) {
+            message = failure.getMessage();
+            typed = failure is StorageError;
+        }
+
+        Expect.that(message == "ObjectStorage.put: \"a\" was refused with 400, EntityTooLarge: It's EntityTooLarge.");
+        Expect.that(!typed);
+    }
+
+    [Test]
+    public async void aStoreThatDoesNotAnswerIsANetworkFailure()
+    {
+        this.server.reachable = false;
+
+        StorageErrorKind? kind = null;
+        try {
+            await this.storage.get("a");
+        } catch (StorageError failure) {
+            kind = failure.kind;
+        }
+
+        Expect.that(kind == StorageErrorKind.Network);
+    }
+
+    [Test]
+    public void aBucketIsAHostOrAPathOfItsEndpoint()
+    {
+        const r2 = "https://account.r2.cloudflarestorage.com";
+
+        Expect.that(S3StorageTests.address("eu-west-1", null, false) == "https://bucket.s3.eu-west-1.amazonaws.com/");
+        Expect.that(S3StorageTests.address("eu-west-1", null, true) == "https://s3.eu-west-1.amazonaws.com/bucket/");
+        Expect.that(S3StorageTests.address("auto", r2, false) == "https://bucket.account.r2.cloudflarestorage.com/");
+        Expect.that(S3StorageTests.address("auto", `${r2}:443/`, true) == `${r2}/bucket/`);
+        Expect.that(S3StorageTests.address("x", "http://minio:9000", true) == "http://minio:9000/bucket/");
+        Expect.that(S3StorageTests.address("x", "http://proxy/s3/", true) == "http://proxy/s3/bucket/");
+    }
+
+    [Test]
+    public void aConfigThatNamesNoStoreIsRefused()
+    {
+        int refused = 0;
+        const List<[string bucket, string region, string key, string endpoint]> wrong =
+            [
+                ["",       "us-east-1", "id", "https://s3.example.com"],
+                ["a/b",    "us-east-1", "id", "https://s3.example.com"],
+                ["bucket", "us east",   "id", "https://s3.example.com"],
+                ["bucket", "us-east-1", "",   "https://s3.example.com"],
+                ["bucket", "us-east-1", "id", "s3.example.com"],
+                ["bucket", "us-east-1", "id", "ftp://s3.example.com"],
+                ["bucket", "us-east-1", "id", "https://s3.example.com?x=1"],
+                ["bucket", "us-east-1", "id", "https://me:word@s3.example.com"],
+            ];
+        for (const given of wrong) {
+            try {
+                S3StorageTests.config(given.bucket, given.region, given.key, given.endpoint, MockS3.SMALLEST_PART);
+            } catch (ArgumentException failure) {
+                refused += 1;
+            }
+        }
+        for (const size of [1, 5_242_879, 5_368_709_121]) {
+            try {
+                S3StorageTests.config("bucket", "us-east-1", "id", "https://s3.example.com", size);
+            } catch (ArgumentException failure) {
+                refused += 1;
+            }
+        }
+
+        Expect.that(refused == 11);
+    }
+
+    private static S3Config config(string bucket, string region, string key, string endpoint, int partSize) =>
+        new S3Config(bucket, region, key, new Secret<string>("s"), endpoint: endpoint, partSize: partSize);
+
+    private static string address(string region, string? endpoint, bool pathStyle)
+    {
+        const config =
+            new S3Config("bucket", region, "id", new Secret<string>("s"), endpoint: endpoint, pathStyle: pathStyle);
+
+        return `${config.scheme}://${config.host}${config.folder}/`;
+    }
+
+    private Iterable<Bytes> failingAtTheEnd(Bytes part)
+    {
+        yield part;
+        yield part;
+        this.server.failsToJoin = true;
+    }
+}

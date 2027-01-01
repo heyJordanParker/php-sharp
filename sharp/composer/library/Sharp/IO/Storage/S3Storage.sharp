@@ -1,0 +1,329 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Security.Hash;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+import Sharp.Time.Instant;
+
+public effect class S3Storage : ObjectStorage
+{
+    private const int MOST_PARTS = 10_000;
+
+    private AwsSignature signature;
+
+    public S3Storage(
+        private Http http,
+        private Clock clock,
+        private S3Config config,
+    ) {
+        this.signature = new AwsSignature(
+            config.accessKeyId,
+            config.secretAccessKey,
+            config.sessionToken,
+            config.region,
+            "s3",
+        );
+    }
+
+    public override async void put(string key, Bytes contents, string contentType = "application/octet-stream")
+    {
+        StorageArguments.key("put", key);
+        StorageArguments.contentType("put", contentType);
+        await this.send("put", HttpMethod.Put, key, [], contents, contentType);
+    }
+
+    public override async void putStream(
+        string key,
+        Iterable<Bytes> contents,
+        string contentType = "application/octet-stream",
+    ) {
+        StorageArguments.key("putStream", key);
+        StorageArguments.contentType("putStream", contentType);
+        Bytes? first = null;
+        string? upload = null;
+        List<string> etags = [];
+        bool completed = false;
+        try {
+            for (const part of S3Storage.parts(contents, this.config.partSize)) {
+                if (first == null) {
+                    first = part;
+                    continue;
+                }
+                if (upload == null) {
+                    const begun = await this.begin(key, contentType);
+                    upload = begun;
+                    etags.add(await this.sendPart(key, begun, 1, first));
+                }
+                etags.add(await this.sendPart(key, upload, etags.count() + 1, part));
+            }
+            if (upload == null) {
+                await this.send("putStream", HttpMethod.Put, key, [], first ?? "".toBytes(), contentType);
+            } else {
+                await this.complete(key, upload, etags);
+            }
+            completed = true;
+        } finally {
+            if (!completed && upload != null) {
+                await this.abort(key, upload);
+            }
+        }
+    }
+
+    public override async Bytes get(string key)
+    {
+        StorageArguments.key("get", key);
+
+        return (await this.send("get", HttpMethod.Get, key)).body;
+    }
+
+    public override async ObjectMeta head(string key)
+    {
+        StorageArguments.key("head", key);
+        const response = await this.send("head", HttpMethod.Head, key);
+        const size = Int.parse(S3Storage.header(response, "content-length") ?? "").ok();
+        const modified = S3Storage.httpDate(S3Storage.header(response, "last-modified") ?? "");
+        if (size == null || modified == null) {
+            throw new IOException(`ObjectStorage.head: the store gave no size or no date for "${key}"`);
+        }
+
+        return new ObjectMeta(
+            key,
+            size,
+            S3Storage.unquoted(S3Storage.header(response, "etag") ?? ""),
+            S3Storage.header(response, "content-type"),
+            modified,
+        );
+    }
+
+    public override async void delete(string key)
+    {
+        StorageArguments.key("delete", key);
+        await this.send("delete", HttpMethod.Delete, key);
+    }
+
+    public override async ListPage list(string prefix = "", string? continuationToken = null, int limit = 1_000)
+    {
+        StorageArguments.limit(limit);
+        List<[string name, string value]> query =
+            [
+                ["list-type", "2"],
+                ["max-keys",  `${limit}`],
+                ["prefix",    prefix],
+            ];
+        if (continuationToken != null) {
+            query.add(["continuation-token", continuationToken]);
+        }
+        const xml = (await this.send("list", HttpMethod.Get, "", query)).body.toText();
+        if (!xml.contains("<ListBucketResult")) {
+            throw new IOException(`ObjectStorage.list: the store answered "${prefix}" with no list`);
+        }
+        const objects = S3Xml.elements(xml, "Contents").map(entry => S3Storage.listed(entry));
+
+        return new ListPage(
+            objects,
+            S3Xml.text(xml, "IsTruncated") == "true" ? S3Xml.text(xml, "NextContinuationToken") : null,
+        );
+    }
+
+    public override string presignGet(string key, Duration expiresAfter) =>
+        this.presigned("presignGet", HttpMethod.Get, key, expiresAfter);
+
+    public override string presignPut(string key, Duration expiresAfter) =>
+        this.presigned("presignPut", HttpMethod.Put, key, expiresAfter);
+
+    private string presigned(string member, HttpMethod method, string key, Duration expiresAfter)
+    {
+        StorageArguments.key(member, key);
+        const List<[string name, string value]> headers = [["host", this.config.host]];
+        const query =
+            this.signature.presigned(
+                method.value,
+                this.path(key),
+                [],
+                headers,
+                "UNSIGNED-PAYLOAD",
+                this.clock.now(),
+                StorageArguments.expiry(member, expiresAfter),
+            );
+
+        return `${this.url(key)}?${query}`;
+    }
+
+    private async string begin(string key, string contentType)
+    {
+        const List<[string name, string value]> query = [["uploads", ""]];
+        const answer = await this.send("putStream", HttpMethod.Post, key, query, null, contentType);
+
+        return S3Xml.text(answer.body.toText(), "UploadId") ?? throw new IOException(
+            `ObjectStorage.putStream: the store gave no upload for "${key}"`,
+        );
+    }
+
+    private async string sendPart(string key, string upload, int number, Bytes part)
+    {
+        if (number > S3Storage.MOST_PARTS) {
+            throw new IOException(
+                `ObjectStorage.putStream: "${key}" has more than 10000 parts of ${this.config.partSize} bytes, so set a larger partSize`,
+            );
+        }
+        const List<[string name, string value]> query =
+            [
+                ["partNumber", `${number}`],
+                ["uploadId",   upload],
+            ];
+        const answer = await this.send("putStream", HttpMethod.Put, key, query, part);
+
+        return S3Storage.header(answer, "etag") ?? throw new IOException(
+            `ObjectStorage.putStream: the store gave no etag for part ${number} of "${key}"`,
+        );
+    }
+
+    private async void complete(string key, string upload, List<string> etags)
+    {
+        string parts = "";
+        for (const [index, etag] of etags.entries()) {
+            parts += `<Part><PartNumber>${index + 1}</PartNumber><ETag>${S3Xml.escape(etag)}</ETag></Part>`;
+        }
+        const body = `<CompleteMultipartUpload>${parts}</CompleteMultipartUpload>`;
+        const List<[string name, string value]> query = [["uploadId", upload]];
+        const answer = await this.send("putStream", HttpMethod.Post, key, query, body.toBytes(), "application/xml");
+        // S3 answers 200 before it joins the parts, so a failure to join them stands in the body.
+        if (!answer.body.toText().contains("<CompleteMultipartUploadResult")) {
+            throw this.refused("putStream", key, answer);
+        }
+    }
+
+    private async void abort(string key, string upload)
+    {
+        const List<[string name, string value]> query = [["uploadId", upload]];
+        try {
+            await this.send("putStream", HttpMethod.Delete, key, query);
+        } catch (IOException failure) {
+        }
+    }
+
+    private async HttpResponse send(
+        string member,
+        HttpMethod method,
+        string key,
+        List<[string name, string value]> query = [],
+        Bytes? body = null,
+        string? contentType = null,
+    ) {
+        const hash = Hash.sha256(body ?? "".toBytes());
+        List<[string name, string value]> headers = [["host", this.config.host], ["x-amz-content-sha256", hash]];
+        if (contentType != null) {
+            headers.add(["content-type", contentType]);
+        }
+        Map<string, string> signed = [:];
+        for (const [name, value] of this.signature.headers(
+            method.value,
+            this.path(key),
+            query,
+            headers,
+            hash,
+            this.clock.now(),
+        )) {
+            if (name != "host") {
+                signed[name] = value;
+            }
+        }
+        const url = query.isEmpty() ? this.url(key) : `${this.url(key)}?${AwsSignature.canonicalQuery(query)}`;
+        const answer = await this.answered(member, key, new HttpRequest(method, url, signed, body));
+
+        return answer.successful ? answer : throw this.refused(member, key, answer);
+    }
+
+    private async HttpResponse answered(string member, string key, HttpRequest request)
+    {
+        try {
+            return await this.http.send(request);
+        } catch (IOException failure) {
+            throw new StorageError(
+                StorageErrorKind.Network,
+                key,
+                `ObjectStorage.${member}: "${key}" got no answer from ${this.config.host}`,
+                failure,
+            );
+        }
+    }
+
+    private IOException refused(string member, string key, HttpResponse answer)
+    {
+        const xml = answer.body.toText();
+        const code = S3Xml.text(xml, "Code") ?? "no code";
+        const reason = S3Xml.text(xml, "Message") ?? "no message";
+        const message = `ObjectStorage.${member}: "${key}" was refused with ${answer.status}, ${code}: ${reason}`;
+        const kind = match (answer.status) {
+                404 => StorageErrorKind.NotFound,
+                401 or 403 => StorageErrorKind.PermissionDenied,
+                408 or 429 or 500 or 502 or 503 or 504 => StorageErrorKind.Network,
+                default => null,
+            };
+
+        return kind == null ? new IOException(message) : new StorageError(kind, key, message);
+    }
+
+    private string path(string key) => `${this.config.folder}/${key}`;
+
+    private string url(string key) =>
+        `${this.config.scheme}://${this.config.host}${StorageArguments.path(this.path(key))}`;
+
+    // The stream in parts of `size` bytes, the last one with what is left.
+    private static Iterable<Bytes> parts(Iterable<Bytes> contents, int size)
+    {
+        List<string> held = [];
+        int length = 0;
+        for (const chunk of contents) {
+            int from = 0;
+            while (chunk.length() - from >= size - length) {
+                const to = from + size - length;
+                held.add(chunk.slice(from, to).data);
+                yield Bytes.held(held.join(""));
+                held = [];
+                length = 0;
+                from = to;
+            }
+            if (from < chunk.length()) {
+                held.add(chunk.slice(from).data);
+                length += chunk.length() - from;
+            }
+        }
+        if (length > 0) {
+            yield Bytes.held(held.join(""));
+        }
+    }
+
+    private static ObjectMeta listed(string entry)
+    {
+        const key = S3Xml.text(entry, "Key");
+        const size = Int.parse(S3Xml.text(entry, "Size") ?? "").ok();
+        const modified = Instant.parse(S3Xml.text(entry, "LastModified") ?? "").ok();
+        if (key == null || size == null || modified == null) {
+            throw new IOException("ObjectStorage.list: the store listed an object with no key, size or date");
+        }
+
+        return new ObjectMeta(key, size, S3Storage.unquoted(S3Xml.text(entry, "ETag") ?? ""), null, modified);
+    }
+
+    private static string? header(HttpResponse response, string name) => response.headers.get(name)?.getOrNull(0);
+
+    private static string unquoted(string etag) => etag.trim("\"");
+
+    private static Instant? httpDate(string text)
+    {
+        const parts = text.split(" ");
+        if (parts.count() != 6) {
+            return null;
+        }
+        const month = "JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(parts[2]);
+
+        return month == null
+            ? null
+            : Instant.parse(`${parts[3]}-${`${month / 3 + 1}`.padStart(2, "0")}-${parts[1]}T${parts[4]}Z`).ok();
+    }
+}

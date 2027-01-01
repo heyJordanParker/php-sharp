@@ -1,0 +1,22 @@
+namespace Sharp.IO.Storage;
+
+public struct SigningVector
+{
+    public SigningVector(
+        public string name { get; },
+        public string method { get; },
+        public string path { get; },
+        public List<[string name, string value]> query { get; },
+        public List<[string name, string value]> headers { get; },
+        public string body { get; },
+        public string? sessionToken { get; },
+        public bool normalizesPath { get; },
+        public bool signsBody { get; },
+        public string canonicalRequest { get; },
+        public string stringToSign { get; },
+        public string authorization { get; },
+        public string presignedCanonicalRequest { get; },
+        public string presignedStringToSign { get; },
+        public string presignedSignature { get; },
+    ) {}
+}
