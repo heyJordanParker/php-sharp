@@ -307,6 +307,8 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
             DebugSubcommand::ListFiles(cmd) => cmd.execute(configuration, arguments.colors),
             #[cfg(feature = "native")]
             DebugSubcommand::Native(cmd) => cmd.execute(configuration, arguments.colors),
+            #[cfg(sharp_rules)]
+            DebugSubcommand::Rules(cmd) => Ok(cmd.execute()),
             #[cfg(feature = "native")]
             DebugSubcommand::NativeRuntime(cmd) => Ok(cmd.execute()),
             DebugSubcommand::Outline(_) => {

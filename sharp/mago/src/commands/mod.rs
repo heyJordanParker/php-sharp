@@ -42,6 +42,8 @@ pub mod publish;
 pub mod remove;
 pub mod rename;
 pub mod restore;
+#[cfg(sharp_rules)]
+pub mod rules;
 pub mod run;
 pub mod sharp;
 pub mod show;
