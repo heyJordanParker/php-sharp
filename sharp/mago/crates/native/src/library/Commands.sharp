@@ -145,7 +145,8 @@ public final class Commands
         Function<ExitCode|Async<ExitCode>(TOptions)> handler,
     ) {
         const reader = new CommandWords(command.options);
-        if (!(reader.read(words) is Map<int|string, Any?> values)) {
+        const values = reader.read(words);
+        if (values is null) {
             this.problem = reader.problem;
 
             return;

@@ -17523,7 +17523,8 @@ public class Commands
             while (await screen.read() is KeyEvent|TerminalSize input) {
                 if (input is TerminalSize now) {
                     screen.draw(`now ${now.columns}x${now.rows}`);
-                } else if (input is KeyEvent key) {
+                } else {
+                    const key = input;
                     const shortcut = key.name is string name ? typeof(Shortcut).parse(name).ok() : null;
                     if (shortcut is Shortcut known) {
                         row += match (known) {
