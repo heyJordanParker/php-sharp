@@ -2380,6 +2380,11 @@ pub fn warn(message: &str) {
     }
 }
 
+/// PHP's notice at the text's call.
+pub fn notice(message: &str) {
+    raise_error(handlers::E_NOTICE, message);
+}
+
 /// Raises an error of `level` at the text's call.
 pub(crate) fn raise_error(level: i64, message: &str) {
     let site = SITE.get();
