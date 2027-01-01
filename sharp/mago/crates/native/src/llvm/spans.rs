@@ -418,8 +418,10 @@ impl<'program> Finds<'program> {
             let written = Changes::of(|found| each_statement(statement, found));
             match statement {
                 Statement::If { condition, then, otherwise } => {
-                    self.forget(&Changes::of(|found| each(condition, found)));
+                    let changed = Changes::of(|found| each(condition, found));
+                    self.forget(&changed);
                     self.expression(condition);
+                    self.had(|found| each(condition, found), &changed);
                     let around = self.held.clone();
                     for (body, holds) in [(then, true), (otherwise, false)] {
                         self.says(condition, holds);
@@ -464,11 +466,7 @@ impl<'program> Finds<'program> {
                     }
                 }
                 statement => {
-                    if sets_alone(statement) {
-                        self.forget(&Changes { locals: Vec::new(), stirs: written.stirs });
-                    } else {
-                        self.forget(&written);
-                    }
+                    self.forget(&changes_before_it_stores(statement));
                     if let Statement::Set(_, value) | Statement::Evaluate(value) | Statement::Return(Some(value)) =
                         statement
                     {
@@ -482,16 +480,17 @@ impl<'program> Finds<'program> {
                         }
                     }
                     self.forget(&written);
-                    self.had(statement, &written);
+                    self.had(|found| each_statement(statement, found), &written);
                 }
             }
         }
     }
 
-    /// Keeps that each index the statement read an element at is one that a list had, as it throws for any other.
-    fn had(&mut self, statement: &'program Statement, written: &Changes) {
-        let (mut indexes, mut may_skip) = (Vec::new(), false);
-        each_statement(statement, &mut |node| match node {
+    /// Keeps that each index at which the code that `walk` reads read an element is one that a list had, as it throws for
+    /// any other. That is no statement with others in it.
+    fn had(&mut self, walk: impl FnOnce(&mut dyn FnMut(Node<'program>)), written: &Changes) {
+        let (mut indexes, mut may_skip, mut statements) = (Vec::new(), false, 0);
+        walk(&mut |node| match node {
             Node::Expression(Expression::Index(_, index, _) | Expression::SetElement(_, index, _)) => {
                 indexes.push(without_site(index));
             }
@@ -502,9 +501,10 @@ impl<'program> Finds<'program> {
                 | Expression::Around(..)
                 | Expression::Leave(..),
             ) => may_skip = true,
-            Node::Statement(held) => may_skip |= !std::ptr::eq(held, statement),
+            Node::Statement(_) => statements += 1,
             _ => {}
         });
+        may_skip |= statements > 1;
         if !may_skip {
             for index in indexes {
                 self.keep(index, Span { low: 0, high: LENGTHS }, written);
@@ -1144,18 +1144,19 @@ fn writes(statements: &[Statement], condition: &Expression) -> bool {
     reads
 }
 
-/// Whether the statement only gives one local a value, and all of it is worked out before.
-fn sets_alone(statement: &Statement) -> bool {
-    let (local, value) = match statement {
-        Statement::Set(local, value) => (local, value),
+/// What the statement changes while it works out what it stores, which is all it changes where it is no store.
+fn changes_before_it_stores(statement: &Statement) -> Changes {
+    let stored = match statement {
+        Statement::Set(_, value) => vec![value],
         Statement::Evaluate(value) => match without_site(value) {
-            Expression::Assign(local, value) => (local, value.as_ref()),
-            _ => return false,
+            Expression::Assign(_, value) => vec![value.as_ref()],
+            Expression::SetField(object, _, _, value) => vec![object.as_ref(), value.as_ref()],
+            value => vec![value],
         },
-        _ => return false,
+        statement => return Changes::of(|found| each_statement(statement, found)),
     };
 
-    !written_in(|found| each(value, found)).contains(local)
+    Changes::of(|found| stored.into_iter().for_each(|value| each(value, found)))
 }
 
 /// The numbers that the function's comparisons name, and those beside them, in order.
