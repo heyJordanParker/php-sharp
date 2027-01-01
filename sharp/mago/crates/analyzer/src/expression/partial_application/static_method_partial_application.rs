@@ -14,6 +14,7 @@ use mago_syntax::cst::StaticMethodPartialApplication;
 use mago_word::Word;
 use mago_word::WordMap;
 
+use super::record_passed;
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
 use crate::context::Context;
@@ -49,6 +50,11 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for StaticMethodPartialApplication<'
                 &MethodIdentifier::new(resolved_method.classname, method_name),
             );
 
+            let declared = context
+                .codebase
+                .get_declaring_method_identifier(&MethodIdentifier::new(resolved_method.classname, method_name));
+            let (class, method) = declared.get_key();
+            record_passed(context, artifacts, self.span(), FunctionLikeIdentifier::Method(class, method));
             identifiers.push(FunctionLikeIdentifier::Method(resolved_method.classname, method_name));
         }
 

@@ -1063,3 +1063,39 @@ public class FakeTests
     assert!(app.contains("=== app/Shop/StripePayments.sharp"), "{app}");
     assert!(!app.contains("FakeTests.sharp"), "{app}");
 }
+
+#[test]
+fn trace_follows_plain_php_and_says_what_it_cannot_see_there() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Legacy.php",
+        "<?php
+
+namespace App\\Shop;
+
+class Legacy
+{
+    public function pay(): int
+    {
+        return $this->CENTS() * 2;
+    }
+
+    private function cents(): int
+    {
+        return 3;
+    }
+}
+",
+    );
+    compile(project.path());
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Legacy.pay"]));
+
+    assert!(shown.contains("12 private function cents(): int\n"), "{shown}");
+    assert!(
+        shown
+            .contains("app/Shop/Legacy.php:7 `pay` is plain PHP, where a call by a name in a string is not followed\n"),
+        "{shown}"
+    );
+}

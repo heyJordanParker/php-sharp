@@ -278,13 +278,20 @@ fn a_move_the_build_would_refuse_changes_no_file() {
 fn a_call_the_uses_do_not_hold_changes_no_file_and_says_the_error_it_would_bring() {
     let project = shop();
     let root = project.path();
-    let total = "<?php\nfunction total_of(int $a): int { return $a; }\n";
+    let total = "<?php\nnamespace Lib;\nfunction total_of(int $a): int { return $a; }\n";
     write(root, "app/total.php", total);
-    write(root, "app/report.php", "<?php\nfunction report(): int { return total_of(1); }\n");
+    write(
+        root,
+        "app/report.php",
+        "<?php\nnamespace App;\nuse function Lib\\total_of;\nfunction report(): int { return total_of(1); }\n",
+    );
 
     let refusal = refused(root, ["total_of", "sum_of"]);
 
-    assert!(refusal.contains("app/report.php:2:33: error: Function `total_of` could not be found.\n"), "{refusal}");
+    assert!(
+        refusal.contains("app/report.php:4:33: error: Could not find definition for function `Lib\\total_of`"),
+        "{refusal}"
+    );
     assert!(refusal.ends_with("\nNo file changed.\n"), "{refusal}");
     assert_eq!(read(root, "app/total.php"), total);
 }
@@ -456,4 +463,20 @@ fn a_method_read_as_a_value_is_a_use_that_takes_the_new_name() {
         "{}",
         read(root, "app/Shop/Till.sharp")
     );
+}
+
+#[test]
+fn a_call_in_the_projects_plain_php_takes_the_new_name() {
+    let project = shop();
+    let root = project.path();
+    write(
+        root,
+        "app/report.php",
+        "<?php\nfunction report(\\App\\Shop\\Order $order): string { return $order->total('EUR'); }\n",
+    );
+
+    let said = renamed(root, ["Order.total", "grandTotal"]);
+
+    assert_eq!(said, "Renamed App.Shop.Order.total to grandTotal: 2 uses in 2 files.\n");
+    assert!(read(root, "app/report.php").contains("$order->grandTotal('EUR')"), "{}", read(root, "app/report.php"));
 }

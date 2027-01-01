@@ -591,7 +591,14 @@ impl<'s> Trace<'s> {
         if let Ok(written) = self.server.database().get(&file)
             && !Dialect::of(&written).is_sharp()
         {
-            self.stop(file, start, format!("{} is plain PHP", dotted(metadata.original_name.as_bytes())));
+            self.stop(
+                file,
+                start,
+                format!(
+                    "`{}` is plain PHP, where a call by a name in a string is not followed",
+                    dotted(metadata.original_name.as_bytes())
+                ),
+            );
         }
         if self.package && self.server.call_targets(file).next().is_none() {
             let name = dotted(metadata.original_name.as_bytes());
@@ -721,7 +728,9 @@ impl<'s> Trace<'s> {
                 match target {
                     CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, method), .. }
                     | CallTarget::MagicMethod { callee: FunctionLikeIdentifier::Method(class, method), .. } => {
-                        self.reach(class, method);
+                        // Plain PHP writes both names in any letter case.
+                        let class = server.codebase().class_key(class);
+                        self.reach(class, server.codebase().method_key(class, method));
                     }
                     CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Function(name), .. } => {
                         if let Some(function) = server.codebase().get_function(name)
@@ -729,7 +738,8 @@ impl<'s> Trace<'s> {
                                 file.file_type == FileType::Host && !file.name.starts_with(b"vendor/")
                             })
                         {
-                            self.stop(piece.file, start, format!("{} is plain PHP", dotted(name.as_bytes())));
+                            let name = dotted(name.as_bytes());
+                            self.stop(piece.file, start, format!("`{name}` is a function of plain PHP"));
                         }
                     }
                     // A method read as a value, as a route's handler, runs where the value is called.

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::misc::VariableIdentifier;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::atomic::TAtomic;
@@ -10,6 +11,7 @@ use mago_codex::ttype::atomic::callable::parameter::TCallableParameter;
 use mago_codex::ttype::template::TemplateResult;
 use mago_codex::ttype::template::inferred_type_replacer;
 use mago_codex::ttype::union::TUnion;
+use mago_span::Span;
 use mago_syntax::cst::PartialApplication;
 use mago_syntax::cst::PartialArgument;
 use mago_syntax::cst::PartialArgumentList;
@@ -19,6 +21,7 @@ use mago_word::word;
 
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
+use crate::artifacts::CallTarget;
 use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::error::AnalysisError;
@@ -67,6 +70,18 @@ fn create_closure_from_first_class_callable(
     signature.is_closure = true;
 
     TAtomic::Callable(TCallable::Signature(signature))
+}
+
+/// Records what `partial`, a function or method the project's plain PHP passes as a value, runs when it is called.
+fn record_passed(
+    context: &Context<'_, '_>,
+    artifacts: &mut AnalysisArtifacts,
+    partial: Span,
+    callee: FunctionLikeIdentifier,
+) {
+    if context.source_file.file_type.is_host() && !context.dialect.is_sharp() {
+        artifacts.record_call_target(partial, CallTarget::FunctionLike { callee, class: None });
+    }
 }
 
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for PartialApplication<'arena> {

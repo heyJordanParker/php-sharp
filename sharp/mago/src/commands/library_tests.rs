@@ -148,7 +148,12 @@ pub(crate) fn of(server: &Server, declaration: &Declaration) -> Result<Vec<(Stri
         let called = if method.is_empty() {
             created.is_some() && class_key(word(class.as_bytes())) == created
         } else if let What::Callee(declared) = declaration.what {
-            calls(FunctionLikeIdentifier::Method(word(class.as_bytes()), word(method.as_bytes())), declared, &family)
+            calls(
+                server,
+                FunctionLikeIdentifier::Method(word(class.as_bytes()), word(method.as_bytes())),
+                declared,
+                &family,
+            )
         } else {
             false
         };

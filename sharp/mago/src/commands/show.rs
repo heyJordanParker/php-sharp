@@ -256,11 +256,20 @@ pub(crate) fn test_at(server: &Server, file_id: FileId, offset: u32) -> Option<T
     })
 }
 
-/// Whether a call of `callee` is one of the method `declared`, whose overrides and overridden stand in `family`.
-pub(crate) fn calls(callee: FunctionLikeIdentifier, declared: FunctionLikeIdentifier, family: &HashSet<Word>) -> bool {
+/// Whether a call of `callee` is one of the method `declared`, whose overrides and overridden stand in `family`. A call
+/// of plain PHP names its class and its method in any letter case, so both are compared by their keys.
+pub(crate) fn calls(
+    server: &Server,
+    callee: FunctionLikeIdentifier,
+    declared: FunctionLikeIdentifier,
+    family: &HashSet<Word>,
+) -> bool {
     match (callee, declared) {
-        (FunctionLikeIdentifier::Method(class, method), FunctionLikeIdentifier::Method(_, name)) => {
-            callee == declared || (method == name && family.contains(&class))
+        (FunctionLikeIdentifier::Method(class, method), FunctionLikeIdentifier::Method(declaring, name)) => {
+            let codebase = server.codebase();
+            let class = codebase.class_key(class);
+
+            codebase.method_key(class, method) == name && (class == declaring || family.contains(&class))
         }
         _ => callee == declared,
     }
@@ -1030,7 +1039,7 @@ pub(crate) fn uses(server: &Server, declaration: &Declaration) -> Found {
         }
 
         for ((start, end), targets) in server.call_targets(file.id) {
-            let target = targets.iter().find(|target| is_of(target, declaration.what, &family));
+            let target = targets.iter().find(|target| is_of(server, target, declaration.what, &family));
             let unknown = targets.iter().any(
                 |target| matches!(target, CallTarget::Unknown { member } if member.as_bytes() == short.as_bytes()),
             );
@@ -1105,9 +1114,9 @@ fn called_through(server: &Server, target: &CallTarget) -> Option<String> {
 }
 
 /// Whether `target` is a use of the declaration `what`, whose overrides and overridden stand in `family`.
-fn is_of(target: &CallTarget, what: What, family: &HashSet<Word>) -> bool {
+fn is_of(server: &Server, target: &CallTarget, what: What, family: &HashSet<Word>) -> bool {
     match (target, what) {
-        (CallTarget::FunctionLike { callee, .. }, What::Callee(declared)) => calls(*callee, declared, family),
+        (CallTarget::FunctionLike { callee, .. }, What::Callee(declared)) => calls(server, *callee, declared, family),
         // A `nameof` names a method as it names a property.
         (CallTarget::Member { class, member }, What::Callee(FunctionLikeIdentifier::Method(_, name))) => {
             *member == name && family.contains(class)
