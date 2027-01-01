@@ -776,6 +776,14 @@ enum Instruction {
         file: u32,
         line: u32,
     },
+    /// Reads a variable of a text, which warns and is null where it is unset.
+    Variable {
+        to: Register,
+        from: Register,
+        name: u32,
+        file: u32,
+        line: u32,
+    },
     /// Reads a variable of a text, which is null where it is unset.
     Defined {
         to: Register,
@@ -1391,15 +1399,6 @@ fn load(globals: &[(usize, Register)], function: usize, values: &mut [Mixed]) {
 }
 
 const TO_TEXT: &[u8] = b"__toString";
-
-/// The byte of a `string` at an offset, which counts from the end where it is below 0, or `""` past either end.
-fn offset_of(text: &[u8], offset: &Mixed) -> Result<Mixed, Fault> {
-    let Mixed::Int(offset) = *offset else { return Err(Fault::Form) };
-    let at = if offset < 0 { text.len().checked_sub(offset.unsigned_abs() as usize) } else { Some(offset as usize) };
-    let byte = at.and_then(|at| text.get(at));
-
-    Ok(Mixed::String(Text::new(byte.map_or_else(Vec::new, |&byte| vec![byte]))))
-}
 
 /// What the runtime's operator of the number gives two `int`s, or nothing where it has more to do, as for a division
 /// or a result no `int` holds.
@@ -2274,12 +2273,38 @@ fn turns<const WINDOW: usize>(
                     let found = std_class::property(held, name, &AtomicUsize::new(0), file, || i64::from(line));
                     value!(to) = called!(found);
                 }
+                Instruction::Variable { to, from, name, file, line } => {
+                    if is_unset(&value!(from)) {
+                        let (name, file) = (&written.texts[name as usize], &written.texts[file as usize]);
+                        value!(to) = Mixed::Null;
+                        called!(names::warn_undefined(name, file, i64::from(line)));
+                    } else {
+                        value!(to) = value!(from).clone();
+                    }
+                }
                 Instruction::Defined { to, from } => {
                     value!(to) = if is_unset(&value!(from)) { Mixed::Null } else { value!(from).clone() };
                 }
                 Instruction::ShareEntry { to, array, key } => {
-                    let key = compiled::key(&value!(key));
-                    let shared = array_mut(&mut value!(array))?.share(&key);
+                    // A byte of a string is no variable, which a reference could name.
+                    if matches!(value!(array), Mixed::String(_))
+                        && let Some(error) = names::made(b"Error", "Cannot create references to/from string offsets")
+                    {
+                        throw!(error);
+                    }
+                    // A loop by reference over an object that is no iterator names each property it walks.
+                    let property = walks_properties(&value!(array)).then(|| match &value!(key) {
+                        Mixed::String(name) => shared::of_property(&value!(array), name),
+                        Mixed::Int(name) => shared::of_property(&value!(array), name.to_string().as_bytes()),
+                        _ => None,
+                    });
+                    let shared = match property.flatten() {
+                        Some(shared) => shared,
+                        None => {
+                            let key = compiled::key(&value!(key));
+                            array_mut(&mut value!(array))?.share(&key)
+                        }
+                    };
                     value!(to) = shared.into_value();
                 }
                 Instruction::BindEntry { array, key, shared } => {
@@ -2356,10 +2381,15 @@ fn turns<const WINDOW: usize>(
                     line.clear();
                 }
                 Instruction::Join { to, first, count } => {
-                    let parts = &v[first as usize..][..count as usize];
                     let mut joined = Vec::new();
-                    for part in parts {
-                        joined.extend_from_slice(text(part)?);
+                    for at in first as usize..first as usize + count as usize {
+                        // An object joins as what its `__toString` gives.
+                        if matches!(&v[at], held @ Mixed::Object(_) if names::has_method(&names::class_of(held, b""), TO_TEXT))
+                        {
+                            let object = v[at].clone();
+                            v[at] = called!(names::invoke_method(TO_TEXT, vec![object], b""));
+                        }
+                        joined.extend_from_slice(text(&v[at])?);
                     }
                     value!(to) = Mixed::String(Text::new(joined));
                 }
@@ -2643,7 +2673,12 @@ fn turns<const WINDOW: usize>(
                         }
                         // A script reads an entry of any value.
                         None => match &value!(array) {
-                            Mixed::String(text) => offset_of(text, &value!(key))?,
+                            Mixed::String(text) => {
+                                let (text, at) = (text.clone(), value!(key).clone());
+                                let (file, line) = line_of(written, code, here!())
+                                    .map_or((&[][..], 0), |(file, line)| (&**file, i64::from(line)));
+                                called!(names::calling_at(file, line, b"", b"", || offsets::byte_at(&text, &at)))
+                            }
                             Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => Mixed::Null,
                             held => {
                                 let held = array_of(held)?;
@@ -2861,6 +2896,11 @@ fn is_plain(value: &Mixed) -> bool {
     }
 }
 
+/// Whether `&$value[$key]` of the value is its property of the name: an object that is no iterator and answers no `[...]`.
+fn walks_properties(value: &Mixed) -> bool {
+    is_plain(value) && !names::has_method(&names::class_of(value, b""), b"offsetGet")
+}
+
 /// Whether the value is an object that is no iterator and gives one.
 fn is_aggregate(value: &Mixed) -> bool {
     matches!(value, Mixed::Object(_)) && !is_unset(value) && {
@@ -2917,6 +2957,9 @@ fn text(value: &Mixed) -> Result<&[u8], Fault> {
 /// PHP's `isset($array[$key])`.
 #[inline]
 fn isset(array: &Mixed, key: &Mixed) -> Result<bool, Fault> {
+    if let Mixed::String(text) = array {
+        return Ok(offsets::has_byte(text, key));
+    }
     let held = array_of(array)?;
 
     Ok(compiled::with_key(key, |key| held.is_set(key)))

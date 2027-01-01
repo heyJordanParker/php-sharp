@@ -190,6 +190,18 @@ impl<'program> Front<'program, '_> {
         Some(mir::Expression::Collected(shape, Box::new(mir::Expression::Call(function, vec![written]))))
     }
 
+    /// What `expression` is held as. A built-in's `T|false` holds the `T` alone: its failure is the absence of the
+    /// value, so the `false` is no part of what is held.
+    fn held(&self, body: &Body<'_>, expression: &Expression<'_>) -> Option<Concrete> {
+        let given = self.checked.types().expression_type(expression);
+        if !given.is_falsable() {
+            return self.concrete(given, body.arguments);
+        }
+        let kept: Vec<_> = given.types.iter().filter(|atomic| !atomic.is_false()).cloned().collect();
+
+        self.concrete(&given.clone_with_types(kept), body.arguments)
+    }
+
     /// `expression` as a value of any type.
     pub(super) fn boxed(
         &self,
@@ -226,7 +238,7 @@ impl<'program> Front<'program, '_> {
             | Type::MaybeBool => Ok(mir::Expression::Boxed(kind, Box::new(written))),
             // A collection goes in as the array PHP reads it as.
             Type::List(_) | Type::Table { .. } => {
-                let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+                let found = self.held(body, expression);
                 if found.as_ref().is_some_and(|found| any_shape(found).is_none())
                     && let Some(found) = found.as_ref()
                     && let Some(converted) = self.backed_map(body, found, kind, written.clone())
@@ -263,9 +275,7 @@ impl<'program> Front<'program, '_> {
             _ => None,
         };
         // A collection plain PHP gave is an array, which `is` and `as` read as it stands.
-        let shape = self
-            .concrete(self.checked.types().expression_type(expression), body.arguments)
-            .and_then(|found| any_shape(&found));
+        let shape = self.held(body, expression).and_then(|found| any_shape(&found));
         let collected = |written: mir::Expression, kind| {
             shape.map(|shape| mir::Expression::Collected(shape_of_held(shape, kind), Box::new(written)))
         };
@@ -339,6 +349,11 @@ impl<'program> Front<'program, '_> {
             }
             Some(Concrete::Object(instance)) if instance.arguments.is_empty() => {
                 (mir::Expression::IsOf(self.classes_of(body, hint, &instance.class)?, value.clone()), Type::Object)
+            }
+            Some(Concrete::Object(instance))
+                if iterable.is_none() && body.tables.interfaces.contains_key(&instance.class) =>
+            {
+                (mir::Expression::IsOf(self.implementers(body, hint, &instance)?, value.clone()), Type::Object)
             }
             // A `List` or a `Map` of built-in values is read into one of its own, which tells whether it fits.
             Some(found @ (Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_))) if is_built_in(&found) => {
@@ -591,6 +606,35 @@ impl<'program> Front<'program, '_> {
         };
         let mut keys: Vec<&Vec<u8>> =
             templates.keys().filter(|key| inheritance::is_a(templates, key, class) || implements(key)).collect();
+        keys.sort_unstable();
+        let mut classes = Vec::new();
+        for key in keys {
+            let instance = super::Instance { class: key.clone(), arguments: Vec::new() };
+            let Some(info) = self.info(body.tables, &instance) else {
+                return self.refuse(hint, "A type test of an `Any` for a class that a generic class extends");
+            };
+            classes.push(info.id);
+        }
+
+        Ok(classes)
+    }
+
+    /// The classes that implement `wanted`, an interface with the type arguments it names.
+    fn implementers(
+        &self,
+        body: &Body<'_>,
+        hint: &Hint<'_>,
+        wanted: &super::Instance,
+    ) -> Result<Vec<mir::ClassId>, Unsupported> {
+        let templates = &body.tables.templates;
+        let mut keys: Vec<&Vec<u8>> = templates
+            .keys()
+            .filter(|key| {
+                inheritance::lineage(templates, key)
+                    .iter()
+                    .any(|found| super::closure(&body.tables.interfaces, &found.implements, &[]).contains(wanted))
+            })
+            .collect();
         keys.sort_unstable();
         let mut classes = Vec::new();
         for key in keys {

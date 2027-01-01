@@ -999,7 +999,7 @@ impl<'program> Front<'program> {
         if steps.is_empty() {
             return Ok(None);
         }
-        let mut passed = vec![self.value_of(body, held, mir::Type::Mixed)?];
+        let mut passed = vec![self.quiet_value(body, held, mir::Type::Mixed)?];
         for step in steps.into_iter().rev() {
             let (property, key) = match step {
                 Step::Key(index) => (false, self.value_of(body, index, mir::Type::Mixed)?),
@@ -1026,7 +1026,7 @@ impl<'program> Front<'program> {
                 && body.set.contains(variable.name)
                 && body.names.get(variable.name).is_some_and(|local| body.locals[local.0] == mir::Type::Array)
             {
-                let array = Box::new(self.value_of(body, access.array, mir::Type::Array)?);
+                let array = Box::new(self.quiet_value(body, access.array, mir::Type::Array)?);
                 let key = Box::new(self.value_of(body, access.index, mir::Type::Mixed)?);
                 let set = mir::Expression::ArrayIsset(array, key);
                 all = Some(match all {
@@ -1037,7 +1037,7 @@ impl<'program> Front<'program> {
             }
             let held = match self.look(body, value)? {
                 Some(held) => held,
-                None => self.value_of(body, value, mir::Type::Mixed)?,
+                None => self.quiet_value(body, value, mir::Type::Mixed)?,
             };
             let null = Box::new(mir::Expression::IsNull(Box::new(held)));
             let set = mir::Expression::Unary(mir::Unary::Not, null);
@@ -1058,7 +1058,7 @@ impl<'program> Front<'program> {
     ) -> Result<mir::Expression, Unsupported> {
         let held = match self.look(body, value)? {
             Some(held) => held,
-            None => self.value_of(body, value, mir::Type::Mixed)?,
+            None => self.quiet_value(body, value, mir::Type::Mixed)?,
         };
         let truth = mir::Expression::Cast(mir::Type::Bool, Box::new(held));
 
@@ -1209,7 +1209,7 @@ impl<'program> Front<'program> {
     ) -> Result<mir::Statement, Unsupported> {
         let coalesced = |held| mir::Expression::IsNull(Box::new(held));
         if let Expression::Variable(Variable::Direct(variable)) = target {
-            let held = self.value_of(body, target, mir::Type::Mixed)?;
+            let held = self.quiet_value(body, target, mir::Type::Mixed)?;
             let value = self.value_of(body, value, mir::Type::Mixed)?;
             let local = self.store(body, target, variable.name, (mir::Type::Mixed, None))?;
             let then = vec![mir::Statement::Set(local, value)];
@@ -1586,7 +1586,7 @@ impl<'program> Front<'program> {
     }
 }
 
-/// A function of a script, whose variables are null until they are written, and which gives `end` where it ends with no
+/// A function of a script, whose variables hold nothing until they are written, and which gives `end` where it ends with no
 /// `return`.
 pub(super) fn scripted(
     name: &[u8],
@@ -1595,9 +1595,14 @@ pub(super) fn scripted(
     written: Vec<mir::Statement>,
     end: mir::Expression,
 ) -> mir::Function {
-    let unset = body.locals.iter().enumerate().skip(parameters).filter(|(_, kind)| **kind == mir::Type::Mixed);
-    let null = || mir::Expression::Null(mir::Type::Mixed);
-    let mut statements: Vec<_> = unset.map(|(at, _)| mir::Statement::Set(mir::Local(at), null())).collect();
+    let held = body.locals.iter().enumerate().skip(parameters).filter(|(_, kind)| **kind == mir::Type::Mixed);
+    // A variable the function reads where it may not be set starts unset, so the read tells it from a null one.
+    let start = |local: mir::Local| {
+        let unset = body.starts_unset.iter().any(|held| held.0 == local.0);
+        let value = if unset { super::unset::unwritten() } else { mir::Expression::Null(mir::Type::Mixed) };
+        mir::Statement::Set(local, value)
+    };
+    let mut statements: Vec<_> = held.map(|(at, _)| start(mir::Local(at))).collect();
     statements.extend(written);
     if !matches!(statements.last(), Some(mir::Statement::Return(_))) {
         statements.push(mir::Statement::Return(Some(end)));

@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret php_dates system_console system_random redis regex keys web web_completed statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret php_dates system_console system_random redis regex keys web web_completed statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -1626,8 +1626,8 @@ echo "The native program's waits ran as expected."
 
 # Across two requests: one holds a `synchronized` object and then reads a `static lazy` another computes, which waits for
 # that object.
-(cd .. && "$sharp" new web mixed-app)
-cd ../mixed-app
+(cd .. && "$sharp" new web waits-web-app)
+cd ../waits-web-app
 rm -r app/Home tests
 cat > app/Desk.sharp <<'SHARP'
 namespace App;
@@ -2703,6 +2703,167 @@ main
 true
 OUTPUT
 echo "The native program's own attributes read as expected."
+}
+
+# The library's methods that make a PHP class: the clock, and an instant as PHP's date.
+php_dates() {
+mkdir -p "$project/dates/app"
+cd "$project/dates"
+printf '[workspace]\nname = "app/dates"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Interop.PhpDates;
+import Sharp.Time.Clock;
+import Sharp.Time.Instant;
+
+public class Commands
+{
+    public Commands(private Console console, private Clock clock) {}
+
+    public void main()
+    {
+        const now = this.clock.now();
+        this.console.writeLine(`${now.epochSeconds > 1_700_000_000} ${now.nanosecond % 1_000}`);
+        const date = Instant.ofEpochMilliseconds(86_401_500).toPhpDateTime();
+        this.console.writeLine(`${date.format("Y-m-d H:i:s.u e")} ${date.getTimestamp()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/php-dates" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/php-dates" > dates.out
+diff - dates.out <<'OUTPUT'
+true 0
+1970-01-02 00:00:01.500000 UTC 86401
+OUTPUT
+}
+
+# The console's writes and reads, which SystemConsole makes through a SplFileObject.
+system_console() {
+mkdir -p "$project/system/app"
+cd "$project/system"
+printf '[workspace]\nname = "app/system"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.write("writ");
+        this.console.write("ten\n");
+        this.console.writeError("an error\n");
+        for (;;) {
+            const line = this.console.readLine();
+            if (line == null) {
+                break;
+            }
+            this.console.writeLine(`read ${line}`);
+        }
+        this.console.writeLine("end");
+    }
+}
+SHARP
+"$sharp" debug native "$project/system-console" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+printf 'first\r\nsecond\n' | "$project/system-console" > console.out 2> console.err
+diff - console.out <<'OUTPUT'
+written
+read first
+read second
+end
+OUTPUT
+diff - console.err <<'OUTPUT'
+an error
+OUTPUT
+}
+
+# SystemRandom's draws from Random\Randomizer, and SystemProcess.exit, which gives the program its code.
+system_random() {
+mkdir -p "$project/random/app"
+cd "$project/random"
+printf '[workspace]\nname = "app/random"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Random;
+import Sharp.System.ExitCode;
+import Sharp.System.Process;
+
+public class Commands
+{
+    public Commands(private Console console, private Random random, private Process process) {}
+
+    public void main()
+    {
+        List<int> items = [1, 2, 3, 4, 5];
+        const shuffled = this.random.shuffle(items);
+        this.console.writeLine(`${this.random.nextInt(4, 5)} ${this.random.nextBytes(8).toList().count()}`);
+        this.console.writeLine(`${shuffled.count()} ${this.random.pick([7]) ?? 0} ${this.random.nextFloat() < 1.0}`);
+        this.console.writeLine(`${this.random.newGuid().length()} ${this.random.getString("a", 3)}`);
+        this.process.exit(new ExitCode(3));
+    }
+}
+SHARP
+"$sharp" debug native "$project/system-random" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+local status=0
+"$project/system-random" > random.out || status=$?
+[[ $status == 3 ]]
+diff - random.out <<'OUTPUT'
+4 8
+5 7 true
+36 aaa
+OUTPUT
+}
+
+# RedisConnection through sharp/runtime's client, where a server is up: SHARP_TEST_REDIS is its URL.
+redis() {
+if [[ -z ${SHARP_TEST_REDIS:-} ]]; then
+  echo "No Redis server, so the native program's Redis calls did not run."
+  return 0
+fi
+mkdir -p "$project/redis-app/app"
+cd "$project/redis-app"
+printf '[workspace]\nname = "app/redis"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+sed "s|REDIS_URL|$SHARP_TEST_REDIS|" > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.RedisConnection;
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const redis = new RedisConnection("REDIS_URL");
+        redis.command(["SET", "native:greeting", "hello"]);
+        this.console.writeLine(Json.encode(redis.command(["GET", "native:greeting"])));
+        const replies = redis.transaction([["DEL", "native:count"], ["INCR", "native:count"]]);
+        this.console.writeLine(Json.encode(replies[1]));
+        this.console.writeLine(Json.encode(redis.command(["GET", "native:missing"])));
+        try {
+            redis.command(["NOPE"]);
+        } catch (IOException failure) {
+            this.console.writeLine(failure.getMessage().substring(0, 26));
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/redis-program" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/redis-program" 2>&1) - <<'OUTPUT'
+"hello"
+1
+null
+Redis: ResponseError: unkn
+OUTPUT
 }
 
 # What `onCompleted` kept runs once the client has its answer, the newest first, one a callback adds next, also after a
@@ -10621,8 +10782,8 @@ final class Hi implements App\Greeter
 echo (new Hi())->greet(), "\n";
 var_dump(new Hi() instanceof App\Greeter);
 PHP
-"$sharp" debug native "$project/globals" --runtime "$SHARP_EVAL_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-diff <("$project/globals") - <<'OUTPUT'
+"$sharp" debug native "$project/php-globals" --runtime "$SHARP_EVAL_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/php-globals") - <<'OUTPUT'
 included
 hi
 bool(true)
@@ -12937,6 +13098,22 @@ namespace App;
 
 internal class Other {}
 SHARP
+cat > app/Holding.sharp <<'SHARP'
+namespace App;
+
+internal interface Holding<out TItem>
+{
+    List<TItem> items { get; }
+}
+SHARP
+cat > app/Badges.sharp <<'SHARP'
+namespace App;
+
+internal class Badges : Holding<Badge>
+{
+    public List<Badge> items { get; } = [new Badge(), new Badge()];
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -12969,6 +13146,13 @@ public class Commands
         return tagged == null ? "untagged" : (held as Badge)?.kind ?? "other";
     }
 
+    // `is` of a generic interface asks for its type arguments too, and an `out` one takes each class below.
+    private string held(Object value) =>
+        value is Holding<Object> holding ? `holds ${holding.items.count()}` : "holds none";
+
+    // An `I<Badge>` of an `out` parameter is an `I<Object>` wherever one is taken.
+    private int count(Holding<Object> holding) => holding.items.count();
+
     private string badge(Tagged? held) => (held as Badge ?? throw new InvalidOperationException("no badge")).kind;
 
     public void main()
@@ -12984,6 +13168,7 @@ public class Commands
         this.console.writeLine(`${this.name(new Badge { kind: "new" })} ${this.name("a")}`);
         this.console.writeLine(`${this.given(7)} ${this.given(null)} ${this.given("s")}`);
         this.console.writeLine(`${this.tag(tagged)} ${this.tag(new Other())} ${this.badge(tagged)}`);
+        this.console.writeLine(`${this.held(new Badges())}, ${this.held(new Other())}, ${this.count(new Badges())}`);
         try {
             this.console.writeLine(this.badge(null));
         } catch (InvalidOperationException error) {
@@ -13002,6 +13187,7 @@ text
 new text
 7 none s
 sale untagged sale
+holds 2, holds none, 2
 no badge
 OUTPUT
 echo "The native program's unions ran as expected."
@@ -17165,45 +17351,26 @@ changed untitled
 OUTPUT
 }
 
-# The library's methods that make a PHP class: the clock, and an instant as PHP's date.
-php_dates() {
-mkdir -p "$project/dates/app"
-cd "$project/dates"
-printf '[workspace]\nname = "app/dates"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
-cat > app/Commands.sharp <<'SHARP'
-namespace App;
+# A program of a project with packages, started by the name `php`, is PHP's command line: a file, `-r` code or the standard
+# input, each `-d` setting, `$argv`, the exit status, and `PHP_BINARY` naming the link. Started by its own name, it runs its
+# own `main`.
+php_command() {
+cd "$project"
+"$sharp" new console php-command-app
+cd php-command-app
+mkdir -p vendor/acme
+cat > vendor/acme/Tool.php <<'PHP'
+<?php
+namespace Acme;
 
-import Sharp.IO.Console;
-import Sharp.Interop.PhpDates;
-import Sharp.Time.Clock;
-import Sharp.Time.Instant;
-
-public class Commands
+final class Tool
 {
-    public Commands(private Console console, private Clock clock) {}
-
-    public void main()
+    public static function twice(int $n): int
     {
-        const now = this.clock.now();
-        this.console.writeLine(`${now.epochSeconds > 1_700_000_000} ${now.nanosecond % 1_000}`);
-        const date = Instant.ofEpochMilliseconds(86_401_500).toPhpDateTime();
-        this.console.writeLine(`${date.format("Y-m-d H:i:s.u e")} ${date.getTimestamp()}`);
+        return $n * 2;
     }
 }
-SHARP
-"$sharp" debug native "$project/php-dates" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-"$project/php-dates" > dates.out
-diff - dates.out <<'OUTPUT'
-true 0
-1970-01-02 00:00:01.500000 UTC 86401
-OUTPUT
-}
-
-# The console's writes and reads, which SystemConsole makes through a SplFileObject.
-system_console() {
-mkdir -p "$project/system/app"
-cd "$project/system"
-printf '[workspace]\nname = "app/system"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+PHP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -17215,115 +17382,41 @@ public class Commands
 
     public void main()
     {
-        this.console.write("writ");
-        this.console.write("ten\n");
-        this.console.writeError("an error\n");
-        for (;;) {
-            const line = this.console.readLine();
-            if (line == null) {
-                break;
-            }
-            this.console.writeLine(`read ${line}`);
-        }
-        this.console.writeLine("end");
+        this.console.writeLine("the app's own main");
     }
 }
 SHARP
-"$sharp" debug native "$project/system-console" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-printf 'first\r\nsecond\n' | "$project/system-console" > console.out 2> console.err
-diff - console.out <<'OUTPUT'
-written
-read first
-read second
-end
+cat > script.php <<'PHP'
+<?php
+echo count($argv), ' ', $argv[0], ' ', $argv[1] ?? '-', ' ', $argv[2] ?? '-', "\n";
+echo PHP_BINARY, "\n";
+exit(4);
+PHP
+"$sharp" debug native "$project/php-command" --runtime "$SHARP_EVAL_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES" --answers-php
+ln -s php-command "$project/php"
+"$project/php-command" > php-command.out
+echo 'PHP_BINARY:' >> php-command.out
+"$project/php" -r 'echo PHP_BINARY, "\n";' >> php-command.out
+"$project/php" -r 'echo 1 + 2, "\n";' >> php-command.out
+"$project/php" -d memory_limit=128M -r 'echo ini_get("memory_limit"), "\n";' >> php-command.out
+"$project/php" -r 'echo count($argv), " ", $argv[0], " ", $argv[1], "\n";' one >> php-command.out
+echo '<?php echo "from the standard input\n";' | "$project/php" >> php-command.out
+status=0
+"$project/php" script.php first second >> php-command.out || status=$?
+echo "status $status" >> php-command.out
+diff - php-command.out <<OUTPUT
+the app's own main
+PHP_BINARY:
+$project/php
+3
+128M
+2 Standard input code one
+from the standard input
+3 script.php first second
+$project/php
+status 4
 OUTPUT
-diff - console.err <<'OUTPUT'
-an error
-OUTPUT
-}
-
-# SystemRandom's draws from Random\Randomizer, and SystemProcess.exit, which gives the program its code.
-system_random() {
-mkdir -p "$project/random/app"
-cd "$project/random"
-printf '[workspace]\nname = "app/random"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
-cat > app/Commands.sharp <<'SHARP'
-namespace App;
-
-import Sharp.IO.Console;
-import Sharp.Random;
-import Sharp.System.ExitCode;
-import Sharp.System.Process;
-
-public class Commands
-{
-    public Commands(private Console console, private Random random, private Process process) {}
-
-    public void main()
-    {
-        List<int> items = [1, 2, 3, 4, 5];
-        const shuffled = this.random.shuffle(items);
-        this.console.writeLine(`${this.random.nextInt(4, 5)} ${this.random.nextBytes(8).toList().count()}`);
-        this.console.writeLine(`${shuffled.count()} ${this.random.pick([7]) ?? 0} ${this.random.nextFloat() < 1.0}`);
-        this.console.writeLine(`${this.random.newGuid().length()} ${this.random.getString("a", 3)}`);
-        this.process.exit(new ExitCode(3));
-    }
-}
-SHARP
-"$sharp" debug native "$project/system-random" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-local status=0
-"$project/system-random" > random.out || status=$?
-[[ $status == 3 ]]
-diff - random.out <<'OUTPUT'
-4 8
-5 7 true
-36 aaa
-OUTPUT
-}
-
-# RedisConnection through sharp/runtime's client, where a server is up: SHARP_TEST_REDIS is its URL.
-redis() {
-if [[ -z ${SHARP_TEST_REDIS:-} ]]; then
-  echo "No Redis server, so the native program's Redis calls did not run."
-  return 0
-fi
-mkdir -p "$project/redis-app/app"
-cd "$project/redis-app"
-printf '[workspace]\nname = "app/redis"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
-sed "s|REDIS_URL|$SHARP_TEST_REDIS|" > app/Commands.sharp <<'SHARP'
-namespace App;
-
-import Sharp.Data.RedisConnection;
-import Sharp.Encoding.Json;
-import Sharp.IO.Console;
-
-public class Commands
-{
-    public Commands(private Console console) {}
-
-    public void main()
-    {
-        const redis = new RedisConnection("REDIS_URL");
-        redis.command(["SET", "native:greeting", "hello"]);
-        this.console.writeLine(Json.encode(redis.command(["GET", "native:greeting"])));
-        const replies = redis.transaction([["DEL", "native:count"], ["INCR", "native:count"]]);
-        this.console.writeLine(Json.encode(replies[1]));
-        this.console.writeLine(Json.encode(redis.command(["GET", "native:missing"])));
-        try {
-            redis.command(["NOPE"]);
-        } catch (IOException failure) {
-            this.console.writeLine(failure.getMessage().substring(0, 26));
-        }
-    }
-}
-SHARP
-"$sharp" debug native "$project/redis-program" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-diff <("$project/redis-program" 2>&1) - <<'OUTPUT'
-"hello"
-1
-null
-Redis: ResponseError: unkn
-OUTPUT
+echo "The native program answered to the name php."
 }
 
 # An example that yields calls the interpreter's generator, so the spec links the interpreter with the runtime, which

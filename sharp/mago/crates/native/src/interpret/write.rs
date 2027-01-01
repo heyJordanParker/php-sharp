@@ -150,7 +150,10 @@ type Within = Vec<(u32, bool)>;
 /// A label's name, its place, the `try`s open around it and what else is.
 type Label = (Vec<u8>, u32, usize, Within);
 /// A `goto`'s jump, the label it names, the `try`s open around it and what else is.
-type Goto = (usize, Vec<u8>, usize, Within);
+type Goto = (usize, Vec<u8>, usize, Within, Site);
+
+/// The file, by its place among the texts, and the line of a statement.
+type Site = (u32, u32);
 
 /// Where an operator that answers two `int`s at once finds one of them.
 #[derive(Clone, Copy)]
@@ -335,7 +338,7 @@ fn writes(expression: &Expression) -> bool {
         | Expression::Bool(_)
         | Expression::Text(_)
         | Expression::Local(_)
-        | Expression::Runtime("sharp_defined", ..) => false,
+        | Expression::Runtime("sharp_defined" | "sharp_variable", ..) => false,
         Expression::Unary(_, value)
         | Expression::Boxed(_, value)
         | Expression::IntToFloat(value)
@@ -621,7 +624,8 @@ impl Writer<'_> {
             )
             | Expression::Named(..)
             | Expression::Runtime(
-                "sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_of" | "sharp_shared_get",
+                "sharp_unset" | "sharp_unwritten" | "sharp_defined" | "sharp_variable" | "sharp_shared_new"
+                | "sharp_shared_of" | "sharp_shared_get",
                 ..,
             )
             | Expression::Mutate(
@@ -844,16 +848,18 @@ impl Writer<'_> {
 
     /// Gives each `goto` the place of its label.
     fn go_to(&mut self) -> Result<(), String> {
-        for (jump, name, open, within) in std::mem::take(&mut self.gotos) {
+        for (jump, name, open, within, site) in std::mem::take(&mut self.gotos) {
             let Some((_, place, held, around)) = self.labels.iter().find(|label| label.0 == name) else {
-                return Err(format!("'goto' to undefined label '{}'", String::from_utf8_lossy(&name)));
+                let why = format!("'goto' to undefined label '{}'", String::from_utf8_lossy(&name));
+
+                return Err(self.fatal(&why, site));
             };
             let place = *place;
             if !within.starts_with(around) {
-                return Err("'goto' into loop or switch statement is disallowed".to_owned());
+                return Err(self.fatal("'goto' into loop or switch statement is disallowed", site));
             }
             if within.iter().skip(around.len()).any(|&(_, finally)| finally) {
-                return Err("jumping out of a finally block is disallowed".to_owned());
+                return Err(self.fatal("jumping out of a finally block is disallowed", site));
             }
             if *held != open {
                 return Err("A `goto` into or out of a `try` is not interpreted yet".to_owned());
@@ -1033,13 +1039,15 @@ impl Writer<'_> {
             | Statement::Reframe(_) => {}
             Statement::Label(name) => {
                 if self.labels.iter().any(|label| label.0 == *name) {
-                    return Err(format!("Label '{}' already defined", String::from_utf8_lossy(name)));
+                    let why = format!("Label '{}' already defined", String::from_utf8_lossy(name));
+
+                    return Err(self.fatal(&why, self.site()));
                 }
                 self.labels.push((name.clone(), self.here(), self.guards.len(), self.within.clone()));
             }
             Statement::Goto(name) => {
                 let jump = self.jump(Instruction::Jump { to: 0 });
-                self.gotos.push((jump, name.clone(), self.guards.len(), self.within.clone()));
+                self.gotos.push((jump, name.clone(), self.guards.len(), self.within.clone(), self.site()));
             }
             Statement::Line(site) => {
                 let file = self.text(site.file.as_bytes());
@@ -1180,7 +1188,16 @@ impl Writer<'_> {
                 self.land(&out, self.here());
             }
             Statement::Break(out) | Statement::Continue(out) => {
-                let at = self.loops.len().checked_sub(out + 1).ok_or("A `break` in no loop")?;
+                let Some(at) = self.loops.len().checked_sub(out + 1) else {
+                    let word = if matches!(statement, Statement::Break(_)) { "break" } else { "continue" };
+                    let why = if self.loops.is_empty() {
+                        format!("'{word}' not in the 'loop' or 'switch' context")
+                    } else {
+                        format!("Cannot '{word}' {} levels", out + 1)
+                    };
+
+                    return Err(self.fatal(&why, self.site()));
+                };
                 self.leave(self.around.get(at).copied().unwrap_or_default())?;
                 let jump = self.jump(Instruction::Jump { to: 0 });
                 let (breaks, continues) = &mut self.loops[at];
@@ -1237,6 +1254,18 @@ impl Writer<'_> {
         }
 
         Ok(())
+    }
+
+    /// The file and line of the statement being written.
+    fn site(&self) -> Site {
+        self.lines.last().map_or((u32::MAX, 0), |&(_, file, line)| (file, line))
+    }
+
+    /// The `Fatal error` PHP ends the run with where a statement compiles to nothing.
+    fn fatal(&self, why: &str, (file, line): Site) -> String {
+        let file = self.texts.get(file as usize).map_or(&[][..], |file| &**file);
+
+        format!("Fatal error: {why} in {} on line {line}", String::from_utf8_lossy(file))
     }
 
     fn text(&mut self, text: &[u8]) -> u32 {
@@ -1403,6 +1432,10 @@ impl Writer<'_> {
         let (local, unset) = match beneath(value) {
             Expression::Runtime("sharp_defined", _, read) => match read.as_slice() {
                 [Expression::Local(local)] => (*local, true),
+                _ => return Ok(None),
+            },
+            Expression::Runtime("sharp_variable", _, read) => match read.as_slice() {
+                [Expression::Local(local), ..] => (*local, true),
                 _ => return Ok(None),
             },
             Expression::Local(local) => (*local, false),
@@ -1846,7 +1879,23 @@ impl Writer<'_> {
                 self.instructions.push(Instruction::SharedWrite { shared, from });
                 self.instructions.push(Instruction::Constant { to, word: 1 });
             }
-            Expression::Runtime("sharp_unset", ..) => self.instructions.push(Instruction::Unset { to }),
+            Expression::Runtime("sharp_unset" | "sharp_unwritten", ..) => {
+                self.instructions.push(Instruction::Unset { to });
+            }
+            Expression::Runtime("sharp_variable", _, passed)
+                if let [
+                    Expression::Local(local),
+                    Expression::Text(name),
+                    Expression::Text(file),
+                    Expression::Boxed(_, line),
+                ] = passed.as_slice()
+                    && let Expression::Int(line) = **line =>
+            {
+                let from = self.local(*local)?.at;
+                let (name, file) = (self.text(name), self.text(file));
+                let line = u32::try_from(line).map_err(|_| "A line past the last one")?;
+                self.instructions.push(Instruction::Variable { to, from, name, file, line });
+            }
             Expression::Runtime("sharp_defined", _, read) => {
                 let Some(Expression::Local(local)) = read.first() else {
                     return Err("A read of no variable".to_owned());

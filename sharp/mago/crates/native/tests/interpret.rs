@@ -375,6 +375,55 @@ return 0;
     Ok(())
 }
 
+/// A text's read of a variable that is not set warns as PHP does, and `??`, `isset`, `empty` and `@` read it quietly.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_warns_of_a_variable_that_is_not_set() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        return (int) require $view;
+    }
+}
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(
+        &view,
+        "<?php
+
+echo 'a', @$d, 'b;';
+set_error_handler(function (int $level, string $message, string $file, int $line) {
+    echo $message, '@', $line, ';';
+    return true;
+});
+echo $top;
+function inside() {
+    echo $within;
+}
+inside();
+echo $a ?? 1, isset($b) ? 'y' : 'n', empty($c) ? 'y' : 'n';
+$e ??= 2;
+echo $e, isset($f['x']) ? 'y' : 'n', $g['x'] ?? 3, ';';
+echo $h + 1, ';';
+return 0;
+",
+    )?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let said = "ab;Undefined variable $top@8;Undefined variable $within@10;1ny2n3;Undefined variable $h@16;1;0\n";
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
 #[test]
 fn an_eval_writes_arrays_and_returns_a_value() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
@@ -4634,7 +4683,7 @@ class Made
 
     public static function start(int $n): int
     {
-        $refused = self::said('goto nowhere;');
+        $refused = self::said('$a = ;');
         $stopped = self::said('$a = [1]; $b = $a + 1;');
         $twice = self::said('function declaring() { class Twice {} } declaring(); declaring();');
         $all = $refused . ' ' . $stopped . ' ' . $twice;
@@ -15469,6 +15518,83 @@ echo $word;
     mago_native::eval::run(text, &mut output)?;
 
     let said = r#"{"0":0,"1":1,"k":2};az"#;
+    assert_eq!(String::from_utf8(output)?, said);
+
+    Ok(())
+}
+
+#[test]
+fn a_text_compares_arrays_and_joins_objects() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Word { public function __toString(): string { return 'ab'; } }
+$nan = fdiv(0, 0);
+echo [1, 2] <=> [], [] <=> [1], [1] <=> [1], $nan <=> 1, [] <=> $nan, ';';
+$joined = new Word;
+$joined .= new Word;
+echo $joined;
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "1-1011;abab");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_s_jump_to_nowhere_is_refused_at_its_line() {
+    for (text, why) in [
+        ("\nbreak;", "'break' not in the 'loop' or 'switch' context"),
+        ("\nwhile (true) { continue 2; }", "Cannot 'continue' 2 levels"),
+        ("a: echo 1;\na: echo 2;", "Label 'a' already defined"),
+        ("\ngoto nowhere;", "'goto' to undefined label 'nowhere'"),
+    ] {
+        let refused = mago_native::eval::run(text.as_bytes(), &mut Vec::new()).map_err(|error| error.to_string());
+
+        let said = refused.err().unwrap_or_default();
+        assert!(said.starts_with(&format!("Fatal error: {why} in ")) && said.ends_with(" on line 2"), "{said}");
+    }
+}
+
+#[test]
+fn a_text_loops_by_reference_over_an_object_s_properties() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Prices { public int $apple = 1; public int $pear = 2; }
+$prices = new Prices();
+foreach ($prices as $name => &$price) { $price = $price * 10; echo $name, ' '; }
+unset($price);
+echo $prices->apple, ' ', $prices->pear;
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "apple pear 10 20");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_reads_and_tests_offsets_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
+    let text = br#"
+class Warned { public static string $all = ''; }
+function warned(int $level, string $message) { Warned::$all .= "[$message]"; }
+set_error_handler('warned');
+$word = 'abc';
+echo $word['1'], $word[-1], $word[1.9], $word[null], $word[9], $word['2x'], ';';
+foreach (['1', 2, 1.5, 9, 'x', '1x'] as $at) { echo isset($word[$at]) ? 'y' : 'n'; }
+echo Warned::$all;
+"#;
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    let said = concat!(
+        "bcbac;yyynnn",
+        "[String offset cast occurred][String offset cast occurred]",
+        "[Uninitialized string offset 9][Illegal string offset \"2x\"]",
+    );
     assert_eq!(String::from_utf8(output)?, said);
 
     Ok(())

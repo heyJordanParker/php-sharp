@@ -23,7 +23,6 @@ use super::Body;
 use super::CONSTRUCTOR;
 use super::ClassInfo;
 use super::Concrete;
-use super::Declared;
 use super::Fallback;
 use super::Front;
 use super::Instance;
@@ -653,14 +652,7 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
             continue;
         };
         let types = members.into_iter().filter(|(_, member)| !member.is_field).map(|(_, member)| {
-            let read = || {
-                let declared = tables.templates.get(&instance.class)?;
-                let text = |written: &Written| definition_text(tables, declared, written);
-                let written = member.written.as_ref()?;
-
-                if member.names.is_empty() { text(written) } else { tuple_text(&member.names, written, &text) }
-            };
-            let kind = member_type(tables, member, &arguments).or_else(|| instance.arguments.is_empty().then(read)?);
+            let kind = member_type(tables, member, &arguments);
 
             (member.name.clone(), kind.map_or_else(unread, mir::Expression::Text))
         });
@@ -724,34 +716,6 @@ fn tuple_text(
     }
 }
 
-/// The text of the class value of a type as `declared`, a generic class named without its arguments, writes it: each
-/// type parameter by its name and its bound. None for a type that is not compiled.
-fn definition_text(tables: &Tables, declared: &Declared, written: &Written) -> Option<Vec<u8>> {
-    let text = |written: &Written| definition_text(tables, declared, written);
-    let wrapped = |name: &[u8], arguments: &[&Written]| {
-        let arguments = arguments.iter().copied().map(text).collect::<Option<Vec<_>>>()?;
-
-        Some([name, b"<", &arguments.join(&b", "[..]), b">"].concat())
-    };
-
-    match written {
-        Written::Parameter(name) => {
-            let at = declared.type_parameters.iter().position(|parameter| parameter == name)?;
-            let bound = declared.bounds.get(at)?.as_ref()?.with(&[])?;
-            let bound = type_text(&tables.templates, &tables.interfaces, &bound)?;
-
-            Some([name.as_slice(), b" : ", &bound].concat())
-        }
-        Written::Nullable(held) if matches!(**held, Written::Parameter(_)) => {
-            Some([b"(", text(held)?.as_slice(), b")?"].concat())
-        }
-        Written::List(element) => wrapped(b"List", &[element]),
-        Written::Set(element) => wrapped(b"Set", &[element]),
-        Written::Map(key, value) => wrapped(b"Map", &[key, value]),
-        written => declared_text(tables, &written.with(&[])?),
-    }
-}
-
 /// The text of the class value of a type that names a type parameter, or none for one that holds a value of any type,
 /// which may stand for a union that the compiler does not keep.
 pub(super) fn declared_text(tables: &Tables, kind: &Concrete) -> Option<Vec<u8>> {
@@ -780,7 +744,7 @@ pub(super) fn classes(tables: &Tables) -> Vec<(Instance, Vec<u8>)> {
 }
 
 /// The members of the class of `instance`, its own first and then those it inherits, or none for a class whose members
-/// are not compiled yet: an interface's. A generic class named without its arguments gives none for its parameters.
+/// are not compiled yet: an interface's.
 pub(super) fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Listed<'tables>> {
     let template = tables.templates.get(&instance.class)?;
     // A class value without type arguments reads each type parameter as itself.
