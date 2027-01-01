@@ -10,14 +10,12 @@ use std::process::ExitCode;
 
 use clap::ColorChoice;
 
-use mago_database::markup::first_event;
 use mago_server::Server;
 
 use crate::commands::changes::WATCH;
 use crate::commands::compile::NATIVE;
 use crate::commands::native;
 use crate::commands::native::NativeCommand;
-use crate::commands::page::RENDER_MODE;
 use crate::commands::restore::Install;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -30,23 +28,6 @@ const NPM: &str = "npm/npm.ts";
 
 /// What the script of a page ends with in an app with no package from npm.
 const START: &str = "start(fetch('/_sharp/app.wasm'));\n";
-
-/// Whether the project has a page that runs in the browser, or a view that needs one.
-pub(crate) fn has_pages(root: &Path) -> bool {
-    fn any(folder: &Path) -> bool {
-        std::fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| {
-            let path = entry.path();
-            if path.is_dir() {
-                return any(&path);
-            }
-
-            path.extension() == Some(OsStr::new("sharphtml"))
-                && std::fs::read(&path).is_ok_and(|view| view.starts_with(RENDER_MODE) || first_event(&view).is_some())
-        })
-    }
-
-    any(&root.join("app"))
-}
 
 /// Installs the packages from npm that the project lists, and declares what its code uses of them, before the build
 /// reads the project. The error is what `sharp` prints before it exits 1.

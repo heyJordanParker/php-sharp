@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -15,26 +14,21 @@ use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::file::FolderNamespace;
 use mago_database::markup::Drawn;
-use mago_database::markup::first_event;
 use mago_database::markup::is_markup_name;
 use mago_database::markup::lower_page;
 use mago_hash::HashMap;
 use mago_native::front;
-use mago_reporting::Annotation;
-use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_server::Server;
-use mago_span::Position;
-use mago_span::Span;
 
 use crate::commands::native::declared_classes;
 use crate::commands::native::is_compiled;
+use crate::commands::views::is_page;
+use crate::commands::views::mistake;
+use crate::commands::views::unheard;
 use crate::error::Error;
 
 mod routes;
-
-/// The first line of a page that runs in the browser.
-pub(crate) const RENDER_MODE: &[u8] = b"@rendermode InteractiveWebAssembly";
 
 /// The file of the class whose `main` starts the program of the pages.
 const PROGRAM: &str = "app/PageProgram.sharp";
@@ -74,7 +68,7 @@ pub(crate) fn draw_views(
         },
     )?;
     let (mut views, mut mistakes) = (Vec::new(), IssueCollection::new());
-    mistakes.extend(unheard(app.iter().filter(|file| !browsed.views.contains(&file.id))));
+    mistakes.extend(unheard(&app, |view| browsed.views.contains(&view.id)));
     for (view, issues) in drawn.into_iter().flatten() {
         views.push(view);
         mistakes.extend(issues);
@@ -102,35 +96,6 @@ pub(crate) fn draw_views(
     }
 
     Ok(Ok(PROGRAM.to_owned()))
-}
-
-/// The mistake at a place of the view.
-fn mistake(view: &File, place: Range<usize>, message: String) -> Issue {
-    let at = |offset: usize| {
-        let offset = offset as u32;
-
-        Position::new(view.lowered().map_or(offset, |lowered| lowered.past_source(offset)))
-    };
-
-    Issue::error(message).with_annotation(Annotation::primary(Span::new(view.id, at(place.start), at(place.end))))
-}
-
-/// The events of the views that no page in the browser shows, which would never be heard.
-pub(crate) fn unheard<'file>(views: impl Iterator<Item = &'file Arc<File>>) -> Vec<Issue> {
-    let heard = |file: &&Arc<File>| is_markup_name(&file.name) && file.name.starts_with(b"app/");
-
-    views
-        .filter(heard)
-        .filter_map(|view| {
-            let place = first_event(view.contents())?;
-            let event = String::from_utf8_lossy(&view.contents()[place.clone()]).into_owned();
-            let message = format!(
-                "No page that runs in the browser shows this view, so its `{event}` is never heard: start the page that shows it with `@rendermode InteractiveWebAssembly`."
-            );
-
-            Some(mistake(view, place, message))
-        })
-        .collect()
 }
 
 /// A file with other contents, as `file` is in the project.
@@ -182,10 +147,6 @@ fn routed(app: &[Arc<File>], web: &File) -> Browsed {
     }
 
     browsed
-}
-
-fn is_page(file: &File) -> bool {
-    is_markup_name(&file.name) && file.contents().starts_with(RENDER_MODE)
 }
 
 fn is_module(file: &File) -> bool {

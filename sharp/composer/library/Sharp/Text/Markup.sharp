@@ -1,6 +1,7 @@
 namespace Sharp.Text;
 
 import Sharp.Async;
+import Sharp.Browser.BrowserOnlyException;
 import Sharp.Browser.Element;
 import Sharp.Browser.Event;
 import Sharp.Browser.KeyboardEvent;
@@ -114,8 +115,11 @@ public final class Markup
         this.answers.add(Json.encode(value));
     }
 
-    public void failed()
+    public void failed(Throwable cause)
     {
+        if (cause is BrowserOnlyException) {
+            throw cause;
+        }
         this.answers.add("!");
     }
 

@@ -16,7 +16,7 @@ internal static class Dom
 
     internal static string ask(string text)
     {
-        throw new InvalidOperationException(
+        throw new BrowserOnlyException(
             `${text.split("\n")[0].substring(2)} is a package from npm, which runs in the browser only. Call it from a page that starts with \`@rendermode InteractiveWebAssembly\`.`,
         );
     }

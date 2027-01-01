@@ -55,6 +55,7 @@ pub mod task;
 mod test_run;
 mod test_store;
 pub mod update;
+mod views;
 pub mod watch;
 pub mod why;
 

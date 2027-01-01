@@ -1,6 +1,7 @@
 namespace Sharp.Text;
 
 import Sharp.Async;
+import Sharp.Browser.BrowserOnlyException;
 
 public final class Html
 {
@@ -48,6 +49,21 @@ public final class Html
         const html = await this.loaded();
 
         return html.runs ? html.withProgram() : html.markup;
+    }
+
+    /// The page as the server sends it. One whose first draw calls a package from npm is empty, and the browser draws it.
+    public static async string pageOf<TRoute : Object>(
+        Function<Component|Async<Component>(TRoute)> handler,
+        TRoute route,
+    ) {
+        try {
+            const made = handler(route);
+            const view = made is Async<Component> coming ? await coming : made;
+
+            return await view.render().page();
+        } catch (BrowserOnlyException) {
+            return new Html("<!doctype html><html><head></head><body></body></html>").withProgram();
+        }
     }
 
     private string withProgram()

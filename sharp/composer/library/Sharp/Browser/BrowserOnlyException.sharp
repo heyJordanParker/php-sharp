@@ -1,0 +1,7 @@
+namespace Sharp.Browser;
+
+/// What the server throws where a page's first draw calls a package from npm, so the browser draws that page alone.
+public class BrowserOnlyException : Exception
+{
+    public BrowserOnlyException(string message) : super(message) {}
+}

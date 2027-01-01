@@ -113,6 +113,22 @@ impl Components {
     }
 }
 
+/// The first line of a page that runs in the browser.
+pub(super) const RENDER_MODE: &[u8] = b"@rendermode InteractiveWebAssembly";
+
+/// Whether the view is a page that runs in the browser, as its first line says. Only comments stand before that line.
+#[must_use]
+pub fn runs_in_browser(source: &[u8]) -> bool {
+    let mut rest = source.trim_ascii_start();
+    while rest.starts_with(b"@*")
+        && let Some(end) = find(rest, 2, b"*@")
+    {
+        rest = rest[end + 2..].trim_ascii_start();
+    }
+
+    rest.strip_prefix(RENDER_MODE).is_some_and(|after| after.first().is_none_or(|next| next.is_ascii_whitespace()))
+}
+
 /// Where the name of the first event stands that a tag of the view calls a function for, as `@onclick`.
 #[must_use]
 pub fn first_event(source: &[u8]) -> Option<std::ops::Range<usize>> {

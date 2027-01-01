@@ -5,17 +5,28 @@ use std::process::ExitCode;
 use clap::ColorChoice;
 use clap::Parser;
 
+#[cfg(not(feature = "native"))]
+use mago_database::DatabaseReader;
+#[cfg(not(feature = "native"))]
+use mago_reporting::IssueCollection;
 use mago_reporting::ReportingFormat;
 
 use crate::commands::analyze::AnalyzeCommand;
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::changes::Changes;
+#[cfg(not(feature = "native"))]
+use crate::commands::compile::report;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::outcome::CommandOutcome;
 #[cfg(feature = "native")]
 use crate::commands::restore::Install;
+use crate::commands::views::has_pages;
+#[cfg(not(feature = "native"))]
+use crate::commands::views::is_page;
+#[cfg(not(feature = "native"))]
+use crate::commands::views::unheard;
 use crate::config::Configuration;
 use crate::enum_variants;
 use crate::error::Error;
@@ -103,9 +114,7 @@ impl BuildCommand {
             && crate::commands::native::project_program(&configuration.source.workspace).is_some();
         #[cfg(not(feature = "native"))]
         let writes = false;
-        #[cfg(feature = "native")]
-        let pages =
-            whole_project && !self.hashes_tests && crate::commands::browser::has_pages(&configuration.source.workspace);
+        let pages = whole_project && !self.hashes_tests && has_pages(&configuration.source.workspace);
         #[cfg(feature = "native")]
         if whole_project && let Err(message) = crate::commands::browser::declare(&configuration.source.workspace) {
             eprintln!("error: {message}");
@@ -119,8 +128,6 @@ impl BuildCommand {
         {
             configuration.source.includes.insert(0, "vendor".to_owned());
         }
-        #[cfg(not(feature = "native"))]
-        let pages = false;
         let analyze = AnalyzeCommand {
             path: path.clone(),
             staged: self.staged,
@@ -171,6 +178,22 @@ impl BuildCommand {
             }
 
             return Ok(outcome);
+        }
+        // The compiler for the browser finds these itself, and this `sharp` has none.
+        #[cfg(not(feature = "native"))]
+        if outcome.exit_code == ExitCode::SUCCESS
+            && pages
+            && let Some(kept) = &server
+        {
+            let app: Vec<_> = kept.0.database().files().filter(|file| file.name.starts_with(b"app/")).collect();
+            let hears = app.iter().any(|view| is_page(view));
+            let mistakes = IssueCollection::from(unheard(&app, |_| hears));
+            if !mistakes.is_empty() {
+                report(mistakes, kept.0.database().read_only(), &configuration, color_choice)?;
+                outcome.exit_code = ExitCode::FAILURE;
+
+                return Ok(outcome);
+            }
         }
         if outcome.exit_code == ExitCode::SUCCESS && !writes {
             outcome.carries.server = server;

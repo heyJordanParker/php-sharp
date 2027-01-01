@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::ColorChoice;
 use clap::Parser;
@@ -24,9 +25,13 @@ use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
+use mago_native::browser_only;
+use mago_native::browser_only::Owners;
 use mago_native::front;
 use mago_native::link::Library;
 use mago_native::link::System;
+use mago_native::mir::Program;
+use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_sharp_bridge::CheckedProgram;
 use mago_syntax::cst::BindingValue;
@@ -42,13 +47,15 @@ use mago_syntax::parser::parse_file;
 use sha2::Digest;
 use sha2::Sha256;
 
-use crate::commands::browser::has_pages;
 use crate::commands::compile::NATIVE;
 use crate::commands::compile::report;
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
 use crate::commands::page::draw_views;
 use crate::commands::restore::Install;
+use crate::commands::views::has_pages;
+use crate::commands::views::is_page;
+use crate::commands::views::mistake;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
@@ -216,8 +223,8 @@ impl NativeCommand {
         // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
-        let program = 'program: loop {
-            let (program, plain, children, interfaces, made) = loop {
+        let (mut program, owners) = 'program: loop {
+            let (program, plain, children, interfaces, made, owners) = loop {
                 let tables = match front::Tables::new(
                     declared.clone(),
                     &used,
@@ -250,7 +257,7 @@ impl NativeCommand {
                     let children = tables.plain_children();
                     let interfaces = tables.plain_interfaces();
                     let made = tables.plain_made();
-                    break (tables.program(functions), plain, children, interfaces, made);
+                    break (tables.program(functions), plain, children, interfaces, made, tables.owners());
                 }
                 if found.len() > SPECIALIZATIONS {
                     return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
@@ -259,7 +266,7 @@ impl NativeCommand {
             };
 
             let includes = front::includes_files(&used);
-            break if plain.is_empty() && !includes {
+            let program = if plain.is_empty() && !includes {
                 program
             } else {
                 let stubs: Vec<(String, Vec<u8>)> = children
@@ -316,8 +323,16 @@ impl NativeCommand {
                     Err(unsupported) => return Ok(refuse(&unsupported.to_string())),
                 }
             };
+            break (program, owners);
         };
 
+        if !self.browser
+            && let Some(mistake) = calls_a_package(&mut program, &owners, server.database())
+        {
+            report(IssueCollection::from([mistake]), server.database().read_only(), &configuration, color_choice)?;
+
+            return Ok(ExitCode::FAILURE);
+        }
         let system = match self.system {
             None => System::Browser { named: self.names },
             Some(sdk) if cfg!(target_os = "macos") => System::MacOs { sdk },
@@ -1089,6 +1104,63 @@ fn what_a_class_extends(file: &File) -> Option<Extended> {
 }
 
 /// Whether the class of this name in `Sharp` is an exception the compiler writes.
+/// Where the app's own code calls a package from npm in what the server runs, which has no JavaScript.
+fn calls_a_package(program: &mut Program, owners: &Owners, database: &Database<'_>) -> Option<Issue> {
+    let lowercase = |class: Vec<u8>| class.to_ascii_lowercase();
+    let classes_of = |file: &File| declared_classes(file).into_iter().map(lowercase).collect::<Vec<_>>();
+    let app: Vec<(Vec<Vec<u8>>, Arc<File>)> =
+        database.files().filter(|file| is_compiled(file, false)).map(|file| (classes_of(&file), file)).collect();
+    let pages = app.iter().filter(|(_, file)| is_page(file)).flat_map(|(classes, _)| classes);
+    let way = browser_only::called(program, owners, &pages.cloned().collect())?;
+    let own = |function: usize| {
+        let class = owners.get(&function)?;
+
+        app.iter().find(|(classes, file)| is_app(file) && classes.contains(class)).map(|(_, file)| file)
+    };
+    let at = way.iter().rposition(|function| own(*function).is_some())?;
+    let file = own(way[at])?;
+    let package = way[at + 1..].iter().find(|function| owners.contains_key(function))?;
+    let written = |function: usize| String::from_utf8_lossy(&program.functions[function].name).replace("::", ".");
+    let (caller, package) = (written(way[at]), written(*package));
+    let place = place_of(file.contents(), package.split('.').next().unwrap_or_default());
+    let message = format!("The server runs `{caller}`, which calls `{package}` of a package from npm.");
+    let through: Vec<String> = way[..at]
+        .iter()
+        .filter(|function| own(**function).is_some())
+        .map(|function| format!("`{}`", written(*function)))
+        .collect();
+    let found = mistake(file, place, message).with_help(
+        "No JavaScript runs on the server: call it from a page that starts with `@rendermode InteractiveWebAssembly`.",
+    );
+
+    Some(if through.is_empty() {
+        found
+    } else {
+        found.with_note(format!("The server gets there through {}.", through.join(", then ")))
+    })
+}
+
+/// Whether the file is one the app's developer writes.
+fn is_app(file: &File) -> bool {
+    file.name.starts_with(b"app/")
+}
+
+/// Where the file first uses the name past its imports, or its start.
+fn place_of(source: &[u8], name: &str) -> std::ops::Range<usize> {
+    let mut from = 0;
+    for line in source.split_inclusive(|byte| *byte == b'\n') {
+        let held = line.trim_ascii_start();
+        let found =
+            line.windows(name.len() + 1).position(|part| part.starts_with(name.as_bytes()) && part.ends_with(b"."));
+        if let Some(at) = found.filter(|_| !held.starts_with(b"import ") && !held.starts_with(b"@import ")) {
+            return from + at..from + at + name.len();
+        }
+        from += line.len();
+    }
+
+    0..0
+}
+
 fn is_built_in(name: &[u8]) -> bool {
     // `Error` is PHP's own, and `Sharp.Error` is an interface.
     let named = |kind: &mago_native::mir::Exception| {

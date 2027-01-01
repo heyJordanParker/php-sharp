@@ -5,6 +5,7 @@ import Sharp.Encoding.JsonValue;
 import Sharp.Async;
 import Sharp.Internal;
 import Sharp.Text.Component;
+import Sharp.Text.Html;
 
 extern Internal.endpoint uses none;
 extern Internal.openGroup uses none;
@@ -37,7 +38,7 @@ public final class Routes
     ) => this.route(
         [HttpMethod.Get],
         path,
-        (HttpContext context, TRoute route) => Routes.shown(handler(route)),
+        (HttpContext context, TRoute route) => Routes.shown(handler, route),
         defaults,
     );
 
@@ -150,15 +151,14 @@ public final class Routes
         return this;
     }
 
-    private static async HttpResponse shown(Component|Async<Component> page)
+    private static async HttpResponse shown<TRoute : Object>(
+        Function<Component|Async<Component>(TRoute)> handler,
+        TRoute route,
+    )
     {
-        const view = page is Async<Component> coming ? await coming : page;
+        const text = await Html.pageOf(handler, route);
 
-        return new HttpResponse(
-            200,
-            ["content-type" : ["text/html; charset=utf-8"]],
-            (await view.render().page()).toBytes(),
-        );
+        return new HttpResponse(200, ["content-type" : ["text/html; charset=utf-8"]], text.toBytes());
     }
 
     private static async HttpResponse answer<TAnswer>(Async<TAnswer> call)

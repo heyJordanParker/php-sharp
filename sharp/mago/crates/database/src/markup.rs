@@ -10,6 +10,7 @@
 
 pub use self::components::Components;
 pub use self::components::first_event;
+pub use self::components::runs_in_browser;
 use self::components::takes_attributes;
 use self::elements::Attribute;
 use self::elements::attribute_kind;
@@ -1107,8 +1108,13 @@ impl Emitter<'_> {
             }
             Node::Await(waited) => self.awaited(waited, builder),
             Node::Element(element) => self.element(element, builder),
-            Node::RenderMode((at, _)) => {
+            Node::RenderMode((at, end)) => {
                 self.flush(builder);
+                if self.source[*at..*end].trim_ascii_end() != components::RENDER_MODE {
+                    self.error(*at, "`@rendermode` takes one mode: write `@rendermode InteractiveWebAssembly`.".into());
+                } else if !runs_in_browser(self.source) {
+                    self.error(*at, "`@rendermode` is a page's first line: move it to the top of the file.".into());
+                }
                 self.scaffold(*at, &format!("        {builder}.inBrowser();\n"));
             }
             Node::Code(_) | Node::Import(_) => {}
@@ -1156,7 +1162,7 @@ impl Emitter<'_> {
             let failed = format!("failed{}", self.builders);
             self.scaffold(
                 at,
-                &format!("            }} catch (Throwable {failed}Cause) {{\n            const {failed} = new Markup();\n            {failed}.failed();\n"),
+                &format!("            }} catch (Throwable {failed}Cause) {{\n            const {failed} = new Markup();\n            {failed}.failed({failed}Cause);\n"),
             );
             self.nodes(catch, &failed);
             self.flush(&failed);

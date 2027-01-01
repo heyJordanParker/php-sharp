@@ -1027,6 +1027,37 @@ fn a_component_takes_a_number_and_a_link_as_they_are_written() {
 }
 
 #[test]
+fn an_event_that_no_page_hears_is_refused() {
+    let root = library_workspace("namespace App;\n\npublic class Page\n{\n}\n");
+    let button = "<button @onclick=@this.more>@this.count</button>\n\n@code {\n    private int count = 0;\n\n    private void more()\n    {\n        this.count++;\n    }\n}\n";
+    write(
+        root.path(),
+        "composer.json",
+        r#"{"name": "acme/app", "type": "library", "autoload": {"psr-4": {"App\\": "app/"}}}"#,
+    );
+    write(root.path(), "app/Counter.sharphtml", button);
+    let unused = run(root.path(), "build", &[]);
+    write(root.path(), "app/Home.sharphtml", "<Counter />\n");
+    let refused = run(root.path(), "build", &[]);
+    write(root.path(), "app/Home.sharphtml", "@rendermode InteractiveWebAssembly\n<Counter />\n");
+
+    assert!(unused.status.success(), "{unused:?}");
+    assert!(String::from_utf8_lossy(&refused.stdout).contains("its `@onclick` is never heard"), "{refused:?}");
+    assert!(run(root.path(), "build", &[]).status.success());
+}
+
+#[test]
+fn a_page_names_its_render_mode_first() {
+    let first = "@* Shows the time. *@\n@rendermode InteractiveWebAssembly\n<p>x</p>\n";
+    let later = "<p>x</p>\n@rendermode InteractiveWebAssembly\n";
+    let other = "@rendermode InteractiveServer\n<p>x</p>\n";
+
+    assert_eq!(component_errors("Link.sharphtml", "<p>x</p>\n", first), Vec::<String>::new());
+    assert_eq!(component_errors("Link.sharphtml", "<p>x</p>\n", later).len(), 1);
+    assert_eq!(component_errors("Link.sharphtml", "<p>x</p>\n", other).len(), 1);
+}
+
+#[test]
 fn a_view_leaves_out_an_attribute_that_is_null() {
     let view =
         "<p title=@this.title>x</p>\n\n@code {\n    [Parameter] public string? title { get; init; } = null;\n}\n";
