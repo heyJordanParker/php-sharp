@@ -635,12 +635,14 @@ impl Named {
             }
         }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
-        // `List`'s.
+        // `List`'s, the library's calls too: a request's start splits a `string` before the app calls any.
         let calls = Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(()));
-        if members && !calls.is_empty() {
+        if !calls.is_empty() {
             self.calls_members = true;
-            // A call can give a `Result` the app never names, whose failure is a `ParseError`.
-            self.made.extend([b"sharp\\result".to_vec(), b"sharp\\parseerror".to_vec()]);
+            // A call of the app's can give a `Result` it never names, whose failure is a `ParseError`.
+            if members {
+                self.made.extend([b"sharp\\result".to_vec(), b"sharp\\parseerror".to_vec()]);
+            }
         }
     }
 
