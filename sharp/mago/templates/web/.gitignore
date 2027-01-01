@@ -1,3 +1,5 @@
 .sharp/
 vendor/
+bin/
+public/_app/
 .env

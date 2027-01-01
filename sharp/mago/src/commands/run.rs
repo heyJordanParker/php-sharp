@@ -307,7 +307,12 @@ impl RunCommand {
             return native_run(&app, file, arguments, !self.no_build, configuration, color_choice);
         }
         if !self.no_build {
-            let outcome = BuildCommand::default().execute(configuration, color_choice)?;
+            #[cfg(feature = "native")]
+            let writes_executable = matches!(app.program, Program::Server(_));
+            #[cfg(not(feature = "native"))]
+            let writes_executable = false;
+            let build = BuildCommand { writes_executable, ..BuildCommand::default() };
+            let outcome = build.execute(configuration, color_choice)?;
             if outcome.exit_code != ExitCode::SUCCESS {
                 return Ok(outcome.exit_code);
             }

@@ -7,6 +7,7 @@ use std::io::BufRead;
 use std::io::BufReader;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
 use std::process::ExitCode;
 use std::process::ExitStatus;
 use std::process::Stdio;
@@ -173,6 +174,8 @@ enum Sent {
 
 /// Where and how one `sharp test` runs its tests.
 pub(crate) struct TestRun<'run> {
+    /// The compiled program that runs the tests, or none where the install's engine host does.
+    pub(crate) program: Option<PathBuf>,
     pub(crate) install: &'run Install,
     pub(crate) root: &'run Path,
     pub(crate) threads: usize,
@@ -319,12 +322,18 @@ impl Run<'_> {
     fn start(&mut self, share: usize) -> std::io::Result<std::io::PipeReader> {
         let (reader, writer) = std::io::pipe()?;
         let of = self.workers.len();
-        let mut command = self.run.install.program();
+        let mut command = match &self.run.program {
+            Some(program) => Command::new(program),
+            None => {
+                let mut command = self.run.install.program();
+                command.arg(&self.runner);
+                command
+            }
+        };
         command
             .current_dir(self.run.root)
             .env(TEST_LIST, &self.list)
             .env(TEST_FROM, self.workers[share].from.to_string())
-            .arg(&self.runner)
             .args(["run", &share.to_string(), &of.to_string()])
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)

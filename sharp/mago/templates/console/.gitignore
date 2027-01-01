@@ -1,3 +1,4 @@
 .sharp/
 vendor/
+bin/
 .env

@@ -443,7 +443,11 @@ impl TestCommand {
         };
         let threads = configuration.threads.max(1);
         let sources = configuration.source.paths.clone();
-        let build = BuildCommand { hashes_tests: true, ..BuildCommand::default() };
+        #[cfg(feature = "native")]
+        let compiles = crate::commands::native::has_pages(&root).then(|| configuration.clone());
+        #[cfg(not(feature = "native"))]
+        let compiles: Option<Configuration> = None;
+        let build = BuildCommand { hashes_tests: true, keeps_server: compiles.is_some(), ..BuildCommand::default() };
         let outcome = build.execute(configuration, color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
@@ -452,7 +456,21 @@ impl TestCommand {
         let mut passed = Passed::read(&root, project_key(&root, &sources));
         // A developer who names a test wants it run.
         let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };
+        #[cfg(feature = "native")]
+        let program = match compiles.filter(|_| skipped.len() < tests.len()) {
+            Some(configuration) => {
+                let server = outcome.carries.server.map(|kept| kept.0);
+                match crate::commands::native::compile_tests(&install, &root, server, configuration, color_choice)? {
+                    Ok(program) => Some(program),
+                    Err(code) => return Ok(code),
+                }
+            }
+            None => None,
+        };
+        #[cfg(not(feature = "native"))]
+        let program = None;
         let run = TestRun {
+            program,
             install: &install,
             root: &root,
             threads,

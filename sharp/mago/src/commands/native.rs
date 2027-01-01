@@ -520,6 +520,35 @@ fn missing(held: &[&Path], written: &Path) -> Option<ExitCode> {
     Some(ExitCode::FAILURE)
 }
 
+/// Compiles the program that runs the tests of the web app at `root` whose pages run in the browser, which the engine
+/// draws none of, and gives its place, or what `sharp` exits with.
+pub(crate) fn compile_tests(
+    install: &Install,
+    root: &Path,
+    server: Option<Server>,
+    configuration: Configuration,
+    color_choice: ColorChoice,
+) -> Result<Result<PathBuf, ExitCode>, Error> {
+    let (runtime, system) = install.native(true);
+    let executable = root.join(unit::COMPILED_FOLDER).join("native").join("tests");
+    if let Some(missing) = missing(&[&runtime, &system], &executable) {
+        return Ok(Err(missing));
+    }
+    let compile = NativeCommand {
+        executable: executable.clone(),
+        runtime,
+        system,
+        records: None,
+        program: None,
+        tests: true,
+        host: None,
+        pages: false,
+    };
+    let code = compile.execute_from(server, configuration, color_choice)?;
+
+    Ok(if code == ExitCode::SUCCESS { Ok(executable) } else { Err(code) })
+}
+
 /// Compiles the program `file` of the project at `root` into `executable`, linking the install's runtime, or its web
 /// app when `file` is none.
 pub(crate) fn compile_into(
