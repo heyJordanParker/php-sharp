@@ -189,6 +189,18 @@ impl<'program> Front<'program, '_> {
         Some(mir::Expression::Collected(shape, Box::new(mir::Expression::Call(function, vec![written]))))
     }
 
+    /// What `expression` is held as. A built-in's `T|false` holds the `T` alone: its failure is the absence of the
+    /// value, so the `false` is no part of what is held.
+    fn held(&self, body: &Body<'_>, expression: &Expression<'_>) -> Option<Concrete> {
+        let given = self.checked.types().expression_type(expression);
+        if !given.is_falsable() {
+            return self.concrete(given, body.arguments);
+        }
+        let kept: Vec<_> = given.types.iter().filter(|atomic| !atomic.is_false()).cloned().collect();
+
+        self.concrete(&given.clone_with_types(kept), body.arguments)
+    }
+
     /// `expression` as a value of any type.
     pub(super) fn boxed(
         &self,
@@ -225,7 +237,7 @@ impl<'program> Front<'program, '_> {
             | Type::MaybeBool => Ok(mir::Expression::Boxed(kind, Box::new(written))),
             // A collection goes in as the array PHP reads it as.
             Type::List(_) | Type::Table { .. } => {
-                let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+                let found = self.held(body, expression);
                 if found.as_ref().is_some_and(|found| any_shape(found).is_none())
                     && let Some(found) = found.as_ref()
                     && let Some(converted) = self.backed_map(body, found, kind, written.clone())
@@ -262,9 +274,7 @@ impl<'program> Front<'program, '_> {
             _ => None,
         };
         // A collection plain PHP gave is an array, which `is` and `as` read as it stands.
-        let shape = self
-            .concrete(self.checked.types().expression_type(expression), body.arguments)
-            .and_then(|found| any_shape(&found));
+        let shape = self.held(body, expression).and_then(|found| any_shape(&found));
         let collected =
             |written: mir::Expression| shape.map(|shape| mir::Expression::Collected(shape, Box::new(written)));
         if let Some((read, kind)) = named {
