@@ -1,0 +1,11 @@
+namespace Sharp.IO.Storage;
+
+internal struct LocalObject
+{
+    public LocalObject(
+        public int size { get; },
+        public int lastModified { get; },
+        public string etag { get; },
+        public string contentType { get; },
+    ) {}
+}

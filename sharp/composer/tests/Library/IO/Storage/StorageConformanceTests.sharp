@@ -1,0 +1,327 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.IO.Files;
+import Sharp.IO.SystemFiles;
+import Sharp.Security.Secret;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.Test;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+import Sharp.Time.Instant;
+
+module : Sharp.IO.Storage
+{
+    singleton FakeClock = new FakeClock(new Instant(1_800_000_000));
+    singleton Files = SystemFiles;
+    singleton MockS3(FakeClock clock) = new MockS3(clock);
+    singleton MemoryStorage(FakeClock clock) = new MemoryStorage(clock);
+    singleton LocalStorage(Files files, FakeClock clock) = new LocalStorage(
+        files,
+        clock,
+        `${global.sys_get_temp_dir()}/sharp-storage-${global.getmypid()}`,
+    );
+    singleton S3Storage(MockS3 server, FakeClock clock) = new S3Storage(
+        server,
+        clock,
+        new S3Config(
+            "bucket",
+            "us-east-1",
+            "mock-key",
+            new Secret<string>(MockS3.SECRET),
+            endpoint: "http://127.0.0.1:9000",
+            pathStyle: true,
+            partSize: MockS3.SMALLEST_PART,
+        ),
+    );
+}
+
+// Every test runs the same calls on each store.
+public final class StorageConformanceTests
+{
+    public StorageConformanceTests(
+        private MemoryStorage memory,
+        private LocalStorage local,
+        private S3Storage s3,
+        private MockS3 server,
+    ) {}
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public async void anObjectReadsBackByteForByteAndAPutReplacesIt(string store)
+    {
+        const storage = this.storage(store);
+        List<int> values = [];
+        for (int value = 0; value < 256; value += 1) {
+            values.add(value);
+        }
+        const every = values.toBytes();
+
+        await storage.put("bytes/a.bin", every, contentType: "image/png");
+        const first = await storage.get("bytes/a.bin");
+        await storage.put("bytes/a.bin", "new".toBytes());
+        const second = await storage.get("bytes/a.bin");
+
+        Expect.that(first == every);
+        Expect.that(second == "new".toBytes());
+    }
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public async void headGivesTheSizeTypeEtagAndDateOfAnObject(string store)
+    {
+        const storage = this.storage(store);
+
+        await storage.put("head/a.pdf", "12345".toBytes(), contentType: "application/pdf");
+        const first = await storage.head("head/a.pdf");
+        await storage.put("head/a.pdf", "54321".toBytes(), contentType: "text/plain; charset=utf-8");
+        const second = await storage.head("head/a.pdf");
+
+        Expect.that(first.key == "head/a.pdf");
+        Expect.that(first.size == 5);
+        Expect.that(first.contentType == "application/pdf");
+        Expect.that(first.lastModified.epochSeconds > 1_700_000_000);
+        Expect.that(first.etag != "" && first.etag != second.etag);
+        Expect.that(second.contentType == "text/plain; charset=utf-8");
+    }
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public async void aDeletedObjectIsGoneAndDeletingItAgainIsNoFailure(string store)
+    {
+        const storage = this.storage(store);
+
+        await storage.put("delete/a", "a".toBytes());
+        await storage.delete("delete/a");
+        await storage.delete("delete/a");
+
+        Expect.that(await this.failure(storage, "get", "delete/a") == StorageErrorKind.NotFound);
+        Expect.that(await this.failure(storage, "head", "delete/a") == StorageErrorKind.NotFound);
+        Expect.that((await storage.list("delete/")).objects.isEmpty());
+    }
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public async void listGivesAPrefixInByteOrderAPageAtATime(string store)
+    {
+        const storage = this.storage(store);
+        for (const key of ["b", "10", "9", "a/2", "a/1", "a-b", "Z", "é"]) {
+            await storage.put(`list/in/${key}`, key.toBytes());
+        }
+        await storage.put("list/other", "x".toBytes());
+
+        List<string> keys = [];
+        List<int> sizes = [];
+        int pages = 0;
+        string? token = null;
+        do {
+            const page = await storage.list("list/in/", token, limit: 3);
+            for (const found of page.objects) {
+                keys.add(found.key.removePrefix("list/in/"));
+                sizes.add(found.size);
+            }
+            pages += 1;
+            token = page.continuationToken;
+        } while (token != null);
+
+        Expect.that(keys == ["10", "9", "Z", "a-b", "a/1", "a/2", "b", "é"]);
+        Expect.that(sizes == [2, 1, 1, 3, 3, 3, 1, 2]);
+        Expect.that(pages == 3);
+    }
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public async void aPrefixIsTextAndNoFolder(string store)
+    {
+        const storage = this.storage(store);
+        for (const key of ["prefix/report-1", "prefix/report-2", "prefix/rest"]) {
+            await storage.put(key, "x".toBytes());
+        }
+
+        const found = await storage.list("prefix/rep");
+        const whole = await storage.list("prefix/report-1");
+        const none = await storage.list("prefix/../prefix/");
+        const exact = await storage.list("prefix/", limit: 3);
+
+        Expect.that(found.objects.map(meta => meta.key) == ["prefix/report-1", "prefix/report-2"]);
+        Expect.that(whole.objects.count() == 1);
+        Expect.that(none.objects.isEmpty());
+        Expect.that(exact.objects.count() == 3 && exact.continuationToken == null);
+    }
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public async void aStreamLargerThanAPartReadsBackWhole(string store)
+    {
+        const storage = this.storage(store);
+        const chunk = "0123456789abcdef".repeat(65_536).toBytes();
+
+        await storage.putStream("stream/large", StorageConformanceTests.repeated(chunk, 12), contentType: "video/mp4");
+        const meta = await storage.head("stream/large");
+        const whole = await storage.get("stream/large");
+
+        Expect.that(meta.size == 12 * 1_048_576);
+        Expect.that(meta.contentType == "video/mp4");
+        Expect.that(whole == "0123456789abcdef".repeat(65_536 * 12).toBytes());
+        Expect.that(this.server.openUploads() == 0);
+    }
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public async void aShortOrEmptyStreamIsAnObject(string store)
+    {
+        const storage = this.storage(store);
+
+        await storage.putStream("stream/short", ["one ".toBytes(), "two".toBytes()]);
+        await storage.putStream("stream/empty", []);
+
+        Expect.that((await storage.get("stream/short")).toText() == "one two");
+        Expect.that((await storage.head("stream/empty")).size == 0);
+    }
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public async void aStreamThatFailsKeepsTheOldObjectAndLeavesNothingBehind(string store)
+    {
+        const storage = this.storage(store);
+        await storage.put("broken/a", "old".toBytes());
+
+        string caught = "";
+        try {
+            await storage.putStream("broken/a", StorageConformanceTests.broken());
+        } catch (InvalidOperationException failure) {
+            caught = failure.getMessage();
+        }
+
+        Expect.that(caught == "the source broke");
+        Expect.that((await storage.get("broken/a")).toText() == "old");
+        Expect.that((await storage.list("broken/")).objects.count() == 1);
+        Expect.that(this.server.openUploads() == 0);
+    }
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public async void aKeyWithSpacesSignsAndAccentsKeepsItsName(string store)
+    {
+        const storage = this.storage(store);
+        const key = "names/été & <b> \"q\" 'a' +%2F~$?#.txt";
+
+        await storage.put(key, "x".toBytes());
+
+        Expect.that((await storage.get(key)).toText() == "x");
+        Expect.that((await storage.list("names/")).objects.map(meta => meta.key) == [key]);
+    }
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public async void aKeyThatLeavesItsStoreOrNamesNothingIsInvalid(string store)
+    {
+        const storage = this.storage(store);
+        const long = "k".repeat(1_025);
+
+        for (const key of ["", "/a", "a/", "a//b", ".", "../a", "a/../../b", "a/./b", "a\nb", "a\0b", long]) {
+            for (const member of ["put", "putStream", "get", "head", "delete", "presignGet", "presignPut"]) {
+                Expect.that(await this.failure(storage, member, key) == StorageErrorKind.InvalidKey);
+            }
+        }
+    }
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public async void aMissingObjectIsNotFoundAndItsErrorNamesTheKey(string store)
+    {
+        const storage = this.storage(store);
+
+        string key = "";
+        string message = "";
+        try {
+            await storage.get("missing/a");
+        } catch (StorageError failure) {
+            key = failure.key;
+            message = failure.getMessage();
+        }
+
+        Expect.that(key == "missing/a");
+        Expect.that(message.startsWith("ObjectStorage.get: \"missing/a\" "));
+        Expect.that(await this.failure(storage, "head", "missing/a") == StorageErrorKind.NotFound);
+    }
+
+    [Test(arguments: ["memory", "local", "s3"])]
+    public void aPresignedUrlNamesItsObjectAndRefusesAnExpiryOutsideOneSecondToSevenDays(string store)
+    {
+        const storage = this.storage(store);
+
+        const read = storage.presignGet("signed/a b.txt", Duration.ofMinutes(15));
+        const write = storage.presignPut("signed/a b.txt", Duration.ofMinutes(15));
+
+        Expect.that(read.contains("/signed/a%20b.txt?"));
+        Expect.that(write != read);
+        for (const wrong of [Duration.zero, Duration.ofSeconds(-1), Duration.ofDays(8)]) {
+            int refused = 0;
+            try {
+                storage.presignGet("signed/a", wrong);
+            } catch (ArgumentOutOfRangeException failure) {
+                refused += 1;
+            }
+            try {
+                storage.presignPut("signed/a", wrong);
+            } catch (ArgumentOutOfRangeException failure) {
+                refused += 1;
+            }
+            Expect.that(refused == 2);
+        }
+        storage.presignGet("signed/a", Duration.ofDays(7));
+    }
+
+    [Test(arguments: ["local"])]
+    public async void aKeyUnderAnObjectOrAboveOneIsInvalidOnADisk(string store)
+    {
+        const storage = this.storage(store);
+        await storage.put("tree/a", "a".toBytes());
+        await storage.put("tree/b/c", "c".toBytes());
+
+        Expect.that(await this.failure(storage, "put", "tree/a/under") == StorageErrorKind.InvalidKey);
+        Expect.that(await this.failure(storage, "put", "tree/b") == StorageErrorKind.InvalidKey);
+        await storage.delete("tree/b/c");
+        await storage.put("tree/b", "b".toBytes());
+
+        Expect.that((await storage.get("tree/a")).toText() == "a");
+        Expect.that((await storage.get("tree/b")).toText() == "b");
+        Expect.that((await storage.list("tree/")).objects.count() == 2);
+    }
+
+    private ObjectStorage storage(string store) => match (store) {
+            "memory" => this.memory,
+            "local" => this.local,
+            default => this.s3,
+        };
+
+    private async StorageErrorKind? failure(ObjectStorage storage, string member, string key)
+    {
+        try {
+            match (member) {
+                "put" => await storage.put(key, "x".toBytes()),
+                "putStream" => await storage.putStream(key, ["x".toBytes()]),
+                "get" => {
+                    await storage.get(key);
+                },
+                "head" => {
+                    await storage.head(key);
+                },
+                "delete" => await storage.delete(key),
+                "presignGet" => {
+                    storage.presignGet(key, Duration.ofMinutes(1));
+                },
+                default => {
+                    storage.presignPut(key, Duration.ofMinutes(1));
+                },
+            }
+        } catch (StorageError failure) {
+            return failure.kind;
+        }
+
+        return null;
+    }
+
+    private static Iterable<Bytes> repeated(Bytes chunk, int times)
+    {
+        for (int at = 0; at < times; at += 1) {
+            yield chunk;
+        }
+    }
+
+    private static Iterable<Bytes> broken()
+    {
+        yield "0123456789abcdef".repeat(65_536 * 11).toBytes();
+        throw new InvalidOperationException("the source broke");
+    }
+}

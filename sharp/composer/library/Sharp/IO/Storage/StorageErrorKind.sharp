@@ -1,0 +1,9 @@
+namespace Sharp.IO.Storage;
+
+public enum StorageErrorKind
+{
+    case NotFound;
+    case PermissionDenied;
+    case Network;
+    case InvalidKey;
+}

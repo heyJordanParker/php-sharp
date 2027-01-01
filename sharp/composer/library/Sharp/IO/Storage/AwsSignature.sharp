@@ -1,0 +1,175 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.Encoding.Hex;
+import Sharp.Net.Url;
+import Sharp.Security.Hash;
+import Sharp.Security.Hmac;
+import Sharp.Security.Secret;
+import Sharp.Time.Instant;
+
+// AWS Signature Version 4: a pure function of the credentials, the region, the time and the request.
+internal final class AwsSignature
+{
+    private const string ALGORITHM = "AWS4-HMAC-SHA256";
+
+    public AwsSignature(
+        private string accessKeyId,
+        private Secret<string> secretAccessKey,
+        private Secret<string>? sessionToken,
+        private string region,
+        private string service,
+        private bool normalizesPath = false,
+    ) {}
+
+    // The headers, with those that sign them.
+    internal List<[string name, string value]> headers(
+        string method,
+        string path,
+        List<[string name, string value]> query,
+        List<[string name, string value]> headers,
+        string payloadHash,
+        Instant at,
+    ) {
+        let signed = headers;
+        signed.add(["x-amz-date", AwsSignature.time(at)]);
+        if (this.sessionToken is Secret<string> token) {
+            signed.add(["x-amz-security-token", token.value]);
+        }
+        const canonical = this.canonicalRequest(method, path, query, signed, payloadHash);
+        const credential = `${this.accessKeyId}/${this.scope(at)}`;
+        const names = AwsSignature.signedNames(signed);
+        const signature = this.signature(this.stringToSign(canonical, at), at);
+        signed.add([
+            "authorization",
+            `${AwsSignature.ALGORITHM} Credential=${credential}, SignedHeaders=${names}, Signature=${signature}`,
+        ]);
+
+        return signed;
+    }
+
+    // The query of a presigned URL, whose last pair is its signature.
+    internal string presigned(
+        string method,
+        string path,
+        List<[string name, string value]> query,
+        List<[string name, string value]> headers,
+        string payloadHash,
+        Instant at,
+        int expires,
+    ) {
+        const signing = this.presigningQuery(query, headers, at, expires);
+        const canonical = this.canonicalRequest(method, path, signing, headers, payloadHash);
+
+        return `${AwsSignature.canonicalQuery(signing)}&X-Amz-Signature=${this.signature(
+            this.stringToSign(canonical, at),
+            at,
+        )}`;
+    }
+
+    internal List<[string name, string value]> presigningQuery(
+        List<[string name, string value]> query,
+        List<[string name, string value]> headers,
+        Instant at,
+        int expires,
+    ) {
+        let signing = query;
+        signing.add(["X-Amz-Algorithm", AwsSignature.ALGORITHM]);
+        signing.add(["X-Amz-Credential", `${this.accessKeyId}/${this.scope(at)}`]);
+        signing.add(["X-Amz-Date", AwsSignature.time(at)]);
+        signing.add(["X-Amz-Expires", `${expires}`]);
+        signing.add(["X-Amz-SignedHeaders", AwsSignature.signedNames(headers)]);
+        if (this.sessionToken is Secret<string> token) {
+            signing.add(["X-Amz-Security-Token", token.value]);
+        }
+
+        return signing;
+    }
+
+    internal string canonicalRequest(
+        string method,
+        string path,
+        List<[string name, string value]> query,
+        List<[string name, string value]> headers,
+        string payloadHash,
+    ) {
+        const fields =
+            AwsSignature.names(headers).map(
+                name => `${name}:${headers.filter(header => header.name.lowercase() == name).map(
+                    header => global.preg_replace("/\\s+/", " ", global.trim(header.value)) ?? "",
+                ).join(",")}\n`,
+            ).join("");
+        const resource = this.normalizesPath ? AwsSignature.normalized(path) : path;
+
+        return [
+            method,
+            StorageArguments.path(resource),
+            AwsSignature.canonicalQuery(query),
+            fields,
+            AwsSignature.signedNames(headers),
+            payloadHash,
+        ].join("\n");
+    }
+
+    internal string stringToSign(string canonicalRequest, Instant at) =>
+        [
+            AwsSignature.ALGORITHM,
+            AwsSignature.time(at),
+            this.scope(at),
+            Hash.sha256(canonicalRequest.toBytes()),
+        ].join("\n");
+
+    internal string signature(string stringToSign, Instant at) =>
+        Hmac.sha256(stringToSign.toBytes(), this.signingKey(at));
+
+    internal Bytes signingKey(Instant at)
+    {
+        const date = AwsSignature.time(at).substring(0, 8);
+        let key = `AWS4${this.secretAccessKey.value}`.toBytes();
+        for (const part of [date, this.region, this.service, "aws4_request"]) {
+            key = Hex.decode(Hmac.sha256(part.toBytes(), key)).unwrap();
+        }
+
+        return key;
+    }
+
+    internal static string canonicalQuery(List<[string name, string value]> query)
+    {
+        List<[string name, string value]> encoded = [];
+        for (const pair of query) {
+            encoded.add([Url.encode(pair.name), Url.encode(pair.value)]);
+        }
+
+        return encoded.sortedWith((a, b) => a.name == b.name
+            ? a.value <=> b.value
+            : a.name <=> b.name).map(pair => `${pair.name}=${pair.value}`).join("&");
+    }
+
+    private string scope(Instant at) =>
+        `${AwsSignature.time(at).substring(0, 8)}/${this.region}/${this.service}/aws4_request`;
+
+    private static string time(Instant at) => at.toString().substring(0, 19).replace("-", "").replace(":", "") + "Z";
+
+    private static string signedNames(List<[string name, string value]> headers) =>
+        AwsSignature.names(headers).join(";");
+
+    private static List<string> names(List<[string name, string value]> headers) =>
+        headers.map(header => header.name.lowercase()).distinct().sortedWith((a, b) => a <=> b);
+
+    // RFC 3986's path without its dot segments and its empty ones.
+    private static string normalized(string path)
+    {
+        List<string> kept = [];
+        for (const part of path.split("/")) {
+            if (part == "..") {
+                if (kept.isNotEmpty()) {
+                    kept.removeLast();
+                }
+            } else if (part != "" && part != ".") {
+                kept.add(part);
+            }
+        }
+        const open = path.endsWith("/") || path.endsWith("/.") || path.endsWith("/..");
+
+        return kept.isEmpty() ? "/" : `/${kept.join("/")}${open ? "/" : ""}`;
+    }
+}

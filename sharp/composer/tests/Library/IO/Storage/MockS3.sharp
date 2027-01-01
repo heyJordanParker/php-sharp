@@ -1,0 +1,298 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.Url;
+import Sharp.Security.Hash;
+import Sharp.Security.Secret;
+import Sharp.Time.Clock;
+import Sharp.Time.Instant;
+
+// An S3 server in memory. It works the signature of each request out again from what arrived, as S3 does, and refuses a
+// request whose signature, body hash or expiry doesn't hold.
+public synchronized class MockS3 : Http
+{
+    public const string SECRET = "mock-secret";
+
+    public const int SMALLEST_PART = 5_242_880;
+
+    // Each request's method and target, in the order they came.
+    public List<string> received {
+        get;
+        private set;
+    } = [];
+
+    // What the next request gets in place of its answer.
+    public HttpResponse? next { get; set; } = null;
+
+    public bool reachable { get; set; } = true;
+
+    // Whether the next upload gets a 200 whose body is an error, as S3 gives when it can't join the parts.
+    public bool failsToJoin { get; set; } = false;
+
+    private Map<string, [Bytes contents, string contentType, string etag, Instant at]> objects = [:];
+
+    private Map<string, [string contentType, List<Bytes> parts]> uploads = [:];
+
+    private int uploadCount = 0;
+
+    public MockS3(
+        private Clock clock,
+        private string folder = "/bucket/",
+        private string host = "127.0.0.1:9000",
+    ) {}
+
+    public int openUploads() => this.uploads.count();
+
+    public override async HttpResponse get(string url) => this.answer(new HttpRequest(HttpMethod.Get, url));
+
+    public override async HttpResponse send(HttpRequest request) => this.answer(request);
+
+    private HttpResponse answer(HttpRequest request)
+    {
+        const url = Url.parse(request.url).unwrap();
+        const query = MockS3.pairs(url.query ?? "");
+        this.received.add(`${request.method.value} ${url.path}${url.query == null ? "" : `?${url.query ?? ""}`}`);
+        if (!this.reachable) {
+            throw new IOException("no connection");
+        }
+        if (this.next is HttpResponse given) {
+            this.next = null;
+
+            return given;
+        }
+        const body = request.body ?? "".toBytes();
+        const problem = this.problem(request, url, query, body);
+        if (problem != null) {
+            return MockS3.refusal(403, problem);
+        }
+        const path = MockS3.decoded(url.path);
+        if (!path.startsWith(this.folder)) {
+            return MockS3.refusal(404, "NoSuchBucket");
+        }
+        const key = path.substring(this.folder.length());
+        const upload = MockS3.value(query, "uploadId");
+
+        return match (request.method) {
+            HttpMethod.Put => upload == null
+                ? this.stored(key, body, request.headers["content-type"] ?? "binary/octet-stream")
+                : this.part(upload, body),
+            HttpMethod.Post => upload == null
+                ? this.begun(key, request.headers["content-type"] ?? "binary/octet-stream")
+                : this.completed(key, upload, body.toText()),
+            HttpMethod.Delete => upload == null ? this.deleted(key) : this.aborted(upload),
+            HttpMethod.Get => key == "" ? this.listed(query) : this.read(key, true),
+            HttpMethod.Head => this.read(key, false),
+            HttpMethod.Patch or HttpMethod.Options => MockS3.refusal(405, "MethodNotAllowed"),
+        };
+    }
+
+    private string? problem(HttpRequest request, Url url, List<[string name, string value]> query, Bytes body)
+    {
+        const host = url.port is int port ? `${url.host}:${port}` : url.host;
+        if (host != this.host) {
+            return "WrongHost";
+        }
+        const signer = new AwsSignature("mock-key", new Secret<string>(MockS3.SECRET), null, "us-east-1", "s3");
+        const given = MockS3.value(query, "X-Amz-Signature");
+        const text = given == null ? request.headers["x-amz-date"] : MockS3.value(query, "X-Amz-Date");
+        if (text == null) {
+            return "MissingSecurityHeader";
+        }
+        const at = MockS3.instant(text);
+        const now = this.clock.now();
+        const path = MockS3.decoded(url.path);
+        if (given != null) {
+            const expires = Int.parse(MockS3.value(query, "X-Amz-Expires") ?? "").ok() ?? 0;
+            if (now.epochSeconds > at.epochSeconds + expires) {
+                return "ExpiredRequest";
+            }
+            const signed = query.filter(pair => pair.name != "X-Amz-Signature");
+            const List<[string name, string value]> headers = [["host", host]];
+            const canonical = signer.canonicalRequest(request.method.value, path, signed, headers, "UNSIGNED-PAYLOAD");
+
+            return signer.signature(signer.stringToSign(canonical, at), at) == given ? null : "SignatureDoesNotMatch";
+        }
+        const hash = Hash.sha256(body);
+        if (request.headers["x-amz-content-sha256"] != hash) {
+            return "XAmzContentSHA256Mismatch";
+        }
+        List<[string name, string value]> headers = [["host", host]];
+        for (const [name, value] of request.headers) {
+            if (name != "authorization" && name != "x-amz-date") {
+                headers.add([name, value]);
+            }
+        }
+        const expected = signer.headers(request.method.value, path, query, headers, hash, at).last().value;
+
+        return request.headers["authorization"] == expected ? null : "SignatureDoesNotMatch";
+    }
+
+    private HttpResponse stored(string key, Bytes contents, string contentType)
+    {
+        const etag = `"${Hash.sha256(contents).substring(0, 32)}"`;
+        this.objects[key] = [contents, contentType, etag, this.clock.now()];
+
+        return new HttpResponse(200, ["etag" : [etag]], "".toBytes());
+    }
+
+    private HttpResponse begun(string key, string contentType)
+    {
+        this.uploadCount += 1;
+        const upload = `upload&${this.uploadCount}`;
+        this.uploads[upload] = [contentType, []];
+
+        return MockS3.xml(
+            `<InitiateMultipartUploadResult><Key>${S3Xml.escape(key)}</Key><UploadId>${S3Xml.escape(
+                upload,
+            )}</UploadId></InitiateMultipartUploadResult>`,
+        );
+    }
+
+    private HttpResponse part(string upload, Bytes contents)
+    {
+        if (this.uploads.get(upload) is not [string contentType, List<Bytes> parts] held) {
+            return MockS3.refusal(404, "NoSuchUpload");
+        }
+        let parts = held.parts;
+        parts.add(contents);
+        this.uploads[upload] = [held.contentType, parts];
+
+        return new HttpResponse(200, ["etag" : [`"part-${parts.count()}"`]], "".toBytes());
+    }
+
+    private HttpResponse completed(string key, string upload, string body)
+    {
+        if (this.uploads.get(upload) is not [string contentType, List<Bytes> parts] held) {
+            return MockS3.refusal(404, "NoSuchUpload");
+        }
+        List<string> named = [];
+        let contents = "".toBytes();
+        for (const [index, part] of held.parts.entries()) {
+            named.add(`<Part><PartNumber>${index + 1}</PartNumber><ETag>&quot;part-${index + 1}&quot;</ETag></Part>`);
+            if (index + 1 < held.parts.count() && part.length() < MockS3.SMALLEST_PART) {
+                return MockS3.refusal(400, "EntityTooSmall");
+            }
+            contents = contents + part;
+        }
+        if (body != `<CompleteMultipartUpload>${named.join("")}</CompleteMultipartUpload>`) {
+            return MockS3.refusal(400, "InvalidPart");
+        }
+        if (this.failsToJoin) {
+            return MockS3.refusal(200, "InternalError");
+        }
+        this.uploads.remove(upload);
+        this.stored(key, contents, held.contentType);
+
+        return MockS3.xml(
+            `<CompleteMultipartUploadResult><Key>${S3Xml.escape(key)}</Key></CompleteMultipartUploadResult>`,
+        );
+    }
+
+    private HttpResponse deleted(string key)
+    {
+        this.objects.remove(key);
+
+        return HttpResponse.statusCode(204);
+    }
+
+    private HttpResponse aborted(string upload)
+    {
+        this.uploads.remove(upload);
+
+        return HttpResponse.statusCode(204);
+    }
+
+    private HttpResponse read(string key, bool whole)
+    {
+        if (this.objects.get(key) is not [Bytes contents, string contentType, string etag, Instant at] held) {
+            return whole ? MockS3.refusal(404, "NoSuchKey") : HttpResponse.statusCode(404);
+        }
+
+        return new HttpResponse(
+            200,
+            [
+                "content-length": [`${held.contents.length()}`],
+                "content-type": [held.contentType],
+                "etag": [held.etag],
+                "last-modified": [held.at.toHttpDate()],
+            ],
+            whole ? held.contents : "".toBytes(),
+        );
+    }
+
+    private HttpResponse listed(List<[string name, string value]> query)
+    {
+        const prefix = MockS3.value(query, "prefix") ?? "";
+        const after = (MockS3.value(query, "continuation-token") ?? "").removePrefix("after ");
+        const limit = Int.parse(MockS3.value(query, "max-keys") ?? "").unwrap();
+        const keys =
+            this
+                .objects
+                .keys()
+                .filter(key => key.startsWith(prefix) && key.compareTo(after) > 0)
+                .sortedWith((a, b) => a.compareTo(b));
+        string entries = "";
+        string token = "";
+        string last = "";
+        for (const [index, key] of keys.entries()) {
+            if (index == limit) {
+                token = `<NextContinuationToken>after ${S3Xml.escape(last)}</NextContinuationToken>`;
+                break;
+            }
+            if (this.objects.get(key) is [Bytes contents, string contentType, string etag, Instant at] held) {
+                const named = `<Key>${S3Xml.escape(key)}</Key><LastModified>${held.at.toString()}</LastModified>`;
+                const sized = `<ETag>${S3Xml.escape(held.etag)}</ETag><Size>${held.contents.length()}</Size>`;
+                entries += `<Contents>${named}${sized}</Contents>`;
+            }
+            last = key;
+        }
+
+        return MockS3.xml(
+            `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>${token
+                != ""}</IsTruncated>${token}${entries}</ListBucketResult>`,
+        );
+    }
+
+    private static HttpResponse xml(string body) =>
+        new HttpResponse(
+            200,
+            ["content-type" : ["application/xml"]],
+            `<?xml version="1.0" encoding="UTF-8"?>\n${body}`.toBytes(),
+        );
+
+    public static HttpResponse refusal(int status, string code) =>
+        new HttpResponse(
+            status,
+            ["content-type" : ["application/xml"]],
+            `<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>${code}</Code><Message>It&#39;s ${code}.</Message></Error>`.toBytes(),
+        );
+
+    private static string? value(List<[string name, string value]> query, string name) =>
+        query.firstOrNull(pair => pair.name == name)?.value;
+
+    private static List<[string name, string value]> pairs(string query)
+    {
+        List<[string name, string value]> pairs = [];
+        for (const part of query == "" ? [] : query.split("&")) {
+            const at = part.indexOf("=") ?? part.length();
+            const value = at == part.length() ? "" : part.substring(at + 1);
+            pairs.add([MockS3.decoded(part.substring(0, at)), MockS3.decoded(value)]);
+        }
+
+        return pairs;
+    }
+
+    private static string decoded(string text) => Url.decode(text);
+
+    // The time 20150830T123600Z names.
+    private static Instant instant(string text) =>
+        Instant.parse(
+            `${text.substring(0, 4)}-${text.substring(4, 6)}-${text.substring(6, 11)}:${text.substring(
+                11,
+                13,
+            )}:${text.substring(13)}`,
+        ).unwrap();
+}

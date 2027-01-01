@@ -1,0 +1,87 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.Encoding.Hex;
+import Sharp.Security.Hash;
+import Sharp.Security.Secret;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Time.Instant;
+
+public final class AwsSignatureTests
+{
+    private const string SECRET = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
+
+    // Each vector signs as AWS's own suite says, so a failed one is named.
+    [Test]
+    public void everyVectorOfAwsSuiteSignsAHeader()
+    {
+        const at = Instant.parse("2015-08-30T12:36:00Z").unwrap();
+        List<string> failed = [];
+        for (const vector of SigningVectors.all()) {
+            const signature = AwsSignatureTests.signer(vector);
+            const hash = Hash.sha256(vector.body.toBytes());
+            let headers = vector.headers;
+            if (vector.signsBody) {
+                headers.add(["x-amz-content-sha256", hash]);
+            }
+            const signed = signature.headers(vector.method, vector.path, vector.query, headers, hash, at);
+            const beforeSigning = signed.filter(header => header.name != "authorization");
+            const canonical = signature.canonicalRequest(vector.method, vector.path, vector.query, beforeSigning, hash);
+            if (
+                canonical != vector.canonicalRequest
+                || signature.stringToSign(canonical, at) != vector.stringToSign
+                || signed.firstOrNull(header => header.name == "authorization")?.value != vector.authorization
+            ) {
+                failed.add(vector.name);
+            }
+        }
+
+        Expect.that(SigningVectors.all().count() == 38);
+        Expect.that(failed == []);
+    }
+
+    [Test]
+    public void everyVectorOfAwsSuiteSignsAPresignedQuery()
+    {
+        const at = Instant.parse("2015-08-30T12:36:00Z").unwrap();
+        List<string> failed = [];
+        for (const vector of SigningVectors.all()) {
+            const signature = AwsSignatureTests.signer(vector);
+            const hash = Hash.sha256(vector.body.toBytes());
+            const query = signature.presigningQuery(vector.query, vector.headers, at, 3_600);
+            const canonical = signature.canonicalRequest(vector.method, vector.path, query, vector.headers, hash);
+            const presigned =
+                signature.presigned(vector.method, vector.path, vector.query, vector.headers, hash, at, 3_600);
+            if (
+                canonical != vector.presignedCanonicalRequest
+                || signature.stringToSign(canonical, at) != vector.presignedStringToSign
+                || presigned != `${AwsSignature.canonicalQuery(query)}&X-Amz-Signature=${vector.presignedSignature}`
+            ) {
+                failed.add(vector.name);
+            }
+        }
+
+        Expect.that(failed == []);
+    }
+
+    // The signing key AWS's documentation works out for the service iam.
+    [Test]
+    public void theSigningKeyIsTheOneAwsDocuments()
+    {
+        const signature =
+            new AwsSignature("AKIDEXAMPLE", new Secret<string>(AwsSignatureTests.SECRET), null, "us-east-1", "iam");
+        const key = signature.signingKey(Instant.parse("2015-08-30T12:36:00Z").unwrap());
+
+        Expect.that(Hex.encode(key) == "c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9");
+    }
+
+    private static AwsSignature signer(SigningVector vector) =>
+        new AwsSignature(
+            "AKIDEXAMPLE",
+            new Secret<string>(AwsSignatureTests.SECRET),
+            vector.sessionToken is string token ? new Secret<string>(token) : null,
+            "us-east-1",
+            "service",
+            vector.normalizesPath,
+        );
+}

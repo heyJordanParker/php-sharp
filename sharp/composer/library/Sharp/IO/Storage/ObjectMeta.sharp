@@ -1,0 +1,14 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.Time.Instant;
+
+public struct ObjectMeta
+{
+    public ObjectMeta(
+        public string key { get; },
+        public int size { get; },
+        public string etag { get; },
+        public string? contentType { get; },
+        public Instant lastModified { get; },
+    ) {}
+}

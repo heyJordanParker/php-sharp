@@ -1,0 +1,69 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.Net.Url;
+import Sharp.Security.Secret;
+
+public struct S3Config
+{
+    private const int SMALLEST_PART = 5_242_880;
+
+    private const int LARGEST_PART = 5_368_709_120;
+
+    // What a URL of the bucket holds before an object's key.
+    internal string scheme { get; }
+    internal string host { get; }
+    internal string folder { get; }
+
+    public S3Config(
+        public string bucket { get; },
+        public string region { get; },
+        public string accessKeyId { get; },
+        public Secret<string> secretAccessKey { get; },
+        public Secret<string>? sessionToken { get; } = null,
+        public string? endpoint { get; } = null,
+        public bool pathStyle { get; } = false,
+        public int partSize { get; } = 8_388_608,
+    ) {
+        if (global.preg_match("/\\A[A-Za-z0-9][A-Za-z0-9._-]{1,254}\\z/", bucket) != 1) {
+            throw new ArgumentException(`S3Config: "${bucket}" is no bucket name`);
+        }
+        if (global.preg_match("/\\A[A-Za-z0-9-]+\\z/", region) != 1) {
+            throw new ArgumentException(`S3Config: "${region}" is no region`);
+        }
+        if (global.preg_match("/\\A[\\x21-\\x7e]+\\z/", accessKeyId) != 1) {
+            throw new ArgumentException("S3Config: the access key id is empty or holds a space");
+        }
+        if (partSize < S3Config.SMALLEST_PART || partSize > S3Config.LARGEST_PART) {
+            throw new ArgumentOutOfRangeException(
+                "partSize",
+                `S3Config: partSize is ${partSize}, and it must be from 5 MiB to 5 GiB`,
+            );
+        }
+        const text = endpoint ?? `https://s3.${region}.amazonaws.com`;
+        const url = Url.parse(text).ok();
+        if (
+            url == null
+            || url.scheme != "https" && url.scheme != "http"
+            || url.query != null
+            || url.fragment != null
+            || url.user != null
+        ) {
+            throw new ArgumentException(
+                `S3Config: "${text}" is no endpoint, which is an address such as "https://s3.example.com"`,
+            );
+        }
+        const usual = url.scheme == "https" ? 443 : 80;
+        const port = url.port is int number && number != usual ? `:${number}` : "";
+        const server = `${url.host.lowercase()}${port}`;
+        const path =
+            url
+                .path
+                .split("/")
+                .filter(part => part != "")
+                .map(part => `/${part}`)
+                .join("");
+        this.scheme = url.scheme;
+        this.host = pathStyle ? server : `${bucket}.${server}`;
+        this.folder = pathStyle ? `${path}/${bucket}` : path;
+    }
+}

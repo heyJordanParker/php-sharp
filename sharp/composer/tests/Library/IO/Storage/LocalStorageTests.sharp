@@ -1,0 +1,68 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.IO.Files;
+import Sharp.IO.SystemFiles;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.Test;
+import Sharp.Time.Instant;
+
+module : Sharp.IO.Storage
+{
+    singleton Files = SystemFiles;
+    singleton LocalStorage(Files files) = new LocalStorage(
+        files,
+        new FakeClock(new Instant(0)),
+        LocalStorageTests.folder(),
+    );
+}
+
+public final class LocalStorageTests
+{
+    public LocalStorageTests(
+        private LocalStorage storage,
+        private Files files,
+    ) {}
+
+    public static string folder() => `${global.sys_get_temp_dir()}/sharp-local-storage-${global.getmypid()}`;
+
+    [Test]
+    public async void anObjectIsTheFileItsKeyNames()
+    {
+        await this.storage.put("named/a b.txt", "text".toBytes());
+
+        Expect.that(await this.files.read(`${LocalStorageTests.folder()}/named/a b.txt`) == "text");
+        Expect.that(await this.files.list(`${LocalStorageTests.folder()}/.sharp-storage/staged`) == []);
+    }
+
+    [Test]
+    public async void aFileAnotherProgramWroteIsAnObject()
+    {
+        await this.storage.put("other/a.txt", "text".toBytes(), contentType: "text/plain");
+        await this.files.write(`${LocalStorageTests.folder()}/other/a.txt`, "longer text");
+        await this.files.write(`${LocalStorageTests.folder()}/other/b.txt`, "b");
+
+        const replaced = await this.storage.head("other/a.txt");
+        const page = await this.storage.list("other/");
+
+        Expect.that(replaced.size == 11 && replaced.contentType == "application/octet-stream");
+        Expect.that(page.objects.map(meta => meta.key) == ["other/a.txt", "other/b.txt"]);
+    }
+
+    [Test]
+    public async void aKeyInsideTheFolderOfItsRecordsIsInvalidAndNeverListed()
+    {
+        for (const key of [".sharp-storage", ".sharp-storage/objects/a", ".Sharp-Storage/a"]) {
+            StorageErrorKind? kind = null;
+            try {
+                await this.storage.put(key, "x".toBytes());
+            } catch (StorageError failure) {
+                kind = failure.kind;
+            }
+            Expect.that(kind == StorageErrorKind.InvalidKey);
+        }
+        await this.storage.put(".sharp-storage2", "x".toBytes());
+
+        Expect.that((await this.storage.list(".sharp")).objects.map(meta => meta.key) == [".sharp-storage2"]);
+    }
+}

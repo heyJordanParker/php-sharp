@@ -1,0 +1,30 @@
+namespace Sharp.IO.Storage;
+
+import Sharp.Text.Html;
+
+// The XML of S3's answers, whose elements carry no attribute this library reads. No entity is ever fetched or expanded.
+internal static class S3Xml
+{
+    internal static string? text(string xml, string element) =>
+        S3Xml.elements(xml, element).getOrNull(0) is string held ? S3Xml.unescape(held) : null;
+
+    internal static List<string> elements(string xml, string element)
+    {
+        const open = `<${element}>`;
+        const close = `</${element}>`;
+        List<string> found = [];
+        for (const [index, part] of xml.split(open).entries()) {
+            const end = part.indexOf(close);
+            // What stands before the first element is none.
+            if (index > 0 && end != null) {
+                found.add(part.substring(0, end));
+            }
+        }
+
+        return found;
+    }
+
+    internal static string escape(string text) => Html.escape(text);
+
+    private static string unescape(string text) => Html.decodeEntities(text.replace("&apos;", "'"));
+}

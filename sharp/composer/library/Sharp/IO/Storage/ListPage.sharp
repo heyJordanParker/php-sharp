@@ -1,0 +1,9 @@
+namespace Sharp.IO.Storage;
+
+public struct ListPage
+{
+    public ListPage(
+        public List<ObjectMeta> objects { get; },
+        public string? continuationToken { get; } = null,
+    ) {}
+}

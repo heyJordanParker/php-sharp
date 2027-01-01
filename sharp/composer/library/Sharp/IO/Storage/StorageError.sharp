@@ -1,0 +1,13 @@
+namespace Sharp.IO.Storage;
+
+import Throwable;
+
+public final class StorageError : IOException
+{
+    public StorageError(
+        public StorageErrorKind kind { get; },
+        public string key { get; },
+        string message,
+        Throwable? previous = null,
+    ) : super(message, previous) {}
+}
