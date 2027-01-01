@@ -1,0 +1,241 @@
+namespace Sharp.Testing.Browser;
+
+import Sharp.Encoding.Query;
+import Sharp.Internal;
+import Sharp.Net.FormFile;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.HttpResponseWriter;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.FakeHttpResponseFeature;
+import Sharp.Time.Duration;
+
+/// One visitor of the app. The browser asks for each request of its pages, and the app in this process answers.
+internal final class Visitor
+{
+    public string url {
+        get;
+        private set;
+    } = "about:blank";
+
+    private BrowserConnection? connection = null;
+
+    private List<[string, Function<HttpResponse(HttpRequest) uses none>]> routes = [];
+
+    private List<string> uploads = [];
+
+    private Throwable? thrown = null;
+
+    public Visitor(
+        private string origin,
+        private FakeClock clock,
+        private Class<Object> front,
+    ) {}
+
+    public void enter(string? publicFolder, int width, int height)
+    {
+        this.connection = BrowserConnection.take();
+        this.ask("visit", ["origin": this.origin, "public": publicFolder, "seed": 1, "width": width, "height": height]);
+    }
+
+    public void route(string url, Function<HttpResponse(HttpRequest) uses none> answer)
+    {
+        this.routes.add([url, answer]);
+    }
+
+    public void leave()
+    {
+        for (const path of this.uploads) {
+            global.unlink(path);
+        }
+        this.uploads = [];
+        if (this.connection is BrowserConnection connection) {
+            BrowserConnection.give(connection);
+        }
+        this.connection = null;
+    }
+
+    public Answer ask(string command, Map<string, Any?> fields, Bytes? bytes = null)
+    {
+        if (this.connection is not BrowserConnection connection) {
+            throw new BrowserException("the page is closed");
+        }
+        let call = fields;
+        call["do"] = command;
+        call["now"] = this.now();
+        connection.write(call, bytes ?? "".toBytes());
+        while (true) {
+            const [said, sent] = connection.read();
+            this.reach(said.get("now"));
+            const kind = said.get("is");
+            if (kind == "request") {
+                this.answer(connection, said, sent);
+                continue;
+            }
+            if (said.get("url") is string url && url != "") {
+                this.url = url;
+            }
+            if (this.thrown is Throwable thrown) {
+                this.thrown = null;
+                throw thrown;
+            }
+            if (kind == "failed") {
+                throw new BrowserException(said.get("error") as string ?? "the browser gave no reason");
+            }
+
+            return new Answer(said.get("value"), sent);
+        }
+    }
+
+    private float now() => this.clock.at.epochSeconds * 1_000.0 + this.clock.at.nanosecond / 1_000_000.0;
+
+    /// What the page waited passed for the test too.
+    private void reach(Any? now)
+    {
+        const passed = global.floatval(now) - this.now();
+        if (passed > 0.0) {
+            this.clock.advance(new Duration(global.intval(global.round(passed * 1_000_000.0))));
+        }
+    }
+
+    private void answer(BrowserConnection connection, Map<string, Any?> said, Bytes body)
+    {
+        const url = said.get("url") as string ?? "";
+        const route = this.routes.firstOrNull(route => url.startsWith(route[0]));
+        if (route == null && !this.isOfApp(url)) {
+            this.refuse(connection, `the page asks ${url}, which is not the app. Answer it with page.route.`);
+
+            return;
+        }
+        const request = this.request(said, url, body);
+        try {
+            const answered = route == null ? this.served(request) : route[1](request);
+            List<List<string>> headers = [];
+            for (const [name, values] of answered.headers) {
+                for (const value of values) {
+                    headers.add([name, value]);
+                }
+            }
+            connection.write([
+                "status": answered.status,
+                "headers": headers,
+                "now": this.now(),
+                "refused": null,
+            ], answered.body);
+        } catch (Throwable thrown) {
+            this.thrown ??= thrown;
+            this.refuse(connection, "the app threw");
+        }
+    }
+
+    private HttpResponse served(HttpRequest request)
+    {
+        const recorded = new FakeHttpResponseFeature();
+        Internal.runFront(this.front, new HttpContext(request, new HttpResponseWriter(recorded)));
+
+        return new HttpResponse(recorded.statusCode, recorded.headers, recorded.body());
+    }
+
+    private void refuse(BrowserConnection connection, string why)
+    {
+        connection.write(["status": 0, "headers": [], "now": this.now(), "refused": why], "".toBytes());
+    }
+
+    private bool isOfApp(string url) => url == this.origin || url.startsWith(this.origin + "/");
+
+    private HttpRequest request(Map<string, Any?> said, string url, Bytes body)
+    {
+        Map<string, string> headers = [:];
+        for (const pair of said.get("headers") as List<List<string>> ?? []) {
+            headers[pair[0]] = pair[1];
+        }
+        const type = headers.get("content-type") ?? "";
+        const isMultipart = type.startsWith("multipart/form-data");
+        const parts = isMultipart ? this.parts(type, body.data) : [];
+        const form =
+            isMultipart
+                ? Query.values(global.implode(
+                    "&",
+                    parts.filter(part => part.fileName == null).map(
+                        part => `${global.rawurlencode(part.name)}=${global.rawurlencode(part.contents)}`,
+                    ),
+                ))
+                : type.startsWith("application/x-www-form-urlencoded") ? Query.values(body.data) : [:];
+
+        return new HttpRequest(
+            HttpMethod.tryFrom(said.get("method") as string ?? "") ?? HttpMethod.Get,
+            url,
+            headers,
+            body: body,
+            form: form,
+            files: parts.filter(part => part.fileName != null).map(part => this.upload(part)),
+            remoteAddress: "127.0.0.1",
+            host: headers.get("host") ?? "",
+        );
+    }
+
+    private List<FormPart> parts(string type, string body)
+    {
+        List<FormPart> parts = [];
+        const at = global.strpos(type, "boundary=");
+        if (at is not int start) {
+            return parts;
+        }
+        const boundary = global.trim(global.substr(type, start + 9), "\"");
+        for (const part of global.explode(`--${boundary}`, body)) {
+            const split = global.strpos(part, "\r\n\r\n");
+            if (split is not int head) {
+                continue;
+            }
+            const lines = global.substr(part, 0, head);
+            const contents = global.substr(part, head + 4, -2);
+            parts.add(
+                new FormPart(
+                    Visitor.quoted(lines, "; name=") ?? "",
+                    Visitor.quoted(lines, "; filename="),
+                    Visitor.type(lines),
+                    contents,
+                ),
+            );
+        }
+
+        return parts;
+    }
+
+    private static string? quoted(string lines, string label)
+    {
+        const at = global.strpos(lines, label + "\"");
+        if (at is not int start) {
+            return null;
+        }
+        const from = start + global.strlen(label) + 1;
+        const end = global.strpos(lines, "\"", from);
+
+        return end is int stop ? global.substr(lines, from, stop - from) : null;
+    }
+
+    private static string type(string lines)
+    {
+        for (const line of global.explode("\r\n", lines)) {
+            if (global.stripos(line, "content-type:") == 0) {
+                return global.trim(global.substr(line, 13));
+            }
+        }
+
+        return "text/plain";
+    }
+
+    private FormFile upload(FormPart part)
+    {
+        const path = global.tempnam(global.sys_get_temp_dir(), "upload");
+        if (path is not string file) {
+            throw new IOException("the test could not keep an uploaded file");
+        }
+        this.uploads.add(file);
+        global.file_put_contents(file, part.contents);
+
+        return new FormFile(part.name, part.fileName ?? "", part.contentType, global.strlen(part.contents), file);
+    }
+}

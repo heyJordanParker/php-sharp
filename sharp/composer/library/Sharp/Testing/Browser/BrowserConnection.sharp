@@ -1,0 +1,112 @@
+namespace Sharp.Testing.Browser;
+
+/// A line to the browser `sharp test` keeps for its tests, one for each visitor at a time. A message is the size of its
+/// JSON, the size of its bytes, the JSON and the bytes. The browser answers a command with a `done` or a `failed`, and
+/// until then asks for what its page requests.
+internal synchronized class BrowserConnection
+{
+    private static List<BrowserConnection> free = [];
+
+    private static BrowserConnection? last = null;
+
+    private BrowserConnection(
+        private Any stream,
+    ) {}
+
+    public static BrowserConnection take()
+    {
+        const connection =
+            BrowserConnection.free.isNotEmpty() ? BrowserConnection.free.removeLast() : BrowserConnection.opened();
+        BrowserConnection.last = connection;
+
+        return connection;
+    }
+
+    private static BrowserConnection opened()
+    {
+        if (global.getenv("SHARP_TEST_BROWSER") is not string path) {
+            throw new BrowserException("`TestBrowser` opens pages in a test that `sharp test` runs.");
+        }
+        const stream = global.stream_socket_client(`unix://${path}`);
+        if (!global.is_resource(stream)) {
+            throw new BrowserException("the browser of `sharp test` takes no more pages.");
+        }
+        global.stream_set_timeout(stream, 3_600);
+
+        return new BrowserConnection(stream);
+    }
+
+    public static void give(BrowserConnection connection)
+    {
+        BrowserConnection.free.add(connection);
+    }
+
+    /// Called by `sharp test` before each test.
+    public static void begin()
+    {
+        BrowserConnection.last = null;
+    }
+
+    /// Called by `sharp test` once a test failed: how the page it opened last looks, or `null` when it opened none. The
+    /// browser keeps a page until its visitor's line serves another one.
+    public static string? picture()
+    {
+        if (BrowserConnection.last is not BrowserConnection connection) {
+            return null;
+        }
+        connection.write(["do": "screenshot", "now": 0, "at": null, "full": false], "".toBytes());
+        const [said, picture] = connection.read();
+
+        return said.get("is") == "done" ? picture.data : null;
+    }
+
+    public void write(Map<string, Any?> fields, Bytes bytes)
+    {
+        const json = global.json_encode(fields, global.JSON_INVALID_UTF8_SUBSTITUTE | global.JSON_UNESCAPED_SLASHES);
+        if (json is not string text) {
+            throw new BrowserException("the browser can't be told this value");
+        }
+        const stream = this.stream;
+        if (!global.is_resource(stream)) {
+            throw new BrowserException("the browser ended");
+        }
+        let rest = global.pack("VV", global.strlen(text), bytes.length()) + text + bytes.data;
+        while (rest != "") {
+            const written = global.fwrite(stream, rest);
+            if (written is not int count || count == 0) {
+                throw new BrowserException("the browser ended");
+            }
+            rest = global.substr(rest, count);
+        }
+    }
+
+    public [Map<string, Any?>, Bytes] read()
+    {
+        const sizes = global.array_values(global.unpack("V2", this.bytes(8)) as Map<int|string, Any?> ?? [:]);
+        const json = this.bytes(global.intval(sizes.getOrNull(0)));
+        const bytes = this.bytes(global.intval(sizes.getOrNull(1)));
+        if (global.json_decode(json, true) is not Map<string, Any?> said) {
+            throw new BrowserException("the browser said nothing a test can read");
+        }
+
+        return [said, Bytes.held(bytes)];
+    }
+
+    private string bytes(int length)
+    {
+        const stream = this.stream;
+        if (!global.is_resource(stream)) {
+            throw new BrowserException("the browser ended");
+        }
+        let taken = "";
+        while (global.strlen(taken) < length) {
+            const read = global.fread(stream, length - global.strlen(taken));
+            if (read is not string more || more == "") {
+                throw new BrowserException("the browser ended");
+            }
+            taken += more;
+        }
+
+        return taken;
+    }
+}

@@ -1,0 +1,226 @@
+namespace Sharp.Testing.Browser;
+
+import Sharp.Time.Duration;
+
+/// Elements of a page, found anew each time something is done with them.
+public final class Locator
+{
+    internal Locator(
+        private Visitor visitor,
+        private List<Map<string, Any?>> steps,
+    ) {}
+
+    public Locator locator(string selector) => this.step(["by": "css", "selector": selector]);
+
+    public Locator getByRole(Role role, string? name = null, bool exact = false) =>
+        this.step(["by": "role", "role": role.value, "name": name, "exact": exact]);
+
+    public Locator getByText(string text, bool exact = false) =>
+        this.step(["by": "text", "text": text, "exact": exact]);
+
+    public Locator getByLabel(string text, bool exact = false) =>
+        this.step(["by": "label", "text": text, "exact": exact]);
+
+    public Locator getByPlaceholder(string text, bool exact = false) =>
+        this.step(["by": "placeholder", "text": text, "exact": exact]);
+
+    public Locator getByAltText(string text, bool exact = false) =>
+        this.step(["by": "altText", "text": text, "exact": exact]);
+
+    public Locator getByTitle(string text, bool exact = false) =>
+        this.step(["by": "title", "text": text, "exact": exact]);
+
+    public Locator getByTestId(string id) => this.step(["by": "testId", "id": id]);
+
+    public Locator filter(string? hasText = null, string? hasNotText = null, Locator? has = null)
+    {
+        List<Map<string, Any?>> kept = [];
+        if (hasText is string text) {
+            kept.add(["by": "hasText", "text": text]);
+        }
+        if (hasNotText is string text) {
+            kept.add(["by": "hasNotText", "text": text]);
+        }
+        if (has is Locator inner) {
+            kept.add(["by": "has", "steps": inner.steps]);
+        }
+
+        return new Locator(this.visitor, [...this.steps, ...kept]);
+    }
+
+    public Locator nth(int index) => this.step(["by": "nth", "index": index]);
+
+    public Locator first() => this.nth(0);
+
+    public Locator last() => this.nth(-1);
+
+    public async void click(MouseButton button = MouseButton.Left, List<KeyModifier> modifiers = [], bool force = false)
+    {
+        this.pointer(button, 1, modifiers, force);
+    }
+
+    public async void doubleClick(List<KeyModifier> modifiers = [], bool force = false)
+    {
+        this.pointer(MouseButton.Left, 2, modifiers, force);
+    }
+
+    public async void hover()
+    {
+        this.ask("hover", [:]);
+    }
+
+    public async void fill(string text)
+    {
+        this.ask("fill", ["text": text]);
+    }
+
+    public async void clear()
+    {
+        this.ask("fill", ["text": ""]);
+    }
+
+    public async void pressSequentially(string text)
+    {
+        this.ask("type", ["text": text]);
+    }
+
+    public async void press(string key)
+    {
+        this.ask("press", ["key": key]);
+    }
+
+    public async void check()
+    {
+        this.ask("check", ["on": true]);
+    }
+
+    public async void uncheck()
+    {
+        this.ask("check", ["on": false]);
+    }
+
+    public async void selectOption(List<string> options)
+    {
+        this.ask("select", ["values": options]);
+    }
+
+    public async void setInputFiles(List<UploadedFile> files)
+    {
+        this.visitor.ask(
+            "files",
+            [
+                "at": this.steps,
+                "names": files.map(file => file.name),
+                "types": files.map(file => file.contentType),
+                "sizes": files.map(file => file.contents.length()),
+            ],
+            files.fold("".toBytes(), (Bytes all, UploadedFile file) => all + file.contents),
+        );
+    }
+
+    public async void dragTo(Locator target)
+    {
+        this.ask("drag", ["to": target.steps]);
+    }
+
+    public async void scroll(float x = 0.0, float y = 0.0)
+    {
+        this.ask("scroll", ["x": x, "y": y]);
+    }
+
+    public async void focus()
+    {
+        this.ask("focus", [:]);
+    }
+
+    public async void waitFor(ElementState state = ElementState.Visible, Duration timeout = Duration.ofSeconds(30))
+    {
+        this.ask("wait", ["state": state.value, "limit": timeout.milliseconds]);
+    }
+
+    public async string textContent() => this.text("text");
+
+    public async string innerText() => this.text("innerText");
+
+    public async string innerHtml() => this.text("html");
+
+    public async string inputValue() => this.text("value");
+
+    public async string? getAttribute(string name) => this.read("attribute", name) as string;
+
+    public async string getStyle(string name) => this.read("style", name) as string ?? "";
+
+    public async bool isVisible() => this.read("visible") == true;
+
+    public async bool isHidden() => this.read("visible") != true;
+
+    public async bool isChecked() => this.read("checked") == true;
+
+    public async bool isEnabled() => this.read("disabled") != true;
+
+    public async bool isDisabled() => this.read("disabled") == true;
+
+    public async bool isEditable() => this.read("editable") == true;
+
+    public async bool isFocused() => this.read("focused") == true;
+
+    public async int count() =>
+        this.visitor.ask("all", ["at": this.steps, "what": "count", "name": null]).value as int ?? 0;
+
+    public async List<string> allInnerTexts() => this.texts("innerText");
+
+    public async List<string> allTextContents() => this.texts("text");
+
+    public async List<Locator> all()
+    {
+        List<Locator> each = [];
+        const count = await this.count();
+        for (int index = 0; index < count; index += 1) {
+            each.add(this.nth(index));
+        }
+
+        return each;
+    }
+
+    public async BoundingBox? boundingBox()
+    {
+        if (this.read("box") is not List<Any?> sides) {
+            return null;
+        }
+        const side = (int at) => global.floatval(sides.getOrNull(at));
+
+        return new BoundingBox(side(0), side(1), side(2), side(3));
+    }
+
+    /// The value `script`, a JavaScript function of the element, returns.
+    public async Any? evaluate(string script) => this.read("evaluate", script);
+
+    public async Bytes screenshot() => this.visitor.ask("screenshot", ["at": this.steps, "full": false]).bytes;
+
+    private Locator step(Map<string, Any?> step) => new Locator(this.visitor, [...this.steps, step]);
+
+    private void ask(string command, Map<string, Any?> fields)
+    {
+        let located = fields;
+        located["at"] = this.steps;
+        this.visitor.ask(command, located);
+    }
+
+    private void pointer(MouseButton button, int count, List<KeyModifier> modifiers, bool force)
+    {
+        this.ask("click", [
+            "button": button.value,
+            "count": count,
+            "held": modifiers.map(key => key.value),
+            "force": force,
+        ]);
+    }
+
+    private Any? read(string what, string? name = null) =>
+        this.visitor.ask("read", ["at": this.steps, "what": what, "name": name]).value;
+
+    private string text(string what) => this.read(what) as string ?? "";
+
+    private List<string> texts(string what) =>
+        this.visitor.ask("all", ["at": this.steps, "what": what, "name": null]).value as List<string> ?? [];
+}

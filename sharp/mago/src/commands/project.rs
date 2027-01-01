@@ -23,6 +23,7 @@ use crate::commands::run::run_generated;
 use crate::commands::test_run::TestRun;
 use crate::commands::test_store::Passed;
 use crate::commands::test_store::project_key;
+use crate::commands::test_store::with_public_files;
 use crate::config::Configuration;
 use crate::error::Error;
 
@@ -448,7 +449,7 @@ impl TestCommand {
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
         }
-        let tests = outcome.carries.tests.unwrap_or_default();
+        let tests = with_public_files(outcome.carries.tests.unwrap_or_default(), &root);
         let mut passed = Passed::read(&root, project_key(&root, &sources));
         // A developer who names a test wants it run.
         let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };

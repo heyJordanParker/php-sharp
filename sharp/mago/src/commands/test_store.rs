@@ -113,6 +113,27 @@ pub(crate) fn project_key(root: &Path, folders: &[String]) -> u64 {
     hasher.finish()
 }
 
+/// Gives each test that opens a page a hash that changes with the files of the public folder of the project at `root`,
+/// such as its scripts and styles, which the page loads and no code names.
+pub(crate) fn with_public_files(mut tests: Vec<TestHash>, root: &Path) -> Vec<TestHash> {
+    if !tests.iter().any(|test| test.opens_pages) {
+        return tests;
+    }
+    let mut public = DefaultHasher::new();
+    let files = WalkDir::new(root.join("public")).sort_by_file_name().into_iter().filter_map(Result::ok);
+    for file in files.filter(|file| file.file_type().is_file()) {
+        file.path().strip_prefix(root).unwrap_or(file.path()).hash(&mut public);
+        std::fs::read(file.path()).ok().hash(&mut public);
+    }
+    for hash in tests.iter_mut().filter(|test| test.opens_pages).filter_map(|test| test.hash.as_mut()) {
+        let mut both = public.clone();
+        hash.hash(&mut both);
+        *hash = both.finish();
+    }
+
+    tests
+}
+
 /// Each source file of a package `vendor/` links to a folder, which no lock file changes with and whose code the walk
 /// doesn't follow.
 fn linked_package_files(root: &Path) -> impl Iterator<Item = PathBuf> {
@@ -140,7 +161,7 @@ mod tests {
     use mago_database::file::FileId;
 
     fn test(name: &str, hash: Option<u64>) -> TestHash {
-        TestHash { name: name.to_owned(), hash, file: FileId::zero(), takes_arguments: false }
+        TestHash { name: name.to_owned(), hash, file: FileId::zero(), takes_arguments: false, opens_pages: false }
     }
 
     #[test]

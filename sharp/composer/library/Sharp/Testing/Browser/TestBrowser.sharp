@@ -1,0 +1,29 @@
+namespace Sharp.Testing.Browser;
+
+import Sharp.Testing.FakeClock;
+import Sharp.Time.Instant;
+
+/// Opens the app's own pages in a real browser, with no server and no network: the app of the test answers each request.
+public class TestBrowser<TFront : Object>
+{
+    private FakeClock clock;
+
+    public TestBrowser(
+        FakeClock? clock = null,
+        private int width = 1_280,
+        private int height = 720,
+    ) {
+        this.clock = clock ?? new FakeClock(new Instant(946_684_800));
+    }
+
+    /// Opens a page as a new visitor, with no cookies.
+    public async Page open(string url)
+    {
+        const folder = `${global.getcwd()}/public`;
+        const visitor = new Visitor("http://localhost", this.clock, typeof(TFront));
+        visitor.enter(global.is_dir(folder) ? folder : null, this.width, this.height);
+        visitor.ask("open", ["url": url]);
+
+        return new Page(visitor);
+    }
+}

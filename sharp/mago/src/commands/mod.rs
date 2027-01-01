@@ -46,6 +46,8 @@ pub mod sharp;
 pub mod show;
 pub mod stdin_input;
 pub mod task;
+#[cfg(unix)]
+mod test_browser;
 mod test_run;
 mod test_store;
 pub mod update;

@@ -1,0 +1,11 @@
+namespace Sharp.Tests.Testing.Browser;
+
+import Sharp.Testing.FakeClock;
+import Sharp.Time.Clock;
+import Sharp.Time.Instant;
+
+module
+{
+    singleton FakeClock = new FakeClock(new Instant(1_000));
+    singleton Clock(FakeClock clock) = clock;
+}

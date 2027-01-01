@@ -1,0 +1,9 @@
+namespace Sharp.Testing.Browser;
+
+public enum KeyModifier : string
+{
+    case Alt = "Alt";
+    case Control = "Control";
+    case Meta = "Meta";
+    case Shift = "Shift";
+}

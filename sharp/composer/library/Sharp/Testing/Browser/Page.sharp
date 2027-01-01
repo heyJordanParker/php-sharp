@@ -1,0 +1,127 @@
+namespace Sharp.Testing.Browser;
+
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Time.Duration;
+
+/// A page in a browser of its own, with the cookies and the storage its visitor has.
+public final class Page : Disposable
+{
+    private Locator document;
+
+    internal Page(
+        private Visitor visitor,
+    ) {
+        this.document = new Locator(visitor, []);
+    }
+
+    public string url => this.visitor.url;
+
+    public async void open(string url)
+    {
+        this.visitor.ask("open", ["url": url]);
+    }
+
+    public async void reload()
+    {
+        this.visitor.ask("reload", [:]);
+    }
+
+    public async void back()
+    {
+        this.visitor.ask("back", [:]);
+    }
+
+    public async void forward()
+    {
+        this.visitor.ask("forward", [:]);
+    }
+
+    public Locator locator(string selector) => this.document.locator(selector);
+
+    public Locator getByRole(Role role, string? name = null, bool exact = false) =>
+        this.document.getByRole(role, name, exact);
+
+    public Locator getByText(string text, bool exact = false) => this.document.getByText(text, exact);
+
+    public Locator getByLabel(string text, bool exact = false) => this.document.getByLabel(text, exact);
+
+    public Locator getByPlaceholder(string text, bool exact = false) => this.document.getByPlaceholder(text, exact);
+
+    public Locator getByAltText(string text, bool exact = false) => this.document.getByAltText(text, exact);
+
+    public Locator getByTitle(string text, bool exact = false) => this.document.getByTitle(text, exact);
+
+    public Locator getByTestId(string id) => this.document.getByTestId(id);
+
+    public async void press(string key)
+    {
+        this.visitor.ask("press", ["at": null, "key": key]);
+    }
+
+    public async void scroll(float x = 0.0, float y = 0.0)
+    {
+        this.visitor.ask("scroll", ["at": null, "x": x, "y": y]);
+    }
+
+    public async void setViewportSize(int width, int height)
+    {
+        this.visitor.ask("resize", ["width": width, "height": height]);
+    }
+
+    public async void waitForUrl(string url, Duration timeout = Duration.ofSeconds(30))
+    {
+        this.visitor.ask("waitUrl", ["url": url, "limit": timeout.milliseconds]);
+    }
+
+    /// Lets the page do what is due once the test's clock moved.
+    public async void settle()
+    {
+        this.visitor.ask("rest", [:]);
+    }
+
+    /// Answers each request of the page whose address starts with `url`, in place of the app or of another server.
+    public void route(string url, Function<HttpResponse(HttpRequest) uses none> answer)
+    {
+        this.visitor.route(url, answer);
+    }
+
+    public async void acceptDialogs(string? text = null)
+    {
+        this.visitor.ask("dialogs", ["accept": true, "text": text]);
+    }
+
+    public async void dismissDialogs()
+    {
+        this.visitor.ask("dialogs", ["accept": false, "text": null]);
+    }
+
+    public async string title() => this.fact("title") as string ?? "";
+
+    public async string content() => this.fact("html") as string ?? "";
+
+    public async List<string> dialogs() => this.texts("dialogs");
+
+    public async List<string> popups() => this.texts("popups");
+
+    public async List<string> errors() => this.texts("errors");
+
+    public async List<string> consoleMessages() => this.texts("printed");
+
+    public async string clipboard() => this.fact("clipboard") as string ?? "";
+
+    /// The value the JavaScript `script` gives.
+    public async Any? evaluate(string script) => this.visitor.ask("evaluate", ["script": script]).value;
+
+    public async Bytes screenshot(bool fullPage = false) =>
+        this.visitor.ask("screenshot", ["at": null, "full": fullPage]).bytes;
+
+    public void dispose()
+    {
+        this.visitor.leave();
+    }
+
+    private Any? fact(string what) => this.visitor.ask("page", ["what": what]).value;
+
+    private List<string> texts(string what) => this.fact(what) as List<string> ?? [];
+}

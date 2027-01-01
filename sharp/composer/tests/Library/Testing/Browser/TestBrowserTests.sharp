@@ -1,0 +1,137 @@
+namespace Sharp.Tests.Testing.Browser;
+
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Testing.Browser.BrowserException;
+import Sharp.Testing.Browser.Role;
+import Sharp.Testing.Browser.TestBrowser;
+import Sharp.Testing.Browser.UploadedFile;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.Test;
+
+public final class TestBrowserTests
+{
+    public TestBrowserTests(
+        private FakeClock clock,
+    ) {}
+
+    [Test]
+    public async void aVisitorSearchesAndFillsTheCart()
+    {
+        using page = await new TestBrowser<ShopWeb>().open("/");
+
+        Expect.that(await page.title() == "Lamps");
+        await page.getByLabel("Search").fill("floor");
+        Expect.that(await page.getByRole(Role.Button, "Add").count() == 1);
+        await page.getByRole(Role.Button, "Add Floor lamp").click();
+        Expect.that(await page.locator("#count").textContent() == "1");
+        await page.getByRole(Role.Button, "Add Floor lamp").click();
+        Expect.that(await page.locator("#count").textContent() == "2");
+    }
+
+    [Test]
+    public async void eachPageIsANewVisitor()
+    {
+        const browser = new TestBrowser<ShopWeb>();
+        using one = await browser.open("/count");
+        await one.reload();
+        using other = await browser.open("/count");
+
+        Expect.that(await one.locator("body").textContent() == "2");
+        Expect.that(await other.locator("body").textContent() == "1");
+    }
+
+    [Test]
+    public async void aMissingElementIsNamedWithWhatIsThere()
+    {
+        using page = await new TestBrowser<ShopWeb>().open("/count");
+
+        let said = "";
+        try {
+            await page.getByRole(Role.Button, "Pay").click();
+        } catch (BrowserException thrown) {
+            said = thrown.getMessage();
+        }
+
+        Expect.that(said.startsWith("no button \"Pay\"."));
+    }
+
+    [Test]
+    public async void aFormSendsItsFile()
+    {
+        using page = await new TestBrowser<ShopWeb>().open("/");
+
+        await page.getByLabel("Photo").setInputFiles([new UploadedFile("lamp.png", "abc".toBytes(), "image/png")]);
+        await page.getByLabel("Note").fill("for mum & dad");
+        await page.getByRole(Role.Button, "Send").click();
+
+        Expect.that(page.url == "http://localhost/upload");
+        Expect.that(await page.locator("body").textContent() == "lamp.png of 3 bytes, for mum & dad");
+    }
+
+    [Test]
+    public async void anotherServerIsAnsweredByTheTest()
+    {
+        using page = await new TestBrowser<ShopWeb>().open("/");
+
+        page.route("https://maps.example.com/", (HttpRequest request) => HttpResponse.text(
+            `a map for ${request.method.value}`,
+        ));
+        await page.locator("#map").click();
+
+        Expect.that(await page.locator("#map").textContent() == "a map for GET");
+    }
+
+    [Test]
+    public async void theTestAnswersADialog()
+    {
+        using page = await new TestBrowser<ShopWeb>().open("/");
+
+        await page.acceptDialogs();
+        await page.locator("#ask").click();
+
+        Expect.that(await page.locator("#ask").textContent() == "Yes");
+        Expect.that(await page.dialogs() == ["Sure?"]);
+    }
+
+    [Test]
+    public async void aRequestToAnotherServerIsRefused()
+    {
+        using page = await new TestBrowser<ShopWeb>().open("/");
+
+        let said = "";
+        try {
+            await page.locator("#map").click();
+            await page.locator("#map").click();
+        } catch (BrowserException thrown) {
+            said = thrown.getMessage();
+        }
+
+        Expect.that(said.contains(
+            "the page asks https://maps.example.com/, which is not the app. Answer it with page.route.",
+        ));
+    }
+
+    [Test]
+    public async void thePageAndTheAppShareTheTestsClock()
+    {
+        using page = await new TestBrowser<ShopWeb>(clock: this.clock).open("/");
+
+        Expect.that(await page.evaluate("Math.floor(Date.now() / 1000)") == this.clock.now().epochSeconds);
+        await page.getByRole(Role.Button, "Add Desk lamp").click();
+        Expect.that(this.clock.now().epochSeconds >= 1_005);
+        await page.open("/time");
+        Expect.that(await page.locator("body").textContent() == `${this.clock.now().epochSeconds}`);
+    }
+
+    [Test]
+    public async void aPictureIsAPng()
+    {
+        using page = await new TestBrowser<ShopWeb>(width: 320, height: 200).open("/");
+
+        const picture = await page.screenshot();
+
+        Expect.that(picture.data.substring(1, 4) == "PNG");
+    }
+}

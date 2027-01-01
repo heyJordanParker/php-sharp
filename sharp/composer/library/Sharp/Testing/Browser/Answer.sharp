@@ -1,0 +1,9 @@
+namespace Sharp.Testing.Browser;
+
+internal struct Answer
+{
+    public Answer(
+        public Any? value { get; },
+        public Bytes bytes { get; },
+    ) {}
+}

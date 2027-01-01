@@ -1,0 +1,9 @@
+namespace Sharp.Testing.Browser;
+
+public enum ElementState : string
+{
+    case Attached = "attached";
+    case Detached = "detached";
+    case Visible = "visible";
+    case Hidden = "hidden";
+}

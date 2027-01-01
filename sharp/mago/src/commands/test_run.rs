@@ -20,6 +20,10 @@ use mago_database::clock::Clock;
 use mago_extension_api::ProcessGroup;
 
 use crate::commands::restore::Install;
+#[cfg(unix)]
+use crate::commands::test_browser::TEST_BROWSER;
+#[cfg(unix)]
+use crate::commands::test_browser::TestBrowser;
 use crate::commands::test_store::Passed;
 
 /// The script that runs the listed `[Test]` methods, written to the project's compiled folder, from where the engine
@@ -236,9 +240,20 @@ impl TestRun<'_> {
             return ExitCode::FAILURE;
         }
 
+        #[cfg(unix)]
+        let browser = match self.install.browser().map(|program| TestBrowser::listen(&program)).transpose() {
+            Ok(browser) => browser,
+            Err(error) => {
+                eprintln!("error: sharp can't listen for the tests' pages: {error}.");
+
+                return ExitCode::FAILURE;
+            }
+        };
         let started = clock.now();
         let mut run = Run {
             run: self,
+            #[cfg(unix)]
+            browser,
             runner,
             list: list.0.clone(),
             workers: (0..workers).map(|_| Worker::default()).collect(),
@@ -300,6 +315,8 @@ impl TestRun<'_> {
 /// One run as it goes.
 struct Run<'run> {
     run: &'run TestRun<'run>,
+    #[cfg(unix)]
+    browser: Option<TestBrowser>,
     runner: PathBuf,
     list: PathBuf,
     workers: Vec<Worker>,
@@ -329,6 +346,10 @@ impl Run<'_> {
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
             .stderr(writer);
+        #[cfg(unix)]
+        if let Some(browser) = &self.browser {
+            command.env(TEST_BROWSER, browser.path());
+        }
         if self.run.detailed {
             command.env(TEST_DETAILED, "1");
         }

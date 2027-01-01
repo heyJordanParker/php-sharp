@@ -144,6 +144,10 @@ Goes to: the shell.
 Sees: a test whose test module binds a real effect runs among the others, and `sharp test` prints the same lines. A database or server that doesn't answer fails the test, with the error's text, file and line, and exits 1.
 Goes to: the shell.
 
+## Have a test of a page fail
+Sees: the test's block says what the page lacks and what it has, as "tests/CartTests.sharp:20: no button "Pay". The page has the buttons "Back" and "Add Desk lamp".", then "the page: .sharp/tests/CartTests.aVisitorPays.png", which is the page as the test left it. The exit code is 1.
+Goes to: the picture, or the line of the test.
+
 ## Take a real effect in a test by mistake
 Sees: `sharp test` prints "`CheckoutTests.pays` reaches the real `SystemHttp`, through `Checkout`.", then the two lines the test module can hold, and exits 1.
 Goes to: the shell.

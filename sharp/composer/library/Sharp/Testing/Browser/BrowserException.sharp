@@ -1,0 +1,4 @@
+namespace Sharp.Testing.Browser;
+
+/// What the page didn't let a visitor do, and what stood there instead.
+public class BrowserException : Exception {}

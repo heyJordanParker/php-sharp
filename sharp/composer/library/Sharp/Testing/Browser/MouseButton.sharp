@@ -1,0 +1,8 @@
+namespace Sharp.Testing.Browser;
+
+public enum MouseButton : int
+{
+    case Left = 0;
+    case Middle = 1;
+    case Right = 2;
+}

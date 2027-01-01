@@ -60,6 +60,8 @@ pub struct Reach {
     created: Bits,
     /// Whether it reaches something that may do anything and that no declaration names.
     any_effect: bool,
+    /// Whether it opens a page of a program in a browser.
+    opens_pages: bool,
     /// Each module file whose binding serves a class the container builds.
     pub modules: HashSet<FileId>,
     /// Each real effect the container builds that the test's own module doesn't bind.
@@ -114,8 +116,11 @@ pub struct Unbound {
     pub module: Word,
 }
 
-/// The class whose type argument names the program a test serves, which the container then builds.
-const TEST_SERVER: &str = "Sharp\\Testing\\TestServer";
+/// The classes whose type argument names the program a test serves, which the container then builds.
+const TEST_SERVERS: [&str; 2] = ["Sharp\\Testing\\TestServer", TEST_BROWSER];
+
+/// The one of them that opens the program's pages in a browser, which reads the files of the project's public folder.
+const TEST_BROWSER: &str = "Sharp\\Testing\\Browser\\TestBrowser";
 
 /// The attribute that marks a method as a test.
 const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
@@ -139,6 +144,8 @@ pub struct TestHash {
     pub file: FileId,
     /// Whether its `[Test]` takes arguments, so it has a case for each.
     pub takes_arguments: bool,
+    /// Whether it opens a page in a browser, so it reaches each file of the project's public folder too.
+    pub opens_pages: bool,
 }
 
 /// Walks every test of `codebase`.
@@ -217,7 +224,9 @@ fn test_of<'codebase>(
 
     let name = format!("{}::{declared}", class.original_name);
 
-    (TestHash { name, hash, file: class.span.file_id, takes_arguments }, refusals)
+    let opens_pages = reach.opens_pages;
+
+    (TestHash { name, hash, file: class.span.file_id, takes_arguments, opens_pages }, refusals)
 }
 
 /// The error that refuses `test`, declared at `at`, for reaching `unbound`.
@@ -314,7 +323,8 @@ enum Does {
     /// A body names the target class-like itself.
     Names {
         by_hand: bool,
-        served: bool,
+        /// The class that serves it.
+        served: Option<&'static str>,
     },
     /// Calls the target on its class-like, after it creates an object of it when `creates`.
     Calls {
@@ -524,6 +534,7 @@ impl<'codebase> ReferenceGraph<'codebase> {
                 declarations: Bits::new(self.declarations.len()),
                 created: Bits::new(self.classes.len()),
                 any_effect: false,
+                opens_pages: false,
                 modules: HashSet::default(),
                 unbound: Vec::new(),
             },
@@ -617,7 +628,8 @@ fn edges(
         .filter(|((_, member), _)| *member == word("__construct"))
         .map(|((class, _), _)| *class)
         .collect();
-    let served = references.iter().any(|((class, _), _)| *class == word(TEST_SERVER));
+    let served =
+        TEST_SERVERS.into_iter().find(|server| references.iter().any(|((class, _), _)| *class == word(server)));
 
     references
         .iter()
@@ -630,7 +642,7 @@ fn edges(
                 let echo = within == empty_word() && by_members.contains(&(from, *target));
                 if *kind == SymbolReferenceKind::Body && !echo {
                     // A class a body constructs by hand takes what the body hands it, unless the body serves it too.
-                    Does::Names { by_hand: constructed.contains(&class) && !served, served }
+                    Does::Names { by_hand: constructed.contains(&class) && served.is_none(), served }
                 } else {
                     Does::Nothing
                 }
@@ -700,7 +712,7 @@ impl Walk<'_, '_> {
 
     /// Records that a body names `class`, which can make an object of it from data, as `Json.parse<T>` does: a
     /// program the container builds, or each variant of a tagged class and each class its properties hold.
-    fn named(&mut self, class: u32, by_hand: bool, served: bool) {
+    fn named(&mut self, class: u32, by_hand: bool, served: Option<&'static str>) {
         let graph = self.graph;
         let Some(facts) = graph.facts(class) else {
             return;
@@ -709,10 +721,14 @@ impl Walk<'_, '_> {
             if by_hand {
                 return;
             }
+            self.reach.opens_pages |= served == Some(TEST_BROWSER);
             let name = short_name(facts.original_name);
-            let through = if served { format!("`TestServer<{name}>` and `{name}`") } else { format!("`{name}`") };
+            let through = match served {
+                Some(server) => format!("`{}<{name}>` and `{name}`", short_name(word(server))),
+                None => format!("`{name}`"),
+            };
             self.build(class, Some(through));
-            // The engine calls `main`, as for `TestServer<TFront>`, with no call written.
+            // The engine calls `main`, as `TestServer<TFront>` makes it, with no call written.
             if let Some(&main) = graph.numbers.get(&(graph.classes[class as usize].name, word(PROGRAM_ENTRY))) {
                 self.call(main);
             }

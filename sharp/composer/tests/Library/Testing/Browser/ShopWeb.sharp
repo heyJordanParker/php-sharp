@@ -1,0 +1,78 @@
+namespace Sharp.Tests.Testing.Browser;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+import Sharp.Time.Clock;
+
+// A shop of one page, which a script fills.
+public class ShopWeb
+{
+    private const string PAGE = "
+        <title>Lamps</title>
+        <label>Search <input id='search'></label>
+        <ul id='lamps'></ul>
+        <p>In the cart: <output id='count'>0</output></p>
+        <form method='post' action='/upload' enctype='multipart/form-data'>
+          <label>Photo <input type='file' name='photo'></label>
+          <label>Note <input name='note' required></label>
+          <button>Send</button>
+        </form>
+        <button id='map'>Map</button>
+        <button id='ask'>Ask</button>
+        <script>
+          const lamps = ['Desk lamp', 'Floor lamp'];
+          const draw = () => document.querySelector('#lamps').replaceChildren(...lamps
+            .filter((name) => name.toLowerCase().includes(search.value))
+            .map((name) => {
+              const item = document.createElement('li'), add = document.createElement('button');
+              add.textContent = 'Add ' + name;
+              add.onclick = async () => { count.textContent = await (await fetch('/count')).text(); };
+              item.append(add);
+              return item;
+            }));
+          let typing;
+          search.oninput = () => { clearTimeout(typing); typing = setTimeout(draw, 300); };
+          map.onclick = async () => { map.textContent = await (await fetch('https://maps.example.com/')).text(); };
+          ask.onclick = () => { ask.textContent = confirm('Sure?') ? 'Yes' : 'No'; };
+          setTimeout(draw, 5000);
+        </script>
+        ";
+
+    public ShopWeb(
+        private Clock clock,
+    ) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .get(
+                new RoutePath<ShopRoute>("/"),
+                (HttpContext c, ShopRoute route) => new HttpResponse(
+                    200,
+                    ["content-type" : ["text/html; charset=utf-8"]],
+                    ShopWeb.PAGE.toBytes(),
+                ),
+            )
+            .get(new RoutePath<ShopRoute>("/count"), (HttpContext c, ShopRoute route) => {
+                const count = c.request.cookies["count"] == null ? "1" : "2";
+                c.response.cookie("count", count);
+
+                return HttpResponse.text(count);
+            })
+            .get(new RoutePath<ShopRoute>("/time"), (HttpContext c, ShopRoute route) => HttpResponse.text(
+                `${this.clock.now().epochSeconds}`,
+            ))
+            .post(
+                new RoutePath<ShopRoute>("/upload"),
+                (HttpContext c, ShopRoute route) => {
+                    const file = c.request.files[0];
+                    const note = c.request.form.get("note") as string ?? "";
+
+                    return HttpResponse.text(`${file.fileName} of ${file.size} bytes, ${note}`);
+                },
+                disableAntiforgery: true,
+            );
+    }
+}

@@ -1,0 +1,11 @@
+namespace Sharp.Testing.Browser;
+
+internal struct FormPart
+{
+    public FormPart(
+        public string name { get; },
+        public string? fileName { get; },
+        public string contentType { get; },
+        public string contents { get; },
+    ) {}
+}

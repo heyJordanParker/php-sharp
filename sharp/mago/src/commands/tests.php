@@ -4,6 +4,30 @@ $root = dirname(__DIR__);
 require __DIR__ . '/autoload.php';
 
 const TEST = 'Sharp\Testing\Test';
+const BROWSER = 'Sharp\Testing\Browser\BrowserConnection';
+
+// Calls the library's line to the browser, which is internal to it, once a test of this process opened a page.
+function browser(string $method): ?string
+{
+    return class_exists(BROWSER, false) ? (new ReflectionMethod(BROWSER, $method))->invoke(null) : null;
+}
+
+// Keeps how the page of a failed test looks, and says where.
+function picture(string $class, string $method): string
+{
+    try {
+        $picture = browser('picture');
+        if ($picture === null) {
+            return '';
+        }
+        is_dir('.sharp/tests') || mkdir('.sharp/tests', recursive: true);
+        $file = '.sharp/tests/' . substr(strrchr("\\$class", '\\'), 1) . ".$method.png";
+
+        return file_put_contents($file, $picture) === false ? '' : "\nthe page: $file";
+    } catch (Throwable) {
+        return '';
+    }
+}
 
 // The cases of the tests the command that starts the runner lists, in a file, as `Class::method`. Only their classes are
 // loaded. A test that no case can be read for is a case of its own, with why as its failure.
@@ -72,6 +96,7 @@ if ($mode === 'run') {
             continue;
         }
         $running = $at;
+        browser('begin');
         try {
             $object = new $class();
             $filled = method_exists($object, '__sharpStartTest');
@@ -91,7 +116,7 @@ if ($mode === 'run') {
             $said = $expected
                 ? preg_replace('/^Expectation failed: /', '', ($detailed ? $thrown->full : null) ?? $thrown->getMessage())
                 : $thrown::class . ': ' . $thrown->getMessage();
-            $failure = ($frame['file'] ?? $thrown->getFile()) . ':' . ($frame['line'] ?? $thrown->getLine()) . ': ' . $said;
+            $failure = ($frame['file'] ?? $thrown->getFile()) . ':' . ($frame['line'] ?? $thrown->getLine()) . ': ' . $said . picture($class, $method->getName());
         }
         echo "\x1e", json_encode(['at' => $at, 'failure' => $failure]), "\n";
     }

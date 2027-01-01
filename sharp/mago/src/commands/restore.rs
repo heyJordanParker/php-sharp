@@ -45,6 +45,13 @@ impl Install {
         Ok(install)
     }
 
+    /// The browser that the tests open pages in, or `None` where the install holds none.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn browser(&self) -> Option<PathBuf> {
+        Some(self.php_http.with_file_name("browser-engine")).filter(|browser| browser.is_file())
+    }
+
     /// The static library a native program links, and the folder of the system's libraries and start files it links with,
     /// which the install holds in `libexec/sharp/native`.
     #[cfg(feature = "native")]

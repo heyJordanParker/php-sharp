@@ -1,0 +1,11 @@
+namespace Sharp.Testing.Browser;
+
+public struct BoundingBox
+{
+    public BoundingBox(
+        public float x { get; },
+        public float y { get; },
+        public float width { get; },
+        public float height { get; },
+    ) {}
+}

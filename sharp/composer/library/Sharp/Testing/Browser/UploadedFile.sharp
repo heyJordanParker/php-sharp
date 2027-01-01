@@ -1,0 +1,10 @@
+namespace Sharp.Testing.Browser;
+
+public struct UploadedFile
+{
+    public UploadedFile(
+        public string name { get; },
+        public Bytes contents { get; },
+        public string contentType { get; } = "application/octet-stream",
+    ) {}
+}
