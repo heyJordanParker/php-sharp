@@ -49,6 +49,9 @@ use mago_server::Server;
 /// How many sets of type arguments a program may use before its generics are taken to grow without end.
 const SPECIALIZATIONS: usize = 10_000;
 
+/// The file whose class's `main` method a console app runs.
+const COMMANDS: &str = "app/Commands.sharp";
+
 #[derive(Parser, Debug)]
 pub struct NativeCommand {
     /// The executable to write.
@@ -346,7 +349,17 @@ fn bin_platform() -> &'static str {
 
 /// Whether the project at `root` is a console app: it has `app/Commands.sharp` and no `app/Web.sharp`.
 pub(crate) fn is_console_project(root: &Path) -> bool {
-    root.join("app/Commands.sharp").is_file() && !root.join("app/Web.sharp").is_file()
+    root.join(COMMANDS).is_file() && !root.join(mago_native::web::ENTRY).is_file()
+}
+
+/// The program the project's one executable starts: a console app's `app/Commands.sharp`, or else, as it publishes, a web
+/// app's `app/Web.sharp`.
+pub(crate) fn executable_entry(root: &Path, publishing: bool) -> Option<&'static str> {
+    if is_console_project(root) {
+        return Some(COMMANDS);
+    }
+
+    (publishing && root.join(mago_native::web::ENTRY).is_file()).then_some(mago_native::web::ENTRY)
 }
 
 /// The project's one executable for this machine, `bin/<platform>/<name>` in the project's folder, named after the project.
@@ -360,11 +373,12 @@ pub(crate) fn project_executable(root: &Path) -> PathBuf {
     root.join("bin").join(bin_platform()).join(name)
 }
 
-/// Compiles the console project at `root` from `server`, the analysis the build that just ran holds, into its one
-/// executable, and says where it is and how big.
+/// Compiles the program `entry` of the project at `root` from `server`, the analysis the build that just ran holds, into
+/// the project's one executable, and says where it is and how big.
 pub(crate) fn write_project_executable(
     install: &Install,
     root: &Path,
+    entry: &str,
     server: Option<Server>,
     configuration: Configuration,
     color_choice: ColorChoice,
@@ -372,7 +386,7 @@ pub(crate) fn write_project_executable(
     let executable = project_executable(root);
     let publishing = configuration.publishing;
     let with_packages = configuration.source.includes.first().is_some_and(|vendor| root.join(vendor).is_dir());
-    let code = compile_into(install, root, &executable, "app/Commands.sharp", server, configuration, color_choice)?;
+    let code = compile_into(install, root, &executable, entry, server, configuration, color_choice)?;
     if code != ExitCode::SUCCESS {
         return Ok(code);
     }
@@ -470,7 +484,7 @@ pub(crate) fn compile_into(
     configuration: Configuration,
     color_choice: ColorChoice,
 ) -> Result<ExitCode, Error> {
-    let (runtime, system) = install.native();
+    let (runtime, system) = install.native(file == mago_native::web::ENTRY);
     for held in [&runtime, &system] {
         if !held.exists() {
             eprintln!("error: {} is missing, so this install can't build a program.", held.display());
