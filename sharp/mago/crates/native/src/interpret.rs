@@ -958,6 +958,10 @@ enum By {
     Unpack,
     /// What a `foreach` of a text runs over, which warns where the value is nothing it runs over.
     Iterable,
+    /// A value a `yield` gives by reference that no reference holds, after PHP's notice.
+    Unreferenced,
+    /// The reference the generator a loop by reference walks waits at, or null for what is no generator.
+    Yielded,
     Function,
     Static,
     /// A method of the object, the first value.
@@ -2163,6 +2167,27 @@ fn turns<const WINDOW: usize>(
                                 std_class::iterable(value, file, *line)
                             }
                             _ => return Err(Fault::Form),
+                        },
+                        (By::Unreferenced, _) => {
+                            let [value, Mixed::String(file), Mixed::Int(line)] = given.as_slice() else {
+                                return Err(Fault::Form);
+                            };
+                            names::calling_at(file, *line, b"", b"", || {
+                                names::notice("Only variable references should be yielded by reference");
+                            });
+                            value.clone()
+                        }
+                        (By::Yielded, _) => match given.as_slice() {
+                            [Mixed::Object(walked), Mixed::String(file), Mixed::Int(line)]
+                                if generator::is_one(walked) =>
+                            {
+                                match names::calling_at(file, *line, b"", b"", || generator::reference(walked)) {
+                                    Ok(reference) => reference,
+                                    Err(Fault::Thrown) => Mixed::Null,
+                                    Err(fault) => return Err(fault),
+                                }
+                            }
+                            _ => Mixed::Null,
                         },
                         (By::StdClass, _) => std_class::new(),
                         (By::Bind, _) => {

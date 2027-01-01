@@ -198,7 +198,7 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
             (
                 Expression::Variable(Variable::Direct(one)),
                 Expression::Access(Access::StaticProperty(_) | Access::Property(_))
-                | Expression::Call(Call::Method(_) | Call::StaticMethod(_)),
+                | Expression::Call(Call::Method(_) | Call::StaticMethod(_) | Call::Function(_)),
             ) => {
                 names.push(one.name);
             }
@@ -340,7 +340,7 @@ pub(super) fn calls(node: Node<'_, '_>) -> bool {
 }
 
 /// The shared value the array's entry at the key comes to hold.
-fn entry_shared(body: &Body, place: mir::Place, key: mir::Local) -> mir::Expression {
+pub(super) fn entry_shared(body: &Body, place: mir::Place, key: mir::Local) -> mir::Expression {
     let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
     let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
     let at = mir::Expression::Local(key);
