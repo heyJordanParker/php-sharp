@@ -39,14 +39,12 @@ try {
             namespace App.Data;
 
             import Sharp.Data.Database;
-            import Sharp.Data.DbContext;
-            import Sharp.Data.DbSet;
 
-            public class OrderData : DbContext
+            public class OrderData
             {
-                public OrderData(Database database) : super(database) {}
+                public OrderData(private Database database) {}
 
-                public DbSet<Order> orders => this.set<Order>();
+                public async int orders() => await this.database.from<Order>().count();
             }
             SHARP,
     ] + install_library('vendor'));

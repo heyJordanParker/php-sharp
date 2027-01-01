@@ -25,11 +25,14 @@ use mago_native::link::System;
 use mago_reporting::IssueCollection;
 use mago_server::Server;
 use mago_sharp_bridge::CheckedProgram;
+use mago_span::HasSpan;
+use mago_span::Span;
 use mago_syntax::cst::BindingValue;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
+use mago_syntax::cst::Modifier;
 use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Node;
 use mago_syntax::parser::parse_file;
@@ -173,6 +176,8 @@ struct Named {
     calls_members: bool,
     /// The types a constructor or a binding takes a service of.
     taken: BTreeSet<Vec<u8>>,
+    /// The members the code calls or reads, by name.
+    reached: BTreeSet<Vec<u8>>,
     /// The services the app's modules bind, in place of the standard library's.
     bound: BTreeSet<Vec<u8>>,
 }
@@ -187,7 +192,22 @@ impl Named {
             &ChangingMembers::default(),
             &ExternNamespaces::default(),
         );
-        self.expressions(Node::Program(program), &names);
+        // A library method no code names is not compiled, so what it names is not part of the program.
+        let unused = if members { Vec::new() } else { self.unused_methods(Node::Program(program)) };
+        self.expressions(Node::Program(program), &names, &unused);
+        if !members {
+            let held = Node::Program(program).filter_map(|node| match node {
+                Node::PlainProperty(property) => property.hint.as_ref(),
+                _ => None,
+            });
+            for hint in held {
+                let classes = Node::Hint(hint).filter_map(|node| match node {
+                    Node::Hint(Hint::Identifier(name)) => Some(names.get(name).to_ascii_lowercase()),
+                    _ => None,
+                });
+                self.made.extend(classes);
+            }
+        }
         let taken = Node::Program(program).filter_map(|node| {
             let parameters = match node {
                 Node::Class(class) => class
@@ -322,9 +342,52 @@ impl Named {
         }
     }
 
-    /// The classes `node`'s code makes, calls a static method of or reads a member of.
-    fn expressions(&mut self, node: Node<'_, '_>, names: &ResolvedNames<'_>) {
+    /// Where the bodies stand of the methods no code names yet, of each class that names nothing after `:`, whose
+    /// methods no base class or interface calls.
+    fn unused_methods(&self, node: Node<'_, '_>) -> Vec<Span> {
+        let classes = node.filter_map(|node| match node {
+            Node::Class(class) if class.inheritance.is_none() => Some(*class),
+            _ => None,
+        });
+
+        classes
+            .iter()
+            .flat_map(|class| {
+                class.members.iter().filter_map(|member| match member {
+                    ClassLikeMember::Method(method)
+                        if method.name.value != class.name.value
+                            && !method.modifiers.iter().any(|modifier| {
+                                matches!(modifier, Modifier::Virtual(_) | Modifier::Abstract(_) | Modifier::Override(_))
+                            })
+                            && !self.reached.contains(method.name.value) =>
+                    {
+                        Some(method.body.span())
+                    }
+                    _ => None,
+                })
+            })
+            .collect()
+    }
+
+    /// The members `node`'s code calls or reads, and the classes it makes, calls a static method of or reads a member
+    /// of, outside the `unused` bodies.
+    fn expressions(&mut self, node: Node<'_, '_>, names: &ResolvedNames<'_>, unused: &[Span]) {
+        let used = |node: &Node<'_, '_>| {
+            let offset = node.span().start.offset;
+
+            !unused.iter().any(|body| body.start.offset <= offset && offset < body.end.offset)
+        };
+        let reached = node.filter_map(|node| match node {
+            Node::ClassLikeMemberSelector(ClassLikeMemberSelector::Identifier(name)) if used(node) => {
+                Some(name.value.to_vec())
+            }
+            _ => None,
+        });
+        self.reached.extend(reached);
         let classes = node.filter_map(|node| {
+            if !used(node) {
+                return None;
+            }
             let (made, object) = match node {
                 Node::MethodCall(call) => (false, call.object),
                 Node::PropertyAccess(access) => (false, access.object),
@@ -350,6 +413,11 @@ impl Named {
         }
     }
 
+    /// How much is named, which only grows.
+    fn found(&self) -> [usize; 5] {
+        [&self.called, &self.made, &self.extended, &self.taken, &self.reached].map(BTreeSet::len)
+    }
+
     /// Names what the standard library's module makes for each service taken. Returns whether it binds any of them.
     fn bind(&mut self, module: &File) -> bool {
         let arena = LocalArena::new();
@@ -372,7 +440,7 @@ impl Named {
                     self.made.insert(names.get(class).to_ascii_lowercase());
                 }
                 BindingValue::Expression(expression) => {
-                    self.expressions(Node::Expression(expression), &names);
+                    self.expressions(Node::Expression(expression), &names, &[]);
                     let taken = binding.parameter_list.iter().flat_map(|list| list.parameters.iter());
                     let taken: Vec<_> = taken.filter_map(|parameter| named(&names, parameter.hint.as_ref()?)).collect();
                     self.taken.extend(taken);
@@ -452,24 +520,20 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         // A check of a comparison calls `Expectations`, which no code writes, and it writes each value with `Json`.
         named.called.extend([b"sharp\\internal\\expectations".to_vec(), b"sharp\\encoding\\json".to_vec()]);
     }
-    // A library class the program compiles brings the classes it makes, reads, calls and names after `:`.
-    let mut read = BTreeSet::new();
+    // A library class the program compiles brings the classes it makes, reads, calls and names after `:`. A body one
+    // file reaches may stand in a file read before, so the files are read again until nothing more is found.
     let mut binds = false;
     loop {
-        let taken = named.taken.len();
+        let found = named.found();
         if let Some(module) = &module {
             binds |= named.bind(module);
         }
-        let (called, made) = (named.called.clone(), named.made.clone());
-        let followed = Named { called, made, extended: named.extended.clone(), ..Named::default() };
-        let found: Vec<File> =
-            followed.files(database).into_iter().filter(|file| read.insert(file.name.clone())).collect();
-        // A binding's own parameter takes a service, which a binding above it may give.
-        if found.is_empty() && taken == named.taken.len() {
-            break;
-        }
-        for file in &found {
+        let next = Named { called: named.called.clone(), made: named.made.clone(), extended: named.extended.clone(), ..Named::default() };
+        for file in &next.files(database) {
             named.read(file, false, &app);
+        }
+        if found == named.found() {
+            break;
         }
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.

@@ -1663,7 +1663,7 @@ public class Saving
 
 **Code stands once in a project.** A rule that stands once is changed once, so the build refuses a copy and names the other place.
 
-- **A method with another method's code is a compile error:** "`ModelSchema.columnName` has the same code as `DbContext.columnOf`." Two methods are the same when their parameter types, return type, `async` and effects are equal, and so is their code once formatting, comments and the names of parameters and locals are set aside. Code written two ways is one code: a body of one `return` or one expression is the expression body of it, `b == a` is `a == b`, as for `!=`, `&&` and `||`, `b > a` is `a < b`, and the sides of a `+` or a `*` of a number swap freely. Two sides keep their order when one of them calls, creates, assigns, throws or awaits, and those of a `+` or a `*` when neither shows it is a number by what it writes, since `+` also joins strings. Every other name is the declaration it resolves to, so the same text over two imports is not the same, two classes that each read their own members are not, and two classes' constructors are not.
+- **A method with another method's code is a compile error:** "`ModelSchema.columnName` has the same code as `Query.columnOf`." Two methods are the same when their parameter types, return type, `async` and effects are equal, and so is their code once formatting, comments and the names of parameters and locals are set aside. Code written two ways is one code: a body of one `return` or one expression is the expression body of it, `b == a` is `a == b`, as for `!=`, `&&` and `||`, `b > a` is `a < b`, and the sides of a `+` or a `*` of a number swap freely. Two sides keep their order when one of them calls, creates, assigns, throws or awaits, and those of a `+` or a `*` when neither shows it is a number by what it writes, since `+` also joins strings. Every other name is the declaration it resolves to, so the same text over two imports is not the same, two classes that each read their own members are not, and two classes' constructors are not.
 - **A block of another method is a compile error:** "these 12 lines of `Refunds.export` also stand in `Orders.export`." A block is 100 tokens in a row over at least 10 lines, compared as a method's code is. The longest run two places share is one error, and two equal methods are one error.
 - **These are not copies:** an override, a whole method that implements an interface, a whole method of fewer than 20 tokens, a test, an installed package's code, and a migration, which is a class that extends `Migration`: one that ran on a database is never edited.
 
@@ -10654,33 +10654,32 @@ public synchronized class Till
 
 ### Database queries
 
-Declare the tables as `DbSet<T>` properties of a `DbContext`, and query them with lambdas, which run as SQL.
+Name each class's table with `[Table]`, and read its rows with `database.from<T>()`, whose lambdas run as SQL.
 
 <!-- example guide-query -->
 ```csharp
-import Sharp.Data.DbContext;
-import Sharp.Data.DbSet;
+import Sharp.Data.Database;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
 
+[Table("members")]
 public class Member
 {
+    [Key]
     public late int id { get; private set; }
     public late string email { get; set; }
 }
 
-public class Accounts : DbContext
-{
-    public late DbSet<Member> members { get; set; }
-}
-
 public class Members
 {
-    public Members(private Accounts data) {}
+    public Members(private Database database) {}
 
-    public async List<Member> at(string domain) => await this.data.members.filter(member => member.email.endsWith(domain)).toList();
+    public async List<Member> at(string domain) =>
+        await this.database.from<Member>().filter(member => member.email.endsWith(domain)).toList();
 }
 ```
 
-**A lambda passed to a parameter typed `Expression<F>` compiles to SQL.** The compiler checks the lambda as an `F` and writes its SQL for SQLite, MySQL and PostgreSQL as text, a `?` for each value it captures, and the captured values, computed at the call. Nothing of the lambda's tree exists at run time. A lambda passed to any other parameter is a closure. `DbSet<T>` takes such lambdas in `filter(Expression<Function<bool(T)>>)`, `sortedBy` and `sortedByDescending(Expression<Function<V(T)>>)`, and each of these, `take(int)`, `skip(int)`, `ignoreQueryFilters` and `fromSql` gives a new `DbSet<T>`, so the set it started from stays as it was. `toList()`, `first()`, `firstOrNull()`, `any()`, `count()` and `page(index, size)` are the calls that read: each awaits one `Database` call, `first()` throws as a `List`'s `first` does where the set has no row, and `firstOrNull()` gives `null`. A lambda holds only what the database runs: the columns of its parameter, comparisons, `&&`, `||`, `!`, `== null` and `!= null`, `list.contains(column)` of a captured list, `isEmpty`, `isNotEmpty`, `startsWith`, `endsWith` and `contains` of a string column, the last three with or without `ignoreCase: true`, `any`, `all` and `isEmpty` of a relation, a column of a related row, `any` and `all` of a captured list, `property.get(entity)` of a `Property` the query captures, `regex.matches(column)`, a field or a list inside a `[ToJson]` column, `isEmpty` and `isNotEmpty` of a text field there, `is` of a family's case, and values computed outside it. A lambda that reads a related row's column may bound its entity by a type parameter and read it through `Property` values alone, so one generic method searches the rows of any class. `regex.matches` follows the database's own regular expressions. A lambda that calls anything else, is a block, or is a stored `Function` is a compile error that names what to write instead, and so is a `sortedBy` that names a relation. A column that may be null compares as SQL does not: `note != value` also matches a row whose `note` is null, and a captured `null` makes `note == value` mean `note IS NULL`. A query that compares or orders a `Decimal` column on SQLite throws, since SQLite stores it as text.
+**A lambda passed to a parameter typed `Expression<F>` compiles to SQL.** The compiler checks the lambda as an `F` and writes its SQL for SQLite, MySQL and PostgreSQL as text, a `?` for each value it captures, and the captured values, computed at the call. Nothing of the lambda's tree exists at run time. A lambda passed to any other parameter is a closure. `database.from<T>()` gives a `TableQuery<T>`, which takes such lambdas in `filter(Expression<Function<bool(T)>>)`, `sortedBy` and `sortedByDescending(Expression<Function<V(T)>>)`, and each of these, `take(int)`, `skip(int)`, `include`, `ignoreQueryFilters` and `fromSql` gives a new `TableQuery<T>`, so the query it started from stays as it was. `toList()`, `first()`, `firstOrNull()`, `any()`, `count()` and `page(index, size)` are the calls that read: each awaits one `Database` call, `first()` throws as a `List`'s `first` does where the query has no row, and `firstOrNull()` gives `null`. A lambda holds only what the database runs: the columns of its parameter, comparisons, `&&`, `||`, `!`, `== null` and `!= null`, `list.contains(column)` of a captured list, `isEmpty`, `isNotEmpty`, `startsWith`, `endsWith` and `contains` of a string column, the last three with or without `ignoreCase: true`, `any`, `all` and `isEmpty` of a relation, a column of a related row, `any` and `all` of a captured list, `property.get(entity)` of a `Property` the query captures, `regex.matches(column)`, a field or a list inside a `[ToJson]` column, `isEmpty` and `isNotEmpty` of a text field there, `is` of a family's case, and values computed outside it. A lambda that reads a related row's column may bound its entity by a type parameter and read it through `Property` values alone, so one generic method searches the rows of any class. `regex.matches` follows the database's own regular expressions. A lambda that calls anything else, is a block, or is a stored `Function` is a compile error that names what to write instead, and so is a `sortedBy` that names a relation. A column that may be null compares as SQL does not: `note != value` also matches a row whose `note` is null, and a captured `null` makes `note == value` mean `note IS NULL`. A query that compares or orders a `Decimal` column on SQLite throws, since SQLite stores it as text.
 
 #### How a class maps to a table
 
@@ -10689,8 +10688,6 @@ Declare each stored value as a property, and add an attribute where the database
 <!-- example guide-mapping -->
 ```csharp
 import Sharp.Data.ComputedColumnSql;
-import Sharp.Data.DbContext;
-import Sharp.Data.DbSet;
 import Sharp.Data.NotMapped;
 import Sharp.Data.Table;
 
@@ -10707,16 +10704,11 @@ public class Transfer
     [NotMapped]
     public string note { get; set; } = "";
 }
-
-public class Transfers : DbContext
-{
-    public late DbSet<Transfer> transfers { get; set; }
-}
 ```
 
-**The classes of a family can share one table.** The abstract class that names the table with `[Table]` is marked `[Tag]`, and each class below it names its rows with `[Key]`, as in any family (section 10). A query of the family gives each row as its own class, a `DbSet` of one class reads that class's rows, and `row is Subclass` in a lambda keeps them. A row whose tag names no class throws `FormatException`: "The table integrations holds a row whose type is slack, which no class of Integration has." A column only some classes have holds null in the other rows. A query filter on the class that names the table holds for each class. A family class that no table can hold is a compile error: "`Mailgun` is a class of the table `integrations` and has no key. Name it: [Key("mailgun")].", "`Mailgun` names a table of its own, and `Integration` already names `integrations`. Remove one.", "`Stripe` and `Mailgun` both have the key `stripe`. Each class of a table has its own.", and "`Stripe.limit` is an `int` and `Mailgun.limit` a `string`, in one column. Name another: [Column("…")]."
+**The classes of a family can share one table.** The abstract class that names the table with `[Table]` is marked `[Tag]`, and each class below it names its rows with `[Key]`, as in any family (section 10). A query of the family gives each row as its own class, `from` of one class reads that class's rows, and `row is Subclass` in a lambda keeps them. A row whose tag names no class throws `FormatException`: "The table integrations holds a row whose type is slack, which no class of Integration has." A column only some classes have holds null in the other rows. A query filter on the class that names the table holds for each class. A family class that no table can hold is a compile error: "`Mailgun` is a class of the table `integrations` and has no key. Name it: [Key("mailgun")].", "`Mailgun` names a table of its own, and `Integration` already names `integrations`. Remove one.", "`Stripe` and `Mailgun` both have the key `stripe`. Each class of a table has its own.", and "`Stripe.limit` is an `int` and `Mailgun.limit` a `string`, in one column. Name another: [Column("…")]."
 
-**A property of a struct with a backing type is one column, named as the property,** which holds the struct's `value`, so `Id<Domain> domainId` is the column `domainId`. It works as a key the database fills in, as a relation's key, in a query lambda and in `executeUpdate`.
+**A property of a struct with a backing type is one column, named as the property,** which holds the struct's `value`, so `Id<Domain> domainId` is the column `domainId`. It works as a key the database fills in, as a relation's key, in a query lambda and in `update`.
 
 **A `Hashed<T>` property is one column, named as the property,** which holds the PHC string, so a column of bcrypt or Argon2id hashes another system wrote is read and verified as it is, and `migrations add` writes it as a `string` column. Any other struct is a column for each property it stores, and is read back through its constructor, which takes each by its name. A struct whose constructor requires a parameter that no property of that name stores can't be read back, so the build refuses the entity: "`Order.total` is a `Cents`, whose columns can't build it again: its constructor takes `amount`, and no property of that name stores it. Declare the property, or store it as JSON: [ToJson]."
 
@@ -10724,28 +10716,34 @@ public class Transfers : DbContext
 
 **A `[ToJson]` property is stored in one JSON column.** A list, a map or a set that isn't a relation to entities needs `[ToJson]`, and without it the build refuses the entity: "`Order.labels` is a `List<string>`, which no column holds. Store it as JSON: [ToJson]."
 
-**The database computes a property marked `[ComputedColumnSql("amount - fee")]` from that SQL.** A save never writes it, whatever the app gave it, and reads it back from the database after the row is inserted or updated. `sharp migrations add` writes its column as a stored one with that SQL, and a column whose SQL changed is dropped and added.
+**The database computes a property marked `[ComputedColumnSql("amount - fee")]` from that SQL.** No write writes it, whatever the app gave it, and `returning` and `returningOne` read it back from the database. `sharp migrations add` writes its column as a stored one with that SQL, and a column whose SQL changed is dropped and added.
 
-**A property marked `[NotMapped]` is in no table.** It is in no statement and no migration. A row the context reads holds in it what the class's initial value and constructor give it, so it declares an initial value or is `late`. A lambda that reads it is a compile error: "`Funnel.totals` is in no table, because it is [NotMapped], so a query can't read it."
+**A property marked `[NotMapped]` is in no table.** It is in no statement and no migration. A row a query reads holds in it what the class's initial value and constructor give it, so it declares an initial value or is `late`. A lambda that reads it is a compile error: "`Funnel.totals` is in no table, because it is [NotMapped], so a query can't read it."
 
-**A property of a family's type is stored in the columns of its tag and fields.** A sealed interface marked `[Tag("status")]` whose cases are structs marked `[Key("active")]` has a column named after the property, which holds the case's key, and one column for each field of each case, named `<property>_<field>`, or as `[Column]` on the field says, which also names the column of a struct property's field. A save writes the columns of the row's own case. A column of another case keeps the default the table gives it, or null, and gets it back when the row changes its case. SQLite can't set a default in an update, so there it becomes null.
+**A property of a family's type is stored in the columns of its tag and fields.** A sealed interface marked `[Tag("status")]` whose cases are structs marked `[Key("active")]` has a column named after the property, which holds the case's key, and one column for each field of each case, named `<property>_<field>`, or as `[Column]` on the field says, which also names the column of a struct property's field. `insert`, `upsert` and `updateRow` write the columns of the row's own case. A column of another case keeps the default the table gives it, or null, and gets it back when the row changes its case. SQLite can't set a default in an update, so there it becomes null.
 
 #### Lists of entities
 
 Name the relation of every `List` of entities on the property.
 
-**Every `List` of entities names its relation,** with `[InverseProperty]`, `[UsingEntity]` or `[ToJson]`, one of them. `[InverseProperty(nameof(OrderLine.order))]` lists the rows whose reference, with its `[ForeignKey]`, points at this one. `[UsingEntity(typeof(PostLabel))]` lists rows many to many: `PostLabel` is an entity with its own table and key, with one such reference to each side and a constructor that requires no argument, so its `[Table]`, `[ForeignKey]`, `[Column]`, `[OnDelete]` and `[Index]` describe the table between. `include` reads through it, `saveChanges` adds and deletes its rows as items enter and leave the list, and `migrations add` writes its table. The build refuses a `List` of entities with no attribute or two, an `[InverseProperty]` that names no such reference, and a `[UsingEntity]` whose class has no `[Table]`, not one reference to each side or a constructor that requires an argument: "`Post.labels` is a `List<Label>` that names no relation. Declare `[InverseProperty]` where each `Label` points at one `Post`, `[UsingEntity(typeof(…))]` for many to many, or `[ToJson]` to store it in a column."
+**Every `List` of entities names its relation,** with `[InverseProperty]`, `[UsingEntity]` or `[ToJson]`, one of them. `[InverseProperty(nameof(OrderLine.order))]` lists the rows whose reference, with its `[ForeignKey]`, points at this one. `[UsingEntity(typeof(PostLabel))]` lists rows many to many: `PostLabel` is an entity with its own table and key, with one such reference to each side and a constructor that requires no argument, so its `[Table]`, `[ForeignKey]`, `[Column]`, `[OnDelete]` and `[Index]` describe the table between. `include` reads through it, `insert` and `delete` of `PostLabel` add and remove a row of the list, and `migrations add` writes its table. A list that names a relation is what `include` loaded: it is declared `late` with `{ get; }` and no initial value, so `shelf.volumes.add(volume)` is a compile error, and a row is written through the database. A reference with a `[ForeignKey]` is nullable exactly when its key property is. The build refuses a `List` of entities with no attribute or two, an `[InverseProperty]` that names no such reference, and a `[UsingEntity]` whose class has no `[Table]`, not one reference to each side or a constructor that requires an argument: "`Post.labels` is a `List<Label>` that names no relation. Declare `[InverseProperty]` where each `Label` points at one `Post`, `[UsingEntity(typeof(…))]` for many to many, or `[ToJson]` to store it in a column."
 
-#### Filters and bulk writes
+#### Writes
+
+Write each change with `insert`, `update`, `delete` or `upsert`. Nothing of a row is tracked, and changing an object writes nothing.
 
 <!-- example guide-filters -->
 ```csharp
-import Sharp.Data.DbContext;
-import Sharp.Data.DbSet;
+import Sharp.Data.Database;
+import Sharp.Data.DbModel;
+import Sharp.Data.Key;
 import Sharp.Data.ModelBuilder;
+import Sharp.Data.Table;
 
+[Table("products")]
 public class Product
 {
+    [Key]
     public late int id { get; private set; }
     public late int tenantId { get; set; }
     public late int stock { get; set; }
@@ -10756,60 +10754,72 @@ public enum ShopFilter
     case Tenant;
 }
 
-public class Warehouse : DbContext
+public class CurrentTenant
 {
-    public int tenantId { get; set; } = 1;
-    public late DbSet<Product> products { get; set; }
+    public int id { get; set; } = 1;
+}
 
-    protected override void onModelCreating(ModelBuilder model) =>
-        model.entity<Product>().hasQueryFilter(ShopFilter.Tenant, product => product.tenantId == this.tenantId);
+public class ShopModel : DbModel
+{
+    public ShopModel(private CurrentTenant tenant) {}
+
+    public void onModelCreating(ModelBuilder model) =>
+        model.entity<Product>().hasQueryFilter(ShopFilter.Tenant, product => product.tenantId == this.tenant.id);
 }
 
 public class Stock
 {
-    public Stock(private Warehouse warehouse) {}
+    public Stock(private Database database) {}
 
-    public async int sellOne() => await this.warehouse.products
+    public async int sellOne() => await this.database.update<Product>()
+        .set(product => product.stock, product => product.stock - 1)
         .filter(product => product.stock > 0)
-        .executeUpdate(row => row.set(product => product.stock, product => product.stock - 1));
+        .execute();
+
+    public async Product add(Product product) => await this.database.insert(product).returningOne();
+
+    public async void restock(Product product)
+    {
+        product.stock = 10;
+        await this.database.updateRow(product).execute();
+    }
 }
 ```
 
-**`hasQueryFilter` puts a condition on every read of a class.** `DbContext.onModelCreating` declares it: `model.entity<Order>().hasQueryFilter(ShopFilter.Tenant, order => order.tenantId == this.tenant.id)`, whose name is a case of an enum, and any other type is a compile error. Every read, count and relation of a `DbSet<Order>`, `executeUpdate`, `executeDelete` and `fromSql` included, carries the filter, which reads the values it captures again for each query. `ignoreQueryFilters([ShopFilter.Tenant])` leaves it out. SQL given to `Database` carries no filter. `onModelCreating` runs once for each context class, so a condition in it is decided by the first context of the class, and each query reads a filter's values from its own context. An `onModelCreating` whose filter reads a local, or a property of another object than the context, runs again for each query.
+**`insert`, `update` and `delete` each write when `execute`, `returning` or `returningOne` is awaited.** `insert(row)` adds one row, and `insertAll(rows)` several in one transaction. A key the database numbers that a row leaves unset is not sent, and a relation's key is read from the related object the row holds. `execute` gives how many rows were written, `returning` gives them as the database holds them, and `returningOne` gives the one row an `insert` of one row added. Neither changes the object passed in. `update<T>()` sets a column with each `set`, to a value computed from the row or before the query, a field inside a `[ToJson]` column included, on the rows `filter` keeps. `delete<T>()` removes the rows `filter` keeps. `updateRow(row)` writes every column of one row, found by its key, and `deleteRow(row)` removes it. `update` and `delete` take `fromSql`, before their other calls. On MySQL, `returning` reads the rows with a second statement in the same transaction. A write that breaks a unique index or a foreign key throws `SaveChangesError`, and any other refusal throws the driver's error.
 
-**`executeUpdate` and `executeDelete` write every row of a set with one statement,** and give how many rows they wrote. `executeUpdate(row => row.set(product => product.stock, product => product.stock - 1))` sets a column to a value computed from the row or before the query, a field inside a `[ToJson]` column included. They run no interceptor and change no tracked entity, and after `take`, `skip` or `include` they throw `InvalidOperationException`.
+**`hasQueryFilter` puts a condition on every read of a class.** A `DbModel`'s `onModelCreating` declares it: `model.entity<Order>().hasQueryFilter(ShopFilter.Tenant, order => order.tenantId == this.tenant.id)`, whose name is a case of an enum, and any other type is a compile error. A driver takes the model as `model:`, and one model serves every driver. Every read, count and relation of `from<Order>()`, `fromSql` included, and every `update`, `delete` and `upsert` of `Order`, carries the filter, which reads the values it captures again for each query. `ignoreQueryFilters([ShopFilter.Tenant])` leaves it out. SQL given to `Database` carries no filter. `onModelCreating` runs once for each `Database`, and again for each query when a filter reads a local.
 
 ### Upserts and raw SQL
 
-Write `executeUpsert` to add rows or change the ones that are there, and `fromSql` to start a query from your own SQL.
+Write `upsert` to add rows or change the ones that are there, and `fromSql` to start a query from your own SQL.
 
 <!-- example guide-raw-sql -->
 ```csharp
-import Sharp.Data.DbContext;
-import Sharp.Data.DbSet;
+import Sharp.Data.Database;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
 
+[Table("visits")]
 public class Visit
 {
+    [Key]
     public late int id { get; private set; }
     public late int count { get; set; }
 }
 
-public class Site : DbContext
-{
-    public late DbSet<Visit> visits { get; set; }
-}
-
 public class Visits
 {
-    public Visits(private Site data) {}
+    public Visits(private Database database) {}
 
-    public async int busy(int least) => await this.data.visits.fromSql("select * from visits where count > ?", [least]).count();
+    public async int busy(int least) =>
+        await this.database.from<Visit>().fromSql("select * from visits where count > ?", [least]).count();
 }
 ```
 
-**`executeUpsert` adds rows, or changes the ones that are there, in one statement,** as Entity Framework Core's `ExecuteUpsert` does. It takes a list of entities and gives how many rows it added or changed. `executeUpsert([visits], key => key.match(old => old.page, added => added.page).match(old => old.day, added => added.day), upsert => upsert.whenMatched(change => change.set(row => row.visits, (old, added) => old.visits + added.visits)))` adds a row whose key is new, and writes into the row whose key is there. The two lambdas of `set`'s value read the row that is there and the added one. `whenMatched(change => change.doNothing())` leaves the row that is there, and with no `whenMatched` every column outside the key takes the new value. With no `buildMatch` the key is the primary key. The `match` calls stand in the lambda itself, both lambdas of one `match` name the same property, and together they name the primary key or an `[Index]` with `isUnique: true`. Another set of properties is a compile error: ``` `DailyVisits` has no unique index on `page` and `day`, so the database can't tell which row is there. Add `[Index("page", isUnique: true, additionalProperties: ["day"])]`. ``` A wrong column or a value of the wrong type is the error `executeUpdate` gives. PostgreSQL and SQLite run `INSERT … ON CONFLICT (key) DO UPDATE SET …` or `DO NOTHING`, and MySQL `INSERT … ON DUPLICATE KEY UPDATE`. A row that a query filter of the class hides is never changed, and a row that breaks another unique index is the database's error. With `set`, or with no `whenMatched`, it counts every row given that no query filter hides, one that keeps its values included. With `doNothing` it counts the rows it added. Many rows go in as few statements as the database's limit on values allows, in one transaction. A key the database fills in that a row leaves unset is not sent. It runs no interceptor and changes no tracked entity, and an empty list runs no SQL and gives 0. It throws `InvalidOperationException` after `filter`, `take`, `skip`, `include` or `fromSql`, and for `set` and `doNothing` in one `whenMatched`.
+**`upsert` adds rows, or changes the ones that are there, in one statement.** It takes a list of entities, and `execute` gives how many rows it added or changed. `database.upsert([visits], key => key.match(old => old.page, added => added.page).match(old => old.day, added => added.day)).whenMatched(change => change.set(row => row.visits, (old, added) => old.visits + added.visits)).execute()` adds a row whose key is new, and writes into the row whose key is there. The two lambdas of `set`'s value read the row that is there and the added one. `whenMatched(change => change.doNothing())` leaves the row that is there, and with no `whenMatched` every column outside the key takes the new value. With no `buildMatch` the key is the primary key. The `match` calls stand in the lambda itself, both lambdas of one `match` name the same property, and together they name the primary key or an `[Index]` with `isUnique: true`. Another set of properties is a compile error: ``` `DailyVisits` has no unique index on `page` and `day`, so the database can't tell which row is there. Add `[Index("page", isUnique: true, additionalProperties: ["day"])]`. ``` A wrong column or a value of the wrong type is the error `update` gives. PostgreSQL and SQLite run `INSERT … ON CONFLICT (key) DO UPDATE SET …` or `DO NOTHING`, and MySQL `INSERT … ON DUPLICATE KEY UPDATE`. A row that a query filter of the class hides is never changed, and a row that breaks another unique index or a foreign key throws `SaveChangesError`. With `set`, or with no `whenMatched`, it counts every row given that no query filter hides, one that keeps its values included. With `doNothing` it counts the rows it added. Many rows go in as few statements as the database's limit on values allows, in one transaction. A key the database fills in that a row leaves unset is not sent. An empty list runs no SQL and gives 0. It throws `InvalidOperationException` for `set` and `doNothing` in one `whenMatched`.
 
-**`fromSql(sql, parameters)` starts a set from the app's own SQL,** which becomes the table the set's other calls read, so they filter, order and count its rows, query filters included. It comes before every other call of the set, and throws `InvalidOperationException` after one.
+**`fromSql(sql, parameters)` starts a query from the app's own SQL,** which becomes the table the query's other calls read, so they filter, order and count its rows, query filters included. It comes before every other call of the query, and throws `InvalidOperationException` after one.
 
 #### Isolation and interceptors
 
@@ -10840,65 +10850,58 @@ public class Sales
 
 **A transaction is serializable, or `ReadCommitted` when asked,** as `database.transaction(body, isolation: IsolationLevel.ReadCommitted)`, where each statement sees what is committed when it starts. A `transaction` inside another runs in the open one, at a savepoint: when it throws, what it wrote is rolled back and its events are dropped, and the open transaction goes on, on PostgreSQL too. What it wrote and emitted otherwise waits for the outermost commit, only the outermost transaction runs again after a conflict, and two started side by side run one after another. One that names another isolation than the open one throws `InvalidOperationException`. SQLite runs each level as serializable.
 
-**`database.readTransaction(body)` reads one moment.** Each statement inside sees what was committed when it began, as `REPEATABLE READ, READ ONLY` of PostgreSQL and MySQL. Its body runs once and may have any effect, and `execute`, `saveChanges` and `transaction` inside it throw `InvalidOperationException`. Inside a serializable transaction it runs in that one, inside a `ReadCommitted` one it throws, and inside another `readTransaction` it goes on in the same moment.
+**`database.readTransaction(body)` reads one moment.** Each statement inside sees what was committed when it began, as `REPEATABLE READ, READ ONLY` of PostgreSQL and MySQL. Its body runs once and may have any effect, and `execute`, every write and `transaction` inside it throw `InvalidOperationException`. Inside a serializable transaction it runs in that one, inside a `ReadCommitted` one it throws, and inside another `readTransaction` it goes on in the same moment.
 
 **A PostgreSQL or MySQL database runs the `DbConnectionInterceptor`s its constructor takes,** as `new SystemPostgresDatabase(connection, user, password, [rows])`. `connectionOpened` runs once in each scope, before the scope's first statement and outside its transactions, on the connection the database took, so what it sets there holds for that scope alone: the pool resets a connection that comes back. A statement that starts while it runs waits for it, and a throw from it fails that statement.
 
-**A `DbContext` runs the interceptors its constructor takes.** `SaveChangesInterceptor.savingChanges` runs inside the transaction before `saveChanges` writes, and may change entities, add rows or throw. `SaveChangesInterceptor.savedChanges`, which does nothing unless a class overrides it, runs in the same transaction after a save that wrote or held a row marked `Modified`, with that save's own changes as `TransactionChanges`. It may change entities and call `saveChanges`, which runs both again, and a save with nothing to write runs neither it nor another round. `DbTransactionInterceptor.transactionCommitting` runs once, after the last save and before the commit, with `TransactionChanges`, whose `entries<T>()` gives each row the transaction changed once, with the values it held before the transaction. A row added and deleted in one transaction is no change. A throw from either rolls the transaction back, and an interceptor that calls `saveChanges` of its own context throws `InvalidOperationException`. `context.entries<T>()` gives each tracked entity with its `state`, and `property` and `properties` give each column's `originalValue` and whether it `isModified`. When the database refuses a transaction and `Database.transaction` runs the body again, the context first goes back to what it held at its first call in that transaction, without what an interceptor added.
+**A database runs the interceptors its constructor takes,** as `new SystemPostgresDatabase(connection, user, password, statementInterceptors: [audit], transactionInterceptors: [check])`. `DbStatementInterceptor.before` and `after` run around each statement of `insert`, `update`, `delete` and `upsert`, in its transaction, with a `DbStatement`: its `kind`, `table`, `sql`, `parameters` and `changes`, each row's `before` and `after`, which `changesOf<T>()` gives typed. An upsert names no row. A row that `insert` or `updateRow` writes may still be changed in `before`. `DbTransactionInterceptor.committing(database, changes)` runs once, before the commit of a transaction that changed rows, and may write through `database`. `changes.entries<T>()` gives each row the transaction changed once, with its values before the transaction and at its end, and a row added and deleted in one transaction is no change. A throw from either rolls the transaction back. With an interceptor, `update` and `delete` read the rows they change before they write them, and lock them on PostgreSQL and MySQL.
 
-#### Included relations and tracked rows
+#### Included relations
 
-Write `include` to load a relation with its entity, and `entry` to give a tracked row a state.
+Write `include` to load a relation with its entity.
 
 <!-- example guide-relations -->
 ```csharp
-import Sharp.Data.DbContext;
-import Sharp.Data.DbSet;
-import Sharp.Data.EntityState;
+import Sharp.Data.Database;
+import Sharp.Data.ForeignKey;
 import Sharp.Data.InverseProperty;
+import Sharp.Data.Key;
 import Sharp.Data.Table;
 
 [Table("authors")]
 public class Author
 {
+    [Key]
     public late int id { get; private set; }
     public late string name { get; set; }
 
     [InverseProperty(nameof(Book.author))]
-    public late List<Book> books { get; set; }
+    public late List<Book> books { get; }
 }
 
 [Table("books")]
 public class Book
 {
+    [Key]
     public late int id { get; private set; }
-    public late Author author { get; set; }
-}
+    public late int authorId { get; set; }
 
-public class Catalog : DbContext
-{
-    public late DbSet<Author> authors { get; set; }
-    public late DbSet<Book> books { get; set; }
+    [ForeignKey(nameof(Book.authorId))]
+    public late Author author { get; set; }
 }
 
 public class Authors
 {
-    public Authors(private Catalog data) {}
+    public Authors(private Database database) {}
 
-    public async List<Author> withBooks() => await this.data.authors.include(author => author.books).toList();
+    public async List<Author> withBooks() => await this.database.from<Author>().include(author => author.books).toList();
 
-    public async void rename(Author author, string name)
-    {
-        author.name = name;
-        this.data.entry(author).setState(EntityState.Modified);
-        await this.data.saveChanges();
-    }
+    public async void rename(int id, string name) =>
+        await this.database.update<Author>().set(author => author.name, name).filter(author => author.id == id).execute();
 }
 ```
 
-**`include` loads a relation in the same statement,** as Entity Framework Core's `Include` does in its single-query form. `include(user => user.posts)` takes a lambda that reads one relation of the entity, a list or an entity, and it is a compile error to pass a column: ``include` takes a relation: `user.email` is a column. Pass `user => user.posts`.` The set's filter, order, `take` and `skip` run in a subquery of the parent's rows, each included relation is `LEFT JOIN`ed to it, and the outer `ORDER BY` repeats the parent's order and then adds its key, so the rows of one parent arrive together and fold into one entity whose list holds each row. `take`, `skip`, `first`, `firstOrNull` and `page` count parents, `count` ignores `include`, and one query reads one statement. A query includes one list, since each list multiplies the rows: a second one is a compile error, ``This query already includes `user.posts`. Each list multiplies the rows: load `user.comments` with its own query.` Reading a relation the query did not load is section 6's `late` error, which names the property, and a list never reads as empty when it was not loaded. The context keeps each row once, so an entity it already tracks keeps its object and takes the loaded relation.
-
-**A tracked row takes a state, and is read again.** `data.entry(contact)` gives the entry of a row the context tracks, and throws for any other object. `data.entry(contact).setState(EntityState.Modified)` makes the next `saveChanges` run its rules for that row and write only the columns that differ, so a change another call stored since the read stays. `Unchanged` takes the row's values as stored, `Deleted` removes it, and `Added` adds it. `await data.entry(order).reload()` reads the row by its key into the same object, its loaded relations included, as after a lock. A row that is gone throws an `InvalidOperationException`, and an object that was only added stays as it is.
+**`include` loads a relation in the same statement,** as Entity Framework Core's `Include` does in its single-query form. `include(user => user.posts)` takes a lambda that reads one relation of the entity, a list or an entity, and it is a compile error to pass a column: ``include` takes a relation: `user.email` is a column. Pass `user => user.posts`.` The query's filter, order, `take` and `skip` run in a subquery of the parent's rows, each included relation is `LEFT JOIN`ed to it, and the outer `ORDER BY` repeats the parent's order and then adds its key, so the rows of one parent arrive together and fold into one entity whose list holds each row. `take`, `skip`, `first`, `firstOrNull` and `page` count parents, `count` ignores `include`, and one query reads one statement. A query includes one list, since each list multiplies the rows: a second one is a compile error, ``This query already includes `user.posts`. Each list multiplies the rows: load `user.comments` with its own query.` Reading a relation the query did not load is section 6's `late` error, which names the property, and a list never reads as empty when it was not loaded. Each query makes new objects.
 
 ### Writing migrations
 
@@ -10926,9 +10929,9 @@ public class M20261222000557_AddEmail : Migration
 sharp migrations add AddEmail
 ```
 
-**`sharp migrations add <Name>` writes a migration from the model's changes,** as `dotnet ef migrations add` does. It reads the entities the app's `DbContext` classes declare as `DbSet<T>` properties, compares them with the model `app/Migrations/ModelSnapshot.sharp` records, and writes `app/Migrations/M<yyyyMMddHHmmss>_<Name>.sharp`, a `Migration` whose `up` makes the difference and whose `down` undoes it, with `createTable`, `addColumn`, `alterColumn`, `dropColumn`, `createIndex`, `dropIndex`, `addForeignKey`, `dropForeignKey` and `dropTable`. It then rewrites the snapshot to the model it now holds, so the next run compares with it. With no snapshot, the model is compared with nothing and the migration creates every table. A project with no `DbContext` gets an empty migration. A model that matches the snapshot prints "No changes: the model matches app/Migrations/ModelSnapshot.sharp." and writes nothing. A property that is renamed is a drop and an add, because the command can't tell it from a new column: a comment above the `dropColumn` names `renameColumn`, which keeps the data, to write instead.
+**`sharp migrations add <Name>` writes a migration from the model's changes,** as `dotnet ef migrations add` does. It reads the app's `[Table]` classes, compares them with the model `app/Migrations/ModelSnapshot.sharp` records, and writes `app/Migrations/M<yyyyMMddHHmmss>_<Name>.sharp`, a `Migration` whose `up` makes the difference and whose `down` undoes it, with `createTable`, `addColumn`, `alterColumn`, `dropColumn`, `createIndex`, `dropIndex`, `addForeignKey`, `dropForeignKey` and `dropTable`. It then rewrites the snapshot to the model it now holds, so the next run compares with it. With no snapshot, the model is compared with nothing and the migration creates every table. A project with no `[Table]` class gets an empty migration. A model that matches the snapshot prints "No changes: the model matches app/Migrations/ModelSnapshot.sharp." and writes nothing. A property that is renamed is a drop and an add, because the command can't tell it from a new column: a comment above the `dropColumn` names `renameColumn`, which keeps the data, to write instead.
 
-A `withPosts` method that reads `await this.data.users.filter(user => user.email.endsWith(domain)).sortedByDescending(user => user.createdAt).include(user => user.posts).take(20).toList()` runs one statement: the users' filter, order and `LIMIT 20` run in a subquery, `posts` is joined to it on `posts.author_id = users.id`, and the rows fold into 20 users in order.
+A `withPosts` method that reads `await this.database.from<User>().filter(user => user.email.endsWith(domain)).sortedByDescending(user => user.createdAt).include(user => user.posts).take(20).toList()` runs one statement: the users' filter, order and `LIMIT 20` run in a subquery, `posts` is joined to it on `posts.author_id = users.id`, and the rows fold into 20 users in order.
 
 ### Network addresses and DNS
 

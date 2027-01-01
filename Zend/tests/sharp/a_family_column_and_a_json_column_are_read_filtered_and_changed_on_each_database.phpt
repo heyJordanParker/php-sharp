@@ -1,5 +1,5 @@
 --TEST--
-A family's case is stored in the columns of its tag and fields, a change of case nulls the first case's columns, a filter reads a case's field, and executeUpdate changes a field inside a JSON column, on each database
+A family's case is stored in the columns of its tag and fields, a change of case nulls the first case's columns, a filter reads a case's field, and an update changes a field inside a JSON column, on each database
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -12,47 +12,48 @@ require __DIR__ . '/shop_project.inc';
 $root = container_project('family-json', shop_files(<<<'SHARP'
     namespace App.Data;
 
+    import Sharp.Data.Database;
     import Sharp.Time.Instant;
 
     public class Queries
     {
-        public Queries(private ShopData data) {}
+        public Queries(private Database database) {}
 
         public async List<string> pausedUntilBefore(Instant now) =>
-            (await this.data.accounts
+            (await this.database.from<Account>()
                 .filter(account => account.status is Paused paused && paused.until < now)
                 .sortedBy(account => account.id)
                 .toList())
                 .map(account => account.name);
 
         public async List<string> statuses() =>
-            (await this.data.accounts.sortedBy(account => account.id).toList()).map(account => account.status is Active active
+            (await this.database.from<Account>().sortedBy(account => account.id).toList()).map(account => account.status is Active active
                 ? `${account.name} active ${active.plan}`
                 : `${account.name} paused`);
 
         public async void pause(string name, Instant until)
         {
-            const account = await this.data.accounts.filter(row => row.name == name).first();
+            const account = await this.database.from<Account>().filter(row => row.name == name).first();
             account.status = new Paused(until);
-            await this.data.saveChanges();
+            await this.database.updateRow(account).execute();
         }
 
         public async void view()
         {
-            await this.data.orders.executeUpdate(
-                row => row.set(order => order.details.viewers, order => order.details.viewers + 1),
-            );
+            await this.database.update<Order>()
+                .set(order => order.details.viewers, order => order.details.viewers + 1)
+                .execute();
         }
 
         public async void relabel(List<string> labels)
         {
-            const order = await this.data.orders.sortedBy(row => row.id).first();
+            const order = await this.database.from<Order>().sortedBy(row => row.id).first();
             order.labels = labels;
-            await this.data.saveChanges();
+            await this.database.updateRow(order).execute();
         }
 
         public async List<string> orders() =>
-            (await this.data.orders.sortedBy(order => order.id).toList()).map(
+            (await this.database.from<Order>().sortedBy(order => order.id).toList()).map(
                 order => `${order.labels.join("+")} ${order.details.viewers} ${order.details.channel ?? "-"}`,
             );
     }
@@ -65,19 +66,17 @@ $reports = [];
 foreach (query_connections() as $driver => $connect) {
     $database = $connect();
     shop_tables($database, $driver);
-    $data = new App\Data\ShopData($database, new App\Data\Tenant());
-    $customer = new App\Data\Customer('Anna', 'anna@x.com');
-    $data->customers->add($customer);
-    $data->accounts->add(new App\Data\Account('first', new App\Data\Active('pro')));
-    $data->accounts->add(new App\Data\Account('second', new App\Data\Paused(new Instant(1790000000, 0))));
+    $rows = new App\Data\Rows($database);
+    $customer = BlockOn::run($rows->customer(new App\Data\Customer('Anna', 'anna@x.com')));
+    BlockOn::run($rows->account(new App\Data\Account('first', new App\Data\Active('pro'))));
+    BlockOn::run($rows->account(new App\Data\Account('second', new App\Data\Paused(new Instant(1790000000, 0)))));
     foreach ([new App\Data\OrderDetails(2, 'web'), new App\Data\OrderDetails(5)] as $details) {
         $order = new App\Data\Order(1, ['gift'], $details);
         $order->customer = $customer;
-        $data->orders->add($order);
+        BlockOn::run($rows->order($order));
     }
-    BlockOn::run($data->saveChanges());
 
-    $queries = fn () => new App\Data\Queries(new App\Data\ShopData($database, new App\Data\Tenant()));
+    $queries = fn () => new App\Data\Queries($database);
     $lines = [];
     $lines[] = implode(', ', BlockOn::run($queries()->statuses()));
     $lines[] = 'paused before: ' . implode(',', BlockOn::run($queries()->pausedUntilBefore(new Instant(1800000000, 0))));

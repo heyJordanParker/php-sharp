@@ -22,7 +22,7 @@ $scaffold = fn (string $class, string $snapshot, string $import = ''): string =>
 
         public async ExitCode add(string name) =>
             await new MigrationsScaffolder(this.files, this.console)
-                .add(name, "20261225000000", [typeof(ShopData)]$snapshot);
+                .add(name, "20261225000000", [typeof(Customer), typeof(Order), typeof(OrderLine), typeof(Product), typeof(Account)]$snapshot);
     }
     SHARP;
 $root = container_project('migration-columns', shop_files($scaffold('Queries', '')));
