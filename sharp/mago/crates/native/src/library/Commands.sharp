@@ -276,16 +276,25 @@ public final class Commands
 
     private static void checkArgumentOrder<TOptions : Object>()
     {
+        const parts = typeof(TOptions).name().split(".");
+        const owner = parts[parts.count() - 1];
         let optional = "";
+        let several = "";
         for (const parameter of typeof(TOptions).constructor()?.parameters() ?? []) {
             if (parameter.attributes<Argument>().count() == 0) {
                 continue;
             }
+            if (several != "") {
+                throw new ArgumentException(
+                    `\`${owner}.${several}\` takes every remaining value, so it is the last argument.`,
+                );
+            }
+            if (parameter.type.nonNullable().name().startsWith("List<")) {
+                several = parameter.name;
+            }
             if (parameter.isOptional || parameter.type.isNullable()) {
                 optional = optional == "" ? parameter.name : optional;
             } else if (optional != "") {
-                const parts = typeof(TOptions).name().split(".");
-                const owner = parts[parts.count() - 1];
                 throw new ArgumentException(
                     `\`${owner}.${parameter.name}\` is required, so it comes before the optional \`${owner}.${optional}\`.`,
                 );

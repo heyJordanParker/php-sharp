@@ -64,7 +64,7 @@ internal class CommandOption
                 isPositional: arguments.count() > 0,
                 isFlag: isFlag,
                 isList: isList,
-                isRequired: !omitted && !isFlag && !isList && !nested,
+                isRequired: !omitted && !isFlag && (!isList || arguments.count() > 0) && !nested,
                 hasDefault: parameter.isOptional,
                 preset: written ? CommandOption.text(parameter.defaultValue()) : null,
                 choices: CommandOption.cases(isList ? held.typeArguments()[0] : held),

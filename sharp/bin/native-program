@@ -18477,6 +18477,68 @@ bash -c 'source completions.bash; COMP_WORDS=(tool list --co); COMP_CWORD=2; _to
 diff - completed.out <<'OUTPUT'
 --count --color
 OUTPUT
+# A list that stands last takes every remaining value, and needs one where it has no default.
+cd "$project"
+"$sharp" new console lint-app
+cd lint-app
+cat > app/Lint.sharp <<'SHARP'
+namespace App;
+
+import Sharp.System.Argument;
+import Sharp.System.Option;
+
+internal struct Lint
+{
+    public Lint(
+        [Argument]
+        public List<string> paths { get; },
+        [Option]
+        public bool staged { get; } = false,
+    ) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.Commands as CommandLine;
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Environment environment,
+        private Console console,
+    ) {}
+
+    public ExitCode main() => new CommandLine(this.environment, this.console)
+            .root("Lints files.", this.lint)
+            .run();
+
+    private ExitCode lint(Lint options)
+    {
+        this.console.writeLine(`${options.paths.join(" ")} staged ${options.staged}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/lint" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+{
+    "$project/lint" a.ts b.ts --staged
+    "$project/lint" 2>&1 || echo "= $?"
+} > lint.out
+diff - lint.out <<'OUTPUT'
+a.ts b.ts staged true
+error: the following required arguments were not provided:
+  <PATHS>...
+
+Usage: lint [OPTIONS] <PATHS>...
+
+For more information, try '--help'.
+= 2
+OUTPUT
 echo "The native program of commands ran as expected."
 }
 
