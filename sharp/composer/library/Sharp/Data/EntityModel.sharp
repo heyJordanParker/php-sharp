@@ -43,6 +43,34 @@ internal final class EntityModel
         this.width = width;
         this.keyAt = keyCount == 1 ? keyAt : -1;
         this.isPlain = !columns.any(column => !column.isPlain);
+        this.relationAt =
+            columns.map(column => relations.firstOrNull(relation => relation.foreignKey.name == column.name));
+        this.hasComputed = columns.any(column => column.computedSql != null);
+        List<int> inserted = [];
+        List<string> names = [];
+        int keyPosition = 0;
+        for (let position = 0; position < columns.count(); position++) {
+            const column = columns[position];
+            if (keys.count() == 1 && column.isKey) {
+                keyPosition = position;
+            } else if (column.computedSql == null) {
+                inserted.add(position);
+                names = [...names, ...column.columnNames()];
+            }
+        }
+        this.inserted = inserted;
+        this.keyPosition = keyPosition;
+        if (tagColumn != null) {
+            names.add(tagColumn);
+        }
+        const row =
+            names.isEmpty()
+                ? "DEFAULT VALUES"
+                : `(${names.join(", ")}) VALUES (${names.map(name => "?").join(", ")})`;
+        this.insertSql =
+            columns.any(column => !column.cases.isEmpty())
+                ? null
+                : `INSERT INTO ${table} ${row}${keys.count() == 1 ? ` RETURNING ${keys[0].name}` : ""}`;
     }
 
     /// Whether a row of this class may be read as another class, so a read takes the tag's column too.
@@ -67,6 +95,22 @@ internal final class EntityModel
 
     /// Which of `columns` are the key, by place.
     internal List<bool> keyPlaces { get; }
+
+    /// The relation whose key the column at each place holds, or null for a column that holds none.
+    internal List<EntityRelation?> relationAt { get; }
+
+    /// Whether the database computes a column.
+    internal bool hasComputed { get; }
+
+    /// The places of the columns an insert writes: all but the key the database gives and what it computes.
+    internal List<int> inserted { get; }
+
+    /// Where the one key stands among the columns.
+    internal int keyPosition { get; }
+
+    /// The statement that inserts a row and gives its key, or null where the columns it writes depend on the row. MySQL
+    /// takes another.
+    internal string? insertSql { get; }
 
     /// Whether each value of a row is its property's value as it arrives.
     internal bool isPlain { get; }
@@ -285,6 +329,5 @@ internal final class EntityModel
     internal List<Class<Object>> targets() =>
         [...this.relations.map(relation => relation.target), ...this.lists.map(list => list.target)];
 
-    internal EntityRelation? relationOf(EntityColumn column) =>
-        this.relations.firstOrNull(relation => relation.foreignKey.name == column.name);
+    internal EntityRelation? relationOf(EntityColumn column) => this.relationAt[this.positionOf(column)];
 }

@@ -48,6 +48,12 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
     public override async Any? scalar(string sql, List<Any?> parameters = []) =>
         await this.read(sql, this.database.scalar(sql, parameters, this.inTransaction()));
 
+    /// A transaction's statements leave in one packet, since the first that fails ends those behind it.
+    internal override async List<Any?>? together(string sql, List<List<Any?>> rows) =>
+        this.inTransaction() && Class.of(this) == typeof(SystemPostgresDatabase)
+            ? await this.database.scalars(sql, rows)
+            : null;
+
     public override async int execute(string sql, List<Any?> parameters = [])
     {
         this.checkWrites("execute");
@@ -108,5 +114,9 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
     }
 
     protected override bool conflicted(Throwable failure) =>
-        failure is PDOException refused && (refused.getCode() == "40001" || refused.getCode() == "40P01");
+        failure is PDOException refused
+        && (refused.getCode() == "40001"
+            || refused.getCode() == "40P01"
+            // A table changed while the connection kept the plan of a statement of it.
+            || (refused.getCode() == "0A000" && refused.getMessage().contains("cached plan must not change")));
 }

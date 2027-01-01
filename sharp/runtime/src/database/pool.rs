@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -47,11 +48,13 @@ const RESET: &str = "CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UN
 pub(super) struct Address {
     config: Config,
     open: AtomicUsize,
+    /// How often a change of a table left a prepared statement out of date.
+    era: Arc<AtomicU32>,
 }
 
 impl Address {
     pub fn new(config: Config) -> Self {
-        Self { config, open: AtomicUsize::new(0) }
+        Self { config, open: AtomicUsize::new(0), era: Arc::default() }
     }
 }
 
@@ -73,6 +76,9 @@ struct Session {
     /// What begins its transaction, which leaves with the first statement of it.
     begin: Option<&'static str>,
     is_in_transaction: bool,
+    /// Whether nothing runs its transaction again that a change of a table stopped: `Database.transaction` does, and
+    /// `Database.readTransaction` does not.
+    runs_once: bool,
     /// Whether something may be left on the connection.
     is_used: bool,
     /// The statements its transaction ran, whose tables no one changes until it ends.
@@ -146,6 +152,7 @@ impl Pool {
         let session = &mut sessions[at];
         session.begin = Some(text);
         session.is_in_transaction = true;
+        session.runs_once = text.ends_with("READ ONLY");
         session.ran.clear();
     }
 
@@ -262,11 +269,10 @@ impl Pool {
             }
             if let Some(begin) = session.begin.take() {
                 job.before = Before::Begin(begin);
-            } else if session.is_in_transaction && !session.ran.contains(&job.sql.id) && connection.keeps_rows(&job.sql)
-            {
+            } else if session.runs_once && !session.ran.contains(&job.sql.id) && connection.keeps_rows(&job.sql) {
                 job.before = Before::Guard;
             }
-            if session.is_in_transaction {
+            if session.runs_once {
                 session.ran.push(job.sql.id);
             }
             connection.statement(job);
@@ -384,7 +390,7 @@ impl Pool {
         }
         let pool = Rc::clone(self);
         spawn(async move {
-            let opened = Connection::open(&pool.address.config).await;
+            let opened = Connection::open(&pool.address.config, &pool.address.era).await;
             pool.opening.set(pool.opening.get() - 1);
             match opened {
                 Ok(connection) => {
@@ -474,6 +480,7 @@ impl Session {
             waiting: Vec::new(),
             begin: None,
             is_in_transaction: false,
+            runs_once: false,
             is_used: false,
             ran: Vec::new(),
         }

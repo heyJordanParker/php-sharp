@@ -12,7 +12,11 @@ use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::os::fd::AsRawFd;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Waker;
@@ -24,6 +28,7 @@ use postgres_protocol::authentication::md5_hash;
 use postgres_protocol::authentication::sasl::ChannelBinding;
 use postgres_protocol::authentication::sasl::SCRAM_SHA_256;
 use postgres_protocol::authentication::sasl::ScramSha256;
+use tokio::io::Interest;
 use tokio::net::TcpStream;
 use tokio::net::UnixStream;
 use tokio_postgres::Config;
@@ -58,11 +63,27 @@ enum Stream {
 }
 
 impl Stream {
+    /// Reads what came. A read that leaves room took all of it, so the stream is ready again only once more comes, and
+    /// no second call to the system asks for that.
     fn try_read(&self, into: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            Stream::Tcp(stream) => stream.try_read(into),
-            Stream::Unix(stream) => stream.try_read(into),
-        }
+        let fd = match self {
+            Stream::Tcp(stream) => stream.as_raw_fd(),
+            Stream::Unix(stream) => stream.as_raw_fd(),
+        };
+        let mut taken = None;
+        let read = || {
+            // SAFETY: the bytes are `into`'s, which the call writes at most.
+            let length = unsafe { libc::recv(fd, into.as_mut_ptr().cast(), into.len(), 0) };
+            let length = usize::try_from(length).map_err(|_| std::io::Error::last_os_error())?;
+            taken = Some(length);
+            if length > 0 && length < into.len() { Err(ErrorKind::WouldBlock.into()) } else { Ok(()) }
+        };
+        let read = match self {
+            Stream::Tcp(stream) => stream.try_io(Interest::READABLE, read),
+            Stream::Unix(stream) => stream.try_io(Interest::READABLE, read),
+        };
+
+        taken.map_or_else(|| read.and(Err(ErrorKind::WouldBlock.into())), Ok)
     }
 
     fn try_write(&self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -98,6 +119,8 @@ struct Prepared {
     id: u32,
     /// Whether PostgreSQL said that it parsed it.
     parsed: Cell<bool>,
+    /// The address's count of changed tables as it was parsed.
+    era: u32,
     columns: RefCell<Option<Rc<Columns>>>,
     used: Cell<u64>,
 }
@@ -173,6 +196,8 @@ pub(super) struct Connection {
     /// How many statements it was given since it last wrote.
     pub fresh: Cell<usize>,
     is_closed: Cell<bool>,
+    /// How often a change of a table left a prepared statement of the address out of date.
+    era: Arc<AtomicU32>,
 }
 
 /// What a round of a connection's task brought.
@@ -193,6 +218,14 @@ fn put(out: &mut Vec<u8>, kind: u8, write: impl FnOnce(&mut Vec<u8>)) {
     write(out);
     let length = u32::try_from(out.len() - start).unwrap_or(u32::MAX);
     out[start..start + 4].copy_from_slice(&length.to_be_bytes());
+}
+
+/// Has the server forget a prepared statement.
+fn forget(out: &mut Vec<u8>, id: u32) {
+    put(out, b'C', |out| {
+        out.push(b'S');
+        name(out, id);
+    });
 }
 
 /// Writes the name of a prepared statement, which takes none for 0.
@@ -329,7 +362,7 @@ fn read(buffer: &[u8], coming: &Coming, end: usize, columns: Option<&Columns>) -
 
 impl Connection {
     /// Opens a connection to the first of the settings' servers that takes one.
-    pub async fn open(config: &Config) -> Result<Rc<Self>, Failure> {
+    pub async fn open(config: &Config, era: &Arc<AtomicU32>) -> Result<Rc<Self>, Failure> {
         let lost = |cause: &dyn std::fmt::Display| Failure {
             connects: true,
             ..Failure::lost(format!("error connecting to server: {cause}"))
@@ -358,7 +391,7 @@ impl Connection {
         }
         let mut failure = lost(&"the settings name no host");
         for (server, _) in servers {
-            let opening = Self::open_one(config, server);
+            let opening = Self::open_one(config, server, era);
             let opened = match config.get_connect_timeout() {
                 Some(longest) => {
                     tokio::time::timeout(*longest, opening).await.unwrap_or_else(|_| Err(lost(&"connection timed out")))
@@ -374,7 +407,7 @@ impl Connection {
         Err(failure)
     }
 
-    async fn open_one(config: &Config, server: Server) -> Result<Rc<Self>, Failure> {
+    async fn open_one(config: &Config, server: Server, era: &Arc<AtomicU32>) -> Result<Rc<Self>, Failure> {
         let lost = |error: std::io::Error| Failure::lost(format!("error connecting to server: {error}"));
         let stream = match server {
             Server::Tcp(address) => {
@@ -402,6 +435,7 @@ impl Connection {
             slow: Cell::default(),
             fresh: Cell::default(),
             is_closed: Cell::default(),
+            era: Arc::clone(era),
         });
         connection.log_in(config).await?;
 
@@ -524,16 +558,16 @@ impl Connection {
         }
     }
 
-    /// Reads what came, and gives whether it may have left some.
-    fn fill(&self) -> std::io::Result<bool> {
+    /// Reads what came.
+    fn fill(&self) -> std::io::Result<()> {
         CHUNKS.with_borrow_mut(|chunk| match self.stream.try_read(chunk) {
             Ok(0) => Err(std::io::Error::new(ErrorKind::UnexpectedEof, "connection closed")),
             Ok(length) => {
                 self.reading.borrow_mut().buffer.extend_from_slice(&chunk[..length]);
 
-                Ok(length == chunk.len())
+                Ok(())
             }
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => Ok(true),
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => Ok(()),
             Err(error) => Err(error),
         })
     }
@@ -632,13 +666,18 @@ impl Connection {
     fn prepare(&self, sql: &Sql, out: &mut Vec<u8>) -> (Rc<Prepared>, bool) {
         let now = self.clock.get() + 1;
         self.clock.set(now);
+        let era = self.era.load(Ordering::Relaxed);
         let mut prepared = self.prepared.borrow_mut();
         if let Some(held) = prepared.get(&sql.id)
             && held.parsed.get()
         {
-            held.used.set(now);
+            if held.era == era {
+                held.used.set(now);
 
-            return (Rc::clone(held), true);
+                return (Rc::clone(held), true);
+            }
+            forget(out, sql.id);
+            prepared.remove(&sql.id);
         }
         // One that is on its way may fail to parse, so this one is parsed for itself.
         let is_alone = prepared.contains_key(&sql.id);
@@ -646,14 +685,11 @@ impl Connection {
             let oldest = prepared.values().min_by_key(|held| held.used.get()).map(|held| held.id);
             if let Some(oldest) = oldest {
                 prepared.remove(&oldest);
-                put(out, b'C', |out| {
-                    out.push(b'S');
-                    name(out, oldest);
-                });
+                forget(out, oldest);
             }
         }
         let id = if is_alone { 0 } else { sql.id };
-        let made = Rc::new(Prepared { id, parsed: Cell::default(), columns: RefCell::default(), used: Cell::new(now) });
+        let made = Rc::new(Prepared { id, parsed: Cell::default(), era, columns: RefCell::default(), used: Cell::new(now) });
         parse(out, id, &sql.text);
         put(out, b'D', |out| {
             out.push(b'S');
@@ -711,18 +747,14 @@ impl Connection {
                 Poll::Ready(Err(error)) => return Poll::Ready(self.broke(&error)),
                 Poll::Ready(Ok(())) => {}
             }
-            match self.fill() {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(error) => {
-                    self.hear(&mut heard);
-                    let broke = self.broke(&error);
-                    heard.ended.extend(broke.ended);
-                    heard.left = broke.left;
-                    heard.broke = true;
+            if let Err(error) = self.fill() {
+                self.hear(&mut heard);
+                let broke = self.broke(&error);
+                heard.ended.extend(broke.ended);
+                heard.left = broke.left;
+                heard.broke = true;
 
-                    return Poll::Ready(heard);
-                }
+                return Poll::Ready(heard);
             }
         }
         self.hear(&mut heard);
@@ -857,6 +889,11 @@ impl Connection {
         }
         // A change of a table leaves the plan PostgreSQL kept out of date, and the statement runs prepared anew.
         let is_stale = kept && failure.state == "0A000" && failure.message.contains("cached plan must not change");
+        // What any connection of the address has prepared is parsed anew before it runs, so what runs again is not
+        // stopped by the next statement, or on the next connection.
+        if is_stale && prepared.era == self.era.load(Ordering::Relaxed) {
+            self.era.fetch_add(1, Ordering::Relaxed);
+        }
         // Inside a transaction, only a statement that came with its begin or a savepoint can run again.
         let is_lost = matches!(job.before, Before::Nothing) && self.is_in_transaction();
         if !is_stale || is_lost {
@@ -864,13 +901,8 @@ impl Connection {
 
             return;
         }
-        self.prepared.borrow_mut().remove(&prepared.id);
         {
             let out = &mut *self.out.borrow_mut();
-            put(out, b'C', |out| {
-                out.push(b'S');
-                name(out, prepared.id);
-            });
             match job.before {
                 Before::Nothing => {}
                 Before::Begin(_) => run_text(out, "ROLLBACK"),
@@ -892,7 +924,6 @@ enum Server {
 
 /// Has the system find a peer that is gone.
 fn keep_alive(stream: &TcpStream, config: &Config) {
-    use std::os::fd::AsRawFd;
     let set = |level, option, value: u64| {
         let value = libc::c_int::try_from(value).unwrap_or(libc::c_int::MAX);
         let length = libc::socklen_t::try_from(size_of_val(&value)).unwrap_or_default();

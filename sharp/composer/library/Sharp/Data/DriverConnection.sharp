@@ -41,6 +41,17 @@ internal class DriverConnection
 
     public async Any? scalar(string sql, List<Any?> parameters, bool isInside = false) => await this.statement("scalar", sql, parameters);
 
+    /// What `scalar` gives inside a transaction for each row of parameters.
+    public async List<Any?> scalars(string sql, List<List<Any?>> rows)
+    {
+        List<Any?> found = [];
+        for (const parameters of rows) {
+            found.add(await this.scalar(sql, parameters, true));
+        }
+
+        return found;
+    }
+
     public async int execute(string sql, List<Any?> parameters, bool isInside = false) =>
         global.intval(await this.call("execute", DriverConnection.field(sql) + DriverConnection.encoded(parameters)));
 

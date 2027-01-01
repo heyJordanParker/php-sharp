@@ -13,6 +13,22 @@ internal final class Step
 
     internal Any? key { get; set; } = null;
 
+    /// Whether the database has the row, and `key` is the key it gave.
+    internal bool isWritten { get; set; } = false;
+
+    /// Puts each key among the values that an insert before this one gave.
+    internal void takeKeys()
+    {
+        if (this.binds.isEmpty()) {
+            return;
+        }
+        List<Any?> values = this.values;
+        for (const bind of this.binds) {
+            values[bind.index] = bind.source.key;
+        }
+        this.values = values;
+    }
+
     /// For each key of the row, the insert that gives it, or null for a key the row already holds.
     internal List<Step?> keySources { get; set; } = [];
 

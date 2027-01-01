@@ -44,23 +44,38 @@ PAGES = {
 ROWS = {"product": 1000, "order": 10000, "catalog": 20}
 SCRIPT = """
 local rows = %(rows)d
+local adds = %(adds)s
 local count = 0
-%(post)s
+local threads = 0
+setup = function(thread)
+    threads = threads + 1
+    thread:set("first", threads * 7013)
+end
+init = function()
+    count = first
+end
+local function pick(most)
+    count = (count * 7919 + 104729) %% 1000003
+    return 1 + count %% most
+end
+local line = '{"productId":%%d,"quantity":%%d}'
 request = function()
-    if rows > 0 then
-        count = (count * 7919 + 104729) %% 1000003
-        return wrk.format(nil, wrk.path .. (1 + count %% rows))
+    if adds then
+        local lines = {}
+        for index = 1, 3 do
+            lines[index] = line:format(pick(%(products)d), index)
+        end
+        local body = '{"customerId":' .. pick(%(customers)d) .. ',"lines":[' .. table.concat(lines, ",") .. "]}"
+        return wrk.format("POST", wrk.path, {["Content-Type"] = "application/json"}, body)
     end
-    return wrk.format(nil, wrk.path)
+    return wrk.format(nil, rows > 0 and wrk.path .. pick(rows) or wrk.path)
 end
 done = function(summary, latency, requests)
     io.write(string.format("RESULT %%d %%d %%d %%d\\n", summary.requests, summary.duration, latency:percentile(99),
         summary.errors.connect + summary.errors.read + summary.errors.write + summary.errors.status + summary.errors.timeout))
 end
 """
-POST = """wrk.method = "POST"
-wrk.headers["Content-Type"] = "application/json"
-wrk.body = '{"customerId":7,"lines":[{"productId":3,"quantity":2},{"productId":9,"quantity":1},{"productId":500,"quantity":4}]}'"""
+CUSTOMERS = 1000
 
 
 def family(process):
@@ -133,7 +148,12 @@ def main():
     try:
         for page in pages:
             with open(f"{scripts}/{page}.lua", "w") as script:
-                script.write(SCRIPT % {"rows": ROWS.get(page, 0), "post": POST if page == "add" else ""})
+                script.write(SCRIPT % {
+                    "rows": ROWS.get(page, 0),
+                    "adds": "true" if page == "add" else "false",
+                    "products": ROWS["product"],
+                    "customers": CUSTOMERS,
+                })
         os.chmod(scripts, 0o755)
         for number, name in enumerate(names):
             port = str(8600 + number)

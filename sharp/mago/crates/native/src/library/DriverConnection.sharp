@@ -61,6 +61,31 @@ internal class DriverConnection
     public async Any? scalar(string sql, List<Any?> parameters, bool isInside = false) =>
         Internal.databaseScalar(await this.answered(sql, parameters, isInside));
 
+    /// What `scalar` gives inside a transaction for each row of parameters, all of which are sent before the first
+    /// answer is back.
+    public async List<Any?> scalars(string sql, List<List<Any?>> rows)
+    {
+        const id = global.spl_object_id(this);
+        const calls = rows.map(row => Internal.databaseQuery(this.source, id, true, sql, row));
+        List<Any?> found = [];
+        int? refused = null;
+        for (const call of calls) {
+            Internal.databaseAwait(call);
+            if (!Internal.databaseFailed(call)) {
+                found.add(Internal.databaseScalar(call));
+            } else if (refused == null) {
+                refused = call;
+            } else {
+                Internal.databaseFailure(call);
+            }
+        }
+        if (refused is int call) {
+            throw DriverConnection.failure(call);
+        }
+
+        return found;
+    }
+
     public async int execute(string sql, List<Any?> parameters, bool isInside = false) =>
         Internal.databaseAffected(await this.answered(sql, parameters, isInside));
 

@@ -27,6 +27,24 @@ public effect abstract class Database
 
     public abstract async Any? scalar(string sql, List<Any?> parameters = []);
 
+    /// `scalars` of a database that sends the statements at once, or null where each waits for the one before it.
+    internal virtual async List<Any?>? together(string sql, List<List<Any?>> rows) => null;
+
+    /// What `scalar` gives for the statement with each row of parameters, in their order.
+    internal async List<Any?> scalars(string sql, List<List<Any?>> rows)
+    {
+        const together = await this.together(sql, rows);
+        if (together != null) {
+            return together;
+        }
+        List<Any?> found = [];
+        for (const parameters of rows) {
+            found.add(await this.scalar(sql, parameters));
+        }
+
+        return found;
+    }
+
     public abstract async int execute(string sql, List<Any?> parameters = []);
 
     internal virtual async int upsert(string sql, List<Any?> parameters) => await this.execute(sql, parameters);
