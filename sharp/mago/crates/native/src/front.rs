@@ -215,8 +215,6 @@ const WEAK_MAP: &[u8] = b"weakmap";
 const SHARP_WEAK_MAP: &[u8] = b"sharp\\weakmap";
 const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
-/// The struct a `main` gives its exit code in.
-const EXIT_CODE: &[u8] = b"sharp\\system\\exitcode";
 /// The cases of `Sharp.Result`, which a `main` may give.
 const RESULT_CASES: [&[u8]; 2] = [b"sharp\\result\\ok", b"sharp\\result\\err"];
 const SYSTEM_CONSOLE: &str = "Sharp\\IO\\SystemConsole";
