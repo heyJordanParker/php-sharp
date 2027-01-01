@@ -312,8 +312,9 @@ pub(super) fn stay_alone(lists: &[Local], condition: &Expression, body: &[Statem
 
 /// How many elements a loop adds to a list, where code before it can tell.
 pub(super) struct Growth<'body> {
-    /// Each list, with how many elements a turn adds to it.
-    pub(super) lists: Vec<(Local, u64)>,
+    /// Each list, with how many elements a turn adds to it, and whether it adds no others: an `if` or a loop in the turn
+    /// may fill the room that stands for the turns to come.
+    pub(super) lists: Vec<(Local, u64, bool)>,
     /// The local that counts the turns, and what it stays below, or gets to where `through` is set.
     pub(super) index: Local,
     pub(super) end: &'body Expression,
@@ -382,6 +383,9 @@ pub(super) fn growth<'body>(
     if !whole || !kept(index) || !steady.into_iter().all(kept) || lists.is_empty() {
         return None;
     }
+
+    let appends = |list: Local| changed.iter().filter(|(found, _)| *found == list).count() as u64;
+    let lists = lists.into_iter().map(|(list, times)| (list, times, appends(list) == times)).collect();
 
     Some(Growth { lists, index, end, through: *operator == Binary::LessOrEqual })
 }

@@ -463,7 +463,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let most = integer.const_int(super::memory::LONGEST, false);
         let counts = self.builder.build_int_compare(IntPredicate::ULT, turns, most, "")?;
         let turns = self.builder.build_select(counts, turns, integer.const_zero(), "")?.into_int_value();
-        for (list, times) in &growth.lists {
+        for (list, times, only) in &growth.lists {
             let Some(Type::List(element)) = self.types.get(list.0).copied() else {
                 continue;
             };
@@ -500,7 +500,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             has_room.add_incoming(&[(&is_enough, from_new), (&is_ready, from_old), (&is_made, from_asked)]);
             let has_room = has_room.as_basic_value().into_int_value();
             self.builder.build_store(self.locals[list.0], own.as_basic_value())?;
-            if alone(list) {
+            if *only && alone(list) {
                 self.roomy.push((*list, has_room));
             }
         }
