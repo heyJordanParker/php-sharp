@@ -776,6 +776,14 @@ enum Instruction {
         file: u32,
         line: u32,
     },
+    /// Reads a variable of a text, which warns and is null where it is unset.
+    Variable {
+        to: Register,
+        from: Register,
+        name: u32,
+        file: u32,
+        line: u32,
+    },
     /// Reads a variable of a text, which is null where it is unset.
     Defined {
         to: Register,
@@ -2273,6 +2281,15 @@ fn turns<const WINDOW: usize>(
                     let (name, file) = (&written.texts[name as usize], &written.texts[file as usize]);
                     let found = std_class::property(held, name, &AtomicUsize::new(0), file, || i64::from(line));
                     value!(to) = called!(found);
+                }
+                Instruction::Variable { to, from, name, file, line } => {
+                    if is_unset(&value!(from)) {
+                        let (name, file) = (&written.texts[name as usize], &written.texts[file as usize]);
+                        value!(to) = Mixed::Null;
+                        called!(names::warn_undefined(name, file, i64::from(line)));
+                    } else {
+                        value!(to) = value!(from).clone();
+                    }
                 }
                 Instruction::Defined { to, from } => {
                     value!(to) = if is_unset(&value!(from)) { Mixed::Null } else { value!(from).clone() };

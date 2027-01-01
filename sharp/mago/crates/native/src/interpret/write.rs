@@ -335,7 +335,7 @@ fn writes(expression: &Expression) -> bool {
         | Expression::Bool(_)
         | Expression::Text(_)
         | Expression::Local(_)
-        | Expression::Runtime("sharp_defined", ..) => false,
+        | Expression::Runtime("sharp_defined" | "sharp_variable", ..) => false,
         Expression::Unary(_, value)
         | Expression::Boxed(_, value)
         | Expression::IntToFloat(value)
@@ -621,7 +621,8 @@ impl Writer<'_> {
             )
             | Expression::Named(..)
             | Expression::Runtime(
-                "sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_of" | "sharp_shared_get",
+                "sharp_unset" | "sharp_unwritten" | "sharp_defined" | "sharp_variable" | "sharp_shared_new"
+                | "sharp_shared_of" | "sharp_shared_get",
                 ..,
             )
             | Expression::Mutate(
@@ -1405,6 +1406,10 @@ impl Writer<'_> {
                 [Expression::Local(local)] => (*local, true),
                 _ => return Ok(None),
             },
+            Expression::Runtime("sharp_variable", _, read) => match read.as_slice() {
+                [Expression::Local(local), ..] => (*local, true),
+                _ => return Ok(None),
+            },
             Expression::Local(local) => (*local, false),
             _ => return Ok(None),
         };
@@ -1846,7 +1851,23 @@ impl Writer<'_> {
                 self.instructions.push(Instruction::SharedWrite { shared, from });
                 self.instructions.push(Instruction::Constant { to, word: 1 });
             }
-            Expression::Runtime("sharp_unset", ..) => self.instructions.push(Instruction::Unset { to }),
+            Expression::Runtime("sharp_unset" | "sharp_unwritten", ..) => {
+                self.instructions.push(Instruction::Unset { to });
+            }
+            Expression::Runtime("sharp_variable", _, passed)
+                if let [
+                    Expression::Local(local),
+                    Expression::Text(name),
+                    Expression::Text(file),
+                    Expression::Boxed(_, line),
+                ] = passed.as_slice()
+                    && let Expression::Int(line) = **line =>
+            {
+                let from = self.local(*local)?.at;
+                let (name, file) = (self.text(name), self.text(file));
+                let line = u32::try_from(line).map_err(|_| "A line past the last one")?;
+                self.instructions.push(Instruction::Variable { to, from, name, file, line });
+            }
             Expression::Runtime("sharp_defined", _, read) => {
                 let Some(Expression::Local(local)) = read.first() else {
                     return Err("A read of no variable".to_owned());

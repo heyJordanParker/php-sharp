@@ -873,10 +873,14 @@ struct Enclosing {
     named: bool,
     /// Whether the variable read next is the closure a call runs.
     calling: bool,
+    /// Whether the variable read next is one PHP reads with no warning where it is not set.
+    quiet: bool,
 }
 
 #[derive(Default)]
 struct Body {
+    /// The locals of a text's function that are read where they may not be set, which start unset.
+    starts_unset: Vec<mir::Local>,
     /// The parameters of a function that keeps them for a trace, and their names.
     framed: Option<(Vec<mir::Local>, Vec<Vec<u8>>, bool)>,
     /// What a function that asks for its arguments holds of them.
@@ -1251,7 +1255,7 @@ fn writes_argument(name: &[u8]) -> bool {
     written.contains(&name)
 }
 
-/// A variable of a text's script, which is null where it is not set.
+/// A variable of a text's script, which is null where it is not set, with no warning.
 fn defined(local: mir::Local) -> mir::Expression {
     mir::Expression::Runtime("sharp_defined", mir::Type::Mixed, vec![mir::Expression::Local(local)])
 }
@@ -5422,6 +5426,7 @@ impl<'program> Front<'program> {
                 if by_reference && !std::mem::take(&mut self.enclosing.calling) {
                     return self.refuse(expression, lambda::BY_REFERENCE_VALUE);
                 }
+                let quiet = std::mem::take(&mut self.enclosing.quiet);
                 let global = body.globals.contains(variable.name);
                 let set = self.dynamic() || body.set.contains(variable.name) || global;
                 if let Some(&holder) = body.shared.get(variable.name)
@@ -5434,20 +5439,33 @@ impl<'program> Front<'program> {
                 if self.is_unsettled(variable.name)
                     && let Some(&local) = body.names.get(variable.name)
                 {
-                    return Ok((self.unsettled_read(expression, variable.name, local), mir::Type::Mixed));
+                    // A read with no name gives null and no warning.
+                    let name = if quiet && self.script { &b""[..] } else { variable.name };
+                    return Ok((self.unsettled_read(expression, name, local), mir::Type::Mixed));
                 }
                 let found = body.names.get(variable.name).filter(|_| set);
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
-                    Some((local, _)) if self.interpreted() || global => Ok((defined(local), mir::Type::Mixed)),
+                    Some((local, _)) if self.interpreted() || global => {
+                        Ok((self.script_read(expression, variable.name, local, quiet), mir::Type::Mixed))
+                    }
+                    // A function of a text that runs code holds every variable it may be given, set or not.
+                    Some((local, mir::Type::Mixed))
+                        if self.script && !body.set.contains(variable.name) && (!quiet || self.interpreted()) =>
+                    {
+                        body.starts_unset.push(local);
+                        Ok((self.script_read(expression, variable.name, local, quiet), mir::Type::Mixed))
+                    }
                     Some((local, kind)) => Ok((mir::Expression::Local(local), kind)),
                     // The code that runs a text may hold the variable.
                     None if self.dynamic() => {
                         let local = self.store(body, expression, variable.name, (mir::Type::Mixed, None))?;
-                        if !self.interpreted() {
+                        // A function of a text is compiled apart from its script, which reads no local quietly.
+                        if !self.script || quiet && !self.interpreted() {
                             return Ok((mir::Expression::Local(local), mir::Type::Mixed));
                         }
                         body.set.remove(variable.name);
-                        Ok((defined(local), mir::Type::Mixed))
+                        body.starts_unset.push(local);
+                        Ok((self.script_read(expression, variable.name, local, quiet), mir::Type::Mixed))
                     }
                     None if !self.script => self.unsettle(expression, variable.name),
                     None => self.refuse(expression, "A variable that may not be set"),
@@ -6574,7 +6592,7 @@ impl<'program> Front<'program> {
             let read = if self.script { self.look(body, binary.lhs)? } else { self.quiet_read(body, binary.lhs)? };
             let left = match read {
                 Some(left) => left,
-                None => self.value_of(body, binary.lhs, mir::Type::Mixed)?,
+                None => self.quiet_value(body, binary.lhs, mir::Type::Mixed)?,
             };
             let right = self.value_of(body, binary.rhs, mir::Type::Mixed)?;
             // The left side runs once, and the right one only where it is null.

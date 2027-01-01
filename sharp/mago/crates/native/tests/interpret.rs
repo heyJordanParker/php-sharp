@@ -375,6 +375,55 @@ return 0;
     Ok(())
 }
 
+/// A text's read of a variable that is not set warns as PHP does, and `??`, `isset`, `empty` and `@` read it quietly.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_warns_of_a_variable_that_is_not_set() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        return (int) require $view;
+    }
+}
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(
+        &view,
+        r"<?php
+
+echo 'a', @$d, 'b;';
+set_error_handler(function (int $level, string $message, string $file, int $line) {
+    echo $message, '@', $line, ';';
+    return true;
+});
+echo $top;
+function inside() {
+    echo $within;
+}
+inside();
+echo $a ?? 1, isset($b) ? 'y' : 'n', empty($c) ? 'y' : 'n';
+$e ??= 2;
+echo $e, isset($f['x']) ? 'y' : 'n', $g['x'] ?? 3, ';';
+echo $h + 1, ';';
+return 0;
+",
+    )?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let said = "ab;Undefined variable $top@8;Undefined variable $within@10;1ny2n3;Undefined variable $h@16;1;0\n";
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
 #[test]
 fn an_eval_writes_arrays_and_returns_a_value() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"

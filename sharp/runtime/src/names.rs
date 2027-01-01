@@ -2998,10 +2998,19 @@ pub unsafe extern "C" fn sharp_variable(
     }
     // SAFETY: the caller's contract above.
     let line = crate::compiled::int(&crate::mixed::borrowed(unsafe { &*line }));
-    let message = format!("Undefined variable ${}", String::from_utf8_lossy(&name));
-    calling_at(&file, line, b"", b"", || warn(&message));
+    warn_undefined(&name, &file, line);
 
     Words::new(Mixed::Null)
+}
+
+/// PHP's warning for a read of a variable that holds nothing, at the file and line that read it. A read that gives no
+/// name has none.
+pub fn warn_undefined(name: &[u8], file: &[u8], line: i64) {
+    if name.is_empty() {
+        return;
+    }
+    let message = format!("Undefined variable ${}", String::from_utf8_lossy(name));
+    calling_at(file, line, b"", b"", || warn(&message));
 }
 
 #[unsafe(no_mangle)]

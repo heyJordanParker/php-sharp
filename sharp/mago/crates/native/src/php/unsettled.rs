@@ -75,6 +75,30 @@ impl Front<'_> {
         }
     }
 
+    /// The value of an expression that PHP reads with no warning where it is a variable that is not set, as `isset` and
+    /// `??` do.
+    pub(super) fn quiet_value(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        kind: Type,
+    ) -> Result<mir::Expression, Unsupported> {
+        self.enclosing.quiet = matches!(expression, Expression::Variable(Variable::Direct(_)));
+
+        self.value_of(body, expression, kind)
+    }
+
+    /// A read of a variable of a text's script, which warns where it is not set unless the read is quiet.
+    pub(super) fn script_read(
+        &mut self,
+        node: &impl HasSpan,
+        name: &[u8],
+        local: mir::Local,
+        quiet: bool,
+    ) -> mir::Expression {
+        if quiet { super::defined(local) } else { self.unsettled_read(node, name, local) }
+    }
+
     /// The read of the variable's local, which warns where nothing is written to it.
     pub(super) fn unsettled_read(&mut self, node: &impl HasSpan, name: &[u8], local: mir::Local) -> mir::Expression {
         let shown = name.strip_prefix(b"$").unwrap_or(name).to_vec();
