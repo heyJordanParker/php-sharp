@@ -949,11 +949,11 @@ impl Front<'_, '_> {
             if union_of(tables, template, name).is_none()
                 && let Some(scalar) = as_it_is(&kind)
             {
-                let is = mir::Expression::IsKind(scalar, Box::new(local(given)));
+                let is_own = mir::Expression::IsKind(scalar, Box::new(local(given)));
                 let own = mir::Expression::Unboxed(scalar, Box::new(local(given)));
                 let own = if kind.kind() == scalar { own } else { mir::Expression::Some(Box::new(own)) };
-                let takes = vec![mir::Statement::Set(held, own)];
-                then = vec![mir::Statement::If { condition: is, then: takes, otherwise: then }];
+                let keeps = vec![mir::Statement::Set(held, own)];
+                then = vec![mir::Statement::If { condition: is_own, then: keeps, otherwise: then }];
             }
             let default =
                 position.and_then(|position| template.reflected.as_ref()?.parameters.get(position)?.default.as_ref());

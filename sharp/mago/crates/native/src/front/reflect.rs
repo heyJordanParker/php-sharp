@@ -364,14 +364,13 @@ impl Tables {
     }
 }
 
+/// A text, and what it gives.
+type Arm = (Vec<u8>, mir::Expression);
+
 /// What the class named by the text in `held` gives, of `arms` by class value, or `none`. It halves the arms by how long
 /// their texts are, which takes a comparison of two numbers, and then those of one length by their texts.
-pub(super) fn by_text(
-    arms: Vec<(Vec<u8>, mir::Expression)>,
-    held: mir::Local,
-    none: &mir::Expression,
-) -> mir::Expression {
-    let mut lengths: BTreeMap<usize, Vec<(Vec<u8>, mir::Expression)>> = BTreeMap::new();
+pub(super) fn by_text(arms: Vec<Arm>, held: mir::Local, none: &mir::Expression) -> mir::Expression {
+    let mut lengths: BTreeMap<usize, Vec<Arm>> = BTreeMap::new();
     for arm in arms {
         lengths.entry(arm.0.len()).or_default().push(arm);
     }
@@ -382,11 +381,7 @@ pub(super) fn by_text(
     by_length(lengths.into_iter().collect(), held, none)
 }
 
-fn by_length(
-    mut lengths: Vec<(usize, Vec<(Vec<u8>, mir::Expression)>)>,
-    held: mir::Local,
-    none: &mir::Expression,
-) -> mir::Expression {
+fn by_length(mut lengths: Vec<(usize, Vec<Arm>)>, held: mir::Local, none: &mir::Expression) -> mir::Expression {
     if lengths.len() > 1 {
         let upper = lengths.split_off(lengths.len() / 2);
         let middle = upper.first().map_or(0, |(length, _)| i64::try_from(*length).unwrap_or(i64::MAX));
@@ -405,7 +400,7 @@ fn by_length(
 const FEW: usize = 8;
 
 /// The same of arms of one length, in the order of their texts.
-fn halved(mut arms: Vec<(Vec<u8>, mir::Expression)>, held: mir::Local, none: &mir::Expression) -> mir::Expression {
+fn halved(mut arms: Vec<Arm>, held: mir::Local, none: &mir::Expression) -> mir::Expression {
     let compared = |operator, text: &[u8]| {
         let named = Box::new(mir::Expression::Text(text.to_vec()));
 
