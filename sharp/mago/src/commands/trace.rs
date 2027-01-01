@@ -64,6 +64,10 @@ pub struct TraceCommand {
     /// The methods' names.
     #[arg(required = true, value_name = "SYMBOL")]
     pub symbols: Vec<String>,
+
+    /// Print only the code of this namespace and those under it, and name what runs in others by its signature.
+    #[arg(long, value_name = "NAMESPACE")]
+    pub within: Option<String>,
 }
 
 impl TraceCommand {
@@ -108,7 +112,13 @@ impl TraceCommand {
             if !tests.is_empty() {
                 println!("{} is tested by {tests}", declaration.name);
             }
-            trace.namespace = namespace_of(&server, declaration.what).unwrap_or_default();
+            trace.entry = class_of(declaration.what).and_then(|class| server.codebase().get_class_like(class));
+            trace.namespace = match &self.within {
+                Some(within) => within.clone(),
+                // A package's code is printed for the symbol alone, so it ends at that symbol's own namespace.
+                None if trace.package => namespace_of(&server, declaration.what).unwrap_or_default(),
+                None => String::new(),
+            };
             match declaration.what {
                 What::Callee(FunctionLikeIdentifier::Method(class, method)) => trace.reach(class, method),
                 What::Class(name) => trace.whole(name),
@@ -165,15 +175,19 @@ fn callers(server: &Server, declaration: &Declaration) -> (String, String) {
     (callers, Vec::from_iter(tests).join(", "))
 }
 
+/// The class that declares `what`, or that it is.
+fn class_of(what: What) -> Option<Word> {
+    match what {
+        What::Callee(FunctionLikeIdentifier::Method(class, _)) | What::Member { class, .. } | What::Class(class) => {
+            Some(class)
+        }
+        What::Callee(_) => None,
+    }
+}
+
 /// The namespace of the class that declares `what`.
 fn namespace_of(server: &Server, what: What) -> Option<String> {
-    let class = match what {
-        What::Callee(FunctionLikeIdentifier::Method(class, _)) | What::Member { class, .. } | What::Class(class) => {
-            class
-        }
-        What::Callee(_) => return None,
-    };
-    let name = dotted(server.codebase().get_class_like(class)?.original_name.as_bytes());
+    let name = dotted(server.codebase().get_class_like(class_of(what)?)?.original_name.as_bytes());
 
     Some(name.rsplit_once('.').map_or_else(String::new, |(namespace, _)| namespace.to_owned()))
 }
@@ -188,9 +202,11 @@ struct Piece {
 /// What a method runs, as it is found.
 struct Trace<'s> {
     server: &'s Server,
-    /// The namespace of the symbol followed now, whose code is printed. What it runs in others is named by its
-    /// signature.
+    /// The namespace whose code is printed for the symbol followed now, or an empty name for the whole project. What
+    /// it runs in others is named by its signature.
     namespace: String,
+    /// The class of that symbol, whose code is printed wherever it stands.
+    entry: Option<&'s ClassLikeMetadata>,
     /// Whether that symbol is a package's or the standard library's, whose code is printed for it alone.
     package: bool,
     /// The signatures of what they run in others, by class and place.
@@ -221,6 +237,7 @@ impl<'s> Trace<'s> {
         Self {
             server,
             namespace: String::new(),
+            entry: None,
             package: false,
             outside: BTreeMap::new(),
             classes: Vec::new(),
@@ -256,8 +273,11 @@ impl<'s> Trace<'s> {
         (metadata.span != owner.span).then_some(metadata)
     }
 
-    /// Whether `class` stands in the namespace, or under it.
+    /// Whether `class` stands in the namespace, or under it, or is the symbol's.
     fn inside(&self, class: &ClassLikeMetadata) -> bool {
+        if self.entry.is_some_and(|entry| entry.name == class.name) {
+            return true;
+        }
         let name = dotted(class.original_name.as_bytes());
 
         name.strip_prefix(self.namespace.as_str())

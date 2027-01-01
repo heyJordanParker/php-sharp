@@ -429,7 +429,7 @@ internal class Receipts
 }
 
 #[test]
-fn trace_names_what_runs_outside_the_methods_namespace_by_its_signature() {
+fn trace_within_a_namespace_names_what_runs_in_others_by_its_signature() {
     let project = shop();
     write(
         project.path(),
@@ -469,8 +469,8 @@ public class Refund
     );
     compile(project.path());
 
-    let near = stdout(&sharp(project.path(), &["trace", "Refund.pay"]));
-    let both = stdout(&sharp(project.path(), &["trace", "Refund.pay", "Mailer.send"]));
+    let near = stdout(&sharp(project.path(), &["trace", "--within", "App.Shop", "Refund.pay"]));
+    let both = stdout(&sharp(project.path(), &["trace", "--within", "App.Shop", "Refund.pay", "Mailer.send"]));
 
     assert!(
         near.ends_with(
@@ -484,6 +484,7 @@ App.Mail.Mailer app/Mail/Mailer.sharp
     );
     assert!(near.contains(" this.mailer.send(`a@b.c\n\n        and more`);\n}\n"), "{near}");
     assert!(!both.contains("=== Outside"), "{both}");
+    assert_eq!(both, stdout(&sharp(project.path(), &["trace", "Refund.pay", "Mailer.send"])));
     assert!(both.contains("10 private void deliver(string to) {}\n"), "{both}");
 }
 
@@ -849,7 +850,7 @@ public class Fees
     );
     compile(project.path());
 
-    let shown = stdout(&sharp(project.path(), &["trace", "Fees.take"]));
+    let shown = stdout(&sharp(project.path(), &["trace", "--within", "App.Mail", "Fees.take"]));
 
     assert!(
         shown.ends_with("App.Shop.Payments app/Shop/Payments.sharp\n void charge(int amount) -> StripePayments\n"),
