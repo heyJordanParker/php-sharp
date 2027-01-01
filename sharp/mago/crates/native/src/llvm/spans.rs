@@ -5,7 +5,7 @@
 //! those it works out between which two numbers each of them always lies. A list's length, what a remainder leaves and
 //! a loop's own number stay far from the ends of an `int`, and a sum of them needs no check.
 //!
-//! A number that only ever goes up or down by a few takes more steps to pass [`COUNTED`] than any program runs for.
+//! A number that goes up by one below another one stays an `int` too. One that nothing holds back keeps its check.
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -45,18 +45,13 @@ pub(super) struct Span {
 
 const LOWEST: i128 = i64::MIN as i128;
 const HIGHEST: i128 = i64::MAX as i128;
-/// How far from 0 a number that goes by a few at a time gets. At a step of 256 and a thousand million steps a second,
-/// it takes days to get there, and a year to pass the ends of an `int`.
-const COUNTED: i128 = 1 << 56;
-/// The most such a step goes by.
-const FEW: i128 = 256;
 /// More elements than any list, table or text has.
 const LENGTHS: i128 = 1 << 47;
 /// The highest index that a check ahead of a loop is worth asking for.
 const NEAR: i128 = 1 << 20;
 /// How often a bound moves by what it is given, before it goes on to the next of [`STOPS`].
 const MOVES: u8 = 3;
-const STOPS: [i128; 5] = [0, 1 << 31, LENGTHS, COUNTED, HIGHEST];
+const STOPS: [i128; 4] = [0, 1 << 31, LENGTHS, HIGHEST];
 /// How often it then goes on to the next number that the function compares with, first.
 const LIMITS: u8 = 6;
 
@@ -96,10 +91,6 @@ impl Span {
     /// The farthest from 0 it goes.
     fn reach(self) -> i128 {
         self.low.abs().max(self.high.abs())
-    }
-
-    fn is_few(self) -> bool {
-        self.reach() <= FEW
     }
 }
 
@@ -1219,7 +1210,7 @@ fn between(operator: Binary, first: Span, second: Span) -> Span {
         high: ends.into_iter().max().unwrap_or(HIGHEST),
     };
     match operator {
-        Binary::Add => counted(first, second),
+        Binary::Add => Span { low: first.low + second.low, high: first.high + second.high },
         Binary::Subtract => between(Binary::Add, first, second.turned()),
         Binary::Multiply => {
             of([first.low * second.low, first.low * second.high, first.high * second.low, first.high * second.high])
@@ -1254,22 +1245,5 @@ fn between(operator: Binary, first: Span, second: Span) -> Span {
         }
         Binary::Compare => Span { low: -1, high: 1 },
         _ => WHOLE,
-    }
-}
-
-/// The sum of a number that counts and a few, which stays where such a number stays.
-fn counted(first: Span, second: Span) -> Span {
-    let sum = Span { low: first.low + second.low, high: first.high + second.high };
-    let counts = if second.is_few() {
-        first
-    } else if first.is_few() {
-        second
-    } else {
-        return sum;
-    };
-
-    Span {
-        low: if counts.low >= -COUNTED { sum.low.max(-COUNTED) } else { sum.low },
-        high: if counts.high <= COUNTED { sum.high.min(COUNTED) } else { sum.high },
     }
 }
