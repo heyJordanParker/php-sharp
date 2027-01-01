@@ -47,6 +47,7 @@ mod events;
 mod form;
 mod held;
 mod shadow;
+mod shapes;
 mod html;
 /// Loading of `<iframe>` elements into sub-documents.
 mod iframe;

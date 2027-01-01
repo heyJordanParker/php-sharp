@@ -3221,23 +3221,8 @@ impl BaseDocument {
                 return node.children.iter().filter_map(|&c| self.get_node(c).filter(|c| c.is_element()).and_then(|_| self.get_client_bounding_rect(c))).reduce(BoundingRect::union);
             }
         }
-        // a shape of an SVG lies where its own numbers put it
-        if let Some(e) = node.element_data().filter(|e| &*e.name.local == "circle" || &*e.name.local == "rect") {
-            let num = |k: &str| e.attrs().iter().find(|a| &*a.name.local == k).and_then(|a| a.value.parse::<f64>().ok()).unwrap_or(0.0);
-            let mut up = node.parent;
-            while let Some(id) = up {
-                let n = self.get_node(id)?;
-                if let Some(svg) = n.element_data().filter(|s| &*s.name.local == "svg") {
-                    let o = self.get_client_bounding_rect(id)?;
-                    let v: Vec<f64> = svg.attrs().iter().find(|a| &*a.name.local == "viewBox").map(|a| a.value.split_whitespace().filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
-                    let (vx, vy, vw, vh) = if v.len() == 4 { (v[0], v[1], v[2], v[3]) } else { (0.0, 0.0, o.width, o.height) };
-                    if o.width <= 0.0 || o.height <= 0.0 { return Some(BoundingRect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }); }
-                    let k = (o.width / vw).min(o.height / vh);
-                    let (x, y, w, h) = if &*e.name.local == "circle" { let r = num("r"); (num("cx") - r, num("cy") - r, 2.0 * r, 2.0 * r) } else { (num("x"), num("y"), num("width"), num("height")) };
-                    return Some(BoundingRect { x: o.x + (o.width - vw * k) / 2.0 + (x - vx) * k, y: o.y + (o.height - vh * k) / 2.0 + (y - vy) * k, width: w * k, height: h * k });
-                }
-                up = n.parent;
-            }
+        if let Some(rect) = self.shape_in_window(node) {
+            return Some(rect);
         }
         let (pos, layout) = self.physical_unrounded_geometry(node_id);
         let size = layout.size;
@@ -3254,28 +3239,36 @@ impl BaseDocument {
 
     /// Where a rect of `node_id` lies once the transforms of it and of everything around it are applied.
     pub fn transformed(&self, node_id: NodeId, rect: BoundingRect) -> BoundingRect {
-        let mut moved = kurbo::Rect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
-        let (mut up, mut is_moved) = (Some(node_id), false);
+        let Some(moves) = self.transform_to_window(node_id) else { return rect };
+        let moved = moves.transform_rect_bbox(kurbo::Rect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height));
+        BoundingRect { x: moved.x0, y: moved.y0, width: moved.width(), height: moved.height() }
+    }
+
+    /// Where the transforms of a node and of what it stands in take a point of the window, when there are any.
+    pub(crate) fn transform_to_window(&self, node_id: NodeId) -> Option<kurbo::Affine> {
+        let mut all = None;
+        let mut up = Some(node_id);
         while let Some(node) = up.and_then(|id| self.get_node(id)) {
             if let Some(transform) = node.transform().as_deref() {
                 let scale = self.viewport.scale_f64();
-                let (pos, _) = self.physical_unrounded_geometry(node.id);
-                let scroll = self.client_scroll_offset(node);
-                let (x, y) = (pos.x as f64 - scroll.x, pos.y as f64 - scroll.y);
+                let (x, y) = self.window_position(node);
                 let around = kurbo::Affine::translate((x, y))
                     * kurbo::Affine::scale(1.0 / scale)
                     * *transform
                     * kurbo::Affine::scale(scale)
                     * kurbo::Affine::translate((-x, -y));
-                moved = around.transform_rect_bbox(moved);
-                is_moved = true;
+                all = Some(around * all.unwrap_or(kurbo::Affine::IDENTITY));
             }
             up = node.parent;
         }
-        if !is_moved {
-            return rect;
-        }
-        BoundingRect { x: moved.x0, y: moved.y0, width: moved.width(), height: moved.height() }
+        all
+    }
+
+    /// Where a node's box starts in the window, as if nothing were transformed.
+    pub(crate) fn window_position(&self, node: &Node) -> (f64, f64) {
+        let (pos, _) = self.physical_unrounded_geometry(node.id);
+        let scroll = self.client_scroll_offset(node);
+        (pos.x as f64 - scroll.x, pos.y as f64 - scroll.y)
     }
 
     /// CSSOM View's `offsetLeft`/`offsetTop`/`offsetWidth`/`offsetHeight` as a single rect:

@@ -3,7 +3,7 @@
 
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::node::NodeFlags;
-use blitz_dom::{BaseDocument, LocalName, Namespace, Node, NodeData, NodeId, QualName, ScrollBehavior};
+use blitz_dom::{BaseDocument, BoundingRect, LocalName, Namespace, Node, NodeData, NodeId, QualName, ScrollBehavior};
 use blitz_traits::events::DomEventData;
 use markup5ever::{local_name, ns};
 use sha1::Digest;
@@ -43,7 +43,7 @@ natives! {
     "fragment" => fragment, "content" => content, "clone" => clone, "insert" => insert, "remove" => remove, "html" => html,
     "setHtml" => set_html, "setDocument" => set_document, "query" => query, "matches" => matches, "closest" => closest,
     "byId" => by_id, "root" => root, "handlers" => handlers, "innerText" => inner, "box" => one_box, "boxes" => boxes,
-    "contentBox" => content_box, "size" => size, "offsetParent" => offset_parent, "scroll" => scroll, "scrollBy" => scroll_by,
+    "contentBox" => content_box, "shape" => shape, "shapeMatrix" => shape_matrix, "shapeLength" => shape_length, "size" => size, "offsetParent" => offset_parent, "scroll" => scroll, "scrollBy" => scroll_by,
     "scrollIntoView" => scroll_into_view, "scrolled" => scrolled, "hit" => hit, "visible" => visible, "shown" => shown,
     "focusable" => focusable, "focus" => focus, "hover" => hover, "active" => active, "target" => target, "top" => top,
     "state" => state, "setValue" => set_value, "setChecked" => set_checked, "image" => image, "loading" => loading,
@@ -741,8 +741,10 @@ fn content_box(scope: Scope, args: Args, mut give: Give) {
     page().fresh();
     let id = node(scope, &args, 0);
     let document = document();
-    let Some(rect) = document.get_client_bounding_rect(id).filter(|_| has_box(id)) else {
-        return give_numbers(scope, &mut give, &[0.0; 8]);
+    // A box is as large as it was laid out, however it is turned. An element in a line has none.
+    let has_own = has_box(id) && !document.get_node(id).is_some_and(Node::is_non_atomic_inline);
+    let Some(rect) = document.shape_box(id).map(shape_numbers).or_else(|| document.offset_rect(id).filter(|_| has_own)) else {
+        return give_numbers(scope, &mut give, &[0.0; 6]);
     };
     let layout = document.get_node(id).expect("a numbered node is in the tree").unrounded_layout();
     let (border, padding) = (layout.border, layout.padding);
@@ -750,7 +752,35 @@ fn content_box(scope: Scope, args: Args, mut give: Give) {
     let width = rect.width - sides(border.left, border.right) - sides(padding.left, padding.right);
     let height = rect.height - sides(border.top, border.bottom) - sides(padding.top, padding.bottom);
     let (left, top) = (f64::from(padding.left), f64::from(padding.top));
-    give_numbers(scope, &mut give, &[rect.x, rect.y, rect.width, rect.height, width.max(0.0), height.max(0.0), left, top]);
+    give_numbers(scope, &mut give, &[rect.width, rect.height, width.max(0.0), height.max(0.0), left, top]);
+}
+
+fn shape_numbers(rect: kurbo::Rect) -> BoundingRect {
+    BoundingRect { x: rect.x0, y: rect.y0, width: rect.width(), height: rect.height() }
+}
+
+/// What an SVG's element covers in its own units.
+fn shape(scope: Scope, args: Args, mut give: Give) {
+    let id = node(scope, &args, 0);
+    let rect = document().shape_box(id).map_or(BoundingRect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }, shape_numbers);
+    give_numbers(scope, &mut give, &[rect.x, rect.y, rect.width, rect.height]);
+}
+
+/// The matrix that takes an SVG element's units to its SVG, and where that one starts in the window.
+fn shape_matrix(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    let id = node(scope, &args, 0);
+    if let Some((from, matrix)) = document().shape_matrix(id) {
+        let [a, b, c, d, e, f] = matrix.as_coeffs();
+        give_numbers(scope, &mut give, &[a, b, c, d, e, f, from.x, from.y]);
+    }
+}
+
+/// The length of a shape's outline, and the point so far along it.
+fn shape_length(scope: Scope, args: Args, mut give: Give) {
+    let id = node(scope, &args, 0);
+    let (length, point) = document().shape_length(id, number(scope, &args, 1)).unwrap_or_default();
+    give_numbers(scope, &mut give, &[length, point.x, point.y]);
 }
 
 fn window(document: &BaseDocument) -> (f32, f32) {

@@ -1,6 +1,7 @@
 //! What PHP#'s browser engine holds of a document beside Blitz: states that its own scripts and input set, with no event
 //! of Blitz's.
 
+use stylo_taffy::CopyStyleGetters;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
@@ -14,7 +15,7 @@ use style::animation::{AnimationState, KeyframesIterationState};
 use selectors::matching::ElementSelectorFlags;
 use style_dom::ElementState;
 
-use crate::{BaseDocument, Document};
+use crate::{NodeData, BaseDocument, Document};
 use crate::layout::{LayoutPassState, controls, resolve_calc_value};
 use crate::node::{Node, NodeFlags, TextBrush};
 
@@ -581,5 +582,58 @@ impl LayoutPassState<'_> {
         let around = style.padding().resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
             + style.border().resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
         Some(around.horizontal_components().sum())
+    }
+}
+
+// ---- Elements in a line that hold nothing
+
+/// Where in its line an element stands that has no text and no box: after what comes before it, and on which baseline.
+pub(crate) fn place_of_empty(node: &Node, root: &Node, layout: &crate::text::parley::TextLayout) -> Option<(f32, f32)> {
+    let scale = layout.layout.scale();
+    let is_break = node.data.is_element_with_tag_name(&local_name!("br"));
+    let index = before(node, root.id).and_then(|one| layout.offset_map.layout_range(one.as_u64())).map_or(0, |range| range.end);
+    // A break ends its line, and everything else goes on where the next text does.
+    let side = if is_break { parley::Affinity::Upstream } else { parley::Affinity::Downstream };
+    let at = parley::Cursor::from_byte_index(&layout.layout, index, side).geometry(&layout.layout, 0.0);
+    let middle = f64::midpoint(at.y0, at.y1) as f32;
+    let line = layout.layout.lines().find(|line| line.metrics().block_max_coord > middle)?;
+    (!layout.text.is_empty()).then(|| (at.x0 as f32 / scale, line.metrics().baseline / scale))
+}
+
+/// The last text or box of the same lines before a node.
+fn before(node: &Node, root: NodeId) -> Option<NodeId> {
+    let mut at = node;
+    while at.id != root {
+        let up = at.with(at.parent?);
+        let place = up.children.iter().position(|id| *id == at.id)?;
+        if let Some(found) = up.children[..place].iter().rev().find_map(|id| last_of(up.with(*id))) {
+            return Some(found);
+        }
+        at = up;
+    }
+    None
+}
+
+fn last_of(node: &Node) -> Option<NodeId> {
+    if matches!(node.data, NodeData::Text(_)) {
+        return Some(node.id);
+    }
+    if !node.is_element() {
+        return None;
+    }
+    if !node.is_non_atomic_inline() {
+        return node.primary_styles().is_some_and(|styles| !styles.clone_display().is_none()).then_some(node.id);
+    }
+    node.children.iter().rev().find_map(|id| last_of(node.with(*id)))
+}
+
+/// Where a line that holds nothing starts, by how its text is aligned.
+pub(crate) fn start_of_line(root: &Node) -> f32 {
+    use style::values::computed::TextAlign;
+    let width = root.unrounded_layout().content_box_size().width;
+    match root.primary_styles().map(|styles| styles.clone_text_align()) {
+        Some(TextAlign::Center | TextAlign::MozCenter) => width / 2.0,
+        Some(TextAlign::Right | TextAlign::End | TextAlign::MozRight) => width,
+        _ => 0.0,
     }
 }

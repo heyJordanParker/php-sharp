@@ -447,109 +447,24 @@ impl Device {
             AbsoluteColor::srgb_legacy(r, g, b, 1f32)
         }
 
-        // Refer to spec
-        // <https://www.w3.org/TR/css-color-4/#css-system-colors>
-        if self.is_dark_color_scheme(color_scheme_flags) {
-            match system_color {
-                SystemColor::Accentcolor => srgb(10, 132, 255),
-                SystemColor::Accentcolortext => srgb(255, 255, 255),
-                SystemColor::Activetext => srgb(255, 0, 0),
-                SystemColor::Linktext => srgb(158, 158, 255),
-                SystemColor::Visitedtext => srgb(208, 173, 240),
-                SystemColor::Buttonborder
-                // Deprecated system colors (CSS Color 4) mapped to Buttonborder.
-                | SystemColor::Activeborder
-                | SystemColor::Inactiveborder
-                | SystemColor::Threeddarkshadow
-                | SystemColor::Threedshadow
-                | SystemColor::Windowframe => srgb(255, 255, 255),
-                SystemColor::Buttonface
-                // Deprecated system colors (CSS Color 4) mapped to Buttonface.
-                | SystemColor::Buttonhighlight
-                | SystemColor::Buttonshadow
-                | SystemColor::Threedface
-                | SystemColor::Threedhighlight
-                | SystemColor::Threedlightshadow => srgb(107, 107, 107),
-                SystemColor::Buttontext => srgb(245, 245, 245),
-                SystemColor::Canvas
-                // Deprecated system colors (CSS Color 4) mapped to Canvas.
-                | SystemColor::Activecaption
-                | SystemColor::Appworkspace
-                | SystemColor::Background
-                | SystemColor::Inactivecaption
-                | SystemColor::Infobackground
-                | SystemColor::Menu
-                | SystemColor::Scrollbar
-                | SystemColor::Window => srgb(30, 30, 30),
-                SystemColor::Canvastext
-                // Deprecated system colors (CSS Color 4) mapped to Canvastext.
-                | SystemColor::Captiontext
-                | SystemColor::Infotext
-                | SystemColor::Menutext
-                | SystemColor::Windowtext => srgb(232, 232, 232),
-                SystemColor::Field => srgb(45, 45, 45),
-                SystemColor::Fieldtext => srgb(240, 240, 240),
-                SystemColor::Graytext
-                // Deprecated system colors (CSS Color 4) mapped to Graytext.
-                | SystemColor::Inactivecaptiontext => srgb(155, 155, 155),
-                SystemColor::Highlight => srgb(38, 79, 120),
-                SystemColor::Highlighttext => srgb(255, 255, 255),
-                SystemColor::Mark => srgb(102, 92, 0),
-                SystemColor::Marktext => srgb(255, 255, 255),
-                SystemColor::Selecteditem => srgb(153, 200, 255),
-                SystemColor::Selecteditemtext => srgb(59, 59, 59),
-            }
-        } else {
-            match system_color {
-                SystemColor::Accentcolor => srgb(0, 102, 204),
-                SystemColor::Accentcolortext => srgb(255, 255, 255),
-                SystemColor::Activetext => srgb(238, 0, 0),
-                SystemColor::Linktext => srgb(0, 0, 238),
-                SystemColor::Visitedtext => srgb(85, 26, 139),
-                SystemColor::Buttonborder
-                // Deprecated system colors (CSS Color 4) mapped to Buttonborder.
-                | SystemColor::Activeborder
-                | SystemColor::Inactiveborder
-                | SystemColor::Threeddarkshadow
-                | SystemColor::Threedshadow
-                | SystemColor::Windowframe => srgb(169, 169, 169),
-                SystemColor::Buttonface
-                // Deprecated system colors (CSS Color 4) mapped to Buttonface.
-                | SystemColor::Buttonhighlight
-                | SystemColor::Buttonshadow
-                | SystemColor::Threedface
-                | SystemColor::Threedhighlight
-                | SystemColor::Threedlightshadow => srgb(220, 220, 220),
-                SystemColor::Buttontext => srgb(0, 0, 0),
-                SystemColor::Canvas
-                // Deprecated system colors (CSS Color 4) mapped to Canvas.
-                | SystemColor::Activecaption
-                | SystemColor::Appworkspace
-                | SystemColor::Background
-                | SystemColor::Inactivecaption
-                | SystemColor::Infobackground
-                | SystemColor::Menu
-                | SystemColor::Scrollbar
-                | SystemColor::Window => srgb(255, 255, 255),
-                SystemColor::Canvastext
-                // Deprecated system colors (CSS Color 4) mapped to Canvastext.
-                | SystemColor::Captiontext
-                | SystemColor::Infotext
-                | SystemColor::Menutext
-                | SystemColor::Windowtext => srgb(0, 0, 0),
-                SystemColor::Field => srgb(255, 255, 255),
-                SystemColor::Fieldtext => srgb(0, 0, 0),
-                SystemColor::Graytext
-                // Deprecated system colors (CSS Color 4) mapped to Graytext.
-                | SystemColor::Inactivecaptiontext => srgb(109, 109, 109),
-                SystemColor::Highlight => srgb(0, 65, 198),
-                SystemColor::Highlighttext => srgb(0, 0, 0),
-                SystemColor::Mark => srgb(255, 235, 59),
-                SystemColor::Marktext => srgb(0, 0, 0),
-                SystemColor::Selecteditem => srgb(0, 102, 204),
-                SystemColor::Selecteditemtext => srgb(255, 255, 255),
-            }
-        }
+        // What Chrome says for each, in a light and a dark page.
+        let (light, dark) = match system_color {
+            SystemColor::Accentcolor => (srgb(0, 117, 255), srgb(0, 117, 255)),
+            SystemColor::Accentcolortext | SystemColor::Highlighttext => (srgb(255, 255, 255), srgb(255, 255, 255)),
+            SystemColor::Activetext => (srgb(255, 0, 0), srgb(255, 0, 0)),
+            SystemColor::Buttonborder | SystemColor::Buttontext | SystemColor::Canvastext | SystemColor::Fieldtext | SystemColor::Activeborder | SystemColor::Captiontext | SystemColor::Inactiveborder | SystemColor::Infotext | SystemColor::Menutext | SystemColor::Threeddarkshadow | SystemColor::Threedhighlight | SystemColor::Threedlightshadow | SystemColor::Threedshadow | SystemColor::Windowframe | SystemColor::Windowtext => (srgb(0, 0, 0), srgb(255, 255, 255)),
+            SystemColor::Buttonface | SystemColor::Buttonhighlight | SystemColor::Buttonshadow | SystemColor::Threedface => (srgb(239, 239, 239), srgb(107, 107, 107)),
+            SystemColor::Canvas | SystemColor::Activecaption | SystemColor::Appworkspace | SystemColor::Background | SystemColor::Inactivecaption | SystemColor::Infobackground | SystemColor::Menu | SystemColor::Scrollbar | SystemColor::Window => (srgb(255, 255, 255), srgb(18, 18, 18)),
+            SystemColor::Field | SystemColor::Selecteditemtext => (srgb(255, 255, 255), srgb(59, 59, 59)),
+            SystemColor::Graytext | SystemColor::Inactivecaptiontext => (srgb(128, 128, 128), srgb(128, 128, 128)),
+            SystemColor::Highlight => (AbsoluteColor::srgb_legacy(0, 65, 198, 0.8), AbsoluteColor::srgb_legacy(0, 65, 198, 0.8)),
+            SystemColor::Linktext => (srgb(0, 0, 238), srgb(158, 158, 255)),
+            SystemColor::Mark => (srgb(255, 255, 0), srgb(255, 255, 0)),
+            SystemColor::Marktext => (srgb(0, 0, 0), srgb(0, 0, 0)),
+            SystemColor::Selecteditem => (srgb(25, 103, 210), srgb(153, 200, 255)),
+            SystemColor::Visitedtext => (srgb(85, 26, 139), srgb(208, 173, 240)),
+        };
+        if self.is_dark_color_scheme(color_scheme_flags) { dark } else { light }
     }
 
     /// Returns the current effective text zoom.

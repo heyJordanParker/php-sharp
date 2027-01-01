@@ -165,7 +165,9 @@ impl LayoutPassState<'_> {
                 let options = options(&self.nodes, id);
                 let texts: Vec<String> = options.iter().map(|option| option_text(&self.nodes, *option)).collect();
                 let widest = texts.iter().fold(0.0_f32, |widest, text| widest.max(self.width_of(id, size, text)));
-                if rows > 1.0 {
+                if rows <= 1.0 && !is_native {
+                    Size { width: widest.ceil(), height: line }
+                } else if rows > 1.0 {
                     let bar = if texts.len() as f32 > rows { 15.0 } else { 0.0 };
                     Size { width: widest + 4.0 + bar, height: rows * (size * 1.2 + 1.0) }
                 } else {

@@ -41,7 +41,8 @@ const WORTH_KEEPING: usize = 1024;
 
 /// Starts V8 and gives the page's side of the browser, made now when `made` holds none.
 pub fn start_engine(made: Option<Vec<u8>>) -> &'static [u8] {
-    v8::V8::set_flags_from_string("--single-threaded-gc --no-flush-bytecode --max-lazy --wasm-lazy-compilation --no-wasm-tier-up --stack-size=3900");
+    // Most of a page's functions run a few times, which compiling them a second time costs more than it gives.
+    v8::V8::set_flags_from_string("--invocation-count-for-maglev=4000 --single-threaded-gc --no-flush-bytecode --max-lazy --wasm-lazy-compilation --no-wasm-tier-up --stack-size=3900");
     let platform = v8::new_unprotected_default_platform(1, false).make_shared();
     v8::V8::initialize_platform(platform);
     v8::V8::initialize();

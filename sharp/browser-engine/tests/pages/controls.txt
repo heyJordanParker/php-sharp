@@ -1,0 +1,218 @@
+ AccentColor rgb(0, 117, 255)
+ AccentColorText rgb(255, 255, 255)
+ ActiveText rgb(255, 0, 0)
+ ButtonBorder rgb(0, 0, 0)
+ ButtonFace rgb(239, 239, 239)
+ ButtonText rgb(0, 0, 0)
+ Canvas rgb(255, 255, 255)
+ CanvasText rgb(0, 0, 0)
+ Field rgb(255, 255, 255)
+ FieldText rgb(0, 0, 0)
+ GrayText rgb(128, 128, 128)
+ Highlight rgba(0, 65, 198, 0.8)
+ HighlightText rgb(255, 255, 255)
+ LinkText rgb(0, 0, 238)
+ Mark rgb(255, 255, 0)
+ MarkText rgb(0, 0, 0)
+ SelectedItem rgb(25, 103, 210)
+ SelectedItemText rgb(255, 255, 255)
+ VisitedText rgb(85, 26, 139)
+ ActiveBorder rgb(0, 0, 0)
+ ActiveCaption rgb(255, 255, 255)
+ AppWorkspace rgb(255, 255, 255)
+ Background rgb(255, 255, 255)
+ ButtonHighlight rgb(239, 239, 239)
+ ButtonShadow rgb(239, 239, 239)
+ CaptionText rgb(0, 0, 0)
+ InactiveBorder rgb(0, 0, 0)
+ InactiveCaption rgb(255, 255, 255)
+ InactiveCaptionText rgb(128, 128, 128)
+ InfoBackground rgb(255, 255, 255)
+ InfoText rgb(0, 0, 0)
+ Menu rgb(255, 255, 255)
+ MenuText rgb(0, 0, 0)
+ Scrollbar rgb(255, 255, 255)
+ ThreeDDarkShadow rgb(0, 0, 0)
+ ThreeDFace rgb(239, 239, 239)
+ ThreeDHighlight rgb(0, 0, 0)
+ ThreeDLightShadow rgb(0, 0, 0)
+ ThreeDShadow rgb(0, 0, 0)
+ Window rgb(255, 255, 255)
+ WindowFrame rgb(0, 0, 0)
+ WindowText rgb(0, 0, 0)
+dark AccentColor rgb(0, 117, 255)
+dark AccentColorText rgb(255, 255, 255)
+dark ActiveText rgb(255, 0, 0)
+dark ButtonBorder rgb(255, 255, 255)
+dark ButtonFace rgb(107, 107, 107)
+dark ButtonText rgb(255, 255, 255)
+dark Canvas rgb(18, 18, 18)
+dark CanvasText rgb(255, 255, 255)
+dark Field rgb(59, 59, 59)
+dark FieldText rgb(255, 255, 255)
+dark GrayText rgb(128, 128, 128)
+dark Highlight rgba(0, 65, 198, 0.8)
+dark HighlightText rgb(255, 255, 255)
+dark LinkText rgb(158, 158, 255)
+dark Mark rgb(255, 255, 0)
+dark MarkText rgb(0, 0, 0)
+dark SelectedItem rgb(153, 200, 255)
+dark SelectedItemText rgb(59, 59, 59)
+dark VisitedText rgb(208, 173, 240)
+dark ActiveBorder rgb(255, 255, 255)
+dark ActiveCaption rgb(18, 18, 18)
+dark AppWorkspace rgb(18, 18, 18)
+dark Background rgb(18, 18, 18)
+dark ButtonHighlight rgb(107, 107, 107)
+dark ButtonShadow rgb(107, 107, 107)
+dark CaptionText rgb(255, 255, 255)
+dark InactiveBorder rgb(255, 255, 255)
+dark InactiveCaption rgb(18, 18, 18)
+dark InactiveCaptionText rgb(128, 128, 128)
+dark InfoBackground rgb(18, 18, 18)
+dark InfoText rgb(255, 255, 255)
+dark Menu rgb(18, 18, 18)
+dark MenuText rgb(255, 255, 255)
+dark Scrollbar rgb(18, 18, 18)
+dark ThreeDDarkShadow rgb(255, 255, 255)
+dark ThreeDFace rgb(107, 107, 107)
+dark ThreeDHighlight rgb(255, 255, 255)
+dark ThreeDLightShadow rgb(255, 255, 255)
+dark ThreeDShadow rgb(255, 255, 255)
+dark Window rgb(18, 18, 18)
+dark WindowFrame rgb(255, 255, 255)
+dark WindowText rgb(255, 255, 255)
+  <button>b</button> rgb(0, 0, 0) rgb(239, 239, 239) rgb(0, 0, 0) 2px outset default
+  <select><option>a</select> rgb(0, 0, 0) rgb(239, 239, 239) rgb(118, 118, 118) 1px solid default
+  <select size=3><option>a</select> rgb(0, 0, 0) rgb(255, 255, 255) rgb(118, 118, 118) 1px solid default
+  <textarea></textarea> rgb(0, 0, 0) rgb(255, 255, 255) rgb(118, 118, 118) 1px solid text
+  <input type=text> rgb(0, 0, 0) rgb(255, 255, 255) rgb(118, 118, 118) 2px inset text
+  <input type=submit> rgb(0, 0, 0) rgb(239, 239, 239) rgb(0, 0, 0) 2px outset default
+  <input type=button> rgb(0, 0, 0) rgb(239, 239, 239) rgb(0, 0, 0) 2px outset default
+  <input type=checkbox> rgb(0, 0, 0) rgba(0, 0, 0, 0) rgb(0, 0, 0) 0px none default
+  <input type=radio> rgb(0, 0, 0) rgba(0, 0, 0, 0) rgb(0, 0, 0) 0px none default
+  <input type=range> rgb(157, 150, 142) rgb(255, 255, 255) rgb(157, 150, 142) 0px none default
+  <input type=color> rgb(0, 0, 0) rgb(239, 239, 239) rgb(0, 0, 0) 1px solid default
+  <input type=file> rgb(0, 0, 0) rgba(0, 0, 0, 0) rgb(0, 0, 0) 0px none default
+  <input type=date> rgb(0, 0, 0) rgb(255, 255, 255) rgb(118, 118, 118) 2px inset default
+  <input type=search> rgb(0, 0, 0) rgb(255, 255, 255) rgb(118, 118, 118) 2px inset text
+  disabled <button>b</button> rgba(16, 16, 16, 0.3) rgba(239, 239, 239, 0.3) rgba(118, 118, 118, 0.3) 2px outset default
+  disabled <select><option>a</select> rgb(128, 128, 128) rgb(239, 239, 239) rgba(118, 118, 118, 0.3) 1px solid default
+  disabled <select size=3><option>a</select> rgb(128, 128, 128) rgb(255, 255, 255) rgba(118, 118, 118, 0.3) 1px solid default
+  disabled <textarea></textarea> rgb(84, 84, 84) rgba(239, 239, 239, 0.3) rgba(118, 118, 118, 0.3) 1px solid default
+  disabled <input type=text> rgb(84, 84, 84) rgba(239, 239, 239, 0.3) rgba(118, 118, 118, 0.3) 2px inset default
+  disabled <input type=submit> rgba(16, 16, 16, 0.3) rgba(239, 239, 239, 0.3) rgba(118, 118, 118, 0.3) 2px outset default
+  disabled <input type=button> rgba(16, 16, 16, 0.3) rgba(239, 239, 239, 0.3) rgba(118, 118, 118, 0.3) 2px outset default
+  disabled <input type=checkbox> rgb(84, 84, 84) rgba(0, 0, 0, 0) rgb(84, 84, 84) 0px none default
+  disabled <input type=radio> rgb(84, 84, 84) rgba(0, 0, 0, 0) rgb(84, 84, 84) 0px none default
+  disabled <input type=range> rgb(197, 197, 197) rgba(0, 0, 0, 0) rgba(118, 118, 118, 0.3) 0px none default
+  disabled <input type=color> rgba(16, 16, 16, 0.3) rgba(239, 239, 239, 0.3) rgba(118, 118, 118, 0.3) 1px solid default
+  disabled <input type=file> rgb(84, 84, 84) rgba(0, 0, 0, 0) rgba(118, 118, 118, 0.3) 0px none default
+  disabled <input type=date> rgb(84, 84, 84) rgba(239, 239, 239, 0.3) rgba(118, 118, 118, 0.3) 2px inset default
+  disabled <input type=search> rgb(84, 84, 84) rgba(239, 239, 239, 0.3) rgba(118, 118, 118, 0.3) 2px inset default
+  readonly <button>b</button> rgb(0, 0, 0) rgb(239, 239, 239) rgb(0, 0, 0) 2px outset default
+  readonly <select><option>a</select> rgb(0, 0, 0) rgb(239, 239, 239) rgb(118, 118, 118) 1px solid default
+  readonly <select size=3><option>a</select> rgb(0, 0, 0) rgb(255, 255, 255) rgb(118, 118, 118) 1px solid default
+  readonly <textarea></textarea> rgb(0, 0, 0) rgb(255, 255, 255) rgb(118, 118, 118) 1px solid text
+  readonly <input type=text> rgb(0, 0, 0) rgb(255, 255, 255) rgb(118, 118, 118) 2px inset text
+  readonly <input type=submit> rgb(0, 0, 0) rgb(239, 239, 239) rgb(0, 0, 0) 2px outset default
+  readonly <input type=button> rgb(0, 0, 0) rgb(239, 239, 239) rgb(0, 0, 0) 2px outset default
+  readonly <input type=checkbox> rgb(0, 0, 0) rgba(0, 0, 0, 0) rgb(0, 0, 0) 0px none default
+  readonly <input type=radio> rgb(0, 0, 0) rgba(0, 0, 0, 0) rgb(0, 0, 0) 0px none default
+  readonly <input type=range> rgb(157, 150, 142) rgb(255, 255, 255) rgb(157, 150, 142) 0px none default
+  readonly <input type=color> rgb(0, 0, 0) rgb(239, 239, 239) rgb(0, 0, 0) 1px solid default
+  readonly <input type=file> rgb(0, 0, 0) rgba(0, 0, 0, 0) rgb(0, 0, 0) 0px none default
+  readonly <input type=date> rgb(0, 0, 0) rgb(255, 255, 255) rgb(118, 118, 118) 2px inset default
+  readonly <input type=search> rgb(0, 0, 0) rgb(255, 255, 255) rgb(118, 118, 118) 2px inset text
+dark  <button>b</button> rgb(255, 255, 255) rgb(107, 107, 107) rgb(255, 255, 255) 2px outset default
+dark  <select><option>a</select> rgb(255, 255, 255) rgb(107, 107, 107) rgb(133, 133, 133) 1px solid default
+dark  <select size=3><option>a</select> rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133) 1px solid default
+dark  <textarea></textarea> rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133) 1px solid text
+dark  <input type=text> rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133) 2px inset text
+dark  <input type=submit> rgb(255, 255, 255) rgb(107, 107, 107) rgb(255, 255, 255) 2px outset default
+dark  <input type=button> rgb(255, 255, 255) rgb(107, 107, 107) rgb(255, 255, 255) 2px outset default
+dark  <input type=checkbox> rgb(255, 255, 255) rgba(0, 0, 0, 0) rgb(255, 255, 255) 0px none default
+dark  <input type=radio> rgb(255, 255, 255) rgba(0, 0, 0, 0) rgb(255, 255, 255) 0px none default
+dark  <input type=range> rgb(157, 150, 142) rgb(59, 59, 59) rgb(157, 150, 142) 0px none default
+dark  <input type=color> rgb(255, 255, 255) rgb(107, 107, 107) rgb(255, 255, 255) 1px solid default
+dark  <input type=file> rgb(0, 0, 0) rgba(0, 0, 0, 0) rgb(0, 0, 0) 0px none default
+dark  <input type=date> rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133) 2px inset default
+dark  <input type=search> rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133) 2px inset text
+dark  disabled <button>b</button> rgba(255, 255, 255, 0.3) rgba(19, 1, 1, 0.3) rgba(195, 195, 195, 0.3) 2px outset default
+dark  disabled <select><option>a</select> rgb(170, 170, 170) rgb(107, 107, 107) rgba(118, 118, 118, 0.3) 1px solid default
+dark  disabled <select size=3><option>a</select> rgb(170, 170, 170) rgb(59, 59, 59) rgba(118, 118, 118, 0.3) 1px solid default
+dark  disabled <textarea></textarea> rgb(170, 170, 170) rgba(59, 59, 59, 0.3) rgba(118, 118, 118, 0.3) 1px solid default
+dark  disabled <input type=text> rgb(170, 170, 170) rgba(59, 59, 59, 0.3) rgba(118, 118, 118, 0.3) 2px inset default
+dark  disabled <input type=submit> rgba(255, 255, 255, 0.3) rgba(19, 1, 1, 0.3) rgba(195, 195, 195, 0.3) 2px outset default
+dark  disabled <input type=button> rgba(255, 255, 255, 0.3) rgba(19, 1, 1, 0.3) rgba(195, 195, 195, 0.3) 2px outset default
+dark  disabled <input type=checkbox> rgb(170, 170, 170) rgba(0, 0, 0, 0) rgb(170, 170, 170) 0px none default
+dark  disabled <input type=radio> rgb(170, 170, 170) rgba(0, 0, 0, 0) rgb(170, 170, 170) 0px none default
+dark  disabled <input type=range> rgb(197, 197, 197) rgba(0, 0, 0, 0) rgba(118, 118, 118, 0.3) 0px none default
+dark  disabled <input type=color> rgba(255, 255, 255, 0.3) rgba(19, 1, 1, 0.3) rgba(195, 195, 195, 0.3) 1px solid default
+dark  disabled <input type=file> rgb(170, 170, 170) rgba(0, 0, 0, 0) rgba(118, 118, 118, 0.3) 0px none default
+dark  disabled <input type=date> rgb(170, 170, 170) rgba(59, 59, 59, 0.3) rgba(118, 118, 118, 0.3) 2px inset default
+dark  disabled <input type=search> rgb(170, 170, 170) rgba(59, 59, 59, 0.3) rgba(118, 118, 118, 0.3) 2px inset default
+dark  readonly <button>b</button> rgb(255, 255, 255) rgb(107, 107, 107) rgb(255, 255, 255) 2px outset default
+dark  readonly <select><option>a</select> rgb(255, 255, 255) rgb(107, 107, 107) rgb(133, 133, 133) 1px solid default
+dark  readonly <select size=3><option>a</select> rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133) 1px solid default
+dark  readonly <textarea></textarea> rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133) 1px solid text
+dark  readonly <input type=text> rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133) 2px inset text
+dark  readonly <input type=submit> rgb(255, 255, 255) rgb(107, 107, 107) rgb(255, 255, 255) 2px outset default
+dark  readonly <input type=button> rgb(255, 255, 255) rgb(107, 107, 107) rgb(255, 255, 255) 2px outset default
+dark  readonly <input type=checkbox> rgb(255, 255, 255) rgba(0, 0, 0, 0) rgb(255, 255, 255) 0px none default
+dark  readonly <input type=radio> rgb(255, 255, 255) rgba(0, 0, 0, 0) rgb(255, 255, 255) 0px none default
+dark  readonly <input type=range> rgb(157, 150, 142) rgb(59, 59, 59) rgb(157, 150, 142) 0px none default
+dark  readonly <input type=color> rgb(255, 255, 255) rgb(107, 107, 107) rgb(255, 255, 255) 1px solid default
+dark  readonly <input type=file> rgb(0, 0, 0) rgba(0, 0, 0, 0) rgb(0, 0, 0) 0px none default
+dark  readonly <input type=date> rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133) 2px inset default
+dark  readonly <input type=search> rgb(255, 255, 255) rgb(59, 59, 59) rgb(133, 133, 133) 2px inset text
+.own *:not(option) 0 [8,13,65,25]
+.own *:not(option) 1 [73,8,34.5,36]
+.own *:not(option) 2 [107.5,8,82,36]
+.plain select 0 [8,44,45,36]
+#e1 0 [58,97,0,17]
+#e2 0 [90,97,0,17]
+#e3 0 [90,97,0,17]
+#alone 0 [8,132,1264,0]
+#e4 0 [8,132,0,0]
+#br1 0 [33,133,0,17]
+#e5 0 [37.5,150,6,23]
+#e6 0 [640,188,0,0]
+#turned 0 [13,183,30,40]
+#svg * 0 [18,219.5,94,52.5]
+#svg * 1 [20,232,20,10]
+#svg * 2 [50,240,16,16]
+#svg * 3 [78,232,20,20]
+#svg * 4 [18,258,10,10]
+#svg * 5 [18,228,16,12]
+#svg * 6 [58,264,36,8]
+#svg * 7 [58,264,12,8]
+#svg * 8 [78,264,16,8]
+#svg * 9 [26.5,219.5,22.5,22.5]
+#svg * 10 [100,264,12,8]
+#wide * 0 [147.5,233,40,40]
+#bare * 0 [222.5,258,10,10]
+#e1 1 0 17
+#e4 1 0 0
+g [0,-4.1,47,26.1]
+r [1,2,10,5]
+c [16,6,8,8]
+d [30,2,10,10]
+pg [0,15,5,5]
+l [0,0,8,6]
+ [20,18,18,4]
+s1 [20,18,6,4]
+s2 [30,18,8,4]
+s3 [0,0,4,4]
+s4 [41,18,6,4]
+r [2,0,0,2,10,10] [2,0,0,2,18,228]
+s3 [2.83,2.83,-2.83,2.83,30,1.72] [2.83,2.83,-2.83,2.83,38,219.72]
+w1 [4,0,0,4,30,0] [4,0,0,4,147.45,233]
+b1 [1,0,0,1,0,0] [1,0,0,1,222.45,258]
+r 30 8 2
+d 32.4 37 2
+pg 17.1 5 17
+l 10 5.6 4.2
+s2 12 37 18
+[0,2,-2,0,10,5] [0,-0.5,0.5,0,-2.5,5] true matrix(1, 0, 0, 1, 0, 0) [6,8,-2,-4,30,46] {"x":7,"y":9,"z":0,"w":1} 5 7 1
+turned {"x":3,"y":3,"width":30,"height":20,"top":3,"right":33,"bottom":23,"left":3} 40 30 30

@@ -1957,7 +1957,7 @@ impl Node {
         let margins = crate::held::margins(self);
 
         // One rect per line box: the union of all of the target's fragments on that line
-        Some(layout.lines().filter_map(move |line| {
+        let rects = layout.lines().filter_map(move |line| {
             let line_metrics = line.metrics();
             let mut line_rect: Option<taffy::Rect<f32>> = None;
             let (mut up, mut down) = ((size * 0.905).round() * scale, (size * 0.212).round() * scale);
@@ -2009,7 +2009,16 @@ impl Node {
                 right: origin_x + rect.right / scale,
                 bottom: origin_y + rect.bottom / scale,
             })
-        }))
+        });
+        let mut rects = rects.peekable();
+        let empty = rects.peek().is_none().then(|| {
+            let at = crate::held::place_of_empty(self, inline_root, inline_layout);
+            let (x, baseline) = at.unwrap_or_else(|| (crate::held::start_of_line(inline_root), f32::NAN));
+            let (up, down) = ((size * 0.905).round(), (size * 0.212).round());
+            let (top, bottom) = if baseline.is_nan() { (0.0, 0.0) } else { (baseline - up - above / scale, baseline + down + below / scale) };
+            taffy::Rect { left: origin_x + x, top: origin_y + top, right: origin_x + x, bottom: origin_y + bottom }
+        });
+        Some(rects.chain(empty))
     }
 
     /// CSSOM View's `offsetLeft`/`offsetTop`: the offset of this node's border box from the

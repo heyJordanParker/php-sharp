@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Controls and colors</title>
+<script src="/page.js"></script>
+<style>
+  body { margin: 8px; font: 16px/20px "Liberation Sans" }
+  .dark { color-scheme: dark }
+  .own select, .own button, .own input { font: inherit; line-height: 30px; padding: 2px 6px; border: 1px solid }
+  .plain select { appearance: none; line-height: 30px; font: 16px/30px "Liberation Sans"; padding: 2px 6px; border: 1px solid }
+  #turned { transform: rotate(90deg); padding: 3px; border: 2px solid; width: 30px }
+</style>
+<div id="controls"></div>
+<div class="own"><select id="o1"><option>One</select><button>Ok</button><input size="5"></div>
+<div class="plain"><select id="p1"><option>One</select></div>
+<p>before <i id="e1"></i>after <b id="e2"><u id="e3"></u></b></p><p id="alone"><i id="e4"></i></p><p>line<br id="br1">line <span id="e5" style="padding: 3px"></span>x</p><p style="text-align: center"><i id="e6"></i></p>
+<div id="turned">box</div>
+<svg id="svg" width="100" height="60" viewBox="0 0 50 30"><g id="g" transform="translate(5 5)"><rect id="r" x="1" y="2" width="10" height="5" /><circle id="c" cx="20" cy="10" r="4" /><path id="d" d="M 30 2 L 40 2 L 35 12 Z" /><polygon id="pg" points="0,15 5,15 5,20" /><line id="l" x1="0" y1="0" x2="8" y2="6" /><g stroke="red" stroke-width="2"><rect id="s1" x="20" y="18" width="6" height="4" /><path id="s2" d="M 30 18 h 8 v 4" fill="none" /></g><rect id="s3" width="4" height="4" transform="rotate(45 10 10) scale(2)" /><ellipse id="s4" cx="44" cy="20" rx="3" ry="2" /></g></svg>
+<svg id="wide" width="100" height="40" viewBox="0 0 10 10" style="padding: 4px; border: 1px solid"><rect id="w1" width="10" height="10" /></svg><svg id="bare" width="30" height="20"><circle id="b1" cx="5" cy="5" r="5" /></svg>
+<script>
+  const names = "AccentColor AccentColorText ActiveText ButtonBorder ButtonFace ButtonText Canvas CanvasText Field FieldText GrayText Highlight HighlightText LinkText Mark MarkText SelectedItem SelectedItemText VisitedText ActiveBorder ActiveCaption AppWorkspace Background ButtonHighlight ButtonShadow CaptionText InactiveBorder InactiveCaption InactiveCaptionText InfoBackground InfoText Menu MenuText Scrollbar ThreeDDarkShadow ThreeDFace ThreeDHighlight ThreeDLightShadow ThreeDShadow Window WindowFrame WindowText".split(" ");
+  const one = document.createElement("div");
+  document.body.append(one);
+  for (const scheme of ["", "dark"]) {
+    one.className = scheme;
+    for (const name of names) { one.style.color = ""; one.style.color = name; log(scheme, name, getComputedStyle(one).color); }
+  }
+  one.remove();
+  const kinds = ["<button>b</button>", "<select><option>a</select>", "<select size=3><option>a</select>", "<textarea></textarea>", ...["text", "submit", "button", "checkbox", "radio", "range", "color", "file", "date", "search"].map((type) => `<input type=${type}>`)];
+  const at = document.querySelector("#controls");
+  for (const scheme of ["", "dark"]) for (const state of ["", " disabled", " readonly"]) for (const kind of kinds) {
+    at.className = scheme;
+    at.innerHTML = kind.replace(">", `${state}>`);
+    const style = getComputedStyle(at.firstChild);
+    log(scheme, state, kind, style.color, style.backgroundColor, style.borderTopColor, style.borderTopWidth, style.borderTopStyle, style.cursor);
+  }
+  at.remove();
+  const svg = (one) => { const { a, b, c, d, e, f } = one; return [a, b, c, d, e, f].map((value) => Math.round(value * 100) / 100); };
+  box(".own *:not(option)", ".plain select", "#e1", "#e2", "#e3", "#alone", "#e4", "#br1", "#e5", "#e6", "#turned", "#svg *", "#wide *", "#bare *");
+  for (const id of ["#e1", "#e4"]) log(id, document.querySelector(id).getClientRects().length, document.querySelector(id).offsetWidth, document.querySelector(id).offsetHeight);
+  new ResizeObserver(([{ contentRect, borderBoxSize, contentBoxSize }]) => log("turned", contentRect, borderBoxSize[0].inlineSize, borderBoxSize[0].blockSize, contentBoxSize[0].inlineSize)).observe(document.querySelector("#turned"));
+  for (const one of document.querySelectorAll("#svg *")) { const { x, y, width, height } = one.getBBox(); log(one.id, [x, y, width, height].map((value) => Math.round(value * 10) / 10)); }
+  for (const id of ["r", "s3", "w1", "b1"]) { const one = document.getElementById(id); log(id, svg(one.getCTM()), svg(one.getScreenCTM())); }
+  for (const id of ["r", "d", "pg", "l", "s2"]) { const one = document.getElementById(id), { x, y } = one.getPointAtLength(7); log(id, Math.round(one.getTotalLength() * 10) / 10, Math.round(x * 10) / 10, Math.round(y * 10) / 10); }
+  const moved = new DOMMatrix("translate(10px, 5px) rotate(90deg) scale(2)");
+  log(svg(moved), svg(moved.inverse()), moved.is2D, String(new DOMMatrix()), svg(new DOMMatrix([1, 2, 3, 4, 5, 6]).multiply(moved)), new DOMMatrix([2, 0, 0, 2, 1, 1]).transformPoint({ x: 3, y: 4 }).toJSON(), new DOMPoint(1, 2).matrixTransform({ a: 1, d: 1, e: 4 }).x, new DOMMatrix("matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,5,6,7,1)").m43, new DOMMatrix(getComputedStyle(document.querySelector("#turned")).transform).b);
+</script>
