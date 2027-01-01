@@ -23,7 +23,7 @@ pub(super) fn is_constant(expression: &Expression) -> bool {
         Expression::Table { entries, .. } => {
             let written = |(key, value): &(_, Option<_>)| is_written(key) && value.as_ref().is_none_or(is_written);
 
-            !entries.is_empty() && entries.iter().all(written)
+            entries.iter().all(written)
         }
         _ => false,
     }
@@ -39,6 +39,8 @@ fn is_written(value: &Expression) -> bool {
     match value {
         Expression::At(_, value) => is_written(value),
         Expression::Int(_) | Expression::Float(_) | Expression::Bool(_) | Expression::Text(_) => true,
+        // A collection of collections holds constants.
+        Expression::List(..) | Expression::Table { .. } => is_constant(value),
         _ => false,
     }
 }

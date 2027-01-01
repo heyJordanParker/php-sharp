@@ -371,6 +371,7 @@ impl<'program> Front<'program> {
             exception: None,
             cyclic: false,
             shared: false,
+            fixed: Vec::new(),
             numbered: false,
             json: None,
             writes: None,

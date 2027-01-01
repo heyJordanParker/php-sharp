@@ -305,10 +305,46 @@ pub(crate) fn keep_roots(roots: Vec<usize>) {
 /// `object` is a live object.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_app_publish(object: NonNull<Header>) {
+    // SAFETY: the caller's contract above.
+    unsafe { publish(object, Header::share) };
+}
+
+/// Marks `object` and what it holds as app state that is never freed: each thread reads it, and none counts its holders.
+///
+/// # Safety
+///
+/// `object` is null or a live object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_app_keep(object: *mut Header) {
+    if let Some(object) = NonNull::new(object) {
+        // SAFETY: the caller's contract above.
+        unsafe { publish(object, Header::keep) };
+    }
+}
+
+/// [`sharp_app_keep`] of an object the library keeps in a static that it writes again.
+///
+/// # Safety
+///
+/// As [`sharp_app_keep`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_app_keep_value(object: *mut Header) -> bool {
+    // SAFETY: the caller's contract above.
+    unsafe { sharp_app_keep(object) };
+
+    true
+}
+
+/// Marks `object` and what it holds with `marks`, which says whether an object was not marked yet.
+///
+/// # Safety
+///
+/// `object` is a live object.
+unsafe fn publish(object: NonNull<Header>, marks: fn(&Header) -> bool) {
     unsafe extern "C" fn each(slot: *mut *mut Header, context: *mut c_void) {
         // SAFETY: the visit gives a slot of its object.
         if let Some(child) = NonNull::new(unsafe { slot.read() }) {
-            // SAFETY: `context` is the list `sharp_app_publish` passes.
+            // SAFETY: `context` is the list `publish` passes.
             unsafe { &mut *context.cast::<Vec<NonNull<Header>>>() }.push(child);
         }
     }
@@ -317,8 +353,9 @@ pub unsafe extern "C" fn sharp_app_publish(object: NonNull<Header>) {
     while let Some(object) = pending.pop() {
         // SAFETY: the caller's contract, and a slot's object is live while the slot holds it.
         let header = unsafe { object.as_ref() };
-        // What this thread listed it forgets first, which gives the object the table that visits it again.
-        if header.buffered().is_some() {
+        // What this thread listed it forgets first, which gives the object the table that visits it again. It lists no
+        // app state.
+        if !header.app() && header.buffered().is_some() {
             // SAFETY: as above.
             unsafe { sharp_cycle_forget(object) };
             header.buffer(None);
@@ -326,7 +363,7 @@ pub unsafe extern "C" fn sharp_app_publish(object: NonNull<Header>) {
         if let Some(seen) = value::unrecorded(header.table.get()) {
             header.table.set(seen);
         }
-        if header.share()
+        if marks(header)
             && let table = header.table.get()
             && let Some(visit) = table.visit.or(table.holds)
         {

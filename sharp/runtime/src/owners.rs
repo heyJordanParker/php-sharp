@@ -557,11 +557,21 @@ pub unsafe extern "C" fn sharp_statics_ready(statics: *const u8) -> bool {
     true
 }
 
-/// A lock of the slots of the classes whose statics fall on it: any number of threads read, or one writes, which may
-/// lock again. It is held for the read or the change of a slot alone, so a thread spins for it, and never queues.
-struct Slots {
+/// How many lanes a lock has, and threads that read at once rarely share one.
+const LANES: usize = 16;
+
+/// One lane of a lock, on a line of the processor's cache of its own, so the threads of the others don't wait for it.
+#[repr(align(64))]
+struct Lane {
     /// How many threads read, or -1 while one writes.
     state: AtomicIsize,
+}
+
+/// A lock of the slots of the classes whose statics fall on it: any number of threads read, or one writes, which may
+/// lock again. It is held for the read or the change of a slot alone, so a thread spins for it, and never queues. A
+/// read takes the lane of its thread, and a change takes each, since most statics are read far more than changed.
+struct Slots {
+    lanes: [Lane; LANES],
     /// The thread that writes.
     writer: AtomicUsize,
     /// How many times the writer has locked again.
@@ -569,35 +579,50 @@ struct Slots {
 }
 
 fn slots(statics: *const u8) -> &'static Slots {
-    static SLOTS: [Slots; 64] =
-        [const { Slots { state: AtomicIsize::new(0), writer: AtomicUsize::new(0), depth: AtomicUsize::new(0) } }; 64];
+    static SLOTS: [Slots; 64] = [const {
+        Slots {
+            lanes: [const { Lane { state: AtomicIsize::new(0) } }; LANES],
+            writer: AtomicUsize::new(0),
+            depth: AtomicUsize::new(0),
+        }
+    }; 64];
 
     &SLOTS[(statics.addr() / 16) % SLOTS.len()]
 }
 
+/// This thread's number, which starts at 1.
+#[inline]
 fn thread() -> usize {
+    static LAST: AtomicUsize = AtomicUsize::new(0);
     thread_local! {
-        static HERE: u8 = const { 0 };
+        static NUMBER: Cell<usize> = const { Cell::new(0) };
     }
 
-    HERE.with(|here| std::ptr::from_ref(here).addr())
+    let number = NUMBER.get();
+    if number > 0 {
+        return number;
+    }
+    NUMBER.set(LAST.fetch_add(1, Ordering::Relaxed) + 1);
+
+    NUMBER.get()
 }
 
 /// Locks the slots of a class's statics to read one, and take a holder of what it holds.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_statics_read(statics: *const u8) {
-    let slots = slots(statics);
-    if slots.writer.load(Ordering::Relaxed) == thread() {
+    let (slots, thread) = (slots(statics), thread());
+    if slots.writer.load(Ordering::Relaxed) == thread {
         return;
     }
-    let mut readers = slots.state.load(Ordering::Relaxed);
+    let state = &slots.lanes[thread % LANES].state;
+    let mut readers = state.load(Ordering::Relaxed);
     loop {
         if readers < 0 {
             std::thread::yield_now();
-            readers = slots.state.load(Ordering::Relaxed);
+            readers = state.load(Ordering::Relaxed);
             continue;
         }
-        match slots.state.compare_exchange_weak(readers, readers + 1, Ordering::Acquire, Ordering::Relaxed) {
+        match state.compare_exchange_weak(readers, readers + 1, Ordering::Acquire, Ordering::Relaxed) {
             Ok(_) => return,
             Err(now) => readers = now,
         }
@@ -607,9 +632,9 @@ pub extern "C" fn sharp_statics_read(statics: *const u8) {
 /// Ends what [`sharp_statics_read`] began.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_statics_read_end(statics: *const u8) {
-    let slots = slots(statics);
-    if slots.writer.load(Ordering::Relaxed) != thread() {
-        slots.state.fetch_sub(1, Ordering::Release);
+    let (slots, thread) = (slots(statics), thread());
+    if slots.writer.load(Ordering::Relaxed) != thread {
+        slots.lanes[thread % LANES].state.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -621,8 +646,11 @@ pub extern "C" fn sharp_statics_write(statics: *const u8) {
         slots.depth.fetch_add(1, Ordering::Relaxed);
         return;
     }
-    while slots.state.compare_exchange_weak(0, -1, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        std::thread::yield_now();
+    // Each thread takes the lanes in one order, so two never wait for each other.
+    for Lane { state } in &slots.lanes {
+        while state.compare_exchange_weak(0, -1, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            std::thread::yield_now();
+        }
     }
     slots.writer.store(thread(), Ordering::Relaxed);
 }
@@ -636,5 +664,7 @@ pub extern "C" fn sharp_statics_write_end(statics: *const u8) {
         return;
     }
     slots.writer.store(0, Ordering::Relaxed);
-    slots.state.store(0, Ordering::Release);
+    for Lane { state } in &slots.lanes {
+        state.store(0, Ordering::Release);
+    }
 }

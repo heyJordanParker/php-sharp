@@ -68,6 +68,12 @@ const HOLDERS: u32 = 29;
 /// The holders from which on an object is never freed: compiled code starts each such object at `1 << 62`.
 const LASTING: i64 = (1 << 61) / HOLDER;
 
+/// The bits of which the word of an object that is never freed has one, and no other object's has.
+const LASTING_BITS: i64 = 0b11 << 61;
+
+/// Where the word of an object that is never freed starts.
+const KEPT: i64 = 1 << 62;
+
 /// The bit of the word that says the collector holds the object as a root, so it is not kept twice.
 const BUFFERED: i64 = 1;
 
@@ -139,11 +145,17 @@ impl Header {
         held < LASTING * HOLDER && held & APP == 0 && self.holders.fetch_or(APP, Ordering::Relaxed) & APP == 0
     }
 
+    /// Makes the object app state that is never freed, and says whether it was not yet. Another thread may count its
+    /// holders now, which the bits leave as they are.
+    pub(crate) fn keep(&self) -> bool {
+        self.word() & LASTING_BITS == 0 && self.holders.fetch_or(KEPT | APP, Ordering::Relaxed) & LASTING_BITS == 0
+    }
+
     /// Says at which place the collector holds the object as a root, or that it does not.
     pub(crate) fn buffer(&self, place: Option<usize>) {
         let held = place.map_or(0, |place| ((place as i64) << PLACE) | BUFFERED);
         let with = |word: i64| word & !(HOLDER - 1) | word & (COLORS | APP) | held;
-        if parallel::threaded() {
+        if self.is_shared() {
             // Other threads may count its holders now, so the rest of the word alone changes.
             let _ = self.holders.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |word| Some(with(word)));
             return;
@@ -161,9 +173,16 @@ impl Header {
         self.set_word(self.word() & !COLORS | color);
     }
 
+    /// Whether another thread may count the object's holders now: one that answers a request shares app state alone, and
+    /// one of a run what its caller holds. A text the source writes and a case say so too, which every thread reads.
+    #[inline(always)]
+    fn is_shared(&self) -> bool {
+        parallel::threaded() && (self.word() & (APP | LASTING_BITS) != 0 || parallel::running())
+    }
+
     /// Counts `holders` more, or fewer, and gives how many there are then.
     pub(crate) fn count(&self, holders: i64) -> i64 {
-        if parallel::threaded() {
+        if self.is_shared() {
             return self.count_among_threads(holders);
         }
         let counted = self.word() + holders * HOLDER;
@@ -172,7 +191,7 @@ impl Header {
         held_by(counted)
     }
 
-    /// [`Self::count`] in a program whose threads may share the object. A text the source writes and a case are never
+    /// [`Self::count`] of an object that threads may share. A text the source writes and a case are never
     /// freed, so no thread writes their counts, which every thread of a web program would do at once.
     #[cold]
     #[inline(never)]
@@ -196,7 +215,7 @@ impl Header {
     /// Takes one holder away. Gives how many are left, and whether the collector may keep the object as a root. It looks
     /// at no app state, which another thread may have freed by now, so the word as it was says that.
     fn release(&self) -> (i64, bool) {
-        if parallel::threaded() {
+        if self.is_shared() {
             return self.release_among_threads();
         }
         let word = self.word() - HOLDER;
@@ -1929,8 +1948,8 @@ impl Drop for Entry {
 /// The place that ends a chain.
 const END: u32 = u32::MAX;
 
-/// The fewest entries a table that has one makes room for, as zend_hash.c's `HT_MIN_SIZE`.
-const LEAST: usize = 8;
+/// The most entries a table has no chains for. A key is looked for among so few faster than a chain is made for it.
+const FEW: usize = 8;
 
 /// A `Map` or a `Set`: PHP's ordered hash table, laid out as Zend/zend_hash.c lays its own. It keeps its entries in the
 /// order they were added, and leaves a gap where one was removed until it makes room again.
@@ -1940,8 +1959,8 @@ struct Entries {
     /// How many entries there are, which compiled code reads.
     length: usize,
     listed: Elements<Entry>,
-    /// The place in `listed` of the first entry of each chain, a power of two of them, and none until the first
-    /// entry.
+    /// The place in `listed` of the first entry of each chain, a power of two of them, and none while the table had
+    /// [`FEW`] entries at most.
     heads: Vec<u32>,
     /// Whether each value is a counted object, or the null of a `T?` of one.
     counted: bool,
@@ -1989,7 +2008,11 @@ const fn heads_of(room: usize) -> usize {
 /// How many entries a table with as many chains has room for.
 #[inline]
 const fn room_of(heads: usize) -> usize {
-    if heads < 128 { heads } else { heads / 2 }
+    match heads {
+        0 => FEW,
+        1..128 => heads,
+        _ => heads / 2,
+    }
 }
 
 impl Entries {
@@ -2011,7 +2034,10 @@ impl Entries {
 
     #[inline]
     fn place(&self, hash: u64, key: &Key) -> Option<usize> {
-        let mut place = *self.heads.get(self.chain(hash))?;
+        if self.heads.is_empty() {
+            return self.listed.iter().position(|entry| !entry.is_gone() && entry.is(hash, key));
+        }
+        let mut place = self.heads[self.chain(hash)];
         while place != END {
             let entry = &self.listed[place as usize];
             if entry.is(hash, key) {
@@ -2043,13 +2069,30 @@ impl Entries {
         if self.listed.len() == room_of(self.heads.len()) {
             self.make_room();
         }
-        let chain = self.chain(hash);
-        let place = self.listed.len();
-        self.listed.push(Entry::new(hash, key, value, self.heads[chain]));
-        self.heads[chain] = place as u32;
+        self.add(hash, key, value);
         self.length += 1;
 
         true
+    }
+
+    /// Makes room in an empty table for as many entries.
+    fn chain_for(&mut self, entries: usize) {
+        if entries <= FEW {
+            self.listed.change(|listed| listed.reserve_exact(entries));
+            return;
+        }
+        let room = entries.next_power_of_two();
+        self.heads = vec![END; heads_of(room)];
+        self.listed.change(|listed| listed.reserve_exact(room));
+    }
+
+    /// Lists an entry whose key no other has, in its chain where the table has any.
+    #[inline]
+    fn add(&mut self, hash: u64, key: Key, value: Slot) {
+        let chain = self.chain(hash);
+        let place = self.listed.len() as u32;
+        let next = self.heads.get_mut(chain).map_or(END, |head| std::mem::replace(head, place));
+        self.listed.push(Entry::new(hash, key, value, next));
     }
 
     /// Takes the gaps out when they are more than one entry in 32, and else doubles the room, as
@@ -2061,9 +2104,12 @@ impl Entries {
             self.cursor = passed.filter(|entry| !entry.is_gone()).count();
             self.listed.change(|listed| listed.retain(|entry| !entry.is_gone()));
         } else {
-            let room = (room_of(self.heads.len()) * 2).max(LEAST);
+            let room = room_of(self.heads.len()) * 2;
             self.heads.resize(heads_of(room), END);
             self.listed.change(|listed| listed.reserve_exact(room - listed.len()));
+        }
+        if self.heads.is_empty() {
+            return;
         }
         self.heads.fill(END);
         let chains = self.heads.len();
@@ -2079,7 +2125,12 @@ impl Entries {
         let hash = Self::hash(key);
         let chain = self.chain(hash);
         let Some(&first) = self.heads.get(chain) else {
-            return false;
+            let place = self.place(hash, key);
+            if let Some(place) = place {
+                self.drop_at(place);
+            }
+
+            return place.is_some();
         };
         let (mut before, mut place) = (END, first);
         while place != END {
@@ -2792,9 +2843,7 @@ impl Keyed {
         if entries > 0 {
             let table = self.own();
             debug_assert!(table.listed.is_empty(), "only an empty table has no chain to build again");
-            let room = entries.next_power_of_two().max(LEAST);
-            table.heads = vec![END; heads_of(room)];
-            table.listed.change(|listed| listed.reserve_exact(room));
+            table.chain_for(entries);
         }
     }
 
@@ -2812,20 +2861,14 @@ impl Keyed {
         let mut cyclic = false;
         let table = self.own();
         debug_assert!(table.listed.is_empty(), "only an empty table is filled");
-        let room = entries.len().next_power_of_two().max(LEAST);
-        table.heads = vec![END; heads_of(room)];
-        table.listed.change(|listed| listed.reserve_exact(room));
+        table.chain_for(entries.len());
         for (key, value) in entries {
             // Past the tag of a `string` come an array and an object.
             cyclic |= value[1] > COUNTED_TAG;
             if let Key::Word(word) = key {
                 table.next = table.next.max(word.saturating_add(1));
             }
-            let hash = Entries::hash(&key);
-            let chain = table.chain(hash);
-            let place = table.listed.len() as u32;
-            table.listed.push(Entry::new(hash, key, value, table.heads[chain]));
-            table.heads[chain] = place;
+            table.add(Entries::hash(&key), key, value);
         }
         table.length = table.listed.len();
         if table.mixed && cyclic {
@@ -3001,7 +3044,12 @@ pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, kind: u
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_find_int(table: ManuallyDrop<Keyed>, key: i64) -> *const Slot {
     let entries = table.entries();
-    let mut place = entries.heads.get(entries.chain(key.cast_unsigned())).copied().unwrap_or(END);
+    if entries.heads.is_empty() {
+        let found = entries.listed.iter().find(|entry| entry.word == key.cast_unsigned() && !entry.is_gone());
+
+        return found.map_or(std::ptr::null(), |entry| &raw const entry.value);
+    }
+    let mut place = entries.heads[entries.chain(key.cast_unsigned())];
     while let Some(entry) = entries.listed.get(place as usize) {
         if entry.word == key.cast_unsigned() {
             return &raw const entry.value;
@@ -3017,11 +3065,18 @@ pub extern "C" fn sharp_table_find_int(table: ManuallyDrop<Keyed>, key: i64) -> 
 pub extern "C" fn sharp_table_find_text(table: ManuallyDrop<Keyed>, key: ManuallyDrop<Text>) -> *const Slot {
     let mark = key.key_hash() as u32 | TEXT_KEY;
     let entries = table.entries();
-    let mut place = entries.heads.get(entries.chain(u64::from(mark))).copied().unwrap_or(END);
-    while let Some(entry) = entries.listed.get(place as usize) {
-        if entry.mark == mark
+    let is = |entry: &Entry| {
+        entry.mark == mark
             && (entry.word == key.0.0.as_ptr() as u64 || matches!(&*entry.key(), Key::Text(held) if held.same(&key)))
-        {
+    };
+    if entries.heads.is_empty() {
+        let found = entries.listed.iter().find(|entry| is(entry) && !entry.is_gone());
+
+        return found.map_or(std::ptr::null(), |entry| &raw const entry.value);
+    }
+    let mut place = entries.heads[entries.chain(u64::from(mark))];
+    while let Some(entry) = entries.listed.get(place as usize) {
+        if is(entry) {
             return &raw const entry.value;
         }
         place = entry.next;

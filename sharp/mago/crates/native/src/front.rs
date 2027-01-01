@@ -961,6 +961,8 @@ pub struct Declared {
     statics: Vec<(Vec<u8>, Written)>,
     /// The statics whose first value runs as code, in the order they are declared.
     code_statics: Vec<Vec<u8>>,
+    /// The statics that no code but their first values writes, as each get-only one.
+    fixed_statics: Vec<Vec<u8>>,
     static_constructor: bool,
     /// The `late` fields it declares, which hold no value until their first write.
     unset: Vec<Vec<u8>>,
@@ -2036,6 +2038,7 @@ impl Tables {
                 exception: template.exception,
                 cyclic: false,
                 shared: false,
+                fixed: Vec::new(),
                 destructs: false,
                 numbered: false,
                 properties,
@@ -2345,6 +2348,7 @@ impl Tables {
                     exception: None,
                     cyclic: false,
                     shared: true,
+                    fixed: template.fixed_statics.iter().filter_map(|name| Some(fields.get(name)?.0)).collect(),
                     destructs: false,
                     numbered: false,
                     properties: Vec::new(),
@@ -2659,6 +2663,7 @@ impl Tables {
                 exception: None,
                 cyclic: false,
                 shared: false,
+                fixed: Vec::new(),
                 destructs: false,
                 json: None,
                 writes: None,
@@ -2738,6 +2743,7 @@ impl Tables {
                 case_of: None,
                 cyclic: false,
                 shared: false,
+                fixed: Vec::new(),
                 destructs: false,
                 numbered: false,
                 properties: Vec::new(),
@@ -3241,6 +3247,7 @@ impl Tables {
                 exception: None,
                 cyclic: false,
                 shared: false,
+                fixed: Vec::new(),
                 destructs: false,
                 numbered: false,
                 properties: Vec::new(),
@@ -5507,6 +5514,7 @@ impl<'program, 'check> Front<'program, 'check> {
             fields: Vec::new(),
             statics: Vec::new(),
             code_statics: Vec::new(),
+            fixed_statics: Vec::new(),
             static_constructor: false,
             unset: Vec::new(),
             abstract_fields: Vec::new(),
@@ -6738,6 +6746,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut named_constants = Vec::new();
         let mut statics = Vec::new();
         let mut code_statics = Vec::new();
+        let mut fixed_statics = Vec::new();
         let mut static_constructor = false;
         let mut unset = Vec::new();
         let mut methods = Vec::new();
@@ -6900,6 +6909,9 @@ impl<'program, 'check> Front<'program, 'check> {
                         let parameters: Vec<&[u8]> = type_parameters.iter().map(Vec::as_slice).collect();
                         if property.initial_value_runs_after_class(&parameters) {
                             code_statics.push(field.0.clone());
+                        }
+                        if matches!(property, Property::Hooked(hooked) if hooked.hook_list.is_readonly()) {
+                            fixed_statics.push(field.0.clone());
                         }
                         statics.push(field);
                     } else {
@@ -7092,6 +7104,7 @@ impl<'program, 'check> Front<'program, 'check> {
             fields,
             statics,
             code_statics,
+            fixed_statics,
             static_constructor,
             unset,
             abstract_fields,
@@ -7384,6 +7397,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 fields,
                 statics: Vec::new(),
                 code_statics: Vec::new(),
+                fixed_statics: Vec::new(),
                 static_constructor: false,
                 unset: Vec::new(),
                 abstract_fields: Vec::new(),

@@ -181,6 +181,9 @@ pub struct Class {
     pub cyclic: bool,
     /// Whether the object holds a class's statics, which every thread of an app reads and writes.
     pub shared: bool,
+    /// The statics that only the first values of the class write, such as each get-only one, so every thread reads them
+    /// with no lock.
+    pub fixed: Vec<usize>,
     /// What `Json.encode` writes for an object of the class. None for a class it does not write yet.
     pub json: Option<Json<JsonRead>>,
     /// The `jsonSerialize` of a class that implements `JsonSerializable`, which takes the object and gives what

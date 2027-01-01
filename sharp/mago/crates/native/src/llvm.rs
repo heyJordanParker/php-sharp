@@ -436,6 +436,7 @@ struct Runtime<'context> {
     cycle_root: FunctionValue<'context>,
     cycle_forget: FunctionValue<'context>,
     app_written: FunctionValue<'context>,
+    app_keep: FunctionValue<'context>,
     uncaught: FunctionValue<'context>,
     shutdown: FunctionValue<'context>,
     paused: FunctionValue<'context>,
@@ -563,6 +564,7 @@ fn emit<'context>(
             nothing.fn_type(&[pointer.into(), pointer.into()], false),
             None,
         ),
+        app_keep: module.add_function("sharp_app_keep", nothing.fn_type(&[pointer.into()], false), None),
         uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
         shutdown: module.add_function("sharp_shutdown", nothing.fn_type(&[], false), None),
         paused: module.add_function("sharp_paused", nothing.fn_type(&[pointer.into(), pointer.into()], false), None),
@@ -645,6 +647,7 @@ fn emit<'context>(
         described.push([drop_entry, layout.visit, numbered, json, pointer.const_null(), value]);
         layout.late.clone_from(&class.late);
         layout.shared = settings.is_some() && class.shared;
+        layout.fixed.clone_from(&class.fixed);
         layout.app = program.worker.as_ref().is_some_and(|worker| worker.kept.0 == index);
         // A case's object lives as long as the program, so its count starts where no release can end it.
         for values in &class.cases {
@@ -1680,6 +1683,8 @@ struct Layout<'context> {
     numbered: bool,
     /// Whether the threads of an app change the object, a class's statics, so a lock guards its slots.
     shared: bool,
+    /// [`mir::Class::fixed`].
+    fixed: Vec<usize>,
     /// Whether its one object holds a web app's singletons, which are app state.
     app: bool,
     table: PointerValue<'context>,
@@ -1692,6 +1697,130 @@ const APP: u64 = 1 << 3;
 /// The bit of an object's first word that says the collector holds it as a root.
 const BUFFERED: u64 = 1;
 
+/// The bits of which a never freed object's first word has one, and no other object's has: it starts far above
+/// [`lists::LASTING`] and stays there.
+const LASTING_BITS: u64 = 0b11 << 61;
+
+/// A function that counts one holder more, or one fewer.
+struct Count {
+    step: i64,
+    atomic: bool,
+    /// Whether the collector keeps no object it lets go of.
+    quiet: bool,
+    /// The entry of an object's table that frees it.
+    drop: u32,
+    /// Whether the code of a `__destruct` may run as it frees an object.
+    destructs: bool,
+}
+
+/// Writes the body of a function that counts, which leaves each object that another thread may hold to `among`.
+fn count<'context>(
+    context: &'context Context,
+    runtime: &Runtime<'context>,
+    function: FunctionValue<'context>,
+    &Count { step, atomic, quiet, drop, destructs }: &Count,
+    among: Option<FunctionValue<'context>>,
+) -> Result<(), Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let integer = context.i64_type();
+    let header = layouts::header(context);
+    let builder = context.create_builder();
+    let entry = context.append_basic_block(function, "entry");
+    let counts = context.append_basic_block(function, "counts");
+    let done = context.append_basic_block(function, "done");
+    builder.position_at_end(entry);
+    let object = function.get_nth_param(0).ok_or(Failure::new("a count takes no object"))?.into_pointer_value();
+    let missing = builder.build_is_null(object, "")?;
+    builder.build_conditional_branch(missing, done, counts)?;
+    builder.position_at_end(counts);
+    let by = integer.const_int(step.cast_unsigned(), true);
+    let held = builder.build_load(integer, object, "")?;
+    let held = Memory::Holders.read(context, held)?.into_int_value();
+    if atomic || among.is_some() {
+        // Another thread may count a holder of app state now.
+        if let Some(load) = held.as_instruction() {
+            load.set_atomic_ordering(AtomicOrdering::Monotonic)
+                .map_err(|_| Failure::new("a load takes no ordering"))?;
+        }
+        // A text the source writes and a case are never freed, so no thread has to write their counts.
+        let has = |bits: u64| {
+            let bits = builder.build_and(held, integer.const_int(bits, false), "")?;
+
+            builder.build_int_compare(IntPredicate::NE, bits, integer.const_zero(), "")
+        };
+        let changes = context.append_basic_block(function, "changes");
+        if let Some(among) = among {
+            let [other, shared] = ["other", "shared"].map(|name| context.append_basic_block(function, name));
+            builder.build_conditional_branch(has(LASTING_BITS | APP)?, other, changes)?;
+            builder.position_at_end(other);
+            builder.build_conditional_branch(has(LASTING_BITS)?, done, shared)?;
+            builder.position_at_end(shared);
+            builder.build_call(among, &[object.into()], "")?;
+            builder.build_unconditional_branch(done)?;
+        } else {
+            builder.build_conditional_branch(has(LASTING_BITS)?, done, changes)?;
+        }
+        builder.position_at_end(changes);
+    }
+    let before = if atomic {
+        builder.build_atomicrmw(AtomicRMWBinOp::Add, object, by, AtomicOrdering::AcquireRelease)?
+    } else {
+        let counted = builder.build_int_add(held, by, "")?;
+        Memory::Holders.tag(context, builder.build_store(object, counted)?)?;
+        held
+    };
+    if step < 0 {
+        let signature = function.get_type();
+        let dies = context.append_basic_block(function, "dies");
+        let lives = context.append_basic_block(function, "lives");
+        let entries = layouts::table(context);
+        let one = integer.const_int(lists::HOLDER, false);
+        let last = builder.build_int_compare(IntPredicate::ULT, before, one, "")?;
+        builder.build_conditional_branch(last, dies, lives)?;
+        builder.position_at_end(dies);
+        if atomic {
+            // What frees the object sees every write its other holders made.
+            builder.build_fence(AtomicOrdering::Acquire, false, "")?;
+        }
+        let slot = builder.build_struct_gep(header, object, 1, "")?;
+        let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let drop = builder.build_struct_gep(entries, table, drop, "")?;
+        let drop = builder.build_load(pointer, drop, "")?.into_pointer_value();
+        let frees = builder.build_indirect_call(signature, drop, &[object.into()], "")?;
+        // What frees an object keeps no address of it, but a `__destruct` may. LLVM knows then what stands in a new
+        // object that nothing else holds, whatever the code calls.
+        if !destructs {
+            let captures = Attribute::get_named_enum_kind_id("captures");
+            frees.add_attribute(AttributeLoc::Param(0), context.create_enum_attribute(captures, 0));
+        }
+        builder.build_unconditional_branch(done)?;
+        builder.position_at_end(lives);
+        if !quiet {
+            let looks = context.append_basic_block(function, "looks");
+            let roots = context.append_basic_block(function, "roots");
+            // The lowest bit says the collector holds the object already. The collector never looks at app state, and
+            // another thread may have freed that by now, so what the count held before says it.
+            let stays = builder.build_and(before, integer.const_int(BUFFERED | APP, false), "")?;
+            let stays = builder.build_int_compare(IntPredicate::NE, stays, integer.const_zero(), "")?;
+            builder.build_conditional_branch(stays, done, looks)?;
+            builder.position_at_end(looks);
+            let slot = builder.build_struct_gep(header, object, 1, "")?;
+            let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
+            let entry = builder.build_struct_gep(entries, table, 1, "")?;
+            let visit = builder.build_load(pointer, entry, "")?.into_pointer_value();
+            let alone = builder.build_is_null(visit, "")?;
+            builder.build_conditional_branch(alone, done, roots)?;
+            builder.position_at_end(roots);
+            builder.build_call(runtime.cycle_root, &[object.into()], "")?;
+        }
+    }
+    builder.build_unconditional_branch(done)?;
+    builder.position_at_end(done);
+    builder.build_return(None)?;
+
+    Ok(())
+}
+
 /// The object a place's slot is in, and the slot.
 type Placed<'context> = (Option<BasicValueEnum<'context>>, PointerValue<'context>);
 
@@ -1699,7 +1828,7 @@ type Placed<'context> = (Option<BasicValueEnum<'context>>, PointerValue<'context
 struct Counting<'context, 'module> {
     context: &'context Context,
     module: &'module Module<'context>,
-    /// Whether the threads of a web app share what the program holds for good.
+    /// Whether the threads of a web app share its app state.
     threads: bool,
     retain: FunctionValue<'context>,
     release: FunctionValue<'context>,
@@ -1725,101 +1854,34 @@ impl<'context, 'module> Counting<'context, 'module> {
         (shared, threads): (bool, bool),
     ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
-        let integer = context.i64_type();
         let signature = context.void_type().fn_type(&[pointer.into()], false);
         let retain = module.add_function("retain", signature, Some(Linkage::Internal));
         let release = module.add_function("release", signature, Some(Linkage::Internal));
         // A value whose type can lead back to nothing is never kept for the collector.
         let release_plain = module.add_function("release.plain", signature, Some(Linkage::Internal));
-        let header = layouts::header(context);
         let holder = lists::HOLDER.cast_signed();
         for (function, step, quiet) in
             [(retain, holder, true), (release, -holder, acyclic), (release_plain, -holder, true)]
         {
-            let builder = context.create_builder();
-            let entry = context.append_basic_block(function, "entry");
-            let counts = context.append_basic_block(function, "counts");
-            let done = context.append_basic_block(function, "done");
-            builder.position_at_end(entry);
-            let object = function.get_nth_param(0).ok_or(Failure::new("a count takes no object"))?.into_pointer_value();
-            let missing = builder.build_is_null(object, "")?;
-            builder.build_conditional_branch(missing, done, counts)?;
-            builder.position_at_end(counts);
-            let by = integer.const_int(step.cast_unsigned(), true);
-            // A text the source writes and a case are never freed, so no thread has to write their counts.
-            if threads {
-                let held = Memory::Holders.read(context, builder.build_load(integer, object, "")?.into_int_value())?;
-                if let Some(load) = held.as_instruction() {
-                    load.set_atomic_ordering(AtomicOrdering::Monotonic)
-                        .map_err(|_| Failure::new("a load takes no ordering"))?;
+            let drop = if shared { layouts::SHARED_DROP } else { 0 };
+            let counts = Count { step, atomic: shared, quiet, drop, destructs: destructs && function != release_plain };
+            // The threads of a web app share its app state alone, and every other object is one thread's. So a request
+            // counts the holders of its own objects as a program of one thread does.
+            let among = if threads && !shared {
+                let name = format!("{}.app", function.get_name().to_string_lossy());
+                let among = module.add_function(&name, signature, Some(Linkage::Internal));
+                for kind in ["noinline", "cold"] {
+                    let kind = Attribute::get_named_enum_kind_id(kind);
+                    among.add_attribute(AttributeLoc::Function, context.create_enum_attribute(kind, 0));
                 }
-                let lasting = integer.const_int(lists::LASTING, false);
-                let lasts = builder.build_int_compare(IntPredicate::SGE, held, lasting, "")?;
-                let changes = context.append_basic_block(function, "changes");
-                builder.build_conditional_branch(lasts, done, changes)?;
-                builder.position_at_end(changes);
-            }
-            // A count is atomic where threads share objects: the copy that `parallel()` runs, and the requests of a web
-            // program, which share its app state.
-            let before = if shared || threads {
-                builder.build_atomicrmw(AtomicRMWBinOp::Add, object, by, AtomicOrdering::AcquireRelease)?
+                // No collector looks at app state.
+                let counts = Count { atomic: true, quiet: true, ..counts };
+                count(context, runtime, among, &counts, None)?;
+                Some(among)
             } else {
-                let count = builder.build_load(integer, object, "")?;
-                let count = Memory::Holders.read(context, count)?.into_int_value();
-                let counted = builder.build_int_add(count, by, "")?;
-                Memory::Holders.tag(context, builder.build_store(object, counted)?)?;
-                count
+                None
             };
-            if step < 0 {
-                let dies = context.append_basic_block(function, "dies");
-                let lives = context.append_basic_block(function, "lives");
-                let entries = layouts::table(context);
-                let one = integer.const_int(lists::HOLDER, false);
-                let last = builder.build_int_compare(IntPredicate::ULT, before, one, "")?;
-                builder.build_conditional_branch(last, dies, lives)?;
-                builder.position_at_end(dies);
-                // What frees the object sees every write its other holders made.
-                builder.build_fence(AtomicOrdering::Acquire, false, "")?;
-                let slot = builder.build_struct_gep(header, object, 1, "")?;
-                let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
-                let own = if shared { layouts::SHARED_DROP } else { 0 };
-                let drop = builder.build_struct_gep(entries, table, own, "")?;
-                let drop = builder.build_load(pointer, drop, "")?.into_pointer_value();
-                let frees = builder.build_indirect_call(signature, drop, &[object.into()], "")?;
-                // What frees an object keeps no address of it, but a `__destruct` may. LLVM knows then what stands in a new
-                // object that nothing else holds, whatever the code calls.
-                if function == release_plain || !destructs {
-                    let captures = Attribute::get_named_enum_kind_id("captures");
-                    frees.add_attribute(AttributeLoc::Param(0), context.create_enum_attribute(captures, 0));
-                }
-                builder.build_unconditional_branch(done)?;
-                builder.position_at_end(lives);
-                if quiet {
-                    builder.build_unconditional_branch(done)?;
-                    builder.position_at_end(done);
-                    builder.build_return(None)?;
-                    continue;
-                }
-                let (looks, roots) =
-                    (context.append_basic_block(function, "looks"), context.append_basic_block(function, "roots"));
-                // The lowest bit says the collector holds the object already. The collector never looks at app state, and
-                // another thread may have freed that by now, so what the count held before says it.
-                let stays = builder.build_and(before, integer.const_int(BUFFERED | APP, false), "")?;
-                let stays = builder.build_int_compare(IntPredicate::NE, stays, integer.const_zero(), "")?;
-                builder.build_conditional_branch(stays, done, looks)?;
-                builder.position_at_end(looks);
-                let slot = builder.build_struct_gep(header, object, 1, "")?;
-                let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
-                let entry = builder.build_struct_gep(entries, table, 1, "")?;
-                let visit = builder.build_load(pointer, entry, "")?.into_pointer_value();
-                let alone = builder.build_is_null(visit, "")?;
-                builder.build_conditional_branch(alone, done, roots)?;
-                builder.position_at_end(roots);
-                builder.build_call(runtime.cycle_root, &[object.into()], "")?;
-            }
-            builder.build_unconditional_branch(done)?;
-            builder.position_at_end(done);
-            builder.build_return(None)?;
+            count(context, runtime, function, &counts, among)?;
         }
 
         let (take, give) = numbers(context, module, shared)?;
@@ -2007,6 +2069,7 @@ impl<'context, 'module> Counting<'context, 'module> {
             holds,
             numbered,
             shared: false,
+            fixed: Vec::new(),
             app: false,
             table: pointer.const_null(),
             cases: Vec::new(),
@@ -3423,17 +3486,26 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let held = self.builder.build_load(value.get_type(), slot, "")?;
                 self.builder.build_store(slot, value)?;
                 self.flag_write(object.into_pointer_value(), class, index)?;
-                self.published(None, value)?;
+                if self.classes[class.0].fixed.contains(&index) {
+                    self.kept_for_good(value)?;
+                } else {
+                    self.published(None, value)?;
+                }
                 self.unlock()?;
                 self.release(held)?;
             }
             None => {
+                // Another thread may read the field as soon as it is written.
+                if self.classes[class.0].app {
+                    self.kept_for_good(value)?;
+                } else {
+                    self.published(Some(object.into_pointer_value()), value)?;
+                }
                 self.store_as(Memory::Field(index, value.get_type()), slot, value)?;
                 if matches!(value, BasicValueEnum::IntValue(_) | BasicValueEnum::FloatValue(_)) {
                     self.of_pair(written, self.builder.get_insert_block().and_then(BasicBlock::get_last_instruction))?;
                 }
                 self.flag_write(object.into_pointer_value(), class, index)?;
-                self.published(Some(object.into_pointer_value()), value)?;
             }
         }
         self.let_go(object, lent)?;
@@ -3733,6 +3805,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Whether the threads of an app share anything in the program.
     fn shares(&self) -> bool {
         self.classes.iter().any(|class| class.shared || class.app)
+    }
+
+    /// Makes app state that is never freed of the objects the value holds: a static or a singleton that nothing writes
+    /// again lives as long as the app, so no thread writes the count that every other one reads.
+    fn kept_for_good(&self, value: BasicValueEnum<'context>) -> Result<(), Failure> {
+        match value {
+            BasicValueEnum::PointerValue(written) => {
+                self.builder.build_call(self.runtime.app_keep, &[written.into()], "")?;
+            }
+            BasicValueEnum::StructValue(held) if is_mixed(value) => {
+                let [word, tag] = self.words(held.into())?;
+                let pointer = self.context.ptr_type(AddressSpace::default());
+                let strings = tag.get_type().const_int(COUNTED_TAG, false);
+                let counted = self.builder.build_int_compare(IntPredicate::UGT, tag, strings, "")?;
+                let object = self.builder.build_select(counted, word, word.get_type().const_zero(), "")?;
+                let object = self.builder.build_int_to_ptr(object.into_int_value(), pointer, "")?;
+                self.builder.build_call(self.runtime.app_keep, &[object.into()], "")?;
+            }
+            _ => {}
+        }
+
+        Ok(())
     }
 
     /// Makes app state of the objects the value holds, where the object it was written into is app state. No holder
@@ -4593,7 +4687,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let slot = self.slot(object.into_pointer_value(), *class, *index)?;
                 let kind = value_type(self.context, self.classes[class.0].fields[*index]);
                 // A counted value takes its holder while no thread can change the slot and release it.
-                let read = self.shared(*class).filter(|_| kind.is_pointer_type() || kind.is_struct_type());
+                let is_fixed = self.classes[class.0].fixed.contains(index);
+                let read =
+                    self.shared(*class).filter(|_| !is_fixed && (kind.is_pointer_type() || kind.is_struct_type()));
                 if let Some(statics) = read {
                     self.builder.build_call(self.runtime.statics_read, &[statics.into()], "")?;
                 }

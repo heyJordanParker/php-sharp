@@ -1160,6 +1160,9 @@ function fill(object $receiver, string $class, string $property, mixed $value): 
  */
 function entityMapping(string $class): mixed {}
 
+/** Makes what `$kept` holds live as long as the program. Only the native build's `Sharp.Data.EntityCode` calls it. */
+function keepForGood(object $kept): void {}
+
 /**
  * An object of the entity class PHP names `$class`, from the value of each column, by its place. Only the native
  * build's `Sharp.Data.EntityCode` calls it.
