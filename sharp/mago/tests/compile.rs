@@ -9756,6 +9756,28 @@ fn build_refuses_an_app_file_that_imports_the_analysis_sdk() {
     assert!(built.contains("Move this file into the folder of an extension host's `file`"), "{built}");
 }
 
+/// `sharp format` writes the property of a rule's old getter in a `.sharp` file as it does in a `.php` file.
+#[test]
+fn format_writes_the_property_of_an_old_getter_in_a_sharp_rule() {
+    let directory = lawful_project(&[(
+        "app/Quiet.sharp",
+        "namespace App;\n\nimport Sharp.Analysis.Linter.LintContext;\nimport Sharp.Analysis.Linter.Rule;\nimport Sharp.Analysis.Linter.RuleDefinition;\n\npublic class Quiet : Rule\n{\n    public RuleDefinition getDefinition()\n    {\n        throw new LogicException();\n    }\n\n    public void lint(LintContext context) {}\n}\n",
+    )]);
+    let root = directory.path();
+    let formatted = printed(
+        &process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--no-extensions", "--colors", "never", "format"])
+                .env_remove("GITHUB_ACTIONS")
+                .current_dir(root),
+        )
+        .unwrap(),
+    );
+
+    let quiet = std::fs::read_to_string(root.join("app/Quiet.sharp")).unwrap();
+    assert!(!quiet.contains("getDefinition()"), "{quiet}\n{formatted}");
+}
+
 /// The analysis SDK's plain PHP names under `Mago\\Sdk` are gone: `sharp build` refuses one, naming its `Sharp.Analysis`
 /// name, in a `.php` and a `.sharp` file, and `sharp format` writes the new name in its place.
 #[test]
