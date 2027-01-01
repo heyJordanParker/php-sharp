@@ -59,6 +59,32 @@ where
     })
 }
 
+/// [`query`], with each value of the result as its type's text, as libpq asks for it. The client's own queries of the
+/// catalog stay binary.
+pub async fn query_text<P, I>(
+    client: &InnerClient,
+    statement: Statement,
+    params: I,
+) -> Result<RowStream, Error>
+where
+    P: BorrowToSql,
+    I: IntoIterator<Item = P>,
+    I::IntoIter: ExactSizeIterator,
+{
+    let buf = client.with_buf(|buf| {
+        bind(&statement, params, "", TEXT, buf)?;
+        frontend::execute("", 0, buf).map_err(Error::encode)?;
+        frontend::sync(buf);
+        Ok::<_, Error>(buf.split().freeze())
+    })?;
+    let responses = start(client, buf).await?;
+    Ok(RowStream {
+        statement,
+        responses,
+        rows_affected: None,
+    })
+}
+
 pub async fn query_typed<P, I>(
     client: &Arc<InnerClient>,
     query: &str,
@@ -74,7 +100,7 @@ where
 
         client.with_buf(|buf| {
             frontend::parse("", query, param_oids, buf).map_err(Error::parse)?;
-            encode_bind_raw("", params, "", buf)?;
+            encode_bind_raw("", params, "", BINARY, buf)?;
             frontend::describe(b'S', "", buf).map_err(Error::encode)?;
             frontend::execute("", 0, buf).map_err(Error::encode)?;
             frontend::sync(buf);
@@ -135,7 +161,7 @@ where
 
         client.with_buf(|buf| {
             frontend::parse("", query, param_oids, buf).map_err(Error::parse)?;
-            encode_bind_raw("", params, "", buf)?;
+            encode_bind_raw("", params, "", BINARY, buf)?;
             frontend::describe(b'S', "", buf).map_err(Error::encode)?;
             frontend::execute("", 0, buf).map_err(Error::encode)?;
             frontend::sync(buf);
@@ -278,6 +304,24 @@ where
     I: IntoIterator<Item = P>,
     I::IntoIter: ExactSizeIterator,
 {
+    bind(statement, params, portal, BINARY, buf)
+}
+
+const TEXT: i16 = 0;
+const BINARY: i16 = 1;
+
+fn bind<P, I>(
+    statement: &Statement,
+    params: I,
+    portal: &str,
+    results: i16,
+    buf: &mut BytesMut,
+) -> Result<(), Error>
+where
+    P: BorrowToSql,
+    I: IntoIterator<Item = P>,
+    I::IntoIter: ExactSizeIterator,
+{
     let params = params.into_iter();
     if params.len() != statement.params().len() {
         return Err(Error::parameters(params.len(), statement.params().len()));
@@ -287,6 +331,7 @@ where
         statement.name(),
         params.zip(statement.params().iter().cloned()),
         portal,
+        results,
         buf,
     )
 }
@@ -295,6 +340,7 @@ fn encode_bind_raw<P, I>(
     statement_name: &str,
     params: I,
     portal: &str,
+    results: i16,
     buf: &mut BytesMut,
 ) -> Result<(), Error>
 where
@@ -321,7 +367,7 @@ where
                 Err(e)
             }
         },
-        Some(1),
+        Some(results),
         buf,
     );
     match r {

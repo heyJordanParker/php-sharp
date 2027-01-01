@@ -427,7 +427,7 @@ impl Client {
         I::IntoIter: ExactSizeIterator,
     {
         let statement = statement.__convert().into_statement(&self.inner).await?;
-        query::query(&self.inner, statement, params).await
+        query::query_text(&self.inner, statement, params).await
     }
 
     /// Like `query`, but requires the types of query parameters to be explicitly specified.
