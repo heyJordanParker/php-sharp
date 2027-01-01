@@ -1,0 +1,41 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string normal(string address)
+    {
+        const halves = address.trim().split("@");
+        const plain = halves[0].split("+")[0];
+
+        return `${plain.replace(".", "").lowercase()}@${halves[1].lowercase()}`;
+    }
+
+    public ExitCode main()
+    {
+        const domains = ["Example.com", "mail.example.org", "post.test"];
+        Map<string, int> counts = [:];
+        for (let at = 0; at < 12000; at++) {
+            const person = at * 7919 % 900;
+            const tag = at % 3 == 0 ? `+list${at % 5}` : "";
+            const name = at % 2 == 0 ? `first.last${person}` : `First.Last${person}`;
+            const address = Commands.normal(` ${name}${tag}@${domains[person % 3]} `);
+            counts[address] = (counts[address] ?? 0) + 1;
+        }
+        let most = 0;
+        let sum = 0;
+        for (const [address, count] of counts) {
+            most = count > most ? count : most;
+            sum += address.length();
+        }
+        this.console.writeLine(`${counts.count()} ${most} ${sum}`);
+
+        return ExitCode.success;
+    }
+}

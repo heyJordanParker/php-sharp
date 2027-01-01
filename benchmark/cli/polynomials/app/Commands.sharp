@@ -1,0 +1,59 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<int> times(List<int> one, List<int> two)
+    {
+        List<int> made = [];
+        for (let at = 0; at < one.count() + two.count() - 1; at++) {
+            made.add(0);
+        }
+        for (let left = 0; left < one.count(); left++) {
+            for (let right = 0; right < two.count(); right++) {
+                made[left + right] = (made[left + right] + one[left] * two[right]) % 10007;
+            }
+        }
+
+        return made;
+    }
+
+    private static int at(List<int> polynomial, int x) =>
+        polynomial.reversed().fold(0, (sum, factor) => (sum * x + factor) % 10007);
+
+    private static string shown(List<int> polynomial)
+    {
+        List<string> parts = [];
+        for (let power = polynomial.count() - 1; power >= 0; power--) {
+            if (polynomial[power] != 0) {
+                parts.add(power == 0 ? `${polynomial[power]}` : `${polynomial[power]}x^${power}`);
+            }
+        }
+
+        return parts.join(" + ");
+    }
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        let last = "";
+        for (let round = 1; round < 400; round++) {
+            let power = [1];
+            for (let times = 0; times < 12; times++) {
+                power = Commands.times(power, [round % 7 + 1, 1, round % 5]);
+            }
+            sum = (sum + Commands.at(power, round)) % 1000003;
+            last = Commands.shown(power);
+            sum += last.length();
+        }
+        this.console.writeLine(`${sum} ${last}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,20 @@
+namespace App;
+
+internal class Basket
+{
+    internal Basket(
+        private List<int> prices,
+    ) {}
+
+    internal int total() => this.prices.sumOf((price) => price);
+
+    internal int cheapest()
+    {
+        let least = this.prices[0];
+        for (const price of this.prices) {
+            least = price < least ? price : least;
+        }
+
+        return least;
+    }
+}

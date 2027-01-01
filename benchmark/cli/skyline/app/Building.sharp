@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Building
+{
+    internal Building(
+        internal int left { get; },
+        internal int right { get; },
+        internal int height { get; },
+    ) {}
+}

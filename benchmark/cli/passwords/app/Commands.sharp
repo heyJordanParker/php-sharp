@@ -1,0 +1,72 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int score(string password)
+    {
+        let digits = 0;
+        let uppers = 0;
+        let lowers = 0;
+        let others = 0;
+        let last = "";
+        let repeats = 0;
+        for (const letter of password.characters()) {
+            if (letter.isDigit()) {
+                digits++;
+            } else if (letter >= "a" && letter <= "z") {
+                lowers++;
+            } else if (letter >= "A" && letter <= "Z") {
+                uppers++;
+            } else {
+                others++;
+            }
+            if (letter == last) {
+                repeats++;
+            }
+            last = letter;
+        }
+        let score = password.length();
+        score += digits > 0 ? 2 : 0;
+        score += uppers > 0 ? 2 : 0;
+        score += lowers > 0 ? 2 : 0;
+        score += others > 0 ? 3 : 0;
+
+        return score - repeats;
+    }
+
+    public ExitCode main()
+    {
+        const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!?-_".characters();
+        let x = 5;
+        let strong = 0;
+        let sum = 0;
+        let best = "";
+        for (let turn = 0; turn < 15000; turn++) {
+            let password = "";
+            x = x * 48271 % 2147483647;
+            const length = x % 12 + 4;
+            for (let at = 0; at < length; at++) {
+                x = x * 48271 % 2147483647;
+                password += letters[x % letters.count()];
+            }
+            const score = Commands.score(password);
+            sum += score;
+            if (score >= 20) {
+                strong++;
+            }
+            if (best.isEmpty() || score > Commands.score(best)) {
+                best = password;
+            }
+        }
+        this.console.writeLine(`${strong} ${sum} ${best}`);
+
+        return ExitCode.success;
+    }
+}

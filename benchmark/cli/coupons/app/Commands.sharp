@@ -1,0 +1,54 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int paid(Basket basket, List<Coupon> coupons)
+    {
+        let best = basket.total();
+        for (const coupon of coupons) {
+            const least = coupon.least;
+            if (least != null && basket.total() < least) {
+                continue;
+            }
+            const price = match (coupon.kind) {
+                CouponKind.Percent => basket.total() * (100 - coupon.worth) / 100,
+                CouponKind.Fixed => basket.total() > coupon.worth ? basket.total() - coupon.worth : 0,
+                CouponKind.Cheapest => basket.total() - basket.cheapest(),
+            };
+            best = price < best ? price : best;
+        }
+
+        return best;
+    }
+
+    public ExitCode main()
+    {
+        const coupons = [
+            new Coupon(CouponKind.Percent, 10, null),
+            new Coupon(CouponKind.Fixed, 700, 4000),
+            new Coupon(CouponKind.Cheapest, 0, 2500),
+            new Coupon(CouponKind.Percent, 25, 9000),
+        ];
+        let x = 9;
+        let sum = 0;
+        for (let turn = 0; turn < 20000; turn++) {
+            List<int> prices = [];
+            x = x * 48271 % 2147483647;
+            for (let at = x % 6; at >= 0; at--) {
+                x = x * 48271 % 2147483647;
+                prices.add(x % 3000 + 100);
+            }
+            sum += Commands.paid(new Basket(prices), coupons);
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

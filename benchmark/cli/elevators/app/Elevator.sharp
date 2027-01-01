@@ -1,0 +1,51 @@
+namespace App;
+
+internal class Elevator
+{
+    private Way way = Way.Still;
+
+    private List<int> calls = [];
+
+    internal int served { get; private set; } = 0;
+
+    internal Elevator(
+        private int floor,
+    ) {}
+
+    internal int cost(int floor)
+    {
+        const from = this.calls.isEmpty() ? this.floor : this.calls[this.calls.count() - 1];
+        const away = from > floor ? from - floor : floor - from;
+
+        return away + this.calls.count() * 3;
+    }
+
+    internal void call(int floor)
+    {
+        this.calls.add(floor);
+    }
+
+    internal int step()
+    {
+        if (this.calls.isEmpty()) {
+            this.way = Way.Still;
+
+            return 0;
+        }
+        const to = this.calls[0];
+        if (to == this.floor) {
+            this.calls.removeAt(0);
+            this.served++;
+
+            return 0;
+        }
+        this.way = to > this.floor ? Way.Up : Way.Down;
+        this.floor += match (this.way) {
+            Way.Up => 1,
+            Way.Down => -1,
+            Way.Still => 0,
+        };
+
+        return 1;
+    }
+}

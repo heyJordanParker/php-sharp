@@ -1,0 +1,47 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int parsed(string text)
+    {
+        const halves = text.split(",");
+        const parts = halves[0].split(":");
+        const minutes = Int.parse(parts[0]).unwrap() * 60 + Int.parse(parts[1]).unwrap();
+
+        return (minutes * 60 + Int.parse(parts[2]).unwrap()) * 1000 + Int.parse(halves[1]).unwrap();
+    }
+
+    private static string padded(int number, int width) => `${number}`.padStart(width, "0");
+
+    private static string shown(int time) =>
+        `${Commands.padded(time / 3600000, 2)}:${Commands.padded(time / 60000 % 60, 2)}:`
+            + `${Commands.padded(time / 1000 % 60, 2)},${Commands.padded(time % 1000, 3)}`;
+
+    public ExitCode main()
+    {
+        List<string> lines = [];
+        for (let at = 0; at < 6000; at++) {
+            const start = at * 2310;
+            lines.add(`${Commands.shown(start)} --> ${Commands.shown(start + 1700 + at % 500)}`);
+        }
+        let sum = 0;
+        let longest = 0;
+        for (const line of lines) {
+            const times = line.split(" --> ");
+            const start = Commands.parsed(times[0]) + 1500;
+            const end = Commands.parsed(times[1]) + 1500;
+            longest = end - start > longest ? end - start : longest;
+            sum = (sum * 31 + Commands.shown(start).length() + start % 977 + end % 991) % 1000003;
+        }
+        this.console.writeLine(`${sum} ${longest} ${lines[lines.count() - 1]}`);
+
+        return ExitCode.success;
+    }
+}

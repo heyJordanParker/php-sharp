@@ -1,0 +1,45 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<bool> next(List<bool> cells, int rule)
+    {
+        List<bool> made = [];
+        const count = cells.count();
+        for (let at = 0; at < count; at++) {
+            const left = cells[(at + count - 1) % count] ? 4 : 0;
+            const middle = cells[at] ? 2 : 0;
+            const right = cells[(at + 1) % count] ? 1 : 0;
+            made.add((rule >> (left + middle + right)) % 2 == 1);
+        }
+
+        return made;
+    }
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        let shown = "";
+        for (const rule of [30, 90, 110, 184]) {
+            List<bool> cells = [];
+            for (let at = 0; at < 301; at++) {
+                cells.add(at == 150 || at % 17 == 3);
+            }
+            for (let turn = 0; turn < 300; turn++) {
+                cells = Commands.next(cells, rule);
+                sum += cells.filter((cell) => cell).count();
+            }
+            shown = cells.map((cell) => cell ? "#" : ".").join("");
+        }
+        this.console.writeLine(`${sum} ${shown}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Coupon
+{
+    internal Coupon(
+        internal CouponKind kind { get; },
+        internal int worth { get; },
+        internal int? least { get; },
+    ) {}
+}

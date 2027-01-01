@@ -1,0 +1,56 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<[int, int]> skyline(List<Building> buildings)
+    {
+        List<int> places = [];
+        for (const building of buildings) {
+            places.add(building.left);
+            places.add(building.right);
+        }
+        List<[int, int]> line = [];
+        let last = 0;
+        for (const place of places.distinct().sortedBy((place) => place)) {
+            let height = 0;
+            for (const building of buildings) {
+                if (building.left <= place && place < building.right && building.height > height) {
+                    height = building.height;
+                }
+            }
+            if (height != last) {
+                line.add([place, height]);
+                last = height;
+            }
+        }
+
+        return line;
+    }
+
+    public ExitCode main()
+    {
+        let x = 3;
+        let sum = 0;
+        for (let round = 0; round < 300; round++) {
+            List<Building> buildings = [];
+            for (let at = 0; at < 40; at++) {
+                x = x * 48271 % 2147483647;
+                const left = x % 500;
+                buildings.add(new Building(left, left + x / 500 % 60 + 1, x / 30000 % 90 + 1));
+            }
+            for (const [place, height] of Commands.skyline(buildings)) {
+                sum = (sum * 7 + place * 3 + height) % 1000003;
+            }
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

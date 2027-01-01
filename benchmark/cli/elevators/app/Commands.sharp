@@ -1,0 +1,40 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Elevator> elevators = [];
+        for (let at = 0; at < 6; at++) {
+            elevators.add(new Elevator(at * 5));
+        }
+        let x = 11;
+        let moved = 0;
+        for (let tick = 0; tick < 30000; tick++) {
+            x = x * 48271 % 2147483647;
+            if (x % 4 == 0) {
+                const floor = x / 7 % 40;
+                let best = elevators[0];
+                for (const elevator of elevators) {
+                    if (elevator.cost(floor) < best.cost(floor)) {
+                        best = elevator;
+                    }
+                }
+                best.call(floor);
+            }
+            for (const elevator of elevators) {
+                moved += elevator.step();
+            }
+        }
+        this.console.writeLine(`${moved} ${elevators.map((elevator) => `${elevator.served}`).join(",")}`);
+
+        return ExitCode.success;
+    }
+}
