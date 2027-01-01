@@ -34,9 +34,9 @@ Webhook signing and verification were previously delegated to Composer packages.
 ## Solution
 
 Add `Sharp.Net.Webhooks` (copying the Standard Webhooks specification whole) in pure PHP# over `Sharp.Security.Hmac` and `Sharp.Time.Clock`:
-- `Webhooks.sign(WebhookSecret secret, string id, Instant timestamp, string payload) -> WebhookHeaders` (formats `${id}.${unixSeconds}.${payload}`, computes `HMAC-SHA256`, base64-encodes as `v1,<sig>`).
-- `Webhooks.verify(WebhookSecret secret, Map<string, string> headers, string payload, Duration tolerance, Clock clock) -> Result<VerifiedWebhook, WebhookError>` (case-insensitive header lookup for `webhook-id`, `webhook-timestamp`, `webhook-signature`, replay-window check against `clock`, space-separated multi-signature key-rotation support, constant-time byte comparison).
-- `WebhookSecret.parse(string raw)` supporting `whsec_<base64>` and raw base64 secrets.
+- `Webhooks.sign(WebhookSecret secret, string id, Instant timestamp, Bytes|string payload) -> WebhookHeaders` (refuses empty `id`, `id` containing `.`, and timestamp before 1970; computes `HMAC-SHA256` over `${id}.${unixSeconds}.` + payload bytes, base64-encodes as `v1,<sig>`).
+- `Webhooks.verify(WebhookSecret secret, HttpHeaders|Map<string, string> headers, Bytes|string payload, Duration tolerance, Clock clock) -> Result<VerifiedWebhook, WebhookError>` (case-insensitive header lookup for `webhook-id`, `webhook-timestamp`, `webhook-signature`, replay-window check against `clock`, single HMAC + constant-time `Hash.equals` across space-separated multi-signatures for key rotation, supports arbitrary non-UTF-8 `Bytes` payloads).
+- `WebhookSecret.parse(string raw) -> Result<WebhookSecret, WebhookError>` supporting `whsec_<base64>` and raw base64 secrets (accepting any non-empty decoded byte length to match reference libraries).
 
 ## Ways
 
@@ -53,8 +53,8 @@ Developers parse a `whsec_` secret once and call `Webhooks.sign` or `Webhooks.ve
 ## UX
 
 ```sharp
-const secret = WebhookSecret.parse(env.get("WEBHOOK_SECRET"));
-const result = Webhooks.verify(secret, request.headers, request.body, Duration.minutes(5), this.clock);
+const secret = WebhookSecret.parse(env.get("WEBHOOK_SECRET")).unwrap();
+const result = Webhooks.verify(secret, request.headers, request.body, Duration.ofMinutes(5), this.clock);
 ```
 
 No `UX.md` changes.
@@ -95,14 +95,14 @@ none
 ### API
 
 ```diff
-+ - `Webhooks.sign(secret, id, timestamp, payload) -> WebhookHeaders`
-+ - `Webhooks.verify(secret, headers, payload, tolerance, clock) -> Result<VerifiedWebhook, WebhookError>`
-+ - `WebhookSecret`, `WebhookHeaders`, `VerifiedWebhook`, `WebhookError`
++ - `Webhooks.sign(secret, id, timestamp, Bytes|string payload) -> WebhookHeaders`
++ - `Webhooks.verify(secret, HttpHeaders|Map<string, string> headers, Bytes|string payload, tolerance, clock) -> Result<VerifiedWebhook, WebhookError>`
++ - `WebhookSecret.parse(raw) -> Result<WebhookSecret, WebhookError>`, `WebhookHeaders`, `VerifiedWebhook`, `WebhookError`
 ```
 
 ### Depends on
 
-`Sharp.Security.Hmac`, `Sharp.Time.Clock`.
+`Sharp.Security.Hmac`, `Sharp.Security.Hash`, `Sharp.Security.Secret`, `Sharp.Text.Base64`, `Sharp.Net.HttpHeaders`, `Sharp.Time.Clock`.
 
 ## Related work
 
@@ -116,7 +116,7 @@ none.
 
 ## Verification
 
-1. Official Standard Webhooks conformance test vectors pass 100% (`whsec_` decoding, signature output, multi-signature key rotation, case-insensitive headers).
+1. Official Standard Webhooks conformance test vectors pass 100% (`whsec_` decoding, signature output, multi-signature key rotation, case-insensitive headers, non-UTF-8 `Bytes` payload vector).
 2. Negative tests confirm tampered payload, expired timestamp outside tolerance, future timestamp outside tolerance, missing headers, and wrong version prefix all return typed `WebhookError`.
 
 ## Done when
@@ -125,4 +125,5 @@ Standard Webhooks conformance vectors and negative security tests pass natively 
 
 ## Revisions
 
+- 2: Accepted `HttpHeaders|Map<string, string>` and `Bytes|string` on `verify`/`sign` (enabling zero-copy route usage and non-UTF-8 payloads), `WebhookSecret.parse -> Result` accepting any non-empty decoded secret, single-HMAC `Hash.equals`, and `sign` id/timestamp validation.
 - 1: Initial design for Workstream 1 native stdlib build.
