@@ -1,9 +1,0 @@
-namespace App;
-
-internal class ShortageException : InvalidOperationException
-{
-    public ShortageException(
-        internal string item { get; },
-        internal int missing { get; },
-    ) : super(`${missing} of ${item} are missing`) {}
-}
