@@ -1,5 +1,4 @@
-//! What the declarations of the project write: a type that says nothing, a type parameter nothing names and a PHP
-//! exception's name.
+//! What the declarations of the project write: a PHP exception's name.
 
 use mago_names::HOST_EXCEPTIONS;
 use mago_syntax::cst::NodeKind;
@@ -13,21 +12,6 @@ impl Checker<'_> {
         for file in 0..self.tables.files.len() as u32 {
             if !self.library(file) {
                 self.host_exception_names(file);
-            }
-        }
-        for class in 1..self.declarations.classes.len() as u32 {
-            let row = &self.declarations.classes[class as usize];
-            let (kind, at, internal) = (row.kind, row.at, row.internal);
-            if at.file as usize >= self.tables.files.len() || self.library(at.file) {
-                continue;
-            }
-            if kind == NodeKind::Extension {
-                continue;
-            }
-            if !internal {
-                for part in self.parts(at) {
-                    self.imprecise_types(part);
-                }
             }
         }
     }
@@ -59,47 +43,5 @@ impl Checker<'_> {
                 self.found("php-exception-name", named);
             }
         }
-    }
-
-    /// Refuses a public member of the class part `part` whose type names `Any` or `Object`.
-    fn imprecise_types(&mut self, part: At) {
-        let written = match self.kind(part) {
-            NodeKind::Method | NodeKind::NamedConstructor => part,
-            NodeKind::Property => match self.parts(part).first() {
-                Some(&written) => written,
-                None => return,
-            },
-            _ => return,
-        };
-        if !self.modified(written, b"public") || self.modified(written, b"override") {
-            return;
-        }
-        let mut hints = Vec::new();
-        for one in self.parts(written) {
-            match self.kind(one) {
-                NodeKind::Hint => hints.push(one),
-                NodeKind::FunctionLikeReturnTypeHint => hints.extend(self.child(one, NodeKind::Hint)),
-                // A parameter that declares a property is that property's.
-                NodeKind::FunctionLikeParameterList => {
-                    hints.extend(self.parts(one).into_iter().filter_map(|one| self.child(one, NodeKind::Hint)));
-                }
-                _ => {}
-            }
-        }
-        for hint in hints {
-            if self.names_one_of(hint, [b"Any", b"Object"]) {
-                self.found("imprecise-type", hint);
-            }
-        }
-    }
-
-    /// Whether some row below `at` names one of `wanted`.
-    fn names_one_of(&self, at: At, wanted: [&[u8]; 2]) -> bool {
-        let end = self.tables.files[at.file as usize][at.row as usize].end;
-
-        (at.row..end).map(|row| At { file: at.file, row }).any(|one| {
-            matches!(self.kind(one), NodeKind::Identifier | NodeKind::LocalIdentifier)
-                && wanted.contains(&self.text(self.name(one)))
-        })
     }
 }

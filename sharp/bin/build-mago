@@ -25,8 +25,8 @@ set -euo pipefail
 # publishes it when MAGO_DEPS_PUBLISH is set, then stops: BUILD_LINUX_PACKAGES runs it on arm64, where nothing reads the
 # mago the build after the package compiles. `--crate <package>` builds and runs the package's integration test, as
 # `--test` names it, then the package's clippy, so a builder's loop on one crate is in the build record and keeps its
-# units. `--rules` builds the sharp of `--bin` with the native compiler and the rules of sharp/mago/rules, which are
-# PHP#, linked in. `--crates native-libraries` does the same for the three libraries a native program links, which sharp/bin/native-program
+# units. Every build but `--engine` and `--crates` links the rules of sharp/mago/rules, which are PHP#, and builds the
+# sharp that compiles them first. `--crates native-libraries` does the same for the three libraries a native program links, which sharp/bin/native-program
 # builds in a folder of their own, and stops.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 # Each run leaves its line in the build record, with each step's under it, see sharp/bin/record.
@@ -44,7 +44,7 @@ mode=tests
 debug=false
 crates_only=false
 case ${1:-} in
-  --bin | --engine | --release | --profiling | --rules) mode=${1#--}; shift ;;
+  --bin | --engine | --release | --profiling) mode=${1#--}; shift ;;
   --crates)
     crates_only=true
     shift
@@ -82,36 +82,40 @@ target="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/m
 # The native compiler's crates take a package of their own, and one build folder takes one package: a package installed
 # over another replaces units that crates built there can then no longer load (#1986).
 [[ $features != *native* ]] || target+=-native
-# The sharp that links the rules builds beside the one that compiles them. In one folder, each would build sharp again
-# after the other, on every run of `--rules`.
-[[ -z ${SHARP_RULES_OBJECT:-} ]] || target+=-rules
 # The native libraries build in the folder sharp/bin/native-program builds them in, all three beside each other.
 [[ $mode != native-libraries ]] || target="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/native-library"
-if [[ $mode == rules ]]; then
+# The check's rules are PHP#, in sharp/mago/rules, and every build that compiles the check links them. The native
+# compiler writes them, so its sharp builds first, with SHARP_RULES_ARCHIVE empty, which links none.
+if [[ -z ${SHARP_RULES_ARCHIVE+set} && ( $mode == tests || $mode == bin || $mode == release || $mode == profiling ||
+  $mode == crate ) ]]; then
   platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
   rules="$root/sharp/build/$platform/rules"
   "$root/sharp/llvm/build"
-  export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
-  # The native compiler writes the rules, so its sharp builds first.
-  "$0" --bin --features mago/native "$@"
+  mkdir -p "$rules"
+  SHARP_RULES_ARCHIVE='' LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install" "$0" --bin --features mago/native
   # The rules run on a runtime of their own, built for the C library sharp links.
   RUSTUP_TOOLCHAIN=$toolchain "$cargo" rustc --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p sharp-runtime \
-    --lib --crate-type staticlib --target-dir "$rules"
-  runtime="$rules/debug/libsharp_runtime.a"
+    --release --lib --crate-type staticlib --target-dir "$rules"
+  runtime="$rules/release/libsharp_runtime.a"
   (cd "$root/sharp/mago/rules" && "$root/sharp/build/$platform/mago-native/debug/sharp" debug native \
     "$rules/librules.a" --library --runtime "$runtime" --system "$rules")
   # One object that exports sharp_rules alone, so the runtime inside it is not a second one of sharp's names.
   if [[ "$(uname -s)" == Darwin ]]; then
-    ld -r -arch "$(uname -m)" -exported_symbol _sharp_rules -o "$rules/rules.o" -force_load "$rules/librules.a" \
+    ld -r -arch "$(uname -m)" -exported_symbol _sharp_rules -o "$rules/rules.o.new" -force_load "$rules/librules.a" \
       "$runtime"
   else
-    ld -r --force-group-allocation -o "$rules/rules.o" --whole-archive "$rules/librules.a" --no-whole-archive \
+    ld -r --force-group-allocation -o "$rules/rules.o.new" --whole-archive "$rules/librules.a" --no-whole-archive \
       "$runtime"
-    objcopy --keep-global-symbol=sharp_rules "$rules/rules.o"
+    objcopy --keep-global-symbol=sharp_rules "$rules/rules.o.new"
   fi
-  SHARP_RULES_OBJECT="$rules/rules.o" "$0" --bin --features mago/native "$@"
-  exit
+  # An object that did not change leaves the archive as it is, so cargo links nothing again.
+  if ! cmp -s "$rules/rules.o.new" "$rules/rules.o" || [[ ! -f $rules/libsharp_rules.a ]]; then
+    mv "$rules/rules.o.new" "$rules/rules.o"
+    ar crs "$rules/libsharp_rules.a" "$rules/rules.o"
+  fi
+  export SHARP_RULES_ARCHIVE="$rules/libsharp_rules.a"
 fi
+
 # Every file a rename publishes is written under a name with this process's id first, so two builds in one checkout
 # never rename each other's: two builders writing build.json.part both renamed it, and the second rename failed with
 # "No such file or directory". Every temporary path joins `temporaries` before the run writes it, and the one trap removes

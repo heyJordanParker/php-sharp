@@ -32,6 +32,7 @@ mod query;
 mod ranges;
 mod readonly;
 mod routes;
+mod rules;
 mod shape;
 mod spelled;
 mod stored;
@@ -477,6 +478,7 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
     checker.machines();
     checker.check_runs_app();
     checker.written_declarations();
+    checker.written_rules();
     checker.refuse_effects();
     // A name a pattern compares with is no type it fails to find.
     let compared = std::mem::take(&mut checker.compared_names);

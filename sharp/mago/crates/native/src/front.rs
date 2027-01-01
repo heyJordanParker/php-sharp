@@ -15220,15 +15220,10 @@ impl<'program, 'check> Front<'program, 'check> {
         arguments: &'program ArgumentList<'program>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
         let (function, result) = match name {
-            b"sharp_rules_first" => ("sharp_rules_first", Type::Int),
+            b"sharp_rules_rows" => ("sharp_rules_rows", Type::Int),
             b"sharp_rules_end" => ("sharp_rules_end", Type::Int),
-            b"sharp_rules_kind" => ("sharp_rules_kind", Type::Int),
             b"sharp_rules_kind_byte" => ("sharp_rules_kind_byte", Type::Int),
-            b"sharp_rules_type" => ("sharp_rules_type", Type::Int),
-            b"sharp_rules_shape_byte" => ("sharp_rules_shape_byte", Type::Int),
-            b"sharp_rules_key" => ("sharp_rules_key", Type::Int),
-            b"sharp_rules_argument_count" => ("sharp_rules_argument_count", Type::Int),
-            b"sharp_rules_argument" => ("sharp_rules_argument", Type::Int),
+            b"sharp_rules_name_byte" => ("sharp_rules_name_byte", Type::Int),
             b"sharp_rules_code" => ("sharp_rules_code", Type::Int),
             b"sharp_rules_report" => ("sharp_rules_report", Type::Int),
             _ => return Ok(None),

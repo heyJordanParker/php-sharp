@@ -322,8 +322,7 @@ pub enum DebugSubcommand {
     #[command(name = "native")]
     Native(crate::commands::native::NativeCommand),
 
-    /// Run the rules that are PHP# over the folder.
-    #[cfg(sharp_rules)]
+    /// Check the project's PHP# with the new check, and print each report.
     #[command(name = "rules")]
     Rules(crate::commands::rules::RulesCommand),
 

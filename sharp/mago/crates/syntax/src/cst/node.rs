@@ -4,6 +4,7 @@ use strum::Display;
 use strum::EnumCount;
 use strum::EnumIter;
 use strum::EnumString;
+use strum::IntoStaticStr;
 
 use mago_span::HasSpan;
 use mago_span::Span;
@@ -310,7 +311,9 @@ use crate::cst::cst::YieldPair;
 use crate::cst::cst::YieldSpread;
 use crate::cst::cst::YieldValue;
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, PartialOrd, Ord, Display, EnumCount, EnumIter, EnumString)]
+#[derive(
+    Debug, Clone, Copy, Eq, PartialEq, Hash, PartialOrd, Ord, Display, EnumCount, EnumIter, EnumString, IntoStaticStr,
+)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(tag = "type", content = "value"))]
 #[repr(u16)]

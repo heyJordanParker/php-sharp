@@ -1,7 +1,142 @@
 namespace App;
 
-// No rule of the check is PHP# yet. A rule reads the rows and types app/Rows.php declares.
+// The rows of the file a rule checks, which `sharp` gives, as app/Rows.php declares.
+extern global.sharp_rules_end uses none;
+extern global.sharp_rules_kind_byte uses none;
+extern global.sharp_rules_name_byte uses none;
+extern global.sharp_rules_code uses none;
+extern global.sharp_rules_report uses none;
+
 public class Commands
 {
-    public void main() {}
+    public void main()
+    {
+        this.declarations(0);
+    }
+
+    // Goes down the namespaces to each class, and checks the public ones.
+    private void declarations(int at)
+    {
+        const end = global.sharp_rules_end(at);
+        for (let row = at + 1; row < end; row = global.sharp_rules_end(row)) {
+            if (this.isKind(row, "Namespace") || this.isKind(row, "NamespaceBody")
+                || this.isKind(row, "NamespaceImplicitBody")) {
+                this.declarations(row);
+                continue;
+            }
+            if (this.isKind(row, "Class") || this.isKind(row, "Interface") || this.isKind(row, "Struct")
+                || this.isKind(row, "Enum") || this.isKind(row, "Event")) {
+                if (this.modified(row, "public")) {
+                    this.members(row);
+                }
+            }
+        }
+    }
+
+    // A public member whose type names `Any` or `Object` says nothing of what it holds.
+    private void members(int of)
+    {
+        const end = global.sharp_rules_end(of);
+        for (let part = of + 1; part < end; part = global.sharp_rules_end(part)) {
+            let written = part;
+            if (this.isKind(part, "Property")) {
+                if (global.sharp_rules_end(part) == part + 1) {
+                    continue;
+                }
+                written = part + 1;
+            } else if (!this.isKind(part, "Method") && !this.isKind(part, "NamedConstructor")) {
+                continue;
+            }
+            if (this.modified(written, "public") && !this.modified(written, "override")) {
+                this.signature(written);
+            }
+        }
+    }
+
+    // The types a member writes: its own, its return type and its parameters'.
+    private void signature(int written)
+    {
+        const end = global.sharp_rules_end(written);
+        for (let one = written + 1; one < end; one = global.sharp_rules_end(one)) {
+            if (this.isKind(one, "Hint")) {
+                this.precise(one);
+            } else if (this.isKind(one, "FunctionLikeReturnTypeHint")) {
+                this.hinted(one);
+            } else if (this.isKind(one, "FunctionLikeParameterList")) {
+                const last = global.sharp_rules_end(one);
+                for (let parameter = one + 1; parameter < last; parameter = global.sharp_rules_end(parameter)) {
+                    this.hinted(parameter);
+                }
+            }
+        }
+    }
+
+    // The first type written right under the row `at`.
+    private void hinted(int at)
+    {
+        const end = global.sharp_rules_end(at);
+        for (let one = at + 1; one < end; one = global.sharp_rules_end(one)) {
+            if (this.isKind(one, "Hint")) {
+                this.precise(one);
+                break;
+            }
+        }
+    }
+
+    private void precise(int hint)
+    {
+        const end = global.sharp_rules_end(hint);
+        for (let row = hint; row < end; row++) {
+            if ((this.isKind(row, "Identifier") || this.isKind(row, "LocalIdentifier"))
+                && (this.isNamed(row, "Any") || this.isNamed(row, "Object"))) {
+                this.report(hint, "imprecise-type");
+                break;
+            }
+        }
+    }
+
+    private bool modified(int of, string word)
+    {
+        const end = global.sharp_rules_end(of);
+        for (let one = of + 1; one < end; one = global.sharp_rules_end(one)) {
+            if (this.isKind(one, "Modifier") && this.isNamed(one, word)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Whether the row's kind is `word`, byte for byte, with no string made.
+    private bool isKind(int row, string word)
+    {
+        const length = global.strlen(word);
+        for (let place = 0; place < length; place++) {
+            if (global.sharp_rules_kind_byte(row, place) != global.ord(word[place])) {
+                return false;
+            }
+        }
+
+        return global.sharp_rules_kind_byte(row, length) < 0;
+    }
+
+    private bool isNamed(int row, string word)
+    {
+        const length = global.strlen(word);
+        for (let place = 0; place < length; place++) {
+            if (global.sharp_rules_name_byte(row, place) != global.ord(word[place])) {
+                return false;
+            }
+        }
+
+        return global.sharp_rules_name_byte(row, length) < 0;
+    }
+
+    private void report(int row, string code)
+    {
+        for (let place = 0; place < global.strlen(code); place++) {
+            global.sharp_rules_code(global.ord(code[place]));
+        }
+        global.sharp_rules_report(row);
+    }
 }
