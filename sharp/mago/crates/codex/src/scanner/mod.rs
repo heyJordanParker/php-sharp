@@ -146,6 +146,7 @@ mod constant;
 mod docblock;
 mod enum_case;
 mod function_like;
+mod kept_parameters;
 mod kept_result;
 
 pub mod inference;

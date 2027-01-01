@@ -28,6 +28,7 @@ const CODE_TOPICS: &[(&str, &str)] = &[
     ("async-not-awaited", "async"),
     ("async-shared-state", "async-parallel-and-synchronized"),
     ("await-of-value", "async"),
+    ("borrowed-disposable", "using-and-disposable-values"),
     ("await-outside-async", "async"),
     ("const-local-change", "parameters-never-change"),
     ("discarded-result", "reading-and-discarding-a-result"),

@@ -25,6 +25,17 @@ use crate::ttype::template::GenericTemplate;
 use crate::ttype::union::TUnion;
 use crate::visibility::Visibility;
 
+/// A constructor parameter whose value the object keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct KeptParameter {
+    /// The position of the parameter.
+    pub parameter: u16,
+    /// The constructor, as its class and the position of its parameter, that the parameter is handed to, when the
+    /// object keeps what that one makes. `None` when the object stores the parameter itself.
+    pub handed_to: Option<(Word, u16)>,
+}
+
 /// Contains metadata specific to methods defined within classes, interfaces, enums, or traits.
 ///
 /// This complements the more general `FunctionLikeMetadata`.
@@ -223,6 +234,10 @@ pub struct FunctionLikeMetadata {
 
     pub closed_test: bool,
 
+    /// The parameters a PHP# constructor keeps in a field, spec section 2: a borrowed `Disposable` given to one lives as
+    /// long as the object.
+    pub kept_parameters: Vec<KeptParameter>,
+
     pub flags: MetadataFlags,
 
     /// PHP version range in which this function-like is available, derived
@@ -305,6 +320,7 @@ impl FunctionLikeMetadata {
             kept_result: None,
             writes_this: false,
             closed_test: false,
+            kept_parameters: Vec::new(),
             issues: vec![],
             version_constraint: VersionConstraint::unconstrained(),
         }

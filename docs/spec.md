@@ -269,6 +269,50 @@ public class Agent
 }
 ```
 
+**A borrow of a `using` local can't leave the block that disposes it.** The local under another name, a lambda that reads it, and an object whose constructor keeps it in a field, or hands it to a constructor that does, all borrow it, and each is a compile error where it leaves the block: by a `return`, by a field, or by an assignment to a local declared outside the block. The local itself may be returned, and a value read from it, such as `lease.days()`, borrows nothing. A borrow inside the block compiles.
+
+<!-- example borrowed-disposable -->
+```csharp
+public class Lease : Disposable
+{
+    public void dispose() { }
+
+    public int days() => 3;
+}
+
+public class Report
+{
+    public Report(private Lease lease) { }
+
+    public int days() => this.lease.days();
+}
+
+public class Desk
+{
+    public Report open()
+    {
+        using lease = new Lease();
+
+        return new Report(lease);      // compile error: `new Report(lease)` keeps `lease` in a field, and `open` disposes it when its block ends.
+    }
+
+    public Function<int()> later()
+    {
+        using lease = new Lease();
+
+        return () => lease.days();     // compile error: `() => lease.days()` reads `lease`, and `later` disposes it when its block ends.
+    }
+
+    public int inside()
+    {
+        using lease = new Lease();
+        const report = new Report(lease);      // compiles: `report` stays in the block
+
+        return report.days() + lease.days();   // compiles: a value read from `lease` borrows nothing
+    }
+}
+```
+
 ### Parameters never change
 
 Never assign to a parameter. Declare a local for the new value with `let`, and return it.

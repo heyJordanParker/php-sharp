@@ -23664,6 +23664,40 @@ fn a_disposable_made_outside_its_owners_is_refused() {
     assert_eq!(messages(export, &[OWNED_ARCHIVE]), [refused, refused, refused]);
 }
 
+/// Spec section 2, as Rust's E0597 decides for a `Disposable` alone: a value that borrows a `using` local can't leave
+/// the block that disposes it. `Report` keeps its `Lease` in a field, so `open` is refused, and so are a lambda that
+/// reads the lease and the lease under another name. The lease read inside the block, and the lease returned itself,
+/// compile.
+#[test]
+fn a_borrow_of_a_using_local_cant_leave_its_block() {
+    let lease = (
+        "app/Shop/Lease.sharp",
+        "namespace App.Shop;\n\npublic class Lease : Disposable\n{\n    public void dispose() { }\n\n    public int days() => 3;\n}\n",
+    );
+    let report = (
+        "app/Shop/Report.sharp",
+        "namespace App.Shop;\n\npublic class Report\n{\n    public Report(private Lease lease) { }\n\n    public int days() => this.lease.days();\n}\n",
+    );
+    let wrapper = (
+        "app/Shop/Wrapper.sharp",
+        "namespace App.Shop;\n\npublic class Wrapper\n{\n    public Wrapper(Lease lease)\n    {\n        this.report = new Report(lease);\n    }\n\n    private Report report;\n}\n",
+    );
+    let commands = (
+        "app/Shop/Commands.sharp",
+        "namespace App.Shop;\n\npublic class Commands\n{\n    public Report open()\n    {\n        using lease = new Lease();\n\n        return new Report(lease);\n    }\n\n    public Function<int()> later()\n    {\n        using lease = new Lease();\n\n        return () => lease.days();\n    }\n\n    public Lease lent()\n    {\n        using lease = new Lease();\n        const same = lease;\n\n        return same;\n    }\n\n    public Wrapper wrapped()\n    {\n        using lease = new Lease();\n\n        return new Wrapper(lease);\n    }\n\n    public int inside()\n    {\n        using lease = new Lease();\n        const report = new Report(lease);\n        const days = () => lease.days();\n\n        return report.days() + days() + lease.days();\n    }\n\n    public Lease itself()\n    {\n        using lease = new Lease();\n\n        return lease;\n    }\n}\n",
+    );
+
+    assert_eq!(
+        messages(commands, &[lease, report, wrapper]),
+        [
+            "`new Report(lease)` keeps `lease` in a field, and `open` disposes it when its block ends.",
+            "`() => lease.days()` reads `lease`, and `later` disposes it when its block ends.",
+            "`same` is `lease` under another name, and `lent` disposes it when its block ends.",
+            "`new Wrapper(lease)` keeps `lease` in a field, and `wrapped` disposes it when its block ends.",
+        ]
+    );
+}
+
 /// Spec sections 2 and 32: a `transient` service is the class's that takes it, so a `transient` `Disposable` is owned
 /// by that class, which must be `Disposable` to dispose it. A `scoped` one stays the container's, and a `Disposable`
 /// class may take a `transient` one.

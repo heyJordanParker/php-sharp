@@ -80,6 +80,7 @@ impl IssueCode {
             | Self::AwaitOfValue
             | Self::AwaitOutsideAsync
             | Self::BackedPropertyReferenceHook
+            | Self::BorrowedDisposable
             | Self::CaptiveService
             | Self::CatchTypeNotThrowable
             | Self::CheckRunsTheApp

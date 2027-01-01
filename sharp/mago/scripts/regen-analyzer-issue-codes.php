@@ -283,6 +283,7 @@ final class AnalyzerCodeModuleGenerator
         'const-local-change',
         'using-not-disposable',
         'unowned-disposable',
+        'borrowed-disposable',
         'extend-final-class',
         'non-existent-class-constant',
         'possibly-false-argument',

@@ -2538,6 +2538,7 @@ fn create_static_method(
         kept_result: None,
         writes_this: false,
         closed_test: false,
+        kept_parameters: Vec::new(),
         flags: MetadataFlags::POPULATED,
         version_constraint: crate::metadata::version_constraint::VersionConstraint::unconstrained(),
     }
