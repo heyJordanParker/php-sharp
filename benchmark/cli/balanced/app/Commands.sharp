@@ -1,0 +1,103 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int heightOf(Node? node) => node == null ? 0 : node.height;
+
+    private static void measure(Node node)
+    {
+        const left = Commands.heightOf(node.left);
+        const right = Commands.heightOf(node.right);
+        node.height = (left > right ? left : right) + 1;
+    }
+
+    private static Node turnedRight(Node node)
+    {
+        const top = node.left;
+        if (top == null) {
+            return node;
+        }
+        node.left = top.right;
+        top.right = node;
+        Commands.measure(node);
+        Commands.measure(top);
+
+        return top;
+    }
+
+    private static Node turnedLeft(Node node)
+    {
+        const top = node.right;
+        if (top == null) {
+            return node;
+        }
+        node.right = top.left;
+        top.left = node;
+        Commands.measure(node);
+        Commands.measure(top);
+
+        return top;
+    }
+
+    private static Node inserted(Node? node, int key)
+    {
+        if (node == null) {
+            return new Node(key);
+        }
+        if (key == node.key) {
+            node.count++;
+
+            return node;
+        }
+        if (key < node.key) {
+            node.left = Commands.inserted(node.left, key);
+        } else {
+            node.right = Commands.inserted(node.right, key);
+        }
+        Commands.measure(node);
+        const lean = Commands.heightOf(node.left) - Commands.heightOf(node.right);
+        const left = node.left;
+        const right = node.right;
+        if (lean > 1 && left != null) {
+            if (key > left.key) {
+                node.left = Commands.turnedLeft(left);
+            }
+
+            return Commands.turnedRight(node);
+        }
+        if (lean < -1 && right != null) {
+            if (key < right.key) {
+                node.right = Commands.turnedRight(right);
+            }
+
+            return Commands.turnedLeft(node);
+        }
+
+        return node;
+    }
+
+    private static int summed(Node? node, int depth) =>
+        node == null
+            ? 0
+            : Commands.summed(node.left, depth + 1) + node.key % 1000 * depth * node.count + Commands.summed(node.right, depth + 1);
+
+    public ExitCode main()
+    {
+        Node? root = null;
+        let x = 5;
+        for (let i = 0; i < 60000; i++) {
+            x = x * 48271 % 2147483647;
+            root = Commands.inserted(root, x % 100000);
+        }
+        this.console.writeLine(`${Commands.heightOf(root)} ${Commands.summed(root, 1)}`);
+
+        return ExitCode.success;
+    }
+}

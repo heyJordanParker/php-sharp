@@ -1,0 +1,50 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int placeOf(List<int> sorted, int value)
+    {
+        let low = 0;
+        let high = sorted.count();
+        while (low < high) {
+            const middle = (low + high) / 2;
+            if (sorted[middle] < value) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+
+        return low;
+    }
+
+    public ExitCode main()
+    {
+        const width = 501;
+        List<int> values = [];
+        let x = 21;
+        for (let i = 0; i < 60000; i++) {
+            x = x * 48271 % 2147483647;
+            values.add(x % 10000);
+        }
+        List<int> sorted = [];
+        let sum = 0;
+        for (let i = 0; i < values.count(); i++) {
+            sorted.insert(Commands.placeOf(sorted, values[i]), values[i]);
+            if (sorted.count() > width) {
+                sorted.removeAt(Commands.placeOf(sorted, values[i - width]));
+            }
+            sum += sorted[sorted.count() / 2];
+        }
+        this.console.writeLine(`${sum} ${sorted.count()}`);
+
+        return ExitCode.success;
+    }
+}

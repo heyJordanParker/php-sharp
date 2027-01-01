@@ -1,0 +1,30 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Part> parts = [];
+        for (let i = 0; i < 300; i++) {
+            parts.add(i % 3 == 0 ? new Pump(i % 7 + 1) : (i % 3 == 1 ? new Tank(50 + i % 11) : new Valve(i % 5 + 2)));
+        }
+        let flow = 0;
+        for (let turn = 0; turn < 20000; turn++) {
+            let held = turn % 17;
+            for (const part of parts) {
+                held = part.passes(held, turn);
+            }
+            flow = (flow + held) % 1000003;
+        }
+        this.console.writeLine(`${flow} ${parts.sumOf((part) => part.total())}`);
+
+        return ExitCode.success;
+    }
+}

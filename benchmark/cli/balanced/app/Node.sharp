@@ -1,0 +1,13 @@
+namespace App;
+
+internal class Node
+{
+    internal int count { get; set; } = 1;
+    internal int height { get; set; } = 1;
+    internal Node? left { get; set; } = null;
+    internal Node? right { get; set; } = null;
+
+    internal Node(
+        internal int key { get; },
+    ) {}
+}

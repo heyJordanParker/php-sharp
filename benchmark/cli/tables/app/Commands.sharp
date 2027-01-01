@@ -1,0 +1,37 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> lines = [];
+        let x = 13;
+        for (let i = 0; i < 40000; i++) {
+            x = x * 48271 % 2147483647;
+            const shop = ["north", "south", "east", "west", "centre"][x % 5];
+            const good = ["apples", "pears", "plums"][x / 7 % 3];
+            lines.add(`${i},${shop},${good},${x % 90 + 1},${x % 1000}.${x % 90 + 10}`);
+        }
+        const text = lines.join("\n");
+        const counts = new Map<string, int>();
+        const sums = new Map<string, float>();
+        for (const line of text.split("\n")) {
+            const cells = line.split(",");
+            const key = `${cells[1]}/${cells[2]}`;
+            counts[key] = (counts[key] ?? 0) + (Int.parse(cells[3]).unwrap());
+            sums[key] = (sums[key] ?? 0.0) + (Float.parse(cells[4]).unwrap());
+        }
+        for (const key of counts.keys().sortedBy((key) => key)) {
+            this.console.writeLine(`${key.padEnd(16)} ${`${counts[key]}`.padStart(8)} ${(int) sums[key]}`);
+        }
+
+        return ExitCode.success;
+    }
+}

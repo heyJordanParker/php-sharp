@@ -1,0 +1,25 @@
+namespace App;
+
+internal class Tank : Part
+{
+    private int level = 0;
+
+    internal Tank(
+        private int room,
+    ) {}
+
+    public int passes(int held, int turn)
+    {
+        this.level += held;
+        if (this.level > this.room) {
+            const over = this.level - this.room;
+            this.level = this.room / 2;
+
+            return over;
+        }
+
+        return 0;
+    }
+
+    public int total() => this.level;
+}

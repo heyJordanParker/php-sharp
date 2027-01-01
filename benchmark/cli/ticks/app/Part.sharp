@@ -1,0 +1,8 @@
+namespace App;
+
+internal interface Part
+{
+    int passes(int held, int turn);
+
+    int total();
+}

@@ -1,0 +1,19 @@
+namespace App;
+
+internal class Pump : Part
+{
+    private int moved = 0;
+
+    internal Pump(
+        private int strength,
+    ) {}
+
+    public int passes(int held, int turn)
+    {
+        this.moved += this.strength;
+
+        return held + this.strength;
+    }
+
+    public int total() => this.moved;
+}

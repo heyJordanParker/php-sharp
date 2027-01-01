@@ -1,0 +1,50 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Map<int, Map<int, float>> made(int size, int seed)
+    {
+        Map<int, Map<int, float>> rows = [:];
+        let x = seed;
+        for (let i = 0; i < size * 8; i++) {
+            x = x * 48271 % 2147483647;
+            const row = x % size;
+            x = x * 48271 % 2147483647;
+            let line = rows[row] ?? new Map<int, float>();
+            line[x % size] = (x % 100) / 10.0;
+            rows[row] = line;
+        }
+
+        return rows;
+    }
+
+    public ExitCode main()
+    {
+        const size = 1500;
+        const one = Commands.made(size, 11);
+        const two = Commands.made(size, 29);
+        let count = 0;
+        let sum = 0.0;
+        for (const [row, line] of one) {
+            Map<int, float> made = [:];
+            for (const [middle, value] of line) {
+                const other = two[middle] ?? new Map<int, float>();
+                for (const [column, by] of other) {
+                    made[column] = (made[column] ?? 0.0) + value * by;
+                }
+            }
+            count += made.count();
+            sum += made[row] ?? 0.0;
+        }
+        this.console.writeLine(`${count} ${(int) sum}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,23 @@
+namespace App;
+
+internal class Valve : Part
+{
+    private int opened = 0;
+
+    internal Valve(
+        private int every,
+    ) {}
+
+    public int passes(int held, int turn)
+    {
+        if (turn % this.every == 0) {
+            this.opened++;
+
+            return held;
+        }
+
+        return held / 2;
+    }
+
+    public int total() => this.opened;
+}

@@ -1,0 +1,48 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string swapped(string board, int from, int to)
+    {
+        const low = from < to ? from : to;
+        const high = from < to ? to : from;
+
+        return board.substring(0, low) + board.substring(high, high + 1) + board.substring(low + 1, high)
+            + board.substring(low, low + 1) + board.substring(high + 1);
+    }
+
+    public ExitCode main()
+    {
+        const start = "867254301";
+        Map<string, int> seen = [start: 0];
+        List<string> queue = [start];
+        for (let at = 0; at < queue.count(); at++) {
+            const board = queue[at];
+            const steps = seen[board] ?? 0;
+            const gap = board.indexOf("0") ?? 0;
+            for (const move of [-3, 3, -1, 1]) {
+                const to = gap + move;
+                if (to < 0 || to > 8 || (move == 1 || move == -1) && to / 3 != gap / 3) {
+                    continue;
+                }
+                const next = Commands.swapped(board, gap, to);
+                if (!seen.has(next)) {
+                    seen[next] = steps + 1;
+                    queue.add(next);
+                }
+            }
+        }
+        const last = queue[queue.count() - 1];
+        const solved = ["1", "2345678", "0"].join("");
+        this.console.writeLine(`${queue.count()} ${last} ${seen[last] ?? 0} ${seen[solved] ?? -1}`);
+
+        return ExitCode.success;
+    }
+}

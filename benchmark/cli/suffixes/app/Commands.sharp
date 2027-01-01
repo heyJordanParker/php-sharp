@@ -1,0 +1,44 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<string> parts = [];
+        let x = 9;
+        for (let i = 0; i < 1500; i++) {
+            x = x * 48271 % 2147483647;
+            parts.add(["ba", "na", "an", "s", "ban"][x % 5]);
+        }
+        const text = parts.join("");
+        List<int> places = [];
+        for (let i = 0; i < text.length(); i++) {
+            places.add(i);
+        }
+        const sorted = places.sortedWith((a, b) => text.substring(a).compareTo(text.substring(b)));
+        let longest = 0;
+        let best = 0;
+        for (let i = 1; i < sorted.count(); i++) {
+            const one = sorted[i - 1];
+            const two = sorted[i];
+            let same = 0;
+            while (one + same < text.length() && two + same < text.length() && text.substring(one + same, one + same + 1) == text.substring(two + same, two + same + 1)) {
+                same++;
+            }
+            if (same > longest) {
+                longest = same;
+                best = one;
+            }
+        }
+        this.console.writeLine(`${sorted.count()} ${longest} ${text.substring(best, best + longest)}`);
+
+        return ExitCode.success;
+    }
+}
