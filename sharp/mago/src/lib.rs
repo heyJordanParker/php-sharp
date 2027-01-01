@@ -99,11 +99,25 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     // reflect the user's `MAGO_LOG` setting.
 
     let clap_start = Instant::now();
-    let arguments = SharpArguments::parse();
+    let mut arguments = SharpArguments::parse();
     let clap_duration = clap_start.elapsed();
 
     // A command of a project runs from any folder inside it, and at a workspace's root on every member.
-    let folder = commands::members::project_folder(arguments.workspace.as_deref());
+    let mut folder = commands::members::project_folder(arguments.workspace.as_deref());
+    // `-p` runs the command in the project it names, as if it were run in that project's folder.
+    if let Some(name) = commands::members::project_named(&arguments.command) {
+        match commands::members::folder_of(&folder, name) {
+            Ok(named) => {
+                folder = named;
+                arguments.workspace = None;
+            }
+            Err(message) => {
+                eprintln!("error: {message}");
+
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+    }
     match commands::members::at_the_root(&arguments.command, &folder) {
         Ok(Some(code)) => return Ok(code),
         Ok(None) => {}

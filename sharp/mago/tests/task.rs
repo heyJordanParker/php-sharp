@@ -1,8 +1,13 @@
 //! Runs `sharp task` on a project whose `sharp.toml` holds tasks.
 
+use std::io::BufRead;
+use std::io::BufReader;
 use std::path::Path;
 use std::process::Command;
 use std::process::Output;
+use std::process::Stdio;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use mago_database::process;
 
@@ -62,8 +67,12 @@ fn a_task_runs_after_the_tasks_it_depends_on_each_once() {
     assert_eq!((code, stdout.as_str()), (Some(0), "migrated\nseeded\n"), "{stderr}");
     assert!(stderr.contains("migrate: echo migrated\n") && stderr.contains("seed: echo seeded\n"), "{stderr}");
 
+    // `seed` and `deploy` don't depend on each other, so either can end first.
     let (_, stdout, stderr) = ran(directory.path(), &["check"]);
-    assert_eq!(stdout, "migrated\nseeded\nto production\n", "{stderr}");
+    let mut lines: Vec<&str> = stdout.lines().collect();
+    assert!(stdout.find("migrated").unwrap() < stdout.find("seeded").unwrap(), "{stderr}");
+    lines.sort_unstable();
+    assert_eq!(lines, ["migrated", "seeded", "to production"], "{stderr}");
 
     let (code, stdout, stderr) = ran(directory.path(), &["after"]);
     assert_eq!((code, stdout.as_str()), (Some(7), ""), "{stderr}");
@@ -116,7 +125,7 @@ fn a_wrong_task_in_sharp_toml_stops_every_command() {
         (
             "[tasks]\nseed = { cmd = \"true\", depends = [] }\n",
             "sharp.toml's task `seed` has no key `depends`. It takes: args, clean-env, cmd, cores, cwd, depends-on, \
-             description, env, inputs, limit, outputs.",
+             description, env, env-file, inputs, limit, outputs.",
         ),
     ];
 
@@ -250,4 +259,133 @@ fn a_task_takes_its_cores_and_its_limit_only_as_a_number_and_a_time() {
         assert_eq!(code, Some(2), "{stderr}");
         assert!(stderr.contains(message), "{stderr}");
     }
+}
+
+#[test]
+fn tasks_that_do_not_depend_on_each_other_run_at_once() {
+    // Each waits for the file the other writes, so run one after the other, the first reaches its limit.
+    let directory = project(
+        r#"
+[tasks]
+left = { cmd = "sh -c 'touch left; while [ ! -f right ]; do :; done; echo met'", limit = "20s" }
+right = { cmd = "sh -c 'touch right; while [ ! -f left ]; do :; done; echo met'", limit = "20s" }
+both = { cmd = "echo after", depends-on = ["left", "right"] }
+stops = ["fails", "left"]
+fails = "exit 3"
+"#,
+    );
+
+    let (code, stdout, stderr) = ran(directory.path(), &["both"]);
+
+    assert_eq!((code, stdout.as_str()), (Some(0), "met\nmet\nafter\n"), "{stderr}");
+    // The two ran at once, so the whole takes less than the three after one another.
+    let [all, left, right, both] = ["both, on 1 core", "left ", "right ", "both "].map(|name| line(&stderr, name));
+    assert!(all[3] < left[3] + right[3] + both[3], "{stderr}");
+}
+
+#[test]
+fn a_task_takes_its_env_file_and_its_own_variables_over_it() {
+    let directory = project(
+        r#"
+[tasks]
+show = { cmd = "echo $FIRST $SECOND", env-file = ".env", env = { SECOND = "own" } }
+gone = { cmd = "echo never", env-file = "missing.env" }
+"#,
+    );
+    std::fs::write(directory.path().join(".env"), "# keys\nFIRST=file\nSECOND=file\n").unwrap();
+
+    let (code, stdout, stderr) = ran(directory.path(), &["show"]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "file own\n"), "{stderr}");
+
+    let (code, _, stderr) = ran(directory.path(), &["gone"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("`gone`'s `env-file`") && stderr.contains("missing.env is no file."), "{stderr}");
+}
+
+#[test]
+fn a_platforms_task_stands_over_the_task_of_the_same_name() {
+    let system = if cfg!(target_os = "macos") { "osx" } else { "linux" };
+    let directory = project(&format!("[tasks]\nwhich = \"echo any\"\n[target.{system}.tasks]\nwhich = \"echo own\"\n"));
+
+    let (code, stdout, stderr) = ran(directory.path(), &["which"]);
+
+    assert_eq!((code, stdout.as_str()), (Some(0), "own\n"), "{stderr}");
+}
+
+#[test]
+fn a_task_runs_in_the_project_of_the_workspace_that_p_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = directory.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("sharp.toml", "[workspace]\nname = \"demo/all\"\nmembers = [\"services/*\"]\n");
+    for name in ["api", "billing"] {
+        let text =
+            format!("[workspace]\nname = \"demo/{name}\"\nnamespace = \"Demo\"\n[tasks]\nwho = \"echo {name}\"\n");
+        write(&format!("services/{name}/sharp.toml"), &text);
+    }
+
+    for folder in ["", "services/api"] {
+        let output = sharp(&directory.path().join(folder), &["task", "-p", "billing", "who"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "billing\n", "{stderr}");
+        assert!(!stderr.contains("Overriding"), "{stderr}");
+    }
+    let output = sharp(directory.path(), &["task", "-p", "web", "who"]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "error: the workspace has no project `web`. It has: demo/api, demo/billing.\n"
+    );
+}
+
+#[test]
+fn a_file_changed_while_a_task_runs_runs_it_again() {
+    let directory = project(
+        r#"
+[tasks]
+copy = { cmd = "cat src.txt && echo && echo two > src.txt", cwd = "web", inputs = ["web/*.txt"] }
+"#,
+    );
+
+    // The first run changes what it read, as an edit made while it runs does.
+    for printed in ["one\n", "two\n\n", ""] {
+        let (code, stdout, stderr) = ran(directory.path(), &["copy"]);
+        assert_eq!((code, stdout.as_str()), (Some(0), printed), "{stderr}");
+    }
+}
+
+#[test]
+fn a_watched_task_runs_again_after_a_file_it_reads_changes() {
+    let directory = project(
+        r#"
+[tasks]
+copy = { cmd = "cat src.txt && echo", cwd = "web", inputs = ["web/*.txt"] }
+"#,
+    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
+    command
+        .args(["--no-version-check", "--colors", "never", "task", "--watch", "copy"])
+        .env("MAGO_LOG", "warn")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .current_dir(directory.path());
+    let mut watching = process::spawn(&mut command).unwrap();
+    let lines = BufReader::new(watching.stdout.take().unwrap()).lines();
+    let (sender, read) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in lines.map_while(Result::ok) {
+            let _ = sender.send(line);
+        }
+    });
+    let next = || read.recv_timeout(Duration::from_secs(60)).unwrap();
+
+    assert_eq!(next(), "one");
+    std::fs::write(directory.path().join("web/src.txt"), "two").unwrap();
+    assert_eq!(next(), "two");
+
+    watching.kill().unwrap();
+    watching.wait().unwrap();
+    reader.join().unwrap();
 }
