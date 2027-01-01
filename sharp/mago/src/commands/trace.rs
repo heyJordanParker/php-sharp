@@ -352,52 +352,84 @@ impl<'s> Trace<'s> {
         }
     }
 
-    /// Follows every call, the nearest first. Once a part doesn't fit in the answer, none that is further away is printed.
+    /// Prints the code every call runs, then the data that code names, when all of the code fits.
     fn follow(&mut self, limit: usize) {
+        self.follow_calls(limit);
+        if !self.left.is_empty() {
+            return;
+        }
+        for name in self.named.clone() {
+            let Some(class) = self.server.codebase().get_class_like(name) else {
+                continue;
+            };
+            let part = Part::Class(class.name);
+            // A class with no method holds data alone, as the fields of a row or the paths of the routes.
+            if self.seen.contains(&part) || !self.methods(class).is_empty() {
+                continue;
+            }
+            if let Some((file, spans, size)) = self.code_of(part)
+                && self.size + size <= limit
+            {
+                self.seen.insert(part);
+                self.print(part, file, &spans, size);
+            }
+        }
+        self.follow_calls(limit);
+    }
+
+    /// Follows every call, the nearest first. Once a part doesn't fit in the answer, none that is further away is printed.
+    fn follow_calls(&mut self, limit: usize) {
         let mut furthest = usize::MAX;
         while let Some((part, distance)) = self.next() {
-            let spans = self.spans(part);
-            let Some(file) = spans.first().map(|span| span.file_id) else {
+            let Some((file, spans, size)) = self.code_of(part) else {
                 continue;
             };
-            self.load(file);
-            let Some(written) = self.files.get(&file) else {
-                continue;
-            };
-            let source = written.file.sharp_source();
-            // Each line prints after its number and a tab, which take about six characters.
-            let code: usize = spans
-                .iter()
-                .flat_map(|span| {
-                    source[span.start.offset as usize..span.end.offset as usize].split(|byte| *byte == b'\n')
-                })
-                .filter(|line| !line.trim_ascii().is_empty())
-                .map(|line| line.len() + 6)
-                .sum();
-            let header = if self.printed.contains_key(&file) { 0 } else { written.file.name.len() + 9 };
-            let size = code + header + self.left_out_size(part);
             if distance > furthest || (self.size > 0 && self.size + size > limit) {
                 furthest = furthest.min(distance);
                 self.left.push(part);
 
                 continue;
             }
-
-            self.size += size;
-            let (Part::Method(class, _) | Part::Class(class)) = part;
             self.distance = distance;
-            self.within = Some(class);
-            if !self.printed.contains_key(&file) {
-                self.order.push(file);
-            }
-            self.printed.entry(file).or_default().extend(&spans);
-            if !class.is_empty() {
-                self.reach(Part::Class(class));
-            }
-            self.scan(file, &spans);
-            if matches!(part, Part::Method(..)) && self.is_plain(file) {
-                self.plain.push(part);
-            }
+            self.print(part, file, &spans, size);
+        }
+    }
+
+    /// The file and the places of the code of `part`, and how many characters it prints as, or none when it is a
+    /// library's.
+    fn code_of(&mut self, part: Part) -> Option<(FileId, Vec<Span>, usize)> {
+        let spans = self.spans(part);
+        let file = spans.first()?.file_id;
+        self.load(file);
+        let written = self.files.get(&file)?;
+        let source = written.file.sharp_source();
+        // Each line prints after its number and a tab, which take about six characters.
+        let code: usize = spans
+            .iter()
+            .flat_map(|span| source[span.start.offset as usize..span.end.offset as usize].split(|byte| *byte == b'\n'))
+            .filter(|line| !line.trim_ascii().is_empty())
+            .map(|line| line.len() + 6)
+            .sum();
+        let header = if self.printed.contains_key(&file) { 0 } else { written.file.name.len() + 9 };
+
+        Some((file, spans, code + header + self.left_out_size(part)))
+    }
+
+    /// Adds the code of `part` to the answer, and reaches what it calls.
+    fn print(&mut self, part: Part, file: FileId, spans: &[Span], size: usize) {
+        self.size += size;
+        let (Part::Method(class, _) | Part::Class(class)) = part;
+        self.within = Some(class);
+        if !self.printed.contains_key(&file) {
+            self.order.push(file);
+        }
+        self.printed.entry(file).or_default().extend(spans);
+        if !class.is_empty() {
+            self.reach(Part::Class(class));
+        }
+        self.scan(file, spans);
+        if matches!(part, Part::Method(..)) && self.is_plain(file) {
+            self.plain.push(part);
         }
     }
 
@@ -621,7 +653,7 @@ impl<'s> Trace<'s> {
 
     /// Notes the helper `part` the printed code calls, unless its code is printed.
     fn help(&mut self, part: Part) {
-        if !self.seen.contains(&part) && !self.helped.contains(&part) {
+        if !self.seen.contains(&part) && !self.helped.contains(&part) && !self.spans(part).is_empty() {
             self.helped.push(part);
         }
     }
