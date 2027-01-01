@@ -1,8 +1,0 @@
-namespace App;
-
-internal enum Token
-{
-    case Number(int value);
-    case Name(string name);
-    case Sign(string sign);
-}

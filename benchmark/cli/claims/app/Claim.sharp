@@ -1,8 +1,0 @@
-namespace App;
-
-internal interface Claim
-{
-    int? limit();
-
-    bool covers(int amount) => (this.limit() ?? 100) >= amount;
-}
