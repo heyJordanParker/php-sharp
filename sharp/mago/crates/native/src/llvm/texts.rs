@@ -4,6 +4,7 @@ use inkwell::AddressSpace;
 use inkwell::IntPredicate;
 use inkwell::builder::Builder;
 use inkwell::module::Linkage;
+use inkwell::types::BasicMetadataTypeEnum;
 use inkwell::types::FunctionType;
 use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValueEnum;
@@ -31,7 +32,7 @@ const INT: u64 = u64::MAX;
 const WIDE: i64 = 18;
 
 /// The most parts that a text grows by one after the other.
-const PIECES: usize = 4;
+const PIECES: usize = 2;
 
 /// The most parts that a function of their own joins.
 const JOINED: usize = 12;
@@ -45,10 +46,9 @@ const WORDS: u64 = 16;
 /// The bits of the word of a `string` that a part takes beside its length.
 const KNOWN: u64 = layouts::TEXT_UTF8 | layouts::TEXT_ASCII;
 
-/// Parts worked out for the runtime: where they are, how many, and the objects to let go of after it read them.
+/// Parts worked out for the runtime: two words of each, and the objects to let go of after it read them.
 struct Parts<'context> {
-    array: PointerValue<'context>,
-    count: BasicMetadataValueEnum<'context>,
+    words: Vec<BasicValueEnum<'context>>,
     /// Where the bytes of each start and how many there are, where they are few and none is an `int`. A text then grows
     /// by one after the other.
     pieces: Vec<[BasicValueEnum<'context>; 2]>,
@@ -126,9 +126,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let words = self.words_of(&values)?;
         let joined = if values.len() <= JOINED {
             let joiner = self.joiner(&words)?;
-            let arguments: Vec<_> =
-                words.iter().filter(|word| kind_of(**word).is_none()).map(|&word| word.into()).collect();
-            self.called(joiner, &arguments)?
+            self.called(joiner, &given(&words).collect::<Vec<_>>())?
         } else {
             let (array, count) = self.listed(&words)?;
             self.called(self.runtime.join, &[array.into(), count])?
@@ -143,41 +141,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The function that joins parts of these kinds. It takes each word of them that is no constant.
     fn joiner(&self, words: &[BasicValueEnum<'context>]) -> Result<FunctionValue<'context>, Failure> {
         let (pointer, integer) = (self.context.ptr_type(AddressSpace::default()), self.context.i64_type());
-        let kinds: Vec<Option<u64>> = words.iter().map(|word| kind_of(*word)).collect();
-        let name = kinds.iter().fold(String::from("join"), |name, kind| match kind {
-            Some(kind) => format!("{name}.{kind:x}"),
-            None => format!("{name}.w"),
-        });
-        if let Some(found) = self.module.get_function(&name) {
-            return Ok(found);
-        }
-        let taken = vec![integer.into(); kinds.iter().filter(|kind| kind.is_none()).count()];
-        let joiner = self.module.add_function(&name, pointer.fn_type(&taken, false), Some(Linkage::Internal));
-        let mut arguments = joiner.get_param_iter();
-        let mut parts = Vec::with_capacity(kinds.len());
-        for kind in kinds {
-            parts.push(match kind {
-                Some(kind) => integer.const_int(kind, false),
-                None => arguments.next().ok_or(Failure::new("a text has too few parts"))?.into_int_value(),
-            });
-        }
-        let parts = parts.as_chunks::<2>().0;
+        let (joiner, parts) = match self.of_kinds("join", &[], words)? {
+            (joiner, Some(parts)) => (joiner, parts),
+            (joiner, None) => return Ok(joiner),
+        };
         let builder = self.context.create_builder();
         let [start, short, long] = ["start", "short", "long"].map(|name| self.context.append_basic_block(joiner, name));
         builder.position_at_end(start);
-        let value = |call: CallSiteValue<'context>| {
-            call.try_as_basic_value().basic().ok_or(Failure::new("a runtime function gives no value"))
-        };
-        let length_of = self
-            .runtime_function("sharp_text_length_of_part", integer.fn_type(&[integer.into(), integer.into()], false));
-        let (mut length, mut known) = (integer.const_zero(), integer.const_int(KNOWN, false));
-        let mut lengths = Vec::with_capacity(parts.len());
-        for [word, kind] in parts {
-            let own = value(builder.build_call(length_of, &[(*word).into(), (*kind).into()], "")?)?.into_int_value();
-            length = builder.build_int_add(length, own, "")?;
-            known = builder.build_and(known, *kind, "")?;
-            lengths.push(own);
-        }
+        let (lengths, [length, known]) = self.lengths_of(&builder, &parts)?;
         let most = integer.const_int(WHOLE_MOST, false);
         let is_long = builder.build_int_compare(IntPredicate::UGT, length, most, "")?;
         let (few, more) =
@@ -187,7 +158,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         builder.build_conditional_branch(is_few, few, more)?;
 
         builder.position_at_end(few);
-        builder.build_return(Some(&self.of_few(&builder, parts, &lengths, [length, known])?))?;
+        builder.build_return(Some(&self.of_few(&builder, &parts, &lengths, [length, known])?))?;
 
         builder.position_at_end(more);
         builder.build_conditional_branch(is_long, long, short)?;
@@ -195,20 +166,136 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         builder.position_at_end(short);
         let text =
             self.runtime_function("sharp_text_unwritten", pointer.fn_type(&[integer.into(), integer.into()], false));
-        let text = value(builder.build_call(text, &[length.into(), known.into()], "")?)?.into_pointer_value();
+        let text = given_by(builder.build_call(text, &[length.into(), known.into()], "")?)?.into_pointer_value();
+        let to = builder.build_struct_gep(layouts::string(self.context), text, 3, "")?;
+        self.write_each(&builder, &parts, &lengths, to)?;
+        builder.build_return(Some(&text))?;
+
+        builder.position_at_end(long);
+        let (array, count) = self.stored(&builder, &parts)?;
+        let text = given_by(builder.build_call(self.runtime.join, &[array.into(), count.into()], "")?)?;
+        builder.build_return(Some(&text))?;
+
+        Ok(joiner)
+    }
+
+    /// The function that adds parts of these kinds to a text, whose holder it takes, before each word of them that is no
+    /// constant. A text with room for them grows where it is.
+    fn adder(&self, words: &[BasicValueEnum<'context>]) -> Result<FunctionValue<'context>, Failure> {
+        let (pointer, integer) = (self.context.ptr_type(AddressSpace::default()), self.context.i64_type());
+        let (adder, parts) = match self.of_kinds("add", &[pointer.into()], words)? {
+            (adder, Some(parts)) => (adder, parts),
+            (adder, None) => return Ok(adder),
+        };
+        let text = adder.get_first_param().ok_or(Failure::new("an addition has no text"))?;
+        let builder = self.context.create_builder();
+        let [start, here, moved] = ["start", "here", "moved"].map(|name| self.context.append_basic_block(adder, name));
+        builder.position_at_end(start);
+        let (lengths, [length, known]) = self.lengths_of(&builder, &parts)?;
+        let room = self.runtime_function("sharp_text_room", pointer.fn_type(&[pointer.into(), integer.into()], false));
+        let room = given_by(builder.build_call(room, &[text.into(), length.into()], "")?)?.into_pointer_value();
+        let has_room = builder.build_is_not_null(room, "")?;
+        builder.build_conditional_branch(has_room, here, moved)?;
+
+        builder.position_at_end(here);
+        self.write_each(&builder, &parts, &lengths, room)?;
+        let signature = self.context.void_type().fn_type(&[pointer.into(), integer.into(), integer.into()], false);
+        let filled = self.runtime_function("sharp_text_filled", signature);
+        builder.build_call(filled, &[text.into(), length.into(), known.into()], "")?;
+        builder.build_return(Some(&text))?;
+
+        builder.position_at_end(moved);
+        let (array, count) = self.stored(&builder, &parts)?;
+        let longer = builder.build_call(self.runtime.append, &[text.into(), array.into(), count.into()], "")?;
+        builder.build_return(Some(&given_by(longer)?))?;
+
+        Ok(adder)
+    }
+
+    /// The function of the name for parts of these kinds, which takes `first` and then each word of the parts that is no
+    /// constant, and the parts as its code reads them, where it has no code yet.
+    #[expect(clippy::type_complexity, reason = "it is the parts as every function here takes them")]
+    fn of_kinds(
+        &self,
+        name: &str,
+        first: &[BasicMetadataTypeEnum<'context>],
+        words: &[BasicValueEnum<'context>],
+    ) -> Result<(FunctionValue<'context>, Option<Vec<[IntValue<'context>; 2]>>), Failure> {
+        let (pointer, integer) = (self.context.ptr_type(AddressSpace::default()), self.context.i64_type());
+        let kinds: Vec<Option<u64>> = words.iter().map(|word| kind_of(*word)).collect();
+        let name = kinds.iter().fold(name.to_owned(), |name, kind| match kind {
+            Some(kind) => format!("{name}.{kind:x}"),
+            None => format!("{name}.w"),
+        });
+        if let Some(found) = self.module.get_function(&name) {
+            return Ok((found, None));
+        }
+        let unknown = kinds.iter().filter(|kind| kind.is_none()).map(|_| integer.into());
+        let taken: Vec<_> = first.iter().copied().chain(unknown).collect();
+        let function = self.module.add_function(&name, pointer.fn_type(&taken, false), Some(Linkage::Internal));
+        let mut arguments = function.get_param_iter().skip(first.len());
+        let mut parts = Vec::with_capacity(kinds.len());
+        for kind in kinds {
+            parts.push(match kind {
+                Some(kind) => integer.const_int(kind, false),
+                None => arguments.next().ok_or(Failure::new("a text has too few parts"))?.into_int_value(),
+            });
+        }
+
+        Ok((function, Some(parts.as_chunks::<2>().0.to_vec())))
+    }
+
+    /// The length of each part, and that of all of them together with what is known of all their bytes.
+    fn lengths_of(
+        &self,
+        builder: &Builder<'context>,
+        parts: &[[IntValue<'context>; 2]],
+    ) -> Result<(Vec<IntValue<'context>>, [IntValue<'context>; 2]), Failure> {
+        let integer = self.context.i64_type();
+        let length_of = self
+            .runtime_function("sharp_text_length_of_part", integer.fn_type(&[integer.into(), integer.into()], false));
+        let (mut length, mut known) = (integer.const_zero(), integer.const_int(KNOWN, false));
+        let mut lengths = Vec::with_capacity(parts.len());
+        for [word, kind] in parts {
+            let own = given_by(builder.build_call(length_of, &[(*word).into(), (*kind).into()], "")?)?.into_int_value();
+            length = builder.build_int_add(length, own, "")?;
+            known = builder.build_and(known, *kind, "")?;
+            lengths.push(own);
+        }
+
+        Ok((lengths, [length, known]))
+    }
+
+    /// Writes the parts one after the other from `to` on.
+    fn write_each(
+        &self,
+        builder: &Builder<'context>,
+        parts: &[[IntValue<'context>; 2]],
+        lengths: &[IntValue<'context>],
+        to: PointerValue<'context>,
+    ) -> Result<(), Failure> {
+        let (pointer, integer) = (self.context.ptr_type(AddressSpace::default()), self.context.i64_type());
         let write = self.runtime_function(
             "sharp_text_write_part",
             self.context.void_type().fn_type(&[integer.into(), integer.into(), integer.into(), pointer.into()], false),
         );
-        let mut to = builder.build_struct_gep(layouts::string(self.context), text, 3, "")?;
+        let mut to = to;
         for ([word, kind], length) in parts.iter().zip(lengths) {
-            builder.build_call(write, &[(*word).into(), (*kind).into(), length.into(), to.into()], "")?;
+            builder.build_call(write, &[(*word).into(), (*kind).into(), (*length).into(), to.into()], "")?;
             // SAFETY: the parts take the bytes of the text together.
-            to = unsafe { builder.build_gep(self.context.i8_type(), to, &[length], "")? };
+            to = unsafe { builder.build_gep(self.context.i8_type(), to, &[*length], "")? };
         }
-        builder.build_return(Some(&text))?;
 
-        builder.position_at_end(long);
+        Ok(())
+    }
+
+    /// The parts in an array of the function that the builder writes, and how many there are.
+    fn stored(
+        &self,
+        builder: &Builder<'context>,
+        parts: &[[IntValue<'context>; 2]],
+    ) -> Result<(PointerValue<'context>, IntValue<'context>), Failure> {
+        let integer = self.context.i64_type();
         let count = integer.const_int(parts.len() as u64, false);
         let array = builder.build_array_alloca(integer.array_type(2), count, "parts")?;
         for (at, part) in parts.iter().enumerate() {
@@ -219,10 +306,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 builder.build_store(place, *value)?;
             }
         }
-        let text = value(builder.build_call(self.runtime.join, &[array.into(), count.into()], "")?)?;
-        builder.build_return(Some(&text))?;
 
-        Ok(joiner)
+        Ok((array, count))
     }
 
     /// The text of the parts, which are [`WORDS`] bytes at most together and whose lengths these are. Its words are put
@@ -237,13 +322,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let (pointer, integer) = (self.context.ptr_type(AddressSpace::default()), self.context.i64_type());
         let wide = self.context.i128_type();
-        let value = |call: CallSiteValue<'context>| {
-            call.try_as_basic_value().basic().ok_or(Failure::new("a runtime function gives no value"))
-        };
         let bytes_of = self.runtime_function("sharp_text_bytes_of_part", wide.fn_type(&[integer.into(); 3], false));
         let (mut bytes, mut before) = (wide.const_zero(), integer.const_zero());
         for ([word, kind], length) in parts.iter().zip(lengths) {
-            let own = value(builder.build_call(bytes_of, &[(*word).into(), (*kind).into(), (*length).into()], "")?)?;
+            let own =
+                given_by(builder.build_call(bytes_of, &[(*word).into(), (*kind).into(), (*length).into()], "")?)?;
             // Only a part of no bytes comes after all of them, and it goes anywhere.
             let bits = builder.build_left_shift(before, integer.const_int(3, false), "")?;
             let bits = builder.build_and(bits, integer.const_int(8 * WORDS - 1, false), "")?;
@@ -257,7 +340,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let high = builder.build_int_truncate(high, integer, "")?;
         let of_bytes = self.runtime_function("sharp_text_of_two_words", pointer.fn_type(&[integer.into(); 4], false));
 
-        value(builder.build_call(of_bytes, &[low.into(), high.into(), length.into(), known.into()], "")?)
+        given_by(builder.build_call(of_bytes, &[low.into(), high.into(), length.into(), known.into()], "")?)
     }
 
     /// The text of the local, which nothing reads after this, with the parts after it. It grows where it is, where it
@@ -269,7 +352,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (pointer, count) = (self.context.ptr_type(AddressSpace::default()), self.context.i64_type());
         let signature = pointer.fn_type(&[pointer.into(), pointer.into(), count.into()], false);
         let onto = self.runtime_function("sharp_text_join_onto", signature);
-        let joined = self.called(onto, &[text.into(), parts.array.into(), parts.count])?;
+        let (array, count) = self.listed(&parts.words)?;
+        let joined = self.called(onto, &[text.into(), array.into(), count])?;
         self.grew(Grown(parts))?;
 
         Ok(joined)
@@ -404,7 +488,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Grown(parts): &Grown<'context>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         if parts.pieces.is_empty() {
-            return self.called(self.runtime.append, &[text.into(), parts.array.into(), parts.count]);
+            if parts.words.len() > 2 * JOINED {
+                let (array, count) = self.listed(&parts.words)?;
+
+                return self.called(self.runtime.append, &[text.into(), array.into(), count]);
+            }
+            let adder = self.adder(&parts.words)?;
+            let arguments: Vec<_> = std::iter::once(text.into()).chain(given(&parts.words)).collect();
+
+            return self.called(adder, &arguments);
         }
         let pointer = self.context.ptr_type(AddressSpace::default());
         let signature = pointer.fn_type(&[pointer.into(), pointer.into(), self.context.i64_type().into()], false);
@@ -707,9 +799,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let words = self.words_of(&values)?;
         let are_bytes = values.iter().all(|value| matches!(value, Value::Text(_) | Value::Bytes(_)));
         let pieces = if are_bytes && values.len() <= PIECES { words.as_chunks().0.to_vec() } else { Vec::new() };
-        let (array, count) = self.listed(&words)?;
 
-        Ok(Parts { array, count, pieces, owned })
+        Ok(Parts { words, pieces, owned })
     }
 
     /// The parts of these words, two of each, in an array, and how many there are.
@@ -806,6 +897,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
         Ok(words)
     }
+}
+
+/// The value that a call of one of the runtime's functions gives.
+fn given_by(call: CallSiteValue<'_>) -> Result<BasicValueEnum<'_>, Failure> {
+    call.try_as_basic_value().basic().ok_or(Failure::new("a runtime function gives no value"))
+}
+
+/// The words that a function of their kinds takes: those that are no constants.
+fn given<'context>(words: &[BasicValueEnum<'context>]) -> impl Iterator<Item = BasicMetadataValueEnum<'context>> {
+    words.iter().filter(|word| kind_of(**word).is_none()).map(|&word| word.into())
 }
 
 /// The word that says how long a part is, where the compiler knows it.

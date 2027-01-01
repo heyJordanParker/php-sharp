@@ -1650,6 +1650,57 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
     unsafe { text.longer(length, known, |room| write_parts(parts, room)) }
 }
 
+/// Where as many bytes more go behind those of the text, or null where it has no room for them, or others hold it too.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_room(text: ManuallyDrop<Text>, more: usize) -> *mut u8 {
+    let known = text.bytes().known();
+    let before = length_in(known);
+    let total = before + more;
+    if text.holders() != 1 {
+        return null_mut();
+    }
+    // SAFETY: only a text with a buffer has the table, and nobody else holds it. The room starts behind the text's own
+    // bytes.
+    unsafe {
+        if known & APART != 0 {
+            if !std::ptr::eq(text.0.header().table.get(), &raw const BUFFERED) {
+                return null_mut();
+            }
+            let held = &text.0.0.cast::<Object<Buffered>>().as_ref().body;
+
+            return if held.capacity >= total { held.apart.start.as_ptr().add(before) } else { null_mut() };
+        }
+        let room = if known & GROWN == 0 { before.next_multiple_of(8) } else { room_of(before) };
+
+        if total <= room {
+            text.0.0.cast::<Object<Bytes>>().add(1).cast::<u8>().as_ptr().add(before)
+        } else {
+            null_mut()
+        }
+    }
+}
+
+/// Has the text hold as many bytes more, of which `known` says what is known.
+///
+/// # Safety
+///
+/// [`sharp_text_room`] gave the place that they were written to.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_filled(text: ManuallyDrop<Text>, more: usize, known: u64) {
+    let before = text.bytes().known();
+    let word = word_of(length_in(before) + more) | before & known & UTF8_ASCII | before & (APART | GROWN);
+    let bytes = Bytes { word: AtomicU64::new(word) };
+    // SAFETY: nobody else holds the text, and the bit says which of the two it is.
+    unsafe {
+        let object = text.0.0;
+        if before & APART != 0 {
+            object.cast::<Object<Buffered>>().as_mut().body.apart.bytes = bytes;
+        } else {
+            object.cast::<Object<Bytes>>().as_mut().body = bytes;
+        }
+    }
+}
+
 /// `text`, whose holder this takes, and then the byte, which is a character of its own.
 ///
 /// This is short, so it stands in the program's loops. A text of no more than half the room it has goes on from there.
