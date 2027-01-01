@@ -637,3 +637,99 @@ final class Main
 
     Ok(())
 }
+
+#[test]
+fn a_call_through_an_interface_runs_a_method_of_wider_and_narrower_types() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+interface Pool
+{
+    public function get(string $key, int $limit);
+    public function keep(string $key): bool;
+    public function size();
+    public function log(string $line);
+}
+final class Plain implements Pool
+{
+    public function get(string $key, int $limit)
+    {
+        return $key . $limit;
+    }
+
+    public function keep(string $key): bool
+    {
+        return $key !== '';
+    }
+
+    public function size()
+    {
+        return 'many';
+    }
+
+    public function log(string $line)
+    {
+        return $line;
+    }
+}
+final class Wide implements Pool, Countable, IteratorAggregate
+{
+    private array $lines = [];
+
+    public function get(mixed $key, int|string $limit, string $more = '!'): string
+    {
+        return gettype($key) . gettype($limit) . $more;
+    }
+
+    public function keep(?string $key, bool $deep = true): bool
+    {
+        return $deep;
+    }
+
+    public function size(): int
+    {
+        return count($this->lines);
+    }
+
+    public function log(string $line): void
+    {
+        $this->lines[] = $line;
+    }
+
+    #[ReturnTypeWillChange]
+    public function count()
+    {
+        return 7;
+    }
+
+    #[ReturnTypeWillChange]
+    public function getIterator()
+    {
+        return new ArrayIterator($this->lines);
+    }
+}
+final class Main
+{
+    private static function used(Pool $pool): void
+    {
+        var_dump($pool->log('line'), $pool->get('key', 3), $pool->keep('k'), $pool->size());
+    }
+
+    public static function run(): int
+    {
+        self::used(new Plain());
+        self::used($wide = new Wide());
+        echo count($wide), ' ';
+        foreach ($wide as $line) {
+            echo $line, "\n";
+        }
+
+        return 0;
+    }
+}
+"#;
+    let expected = "string(4) \"line\"\nstring(4) \"key3\"\nbool(true)\nstring(4) \"many\"\nNULL\n\
+                    string(14) \"stringinteger!\"\nbool(true)\nint(1)\n7 line\n";
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}

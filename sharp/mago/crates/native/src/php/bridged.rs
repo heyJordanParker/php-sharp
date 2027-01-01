@@ -1,8 +1,12 @@
-//! A method that takes optional parameters past those of the interface that declares it. A call through the interface
-//! gives it fewer arguments, so a function with the interface's parameters calls it, with the defaults for the rest.
+//! A method that takes or gives other than the interface that declares it says: optional parameters past the
+//! interface's, a wider type of one, or a narrower type of what it gives. A call through the interface passes what the
+//! interface takes, so a function with the interface's parameters calls the method.
+
+use mago_syntax::cst::Method;
 
 use super::Body;
 use super::Front;
+use super::Kind;
 use super::Unsupported;
 use crate::mir;
 use crate::mir::Type;
@@ -39,13 +43,7 @@ impl Front<'_> {
         let Some((found, declared)) = self.method_of(interface, name) else {
             return Err(self.unsupported("A bridge of no method"));
         };
-        let (wanted, gives) = self.signature(found, declared)?;
-        let Some(method) = self.find_method(held, name) else {
-            return Err(self.unsupported("A bridge to no method"));
-        };
-        let (kinds, returned) = self.signature(held, method)?;
-        // A call through the interface takes what the interface gives, which is nothing where it declares `void`.
-        let returns = gives.and(returned);
+        let (wanted, returns) = self.signature(found, declared)?;
         let mut body = Body { returns, ..Body::default() };
         let this = body.temporary((Type::Object, Some(held)));
         let mut arguments = vec![mir::Expression::Local(this)];
@@ -53,6 +51,50 @@ impl Front<'_> {
             arguments.push(mir::Expression::Local(body.temporary(*kind)));
         }
         let parameters = arguments.len();
+        let method = self.find_method(held, name);
+        let statements = match method
+            .map(|method| self.bridged(held, object, (method, name), (&wanted, returns), arguments))
+        {
+            Some(Ok(statements)) => statements,
+            // What is no method the interface's call can run throws where the call does.
+            refused => {
+                let why = refused.and_then(Result::err).map_or("A method the class does not have", |why| why.construct);
+                let called = [self.classes[held].full, b"::", name].concat();
+                let message = [why.as_bytes(), b" is not compiled yet, in ", &called, b"."].concat();
+                let line = method.map_or(0, |method| self.line_of(method));
+                vec![mir::Statement::Throw(self.error_made(b"Error", line, mir::Expression::Text(message))?)]
+            }
+        };
+
+        Ok(self.written(held, word, parameters, body, returns, statements))
+    }
+
+    /// The call of the method with what the interface's call passes, each value as the type the method takes, and what
+    /// it gives as the type the interface does.
+    fn bridged(
+        &mut self,
+        held: usize,
+        object: usize,
+        (method, name): (&Method<'_>, &[u8]),
+        (wanted, gives): (&[Kind], Option<Kind>),
+        mut arguments: Vec<mir::Expression>,
+    ) -> Result<Vec<mir::Statement>, Unsupported> {
+        let differs = "A method whose signature differs from its interface's";
+        let (kinds, returned) = self.signature(held, method)?;
+        if kinds.len() < wanted.len() {
+            return Err(self.unsupported(differs));
+        }
+        for ((argument, kind), (taken, _)) in arguments.iter_mut().skip(1).zip(wanted).zip(&kinds) {
+            if kind.0 == *taken {
+                continue;
+            }
+            // A parameter by reference takes a shared value in either.
+            if *taken != Type::Mixed || kind.0 == Type::Object && kind.1.is_none() {
+                return Err(self.unsupported(differs));
+            }
+            let value = std::mem::replace(argument, mir::Expression::Null(Type::Mixed));
+            *argument = super::boxed(kind.0, value);
+        }
         // A default reads the names of the method's own class.
         let text = self.declaring(held, name).map_or(held, |(text, _)| text);
         let outer = self.enter((held, text));
@@ -81,11 +123,25 @@ impl Front<'_> {
         self.enter(outer);
         left_out?;
         let call = mir::Expression::Call(self.function_bound(held, name, object), arguments);
-        let statements = match returns {
-            Some(_) => vec![mir::Statement::Return(Some(call))],
-            None => vec![mir::Statement::Evaluate(call)],
+        let answer = match (gives, returned) {
+            (None, _) => return Ok(vec![mir::Statement::Evaluate(call)]),
+            (Some((Type::Mixed, _)), None) => {
+                let nothing = mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed)));
+
+                return Ok(vec![mir::Statement::Evaluate(call), nothing]);
+            }
+            (Some((one, _)), Some((other, _))) if one == other => call,
+            (Some((Type::Mixed, _)), Some((kind, _))) => super::boxed(kind, call),
+            // A method with no type gives what the interface of PHP's own says it does.
+            (Some((Type::Object, Some(wanted))), Some((Type::Mixed, _))) => {
+                self.instance(wanted, call, super::UNTOLD)?
+            }
+            (Some((kind, _)), Some((Type::Mixed, _))) if kind != Type::Object => {
+                mir::Expression::Cast(kind, Box::new(call))
+            }
+            _ => return Err(self.unsupported(differs)),
         };
 
-        Ok(self.written(held, word, parameters, body, returns, statements))
+        Ok(vec![mir::Statement::Return(Some(answer))])
     }
 }

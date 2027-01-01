@@ -2439,10 +2439,8 @@ impl<'program> Front<'program> {
                     return Err(self.unsupported("A method an object's class does not have"));
                 };
                 let bridged = match self.same_signature(declaring, held, &name) {
-                    Err(_) if self.stubs => {
-                        table.push(None);
-                        continue;
-                    }
+                    // The bridge gives each value as the type the other takes, or throws where it has no such type.
+                    Err(_) if self.stubs => true,
                     bridged => bridged?,
                 };
                 let function = if bridged {
