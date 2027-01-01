@@ -38,11 +38,11 @@ The frozen project a thread names is run, never read: a run reads only mago's ou
 
 IF the change is for speed:
 ### Try it, measure it, and keep it only with a gain
-Build it, and measure before and after on the thread's scenario in `sharp-perf`'s counts, as test-host.md says, the moment both are built. Keep it with a gain, and revert it without one, in a new land when it was pushed. A profile picks each next cut until the bar is met.
+Build it, and measure before and after on the thread's scenario in `sharp-perf`'s counts, as test-host.md says, the moment both are built. Keep it with a gain, and revert it without one, in a new thread when it was pushed. A profile picks each next cut until the bar is met.
 
-When the after binary can't be built locally within 3 minutes, measure the one the land run built against the newest release, from the run's artifacts and the release's assets.
+When the after binary can't be built locally within 3 minutes, measure the one master's run of your commit built against the newest release, from the run's artifacts and the release's assets.
 
-A named measurement that can't be met is replaced by the nearest one that can, with its spread. The report names the master commit the before ran on, the land's base. An experiment record rides in the lane's next code change.
+A named measurement that can't be met is replaced by the nearest one that can, with its spread. The report names the master commit the before ran on, the commit master held before your push. An experiment record rides in the lane's next code change.
 Never: caching our own work, a skipped or reused check, a test off a platform, a swapped benchmark, a fallback attempt, or work moved to another machine.
 
 IF the change reads time or waits on a deadline:
@@ -54,25 +54,24 @@ Never: a sleep that waits for something to happen, or an assertion on how much w
 
 This section adds to /build's step 3. Before your first check, read [checks.md](references/checks.md): it names the checks you run and the ones CI runs for you.
 
-Never run the full suite or a whole test folder. CI runs it on the exact commit that merges into `master`, and the result of your land run is the full suite's Evidence.
+Never run the full suite or a whole test folder. CI runs it on the exact commit that merges into `master`, and master's run of your commit is the full suite's Evidence, which you read after the push.
 
 ## Commit and push
 
-This section adds to /build's step 4. `master` takes a thread whole, once its proof is accepted, so land only when all of the thread is built.
+This section adds to /build's step 4. `master` takes a thread whole, once its proof is accepted, so submit only when all of the thread is built.
 
 1. In your worktree, on your branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs <thread id>`.
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this thread's commits and the chore commits the orchestrator told you to take.
 3. In your worktree, run `git fetch origin master` and `git rebase --force-rebase --no-keep-empty origin/master`. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there. When your commits change `.github/workflows/sharp.yml`, first run each step they change, with the command, the part names and the environment the workflow uses, on Linux and on the Mac.
-4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>-<commit>`, the land branch, and prints the lines that watch its run and merge it into `master`. Send as soon as the thread is built: no builder waits for another.
-5. Keep your claim, and start /board's `gh run watch` line in the background.
-6. Once that run passed, check every Done when line on the `sharp` that run built. When a line fails, fix it on the thread's branch and repeat from step 1. When all pass, hand the thread over with /build's step 7.
-7. Once the orchestrator accepted the proof, run the merge call `sharp/bin/land` printed, then complete the thread. When GitHub answers that it conflicts, repeat from step 3. The rebase keeps the accept, and a new commit needs a new one.
+4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then post your Proof in the thread and hand it over with /build's step 7. Send as soon as the thread is built: no builder waits for another.
+5. Once the orchestrator accepted the proof, run `sharp/bin/submit <thread id> <title>` in the foreground, then complete the thread. It squashes your branch into one commit on master's newest commit, titled with the thread, and fast-forwards master to it. It refuses a branch that conflicts with master's tip, or whose tree is not the one pre-land checked, and names the rebase: repeat from step 3, and the new commit needs a new accept.
+6. Master's own run checks the push. Read its result with /board's `gh run watch` line, and when it fails for your change, take the commit back with `git revert` on a new branch before any other work, and submit that.
 
-Start your next thread on its own branch while CI runs and while the proof is read: a failed job's fix goes first. A fix is a new commit, never a force-push.
+Start your next thread on its own branch while the proof is read. A fix is a new commit, never a force-push.
 
 IF the thread is part of the native build:
 ### Bring it to the native build's branch, and not to `master`
-No user can run a native build before the PHP engine is gone, so all of it reaches `master` in one merge. That branch is named after the thread that removes the engine, which your thread names. Start from it, and once your proof is accepted, push your commits to it.
+No user can run a native build before the PHP engine is gone, so all of it reaches `master` in one submit. That branch is named after the thread that removes the engine, which your thread names. Start from it, and once your proof is accepted, push your commits to it.
 
 ### Write the changelog for a user, and name nobody
 The commit's `## Changelog`, the release notes, says what a user can do that the last release couldn't. A change no user sees has none, and a `ci`, `test`, `docs`, `build` or `refactor` title, never `feat`, `fix` or `perf`.

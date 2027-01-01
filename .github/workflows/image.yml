@@ -384,7 +384,7 @@ jobs:
           exit $status
           SCRIPT
       # Each file is named by its image's digest and holds the commit the image was built from. release.yml's PUBLISH
-      # reads them from the land run of the commit it releases.
+      # reads them from the run of master of the commit it releases.
       - name: Keep the digests for PUBLISH
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
