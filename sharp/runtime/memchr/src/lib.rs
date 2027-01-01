@@ -31,16 +31,19 @@ pub fn memchr3(one: u8, two: u8, three: u8, text: &[u8]) -> Option<usize> {
 }
 
 /// Each place of `byte`.
+#[must_use]
 pub fn memchr_iter(byte: u8, text: &[u8]) -> impl DoubleEndedIterator<Item = usize> + Clone {
     text.iter().enumerate().filter_map(move |(at, &read)| (read == byte).then_some(at))
 }
 
 /// Each place of `byte`, the last first.
+#[must_use]
 pub fn memrchr_iter(byte: u8, text: &[u8]) -> impl DoubleEndedIterator<Item = usize> + Clone {
     memchr_iter(byte, text).rev()
 }
 
 /// Each place of either byte.
+#[must_use]
 pub fn memchr2_iter(one: u8, other: u8, text: &[u8]) -> impl DoubleEndedIterator<Item = usize> + Clone {
     text.iter().enumerate().filter_map(move |(at, &read)| (read == one || read == other).then_some(at))
 }

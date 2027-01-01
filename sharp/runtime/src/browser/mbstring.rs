@@ -21,7 +21,10 @@ unsafe extern "C" {
 const UPPER: i64 = 0;
 const TITLE: i64 = 2;
 
-fn read<T: Chars + ?Sized>(text: &T) -> std::borrow::Cow<'_, str> {
+fn read<T>(text: &T) -> std::borrow::Cow<'_, str>
+where
+    T: Chars + ?Sized,
+{
     String::from_utf8_lossy(text.chars_bytes())
 }
 
@@ -39,7 +42,10 @@ fn cased(upper: bool, text: &[u8]) -> Vec<u8> {
 /// # Errors
 ///
 /// None.
-pub fn mb_strlen<T: Chars + ?Sized>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<i64, ValueError> {
+pub fn mb_strlen<T>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<i64, ValueError>
+where
+    T: Chars + ?Sized,
+{
     let bytes = text.chars_bytes();
     let heads = bytes.iter().filter(|&&byte| byte & 0xC0 != 0x80).count();
 
@@ -54,13 +60,16 @@ fn byte_at(text: &str, at: usize) -> usize {
 /// # Errors
 ///
 /// None.
-pub fn mb_substr<T: Chars + ?Sized>(
+pub fn mb_substr<T>(
     text: &T,
     start: i64,
     count: Option<i64>,
     _: Option<&[u8]>,
     _: &mut Warn<'_>,
-) -> Result<Vec<u8>, ValueError> {
+) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     let text = read(text);
     let all = if start < 0 || count.is_some_and(|count| count < 0) { text.chars().count() as i64 } else { 0 };
     let from = if start < 0 { (all + start).max(0) } else { start };
@@ -81,13 +90,16 @@ fn refused(function: &str) -> ValueError {
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an offset past the text.
-pub fn mb_strpos<T: Chars + ?Sized>(
+pub fn mb_strpos<T>(
     text: &T,
     needle: &[u8],
     offset: i64,
     _: Option<&[u8]>,
     _: &mut Warn<'_>,
-) -> Result<Option<i64>, ValueError> {
+) -> Result<Option<i64>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     let (text, needle) = (read(text), read(needle));
     let all = text.chars().count() as i64;
     let from = if offset < 0 { all + offset } else { offset };
@@ -102,13 +114,16 @@ pub fn mb_strpos<T: Chars + ?Sized>(
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an offset past the text.
-pub fn mb_strrpos<T: Chars + ?Sized>(
+pub fn mb_strrpos<T>(
     text: &T,
     needle: &[u8],
     offset: i64,
     _: Option<&[u8]>,
     _: &mut Warn<'_>,
-) -> Result<Option<i64>, ValueError> {
+) -> Result<Option<i64>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     let (text, needle) = (read(text), read(needle));
     let all = text.chars().count() as i64;
     if offset > all || -offset > all {
@@ -125,14 +140,20 @@ pub fn mb_strrpos<T: Chars + ?Sized>(
 /// # Errors
 ///
 /// None.
-pub fn mb_strtoupper<T: Chars + ?Sized>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
+pub fn mb_strtoupper<T>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     Ok(cased(true, text.chars_bytes()))
 }
 
 /// # Errors
 ///
 /// None.
-pub fn mb_strtolower<T: Chars + ?Sized>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
+pub fn mb_strtolower<T>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     Ok(cased(false, text.chars_bytes()))
 }
 
@@ -148,26 +169,30 @@ fn first_cased(upper: bool, text: &[u8]) -> Vec<u8> {
 /// # Errors
 ///
 /// None.
-pub fn mb_ucfirst<T: Chars + ?Sized>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
+pub fn mb_ucfirst<T>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     Ok(first_cased(true, text.chars_bytes()))
 }
 
 /// # Errors
 ///
 /// None.
-pub fn mb_lcfirst<T: Chars + ?Sized>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
+pub fn mb_lcfirst<T>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     Ok(first_cased(false, text.chars_bytes()))
 }
 
 /// # Errors
 ///
 /// None.
-pub fn mb_convert_case<T: Chars + ?Sized>(
-    text: &T,
-    mode: i64,
-    _: Option<&[u8]>,
-    _: &mut Warn<'_>,
-) -> Result<Vec<u8>, ValueError> {
+pub fn mb_convert_case<T>(text: &T, mode: i64, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     let text = text.chars_bytes();
     if mode != TITLE {
         return Ok(cased(mode == UPPER, text));
@@ -183,7 +208,10 @@ fn is_blank(letter: char) -> bool {
     letter.is_whitespace() || matches!(letter, '\0' | '\u{180E}')
 }
 
-fn trimmed<T: Chars + ?Sized>(text: &T, characters: Option<&[u8]>, start: bool, end: bool) -> Vec<u8> {
+fn trimmed<T>(text: &T, characters: Option<&[u8]>, start: bool, end: bool) -> Vec<u8>
+where
+    T: Chars + ?Sized,
+{
     let text = read(text);
     let taken = characters.map(String::from_utf8_lossy);
     let takes = |letter: char| taken.as_ref().map_or_else(|| is_blank(letter), |taken| taken.contains(letter));
@@ -203,12 +231,15 @@ macro_rules! trims {
         /// # Errors
         ///
         /// None.
-        pub fn $name<T: Chars + ?Sized>(
+        pub fn $name<T>(
             text: &T,
             characters: Option<&[u8]>,
             _: Option<&[u8]>,
             _: &mut Warn<'_>,
-        ) -> Result<Vec<u8>, ValueError> {
+        ) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
             Ok(trimmed(text, characters, $start, $end))
         }
     )* };
@@ -223,14 +254,17 @@ trims! {
 /// # Errors
 ///
 /// None.
-pub fn mb_str_pad<T: Chars + ?Sized>(
+pub fn mb_str_pad<T>(
     text: &T,
     width: i64,
     pad: &[u8],
     side: i64,
     encoding: Option<&[u8]>,
     warn: &mut Warn<'_>,
-) -> Result<Vec<u8>, ValueError> {
+) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     let missing = usize::try_from(width - mb_strlen(text, encoding, warn)?).unwrap_or_default();
     let (pad, text) = (read(pad), text.chars_bytes());
     let left = match side {
@@ -258,7 +292,10 @@ pub fn mb_str_split(text: &[u8], length: i64, _: Option<&[u8]>, _: &mut Warn<'_>
 /// # Errors
 ///
 /// None.
-pub fn mb_ord<T: Chars + ?Sized>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<Option<i64>, ValueError> {
+pub fn mb_ord<T>(text: &T, _: Option<&[u8]>, _: &mut Warn<'_>) -> Result<Option<i64>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     Ok(read(text).chars().next().map(|letter| i64::from(u32::from(letter))))
 }
 

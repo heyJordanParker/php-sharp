@@ -888,7 +888,7 @@ impl Page {
         };
         let template = &self.templates[held.template as usize];
         let mut structure = &template.text[template.structure.0..template.structure.1];
-        let (mut node, mut slots) = (held.nodes, 0_usize);
+        let (mut node, mut slots) = (held.nodes, 0usize);
         // The slots of each kind stand in the order of their nodes.
         let mut next = |kind: Kind| {
             let at = template.slots.iter().skip(slots).position(|spec| spec.kind == kind)?;

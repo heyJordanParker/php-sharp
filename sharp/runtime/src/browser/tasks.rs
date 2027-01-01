@@ -315,7 +315,7 @@ pub extern "C" fn sharp_reserve(length: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_event() {
     let named = RESERVED.take();
-    let word = |bytes: &[u8]| bytes.iter().rev().fold(0, |word, &byte| word << 8 | u32::from(byte));
+    let word = |bytes: &[u8]| bytes.iter().rev().fold(0, |word, &byte| (word << 8) | u32::from(byte));
     let mut words = named.chunks_exact(4).map(word);
     let name = words.next().unwrap_or(0);
     // A handler may take the element of the next out of the page.

@@ -33,7 +33,7 @@ pub extern "C" fn sharp_remember_now() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_remember_stands(then: i64, read: i64) -> bool {
     then != 0
-        && CHANGED.iter().enumerate().all(|(slot, changed)| read >> slot & 1 == 0 || changed.load(Relaxed) <= then)
+        && CHANGED.iter().enumerate().all(|(slot, changed)| (read >> slot) & 1 == 0 || changed.load(Relaxed) <= then)
 }
 
 /// Whether both are one object, or null. Nothing reads the objects.

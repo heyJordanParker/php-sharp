@@ -27,7 +27,7 @@ pub(crate) fn read_int(text: &[u8]) -> Option<i64> {
     if digits.is_empty() {
         return None;
     }
-    digits.iter().try_fold(0_i64, |value, digit| {
+    digits.iter().try_fold(0i64, |value, digit| {
         let digit = i64::from(digit.checked_sub(b'0').filter(|digit| *digit < 10)?);
         let value = value.checked_mul(10)?;
 

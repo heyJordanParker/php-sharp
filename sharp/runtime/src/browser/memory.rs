@@ -275,12 +275,12 @@ impl Memory {
     unsafe fn give(&self, block: *mut u8) {
         // SAFETY: as in `take`.
         let heap = unsafe { &mut *self.0.get() };
-        let head = head_of(block);
+        let page = head_of(block);
         // SAFETY: each block is in a page that starts with its head.
-        let class = unsafe { (*head).class };
+        let class = unsafe { (*page).class };
         if class == RUN {
             // SAFETY: a page of that class holds this one block.
-            return unsafe { heap.give_run(head) };
+            return unsafe { heap.give_run(page) };
         }
         let held = &mut heap.classes[class as usize];
         // Each block is aligned to 16 bytes.

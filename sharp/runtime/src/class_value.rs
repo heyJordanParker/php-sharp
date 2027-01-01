@@ -61,9 +61,8 @@ unsafe fn find<'records>(records: *const Records, value: &[u8]) -> Option<&'reco
     let table = unsafe { &*records };
     // SAFETY: as above.
     let all = unsafe { std::slice::from_raw_parts(table.all, table.count.get()) };
-    // SAFETY: the table holds `mask` and one more slots, which live as long as the program.
     let mask = table.mask.get();
-    // SAFETY: as above.
+    // SAFETY: the table holds `mask` and one more slots, which live as long as the program.
     let slots = unsafe { std::slice::from_raw_parts(table.slots, mask + 1) };
     let of = |value: &[u8]| {
         let mut slot = hash(value) as usize & mask;

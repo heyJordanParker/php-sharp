@@ -109,7 +109,7 @@ impl Header {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn keep_at(&self, place: usize) {
         self.leave();
-        self.holders.fetch_or(BUFFERED | (place as i64) << 32, Ordering::Relaxed);
+        self.holders.fetch_or(BUFFERED | ((place as i64) << 32), Ordering::Relaxed);
     }
 
     /// Takes the object out of the collector's list.
@@ -637,7 +637,7 @@ fn hashed(text: &[u8]) -> u64 {
         .iter()
         .fold(0xCBF2_9CE4_8422_2325, |hash: u64, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3));
 
-    hash ^ hash >> 32
+    hash ^ (hash >> 32)
 }
 
 const UTF8_VALID: u64 = 1 << 55;
