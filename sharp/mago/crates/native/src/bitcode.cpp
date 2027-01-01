@@ -493,8 +493,11 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
     bool ordered = give("force-ordered-reductions", "true");
     // A sum of a few bytes takes more to gather them in a vector than to add them one by one.
     bool alone = give("slp-vectorize-hor", "false");
+    // A processor reads code in rows of bytes, so a block that only jumps lead to starts at a multiple of 16, as gcc has
+    // it. Else a `match` in a loop waits for the code of each case.
+    bool aligned = give("align-all-nofallthru-blocks", "4");
     // A loop that fills a list with the room for it gets a copy that never asks for more.
-    return give("unswitch-threshold", "500") && ordered && alone;
+    return give("unswitch-threshold", "500") && ordered && alone && aligned;
   }();
   (void)set;
   PipelineTuningOptions tuning;
