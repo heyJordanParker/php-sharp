@@ -733,3 +733,60 @@ final class Main
 
     Ok(())
 }
+
+#[test]
+fn a_read_or_a_write_by_name_runs_the_property_s_hooks() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+class Named
+{
+    public array $log = [];
+    public string $name = 'none' {
+        get => ucfirst($this->name);
+        set(string $value) {
+            $this->log[] = $value;
+            $this->name = trim($value);
+        }
+    }
+    public int $length {
+        get => strlen($this->name);
+    }
+    public ?Named $next = null {
+        set => $value ?? $this;
+    }
+}
+final class Child extends Named
+{
+}
+final class Main
+{
+    private static function told(mixed $object, string $property, mixed $value): void
+    {
+        try {
+            $object->$property = $value;
+            $read = $object->$property;
+            echo $property, ' ', is_object($read) ? get_class($read) : $read, "\n";
+        } catch (Error $error) {
+            echo get_class($error), ' ', $error->getMessage(), "\n";
+        }
+    }
+
+    public static function run(): int
+    {
+        foreach ([new Named(), new Child()] as $object) {
+            self::told($object, 'name', ' bob ');
+            self::told($object, 'length', 3);
+            self::told($object, 'next', null);
+            echo json_encode($object->log), ' ', $object->length, "\n";
+        }
+
+        return 0;
+    }
+}
+"#;
+    let expected = "name Bob\nError Property Named::$length is read-only\nnext Named\n[\" bob \"] 3\n\
+                    name Bob\nError Property Child::$length is read-only\nnext Child\n[\" bob \"] 3\n";
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}

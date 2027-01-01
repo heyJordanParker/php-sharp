@@ -1359,8 +1359,46 @@ pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
 
         return Some(invoke_static(&held, &hook, vec![object], &held));
     };
+    if class.hooked {
+        let (hook, held) = (class.hook(name, "get"), class.name.clone());
+        let written_only = class.hook(name, "virtual").is_some();
+        let read = field.read;
+        drop(names);
+        if let Some(hook) = hook {
+            return Some(invoke_static(&held, &hook, vec![Mixed::Object(reference.clone())], &held));
+        }
+        if written_only {
+            refuse_hooked(&held, name, "write-only");
+            return Some(Mixed::Null);
+        }
+
+        return Some(self::read(read, object));
+    }
 
     Some(read(field.read, object))
+}
+
+/// Writes the property of a compiled class through its `set` hook, or throws where only its `get` hook reaches it. Gives
+/// the value back where it has neither.
+fn write_hooked(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
+    let names = known();
+    let class = names.tables.get(&table(object.object())).and_then(|class| names.classes.get(class));
+    let Some(class) = class.filter(|class| class.hooked) else {
+        return Some(value);
+    };
+    let (hook, held) = (class.hook(name, "set"), class.name.clone());
+    let read_only = class.hook(name, "virtual").is_some();
+    drop(names);
+    if let Some(hook) = hook {
+        drop(invoke_static(&held, &hook, vec![Mixed::Object(object.clone()), value], &held));
+        return None;
+    }
+    if read_only {
+        refuse_hooked(&held, name, "read-only");
+        return None;
+    }
+
+    Some(value)
 }
 
 /// Whether the object's class declares a property of the name, which no hook is run to answer.
@@ -1644,7 +1682,9 @@ pub(crate) fn write_field_by(
 
         return None;
     }
-    put(object, &class, place, value, reference);
+    if let Some(value) = write_hooked(object, name, value) {
+        put(object, &class, place, value, reference);
+    }
 
     None
 }

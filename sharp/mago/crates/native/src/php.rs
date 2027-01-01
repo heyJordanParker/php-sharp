@@ -1465,16 +1465,6 @@ impl<'program> Front<'program> {
                 break (tables, signatures);
             }
         };
-        let mut held = self.used.iter().flat_map(|used| &used.properties);
-        // A `get` hook runs where a write by name finds none to skip, and a `set` hook is what such a write would skip.
-        let sets = held.any(|property| {
-            self.declared_hooks(property).is_some_and(|hooked| {
-                hooked.hook_list.hooks.iter().any(|hook| hook.name.value.eq_ignore_ascii_case(b"set"))
-            })
-        });
-        if (self.runs_text || self.reflects) && sets {
-            return Err(self.unsupported("A property with hooks in a program that writes properties by name"));
-        }
         let mut classes: Vec<mir::Class> = self
             .used
             .iter()
@@ -1948,6 +1938,7 @@ impl<'program> Front<'program> {
                 }
             }
             self.reach_constants(place);
+            self.reach_hooks(place);
             for name in names {
                 let Some((held, method)) = self.method_of(declared, name) else {
                     continue;
@@ -3208,10 +3199,13 @@ impl<'program> Front<'program> {
         if name.starts_with(NEW) || name == BARE {
             return Err(unsupported);
         }
+        self.enter((class, class));
+        if name.starts_with(set_hook::SET_HOOK) || name.starts_with(set_hook::GET_HOOK) {
+            return self.refused_hook(class, name, unsupported);
+        }
         let Some(method) = self.find_method(class, written) else {
             return Err(unsupported);
         };
-        self.enter((class, class));
         let (kinds, returns) = self.signature(class, method)?;
         let mut body = Body { returns, ..Body::default() };
         let instance = !method.modifiers.iter().any(Modifier::is_static);
@@ -3265,7 +3259,7 @@ impl<'program> Front<'program> {
             return self.constant_function(class, name);
         }
         if name.starts_with(b"$") {
-            return self.hook_function(class, name);
+            return if self.script { self.hook_function(class, name) } else { self.hook_by_name(class, name) };
         }
         if let Some(site) = name.strip_prefix(NEW) {
             return self.new_object(class, name, Some(site));

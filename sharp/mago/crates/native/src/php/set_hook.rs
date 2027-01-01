@@ -178,6 +178,38 @@ impl<'program> Front<'program> {
         }
     }
 
+    /// The hook as a function that throws where it runs, for what this program does not compile yet.
+    pub(super) fn refused_hook(
+        &mut self,
+        class: usize,
+        name: &[u8],
+        unsupported: Unsupported,
+    ) -> Result<mir::Function, Unsupported> {
+        let (word, sets) = match name.strip_prefix(SET_HOOK) {
+            Some(word) => (word, true),
+            None => (name.strip_prefix(GET_HOOK).unwrap_or(name), false),
+        };
+        let id = self.use_class(class)?;
+        let Some(index) = self.property_at(id, word) else {
+            return Err(unsupported);
+        };
+        let kind = self.used[id.0].properties[index].kind;
+        let mut body = Body::default();
+        body.temporary((Type::Object, Some(class)));
+        if sets {
+            body.temporary(kind);
+        }
+        let returns = (!sets).then_some(kind);
+        let hook: &[u8] = if sets { b"::set" } else { b"::get" };
+        let called = [self.classes[class].full, b"::$", word, hook].concat();
+        let message = [unsupported.construct.as_bytes(), b" is not compiled yet, in ", &called, b"."].concat();
+        let line = self.line_at(unsupported.offset);
+        let thrown = self.error_made(b"Error", line, mir::Expression::Text(message))?;
+        let parameters = body.locals.len();
+
+        Ok(self.written(class, name, parameters, body, returns, vec![mir::Statement::Throw(thrown)]))
+    }
+
     /// The function `SET_HOOK` names, which takes the object and the value written.
     pub(super) fn set_hook_function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
         let id = self.use_class(class)?;

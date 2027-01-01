@@ -176,6 +176,74 @@ impl<'program> Front<'program> {
         Ok(())
     }
 
+    /// Writes the methods a read or a write by name calls for the hooked properties of a used class that is compiled,
+    /// each of which runs the hook that compiled code calls.
+    pub(super) fn reach_hooks(&mut self, place: usize) {
+        let declared = self.used[place].declared;
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        for held in self.closure(declared) {
+            for (_, property) in self.hooked_of(held) {
+                let (name, _) = named(property);
+                let hooks = property.hook_list.hooks.iter().map(|hook| hook.name.value.to_ascii_lowercase());
+                let virtual_one = (!backed(property)).then(|| VIRTUAL.to_vec());
+                for hook in hooks.chain(virtual_one) {
+                    let called = method(name, &hook);
+                    if seen.contains(&called) {
+                        continue;
+                    }
+                    seen.push(called.clone());
+                    let function = self.function_of(held, &called);
+                    let inherited = &mut self.used[place].inherited;
+                    if held != declared && !inherited.iter().any(|(_, held)| *held == function) {
+                        inherited.push((called, function));
+                    }
+                }
+            }
+        }
+    }
+
+    /// What such a method runs.
+    pub(super) fn hook_by_name(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
+        let Some((text, property, hook)) = self.hook_named(class, name) else {
+            return Err(self.unsupported("A property hook the class does not declare"));
+        };
+        self.enter((class, text));
+        let mut body = Body { returns: Some((Type::Mixed, None)), ..Body::default() };
+        let this = mir::Expression::Local(body.temporary((Type::Object, Some(class))));
+        let id = self.use_class(class)?;
+        let Some(index) = self.property_at(id, named(property).0) else {
+            return Err(self.unsupported("A property the class does not declare"));
+        };
+        let field = std::rc::Rc::clone(&self.used[id.0].properties[index]);
+        let null = mir::Expression::Null(Type::Mixed);
+        let statements = match hook {
+            Some(hook) if hook.name.value.eq_ignore_ascii_case(GET) => {
+                let read = self.hook_read(this, &field);
+
+                vec![mir::Statement::Return(Some(super::boxed(field.kind.0, read)))]
+            }
+            Some(_) => {
+                let given = mir::Expression::Local(body.temporary((Type::Mixed, None)));
+                let given = match field.kind {
+                    (Type::Object, Some(wanted)) => self.instance(wanted, given, super::UNTOLD)?,
+                    (kind, _) => {
+                        let given = self.checked(field.check, given, super::UNTOLD);
+
+                        if kind == Type::Mixed { given } else { mir::Expression::Cast(kind, Box::new(given)) }
+                    }
+                };
+                let write = self.property_written(this, id, index, &field, given);
+
+                vec![write, mir::Statement::Return(Some(null))]
+            }
+            // It only says that nothing holds the property.
+            None => vec![mir::Statement::Return(Some(null))],
+        };
+        let parameters = body.locals.len();
+
+        Ok(self.written(class, name, parameters, body, Some((Type::Mixed, None)), statements))
+    }
+
     /// The hook the method's name says, with its property and the declaration whose text holds it.
     fn hook_named(
         &self,
