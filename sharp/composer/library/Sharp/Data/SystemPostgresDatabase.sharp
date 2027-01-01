@@ -115,8 +115,8 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
 
     protected override bool conflicted(Throwable failure) =>
         failure is PDOException refused
-        && (refused.getCode() == "40001"
-            || refused.getCode() == "40P01"
-            // A table changed while the connection kept the plan of a statement of it.
-            || (refused.getCode() == "0A000" && refused.getMessage().contains("cached plan must not change")));
+            && (refused.getCode() == "40001"
+                || refused.getCode() == "40P01"
+                // A table changed while the connection kept the plan of a statement of it.
+                || (refused.getCode() == "0A000" && refused.getMessage().contains("cached plan must not change")));
 }

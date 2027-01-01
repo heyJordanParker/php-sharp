@@ -5,7 +5,9 @@ import Sharp.Net.Routes;
 
 public class Web
 {
-    public Web(private Pages pages) {}
+    public Web(
+        private Pages pages,
+    ) {}
 
     public void main(HttpContext context)
     {

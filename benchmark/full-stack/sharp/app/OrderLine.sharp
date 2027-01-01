@@ -8,7 +8,10 @@ import Sharp.Data.Table;
 internal class OrderLine
 {
     [Key]
-    internal late int id { get; private set; }
+    internal late int id {
+        get;
+        private set;
+    }
 
     [Column("order_id")]
     internal int orderId { get; set; } = 0;

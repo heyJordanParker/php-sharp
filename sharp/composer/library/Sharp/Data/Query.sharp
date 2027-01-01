@@ -126,8 +126,9 @@ internal final class Query
     /// All of the query that its SQL depends on but the values it binds.
     internal string shape(string columns, EntityModel model, List<QueryText> texts, Dialect dialect)
     {
+        const skips = this.offset > 0 ? "skips" : "";
         string shape =
-            `${model.type.name()} ${dialect.name} ${this.limit ?? -1} ${this.offset > 0 ? "skips" : ""} ${this.filters.count()} ${columns}`;
+            `${model.type.name()} ${dialect.name} ${this.limit ?? -1} ${skips} ${this.filters.count()} ${columns}`;
         for (const text of texts) {
             shape = `${shape}\n${text.template(dialect)}`;
         }

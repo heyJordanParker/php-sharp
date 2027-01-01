@@ -10,7 +10,11 @@ import Sharp.Random;
 /// the same ones.
 internal class Pages
 {
-    internal Pages(private Shop shop, private Database database, private Random random) {}
+    internal Pages(
+        private Shop shop,
+        private Database database,
+        private Random random,
+    ) {}
 
     internal HttpResponse plaintext(HttpContext context, Nothing route) => HttpResponse.text("Hello, World!");
 
@@ -45,12 +49,10 @@ internal class Pages
 
     internal async HttpResponse order(HttpContext context, ById route)
     {
-        const found = await this.database.query(
-            "SELECT c.name AS customer, o.status, p.name AS product, l.quantity, l.cents FROM orders o "
-                + "JOIN customers c ON c.id = o.customer_id JOIN order_lines l ON l.order_id = o.id "
-                + "JOIN products p ON p.id = l.product_id WHERE o.id = ? ORDER BY l.id",
-            [route.id],
-        );
+        const found =
+            await this.database.query("SELECT c.name AS customer, o.status, p.name AS product, l.quantity, l.cents FROM orders o "
+            + "JOIN customers c ON c.id = o.customer_id JOIN order_lines l ON l.order_id = o.id "
+            + "JOIN products p ON p.id = l.product_id WHERE o.id = ? ORDER BY l.id", [route.id]);
         const rows = found.map(row => OrderRow.parse(row).unwrap());
         if (rows.isEmpty()) {
             return HttpResponse.statusCode(404);
@@ -69,10 +71,8 @@ internal class Pages
 
     internal async HttpResponse add(HttpContext context, NewOrder placed)
     {
-        const receipt = await this.database.transaction(
-            () => this.placed(placed),
-            isolation: IsolationLevel.ReadCommitted,
-        );
+        const receipt =
+            await this.database.transaction(() => this.placed(placed), isolation: IsolationLevel.ReadCommitted);
 
         return HttpResponse.json(receipt, 201);
     }
@@ -85,14 +85,12 @@ internal class Pages
         int total = 0;
         for (const line of placed.lines) {
             const product = await this.shop.products.filter(product => product.id == line.productId).first();
-            this.shop.lines.add(
-                new OrderLine {
-                    orderId: order.id,
-                    productId: line.productId,
-                    quantity: line.quantity,
-                    cents: product.cents,
-                },
-            );
+            this.shop.lines.add(new OrderLine {
+                orderId: order.id,
+                productId: line.productId,
+                quantity: line.quantity,
+                cents: product.cents
+            });
             total += line.quantity * product.cents;
         }
         await this.shop.saveChanges();
@@ -111,7 +109,13 @@ internal class Pages
     internal async HttpResponse catalog(HttpContext context, ById route)
     {
         const products =
-            await this.shop.products.sortedBy(product => product.id).skip((route.id - 1) * 50).take(50).toList();
+            await this
+                .shop
+                .products
+                .sortedBy(product => product.id)
+                .skip((route.id - 1) * 50)
+                .take(50)
+                .toList();
 
         return HttpResponse.html(new Catalog(title: "Catalog", products: products));
     }

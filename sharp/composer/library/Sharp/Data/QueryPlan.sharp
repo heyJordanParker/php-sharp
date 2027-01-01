@@ -40,8 +40,7 @@ internal final class QueryPlan
         if (query.offset > 0) {
             marks.add(new QueryMark(0, 0, QueryMark.OFFSET));
         }
-        const plan =
-            isFixed ? new QueryPlan(query.select(columns, model, writer), marks) : new QueryPlan(null, []);
+        const plan = isFixed ? new QueryPlan(query.select(columns, model, writer), marks) : new QueryPlan(null, []);
         if (QueryPlan.plans.count() < QueryPlan.MOST) {
             QueryPlan.plans.set(key, plan);
         }

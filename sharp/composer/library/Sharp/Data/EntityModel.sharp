@@ -43,8 +43,9 @@ internal final class EntityModel
         this.width = width;
         this.keyAt = keyCount == 1 ? keyAt : -1;
         this.isPlain = !columns.any(column => !column.isPlain);
-        this.relationAt =
-            columns.map(column => relations.firstOrNull(relation => relation.foreignKey.name == column.name));
+        this.relationAt = columns.map(column => relations.firstOrNull(
+            relation => relation.foreignKey.name == column.name,
+        ));
         this.hasComputed = columns.any(column => column.computedSql != null);
         List<int> inserted = [];
         List<string> names = [];
@@ -64,13 +65,10 @@ internal final class EntityModel
             names.add(tagColumn);
         }
         const row =
-            names.isEmpty()
-                ? "DEFAULT VALUES"
-                : `(${names.join(", ")}) VALUES (${names.map(name => "?").join(", ")})`;
-        this.insertSql =
-            columns.any(column => !column.cases.isEmpty())
-                ? null
-                : `INSERT INTO ${table} ${row}${keys.count() == 1 ? ` RETURNING ${keys[0].name}` : ""}`;
+            names.isEmpty() ? "DEFAULT VALUES" : `(${names.join(", ")}) VALUES (${names.map(name => "?").join(", ")})`;
+        this.insertSql = columns.any(column => !column.cases.isEmpty())
+            ? null
+            : `INSERT INTO ${table} ${row}${keys.count() == 1 ? ` RETURNING ${keys[0].name}` : ""}`;
     }
 
     /// Whether a row of this class may be read as another class, so a read takes the tag's column too.

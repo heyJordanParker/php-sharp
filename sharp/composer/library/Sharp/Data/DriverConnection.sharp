@@ -39,7 +39,8 @@ internal class DriverConnection
     public async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters, bool isInside = false) =>
         await this.statement("first", sql, parameters) as Map<string, Any?>;
 
-    public async Any? scalar(string sql, List<Any?> parameters, bool isInside = false) => await this.statement("scalar", sql, parameters);
+    public async Any? scalar(string sql, List<Any?> parameters, bool isInside = false) =>
+        await this.statement("scalar", sql, parameters);
 
     /// What `scalar` gives inside a transaction for each row of parameters.
     public async List<Any?> scalars(string sql, List<List<Any?>> rows)
