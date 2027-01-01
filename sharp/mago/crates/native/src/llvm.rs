@@ -97,6 +97,7 @@ use crate::points;
 use crate::presence::Presence;
 use crate::ranges::Ranges;
 use crate::ranges::Sure;
+use crate::rows;
 use crate::settled;
 use crate::slices;
 use crate::spent;
@@ -290,6 +291,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     given::give(&mut program);
     paused::unpause(&mut program);
     encoded::encode(&mut program);
+    rows::lay(&mut program);
     slices::slice(&mut program);
     asked::branch(&mut program);
     points::read(&mut program);

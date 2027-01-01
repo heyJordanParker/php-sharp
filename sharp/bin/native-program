@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts rows_of_a_table sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -9775,6 +9775,116 @@ OUTPUT
 echo "A sort by several keys orders as a slow one does, and keeps equal values in their places."
 }
 
+rows_of_a_table() {
+# A loop reads a small table row by row from one list of all its values, and a row that goes elsewhere is a list.
+cd "$project"
+"$sharp" new console rows-of-a-table-app
+cd rows-of-a-table-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int around(List<List<int>> grid, int row, int column)
+    {
+        const moves = [[0, 1], [1, 0], [0, -1], [-1, 0]];
+        let sum = 0;
+        for (const move of moves) {
+            const down = row + move[0];
+            const across = column + move[1];
+            if (down < 0 || across < 0 || down >= grid.count() || across >= grid[down].count()) {
+                continue;
+            }
+            sum += grid[down][across];
+        }
+
+        return sum * moves.count();
+    }
+
+    private string words(string last)
+    {
+        let all = "";
+        for (const row of [["a", "b", last], ["c", last, "d"]]) {
+            all += `${row[2]}${row[1]}${row[0]}${row.count()} `;
+        }
+
+        return all;
+    }
+
+    private float weighed(float by)
+    {
+        const edges = [[0.5, -1.0, by], [-1.0, 4.0, -1.0]];
+        let sum = 0.0;
+        for (let turn = 0; turn < 3; turn++) {
+            for (const edge of edges) {
+                sum += edge[0] * edge[2] + edge[1];
+            }
+        }
+
+        return sum;
+    }
+
+    /// A row that goes elsewhere is a list, and so is one of a table whose rows differ in length.
+    private string kept()
+    {
+        List<List<int>> seen = [];
+        const rows = [[1, 2], [3, 4]];
+        for (const row of rows) {
+            seen.add(row);
+        }
+        const uneven = [[1], [2, 3]];
+        let sum = 0;
+        for (const row of uneven) {
+            sum += row[row.count() - 1];
+        }
+
+        return `${sum} ${seen.count()} ${seen[1][0]}`;
+    }
+
+    public ExitCode main()
+    {
+        const grid = [[1, 2, 3], [4, 5, 6], [7, 8, 9]];
+        this.console.writeLine(`${this.around(grid, 0, 0)} ${this.around(grid, 1, 1)} ${this.around(grid, 2, 1)}`);
+        this.console.writeLine(this.words("x"));
+        this.console.writeLine(`${this.weighed(2.0)}`);
+        this.console.writeLine(this.kept());
+        for (let i = 0; i < 2; i++) {
+            for (const pair of [[i, i + 1], [i * 10, i * 20]]) {
+                this.console.writeLine(`${pair[0]} ${pair[1]}`);
+            }
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/rows-of-a-table" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/rows-of-a-table" > rows-of-a-table.out
+diff - rows-of-a-table.out <<'OUTPUT'
+24 80 84
+xba3 dxc3 
+15
+4 2 3
+0 1
+0 0
+1 2
+10 20
+OUTPUT
+echo "A loop over the rows of a table reads each value of them."
+}
 
 cut_texts() {
 # Loops over the letters of texts, and what hashes, files and the clock give, in a native build.

@@ -61,6 +61,8 @@ mod range;
 #[cfg(feature = "llvm")]
 mod ranges;
 #[cfg(feature = "llvm")]
+mod rows;
+#[cfg(feature = "llvm")]
 mod settled;
 #[cfg(feature = "llvm")]
 mod slices;
