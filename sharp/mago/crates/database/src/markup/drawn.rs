@@ -19,6 +19,7 @@ use super::Value;
 use super::elements::Attribute;
 use super::elements::attribute_kind;
 use super::elements::element;
+use super::elements::kind_taking;
 use super::escape;
 use crate::script;
 use crate::script::Given;
@@ -235,7 +236,7 @@ pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, sid
     let nodes = parser.nodes(&mut Vec::new());
     let mut emitter = Emitter::new(source);
     emitter.side = Some(side);
-    emitter.script_imports(&nodes, scripts);
+    emitter.script_imports(&nodes, scripts, namespace.unwrap_or_default());
     emitter.remotes = nodes
         .iter()
         .filter_map(|node| match node {
@@ -246,7 +247,7 @@ pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, sid
         .map(<[u8]>::to_vec)
         .collect();
     emitter.has_packages = !scripts.is_empty();
-    emitter.lacks_packages = side == Side::Server && scripts.reached(source);
+    emitter.lacks_packages = side == Side::Server && (emitter.shows_neighbor || scripts.reached(source));
     emitter.drawn_file(class_name, namespace.unwrap_or_default(), &nodes, &parser.problems, side);
 
     Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors, tags: emitter.tags }
@@ -292,15 +293,15 @@ pub fn shown_components(source: &[u8]) -> Vec<Vec<u8>> {
     named(b"<").chain(named(b"new ")).collect()
 }
 
-/// The tags of components of JavaScript's in the view, which `scripts` says the imports of.
+/// The tags of components of JavaScript's in the view of the namespace, which `scripts` says the names of.
 #[must_use]
-pub fn script_tags(source: &[u8], scripts: &Scripts) -> Vec<Tag> {
-    if scripts.is_empty() { Vec::new() } else { lower_drawn(source, "View", None, Side::Browser, scripts).tags }
+pub fn script_tags(source: &[u8], namespace: Option<&str>, scripts: &Scripts) -> Vec<Tag> {
+    if scripts.is_empty() { Vec::new() } else { lower_drawn(source, "View", namespace, Side::Browser, scripts).tags }
 }
 
 impl Emitter<'_> {
-    /// Keeps what the view imports of JavaScript's.
-    fn script_imports(&mut self, nodes: &[Node], scripts: &Scripts) {
+    /// Keeps what the view imports of JavaScript's, and what it shows of its own namespace's, which needs no import.
+    fn script_imports(&mut self, nodes: &[Node], scripts: &Scripts, namespace: &str) {
         for node in nodes {
             match node {
                 Node::Import((start, end)) if scripts.holds(self.source[*start..*end].trim_ascii()) => {
@@ -308,6 +309,20 @@ impl Emitter<'_> {
                 }
                 Node::Code(range) => self.code = *range,
                 _ => {}
+            }
+        }
+        for name in shown_components(self.source) {
+            let name = String::from_utf8_lossy(&name).into_owned();
+            let whole = format!("{namespace}.{name}");
+            let imported = nodes.iter().any(|node| match node {
+                Node::Import((start, end)) => {
+                    script::short(&String::from_utf8_lossy(self.source[*start..*end].trim_ascii())) == name
+                }
+                _ => false,
+            });
+            if !imported && scripts.is_file(&whole) && !self.scripts.contains(&whole) {
+                self.scripts.push(whole);
+                self.shows_neighbor = true;
             }
         }
     }
@@ -829,6 +844,7 @@ impl Emitter<'_> {
                 block.html.push(b'"');
             }
             Value::Expression(value) => {
+                let kind = kind_taking(kind, &self.source[value.0..value.1]);
                 let cell = block.cell();
                 block.steps.push(Step::Attribute { kind, name, value, cell, node });
             }
@@ -1595,6 +1611,15 @@ mod tests {
         );
         assert!(!drawn(view, Side::Browser).contains("PackageException"));
         assert!(!drawn("<p>@this.name</p>", Side::Server).contains("PackageException"));
+    }
+
+    #[test]
+    fn a_component_of_the_view_s_own_namespace_needs_no_import() {
+        let scripts = Scripts::new(std::iter::empty(), ["app/Report/Note.svelte".to_owned()].into_iter());
+        let tags = |namespace| script_tags(b"<Note title=\"a\" />", Some(namespace), &scripts);
+
+        assert_eq!(tags("App.Report").first().map(|tag| tag.import.as_str()), Some("App.Report.Note"));
+        assert!(tags("App.Orders").is_empty());
     }
 
     #[test]

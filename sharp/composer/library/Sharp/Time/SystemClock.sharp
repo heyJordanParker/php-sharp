@@ -1,15 +1,19 @@
 namespace Sharp.Time;
 
-import DateTimeImmutable;
 import Sharp.Async;
-import Sharp.Interop.PhpDates;
 import Sharp.Internal;
 
 extern Internal.timeout uses none;
 
 public effect class SystemClock : Clock
 {
-    public override Instant now() => new DateTimeImmutable("now").toInstant();
+    public override Instant now()
+    {
+        // The fraction of the second in eight digits after its point, then the whole seconds.
+        const read = global.microtime(false).split(" ");
+
+        return new Instant(Int.parse(read[1]).unwrap(), Int.parse(read[0].substring(2)).unwrap() * 10);
+    }
 
     public override int timestamp() =>
         global.hrtime(true) is int nanoseconds

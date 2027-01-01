@@ -251,7 +251,23 @@ pub fn lower_remote(source: &[u8], side: Side) -> Option<Lowered> {
             writer.copy((class.body.1, source.len()));
         }
         Side::Browser => {
-            writer.copy((after, class.heritage));
+            // The page holds the types of the calls alone, so it imports nothing that only the server's code names.
+            let types = class.methods.iter().flat_map(|method| [method.gives, method.list]);
+            let types: Vec<&[u8]> = types.map(|(start, end)| &code[start..end]).collect();
+            let mut from = after;
+            while let Some(start) = word(&code[..class.name.0], from, b"import") {
+                let Some(end) = code[start..].iter().position(|&byte| byte == b';').map(|end| start + end) else {
+                    break;
+                };
+                let (_, last) = trimmed(&code, (start, end));
+                let name = (start..last).rev().take_while(|&at| is_name_part(code[at])).last().unwrap_or(last);
+                writer.copy((from, start));
+                if types.iter().any(|types| word(types, 0, &code[name..last]).is_some()) {
+                    writer.copy((start, end + 1));
+                }
+                from = end + 1;
+            }
+            writer.copy((from, class.heritage));
             writer.write(class.heritage, "\n{\n");
             let space = namespace.map(|(range, _)| writer.text_of(range) + ".").unwrap_or_default();
             let called = space + &writer.text_of(class.name);
@@ -301,6 +317,7 @@ mod tests {
         );
         assert!(proxy.contains("internal async int counted()"), "{proxy}");
         assert!(!proxy.contains("other") && !proxy.contains("Database database"), "{proxy}");
+        assert!(!proxy.contains("import Sharp.Web.Remote;"), "{proxy}");
     }
 
     #[test]

@@ -330,9 +330,9 @@ pub fn add_npm(workspace: &Path, asked: &[NpmAsked], feature: Option<&str>) -> R
     Ok(())
 }
 
-/// The packages that draw the components of `name`, whose `package.json` is `manifest`: one that puts its framework's
-/// components in a page, and the plugin of Vite that reads the framework's files. Astro's integrations name both for
-/// each framework they have.
+/// The packages that draw the components of `name`, or those written in it where it is a framework itself. Its
+/// `package.json` is `manifest`. One puts its framework's components in a page, and one is the plugin of Vite that reads
+/// the framework's files. Astro's integrations name both for each framework they have.
 fn drawn_with(name: &str, manifest: &Value) -> Result<Vec<String>, String> {
     let of = |manifest: &Value, key: &str| -> Vec<String> {
         manifest[key].as_object().into_iter().flatten().map(|(name, _)| name.clone()).collect()
@@ -340,7 +340,7 @@ fn drawn_with(name: &str, manifest: &Value) -> Result<Vec<String>, String> {
     let optional = |peer: &str| manifest["peerDependenciesMeta"][peer]["optional"] == true;
     let read = |name: &str| latest(name).map_err(|error| error.to_string());
     let mut found = Vec::new();
-    for framework in of(manifest, "peerDependencies") {
+    for framework in of(manifest, "peerDependencies").into_iter().chain([name.to_owned()]) {
         if framework.starts_with('@') || framework.ends_with("-dom") || framework == "vite" || optional(&framework) {
             continue;
         }

@@ -38,6 +38,7 @@ use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
+use mago_syntax::cst::Modifier;
 use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Property;
@@ -139,9 +140,11 @@ impl NativeCommand {
             server.database_mut().draw_pages(Side::Server, &scripts);
         }
         let tests = self.tests;
+        // A program that stands outside `app/` is one `sharp` wrote for a command of its own.
+        let program = self.program.clone().map(String::into_bytes);
         let is_compiled = |file: &File| match &reached {
             Some(reached) => reached.contains(file.name.as_ref()),
-            None => is_compiled(file, tests),
+            None => is_compiled(file, tests) || program.as_deref() == Some(file.name.as_ref()),
         };
         compile_library(server.database_mut(), &is_compiled, tests, self.host.is_some(), self.pages);
         let database = server.database();
@@ -560,7 +563,8 @@ pub(crate) fn compile_into(
     configuration: Configuration,
     color_choice: ColorChoice,
 ) -> Result<ExitCode, Error> {
-    let (runtime, system) = install.native(file.is_none());
+    // The classes of a web app read requests, whatever program of it they are compiled into.
+    let (runtime, system) = install.native(root.join(mago_native::web::ENTRY).is_file());
     if let Some(missing) = missing(&[&runtime, &system], executable) {
         return Ok(missing);
     }
@@ -670,6 +674,18 @@ impl Named {
             _ => None,
         });
         self.extended.extend(taken);
+        // The library calls an override of the app's with an object whose class the app names as a parameter alone.
+        let given = Node::Program(program).filter_map(|node| match node {
+            Node::Method(method)
+                if members && method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Override(_))) =>
+            {
+                let parameters = method.parameter_list.parameters.iter();
+
+                Some(parameters.filter_map(|parameter| named(&names, parameter.hint.as_ref()?)).collect::<Vec<_>>())
+            }
+            _ => None,
+        });
+        self.made.extend(given.into_iter().flatten());
         // A call's type argument, as of `Json.parse<JsonValue>`, names a class the call makes.
         let lists = Node::Program(program).filter_map(|node| match node {
             Node::MethodCall(call) => call.type_arguments.as_ref(),
@@ -832,7 +848,8 @@ impl Named {
         }
     }
 
-    /// Names what the standard library's module makes for each service taken. Returns whether it binds any of them.
+    /// Names what the module makes for each service taken, which the standard library's does only for one that the app
+    /// binds none of. Returns whether it binds any of them.
     fn bind(&mut self, module: &File) -> bool {
         let arena = LocalArena::new();
         let program = parse_file(&arena, module);
@@ -845,7 +862,9 @@ impl Named {
         for binding in bindings {
             // The compiler writes `Console` itself, so no service of it is built.
             let service = named(&names, &binding.service).filter(|service| service != b"sharp\\io\\console");
-            if !service.is_some_and(|service| self.taken.contains(&service) && !self.bound.contains(&service)) {
+            if !service.is_some_and(|service| {
+                self.taken.contains(&service) && !(module.is_standard_library && self.bound.contains(&service))
+            }) {
                 continue;
             }
             binds = true;
@@ -930,6 +949,8 @@ fn compile_library(
         .files()
         .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/sharp/module.sharp"))
         .map(|file| (*file).clone());
+    let modules = database.files().filter(|file| is_compiled(file) && file.name.ends_with(b"/Module.sharp"));
+    let modules: Vec<File> = modules.map(|file| (*file).clone()).collect();
     let mut named = Named::default();
     // A bare name of a class of the app's own namespace names that class, not the standard library's of its name.
     let declared: Vec<(Vec<u8>, bool)> = database
@@ -989,6 +1010,9 @@ fn compile_library(
     }
     loop {
         let taken = named.taken.len();
+        for own in &modules {
+            named.bind(own);
+        }
         if let Some(module) = &module {
             binds |= named.bind(module);
         }

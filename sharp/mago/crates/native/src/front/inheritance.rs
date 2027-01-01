@@ -90,6 +90,7 @@ pub(super) fn flatten(templates: &mut HashMap<Vec<u8>, Declared>) -> Result<(), 
             class.base = Some(base);
         }
     }
+    compute_abstract_properties(templates);
     for key in base_first(templates) {
         let class = &templates[&key];
         let Some(above) = class.base.as_ref().map(|base| &templates[base]) else {
@@ -97,7 +98,9 @@ pub(super) fn flatten(templates: &mut HashMap<Vec<u8>, Declared>) -> Result<(), 
         };
         let stored = |name: &[u8]| above.fields.iter().any(|(field, _)| field == name);
         let declares = |name: &[u8]| {
-            lineage(templates, &above.key).iter().any(|above| above.methods.iter().any(|method| method.name == name))
+            lineage(templates, &above.key).iter().any(|above| {
+                above.methods.iter().any(|method| method.name == name && !(method.computed && method.is_abstract))
+            })
         };
         // Every class of a family with a `didSet` marks an object as built in the one field, and a property that takes
         // the place of an `abstract` one is held in its field.
@@ -135,6 +138,25 @@ pub(super) fn flatten(templates: &mut HashMap<Vec<u8>, Declared>) -> Result<(), 
     }
 
     Ok(())
+}
+
+/// Makes an `abstract` property that a class below computes a method of the class that declares it, which a class that
+/// stores the property answers with its field.
+fn compute_abstract_properties(templates: &mut HashMap<Vec<u8>, Declared>) {
+    let mut computed = Vec::new();
+    for class in templates.values() {
+        for above in lineage(templates, &class.key).into_iter().skip(1) {
+            let taken = |method: &&DeclaredMethod| method.computed && above.abstract_fields.contains(&method.name);
+            computed.extend(class.methods.iter().filter(taken).map(|method| (above.key.clone(), method.clone())));
+        }
+    }
+    for (key, method) in computed {
+        let Some(class) = templates.get_mut(&key) else { continue };
+        let Some(place) = class.fields.iter().position(|(name, _)| *name == method.name) else { continue };
+        let (_, returns) = class.fields.remove(place);
+        class.abstract_fields.retain(|name| *name != method.name);
+        class.methods.push(DeclaredMethod { is_virtual: true, is_abstract: true, returns: Some(returns), ..method });
+    }
 }
 
 /// Numbers the slot of each `virtual` or `abstract` method, after the slots of the interfaces, and names it by every

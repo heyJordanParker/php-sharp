@@ -370,6 +370,54 @@ pub fn element(name: &[u8]) -> Option<&'static Element> {
     ELEMENTS.iter().find(|element| element.name.as_bytes() == name)
 }
 
+/// How an attribute of the kind takes the expression `written`. A link takes a `Url`, or a template whose first text is
+/// a path of this site, which no value in it can make a script or another site.
+#[must_use]
+pub fn kind_taking(kind: Attribute, written: &[u8]) -> Attribute {
+    let written = written.trim_ascii();
+    let is_path = matches!(written, [b'`', b'/', next, ..] if next.is_ascii_alphanumeric() || b"-_?#".contains(next));
+
+    if kind == Attribute::Url && is_path && template_end(written, 0) == Some(written.len()) {
+        Attribute::Text
+    } else {
+        kind
+    }
+}
+
+/// Where the template that opens at `at` ends.
+fn template_end(source: &[u8], at: usize) -> Option<usize> {
+    let mut next = at + 1;
+    loop {
+        match source.get(next)? {
+            b'\\' => next += 2,
+            b'`' => return Some(next + 1),
+            b'$' if source.get(next + 1) == Some(&b'{') => next = value_end(source, next + 2)?,
+            _ => next += 1,
+        }
+    }
+}
+
+/// Where the value of a template that starts at `at` ends, after its `}`.
+fn value_end(source: &[u8], at: usize) -> Option<usize> {
+    let (mut next, mut depth) = (at, 0usize);
+    loop {
+        match source.get(next)? {
+            b'`' => next = template_end(source, next)?,
+            b'"' => {
+                next += 1;
+                while *source.get(next)? != b'"' {
+                    next += if source[next] == b'\\' { 2 } else { 1 };
+                }
+                next += 1;
+            }
+            b'{' => (next, depth) = (next + 1, depth + 1),
+            b'}' if depth == 0 => return Some(next + 1),
+            b'}' => (next, depth) = (next + 1, depth - 1),
+            _ => next += 1,
+        }
+    }
+}
+
 /// What the attribute `attribute` of the element `element` holds, or `None` when the element takes no such attribute.
 /// `data-*` and `aria-*` take text on any element.
 #[must_use]
@@ -389,5 +437,22 @@ pub fn attribute_kind(element: &str, attribute: &str) -> Option<Attribute> {
         Some(Attribute::Url)
     } else {
         Some(Attribute::Text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_takes_a_template_that_starts_with_a_path_of_this_site() {
+        let taken = |written: &str| kind_taking(Attribute::Url, written.as_bytes()) == Attribute::Text;
+
+        assert!(taken("`/orders/${order.id}`"));
+        assert!(taken("`/orders?of=${names.get(\"}\") ?? `a${1}`}`"));
+        assert!(!taken("`/${path}`"));
+        assert!(!taken("`//${host}/a`"));
+        assert!(!taken("`${path}`"));
+        assert!(!taken("`/a` == path ? link : `b`"));
     }
 }

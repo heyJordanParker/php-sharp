@@ -826,6 +826,8 @@ struct Emitter<'source> {
     html_members: Vec<Vec<u8>>,
     /// The names of the view's parameters.
     members: Vec<Vec<u8>>,
+    /// Whether the view shows a component of JavaScript's that stands in its own namespace.
+    shows_neighbor: bool,
     /// Whether the app uses JavaScript's packages, whose functions may give a view.
     has_packages: bool,
     /// Whether what the view injects stays on the server, by the name of its class.
@@ -862,6 +864,7 @@ impl<'source> Emitter<'source> {
             builders: 0,
             html_members: Vec::new(),
             members: Vec::new(),
+            shows_neighbor: false,
             has_packages: false,
             remotes: Vec::new(),
             lacks_packages: false,
@@ -1167,7 +1170,7 @@ impl<'source> Emitter<'source> {
             }
             (Value::Expression((start, end)), kind) => {
                 self.flush(builder);
-                let method = match kind {
+                let method = match elements::kind_taking(kind, &self.source[*start..*end]) {
                     Attribute::Flag => "flag",
                     Attribute::Url => "url",
                     Attribute::Text => "attribute",

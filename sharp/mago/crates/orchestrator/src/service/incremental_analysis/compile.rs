@@ -3440,7 +3440,8 @@ impl IncrementalAnalysisService {
     }
 
     /// What `output` makes of each file of `selected`, checked, and of the codebase it was checked in, or the errors
-    /// that refuse the file.
+    /// that refuse the file. A member or a class nothing uses refuses none, since a page's program holds the classes of
+    /// the server without the methods that use them.
     ///
     /// # Errors
     ///
@@ -3459,7 +3460,18 @@ impl IncrementalAnalysisService {
 
         let sharp = self.sharp_files();
         let files: Vec<&Arc<File>> = sharp.iter().filter(|file| selected(file)).collect();
-        let (errors, _) = self.errors(|issues| issues);
+        let uses = [
+            IssueCode::TooWideMember,
+            IssueCode::UnusedClass,
+            IssueCode::UnusedMethod,
+            IssueCode::UnusedProperty,
+            IssueCode::WriteOnlyProperty,
+        ];
+        let (errors, _) = self.errors(|issues| {
+            let refuses = |issue: &Issue| !uses.iter().any(|code| issue.code.as_deref() == Some(code.as_str()));
+
+            issues.into_iter().filter(refuses).collect()
+        });
         let effects = self.effects_over(self.declarations_name());
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let forms = InlineForms::default();

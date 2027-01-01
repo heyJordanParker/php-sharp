@@ -340,6 +340,29 @@ fn native_run(
     configuration: Configuration,
     color_choice: ColorChoice,
 ) -> Result<ExitCode, Error> {
+    let executable = match native_program(app, file, build, configuration, color_choice)? {
+        Ok(executable) => executable,
+        Err(code) => return Ok(code),
+    };
+    let mut command = Command::new(&executable);
+    command.args(arguments).current_dir(&app.directory).envs(app.environment.iter().map(|(name, value)| (name, value)));
+    // The program takes the place of `sharp`, so a signal sent to `sharp` reaches it, and its exit status is `sharp`'s.
+    #[allow(clippy::disallowed_methods, reason = "exec starts no second process, so SPAWNING has nothing to hold")]
+    let error = command.exec();
+    eprintln!("error: sharp can't start the program: {error}.");
+
+    Ok(ExitCode::FAILURE)
+}
+
+/// Compiles the program `file` of the app unless it is built already, and gives its place, or what `sharp` exits with.
+#[cfg(feature = "native")]
+fn native_program(
+    app: &App,
+    file: &str,
+    build: bool,
+    configuration: Configuration,
+    color_choice: ColorChoice,
+) -> Result<Result<PathBuf, ExitCode>, Error> {
     let project = file == "app/Commands.sharp" && native::is_console_project(&app.root);
     let stem = Path::new(file).file_stem().map_or_else(|| "program".into(), |stem| stem.to_string_lossy().into_owned());
     let executable =
@@ -348,14 +371,14 @@ fn native_run(
         let outcome =
             BuildCommand { writes_executable: true, ..BuildCommand::default() }.execute(configuration, color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
-            return Ok(outcome.exit_code);
+            return Ok(Err(outcome.exit_code));
         }
     } else if build {
         // The build checks the project and keeps its analysis, which the compile below starts from.
         let mut outcome = BuildCommand { keeps_server: true, ..BuildCommand::default() }
             .execute(configuration.clone(), color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
-            return Ok(outcome.exit_code);
+            return Ok(Err(outcome.exit_code));
         }
         let server = outcome.carries.server.take().map(|kept| kept.0);
         let code = native::compile_into(
@@ -368,17 +391,11 @@ fn native_run(
             color_choice,
         )?;
         if code != ExitCode::SUCCESS {
-            return Ok(code);
+            return Ok(Err(code));
         }
     }
-    let mut command = Command::new(&executable);
-    command.args(arguments).current_dir(&app.directory).envs(app.environment.iter().map(|(name, value)| (name, value)));
-    // The program takes the place of `sharp`, so a signal sent to `sharp` reaches it, and its exit status is `sharp`'s.
-    #[allow(clippy::disallowed_methods, reason = "exec starts no second process, so SPAWNING has nothing to hold")]
-    let error = command.exec();
-    eprintln!("error: sharp can't start the program: {error}.");
 
-    Ok(ExitCode::FAILURE)
+    Ok(Ok(executable))
 }
 
 /// The program `sharp database update` compiles into the app for the one run, in the app's own namespace, so the app's
@@ -456,9 +473,24 @@ pub fn run_generated(
         configuration.source.paths.push(".".to_owned());
     }
     configuration.source.paths.push(file.to_owned());
+    // The engine draws no page that runs in the browser, so such an app's programs are its own executables.
+    #[cfg(feature = "native")]
+    if native::has_pages(&root) {
+        let started = |program: PathBuf| {
+            let mut command = Command::new(program);
+            command.current_dir(&root);
+
+            run_to_the_end(command)
+        };
+        let code = native_program(&app, file, true, configuration, color_choice)
+            .map(|compiled| compiled.map_or_else(|code| code, started));
+        remove_generated(&path);
+
+        return code;
+    }
     let outcome = BuildCommand::default().execute(configuration, color_choice);
     let code = match outcome {
-        Ok(outcome) if outcome.exit_code == ExitCode::SUCCESS => run_to_the_end(&app),
+        Ok(outcome) if outcome.exit_code == ExitCode::SUCCESS => run_to_the_end(app.command()),
         Ok(outcome) => outcome.exit_code,
         Err(error) => {
             remove_generated(&path);
@@ -480,8 +512,8 @@ fn remove_generated(file: &Path) {
 }
 
 /// Runs the app to its end, and exits with its code.
-fn run_to_the_end(app: &App) -> ExitCode {
-    match process::spawn(&mut app.command()).and_then(|mut child| child.wait()) {
+fn run_to_the_end(mut program: Command) -> ExitCode {
+    match process::spawn(&mut program).and_then(|mut child| child.wait()) {
         Ok(status) => status.code().and_then(|code| u8::try_from(code).ok()).map_or(ExitCode::FAILURE, ExitCode::from),
         Err(error) => {
             eprintln!("error: sharp can't start the app: {error}.");

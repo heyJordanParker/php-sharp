@@ -17,9 +17,11 @@ use crate::markup::is_markup_name;
 use crate::markup::lower;
 use crate::markup::lower_drawn;
 use crate::markup::runs_in_browser;
+use crate::markup::script_tags;
 use crate::remote::is_remote;
 use crate::remote::lower_remote;
 use crate::script::Scripts;
+use crate::script::Tag;
 use crate::utils::read_file;
 
 /// A stable, unique identifier for a file.
@@ -374,6 +376,12 @@ impl File {
         let (class_name, namespace) = self.markup_class();
 
         self.lowered_as(lower_drawn(self.contents(), &class_name, namespace, side, scripts))
+    }
+
+    /// The tags of components of JavaScript's in the view.
+    #[must_use]
+    pub fn script_tags(&self, scripts: &Scripts) -> Vec<Tag> {
+        script_tags(self.contents(), self.markup_class().1, scripts)
     }
 
     /// The file as its author wrote it, whose offsets are those of its contents.

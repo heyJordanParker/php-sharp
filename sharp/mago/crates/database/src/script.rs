@@ -180,6 +180,14 @@ impl Scripts {
         })
     }
 
+    /// Whether the whole name is one of the app's own files of JavaScript.
+    #[must_use]
+    pub fn is_file(&self, name: &str) -> bool {
+        let name = compared(name);
+
+        self.files.iter().any(|(file, _)| *file == name)
+    }
+
     /// The members each import of JavaScript in `source` is called by.
     #[must_use]
     pub fn called(&self, source: &[u8]) -> Vec<Called> {

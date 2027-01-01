@@ -12524,7 +12524,7 @@ Write `@if`, `@for` and `@match` around markup.
 }
 ```
 
-- **An element's attributes are typed from the HTML standard's element table.** A name the element does not have is a compile error, `data-*` and `aria-*` take a `string`, a boolean attribute takes a `bool` or no value, and `href`, `src` and `action` take a `Url`, or a literal whose scheme is not `javascript`, `data` or `vbscript`. A `string` that is not a literal is a compile error that names `Url.parse`, which gives an `Err` for those three schemes too.
+- **An element's attributes are typed from the HTML standard's element table.** A name the element does not have is a compile error, `data-*` and `aria-*` take a `string`, a boolean attribute takes a `bool` or no value, and `href`, `src` and `action` take a `Url`, a literal whose scheme is not `javascript`, `data` or `vbscript`, or a template that starts with a path of the site itself, as ``href=@`/orders/${order.id}` ``. Any other `string` is a compile error that names `Url.parse`, which gives an `Err` for those three schemes too.
 
 <!-- example view-refused -->
 ```sharphtml

@@ -311,10 +311,14 @@ impl<'config> Database<'config> {
     }
 
     /// The project's views that run in the browser, every view one of those shows, and each that writes the head of a
-    /// page.
+    /// page. An app none of whose pages runs there has none.
     #[must_use]
     pub fn page_views(&self) -> Vec<Arc<File>> {
-        self.shown_from(markup::is_drawn)
+        let runs = self.files.values().any(|file| {
+            !file.is_standard_library && markup::is_markup_name(&file.name) && markup::runs_in_browser(file.contents())
+        });
+
+        if runs { self.shown_from(markup::is_drawn) } else { Vec::new() }
     }
 
     /// The files of the views each page that runs in the browser shows, its own among them, by the page's name.

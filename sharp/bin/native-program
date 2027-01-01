@@ -3349,7 +3349,7 @@ public class Commands
         this.shapes.add(new Circle(2));
         this.shapes.add(new Ring(5));
         for (const shape of this.shapes) {
-            this.console.writeLine(`${shape.describe()} ${shape.sides} ${shape.title()} ${shape.id} ${shape.twice()}`);
+            this.console.writeLine(`${shape.describe()} ${shape.sides} ${shape.title()} ${shape.id} ${shape.twice()} ${shape.color}`);
         }
         Named named = new Circle(7);
         Circle round = new Circle(1);
@@ -3391,6 +3391,8 @@ internal abstract class Shape : Named
 
     public abstract string title();
 
+    public abstract string color { get; }
+
     public virtual string sides => "none";
 
     public virtual string describe() => `shape ${this.id} of ${this.made}`;
@@ -3407,6 +3409,8 @@ internal class Square : Shape
 
     public override string title() => "square";
 
+    public override string color => `red ${this.id}`;
+
     public override string sides => "four";
 }
 SHARP
@@ -3416,6 +3420,8 @@ namespace App;
 internal class Circle : Shape
 {
     public int radius { get; }
+
+    public override string color { get; set; } = "blue";
 
     public Circle(int radius) : super(radius * 10)
     {
@@ -3494,9 +3500,9 @@ SHARP
 "$sharp" debug native "$project/inherit" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/inherit" > inherit.out
 diff - inherit.out <<'OUTPUT'
-shape 3 of 100 four square 3 shape 3 of 100, square
-shape 20 of 100 round 2 none circle 20 shape 20 of 100 round 2, circle
-shape 60 of 100 round 6 with a hole inside circle 60 shape 60 of 100 round 6 with a hole, circle
+shape 3 of 100 four square 3 shape 3 of 100, square red 3
+shape 20 of 100 round 2 none circle 20 shape 20 of 100 round 2, circle blue
+shape 60 of 100 round 6 with a hole inside circle 60 shape 60 of 100 round 6 with a hole, circle blue
 circle a circle a circle
 shape 20 of 100 round 2 with a hole 20 inside 2 circle hole
 abc abcabc
@@ -7408,12 +7414,17 @@ SHARP
 cat > app/Reader.sharp <<'SHARP'
 namespace App;
 
+import Sharp.Net.HttpContext;
+
 internal class Reader
 {
     public Reader(
         private Visit visit,
         private Journal journal,
+        private HttpContext context,
     ) {}
+
+    public string askedFor() => this.context.request.url;
 
     public int mark() => this.visit.mark();
 
@@ -7437,9 +7448,10 @@ public class Web
     public void main(HttpContext context)
     {
         int first = this.journal.next();
+        const asked = this.reader.askedFor;
 
         context.response.write(`${this.visit.mark()} ${this.reader.mark()} ${this.reader.next() - first}`);
-        context.response.write(` ${this.rules[0].name()}`);
+        context.response.write(` ${this.rules[0].name()} ${asked()}`);
     }
 }
 SHARP
@@ -7451,7 +7463,7 @@ exec 3< "$project/kept-listening"
 read -r -t 30 _ _ _ address <&3
 for _ in first second third; do
   output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
-  if [[ $output != "1 2 1 tax" ]]; then
+  if [[ $output != "1 2 1 tax ${address%/}/" ]]; then
     kill "$server"
     echo "The native web program's services answered: $output" >&2
     exit 1
@@ -10524,7 +10536,7 @@ public class Commands
     public void main()
     {
         const labels = new Labels();
-        this.console.writeLine(labels.describe());
+        this.console.writeLine(`${labels.describe()} ${labels.sized()}`);
     }
 }
 SHARP
@@ -10535,6 +10547,27 @@ internal class Labels
 {
     internal string describe(Level level = Level.Low, Map<string, int> counts = [:]) =>
         `${level == Level.Low} ${counts.count()}`;
+
+    internal string sized(Span span = Span.of(2), Options options = new Options()) =>
+        `${span.metres} ${options.span.metres} ${options.name}`;
+}
+SHARP
+cat > app/Span.sharp <<'SHARP'
+namespace App;
+
+internal struct Span
+{
+    public Span(internal int metres { get; }) {}
+
+    internal static Span of(int kilometres) => new Span(kilometres * 1_000);
+}
+SHARP
+cat > app/Options.sharp <<'SHARP'
+namespace App;
+
+internal struct Options
+{
+    public Options(internal Span span { get; } = Span.of(3), internal string name { get; } = "plain") {}
 }
 SHARP
 cat > app/Level.sharp <<'SHARP'
@@ -10548,7 +10581,7 @@ internal enum Level
 SHARP
 "$sharp" debug native "$project/defaults" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 output="$("$project/defaults")"
-if [[ $output != "true 0" ]]; then
+if [[ $output != "true 0 2000 3000 plain" ]]; then
   echo "The native program's defaults printed: $output" >&2
   exit 1
 fi

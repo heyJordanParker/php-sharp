@@ -15,7 +15,6 @@ use mago_database::file::FileType;
 use mago_database::markup::Side;
 use mago_database::markup::is_drawn;
 use mago_database::markup::is_markup_name;
-use mago_database::markup::script_tags;
 use mago_database::script::CLASSES;
 use mago_database::script::ENDINGS;
 use mago_database::script::Given;
@@ -107,7 +106,7 @@ pub fn declare(
     for file in database.files().filter(|file| file.name.starts_with(b"app/")) {
         let name = String::from_utf8_lossy(&file.name).into_owned();
         if name.ends_with(".sharphtml") {
-            for tag in script_tags(file.contents(), scripts) {
+            for tag in file.script_tags(scripts) {
                 let given: Vec<Value> = tag
                     .given
                     .iter()
