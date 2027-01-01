@@ -47,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
     // A test's file runs as text, so the program can't know which functions it names, and links each library there is.
     let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
-    mago_native::link::link(&object, &archive, ending, &libraries, &system, &written)?;
+    mago_native::link::link(&object, &archive, ending, &libraries, &system, false, &written)?;
 
     Ok(())
 }

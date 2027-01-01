@@ -1,0 +1,51 @@
+namespace Sharp.Data;
+
+/// The SQL of every query of one shape, which only the values it binds tell apart, as Entity Framework Core keeps one
+/// compiled query for them all.
+internal final class QueryPlan
+{
+    /// How many shapes an app keeps. The queries its code writes are far fewer, unless it makes them from what it is sent.
+    private const int MOST = 2000;
+
+    private static Map<string, QueryPlan> plans = [:];
+
+    internal QueryPlan(
+        /// The SQL, or null where it depends on the values, as `contains` writes a `?` for each element of its list.
+        internal string? sql { get; },
+        /// Where each value the SQL binds comes from, in the SQL's order.
+        internal List<QueryMark> marks { get; },
+    ) {}
+
+    /// The plan of the query's shape, which the first query of the shape writes. `texts` are the query's own and those
+    /// of the filters its context adds.
+    internal static QueryPlan of(
+        string columns,
+        EntityModel model,
+        Query query,
+        List<QueryText> texts,
+        QueryWriter writer,
+    ) {
+        const key = query.shape(columns, model, texts, writer.dialect);
+        const known = QueryPlan.plans.get(key);
+        if (known != null) {
+            return known;
+        }
+        List<QueryMark> marks = [];
+        bool isFixed = true;
+        for (let index = 0; index < texts.count(); index++) {
+            const found = QueryMark.allIn(texts[index].template(writer.dialect), index);
+            isFixed = isFixed && found != null;
+            marks = [...marks, ...(found ?? [])];
+        }
+        if (query.offset > 0) {
+            marks.add(new QueryMark(0, 0, QueryMark.OFFSET));
+        }
+        const plan =
+            isFixed ? new QueryPlan(query.select(columns, model, writer), marks) : new QueryPlan(null, []);
+        if (QueryPlan.plans.count() < QueryPlan.MOST) {
+            QueryPlan.plans.set(key, plan);
+        }
+
+        return plan;
+    }
+}

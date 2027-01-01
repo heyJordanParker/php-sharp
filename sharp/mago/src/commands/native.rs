@@ -86,7 +86,8 @@ pub struct NativeCommand {
     #[arg(long)]
     pub answers_php: bool,
 
-    /// Writes the program's LLVM IR to the file too, as it is before LLVM optimizes it.
+    /// Writes the program's LLVM IR to the file too, as it is before LLVM optimizes it, and keeps the names of the
+    /// executable's functions for a profiler.
     #[arg(long, value_name = "FILE")]
     pub ir: Option<PathBuf>,
 }
@@ -341,7 +342,7 @@ impl NativeCommand {
         // The program exits or becomes another next, so the analysis is not freed piece by piece.
         server.leak();
         let linked = written.and_then(|ending| {
-            mago_native::link::link(&object, &self.runtime, ending, &libraries, &system, &self.executable)
+            mago_native::link::link(&object, &self.runtime, ending, &libraries, &system, self.ir.is_some(), &self.executable)
         });
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))

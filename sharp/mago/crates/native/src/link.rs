@@ -71,6 +71,8 @@ impl Library {
 /// Links `object` with the `runtime` archive and each of `libraries` into `executable`, for the processor type this
 /// build runs on.
 ///
+/// With `names`, the executable keeps the names of its functions, which a profiler reads.
+///
 /// A program that is `ending`, as `write_object` says, links the runtime a panic ends the program in where it stands,
 /// which holds nothing of what a function does as a panic goes through it.
 ///
@@ -83,6 +85,7 @@ pub fn link(
     ending: bool,
     libraries: &[Library],
     system: &System,
+    names: bool,
     executable: &Path,
 ) -> Result<(), String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
@@ -118,9 +121,11 @@ pub fn link(
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 .collect()
         }
-        // The program names its own functions in a trace, so the executable needs no names beside its code.
+        // The program names its own functions in a trace, so the executable needs no names beside its code but for a profiler.
         System::Musl { libraries: musl } => {
-            ["ld.lld", "-static", "--gc-sections", "--strip-all", "--eh-frame-hdr", "-o"]
+            let names = if names { "--strip-debug" } else { "--strip-all" };
+
+            ["ld.lld", "-static", "--gc-sections", names, "--eh-frame-hdr", "-o"]
                 .into_iter()
                 .map(str::to_owned)
                 .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])

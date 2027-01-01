@@ -27,7 +27,7 @@ internal final class QueryWriter
 
     internal string mark(Any? value)
     {
-        this.bound.add(this.cell(value));
+        this.bound.add(QueryWriter.cell(value, this.dialect));
 
         return "?";
     }
@@ -74,7 +74,7 @@ internal final class QueryWriter
         return conditions;
     }
 
-    private Any? cell(Any? value)
+    private static Any? cell(Any? value, Dialect dialect)
     {
         if (value == null) {
             return null;
@@ -83,7 +83,7 @@ internal final class QueryWriter
             return flag ? 1 : 0;
         }
         if (value is Instant instant) {
-            return DbContext.instantText(instant, this.dialect);
+            return DbContext.instantText(instant, dialect);
         }
 
         return Internal.storedValue(value);
@@ -150,17 +150,23 @@ internal final class QueryWriter
     private string parameter(QueryTemplate template)
     {
         const kind = template.next();
-        const value = template.values[template.number()];
-        if (kind == "v") {
-            return this.mark(value);
-        }
-        if (kind == "j") {
-            return this.json(value);
-        }
-        const escaped = global.addcslashes(global.strval(value), "%_\\");
-        this.bound.add(kind == "s" ? `${escaped}%` : kind == "e" ? `%${escaped}` : `%${escaped}%`);
+        this.bound.add(QueryWriter.stored(kind, template.values[template.number()], this.dialect));
 
         return "?";
+    }
+
+    /// The value as the database takes it, of the kind the build writes after the marker of a value.
+    internal static Any? stored(string kind, Any? value, Dialect dialect)
+    {
+        if (kind == "v") {
+            return QueryWriter.cell(value, dialect);
+        }
+        if (kind == "j") {
+            return Json.encode(value, escapeHtml: false);
+        }
+        const escaped = global.addcslashes(global.strval(value), "%_\\");
+
+        return kind == "s" ? `${escaped}%` : kind == "e" ? `%${escaped}` : `%${escaped}%`;
     }
 
     private string choice(QueryTemplate template)

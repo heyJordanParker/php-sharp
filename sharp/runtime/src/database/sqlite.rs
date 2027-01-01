@@ -327,7 +327,12 @@ impl Connection {
     }
 
     /// Runs `work` with the patience of a thread of its own, or that of the thread that asks.
-    fn within<T>(&mut self, is_apart: bool, is_read: bool, work: impl FnOnce(&mut Self) -> Result<T, Failure>) -> Result<T, Stop> {
+    fn within<T>(
+        &mut self,
+        is_apart: bool,
+        is_read: bool,
+        work: impl FnOnce(&mut Self) -> Result<T, Failure>,
+    ) -> Result<T, Stop> {
         self.budget.set(if is_read && !is_apart { LOOKS } else { u32::MAX });
         // SAFETY: the connection is open.
         unsafe { ffi::sqlite3_busy_timeout(self.raw, if is_apart { PATIENCE } else { 0 }) };
@@ -412,9 +417,8 @@ impl Connection {
         }
         let rows = rows?;
         // SAFETY: the connection and the statement are open.
-        let affected = unsafe {
-            if ffi::sqlite3_stmt_readonly(raw) == 0 { ffi::sqlite3_changes64(self.raw) } else { 0 }
-        };
+        let affected =
+            unsafe { if ffi::sqlite3_stmt_readonly(raw) == 0 { ffi::sqlite3_changes64(self.raw) } else { 0 } };
 
         Ok(Answered { rows, names: self.names(id), affected })
     }
@@ -455,11 +459,8 @@ impl Connection {
 
             Ok((count, usize::try_from(columns).unwrap_or(0)))
         };
-        let rows = if is_apart {
-            Rows::Apart(answer::written_apart(write)?)
-        } else {
-            Rows::Here(answer::written(write)?)
-        };
+        let rows =
+            if is_apart { Rows::Apart(answer::written_apart(write)?) } else { Rows::Here(answer::written(write)?) };
 
         Ok((columns > 0).then_some(rows))
     }

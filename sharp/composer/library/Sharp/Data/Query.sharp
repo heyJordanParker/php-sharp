@@ -6,7 +6,10 @@ internal final class Query
     private List<QueryText> orders = [];
     private List<bool> descending = [];
     private int? limit = null;
-    private int offset = 0;
+    internal int offset {
+        get;
+        private set;
+    } = 0;
     private string? sql = null;
     private List<Any?> parameters = [];
 
@@ -113,6 +116,43 @@ internal final class Query
 
     internal Query firstRow() => this.limit == 0 ? this : this.withLimit(1);
 
+    /// Whether the query is one shape with every other whose `shape` is the same: its SQL is its own in any other case.
+    internal bool hasShape => this.sql == null && this.includes.isEmpty();
+
+    /// The query's texts, in the order its SQL binds their values, with those of the filters its context adds.
+    internal List<QueryText> texts(List<QueryText> filters) =>
+        filters.isEmpty() && this.orders.isEmpty() ? this.filters : [...this.filters, ...filters, ...this.orders];
+
+    /// All of the query that its SQL depends on but the values it binds.
+    internal string shape(string columns, EntityModel model, List<QueryText> texts, Dialect dialect)
+    {
+        string shape =
+            `${model.type.name()} ${dialect.name} ${this.limit ?? -1} ${this.offset > 0 ? "skips" : ""} ${this.filters.count()} ${columns}`;
+        for (const text of texts) {
+            shape = `${shape}\n${text.template(dialect)}`;
+        }
+        for (const down of this.descending) {
+            shape = `${shape}\n${down ? "down" : "up"}`;
+        }
+
+        return shape;
+    }
+
+    /// The values the plan's SQL binds, in its order.
+    internal List<Any?> bound(QueryPlan plan, List<QueryText> texts, Dialect dialect)
+    {
+        List<Any?> values = [];
+        for (const mark of plan.marks) {
+            values.add(
+                mark.kind == QueryMark.OFFSET
+                    ? this.offset
+                    : QueryWriter.stored(mark.kind, texts[mark.text].values[mark.value], dialect),
+            );
+        }
+
+        return values;
+    }
+
     internal string select(string columns, EntityModel model, QueryWriter writer)
     {
         const from = this.from(model, writer);
@@ -121,7 +161,7 @@ internal final class Query
             statement = `${statement} ORDER BY ${this.orderKeys(model, model.table, writer).join(", ")}`;
         }
 
-        return `${statement}${this.window(writer.dialect)}`;
+        return `${statement}${this.window(writer)}`;
     }
 
     internal string selectJoined(EntityModel model, List<IncludeJoin> joins, QueryWriter writer)
@@ -216,18 +256,20 @@ internal final class Query
         return conditions.isEmpty() ? "" : ` WHERE ${conditions.join(" AND ")}`;
     }
 
-    private string window(Dialect dialect)
+    /// A page's SQL is the same whichever page it is, so a database keeps one plan for all of them.
+    private string window(QueryWriter writer)
     {
         const limit = this.limit;
-        if (limit == null && this.offset == 0) {
-            return "";
+        if (this.offset == 0) {
+            return limit == null ? "" : ` LIMIT ${limit}`;
         }
+        const skips = `OFFSET ${writer.mark(this.offset)}`;
         if (limit == null) {
-            return dialect == Dialect.Postgres
-                ? ` OFFSET ${this.offset}`
-                : ` LIMIT ${dialect == Dialect.MySql ? "18446744073709551615" : "-1"} OFFSET ${this.offset}`;
+            return writer.dialect == Dialect.Postgres
+                ? ` ${skips}`
+                : ` LIMIT ${writer.dialect == Dialect.MySql ? "18446744073709551615" : "-1"} ${skips}`;
         }
 
-        return this.offset == 0 ? ` LIMIT ${limit}` : ` LIMIT ${limit} OFFSET ${this.offset}`;
+        return ` LIMIT ${limit} ${skips}`;
     }
 }

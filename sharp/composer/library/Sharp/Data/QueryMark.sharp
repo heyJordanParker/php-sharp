@@ -1,0 +1,41 @@
+namespace Sharp.Data;
+
+/// Where a value that a query's SQL binds comes from: one of the values of one of its texts, or how many rows it skips.
+internal final class QueryMark
+{
+    /// The kind of the count of rows to skip.
+    internal const string OFFSET = "o";
+
+    internal QueryMark(
+        internal int text { get; },
+        internal int value { get; },
+        /// How the value is written, as the build says after the marker.
+        internal string kind { get; },
+    ) {}
+
+    /// The marks of a template, the text at `index`, in its order, or null where its SQL depends on its values.
+    internal static List<QueryMark>? allIn(string template, int index)
+    {
+        List<QueryMark> marks = [];
+        const length = global.strlen(template);
+        int at = 0;
+        while (true) {
+            at += global.strcspn(template, "\u{1}\u{2}\u{5}\u{8}\u{11}\u{12}\u{13}\u{15}", at);
+            if (at >= length) {
+                return marks;
+            }
+            if (global.substr(template, at, 1) != "\u{1}") {
+                return null;
+            }
+            const end = global.strpos(template, ";", at) as int ?? length;
+            marks.add(
+                new QueryMark(
+                    index,
+                    global.intval(global.substr(template, at + 2, end - at - 2)),
+                    global.substr(template, at + 1, 1),
+                ),
+            );
+            at = end;
+        }
+    }
+}

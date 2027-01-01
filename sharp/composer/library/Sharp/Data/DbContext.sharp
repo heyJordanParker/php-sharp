@@ -234,7 +234,7 @@ public class DbContext
         }
         const model = this.modelOf(type);
         const writer = this.writer(query);
-        const sql = query.select(model.selected, model, writer);
+        const sql = this.selecting(model.selected, model, query, writer);
         const answer = await this.database.answer(sql, writer.values());
         const count = EntityCode.count(answer);
         List<T> loaded = [];
@@ -244,6 +244,23 @@ public class DbContext
         this.awaitEntries(model, answer);
 
         return loaded;
+    }
+
+    /// The SQL that reads `columns` of the query's rows, whose values `writer` then holds.
+    private string selecting(string columns, EntityModel model, Query query, QueryWriter writer)
+    {
+        if (!query.hasShape || model.root.name() != model.type.name()) {
+            return query.select(columns, model, writer);
+        }
+        const texts = query.texts(this.filtersOf(model.type, query.ignored));
+        const plan = QueryPlan.of(columns, model, query, texts, this.writer(query));
+        const sql = plan.sql;
+        if (sql == null) {
+            return query.select(columns, model, writer);
+        }
+        writer.bind(query.bound(plan, texts, writer.dialect));
+
+        return sql;
     }
 
     private async List<T> loadIncluding<T : Object>(Class<T> type, Query query)
@@ -593,7 +610,7 @@ public class DbContext
         this.participate();
         const model = this.modelOf(type);
         const writer = this.writer(query);
-        const sql = query.select("1 AS one", model, writer);
+        const sql = this.selecting("1 AS one", model, query, writer);
 
         return !(await this.database.query(sql, writer.values())).isEmpty();
     }

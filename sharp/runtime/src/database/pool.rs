@@ -262,9 +262,7 @@ impl Pool {
             }
             if let Some(begin) = session.begin.take() {
                 job.before = Before::Begin(begin);
-            } else if session.is_in_transaction
-                && !session.ran.contains(&job.sql.id)
-                && connection.keeps_rows(&job.sql)
+            } else if session.is_in_transaction && !session.ran.contains(&job.sql.id) && connection.keeps_rows(&job.sql)
             {
                 job.before = Before::Guard;
             }
@@ -354,8 +352,7 @@ impl Pool {
             match held {
                 Waiting::Job(job) => failed.push(job.call),
                 Waiting::Owner(owner) => {
-                    if let Some(session) =
-                        self.sessions.borrow_mut().iter_mut().find(|session| session.owner == *owner)
+                    if let Some(session) = self.sessions.borrow_mut().iter_mut().find(|session| session.owner == *owner)
                     {
                         failed.extend(session.waiting.drain(..).map(|job| job.call));
                     }

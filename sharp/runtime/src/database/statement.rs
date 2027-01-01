@@ -41,7 +41,16 @@ impl Sql {
         let (text, parameters) = numbered(sql);
         let Effects { reads, leaves_nothing } = effects(sql);
 
-        Self { id, given: given.into(), text, parameters, reads, leaves_nothing, quick: Cell::new(false), used: Cell::new(0) }
+        Self {
+            id,
+            given: given.into(),
+            text,
+            parameters,
+            reads,
+            leaves_nothing,
+            quick: Cell::new(false),
+            used: Cell::new(0),
+        }
     }
 
     /// Whether others may wait behind it on one connection.

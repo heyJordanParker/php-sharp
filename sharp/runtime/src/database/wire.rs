@@ -330,8 +330,9 @@ fn read(buffer: &[u8], coming: &Coming, end: usize, columns: Option<&Columns>) -
 impl Connection {
     /// Opens a connection to the first of the settings' servers that takes one.
     pub async fn open(config: &Config) -> Result<Rc<Self>, Failure> {
-        let lost = |cause: &dyn std::fmt::Display| {
-            Failure { connects: true, ..Failure::lost(format!("error connecting to server: {cause}")) }
+        let lost = |cause: &dyn std::fmt::Display| Failure {
+            connects: true,
+            ..Failure::lost(format!("error connecting to server: {cause}"))
         };
         if config.get_ssl_mode() == SslMode::Require {
             return Err(lost(&"the driver has no TLS yet, which `sslmode=require` asks for"));
@@ -359,9 +360,9 @@ impl Connection {
         for (server, _) in servers {
             let opening = Self::open_one(config, server);
             let opened = match config.get_connect_timeout() {
-                Some(longest) => tokio::time::timeout(*longest, opening)
-                    .await
-                    .unwrap_or_else(|_| Err(lost(&"connection timed out"))),
+                Some(longest) => {
+                    tokio::time::timeout(*longest, opening).await.unwrap_or_else(|_| Err(lost(&"connection timed out")))
+                }
                 None => opening.await,
             };
             match opened {
@@ -624,10 +625,7 @@ impl Connection {
 
     /// Whether the connection has the statement prepared, and it gives rows.
     pub fn keeps_rows(&self, sql: &Sql) -> bool {
-        self.prepared
-            .borrow()
-            .get(&sql.id)
-            .is_some_and(|held| held.parsed.get() && held.columns.borrow().is_some())
+        self.prepared.borrow().get(&sql.id).is_some_and(|held| held.parsed.get() && held.columns.borrow().is_some())
     }
 
     /// The statement as the connection has it prepared, and whether it did before.
@@ -844,15 +842,7 @@ impl Connection {
     }
 
     /// A statement's end, whose rows are in `rows`.
-    fn ended(
-        &self,
-        mut job: Job,
-        prepared: &Rc<Prepared>,
-        kept: bool,
-        now: Coming,
-        rows: &[u8],
-        heard: &mut Heard,
-    ) {
+    fn ended(&self, mut job: Job, prepared: &Rc<Prepared>, kept: bool, now: Coming, rows: &[u8], heard: &mut Heard) {
         if !job.sql.is_quick() {
             self.slow.set(self.slow.get().saturating_sub(1));
         }
