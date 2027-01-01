@@ -356,6 +356,9 @@ pub struct CompiledFiles {
     /// The text of each file of `files` for the law checker, by its name, so the next compile gives the checker that of
     /// a file whose compiled code it keeps without analyzing the file again.
     translations: BTreeMap<Vec<u8>, StoredTranslation>,
+    /// The translation the library's codex holds of each library file, by its name, which reaches every declaration, so
+    /// the next compile of the library's package translates again only the files whose translation no longer holds.
+    library_translations: BTreeMap<Vec<u8>, StoredTranslation>,
 }
 
 /// A file's [`KeptTranslation`], encoded, which holds while the file's key does and the answers to what its translation
@@ -410,6 +413,12 @@ mod whole_bytes {
 }
 
 impl StoredTranslation {
+    fn of(key: [u8; 16], answers: [u8; 32], translation: &Translation) -> Option<Self> {
+        bincode::serde::encode_to_vec(KeptTranslation::from(translation), bincode::config::standard())
+            .ok()
+            .map(|bytes| Self { key, answers, bytes })
+    }
+
     fn read(&self) -> Option<Translation> {
         bincode::serde::decode_from_slice::<KeptTranslation, _>(&self.bytes, bincode::config::standard())
             .ok()
@@ -1740,7 +1749,22 @@ impl IncrementalAnalysisService {
         // A library file inlines the forms whose body is one call of an engine function, which call no other form, so
         // no library file's lowering is needed to take them. Whether it keeps its compiled file reads their
         // fingerprints, and the files that keep theirs give the forms the others' lowering and keys read.
-        let engine_calls = self.engine_call_forms(&library, &first.errors, effects, session.as_ref())?;
+        // A file the analysis didn't reach, under the same shared inputs, gives the forms the last record holds of it.
+        let shared = reads.shared() == first.folder.last.key_inputs.shared;
+        let recorded = |file: &File| {
+            let unchanged = shared && !self.analyzed_files.contains(&file.id);
+            first.folder.last.files.get(file.name.as_ref()).filter(|_| unchanged)
+        };
+        let reached: Vec<&Arc<File>> = library.iter().copied().filter(|file| recorded(file).is_none()).collect();
+        let mut engine_calls = self.engine_call_forms(&reached, &first.errors, effects, session.as_ref())?;
+        engine_calls.extend(
+            library
+                .iter()
+                .filter_map(|file| recorded(file))
+                .flat_map(|stored| &stored.file.forms)
+                .filter(|(_, form)| form.is_engine_call())
+                .cloned(),
+        );
         let engine_fingerprints = Fingerprints::of(&engine_calls, None);
         let engine_forms: InlineForms = engine_calls.into_iter().collect();
         self.keep(&mut first, &library, &reads, &engine_fingerprints, effects)?;
@@ -2623,19 +2647,16 @@ impl IncrementalAnalysisService {
             let (file, compilation, record) = made?;
             match record {
                 Some(Record::Accepted(record)) => {
-                    let translation =
-                        match translated.files.get(&file.id) {
-                            Some((translation, answers)) => bincode::serde::encode_to_vec(
-                                KeptTranslation::from(translation.as_ref()),
-                                bincode::config::standard(),
-                            )
-                            .ok()
-                            .map(|bytes| StoredTranslation { key: record.key, answers: *answers, bytes }),
-                            None => {
-                                last.translations.get(file.name.as_ref()).filter(|held| held.key == record.key).cloned()
-                            }
-                        };
+                    let held = |translations: &BTreeMap<Vec<u8>, StoredTranslation>| {
+                        translations.get(file.name.as_ref()).filter(|held| held.key == record.key).cloned()
+                    };
+                    let translation = match translated.files.get(&file.id) {
+                        Some((translation, answers)) => StoredTranslation::of(record.key, *answers, translation),
+                        None => held(&last.translations),
+                    };
                     next.translations.extend(translation.map(|translation| (file.name.to_vec(), translation)));
+                    let library = held(&last.library_translations);
+                    next.library_translations.extend(library.map(|translation| (file.name.to_vec(), translation)));
                     next.files.insert(file.name.to_vec(), record);
                 }
                 Some(Record::Refused(refusal)) => {
@@ -3324,7 +3345,7 @@ impl IncrementalAnalysisService {
         &mut self,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<InlineForms, OrchestratorError> {
-        let lowered = self.lowered_library_forms(refusing)?;
+        let lowered = self.lowered_library_forms(refusing, |_| true)?;
 
         Ok(self.inline_forms(lowered))
     }
@@ -3333,16 +3354,21 @@ impl IncrementalAnalysisService {
     ///
     /// It holds the scan of the library's files, each method's return as the analysis of its body gave it, what each of
     /// the library's bodies does by itself, and the inline forms of the library files `compile` lowers and doesn't
-    /// refuse, by `refusing` as `compile` takes it, in name order.
+    /// refuse, by `refusing` as `compile` takes it, in name order. `compiled` is what the compile of the library's
+    /// package recorded: a file it holds gives its forms, and its translation while that holds, and `compiled` keeps the
+    /// translations this makes.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when no analysis ran yet, or when re-analyzing a library file fails.
     pub fn library_codex(
         &mut self,
+        compiled: &mut CompiledFiles,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<LibraryCodex, OrchestratorError> {
-        let mut forms = self.lowered_library_forms(refusing)?;
+        let mut forms =
+            self.lowered_library_forms(refusing, |file| !compiled.files.contains_key(file.name.as_ref()))?;
+        forms.extend(compiled.files.values().flat_map(|stored| stored.file.forms.iter().cloned()));
         forms.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
         let mut metadata = self.library_scan()?;
         for (key, method) in metadata.function_likes.iter_mut() {
@@ -3366,14 +3392,14 @@ impl IncrementalAnalysisService {
             library.into_iter().flat_map(|(_, summaries)| summaries.iter().cloned()).collect()
         };
 
-        let translations = self.library_translations()?.into_iter().map(Arc::new).collect();
+        let translations = self.library_translations(compiled)?.into_iter().map(Arc::new).collect();
 
         Ok(LibraryCodex::new(metadata, effect_summaries, forms, translations))
     }
 
     /// The Lean translation of each standard library file, in name order, with every declaration a project's law may
     /// reach: each of the library's class-likes and each of their methods and properties, and all they reach.
-    fn library_translations(&self) -> Result<Vec<Translation>, OrchestratorError> {
+    fn library_translations(&self, compiled: &mut CompiledFiles) -> Result<Vec<Translation>, OrchestratorError> {
         let files = self.sharp_files();
         let library: Vec<&Arc<File>> = files.iter().filter(|file| file.is_standard_library).collect();
         let ids: HashSet<FileId> = library.iter().map(|file| file.id).collect();
@@ -3381,16 +3407,43 @@ impl IncrementalAnalysisService {
             Reach::reaching_files(&self.codebase, &self.native_symbol_references, |file_id| ids.contains(&file_id));
         let (errors, _) = self.errors(|issues| issues);
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
-        let translations = self.checked_all(
-            &library,
+        let key = |compiled: &CompiledFiles, file: &File| Some(compiled.files.get(file.name.as_ref())?.file.key);
+        let held: Vec<Option<Translation>> = library
+            .iter()
+            .map(|file| {
+                let key = key(compiled, file)?;
+                let held = compiled.library_translations.get(file.name.as_ref()).filter(|held| held.key == key)?;
+                let translation = held.read()?;
+
+                (reach.answers(translation.asked(), &self.codebase) == held.answers).then_some(translation)
+            })
+            .collect();
+        let stale: Vec<&Arc<File>> =
+            library.iter().zip(&held).filter(|(_, held)| held.is_none()).map(|(file, _)| *file).collect();
+        let made = self.checked_all(
+            &stale,
             &InlineForms::default(),
             &errors,
             self.effects(),
             session.as_ref(),
             |checked, _, _| translate(checked, &reach, &self.codebase),
         )?;
+        let mut made = stale.iter().zip(made);
+        let translations = held.into_iter().filter_map(|held| {
+            held.or_else(|| {
+                let (file, translation) = made.next()?;
+                let translation = translation.ok()?;
+                if let Some(key) = key(compiled, file) {
+                    let answers = reach.answers(translation.asked(), &self.codebase);
+                    let stored = StoredTranslation::of(key, answers, &translation);
+                    compiled.library_translations.extend(stored.map(|stored| (file.name.to_vec(), stored)));
+                }
 
-        Ok(translations.into_iter().filter_map(Result::ok).collect())
+                Some(translation)
+            })
+        });
+
+        Ok(translations.collect())
     }
 
     /// The translations of the standard library's codex, which a project's laws take the library's declarations from,
@@ -3436,10 +3489,12 @@ impl IncrementalAnalysisService {
         Ok(forms.into_iter().filter_map(Result::ok).flatten().filter(|(_, form)| form.is_engine_call()).collect())
     }
 
-    /// The inline forms of the standard library files [`Self::compile`] lowers and doesn't refuse, by `refusing`.
+    /// The inline forms of the standard library files that `taken` holds, which [`Self::compile`] lowers and doesn't
+    /// refuse, by `refusing`.
     fn lowered_library_forms(
         &self,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
+        taken: impl Fn(&File) -> bool,
     ) -> Result<Vec<(Vec<u8>, InlineForm)>, OrchestratorError> {
         if !self.initialized {
             return Err(OrchestratorError::General(
@@ -3448,7 +3503,7 @@ impl IncrementalAnalysisService {
         }
 
         let files = self.sharp_files();
-        let library: Vec<&Arc<File>> = files.iter().filter(|file| file.is_standard_library).collect();
+        let library: Vec<&Arc<File>> = files.iter().filter(|file| file.is_standard_library && taken(file)).collect();
         let (errors, _) = self.errors(refusing);
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let reach = Reach::new(&self.codebase, &self.native_symbol_references);

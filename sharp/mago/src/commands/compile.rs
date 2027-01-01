@@ -3309,7 +3309,7 @@ fn compiled_unless_overtaken(
             compiled_files.forget_law_refusals();
         }
         let codex_bytes = match released_sources {
-            Some(sources) => Some(server.library_codex(|issues| issues)?.encode(VERSION, sources)?),
+            Some(sources) => Some(server.library_codex(&mut compiled_files, |issues| issues)?.encode(VERSION, sources)?),
             None => None,
         };
         let write_phase = Phase::start("write");

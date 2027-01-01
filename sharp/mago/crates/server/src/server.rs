@@ -29,6 +29,7 @@ use mago_orchestrator::service::incremental_analysis::Scans;
 use mago_orchestrator::service::incremental_analysis::Work;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
 use mago_orchestrator::service::incremental_analysis::compile::Compiled;
+use mago_orchestrator::service::incremental_analysis::compile::CompiledFiles;
 use mago_orchestrator::service::incremental_analysis::compile::ExternAttributes;
 use mago_orchestrator::service::incremental_analysis::compile::ExternEffects;
 use mago_orchestrator::service::incremental_analysis::compile::Family;
@@ -363,7 +364,6 @@ impl Server {
     /// reported an error in, and returns the issues of each file whose law is not proved. `standard_library` is the
     /// standard library the workspace compiles against. `refusing` keeps the analysis's errors that refuse their file.
     ///
-    /// [`CompiledFiles`]: mago_orchestrator::service::incremental_analysis::compile::CompiledFiles
     /// [`Compilation::Kept`]: mago_orchestrator::service::incremental_analysis::compile::Compilation::Kept
     ///
     /// # Errors
@@ -477,9 +477,10 @@ impl Server {
     /// Returns [`ServerError`] when no analysis ran yet, or when re-analyzing a library file fails.
     pub fn library_codex(
         &mut self,
+        compiled: &mut CompiledFiles,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<LibraryCodex, ServerError> {
-        self.service.library_codex(refusing).map_err(ServerError::from)
+        self.service.library_codex(compiled, refusing).map_err(ServerError::from)
     }
 
     /// Every PHP# listener of the last analysis, in the order the engine runs them.

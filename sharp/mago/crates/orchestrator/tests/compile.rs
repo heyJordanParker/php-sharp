@@ -1121,7 +1121,8 @@ fn two_compiles_of_the_same_library_write_the_same_codex() {
     let files: Vec<(&str, &str)> = library.iter().map(|(name, code)| (name.as_str(), code.as_str())).collect();
     let codex = || {
         let mut service = analyzed(&project(&files));
-        let codex = service.library_codex(|issues| issues).expect("the library compiles");
+        let codex =
+            service.library_codex(&mut CompiledFiles::default(), |issues| issues).expect("the library compiles");
 
         codex.encode("1.2.3", [0; 16]).expect("the codex encodes")
     };
@@ -1149,7 +1150,8 @@ fn an_incremental_compile_of_the_library_writes_the_codex_a_compile_from_scratch
     service.update_database(edited.read_only());
     service.analyze_incremental(None).expect("the edit analyzes");
     let codex = |service: &mut IncrementalAnalysisService| {
-        let codex = service.library_codex(|issues| issues).expect("the library compiles");
+        let codex =
+            service.library_codex(&mut CompiledFiles::default(), |issues| issues).expect("the library compiles");
 
         codex.encode("1.2.3", [0; 16]).expect("the codex encodes")
     };
@@ -2558,7 +2560,7 @@ fn a_compile_whose_edit_no_law_reaches_reads_no_codex_translation() {
         "namespace Sharp;\n\npublic class Part0\n{\n    public static int value() => 0;\n}\n",
     )]);
     let bytes = analyzed(&library)
-        .library_codex(|issues| issues)
+        .library_codex(&mut CompiledFiles::default(), |issues| issues)
         .expect("the library compiles")
         .encode("1.2.3", [0; 16])
         .expect("the codex encodes");
@@ -4728,7 +4730,7 @@ fn an_edit_solves_only_the_library_summaries_a_project_body_reaches() {
         "namespace App;\n\nimport Sharp.Part0;\n\npublic class Order\n{\n    public int total()\n    {\n        return Part0.value();\n    }\n}\n",
     );
     let bytes = analyzed(&project(&library))
-        .library_codex(|issues| issues)
+        .library_codex(&mut CompiledFiles::default(), |issues| issues)
         .expect("the library compiles")
         .encode("1.2.3", [0; 16])
         .expect("the codex encodes");

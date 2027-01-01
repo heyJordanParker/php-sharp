@@ -17,6 +17,7 @@ use mago_names::resolver::NameResolver;
 use mago_objects::Objects;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_orchestrator::service::incremental_analysis::Part;
+use mago_orchestrator::service::incremental_analysis::compile::CompiledFiles;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_syntax::parser::parse_file_with_settings;
@@ -2594,7 +2595,9 @@ fn test_watch_an_import_namesake_removed_from_another_file_drops_the_duplicate_e
 fn an_edit_keeps_the_namespace_classes_an_analysis_from_scratch_finds() {
     let mut library = make_library_watch_service(&make_library_database(vec![]));
     library.analyze().expect("The library's analysis failed.");
-    let codex = Arc::new(library.library_codex(|issues| issues).expect("The library's codex failed."));
+    let codex = Arc::new(
+        library.library_codex(&mut CompiledFiles::default(), |issues| issues).expect("The library's codex failed."),
+    );
     let analyzed = |db: &Database<'_>| {
         let mut service = make_library_watch_service(db).with_library(Some(Arc::clone(&codex)));
         service.analyze().expect("Full analysis failed.");
