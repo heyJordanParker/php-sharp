@@ -554,10 +554,11 @@ fn trace_runs_the_class_a_symbol_names_where_several_could() {
     }
 
     let every = stdout(&sharp(project.path(), &["trace", "Checkout.pay"]));
-    let one = stdout(&sharp(project.path(), &["trace", "Checkout.pay", "FreePayments.charge"]));
+    let one = stdout(&sharp(project.path(), &["trace", "Checkout.pay", "FreePayments.pay"]));
     let inherited = stdout(&sharp(project.path(), &["trace", "FrontTill.ring"]));
 
     assert!(every.contains("=== app/Shop/StripePayments.sharp ===") && every.contains("FreePayments.sharp"), "{every}");
+    assert_eq!(one.matches("# App.Shop.Checkout.pay").count(), 1, "{one}");
     assert!(one.contains("=== app/Shop/FreePayments.sharp ===") && !one.contains("StripePayments.sharp"), "{one}");
     assert!(inherited.starts_with("# App.Shop.Till.ring\n"), "{inherited}");
     assert!(inherited.contains("=== app/Shop/FrontTill.sharp ===") && !inherited.contains("BackTill"), "{inherited}");

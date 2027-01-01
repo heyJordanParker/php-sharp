@@ -95,7 +95,7 @@ impl TraceCommand {
         let server = analyzed(configuration, color_choice)?;
 
         let mut exit = ExitCode::SUCCESS;
-        let mut starting: Vec<Start> = Vec::new();
+        let mut starting: Vec<Declaration> = Vec::new();
         for symbol in &self.symbols {
             let (starts, refused) = starts(&server, symbol);
             if let Some(refused) = refused {
@@ -104,13 +104,17 @@ impl TraceCommand {
                     exit = ExitCode::FAILURE;
                 }
             }
-            starting.extend(starts);
+            for declaration in starts {
+                if starting.iter().all(|known| known.name != declaration.name) {
+                    starting.push(declaration);
+                }
+            }
         }
 
-        let mut trace = Trace::of(&server, starting.iter().filter_map(|start| start.class).collect());
+        let mut trace =
+            Trace::of(&server, self.symbols.iter().filter_map(|symbol| class_in(&server, symbol)).collect());
         let mut shown = String::new();
-        for start in &starting {
-            let declaration = &start.declaration;
+        for declaration in &starting {
             trace.start(declaration);
             let callers: Vec<String> = uses(&server, declaration)
                 .uses
@@ -134,28 +138,21 @@ impl TraceCommand {
     }
 }
 
-/// A declaration to trace, and the class the symbol calls it on.
-struct Start {
-    declaration: Declaration,
-    class: Option<Word>,
-}
+/// The class `symbol` names, alone or before a method, whether or not the class has the method.
+fn class_in(server: &Server, symbol: &str) -> Option<Word> {
+    let class = |name: &str| match declaration(server, name).ok()?.what {
+        What::Class(class) => Some(class),
+        _ => None,
+    };
 
-impl Start {
-    fn of(declaration: Declaration) -> Self {
-        let class = match declaration.what {
-            What::Callee(FunctionLikeIdentifier::Method(class, _)) | What::Class(class) => Some(class),
-            _ => None,
-        };
-
-        Self { declaration, class }
-    }
+    class(symbol).or_else(|| class(symbol.rsplit_once('.')?.0))
 }
 
 /// What `symbol` names, a method its class inherits too. When it names nothing, or several things, why, and each method of
 /// the project that has its last name when there are few.
-fn starts(server: &Server, symbol: &str) -> (Vec<Start>, Option<String>) {
+fn starts(server: &Server, symbol: &str) -> (Vec<Declaration>, Option<String>) {
     let refused = match declaration(server, symbol) {
-        Ok(declaration) => return (vec![Start::of(declaration)], None),
+        Ok(declaration) => return (vec![declaration], None),
         Err(refused) => refused,
     };
     if let Some(inherited) = inherited(server, symbol) {
@@ -177,16 +174,14 @@ fn starts(server: &Server, symbol: &str) -> (Vec<Start>, Option<String>) {
         return (Vec::new(), Some(format!("{refused} `{last}` is a method of {}.", first_of(&names, LEFT))));
     }
 
-    (namesakes.into_iter().map(Start::of).collect(), Some(refused))
+    (namesakes, Some(refused))
 }
 
 /// The method `symbol` names on a class that inherits it, as `RedisLocks.run` is `Locks.run`.
-fn inherited(server: &Server, symbol: &str) -> Option<Start> {
+fn inherited(server: &Server, symbol: &str) -> Option<Declaration> {
     let codebase = server.codebase();
-    let (class, method) = symbol.rsplit_once('.')?;
-    let What::Class(class) = declaration(server, class).ok()?.what else {
-        return None;
-    };
+    let (_, method) = symbol.rsplit_once('.')?;
+    let class = class_in(server, symbol)?;
     let declared = codebase.get_declaring_method(class, word(method))?;
     let parents = codebase.get_class_like(class)?;
     let parent = parents.all_parent_classes.iter().chain(&parents.all_parent_interfaces).find(|parent| {
@@ -194,7 +189,7 @@ fn inherited(server: &Server, symbol: &str) -> Option<Start> {
     })?;
     let name = format!("{}.{method}", dotted(codebase.get_class_like(*parent)?.original_name.as_bytes()));
 
-    Some(Start { declaration: declaration(server, &name).ok()?, class: Some(class) })
+    declaration(server, &name).ok()
 }
 
 /// One part of the project a call runs.
