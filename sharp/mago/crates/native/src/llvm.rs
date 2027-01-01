@@ -4628,7 +4628,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let mut flat = Vec::new();
         flatten(parts, &mut flat);
         let mark = self.kept.len();
-        let [words, count, ints] = self.parts(&flat)?;
+        let [words, count, ints] = self.parts(&flat, true)?;
         let owned = self.kept.split_off(mark);
         // What the source writes says of most texts of more than two words that they are.
         let least: usize = flat.iter().map(|part| least_length(part)).sum();
@@ -4642,8 +4642,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// Works the parts of a `string` out, and gives the words the runtime reads them from, their number, and which are
-    /// `int`s. The parts to release once they are read are kept.
-    fn parts(&mut self, parts: &[&'body Expression]) -> Result<[BasicValueEnum<'context>; 3], Failure> {
+    /// `int`s. The parts to release once they are read are kept. `stays` says whether the texts that parts are cut from stay
+    /// as they are until then.
+    fn parts(&mut self, parts: &[&'body Expression], stays: bool) -> Result<[BasicValueEnum<'context>; 3], Failure> {
         let integer = self.context.i64_type();
         let mut words = Vec::with_capacity(parts.len());
         let mut ints = 0u64;
@@ -4655,7 +4656,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 words.push(self.value(value)?);
                 continue;
             }
-            let (value, lent) = self.lend_beside(part, &parts[place + 1..], false)?;
+            let after = &parts[place + 1..];
+            let (value, lent) =
+                if stays { self.read_beside(part, after)? } else { self.lend_beside(part, after, false)? };
             if !lent {
                 self.keep(value);
             }
@@ -4702,7 +4705,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             return self.let_go(text, lent);
         }
         let mark = self.kept.len();
-        let [words, count, ints] = self.parts(parts)?;
+        let [words, count, ints] = self.parts(parts, false)?;
         let owned = self.kept.split_off(mark);
         let moved = self.give_slot(slot)?;
         let append = self.runtime.append;
@@ -4785,7 +4788,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             return Ok(true);
         }
         let from = self.kept.len();
-        let [words, count, ints] = self.parts(added)?;
+        let [words, count, ints] = self.parts(added, false)?;
         let owned = self.kept.split_off(from);
         self.kept.truncate(mark);
         let changed = if quiet {

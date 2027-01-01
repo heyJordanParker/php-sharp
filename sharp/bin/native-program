@@ -7791,8 +7791,32 @@ public class Commands
             this.console.write(found ? "1" : "0");
         }
         this.console.writeLine("");
+        for (const text of ["867254301", "a long enough text to be cut", "é lève ça", "xy"]) {
+            this.console.writeLine(Commands.swapped(text, 0, text.length() - 1));
+            try {
+                this.console.writeLine(Commands.swapped(text, 8, 3));
+            } catch (ArgumentOutOfRangeException) {
+                this.console.writeLine("outside");
+            }
+        }
+        let grown = "abcdefghijklmnopqrstuvwxyz";
+        for (let i = 0; i < 4; i++) {
+            grown = grown + grown.substring(i, 20 + i) + grown.substring(3);
+        }
+        this.console.writeLine(`${grown.length()} ${grown.substring(200, 240)} ${Commands.head("only one") + ""}`);
 
         return ExitCode.success;
+    }
+
+    private static string head(string text) => text.substring(0, 0) + text.substring(0) + text.substring(8);
+
+    private static string swapped(string text, int from, int to)
+    {
+        const low = from < to ? from : to;
+        const high = from < to ? to : from;
+
+        return text.substring(0, low) + text.substring(high, high + 1) + text.substring(low + 1, high)
+            + text.substring(low, low + 1) + text.substring(high + 1);
     }
 }
 SHARP
@@ -7817,6 +7841,15 @@ year=2024
 month=07
 2=07
 0000000000000000000010000000000000000000
+167254308
+867154302
+t long enough text to be cua
+a lnng eoough text to be cut
+a lève çé
+é lave çè
+yx
+outside
+671 cdefghijklmnopqrstdefghijklmnopqrstuvwxy only one
 OUTPUT
 echo "The native program's cut texts came as expected."
 }
