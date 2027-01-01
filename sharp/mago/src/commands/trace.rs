@@ -24,6 +24,7 @@ use mago_hash::HashSet;
 use mago_server::Server;
 use mago_span::Position;
 use mago_span::Span;
+use mago_syntax::dialect::Dialect;
 use mago_word::Word;
 use mago_word::word;
 
@@ -239,6 +240,8 @@ struct Trace<'s> {
     unknown: Vec<String>,
     /// Each call of a function a property holds.
     held: Vec<String>,
+    /// The printed methods of plain PHP files, whose calls the analysis keeps no record of.
+    plain: Vec<Part>,
 }
 
 impl<'s> Trace<'s> {
@@ -279,6 +282,7 @@ impl<'s> Trace<'s> {
             named: Vec::new(),
             unknown: Vec::new(),
             held: Vec::new(),
+            plain: Vec::new(),
         }
     }
 
@@ -391,7 +395,14 @@ impl<'s> Trace<'s> {
                 self.reach(Part::Class(class));
             }
             self.scan(file, &spans);
+            if matches!(part, Part::Method(..)) && self.is_plain(file) {
+                self.plain.push(part);
+            }
         }
+    }
+
+    fn is_plain(&self, file: FileId) -> bool {
+        self.files.get(&file).is_some_and(|written| !Dialect::of(&written.file).is_sharp())
     }
 
     /// How many characters the line takes that names the methods of a class that are left out.
@@ -473,6 +484,14 @@ impl<'s> Trace<'s> {
         let mut start = span.start.offset as usize;
         loop {
             let above = source[..start].trim_ascii_end();
+            if above.ends_with(b"*/") {
+                let Some(opened) = above.windows(2).rposition(|pair| pair == b"/*") else {
+                    return span;
+                };
+                start = opened;
+
+                continue;
+            }
             let line = above.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
             if !above[line..].trim_ascii_start().starts_with(b"//") {
                 return Span { start: Position::new(u32::try_from(start).unwrap_or(span.start.offset)), ..span };
@@ -542,6 +561,12 @@ impl<'s> Trace<'s> {
                     CallTarget::Member { class, member } if self.is_computed(*class, *member) => {
                         reached.push((*at, Part::Class(*class)));
                     }
+                    // A method read as a value, as a route's handler, runs where the value is called.
+                    CallTarget::Member { class, member }
+                        if self.is_method_value(*class, *member, &source[..*at as usize]) =>
+                    {
+                        reached.push((*at, Part::Method(*class, *member)));
+                    }
                     CallTarget::Unknown { member }
                         if source[*at as usize..]
                             .strip_prefix(member.as_bytes())
@@ -583,6 +608,15 @@ impl<'s> Trace<'s> {
             .get_class_like(class)
             .and_then(|class| class.properties.get(&property))
             .is_some_and(|property| !property.hooks.is_empty())
+    }
+
+    /// Whether `member` is a method of `class` that the code reads as a value, and no name a `nameof` writes. `before`
+    /// is the code before the member's name.
+    fn is_method_value(&self, class: Word, member: Word, before: &[u8]) -> bool {
+        let name = before.iter().rposition(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'.'));
+
+        self.server.codebase().get_method(class, member).is_some()
+            && !name.is_some_and(|at| before[..=at].ends_with(b"nameof("))
     }
 
     /// Notes the helper `part` the printed code calls, unless its code is printed.
@@ -647,7 +681,11 @@ impl<'s> Trace<'s> {
 
     /// Whether the printed code calls no method that isn't printed.
     fn is_complete(&self) -> bool {
-        self.left.is_empty() && self.helped.is_empty() && self.unknown.is_empty() && self.held.is_empty()
+        self.left.is_empty()
+            && self.helped.is_empty()
+            && self.unknown.is_empty()
+            && self.held.is_empty()
+            && self.plain.is_empty()
     }
 
     /// Writes each file's printed code, then what the answer leaves out.
@@ -706,6 +744,7 @@ impl<'s> Trace<'s> {
             ("Called too, and helpers of the whole project", names(&self.helped), SKIPPED),
             ("Not followed, because its type is unknown", self.unknown.clone(), LEFT),
             ("Not followed, because a property holds the function", self.held.clone(), LEFT),
+            ("Not followed, because they are plain PHP", names(&self.plain), LEFT),
             ("Named above", names(&named), SKIPPED),
         ] {
             if !names.is_empty() {

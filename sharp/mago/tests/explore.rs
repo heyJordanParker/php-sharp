@@ -564,3 +564,45 @@ fn trace_runs_the_class_a_symbol_names_where_several_could() {
     assert!(inherited.starts_with("# App.Shop.Till.ring\n"), "{inherited}");
     assert!(inherited.contains("=== app/Shop/FrontTill.sharp ===") && !inherited.contains("BackTill"), "{inherited}");
 }
+
+#[test]
+fn trace_follows_a_method_the_code_reads_as_a_value() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Desk.sharp",
+        "namespace App.Shop;\n\npublic class Desk\n{\n    public Desk(private Till till) {}\n\n    public int serve() => Desk.twice(this.open) + Desk.twice(this.till.ring) + Desk.twice(Till.idle);\n\n    public string label() => nameof(this.close);\n\n    private int open() => 1;\n\n    private int close() => 2;\n\n    private static int twice(Function<int()> step) => step() + step();\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Till.sharp",
+        "namespace App.Shop;\n\npublic class Till\n{\n    public int ring() => 3;\n\n    public static int idle() => 4;\n}\n",
+    );
+
+    let serve = stdout(&sharp(project.path(), &["trace", "Desk.serve"]));
+    let label = stdout(&sharp(project.path(), &["trace", "Desk.label"]));
+
+    assert!(serve.contains("11\t    private int open() => 1;\n"), "{serve}");
+    assert!(serve.contains("5\t    public int ring() => 3;\n"), "{serve}");
+    assert!(serve.contains("7\t    public static int idle() => 4;\n"), "{serve}");
+    assert!(!label.contains("private int close()"), "{label}");
+}
+
+#[test]
+fn trace_names_a_plain_php_method_as_one_it_does_not_follow() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Legacy.php",
+        "<?php\n\nnamespace App\\Shop;\n\nclass Legacy\n{\n    public function pay(): int\n    {\n        return $this->cents();\n    }\n\n    /**\n     * The price.\n     */\n    private function cents(): int\n    {\n        return 3;\n    }\n}\n",
+    );
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Legacy.pay"]));
+
+    assert!(
+        shown.contains("Not followed, because they are plain PHP: Legacy.pay (app/Shop/Legacy.php:7)\n"),
+        "{shown}"
+    );
+    assert!(!shown.contains("The price."), "{shown}");
+    assert!(!shown.contains("Complete:"), "{shown}");
+}
