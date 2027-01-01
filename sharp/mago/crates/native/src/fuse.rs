@@ -490,7 +490,7 @@ impl Chains {
         second.extend(all[first..].iter().cloned());
         let once = Statement::Try {
             body: vec![Statement::Return(Some(Expression::Call(fused, all)))],
-            catches: vec![Catch { types: Vec::new(), local: None, body: Vec::new() }],
+            catches: vec![Catch { types: Vec::new(), plain: Vec::new(), local: None, body: Vec::new() }],
             finally: Vec::new(),
         };
         let function = Function {
