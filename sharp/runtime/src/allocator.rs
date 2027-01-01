@@ -101,12 +101,12 @@ fn reuse(size: usize) -> *mut u8 {
     }
     // SAFETY: a spare mapping starts with its size, and nothing else names it.
     let held = unsafe { spare.read() };
-    let (whole, needed) = (held.next_multiple_of(PAGE), size.next_multiple_of(PAGE));
-    if needed <= whole && whole - needed <= needed / 8 {
-        if needed < whole {
+    if size <= held && held - size <= size / 8 {
+        let needed = size.next_multiple_of(PAGE);
+        if needed < held {
             let rest = spare.cast::<u8>().wrapping_add(needed);
             // SAFETY: the pages past those that are needed are the mapping's.
-            unsafe { unmap(rest, whole - needed) };
+            unsafe { unmap(rest, held - needed) };
         }
 
         return spare.cast();
@@ -185,8 +185,9 @@ unsafe fn remap(_: *mut u8, _: usize, _: usize) -> *mut u8 {
     std::ptr::null_mut()
 }
 
+/// The largest page a Linux that we build for has, which a page of any of them divides.
 #[cfg(target_os = "linux")]
-const PAGE: usize = 4096;
+const PAGE: usize = 0x1_0000;
 
 // SAFETY: each block comes from mimalloc or from a mapping, which its layout tells apart when it goes back.
 unsafe impl GlobalAlloc for Allocator {
