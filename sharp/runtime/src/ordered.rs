@@ -228,11 +228,25 @@ unsafe fn merge_rest<T>(
 /// A key of a radix sort: a number whose unsigned order is that of the value it was made from.
 pub(crate) trait Ranked: Copy {
     fn rank(self) -> u64;
+
+    /// The word that holds a number of the rank.
+    fn of_rank(rank: u64) -> u64;
+
+    /// The word that holds the number.
+    fn word(self) -> u64;
 }
 
 impl Ranked for i64 {
     fn rank(self) -> u64 {
         self.cast_unsigned() ^ (1 << 63)
+    }
+
+    fn of_rank(rank: u64) -> u64 {
+        rank ^ (1 << 63)
+    }
+
+    fn word(self) -> u64 {
+        self.cast_unsigned()
     }
 }
 
@@ -243,6 +257,14 @@ impl Ranked for f64 {
         let bits = (self + 0.0).to_bits();
 
         if bits >> 63 == 1 { !bits } else { bits | (1 << 63) }
+    }
+
+    fn of_rank(rank: u64) -> u64 {
+        if rank >> 63 == 1 { rank ^ (1 << 63) } else { !rank }
+    }
+
+    fn word(self) -> u64 {
+        self.to_bits()
     }
 }
 
@@ -265,14 +287,6 @@ where
     }
 
     by_rank(keys.len(), 0, |at| (rank(at), at as u64)).into_iter().map(|(_, at)| at as usize).collect()
-}
-
-/// The values, each an `int` itself, in their order.
-fn sorted_ints(values: &[i64], descending: bool) -> Vec<i64> {
-    let turned = if descending { u64::MAX } else { 0 } ^ (1 << 63);
-    let ranks = by_rank(values.len(), 0, |at| values[at].cast_unsigned() ^ turned);
-
-    ranks.into_iter().map(|rank| (rank ^ turned).cast_signed()).collect()
 }
 
 /// What a radix sort moves: a rank, with what it is of or alone.
@@ -431,12 +445,23 @@ pub(crate) fn sort_short(values: &mut [i64], descending: bool) {
     }
 }
 
-/// The `int`s of `values` in the order of `keys`, one each.
-pub(crate) fn words_by_ints(values: &[i64], keys: &[i64], descending: bool) -> Vec<i64> {
-    if ptr::eq(values, keys) || values == keys {
-        return sorted_ints(values, descending);
-    }
+/// The words of `values` in the order of `keys`, one each.
+pub(crate) fn words_by<K>(values: &[i64], keys: &[K], descending: bool) -> Vec<i64>
+where
+    K: Ranked,
+{
     let turned = if descending { u64::MAX } else { 0 };
+    // A zero below none is the one number that its rank doesn't say.
+    let is_said = |(value, key): (&i64, &K)| {
+        let word = key.word();
+
+        value.cast_unsigned() == word && K::of_rank(key.rank()) == word
+    };
+    if values.iter().zip(keys).all(is_said) {
+        let ranks = by_rank(keys.len(), 0, |at| keys[at].rank() ^ turned);
+
+        return ranks.into_iter().map(|rank| K::of_rank(rank ^ turned).cast_signed()).collect();
+    }
     let entries = by_rank(keys.len(), 0, |at| (keys[at].rank() ^ turned, values[at].cast_unsigned()));
 
     entries.into_iter().map(|(_, value)| value.cast_signed()).collect()
@@ -561,6 +586,7 @@ mod tests {
     use super::merge_sort;
     use super::places;
 
+    use super::words_by;
     /// Numbers that repeat, as xorshift gives them.
     fn numbers(count: usize, most: u64) -> Vec<u64> {
         let mut state = 88_172_645_463_325_252_u64;
@@ -621,6 +647,19 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn floats_sort_by_themselves() {
+        for last in [1.5, -0.0] {
+            let mut keys: Vec<f64> = numbers(1000, 100).into_iter().map(|number| number as f64 - 50.0).collect();
+            keys.push(last);
+            let words: Vec<i64> = keys.iter().map(|key| key.to_bits().cast_signed()).collect();
+            for descending in [false, true] {
+                let expected: Vec<i64> = places(&keys, descending).into_iter().map(|at| words[at]).collect();
+                assert_eq!(words_by(&words, &keys, descending), expected);
+            }
+        }
+    }
+
     fn floats_rank_as_they_compare() {
         let mut keys: Vec<f64> = numbers(1000, 100).into_iter().map(|number| number as f64 - 50.0).collect();
         keys.extend([-0.0, 0.0, f64::INFINITY, f64::NEG_INFINITY]);

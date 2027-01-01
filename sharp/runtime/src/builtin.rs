@@ -22,7 +22,7 @@ use crate::ordered::Ranked;
 use crate::ordered::SHORT;
 use crate::ordered::places;
 use crate::ordered::sort_short;
-use crate::ordered::words_by_ints;
+use crate::ordered::words_by;
 use crate::process;
 use crate::string;
 use crate::url;
@@ -1921,7 +1921,6 @@ list_sorted! {
         sharp_list_sorted_mixed_by_ints List<Held>
         sharp_list_sorted_fields_by_ints FieldList;
     f64, places =>
-        sharp_list_sorted_words_by_floats List<i64>
         sharp_list_sorted_bytes_by_floats List<bool>
         sharp_list_sorted_references_by_floats List<Reference>
         sharp_list_sorted_mixed_by_floats List<Held>
@@ -1971,7 +1970,13 @@ pub extern "C" fn sharp_list_sorted_words_by_ints(values: List<i64>, keys: List<
         return values;
     }
 
-    List::new(words_by_ints(&values, &keys, descending))
+    List::new(words_by(&values, &keys, descending))
+}
+
+/// [`sharp_list_sorted_words_by_ints`], in the order of the `float`s beside them.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_sorted_words_by_floats(values: List<i64>, keys: List<f64>, descending: bool) -> List<i64> {
+    List::new(words_by(&values, &keys, descending))
 }
 
 /// The functions that change a `List`. Compiled code asks each only for an index the list has.
