@@ -863,9 +863,9 @@ fn collect_complex_layout_children(
         // Skip comment nodes. Note that we do *not* skip `Display::None` nodes as they may need to be hidden.
         // Taffy knows how to deal with `Display::None` children.
         //
-        // Also hide all-whitespace flexbox children as these should be ignored
+        // Also hide all-whitespace flexbox children as these should be ignored, unless they stand between other text
         if child_node_kind == NodeKind::Comment
-            || (child_flow == ChildFlow::FlexOrGrid && is_whitespace_node)
+            || (child_flow == ChildFlow::FlexOrGrid && is_whitespace_node && out.anonymous_block_id.is_none())
         {
             // return;
         } else if display_inside == DisplayInside::Contents {

@@ -493,7 +493,9 @@ impl LayoutPassState<'_> {
                         ctx: context,
                         style: None,
                     };
-                    table_wrapper.size_columns(inputs);
+                    let wide = table_wrapper.size_columns(inputs);
+                    let mut inputs = inputs;
+                    inputs.known_dimensions.width = wide.or(inputs.known_dimensions.width);
                     let mut output = compute_grid_layout(&mut table_wrapper, node_id, inputs);
 
                     // Absolutely positioned children take no part in the table grid. Their

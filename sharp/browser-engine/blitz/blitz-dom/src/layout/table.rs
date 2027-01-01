@@ -41,22 +41,32 @@ pub struct TableTreeWrapper<'a, 'doc> {
 impl TableTreeWrapper<'_, '_> {
     /// CSS 2.1 17.5.2.2, as Chrome does it: a column is between its narrowest and its widest content, and room left
     /// over goes to each column in proportion to its widest content.
-    pub(crate) fn size_columns(&mut self, inputs: taffy::tree::LayoutInput) {
+    /// Gives the width of a table that was given one, which is never less than its content takes.
+    pub(crate) fn size_columns(&mut self, inputs: taffy::tree::LayoutInput) -> Option<f32> {
         let ctx = Arc::clone(&self.ctx);
-        if ctx.is_fixed || ctx.cells.is_empty() { return; }
+        if ctx.is_fixed || ctx.cells.is_empty() { return None; }
         let n = ctx.style.grid_template_columns.len();
         let (mut min, mut max) = (vec![0f32; n], vec![0f32; n]);
         for cell in &ctx.cells {
             if cell.colspan != 1 || cell.column as usize >= n { continue; }
-            for (space, out) in [(taffy::AvailableSpace::MinContent, &mut min), (taffy::AvailableSpace::MaxContent, &mut max)] {
-                let o = self.doc.compute_child_layout(crate::taffy_node_id(cell.node_id), taffy::tree::LayoutInput {
-                    known_dimensions: taffy::Size::NONE, parent_size: taffy::Size::NONE,
+            let column = cell.column as usize;
+            let mut content = |space| {
+                let asked = taffy::tree::LayoutInput {
+                    known_dimensions: taffy::Size::NONE,
+                    parent_size: taffy::Size::NONE,
                     available_space: taffy::Size { width: space, height: taffy::AvailableSpace::MaxContent },
-                    sizing_mode: taffy::SizingMode::InherentSize, run_mode: taffy::RunMode::ComputeSize,
-                    axis: taffy::RequestedAxis::Horizontal, ..inputs });
-                let w = o.size.width.max(if let Some(w) = cell.width { w } else { 0.0 });
-                out[cell.column as usize] = out[cell.column as usize].max(w);
-            }
+                    sizing_mode: taffy::SizingMode::ContentSize,
+                    run_mode: taffy::RunMode::ComputeSize,
+                    axis: taffy::RequestedAxis::Horizontal,
+                    ..inputs
+                };
+                self.doc.compute_child_layout(crate::taffy_node_id(cell.node_id), asked).size.width
+            };
+            // A width the cell was given is the least its column takes, and its content can still be wider.
+            let least = content(taffy::AvailableSpace::MinContent);
+            let most = cell.width.unwrap_or_else(|| content(taffy::AvailableSpace::MaxContent));
+            min[column] = min[column].max(least).max(cell.width.unwrap_or_default());
+            max[column] = max[column].max(most);
         }
         for i in 0..n { max[i] = max[i].max(min[i]); }
         let (smin, smax) = (min.iter().sum::<f32>(), max.iter().sum::<f32>());
@@ -71,12 +81,13 @@ impl TableTreeWrapper<'_, '_> {
             (None, taffy::AvailableSpace::MaxContent) => smax,
             (None, taffy::AvailableSpace::Definite(w)) => (w - edges).min(smax),
         }.max(smin);
-        if smax <= 0.0 { return; }
+        if smax <= 0.0 { return None; }
         let tracks = (0..n).map(|i| {
             let w = if room >= smax { max[i] + (room - smax) * max[i] / smax } else { min[i] + (max[i] - min[i]) * (room - smin) / (smax - smin).max(0.001) };
             let t: TrackSizingFunction = style_helpers::length(w); t.into()
         }).collect();
         let mut style = ctx.style.clone(); style.grid_template_columns = tracks; self.style = Some(style);
+        set.map(|width| width.max(smin + edges))
     }
 }
 

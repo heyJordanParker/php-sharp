@@ -1,0 +1,36 @@
+<!DOCTYPE html><meta charset=utf-8><title>tables</title><script src="page.js"></script>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font: 14px/20px sans-serif; text-rendering: geometricPrecision; }
+.narrow { width: 300px; overflow: auto; }
+table { border-collapse: collapse; }
+.full { width: 100%; }
+td, th { padding: 8px; white-space: nowrap; text-align: left; }
+button { width: 28px; height: 28px; display: inline-flex; border: 0; }
+.w-8 { width: 32px; }
+.flex { display: flex; width: fit-content; }
+</style>
+<div class="narrow"><table class="full" id="a">
+  <tr><th id="b"></th><th id="c">Header</th><th>A long name of a thing</th><th>Another long name of it</th></tr>
+  <tr><td id="d" class="w-8"><button id="e"></button></td><td>x</td><td>y</td><td>z</td></tr>
+</table></div>
+<table id="f"><tr><td id="g" style="width: 200px">one</td><td id="h">two</td></tr></table>
+<table id="i" style="width: 400px"><tr><td id="j">one</td><td id="k">twice as wide</td></tr></table>
+<div id="l" class="flex"></div>
+<script>
+for (const text of [" ", "Page ", "1", " of", " ", "7", " "]) l.append(text);
+box("#a", "#b", "#c", "#d", "#e", "#f", "#g", "#h", "#i", "#j", "#k", "#l");
+window.done = false;
+(async () => {
+  const red = "data:image/gif;base64,R0lGODlhAQABAIAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==";
+  const load = (src) => new Promise((done) => {
+    const image = new Image();
+    image.onload = () => done(["load", image.naturalWidth, image.naturalHeight, image.complete]);
+    image.onerror = () => done(["error", image.naturalWidth, image.naturalHeight, image.complete]);
+    image.src = src;
+  });
+  log("image", await load(red), await load(red), await load("nothing.png"), await load("page.js"));
+  log("together", await Promise.all([load("/nothing.gif"), load("/nothing.gif")]));
+  window.done = true;
+})();
+</script>

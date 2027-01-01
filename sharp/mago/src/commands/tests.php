@@ -112,10 +112,14 @@ if ($mode === 'run') {
             }
         } catch (Throwable $thrown) {
             $expected = $thrown instanceof Sharp\Testing\ExpectationFailed;
-            $frame = $expected ? (array_values(array_filter($thrown->getTrace(), fn ($step) => isset($step['file'])))[0] ?? []) : [];
+            // What the library found wrong is told at the line of the test that asked it.
+            $found = $expected || $thrown instanceof Sharp\Testing\Browser\BrowserException;
+            $library = $found && !$expected ? dirname((new ReflectionClass(BROWSER))->getFileName()) . '/' : null;
+            $asked = fn (array $step): bool => isset($step['file']) && ($library === null || !str_starts_with($step['file'], $library));
+            $frame = $found ? (array_values(array_filter($thrown->getTrace(), $asked))[0] ?? []) : [];
             $said = $expected
                 ? preg_replace('/^Expectation failed: /', '', ($detailed ? $thrown->full : null) ?? $thrown->getMessage())
-                : $thrown::class . ': ' . $thrown->getMessage();
+                : ($found ? '' : $thrown::class . ': ') . $thrown->getMessage();
             $failure = ($frame['file'] ?? $thrown->getFile()) . ':' . ($frame['line'] ?? $thrown->getLine()) . ': ' . $said . picture($class, $method->getName());
         }
         echo "\x1e", json_encode(['at' => $at, 'failure' => $failure]), "\n";
