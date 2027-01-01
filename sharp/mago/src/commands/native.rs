@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::UNIX_EPOCH;
 
 use clap::ColorChoice;
 use clap::Parser;
@@ -30,6 +31,7 @@ use mago_names::resolver::NamespaceClasses;
 use mago_native::front;
 use mago_native::link::Library;
 use mago_native::link::System;
+use mago_native::llvm::Pages;
 use mago_reporting::IssueCollection;
 use mago_sharp_bridge::CheckedProgram;
 use mago_sharp_bridge::unit;
@@ -43,6 +45,8 @@ use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Property;
 use mago_syntax::parser::parse_file;
+use sha2::Digest;
+use sha2::Sha256;
 
 use crate::commands::compile::restored_server;
 use crate::commands::packages::project_name;
@@ -92,6 +96,10 @@ pub struct NativeCommand {
     /// `--runtime` and the archive of its compiler's own functions as `--system`.
     #[arg(long, conflicts_with_all = ["program", "tests", "host"])]
     pub pages: bool,
+
+    /// The file that says what the last program was compiled from, so the same program is not compiled again.
+    #[arg(skip)]
+    pub(crate) kept: Option<PathBuf>,
 }
 
 impl NativeCommand {
@@ -148,6 +156,29 @@ impl NativeCommand {
         };
         compile_library(server.database_mut(), &is_compiled, tests, self.host.is_some(), self.pages);
         let database = server.database();
+        // A page's program is written from the files it holds alone, so an edit of the server's code leaves it as it is.
+        let inputs = |file: &File| !self.pages || is_compiled(file) || file.is_standard_library;
+        let key = match &self.kept {
+            Some(_) => Some(self.inputs(database, &inputs, &pages, &serde_json::to_vec(&configuration.server)?)),
+            None => None,
+        };
+        let packed = Packed { found: found.as_ref(), pages: &pages, shown: &shown };
+        if let (Some(kept), Some(key)) = (&self.kept, &key) {
+            if self.pages
+                && let Some(written) = kept_pages(kept, key)
+            {
+                let packed = pack(&workspace, &workspace.join(PAGE_FILES), &written, &packed);
+                server.leak();
+
+                return Ok(packed.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS));
+            }
+            if !self.pages && std::fs::read_to_string(kept).is_ok_and(|held| held == of_written(key, &self.executable))
+            {
+                server.leak();
+
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
         // A host's file declares the classes its program runs, so they compile ahead though no PHP# code names them,
         // with each method and property hook the file's statements may run by name.
         let mut hosted = Vec::new();
@@ -331,9 +362,11 @@ impl NativeCommand {
                     )
                 })
                 .and_then(|written| {
-                    let asked = Packed { found: found.as_ref(), pages: &pages, shown: &shown };
+                    if let (Some(kept), Some(key)) = (&self.kept, &key) {
+                        keep_pages(kept, key, &written)?;
+                    }
 
-                    pack(&workspace, &workspace.join(PAGE_FILES), &written, &asked)
+                    pack(&workspace, &workspace.join(PAGE_FILES), &written, &packed)
                 });
             server.leak();
 
@@ -353,10 +386,69 @@ impl NativeCommand {
         // The program exits or becomes another next, so the analysis is not freed piece by piece.
         server.leak();
         let linked = written
-            .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));
+            .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable))
+            .and_then(|()| match (&self.kept, &key) {
+                (Some(kept), Some(key)) => std::fs::write(kept, of_written(key, &self.executable))
+                    .map_err(|error| format!("{} could not be written: {error}.", kept.display())),
+                _ => Ok(()),
+            });
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }
+}
+
+impl NativeCommand {
+    /// A hash of all the program is compiled from: each of the project's files that `inputs` takes, the server's
+    /// settings, the libraries it links and `sharp` itself.
+    fn inputs(
+        &self,
+        database: &Database<'_>,
+        inputs: &dyn Fn(&File) -> bool,
+        pages: &[String],
+        server: &[u8],
+    ) -> String {
+        let mut hash = Sha256::new();
+        for file in database.files().filter(|file| inputs(file)) {
+            for text in [file.name.as_ref(), file.contents()] {
+                hash.update(text.len().to_le_bytes());
+                hash.update(text);
+            }
+            hash.update([u8::from(file.file_type == FileType::Host)]);
+        }
+        let sharp = std::env::current_exe().unwrap_or_default();
+        for file in [&sharp, &self.runtime, &self.system] {
+            hash.update(of_written("", file));
+        }
+        hash.update(format!("{pages:?} {:?} {:?} {:?} {}", self.program, self.host, self.records, self.tests));
+        hash.update(server);
+
+        hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+/// The key with the size and the time of the file, which another write of the file changes.
+fn of_written(key: &str, file: &Path) -> String {
+    let Ok(held) = std::fs::metadata(file) else { return String::new() };
+    let time = held.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).unwrap_or_default();
+
+    format!("{key} {} {}", held.len(), time.as_nanos())
+}
+
+/// The modules of the pages as [`keep_pages`] kept them under the key, or none where it kept others.
+fn kept_pages(kept: &Path, key: &str) -> Option<Pages> {
+    let held = std::fs::read(kept).ok()?;
+    let held = held.strip_prefix(key.as_bytes())?;
+    let (pages, _) = bincode::serde::decode_from_slice(held, bincode::config::standard()).ok()?;
+
+    Some(pages)
+}
+
+fn keep_pages(kept: &Path, key: &str, pages: &Pages) -> Result<(), String> {
+    let mut text = key.as_bytes().to_vec();
+    bincode::serde::encode_into_std_write(pages, &mut text, bincode::config::standard())
+        .map_err(|error| error.to_string())?;
+
+    std::fs::write(kept, text).map_err(|error| format!("{} could not be written: {error}.", kept.display()))
 }
 
 /// The folder of `bin/` that holds this machine's executable, as `macos-arm64`.
@@ -496,6 +588,7 @@ fn compile_the_pages(
         return Ok(missing);
     }
     let compile = NativeCommand {
+        kept: Some(program.with_extension("kept")),
         executable: program,
         runtime,
         system,
@@ -546,6 +639,7 @@ pub(crate) fn compile_tests(
         tests: true,
         host: None,
         pages: false,
+        kept: Some(executable.with_extension("kept")),
     };
     let code = compile.execute_from(server, configuration, color_choice)?;
 
@@ -569,6 +663,10 @@ pub(crate) fn compile_into(
         return Ok(missing);
     }
     let program = file.map(Path::new).map(|file| file.strip_prefix(root).unwrap_or(file));
+    // `bin/` is what the app ships, so what the last build was of stands beside the other files of the build.
+    let kept = root.join(unit::COMPILED_FOLDER).join("native");
+    std::fs::create_dir_all(&kept).ok();
+    let kept = executable.file_name().map(|name| kept.join(name).with_extension("kept"));
     let compile = NativeCommand {
         executable: executable.to_path_buf(),
         runtime,
@@ -578,6 +676,7 @@ pub(crate) fn compile_into(
         tests: false,
         host: None,
         pages: false,
+        kept,
     };
 
     compile.execute_from(server, configuration, color_choice)

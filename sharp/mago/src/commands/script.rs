@@ -26,8 +26,10 @@ use mago_packages::npm::FOLDER;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
+use mago_sharp_bridge::unit::COMPILED_FOLDER;
 use mago_span::Position;
 use mago_span::Span;
+use rayon::prelude::*;
 use serde_json::Value;
 use serde_json::json;
 use sha2::Digest;
@@ -206,6 +208,13 @@ pub struct Packed<'build> {
 /// page loads alone.
 pub fn pack(workspace: &Path, out: &Path, pages: &Pages, asked: &Packed<'_>) -> Result<(), String> {
     let failed = |path: &Path, error: std::io::Error| format!("sharp can't write {}: {error}.", path.display());
+    let kept = workspace.join(COMPILED_FOLDER).join("native").join("packed.kept");
+    let key = packed_from(workspace, pages, asked);
+    if out.join(HEAD).is_file() && std::fs::read_to_string(&kept).is_ok_and(|held| held == key) {
+        return Ok(());
+    }
+    // What an earlier build packed is no longer whole from here on.
+    std::fs::remove_file(&kept).ok();
     let mut files = Vec::new();
     let mut keep = |kind: &str, ending: &str, text: &[u8]| {
         let hash: String = Sha256::digest(text).iter().take(5).map(|byte| format!("{byte:02x}")).collect();
@@ -261,13 +270,24 @@ pub fn pack(workspace: &Path, out: &Path, pages: &Pages, asked: &Packed<'_>) -> 
         let links = links.get(page.as_str()).map(String::as_str).unwrap_or_default();
         loads.push_str(&format!("{page}\t{}\t{links}\n", parts.join(" ")));
     }
-    for name in files.iter().filter(|name| PACKED.iter().any(|ending| name.ends_with(ending))) {
-        let text = std::fs::read(out.join(name)).map_err(|error| failed(&out.join(name), error))?;
-        for (ending, packed) in [("br", brotli(&text)), ("gz", gzip(&text))] {
-            let path = out.join(format!("{name}.{ending}"));
-            std::fs::write(&path, packed).map_err(|error| failed(&path, error))?;
-        }
-    }
+    // A file's name says what it holds, so one an earlier build compressed is compressed already.
+    type Compress = fn(&[u8]) -> Vec<u8>;
+    let compressed = files.iter().filter(|name| PACKED.iter().any(|ending| name.ends_with(ending)));
+    let compressed = compressed.flat_map(|name| {
+        let whole = out.join(name);
+
+        [(".br", brotli as Compress), (".gz", gzip)]
+            .map(|(ending, pack)| (whole.clone(), out.join(format!("{name}{ending}")), pack))
+    });
+    let compressed: Vec<_> = compressed.filter(|(_, path, _)| !path.is_file()).collect();
+    compressed.par_iter().try_for_each(|(whole, path, pack)| {
+        let text = std::fs::read(whole).map_err(|error| failed(whole, error))?;
+        // A build that ends here leaves no half a file under the name.
+        let half = PathBuf::from(format!("{}.half", path.display()));
+        std::fs::write(&half, pack(&text))
+            .and_then(|()| std::fs::rename(&half, path))
+            .map_err(|error| failed(path, error))
+    })?;
     let of = |ending: &str| files.iter().find(|name| name.starts_with("app-") && name.ends_with(ending));
     let style = of(".css").map(|name| format!("<link rel=\"stylesheet\" href=\"/_app/{name}\">")).unwrap_or_default();
     let script = of(".js").map(String::as_str).unwrap_or_default();
@@ -286,7 +306,45 @@ pub fn pack(workspace: &Path, out: &Path, pages: &Pages, asked: &Packed<'_>) -> 
         }
     }
 
-    Ok(())
+    std::fs::write(&kept, key).map_err(|error| failed(&kept, error))
+}
+
+/// A hash of all [`pack`] writes the pages' files from: the modules, what the app uses of JavaScript, its packages, and
+/// every file of the project's own, since a style sheet may hold the classes any of them names.
+fn packed_from(workspace: &Path, pages: &Pages, asked: &Packed<'_>) -> String {
+    let mut hash = Sha256::new();
+    let mut add = |text: &[u8]| {
+        hash.update(text.len().to_le_bytes());
+        hash.update(text);
+    };
+    [PACK, PAGE, PACKAGES].iter().for_each(|script| add(script.as_bytes()));
+    add(&pages.program);
+    for part in &pages.parts {
+        add(&part.module);
+        add(format!("{:?}", part.pages).as_bytes());
+    }
+    add(format!("{:?} {:?} {:?}", asked.found, asked.pages, asked.shown).as_bytes());
+    let mut folders = vec![workspace.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let mut entries: Vec<PathBuf> =
+            std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+        entries.sort_unstable();
+        for path in entries {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let built = folder == workspace && ["bin", "public", "vendor", "node_modules"].contains(&name.as_str());
+            if built || name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(text) = std::fs::read(&path) {
+                add(path.as_os_str().as_encoded_bytes());
+                add(&text);
+            }
+        }
+    }
+
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The script without its comments and the space its lines start with. None of its texts holds a line's end.

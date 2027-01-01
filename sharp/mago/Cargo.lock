@@ -2206,6 +2206,7 @@ name = "mago"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "bincode",
  "brotli",
  "chrono",
  "clap",
@@ -2687,6 +2688,7 @@ dependencies = [
  "mago-syntax",
  "mago-word",
  "object 0.37.3",
+ "serde",
  "sharp-runtime",
  "stacker",
  "tempfile",

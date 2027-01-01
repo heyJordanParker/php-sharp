@@ -338,6 +338,7 @@ minijinja = { workspace = true }
 globset = { workspace = true }
 walkdir = { workspace = true }
 tokio = { workspace = true }
+bincode = { workspace = true }
 serde = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }

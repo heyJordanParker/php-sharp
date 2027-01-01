@@ -27,6 +27,8 @@ use inkwell::values::FunctionValue;
 use inkwell::values::UnnamedAddress;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
+use serde::Deserialize;
+use serde::Serialize;
 use wasm_encoder::CodeSection;
 use wasm_encoder::ConstExpr;
 use wasm_encoder::DataSection;
@@ -59,6 +61,7 @@ use wasmparser::Payload;
 use wasmparser::TypeRef;
 
 /// The modules an app's pages are, each without the names of its functions.
+#[derive(Serialize, Deserialize)]
 pub struct Pages {
     /// What every page runs.
     pub program: Vec<u8>,
@@ -66,6 +69,7 @@ pub struct Pages {
     pub parts: Vec<Part>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Part {
     /// The places of the pages that run it in the app's list.
     pub pages: Vec<usize>,
