@@ -3116,7 +3116,7 @@ local install="$project/install"
 mkdir -p "$install/bin" "$install/libexec/sharp/native" "$project/alone"
 cp "$sharp" "$install/bin/sharp"
 ln -s "$(dirname "$sharp")/library" "$install/libexec/sharp/library"
-ln -s /bin/true "$install/libexec/sharp/php-http"
+ln -s /usr/bin/true "$install/libexec/sharp/php-http"
 : > "$install/libexec/sharp/composer.phar"
 ln -s "$web_runtime" "$install/libexec/sharp/native/libsharp_web.a"
 ln -s "$SHARP_SYSTEM_LIBRARIES" "$install/libexec/sharp/native/system"
@@ -17434,7 +17434,8 @@ mkfifo watch-output
 watcher=$!
 address=$(address_in watch-output)
 output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
-sed -i 's/title: "shop"/title: "shop two"/' app/Home/HomeRoutes.sharp
+sed 's/title: "shop"/title: "shop two"/' app/Home/HomeRoutes.sharp > app/Home/HomeRoutes.edited
+mv app/Home/HomeRoutes.edited app/Home/HomeRoutes.sharp
 address=$(address_in watch-output)
 after="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
 if engine_running || [[ -e "$project/engine-used" ]]; then
