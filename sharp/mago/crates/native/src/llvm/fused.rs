@@ -17,6 +17,7 @@ use super::borrow::each_named;
 use super::borrow::each_statement;
 use super::borrow::each_written;
 use super::borrow::without_site;
+use super::copied::cut_again;
 use super::flattened::Unset;
 use super::flattened::is_safe_where;
 use super::flattened::is_set;
@@ -59,6 +60,7 @@ pub(super) fn with_fused(mut program: Program) -> Program {
         written,
         unset,
         joined: HashMap::default(),
+        splits: HashMap::default(),
     };
     fused.find_safe(&program.functions);
     fused.makers = program.functions.iter().map(|function| fused.maker(function)).collect();
@@ -69,9 +71,16 @@ pub(super) fn with_fused(mut program: Program) -> Program {
             fused.makers.push(None);
             fused.safe.push(None);
             program.functions.push(cuts);
+        } else if let Some(cuts) = splitting(&program.functions[at]) {
+            fused.splits.insert(at, program.functions.len());
+            fused.makers.push(fused.maker(&cuts));
+            fused.safe.push(None);
+            program.functions.push(cuts);
         }
     }
     if fused.makers.iter().all(Option::is_none) {
+        program.functions.truncate(fused.written.len() - 1);
+
         return program;
     }
     for at in 0..fused.written.len() - 1 {
@@ -125,6 +134,8 @@ struct Fused {
     /// The functions that read their parameter's values as they are worked out, by the one they are written from, the
     /// place of the parameter and what makes the list. None where that can't be.
     joined: HashMap<(usize, usize, usize), Option<FunctionId>>,
+    /// The functions that split a text into a list of its parts or its lines, each with the one that does so in a loop.
+    splits: HashMap<usize, usize>,
 }
 
 impl Fused {
@@ -513,7 +524,7 @@ impl Fused {
         let mut calls = false;
         each_in(&function.body, &mut |node| {
             each_named(node, &mut |local| *names.entry(local).or_default() += 1);
-            calls |= matches!(node, Node::Expression(Expression::Call(called, _)) if self.is_maker(*called));
+            calls |= matches!(node, Node::Expression(call) if self.source_of(call).is_some());
         });
         if !calls {
             return false;
@@ -523,6 +534,27 @@ impl Fused {
         function.body = body;
 
         joined
+    }
+
+    /// What makes the list that the value is, and what that is given.
+    fn source_of(&self, value: &Expression) -> Option<(usize, Vec<Expression>)> {
+        let Expression::Call(called, given) = without_site(value) else {
+            return None;
+        };
+        if self.is_maker(*called) {
+            return Some((called.0, given.clone()));
+        }
+        let splits = *self.splits.get(&called.0)?;
+        match given.as_slice() {
+            [_] => Some((splits, given.clone())),
+            [text, delimiter, limit] => {
+                let is_plain = matches!(without_site(delimiter), Expression::Text(delimiter) if !delimiter.is_empty())
+                    && *without_site(limit) == Expression::Int(0);
+
+                is_plain.then(|| (splits, vec![text.clone(), delimiter.clone()]))
+            }
+            _ => None,
+        }
     }
 
     fn is_maker(&self, function: FunctionId) -> bool {
@@ -576,11 +608,10 @@ impl Fused {
             return false;
         };
         let held = *held;
-        let Expression::Call(called, _) = without_site(value) else {
+        let Some((called, _)) = self.source_of(value) else {
             return false;
         };
-        let Some(maker) = self.makers.get(called.0).and_then(Option::as_ref).filter(|maker| may_throw || !maker.throws)
-        else {
+        let Some(maker) = self.makers[called].as_ref().filter(|maker| may_throw || !maker.throws) else {
             return false;
         };
         let Some(read) = read_after(&list[at + 1..], held, names) else {
@@ -593,13 +624,14 @@ impl Fused {
         if held.0 < function.parameters || maker.sees_changes && self.writes(body) {
             return false;
         }
-        let made = &functions[maker.of.unwrap_or(called.0)];
+        let made = &functions[maker.of.unwrap_or(called)];
         let first = function.locals.len();
         function.locals.extend(&made.locals);
         let mut own = made.body.clone();
         walk::statements(&mut own, &mut Moved(first));
         let result = Local(first + maker.list.0);
-        let source = || Expression::Count(Box::new(Expression::Local(Local(first + maker.reads[0].0))));
+        let source = Local(first + maker.reads[0].0);
+        let is_text = function.locals[source.0] == Type::Text;
 
         // The turn of the loop goes where the list was given a value.
         let Statement::Loop { body, .. } = &mut list[end] else {
@@ -634,6 +666,9 @@ impl Fused {
             match statement {
                 Statement::Loop { condition, mut body, step, test_first } => {
                     put_turn(&mut body, result, &held, &mut turn);
+                    if is_text {
+                        cut_again(&mut body);
+                    }
                     joined = Some(Statement::Loop { condition, body, step, test_first });
                 }
                 Statement::Set(local, value) if local != result => before.push(Statement::Set(local, value)),
@@ -650,8 +685,12 @@ impl Fused {
             && let Statement::Set(filled, value) = &mut list[at + 1 + room]
         {
             let filled = *filled;
-            if let Expression::Runtime(symbol, _, given) = value {
-                *given = vec![source()];
+            if let (true, Type::List(element)) = (is_text, function.locals[filled.0]) {
+                // How many parts a text has is not known ahead. The first few lie in the object of their list, which
+                // the one empty list of the program makes as the first one comes.
+                *value = Expression::Fixed(element, Vec::new());
+            } else if let Expression::Runtime(symbol, _, given) = value {
+                *given = vec![Expression::Count(Box::new(Expression::Local(source)))];
                 if maker.leaves_out
                     && let Some((most, fit)) = trimmed(symbol)
                 {
@@ -664,11 +703,7 @@ impl Fused {
         let Statement::Set(_, value) = list.remove(at) else {
             return false;
         };
-        let mut value = value;
-        while let Expression::At(_, inner) = value {
-            value = *inner;
-        }
-        if let Expression::Call(_, given) = value {
+        if let Some((_, given)) = self.source_of(&value) {
             let given = given.into_iter().enumerate().map(|(place, given)| Statement::Set(Local(first + place), given));
             let start: Vec<_> = given.chain(before).collect();
             list.splice(at..at, start);
@@ -702,9 +737,53 @@ fn cut<'body>(
     let Some(Expression::Local(list)) = given.first().map(without_site) else {
         return None;
     };
-    let cuts = PARTS.iter().any(|part| symbol.starts_with(part)) && **at == Place::Local(*place);
+    let cuts = PARTS.iter().any(|part| symbol.starts_with(part)) || SPLITS.iter().any(|(.., part)| symbol == part);
+    let cuts = cuts && **at == Place::Local(*place);
 
     cuts.then_some((*place, *list, rest))
+}
+
+/// The names of the library's functions that split a text into a list, and what gives one part after another.
+const SPLITS: [(&[u8], usize, &str); 2] =
+    [(b"StringMembers::split", 3, "sharp_text_next_part"), (b"StringMembers::lines", 1, "sharp_text_next_line")];
+
+/// The function that splits a text, its first parameter, at each delimiter or line end as `function` does, in a loop.
+fn splitting(function: &Function) -> Option<Function> {
+    let (_, _, symbol) =
+        *SPLITS.iter().find(|(name, count, _)| function.name.ends_with(name) && function.parameters == *count)?;
+    let list = Type::List(Element::Counted);
+    let parameters = if function.parameters == 1 { 1 } else { 2 };
+    let (made, place) = (Local(parameters), Local(parameters + 1));
+    let given = (0..parameters).map(read).chain([Expression::Null(Type::Text)]).collect();
+    let part = Expression::Mutate(symbol, Box::new(Place::Local(place)), given, Some(Type::Text));
+    let mut locals = vec![Type::Text; parameters];
+    locals.extend([list, Type::Int]);
+    let begin = Statement::Set(place, Expression::Int(0));
+
+    Some(cuts_in_turns(function.name.clone(), (parameters, locals, list), vec![begin], (made, place, part)))
+}
+
+/// The function that adds what `part` cuts to the list `made` until the place is below 0, after what `begins` it.
+fn cuts_in_turns(
+    name: Vec<u8>,
+    (parameters, locals, returns): (usize, Vec<Type>, Type),
+    begins: Vec<Statement>,
+    (made, place, part): (Local, Local, Expression),
+) -> Function {
+    let at = Box::new(Expression::Local(place));
+    let mut body = begins;
+    body.extend([
+        Statement::Set(made, Expression::List(Element::Counted, Vec::new())),
+        Statement::Loop {
+            condition: Expression::Binary(Binary::GreaterOrEqual, Type::Int, at, Box::new(Expression::Int(0))),
+            body: vec![Statement::Append(Place::Local(made), part)],
+            step: Vec::new(),
+            test_first: true,
+        },
+        Statement::Return(Some(Expression::Local(made))),
+    ]);
+
+    Function { name, parameters, locals, returns: Some(returns), asynchronous: false, yields: None, body }
 }
 
 /// The function that gives the runs `function` does, one after another in a loop, where that cuts a list into them.
@@ -790,28 +869,10 @@ fn cutting(function: &Function, functions: &[Function]) -> Option<Function> {
     let begin = Expression::Conditional(is_short, Box::new(Expression::Int(-1)), Box::new(Expression::Int(0)));
     let given = vec![read(0), read(1), Expression::Null(Type::List(*element))];
     let run = Expression::Mutate(symbol, Box::new(Place::Local(place)), given, Some(Type::List(*element)));
-    let at = Box::new(Expression::Local(place));
+    let locals = vec![Type::List(*element), Type::Int, runs, Type::Int];
+    let begins = vec![throws, Statement::Set(place, begin)];
 
-    Some(Function {
-        name: function.name.clone(),
-        parameters: 2,
-        locals: vec![Type::List(*element), Type::Int, runs, Type::Int],
-        returns: Some(runs),
-        asynchronous: false,
-        yields: None,
-        body: vec![
-            throws,
-            Statement::Set(made, Expression::List(Element::Counted, Vec::new())),
-            Statement::Set(place, begin),
-            Statement::Loop {
-                condition: Expression::Binary(Binary::GreaterOrEqual, Type::Int, at, Box::new(Expression::Int(0))),
-                body: vec![Statement::Append(Place::Local(made), run)],
-                step: Vec::new(),
-                test_first: true,
-            },
-            Statement::Return(Some(Expression::Local(made))),
-        ],
-    })
+    Some(cuts_in_turns(function.name.clone(), (2, locals, runs), begins, (made, place, run)))
 }
 
 /// Whether the expression asks if the second parameter is below 1.
@@ -1045,7 +1106,7 @@ fn fits(statement: &Statement, list: Local) -> bool {
 /// Whether the expression makes a list with nothing in it.
 fn is_new(value: &Expression) -> bool {
     match without_site(value) {
-        Expression::List(_, values) => values.is_empty(),
+        Expression::List(_, values) | Expression::Fixed(_, values) => values.is_empty(),
         Expression::Runtime(symbol, ..) => symbol.starts_with(ROOM) || symbol.starts_with(MOST),
         _ => false,
     }
@@ -1193,9 +1254,9 @@ impl Calls<'_> {
     /// what it passes there now takes.
     fn passes(&mut self, called: &mut FunctionId, given: &mut Vec<Expression>, place: usize) -> usize {
         let is_join = place == 0 && given.len() == 2 && self.fused.joins.get(called.0) == Some(&true);
-        let (maker, parts) = match (without_site(&given[place]), reversed(&given[place])) {
-            (Expression::Call(maker, parts), _) if self.fused.is_maker(*maker) => (maker.0, parts.clone()),
-            (_, Some(list)) => {
+        let (maker, parts) = match reversed(&given[place]) {
+            _ if let Some(source) = self.fused.source_of(&given[place]) => source,
+            Some(list) => {
                 let kind = self.functions[called.0].locals[place];
                 let each = read_as(&self.functions[called.0].body, Local(place)).or(is_join.then_some(Type::Text));
                 let (Some(each), parts) = (each, vec![list.clone()]) else {

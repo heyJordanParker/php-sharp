@@ -121,7 +121,7 @@ fn surely_writes(statements: &[Statement], list: Local) -> bool {
 }
 
 /// Gives the cut that a turn starts with the part of the turn before, unless the turn hands its part on.
-fn cut_again(body: &mut [Statement]) {
+pub(super) fn cut_again(body: &mut [Statement]) {
     let Some((Statement::Set(part, value), turn)) = body.split_first_mut() else {
         return;
     };
