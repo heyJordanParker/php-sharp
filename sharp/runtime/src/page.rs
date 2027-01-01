@@ -496,6 +496,11 @@ pub extern "C" fn sharp_page_share(held: ManuallyDrop<Reference>) -> bool {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_go(_: ManuallyDrop<Text>, _: bool) -> bool {
+    true
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_refuse(_: ManuallyDrop<Text>) -> bool {
     true
 }

@@ -56,6 +56,7 @@
 - A PHP# developer can have a page run in the browser, compiled to WebAssembly beside its server.
 - A PHP# developer can have the server send a page with the data it shows.
 - A PHP# developer can give a page's form to a function that takes what its fields hold.
+- A PHP# developer can open another page of the app from a page's code.
 - A PHP# developer can keep an object for as long as a browser tab is open.
 - A PHP# developer can have a use of an npm package checked against the package's types.
 - A PHP# developer can have a project checked and compiled again after each save.

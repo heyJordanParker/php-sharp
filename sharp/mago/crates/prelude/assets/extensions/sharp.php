@@ -1295,6 +1295,11 @@ function pageChanges(): int {}
 function pageRefuse(string $problems): void {}
 
 /**
+ * Opens the page at the address in this tab, in the place of this one in the history where `$replace` says so.
+ */
+function pageGo(string $url, bool $replace): void {}
+
+/**
  * The object at the place among those every page of the tab shares, or null past the last one.
  */
 function pageShared(int $at): mixed {}

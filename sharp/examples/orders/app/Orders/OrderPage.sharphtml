@@ -1,12 +1,16 @@
 @rendermode InteractiveWebAssembly
 @import App.Layouts.Layout;
+@import App.Components.Ui.Button;
+@import Sharp.Web.NavigationManager;
 @inject OrderDesk desk
+@inject NavigationManager navigation
 
 <Layout title="Order">
   @await (const order = this.desk.find(this.id)) {
     @if (order is Order found) {
       <h1 class="text-xl">@found.customer</h1>
       <p id="state">@found.price, @(found.paid ? "paid" : "not paid yet")</p>
+      <Button variant="destructive" onClick=@this.cancel>Cancel the order</Button>
     } else {
       <p>You have no order with this number.</p>
     }
@@ -19,4 +23,10 @@
 
 @code {
     [Parameter] public int id { get; init; }
+
+    private async void cancel()
+    {
+        await this.desk.cancel(this.id);
+        this.navigation.navigateTo("/", replace: true);
+    }
 }

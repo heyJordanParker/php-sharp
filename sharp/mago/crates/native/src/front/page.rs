@@ -45,6 +45,7 @@ impl Front<'_, '_> {
             b"pageShared" => Some(("sharp_page_shared", Type::Mixed, &[INT])),
             b"pageShare" => Some(("sharp_page_share", Type::Bool, &[Type::Object])),
             b"pageAnswered" => Some(("sharp_page_served", Type::Bool, &[TEXT, TEXT])),
+            b"pageGo" => Some(("sharp_page_go", Type::Bool, &[TEXT, Type::Bool])),
             b"pageRefuse" => Some(("sharp_page_refuse", Type::Bool, &[TEXT])),
             b"pageChanges" => Some(("sharp_page_changes", INT, &[])),
             b"pageFetch" => Some(("sharp_page_fetch", INT, &[TEXT, TEXT])),

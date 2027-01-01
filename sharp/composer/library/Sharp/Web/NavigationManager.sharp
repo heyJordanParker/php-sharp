@@ -1,0 +1,17 @@
+namespace Sharp.Web;
+
+import Sharp.Internal;
+
+extern Internal.pageGo uses none;
+
+// Opens another page of the app from code, as a link does. A page that runs in the browser injects it.
+public final class NavigationManager
+{
+    public NavigationManager() {}
+
+    // With `replace`, the page that shows now leaves the browser's history, so going back skips it.
+    public void navigateTo(string url, bool replace = false)
+    {
+        Internal.pageGo(url, replace);
+    }
+}

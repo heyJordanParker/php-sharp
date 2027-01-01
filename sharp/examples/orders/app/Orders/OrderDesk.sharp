@@ -55,4 +55,12 @@ public class OrderDesk : Remote
             [await this.staff.name(), id],
         );
     }
+
+    internal async void cancel(int id)
+    {
+        await this.database.execute(
+            "DELETE FROM orders WHERE staff = ? AND id = ?",
+            [await this.staff.name(), id],
+        );
+    }
 }

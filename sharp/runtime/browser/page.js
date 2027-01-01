@@ -315,6 +315,7 @@ export async function start(source, root = document, more = {}) {
       return held.length
     },
     // The browser says at a field what is wrong with it, and lets the form be sent again once it changed.
+    go(at, length, replace) { more.go?.(decode(at, length), !!replace) },
     refuse(at, length) {
       const form = now.node
       for (const [name, problem] of Object.entries(JSON.parse(decode(at, length)))) {
@@ -534,8 +535,8 @@ export async function open(more) {
     await (await app)?.join(next.getElementById('sharp-page'))
     if (mine !== turn) return
     if (push) {
-      history.replaceState({ top: scrollY }, '')
-      history.pushState({ top: 0 }, '', answer.url + url.hash)
+      if (push !== 'replace') history.replaceState({ top: scrollY }, '')
+      history[push === 'replace' ? 'replaceState' : 'pushState']({ top: 0 }, '', answer.url + url.hash)
     }
     show(next)
     if (page()) await (app ? app.then(({ begin }) => begin()) : started())
@@ -543,6 +544,14 @@ export async function open(more) {
     if (target) target.scrollIntoView()
     else scrollTo(0, top)
     dispatchEvent(new Event('sharp:navigated'))
+  }
+  more = {
+    ...more,
+    go(to, replace) {
+      const url = new URL(to, location)
+      if (url.origin === location.origin) visit(url, replace ? 'replace' : true, 0)
+      else location[replace ? 'replace' : 'assign'](url)
+    },
   }
   // The link an event is on, when a click of it would open a page of this app here.
   const link = (event) => {

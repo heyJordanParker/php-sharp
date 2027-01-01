@@ -1003,6 +1003,14 @@ unsafe extern "C" {
 #[link(wasm_import_module = "sharp")]
 unsafe extern "C" {
     fn refuse(problems: *const u8, length: usize);
+    fn go(url: *const u8, length: usize, replace: bool);
+}
+
+/// Opens another page, once the event that runs now ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_go(url: ManuallyDrop<Text>, replace: bool) {
+    // SAFETY: the browser reads the text before the call returns.
+    unsafe { go(url.as_ptr(), url.len(), replace) };
 }
 
 /// Says at the fields of the form that was sent what is wrong with each.

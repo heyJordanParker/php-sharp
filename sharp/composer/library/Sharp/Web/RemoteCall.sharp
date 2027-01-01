@@ -43,6 +43,8 @@ public static class RemoteCall
         return answer;
     }
 
-    public static T read<T>(string answer) =>
-        Json.parse<T>(answer).ok() ?? throw new IOException("The server answers as another build. Load the page again.");
+    public static T read<T>(string answer) => match (Json.parse<T>(answer)) {
+        Result.Ok(T value) => value,
+        Result.Err => throw new IOException("The server answers as another build. Load the page again."),
+    };
 }
