@@ -355,6 +355,49 @@ pub fn htmlspecialchars<'text>(
     Cow::Owned(escape(text, false, flags, charset, double_encode))
 }
 
+/// [`htmlspecialchars`] of text in UTF-8 with its default flags, or none where nothing in the text is replaced.
+#[must_use]
+pub fn escaped(text: &[u8]) -> Option<Vec<u8>> {
+    let all_plain = |chunk: &[u8]| chunk.iter().fold(true, |all, &byte| all & plain(byte));
+    let same = text.chunks(16).take_while(|chunk| all_plain(chunk)).count() * 16;
+    if same >= text.len() {
+        return None;
+    }
+    let mut escaped = Vec::with_capacity(text.len() + text.len() / 8 + 16);
+    let (mut from, mut at) = (0, same);
+    while let Some(&byte) = text.get(at) {
+        let name: &[u8] = match byte {
+            b'&' => b"&amp;",
+            b'<' => b"&lt;",
+            b'>' => b"&gt;",
+            b'"' => b"&quot;",
+            b'\'' => b"&#039;",
+            0x80.. => {
+                let (code, after) = utf8_char(text, at);
+                if code.is_some() {
+                    at = after;
+                    continue;
+                }
+                escaped.extend_from_slice(&text[from..at]);
+                escaped.extend_from_slice("\u{FFFD}".as_bytes());
+                (from, at) = (after, after);
+                continue;
+            }
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        escaped.extend_from_slice(&text[from..at]);
+        escaped.extend_from_slice(name);
+        at += 1;
+        from = at;
+    }
+    escaped.extend_from_slice(&text[from..]);
+
+    Some(escaped)
+}
+
 /// PHP's `htmlentities`.
 #[must_use]
 pub fn htmlentities<'text>(

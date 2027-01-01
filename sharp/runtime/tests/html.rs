@@ -2,6 +2,7 @@ use sharp_runtime::html::ENT_HTML5;
 use sharp_runtime::html::ENT_NOQUOTES;
 use sharp_runtime::html::ENT_QUOTES;
 use sharp_runtime::html::ENT_SUBSTITUTE;
+use sharp_runtime::html::escaped;
 use sharp_runtime::html::html_entity_decode;
 use sharp_runtime::html::htmlentities;
 use sharp_runtime::html::htmlspecialchars;
@@ -24,6 +25,33 @@ fn text_is_escaped_for_html_and_read_back() {
         "\u{E9} \u{2242}\u{338}".as_bytes()
     );
     assert_eq!(html_entity_decode(b"&eacute;", flags, Some(b"ISO-8859-1"), &mut warn).as_ref(), b"\xE9");
+}
+
+#[test]
+fn text_is_escaped_in_one_pass_as_with_the_default_flags() {
+    let parts: [&[u8]; 10] = [
+        b"",
+        b"a plain run of text",
+        b"&",
+        b"<",
+        b">",
+        b"\"",
+        b"'",
+        "\u{E9}\u{1F600}".as_bytes(),
+        b"\xFF",
+        b"\xF0\x9F",
+    ];
+    let mut warn = |_: &str| {};
+    for first in parts {
+        for second in parts {
+            for third in parts {
+                let text = [first, second, third, second].concat();
+                let expected = htmlspecialchars(&text, ENT_QUOTES | ENT_SUBSTITUTE, None, true, &mut warn);
+                assert_eq!(escaped(&text).as_deref().unwrap_or(&text), expected.as_ref(), "{text:?}");
+            }
+        }
+    }
+    assert_eq!(escaped(b"nothing in this text stands for anything else"), None);
 }
 
 #[test]

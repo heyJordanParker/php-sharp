@@ -8,7 +8,14 @@ public final class Markup
 
     public void text(string|int|float|Html value)
     {
-        this.page += value is Html html ? html.markup : Html.escape(value is string text ? text : `${value}`);
+        if (value is string text) {
+            this.page += Html.escape(text);
+        } else if (value is Html html) {
+            this.page += html.markup;
+        } else {
+            // A number has no character that HTML reads.
+            this.page += `${value}`;
+        }
     }
 
     public void attribute(Html name, string|int|float value)
