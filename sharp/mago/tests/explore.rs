@@ -528,3 +528,37 @@ fn trace_names_a_helper_the_whole_project_calls_and_prints_it_when_asked() {
     assert!(!price.contains("=== app/Cents.sharp"), "{price}");
     assert!(cents.contains("5\t    public static int of(int euros) => euros * 100;\n"), "{cents}");
 }
+
+#[test]
+fn trace_runs_the_class_a_symbol_names_where_several_could() {
+    let project = shop();
+    write(project.path(), "app/Module.sharp", "namespace App;\n\nmodule\n{\n}\n");
+    write(
+        project.path(),
+        "app/Shop/FreePayments.sharp",
+        "namespace App.Shop;\n\npublic class FreePayments : Payments\n{\n    public void charge(int amount) {}\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Till.sharp",
+        "namespace App.Shop;\n\npublic abstract class Till\n{\n    public void ring() => this.open();\n\n    protected abstract void open();\n}\n",
+    );
+    for (name, line) in [("FrontTill", "1"), ("BackTill", "2")] {
+        write(
+            project.path(),
+            &format!("app/Shop/{name}.sharp"),
+            &format!(
+                "namespace App.Shop;\n\npublic class {name} : Till\n{{\n    private int number = {line};\n\n    protected override void open() {{}}\n}}\n"
+            ),
+        );
+    }
+
+    let every = stdout(&sharp(project.path(), &["trace", "Checkout.pay"]));
+    let one = stdout(&sharp(project.path(), &["trace", "Checkout.pay", "FreePayments.charge"]));
+    let inherited = stdout(&sharp(project.path(), &["trace", "FrontTill.ring"]));
+
+    assert!(every.contains("=== app/Shop/StripePayments.sharp ===") && every.contains("FreePayments.sharp"), "{every}");
+    assert!(one.contains("=== app/Shop/FreePayments.sharp ===") && !one.contains("StripePayments.sharp"), "{one}");
+    assert!(inherited.starts_with("# App.Shop.Till.ring\n"), "{inherited}");
+    assert!(inherited.contains("=== app/Shop/FrontTill.sharp ===") && !inherited.contains("BackTill"), "{inherited}");
+}
