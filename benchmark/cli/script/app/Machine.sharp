@@ -1,0 +1,58 @@
+namespace App;
+
+internal class Machine
+{
+    private Map<string, int> values = [:];
+
+    internal List<string> written {
+        get;
+        private set;
+    } = [];
+
+    internal void run(List<Statement> statements)
+    {
+        for (const statement of statements) {
+            match (statement) {
+                Statement.Assign(string name, Expression value) => {
+                    this.values[name] = this.value(value);
+                },
+                Statement.Print(Expression value) => {
+                    this.written.add(`${this.value(value)}`);
+                },
+                Statement.If(Expression condition, List<Statement> then, List<Statement> otherwise) => {
+                    this.run(this.value(condition) != 0 ? then : otherwise);
+                },
+                Statement.While(Expression condition, List<Statement> body) => {
+                    while (this.value(condition) != 0) {
+                        this.run(body);
+                    }
+                },
+            }
+        }
+    }
+
+    private int value(Expression expression) => match (expression) {
+            Expression.Number(int value) => value,
+            Expression.Name(string name) => this.values.get(name) ?? throw new ArgumentException(
+                `\`${name}\` has no value`,
+            ),
+            Expression.Binary(Sign sign, Expression left, Expression right) => this.combined(
+                sign,
+                this.value(left),
+                this.value(right),
+            ),
+        };
+
+    private int combined(Sign sign, int left, int right) => match (sign) {
+            Sign.Plus => left + right,
+            Sign.Minus => left - right,
+            Sign.Times => left * right,
+            Sign.Over => left.floorDiv(right),
+            Sign.Rest => left % right,
+            Sign.Less => left < right ? 1 : 0,
+            Sign.Same => left == right ? 1 : 0,
+            Sign.Is or Sign.Open or Sign.Close or Sign.Begin or Sign.Finish or Sign.Stop => throw new ArgumentException(
+                `\`${sign.value}\` joins no values`,
+            ),
+        };
+}

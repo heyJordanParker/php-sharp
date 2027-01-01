@@ -28,6 +28,49 @@ use crate::mir::Type;
 
 const MAPPING: &str = "entityMapping";
 const ROW: &str = "entityRow";
+const ROW_AT: &str = "entityRowAt";
+
+/// Where a row function reads the value of a column: a list of the row's values, or a row of the driver's answer.
+#[derive(Clone, Copy)]
+enum From {
+    Values(mir::Local),
+    Answer(mir::Local, mir::Local),
+}
+
+impl From {
+    /// The column as the `int` or `string` that `kind` names: an answer whose column is of that type gives it straight,
+    /// and every other column is read and checked as `general` does.
+    fn straight(self, place: usize, kind: &Concrete, general: mir::Expression) -> mir::Expression {
+        let Self::Answer(answer, row) = self else {
+            return general;
+        };
+        let (is, read, gives) = match kind {
+            Concrete::Value(Type::Int) => ("sharp_database_is_int", "sharp_database_int", Type::Int),
+            Concrete::Value(Type::Text) => ("sharp_database_is_text", "sharp_database_text", Type::Text),
+            _ => return general,
+        };
+        let place = mir::Expression::Int(i64::try_from(place).unwrap_or(i64::MAX));
+        let values = vec![mir::Expression::Local(answer), mir::Expression::Local(row), place];
+        let holds = mir::Expression::Runtime(is, Type::Bool, values.clone());
+        let read = mir::Expression::Runtime(read, gives, values);
+
+        mir::Expression::Conditional(Box::new(holds), Box::new(read), Box::new(general))
+    }
+
+    fn column(self, place: usize) -> mir::Expression {
+        let place = mir::Expression::Int(i64::try_from(place).unwrap_or(i64::MAX));
+        match self {
+            Self::Values(values) => {
+                mir::Expression::Index(Box::new(mir::Expression::Local(values)), Box::new(place), Type::Mixed)
+            }
+            Self::Answer(answer, row) => {
+                let values = vec![mir::Expression::Local(answer), mir::Expression::Local(row), place];
+
+                mir::Expression::Runtime("sharp_database_column", Type::Mixed, values)
+            }
+        }
+    }
+}
 
 impl<'program> Front<'program, '_> {
     /// What `Internal.entityMapping` gives for the class PHP names `class`.
@@ -56,10 +99,37 @@ impl<'program> Front<'program, '_> {
         let values = self.expression_as(body, values, Some(Type::List(Element::Mixed)))?;
         let function = match body.tables.reflection(ROW) {
             Some(function) => function,
-            None => self.row_function(body.tables),
+            None => {
+                let [class, values, object, cell] = [0, 1, 2, 3].map(mir::Local);
+                let locals = vec![Type::Text, Type::List(Element::Mixed), Type::Object, Type::Mixed];
+
+                self.row_function(body.tables, ROW, locals, class, From::Values(values), [object, cell])
+            }
         };
 
         Ok(mir::Expression::Call(function, vec![class, values]))
+    }
+
+    /// What `Internal.entityRowAt` gives for the class PHP names `class` and a row of the driver's answer.
+    pub(super) fn entity_row_at(
+        &self,
+        body: &mut Body<'_>,
+        [class, answer, row]: [&Expression<'program>; 3],
+    ) -> Result<mir::Expression, Unsupported> {
+        let class = self.expression(body, class)?;
+        let answer = self.expression_as(body, answer, Some(Type::Text))?;
+        let row = self.expression_as(body, row, Some(Type::Int))?;
+        let function = match body.tables.reflection(ROW_AT) {
+            Some(function) => function,
+            None => {
+                let [class, answer, row, object, cell] = [0, 1, 2, 3, 4].map(mir::Local);
+                let locals = vec![Type::Text, Type::Text, Type::Int, Type::Object, Type::Mixed];
+
+                self.row_function(body.tables, ROW_AT, locals, class, From::Answer(answer, row), [object, cell])
+            }
+        };
+
+        Ok(mir::Expression::Call(function, vec![class, answer, row]))
     }
 
     /// Each entity class the program holds, with its name and what the build knows of it.
@@ -113,8 +183,17 @@ impl<'program> Front<'program, '_> {
         }
     }
 
-    fn row_function(&self, tables: &Tables) -> mir::FunctionId {
-        let [class, values] = [0, 1].map(mir::Local);
+    /// The function `name`, whose `locals` are its parameters, the object it makes and the column it holds, which gives
+    /// an object of the class that `class` names from the columns `from` reads.
+    fn row_function(
+        &self,
+        tables: &Tables,
+        name: &'static str,
+        locals: Vec<Type>,
+        class: mir::Local,
+        from: From,
+        [object, cell]: [mir::Local; 2],
+    ) -> mir::FunctionId {
         let unread = || thrown("A row of this class is not compiled yet.", Type::Mixed);
         let mut arms = Vec::new();
         for (instance, text, found) in self.entities(tables) {
@@ -126,14 +205,15 @@ impl<'program> Front<'program, '_> {
 
                     Some(mir::Expression::Throw(Box::new(error), Type::Mixed))
                 }
-                Row::Object { arguments, writes } => self.row_object(tables, &instance, &arguments, &writes, values),
+                Row::Object { arguments, writes } => {
+                    self.row_object(tables, &instance, &arguments, &writes, from, [object, cell])
+                }
             };
             arms.push((text, made.unwrap_or_else(unread)));
         }
         let found = by_text(arms, class, &unread());
-        let locals = vec![Type::Text, Type::List(Element::Mixed), Type::Object];
 
-        tables.reflecting(ROW, 2, locals, Type::Mixed, found)
+        tables.reflecting(name, locals.len() - 2, locals, Type::Mixed, found)
     }
 
     /// The object of `instance` made from the row in `values`, or none where it is not compiled.
@@ -143,14 +223,16 @@ impl<'program> Front<'program, '_> {
         instance: &Instance,
         arguments: &[(Option<Vec<u8>>, usize)],
         writes: &[Write],
-        values: mir::Local,
+        from: From,
+        [object, cell]: [mir::Local; 2],
     ) -> Option<mir::Expression> {
-        let object = mir::Local(2);
         let declared = tables.templates.get(&instance.class)?;
-        let value = |place: usize| {
-            let place = mir::Expression::Int(i64::try_from(place).unwrap_or(i64::MAX));
+        // Each column is read once, into `cell`, since the answer makes its value anew at each read.
+        let value = mir::Expression::Local(cell);
+        let held = |place: usize, then: mir::Expression| {
+            let read = mir::Expression::Assign(cell, Box::new(from.column(place)));
 
-            mir::Expression::Index(Box::new(mir::Expression::Local(values)), Box::new(place), Type::Mixed)
+            mir::Expression::Then(Box::new(read), Box::new(then))
         };
         let checked = |holds: mir::Expression, read: mir::Expression, gives: Type, name: &[u8]| {
             let message = [b"A row's value is not of the type of `".as_slice(), name, b"`."].concat();
@@ -172,9 +254,10 @@ impl<'program> Front<'program, '_> {
             let kind = parameter.written.with(&[])?;
             passed.push(match place {
                 Some(place) => {
-                    let (holds, read) = self.assigned(tables, &kind, &value(place))?;
+                    let (holds, read) = self.assigned(tables, &kind, &value)?;
+                    let general = held(place, checked(holds, read, kind.kind(), &parameter.name));
 
-                    checked(holds, read, kind.kind(), &parameter.name)
+                    from.straight(place, &kind, general)
                 }
                 None => self.defaulted(tables, parameter.default.as_ref()?, &kind)?,
             });
@@ -190,8 +273,9 @@ impl<'program> Front<'program, '_> {
         for write in writes {
             let (declaring, member) = members.iter().find(|(_, member)| member.name == write.name)?;
             let kind = member.written.as_ref()?.with(&bound)?;
-            let (holds, read) = self.assigned(tables, &kind, &value(write.place))?;
-            let read = checked(holds, read, kind.kind(), &write.name);
+            let (holds, read) = self.assigned(tables, &kind, &value)?;
+            let general = held(write.place, checked(holds, read, kind.kind(), &write.name));
+            let read = from.straight(write.place, &kind, general);
             let receiver = mir::Expression::Local(object);
             // The entity's own `set` runs, and another class's property is filled past its own.
             let set = if write.own { self.accessor(tables, instance, &setter(&write.name)) } else { None };

@@ -5,6 +5,7 @@
 
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
+use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
@@ -25,6 +26,20 @@ use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Taken;
 use crate::mir::Type;
+
+/// Writes the call that tells the runtime what declares the program's names, which it runs at the first look for one.
+pub(super) fn names<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    builder: &Builder<'context>,
+    declare: FunctionValue<'context>,
+) -> Result<(), Failure> {
+    let takes = context.void_type().fn_type(&[context.ptr_type(AddressSpace::default()).into()], false);
+    let names = module.add_function("sharp_names", takes, None);
+    builder.build_call(names, &[declare.as_global_value().as_pointer_value().into()], "")?;
+
+    Ok(())
+}
 
 /// The method the front names a class's maker, which a `new` of its name runs.
 pub(super) const MAKES: &[u8] = b"new object";
@@ -77,6 +92,8 @@ pub(super) struct Wrapper {
     pub place: usize,
     /// Whether it takes its object first.
     pub instance: bool,
+    /// Whether it makes an object, which has no object to take first.
+    pub makes: bool,
     /// One for each count of arguments a call may give, the fewest first. The last takes them all.
     pub functions: Vec<Function>,
     /// What `sharp_arguments` reads a call's arguments by, for a method whose parameters are known.
@@ -121,15 +138,20 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         // The object a method is called on comes before its parameters.
         let first = taken.len().saturating_sub(parameters.len());
         let checked = |index: usize| parameters.get(index.checked_sub(first)?)?.object.as_ref();
+        let converted = |index: usize| parameters.get(index.checked_sub(first)?)?.convert;
         let accepted = taken.iter().enumerate().all(|(index, kind)| {
-            casts(*kind) || (*kind == Type::Object && (index == 0 || thrown || checked(index).is_some()))
+            casts(*kind)
+                || kind.is_maybe()
+                || converted(index).is_some()
+                || (*kind == Type::Object && (index == 0 || thrown || checked(index).is_some()))
         });
         if !accepted {
             return None;
         }
         let required = parameters.iter().rposition(|held| held.default.is_none()).map_or(0, |last| last + 1);
         let least = if signature.is_some() { first + required } else { taken.len() };
-        let id = if makes { Some(ClassId(program.classes.iter().position(|held| held.name == class)?)) } else { None };
+        let id =
+            if makes { Some(ClassId(program.classes.iter().position(|held| held.spelled() == class)?)) } else { None };
         // A function that asks for its arguments, or the constructor `new` runs that does, is told the count given.
         let asks = |held: &Function| {
             let take = |statement: &Statement| {
@@ -158,8 +180,21 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
                 let value = if let Some(check) = checked(index) {
                     let (classes, name, told) = (check.classes.clone(), check.name.clone(), check.told.clone());
                     Expression::Instance(Box::new(held), classes, name, told)
+                } else if let Some(convert) = converted(index) {
+                    Expression::Call(convert, vec![held])
                 } else if matches!(kind, Type::Mixed | Type::Object) {
                     held
+                } else if kind.is_maybe() {
+                    // A `T?` is there with what the value casts to, or null.
+                    let there = match kind {
+                        Type::MaybeInt => Type::Int,
+                        Type::MaybeFloat => Type::Float,
+                        _ => Type::Bool,
+                    };
+                    let there = Expression::Some(Box::new(Expression::Cast(there, Box::new(held.clone()))));
+                    let null = Box::new(Expression::Null(*kind));
+
+                    Expression::Conditional(Box::new(Expression::IsNull(Box::new(held))), null, Box::new(there))
                 } else {
                     Expression::Cast(*kind, Box::new(held))
                 };
@@ -205,8 +240,9 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             }
             let ending = if count == taken.len() { String::new() } else { format!("#{count}") };
 
-            let locals =
-                (0..count).map(|index| if checked(index).is_some() { Type::Mixed } else { given(taken[index]) });
+            // What a check or a conversion reads is taken as a value of any type.
+            let read = |index| checked(index).is_some() || converted(index).is_some();
+            let locals = (0..count).map(|index| if read(index) { Type::Mixed } else { given(taken[index]) });
             let locals = locals.chain(gapped(count).then_some(Type::Int));
 
             Function {
@@ -240,6 +276,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             method: method.to_vec(),
             place,
             instance: signature.is_some() && !makes && first == 1,
+            makes,
             functions: (least..=taken.len()).map(written).collect(),
             signature,
         })
@@ -302,10 +339,36 @@ fn reader(held: &Class, at: usize, value: Expression) -> Function {
 /// What writes a property of a class, the value given as one of any type, for the property at the place.
 pub(super) fn writer(program: &Program, class: usize, at: usize) -> Option<Function> {
     let held = program.classes.get(class)?;
+    if let Some(set) = held.properties.get(at).and_then(|property| property.set) {
+        let call = Expression::Call(set, vec![Expression::Local(Local(0)), Expression::Local(Local(1))]);
+
+        return Some(Function {
+            yields: None,
+            name: [b"write.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
+            parameters: 2,
+            locals: vec![Type::Object, Type::Mixed],
+            returns: Some(Type::Mixed),
+            asynchronous: false,
+            body: vec![Statement::Return(Some(call))],
+        });
+    }
     // A property no field holds, as an enum case's, is never written.
     let set = held.fields.get(at).map(|kind| {
         let value = Box::new(Expression::Local(Local(1)));
-        let value = if *kind == Type::Mixed { value } else { Box::new(Expression::Cast(*kind, value)) };
+        let nullable = held.properties.get(at).is_some_and(|property| property.nullable);
+        let value = if *kind == Type::Mixed {
+            value
+        } else if nullable && matches!(kind, Type::Text | Type::Object) {
+            // A written null stays null, which a cast would make the empty string.
+            let none = Box::new(Expression::IsNull(value.clone()));
+            Box::new(Expression::Conditional(
+                none,
+                Box::new(Expression::Null(*kind)),
+                Box::new(Expression::Cast(*kind, value)),
+            ))
+        } else {
+            Box::new(Expression::Cast(*kind, value))
+        };
         let object = Box::new(Expression::Local(Local(0)));
 
         Statement::Evaluate(Expression::SetField(object, ClassId(class), at, value))
@@ -343,6 +406,7 @@ pub(super) fn called<'context>(
     wrappers: &[FunctionValue<'context>],
     signature: Option<(PointerValue<'context>, usize)>,
     taken: &[Type],
+    makes: bool,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
@@ -410,6 +474,12 @@ pub(super) fn called<'context>(
         let word = builder.build_extract_value(value, 0, "")?.into_int_value();
         let tag = builder.build_extract_value(value, 1, "")?.into_int_value();
         let is = builder.build_int_compare(IntPredicate::EQ, tag, integer.const_int(OBJECT_TAG, false), "")?;
+        if makes {
+            // A constructor has no object to take first: its first parameter holds an object, or null where it has none.
+            let held = builder.build_select(is, word, integer.const_zero(), "")?.into_int_value();
+            values.push(builder.build_int_to_ptr(held, pointer, "")?.into());
+            continue;
+        }
         let object = context.append_basic_block(function, "object");
         let other = context.append_basic_block(function, "other");
         builder.build_conditional_branch(is, object, other)?;

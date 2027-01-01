@@ -1,0 +1,73 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<Pupil> pupils(int count)
+    {
+        const names = ["Ada", "Grace", "Linus", "Margaret", "Ken", "Barbara", "Alan"];
+        List<Pupil> pupils = [];
+        for (let number = 0; number < count; number++) {
+            pupils.add(new Pupil(number, `${names[number * 31 % 7]} ${number}`, number * 17 % 6 + 1));
+        }
+
+        return pupils;
+    }
+
+    private List<Grade> grades(int pupils)
+    {
+        const subjects = ["maths", "history", "music", "physics", "art"];
+        List<Grade> grades = [];
+        let seed = 77;
+        for (let pupil = 0; pupil < pupils; pupil++) {
+            for (const subject of subjects) {
+                for (let exam = 0; exam < 4; exam++) {
+                    seed = seed * 16807 % 2147483647;
+                    grades.add(new Grade(pupil, subject, seed % 101));
+                }
+            }
+        }
+
+        return grades;
+    }
+
+    private float average(List<Grade> grades) =>
+        grades.isEmpty() ? 0.0 : (float) grades.sumOf((Grade grade) => grade.points) / grades.count();
+
+    public void main()
+    {
+        const pupils = this.pupils(4000);
+        const grades = this.grades(4000);
+        const byNumber = pupils.associateBy((Pupil pupil) => pupil.number);
+        const byPupil = grades.groupBy((Grade grade) => grade.pupil);
+        for (const [subject, given] of grades.groupBy((Grade grade) => grade.subject)) {
+            const [passed, failed] = given.partition((Grade grade) => grade.points >= 50);
+            const best = given.maxBy((Grade grade) => grade.points);
+            const name = byNumber.get(best.pupil)?.name ?? "nobody";
+            this.console.writeLine(
+                `${subject}: ${this.average(given).format(
+                    2,
+                )}, ${passed.count()} passed, ${failed.count()} failed, ${name} ${best.points}`,
+            );
+        }
+        const averages = byPupil.map((List<Grade> given) => this.average(given));
+        const ranked = pupils.zip(averages).sortedByDescending(([Pupil, float] pair) => pair[1]);
+        for (const [pupil, average] of ranked.slice(0, 5)) {
+            this.console.writeLine(`${pupil.name} (${pupil.year}) ${average.format(3)}`);
+        }
+        for (const [year, held] of pupils.groupBy((Pupil pupil) => pupil.year)) {
+            const points = held.flatMap((Pupil pupil) => byPupil.get(pupil.number) ?? []);
+            this.console.writeLine(`year ${year}: ${held.count()} pupils, ${this.average(points).format(4)}`);
+        }
+        const steady =
+            pupils.filter((Pupil pupil) => (byPupil.get(pupil.number) ?? []).all((Grade grade) => grade.points >= 5));
+        this.console.writeLine(
+            `${steady.count()} never below 5, first ${steady.map((Pupil pupil) => pupil.name).slice(0, 3).join(", ")}`,
+        );
+    }
+}

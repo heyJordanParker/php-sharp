@@ -1,0 +1,35 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Point> points = [];
+        let seed = 3;
+        for (let index = 0; index < 40000; index++) {
+            seed = seed * 16807 % 2147483647;
+            const x = (seed % 1000) / 10.0;
+            seed = seed * 16807 % 2147483647;
+            const y = (seed % 1000) / 10.0;
+            points.add(new Point(x + seed % 7 * 100, y + seed % 5 * 100));
+        }
+        const clusters = new Clusters(points, 12);
+        let steps = 1;
+        while (clusters.step() && steps < 60) {
+            steps++;
+        }
+        this.console.writeLine(`${steps}`);
+        for (const center of clusters.centers) {
+            this.console.writeLine(`${(center.x * 100).round()} ${(center.y * 100).round()}`);
+        }
+
+        return ExitCode.success;
+    }
+}

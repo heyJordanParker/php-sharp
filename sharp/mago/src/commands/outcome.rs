@@ -15,6 +15,7 @@ use mago_database::file::FileType;
 use mago_database::loader::Admits;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::OrchestratorError;
+use mago_server::Server;
 
 use crate::error::Error;
 
@@ -35,6 +36,17 @@ pub(crate) struct Carries {
     pub(crate) files: Option<Arc<[Arc<File>]>>,
     /// Each test with the hash of what it can reach, for a `sharp test`.
     pub(crate) tests: Option<Vec<TestHash>>,
+    /// The analysis the run left, for the compile that follows it to start from instead of restoring it again.
+    pub(crate) server: Option<KeptServer>,
+}
+
+/// The analysis server of a run, which the command that follows takes over.
+pub(crate) struct KeptServer(pub(crate) Server);
+
+impl std::fmt::Debug for KeptServer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("KeptServer")
+    }
 }
 
 /// The database of the `files` an analysis read that `orchestrator`'s own walk of `workspace` lists.

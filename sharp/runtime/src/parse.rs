@@ -16,6 +16,7 @@ use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
 use crate::value::give_up;
+use crate::value::no_object_key;
 
 /// The bytes of a `string` a problem quotes.
 const QUOTED: usize = 40;
@@ -159,6 +160,7 @@ impl Reader {
                             self.refuse(&Mixed::Int(*word), b"s", &at);
                             None
                         }
+                        Key::Object(_) => no_object_key(),
                     };
                     let Some(name) = name else { continue };
                     let at = format!("{path}[\"{}\"]", String::from_utf8_lossy(&name));
@@ -270,6 +272,7 @@ fn word(key: &Key) -> i64 {
     match key {
         Key::Word(word) => *word,
         Key::Text(_) => -1,
+        Key::Object(_) => no_object_key(),
     }
 }
 
@@ -277,6 +280,7 @@ fn of_key(key: &Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(*word),
         Key::Text(text) => Mixed::String(text.clone()),
+        Key::Object(_) => no_object_key(),
     }
 }
 
@@ -349,7 +353,7 @@ pub struct Given {
 }
 
 impl Given {
-    fn of(value: Mixed) -> Self {
+    pub(crate) fn of(value: Mixed) -> Self {
         let [word, tag] = value.into_slot();
         Self { word, tag }
     }
@@ -402,6 +406,16 @@ fn field(value: *const Slot, name: &[u8]) -> Option<Mixed> {
             let found = table.iter().find(|(key, _)| **key == wanted);
 
             found.map(|(_, slot)| Mixed::of_slot(&[slot[0], slot[1]]))
+        }
+        // An object's public properties, as a `Map`'s keys.
+        Mixed::Object(object) => {
+            let shape = crate::names::shape(&object)?;
+            let public = shape.properties.into_iter().filter(|property| property.name == name);
+
+            public
+                .filter(|property| crate::names::reaches(property.visibility, &property.declared_by, b""))
+                .map(|property| property.value)
+                .next()
         }
         _ => None,
     }
@@ -530,6 +544,7 @@ pub unsafe extern "C" fn sharp_parse_keys(value: *const Slot) -> List<Reference>
         .map(|(key, _)| match key {
             Key::Text(text) => text,
             Key::Word(word) => Text::new(word.to_string().into_bytes()),
+            Key::Object(_) => no_object_key(),
         })
         .collect();
     // SAFETY: a `List` is one pointer, whatever it holds.
@@ -553,7 +568,7 @@ pub unsafe extern "C" fn sharp_parse_problem(value: *const Slot, expected: Manua
 }
 
 /// Adds each problem of `found` whose path `at` gives one, at that path.
-fn add(problems: &mut Keyed, found: &Keyed, at: impl Fn(&[u8]) -> Option<Vec<u8>>) {
+pub(crate) fn add(problems: &mut Keyed, found: &Keyed, at: impl Fn(&[u8]) -> Option<Vec<u8>>) {
     for (key, slot) in found.iter() {
         let Key::Text(own) = &*key else { continue };
         let Some(path) = at(own) else { continue };

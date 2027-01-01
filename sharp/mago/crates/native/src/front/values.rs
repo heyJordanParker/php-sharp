@@ -6,6 +6,7 @@ use mago_syntax::cst::Expression;
 
 use super::Body;
 use super::Concrete;
+use super::Fallback;
 use super::Front;
 use super::Instance;
 use super::Kind;
@@ -15,6 +16,7 @@ use super::Tables;
 use super::Unsupported;
 use super::Use;
 use super::Written;
+use super::any::any_shape;
 use super::members::Member;
 use super::members::classes;
 use super::members::listed;
@@ -63,7 +65,7 @@ impl<'program> Front<'program, '_> {
         }
         let function = match body.tables.reflection(if any_access { READ_ANY } else { READ }) {
             Some(function) => function,
-            None => self.access_function(body.tables, false, any_access),
+            None => self.access_function(body.tables, false, any_access, None),
         };
 
         Ok(mir::Expression::Call(function, values))
@@ -84,7 +86,7 @@ impl<'program> Front<'program, '_> {
         values.push(self.expression_as(body, value, Some(Type::Mixed))?);
         let function = match body.tables.reflection(if any_access { FILL } else { WRITE }) {
             Some(function) => function,
-            None => self.access_function(body.tables, true, any_access),
+            None => self.access_function(body.tables, true, any_access, None),
         };
 
         Ok(mir::Expression::Call(function, values))
@@ -304,11 +306,14 @@ impl<'program> Front<'program, '_> {
                     Some(_) if !value => mir::Expression::Bool(true),
                     // A pass that has not yet seen the program read initial values holds no function, and its code
                     // is compiled again.
-                    Some(initial) => initial.as_ref().and_then(boxed_default).unwrap_or_else(|| {
-                        let function = tables.initials.get(&(instance.clone(), member.name.clone()));
+                    Some(initial) => initial
+                        .as_ref()
+                        .and_then(|initial| boxed_initial(initial, member.written.as_ref()))
+                        .unwrap_or_else(|| {
+                            let function = tables.initials.get(&(instance.clone(), member.name.clone()));
 
-                        function.map_or_else(|| none(&member.name), |&id| mir::Expression::Call(id, Vec::new()))
-                    }),
+                            function.map_or_else(|| none(&member.name), |&id| mir::Expression::Call(id, Vec::new()))
+                        }),
                 };
 
                 (member.name.clone(), does)
@@ -320,7 +325,63 @@ impl<'program> Front<'program, '_> {
         tables.reflecting(if value { DEFAULT } else { HAS_DEFAULT }, 2, locals, gives, found)
     }
 
-    fn access_function(&self, tables: &Tables, writes: bool, any_access: bool) -> mir::FunctionId {
+    /// What `property.get(receiver)` or `property.set(receiver, value)`, written in the class `caller`, does.
+    pub(super) fn property_of_app(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        property: &Expression<'program>,
+        read: &[&Expression<'program>],
+    ) -> Result<mir::Expression, Unsupported> {
+        let tables = body.tables;
+        let instance = Instance { class: b"sharp\\property".to_vec(), arguments: Vec::new() };
+        let refuse = || self.refuse(expression, "This use of a `Property`");
+        let (Some(info), Some(caller)) = (self.info(tables, &instance), self.declared_here(tables)) else {
+            return refuse();
+        };
+        let found = [b"declaringClass".as_slice(), b"name"].map(|field| info.fields.get(field).copied());
+        let [Some(class), Some(name)] = found else {
+            return refuse();
+        };
+        let held = body.temporary(Type::Object);
+        let object = self.expression(body, property)?;
+        let part = |index| {
+            let held = Box::new(mir::Expression::Local(held));
+
+            mir::Expression::Field(held, info.id, index)
+        };
+        let [receiver, rest @ ..] = read else {
+            return refuse();
+        };
+        let mut values = vec![self.expression_as(body, receiver, Some(Type::Object))?, part(class.0), part(name.0)];
+        for value in rest {
+            values.push(self.expression_as(body, value, Some(Type::Mixed))?);
+        }
+        let writes = values.len() > VALUE.0;
+        let what =
+            format!("{} {}", if writes { "set property" } else { "get property" }, String::from_utf8_lossy(caller));
+        let function = match tables.reflection(&what) {
+            Some(function) => function,
+            None => {
+                let function = self.access_function(tables, writes, false, Some(caller.as_slice()));
+                tables.keep_reflection(what, function);
+
+                function
+            }
+        };
+        let used = mir::Expression::Call(function, values);
+        let used = mir::Expression::Around(vec![mir::Statement::Set(held, object)], Box::new(used), Vec::new());
+
+        Ok(self.at(expression, used))
+    }
+
+    fn access_function(
+        &self,
+        tables: &Tables,
+        writes: bool,
+        any_access: bool,
+        caller: Option<&[u8]>,
+    ) -> mir::FunctionId {
         let gives = if writes { Type::Bool } else { Type::Mixed };
         let unread = || {
             let what = if writes { "`set`" } else { "`get`" };
@@ -345,12 +406,19 @@ impl<'program> Front<'program, '_> {
                 if declaring.starts_with(b"sharp\\") {
                     return (member.name.clone(), unread());
                 }
-                let declaring = Instance { class: declaring.to_vec(), arguments: Vec::new() };
+                let carried = if member.is_static && declaring == instance.class.as_slice() {
+                    instance.arguments.clone()
+                } else {
+                    Vec::new()
+                };
+                let declaring = Instance { class: declaring.to_vec(), arguments: carried };
                 let class = class_text(tables, &declaring);
                 let found = class.and_then(|class| {
                     let reached = Reached { member, declaring, class };
                     let kind = member.written.as_ref()?.with(&arguments)?;
-                    if writes {
+                    if member.is_static {
+                        self.static_access(tables, &reached, &kind, writes, any_access, caller)
+                    } else if writes {
                         self.member_write(tables, &reached, &kind, any_access, false)
                     } else {
                         self.member_read(tables, &reached, &kind, any_access, false)
@@ -372,7 +440,95 @@ impl<'program> Front<'program, '_> {
             (true, true) => FILL,
         };
 
-        tables.reflecting(what, parameters, locals, gives, found)
+        match caller {
+            None => tables.reflecting(what, parameters, locals, gives, found),
+            Some(_) => tables.written(what, parameters, locals, gives, vec![mir::Statement::Return(Some(found))]),
+        }
+    }
+
+    /// The read or the write of a static member through its `Property`, which runs the accessors a direct use runs.
+    fn static_access(
+        &self,
+        tables: &Tables,
+        reached: &Reached,
+        kind: &Concrete,
+        writes: bool,
+        any_access: bool,
+        caller: Option<&[u8]>,
+    ) -> Option<mir::Expression> {
+        let member = reached.member;
+        let gives = if writes { Type::Bool } else { Type::Mixed };
+        let [gets, _] = member.accessors?;
+        let property = [reached.class.as_slice(), b"::$", &member.name].concat();
+        let info = self.info(tables, &reached.declaring)?;
+        let storage = info.statics.as_ref().and_then(|statics| {
+            let (index, _) = statics.fields.get(&member.name).copied()?;
+
+            Some((mir::Expression::Call(statics.function, Vec::new()), statics.class, index))
+        });
+        if !writes {
+            if !any_access {
+                match caller {
+                    Some(caller)
+                        if !reaches(&tables.templates, member.visibility, &reached.declaring.class, caller) =>
+                    {
+                        return refused_access(tables, member, &reached.declaring, &reached.class, caller, gives);
+                    }
+                    None if !matches!(member.visibility, b"Public" | b"Internal") => return None,
+                    _ => {}
+                }
+            }
+            if !is_boxed(tables, kind) {
+                return None;
+            }
+            let held = kind.kind();
+            if let Some((get, ..)) = self.accessor(tables, &reached.declaring, &member.name) {
+                if held.is_maybe() {
+                    return None;
+                }
+
+                return Some(mir::Expression::Boxed(held, Box::new(get.call(Vec::new()))));
+            }
+            let (object, class, index) = storage?;
+
+            return Some(boxed(held, mir::Expression::Field(Box::new(object), class, index)));
+        }
+        let refused = |start: &[u8], end: &[u8]| throws(Exception::Error, [start, &property, end].concat(), gives);
+        let Some(allowed) = member.writer else {
+            return Some(match (gets, storage.is_some()) {
+                (true, false) => refused(b"Property ", b" is read-only"),
+                (false, _) => refused(b"Cannot modify readonly property ", b""),
+                (true, true) => return None,
+            });
+        };
+        if !any_access {
+            match caller {
+                Some(caller) if !reaches(&tables.templates, allowed, &reached.declaring.class, caller) => {
+                    let spelled =
+                        |key: &[u8]| Some(String::from_utf8_lossy(&tables.templates.get(key)?.name).replace('.', "\\"));
+                    let start =
+                        format!("Cannot modify {}(set) property ", String::from_utf8_lossy(allowed).to_lowercase());
+                    let end = format!(" from scope {}", spelled(caller)?);
+
+                    return Some(refused(start.as_bytes(), end.as_bytes()));
+                }
+                None if !matches!(allowed, b"Public" | b"Internal") => return None,
+                _ => {}
+            }
+        }
+        let (holds, value) = self.assigned(tables, kind, &mir::Expression::Local(VALUE))?;
+        let written = match self.accessor(tables, &reached.declaring, &setter(&member.name)) {
+            Some((set, ..)) => set.call(vec![value]),
+            None => {
+                let (object, class, index) = storage?;
+
+                mir::Expression::SetField(Box::new(object), class, index, Box::new(value))
+            }
+        };
+        let written = mir::Expression::Then(Box::new(written), Box::new(mir::Expression::Bool(true)));
+        let wrong = self.wrong_value(tables, reached, kind)?;
+
+        Some(mir::Expression::Conditional(Box::new(holds), Box::new(written), Box::new(wrong)))
     }
 
     /// The read of the member, `stored` for one a `Field` reads past its visibility and its accessors.
@@ -540,6 +696,22 @@ impl<'program> Front<'program, '_> {
 
         self.taken(tables, kind, value)
     }
+}
+
+/// The initial value `default` of a member written as `written`, as a value of any type: the empty collection a `[:]` writes
+/// is a `Map`, which the array PHP reads it as is too.
+fn boxed_initial(default: &Fallback, written: Option<&Written>) -> Option<mir::Expression> {
+    let (Fallback::EmptyList, Some(Written::Map(key, _))) = (default, written) else {
+        return boxed_default(default);
+    };
+    let key = match key.as_ref() {
+        Written::Value(key @ (Type::Int | Type::Text)) => *key,
+        _ => return boxed_default(default),
+    };
+    let shape = any_shape(&Concrete::Map(Box::new(Concrete::Value(key)), Box::new(Concrete::Value(Type::Mixed))))?;
+    let empty = mir::Expression::Table { key, values: mir::Element::Mixed, entries: Vec::new() };
+
+    Some(mir::Expression::Collected(shape, Box::new(empty)))
 }
 
 /// The value `field` holds, of the type `held`, as a value of any type.

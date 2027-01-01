@@ -57,3 +57,25 @@ fn a_function_is_called_by_its_name_in_any_case_and_from_the_root() {
         assert!(matches!(unsafe { answered.take() }, Mixed::Int(1)));
     }
 }
+
+#[test]
+fn phps_own_interfaces_are_declared() {
+    assert!(names::is_interface(b"Countable"));
+    assert!(names::is_interface(b"traversable"));
+    assert!(!names::is_interface(b"Nope"));
+}
+
+#[test]
+fn a_php_sharp_method_is_found_in_its_own_case_alone() {
+    unsafe extern "C" fn nothing(_: *const c_void, _: *const Words, _: usize) -> Words {
+        Words::new(Mixed::Null)
+    }
+    // A PHP# class is declared with dots, and a plain PHP one without.
+    for class in [b"App.Held".as_slice(), b"held_by_plain_php"] {
+        names::declare_method(class, b"twice", nothing, std::ptr::null(), names::Visibility::Public, class, true);
+    }
+
+    assert!(names::has_method(b"App.Held", b"twice"));
+    assert!(!names::has_method(b"App.Held", b"TWICE"));
+    assert!(names::has_method(b"held_by_plain_php", b"TWICE"));
+}

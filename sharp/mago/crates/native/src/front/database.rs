@@ -23,13 +23,17 @@ impl Front<'_, '_> {
             b"databaseOpen" => ("sharp_database_open", Type::Int, &[Type::Text; 4]),
             b"databaseQuery" => ("sharp_database_query", Type::Int, &[Type::Int, Type::Text, strings]),
             b"databaseBatch" => ("sharp_database_batch", Type::Int, &[Type::Int, Type::Text]),
+            b"databaseHeld" => ("sharp_database_held", Type::Mixed, &[Type::Text]),
+            b"databaseHold" => ("sharp_database_hold", Type::Bool, &[Type::Text, Type::Mixed]),
             b"databaseClose" => ("sharp_database_close", Type::Bool, &[Type::Int]),
             b"databaseAwait" => ("sharp_database_over", Type::Bool, &[Type::Int]),
             b"databaseFailure" => ("sharp_database_failure", strings, &[Type::Int]),
             b"databaseOpened" => ("sharp_database_opened", Type::Int, &[Type::Int]),
             b"databaseAffected" => ("sharp_database_affected", Type::Int, &[Type::Int]),
             b"databaseRows" => ("sharp_database_rows", Type::List(Element::Counted), &[Type::Int]),
-            b"databaseValues" => ("sharp_database_values", Type::List(Element::Counted), &[Type::Int]),
+            b"databaseAnswer" => ("sharp_database_answer", Type::Text, &[Type::Int]),
+            b"databaseCount" => ("sharp_database_count", Type::Int, &[Type::Text]),
+            b"databaseColumn" => ("sharp_database_column", Type::Mixed, &[Type::Text, Type::Int, Type::Int]),
             b"databaseFirst" => {
                 ("sharp_database_first", Type::Table { text: true, values: Element::Mixed }, &[Type::Int])
             }

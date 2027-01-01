@@ -1,0 +1,12 @@
+namespace App;
+
+internal class Clip : Stage
+{
+    internal Clip(
+        private float low { get; },
+        private float high { get; },
+    ) {}
+
+    public List<Reading> run(List<Reading> readings) =>
+        readings.filter((Reading reading) => reading.value >= this.low && reading.value <= this.high);
+}

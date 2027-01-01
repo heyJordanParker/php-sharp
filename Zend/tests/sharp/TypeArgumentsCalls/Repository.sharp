@@ -160,12 +160,14 @@ public class Repository
     // search of class values compares each one so.
     public static List<bool> sameTypes() =>
         [
-            typeof(PaginatedList<Order>) == typeof(PaginatedList<SharedOrder>),
+            Repository.opaque(typeof(PaginatedList<Order>)) == typeof(PaginatedList<SharedOrder>),
             typeof(PaginatedList<Order>) == Repository.orderPages(),
             typeof(Order) == typeof(Order),
-            typeof(PaginatedList<Order>) != typeof(PaginatedList<SharedOrder>),
+            Repository.opaque(typeof(PaginatedList<Order>)) != typeof(PaginatedList<SharedOrder>),
             Repository.holdsType(typeof(PaginatedList<SharedOrder>)),
         ];
+
+    private static Any? opaque(Any? value) => value;
 
     public static bool holdsType(Class<PaginatedList<SharedOrder>> type)
     {

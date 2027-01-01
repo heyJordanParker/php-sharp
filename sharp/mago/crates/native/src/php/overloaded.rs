@@ -66,6 +66,6 @@ impl Front<'_> {
     fn answers(&self, class: usize) -> bool {
         let has = |held: usize| METHODS.iter().any(|method| self.method_of(held, method).is_some());
 
-        has(class) || (0..self.classes.len()).any(|held| self.closure(held).contains(&class) && has(held))
+        has(class) || self.below(class).into_iter().any(has)
     }
 }

@@ -8,6 +8,8 @@ public struct HttpRequest
 
     public lazy RequestCookies cookies => HttpRequest.parsed(this.headers);
 
+    internal lazy Url? address => Url.parse(this.url).ok();
+
     public HttpRequest(
         public HttpMethod method { get; },
         public string url { get; },

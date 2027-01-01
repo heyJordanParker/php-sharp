@@ -1,0 +1,11 @@
+namespace App;
+
+internal struct Sale
+{
+    public Sale(
+        internal int id { get; },
+        internal string city { get; },
+        internal int amount { get; },
+        internal int weekday { get; },
+    ) {}
+}

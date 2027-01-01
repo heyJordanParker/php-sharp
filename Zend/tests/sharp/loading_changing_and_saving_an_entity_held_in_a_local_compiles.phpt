@@ -40,7 +40,9 @@ public final class User
 
     public void rename(string name)
     {
-        this.name = name;
+        if (name != this.name) {
+            this.name = name;
+        }
     }
 }
 SHARP,

@@ -1,12 +1,12 @@
-/* PHP's numbers of its objects: 1 and up, and the last one an object gave back is the next one taken. Compiled code
- * reads and writes this list itself, so it is C's thread local, which compiled code can name. Its layout is
+/* PHP's numbers of its objects: 1 and up, and the last one an object gave back is the next one taken. The numbers no
+ * object gave back come from one counter of the process, `sharp_handles_last`. Compiled code reads and writes this list
+ * itself, so it is C's thread local, which compiled code can name. Its layout is
  * `value::HANDLES`. */
 
 #include <stdint.h>
 #include <stdlib.h>
 
 struct sharp_handles {
-    uint32_t last;
     /* How many numbers objects gave back, and how many `back` has room for. */
     uint32_t count;
     uint32_t room;

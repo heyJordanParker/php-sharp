@@ -18,7 +18,7 @@ pub(super) fn never(
         let name = file.rsplit('/').next().unwrap_or(file).as_bytes();
 
         !loaded.contains(&file)
-            && !classes.iter().any(|class| class.unit == *place && !class.name.is_empty())
+            && !classes.iter().any(|class| class.unit == *place && !class.name.is_empty() && class.anonymous.is_none())
             && !included.iter().any(|written| written.ends_with(name))
     };
 

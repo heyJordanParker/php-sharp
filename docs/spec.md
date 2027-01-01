@@ -129,7 +129,7 @@ public class OrdersController
     [Route("/limited", middleware: [new Throttle(this.limit())])]     // compile error: an attribute argument is a constant or a new of constants, and this.limit() runs code
     public void limited() { }
 
-    private int limit() => 60;
+    public int limit() => 60;
 }
 ```
 
@@ -176,7 +176,7 @@ let total = 0;
 **A local can also be declared with its type written,** when the right side cannot say it, such as `null`. A typed local can be reassigned like `let`, and `const` can carry a type too.
 
 <!-- example typed-locals: statements alone
-private Plan plan() => new Plan();
+public Plan plan() => new Plan();
 -->
 ```csharp
 let total = 0;              // type inferred, can be reassigned
@@ -275,7 +275,7 @@ Never assign to a parameter. Declare a local for the new value with `let`, and r
 
 <!-- example guide-parameters: members -->
 ```csharp
-private static int next(int n)
+public static int next(int n)
 {
     let changed = n;
     changed = changed + 1;
@@ -288,12 +288,12 @@ private static int next(int n)
 
 <!-- example parameters-never-change: members -->
 ```csharp
-private static void add(Map<string, List<string>> index, string name)
+public static void add(Map<string, List<string>> index, string name)
 {
     index[name] = [name];        // compile error: `index` is a parameter, so it never changes, and its caller never sees this write. Change the caller's map with a `ref` extension, or return a changed copy.
 }
 
-private static int next(int n)
+public static int next(int n)
 {
     n = n + 1;                   // compile error: `n` is a parameter, so it never changes. Declare a local: `let changed = n + 1;`
     return n;
@@ -437,7 +437,8 @@ public class Billing {
     };
     public const int RATE = Rates.current();                               // compile error: a constant's value is known before the code runs, and Rates.current() runs code
     public const Money PRICE = new Money(999);                             // compile error: a constant's value is known before the code runs, and new Money(999) runs code
-    private static int rate = Rates.current();                             // compiles: a static field's initial value may call code
+    private static int rate = Rates.current();                            // compiles: a static field's initial value may call code
+    public static int current() => Billing.rate;
 }
 ```
 
@@ -776,6 +777,7 @@ Map<string, Plan> cache = [:];                                  // field
 public int views { get; private set; } = 0;                     // auto-property
 public string name { get; internal set => field = value.trim(); } = "";
 public string slug => Str.slug(this.name);                      // computed
+public int plans => this.cache.count();                          // reads the field
 ```
 
 ### Initial values
@@ -789,6 +791,7 @@ Write a field's or an auto-property's starting value after its declaration, as `
 Map<string, Plan> cache = [:];                                  // field
 public int views { get; private set; } = 0;                     // auto-property
 public List<Tag> tags { get; set; } = [];
+public int plans => this.cache.count();                          // reads the field
 ```
 
 Initial values run before the parent's constructor, in the order the members are declared, and can't read `this`.
@@ -820,6 +823,8 @@ public class Profile
     public string? handle { get; }           // compile error: give handle an initial value, or set it on every path through the constructor
     public int level { get; set; }           // compiles: the constructor sets it
     public int rank { get; set; }            // compile error: give rank an initial value, or set it on every path through the constructor
+
+    public int? sum() => this.total;
 
     public Profile(string? note, bool claimed)
     {
@@ -882,6 +887,71 @@ $order->title();                     // "Order A-12"
 (new App\Order())->title();          // throws: "App.Order.number is read before its first write."
 ```
 
+<!-- example late-nullable-members -->
+```csharp
+// app/Note.sharp
+namespace App;
+
+public class Note
+{
+    public late string? text { get; set; }
+    public string? label { get; set; } = null;
+
+    public string shown() => this.text ?? "none";
+
+    public string kind() => this.label == null ? "null" : "text";
+}
+```
+
+**A `late` member of a nullable type has a flag for whether it was written,** since a written `null` is a value too. A read before the first write throws, as one of a non-nullable type does:
+
+<!-- example late-nullable-members: statements -->
+```php
+$note = new App\Note();
+$note->text = 'ready';
+$note->shown();                      // "ready"
+$note->text = null;
+$note->shown();                      // "none": a written null is null, and no empty string
+(new App\Note())->shown();            // throws: "App.Note.text is read before its first write."
+$note->label = null;
+$note->kind();                       // "null"
+$note->label = '';
+$note->kind();                       // "text": an empty string is no null
+```
+
+<!-- example late-nullable-union -->
+```csharp
+// app/Slip.sharp
+namespace App;
+
+public class Slip
+{
+    public late (int|string)? code { get; set; }
+    private late Any? extra;
+
+    public string kind() => this.code == null ? "null" : "value";
+
+    public void clear() { this.extra = null; }
+
+    public string more() => this.extra == null ? "null" : "value";
+}
+```
+
+**A `late` member whose union holds `null` has the flag too,** so a written `null` reads as `null` and a member nobody wrote throws:
+
+<!-- example late-nullable-union: statements -->
+```php
+$slip = new App\Slip();
+$slip->code = 7;
+$slip->kind();                       // "value"
+$slip->code = null;
+$slip->kind();                       // "null": a written null is a value
+(new App\Slip())->kind();            // throws: "App.Slip.code is read before its first write."
+$slip->clear();
+$slip->more();                       // "null"
+(new App\Slip())->more();            // throws: "App.Slip.extra is read before its first write."
+```
+
 <!-- example late-test-fields -->
 ```csharp
 // tests/CartTest.sharp
@@ -922,17 +992,19 @@ public class Visits
 
 **A static field or property with storage needs an initial value, whatever its type,** so it holds a value of its type before any code reads it, the static constructor included.
 
-**A static lives as long as the app runs, and its initial value runs once, when the app first uses its class's statics,** so it may be any expression. Under the CLI the app runs for one command. Under php-http each worker's app serves request after request, so each request sees what the last one left, until php-http takes a new compile, which starts a new app in each worker. A host that runs several workers runs one app in each. A get-only static is set only by its initial value and by its class's static constructor. In a class without a static constructor, a throw in an initial value reaches the code that first used the statics and runs nothing again. The static it left unset, and each after it whose initial value runs as code, throws an `Error` when it is read, or written with a compound assignment, `++` or `--`, until a write sets it, in a generic class too.
+**A static lives as long as the app runs, and its initial value runs once, when the app first uses its class's statics,** so it may be any expression. Under the CLI the app runs for one command. Under php-http each worker's app serves request after request, so each request sees what the last one left, until php-http takes a new compile, which starts a new app in each worker. Under the native server one app serves every thread of the process, so every request shares its statics and singletons, and `Web.hits += 1` never loses an increment. A get-only static is set only by its initial value and by its class's static constructor. In a class without a static constructor, a throw in an initial value reaches the code that first used the statics and runs nothing again. The static it left unset, and each after it whose initial value runs as code, throws an `Error` when it is read, or written with a compound assignment, `++` or `--`, until a write sets it, in a generic class too.
+
+**Every thread of an app reads its statics and its singletons,** so a static, a `static lazy`, a static's behavior and a `singleton` outside a test module holds nothing a call could change. A value passes: a scalar, an enum, a struct, a function, and a collection of what passes. So does a `synchronized` object, a value read through `readonly`, as each element of a `Map<string, readonly Rules>`, and an object of a class with no property to write and no method that writes a field. A field typed as an interface is a service, which its own binding answers for. A plain PHP object keeps PHP's rules. Anything else is a compile error that names the class, as `` `Prices.rules` holds a `RuleSet`, which every thread of the app shares, and a `RuleSet` can be changed. ``
 
 **Plain PHP reaches a static with an accessor body, a computed body or an observer only through a method,** because PHP has no hooks on a static property. Reading or writing it directly from plain PHP is PHP's access error.
 
 <!-- example static-initial-values: members -->
 ```csharp
-private static int hits = 0;                     // compiles
+public static int hits { get; } = 0;             // compiles
 private static int misses;                       // compile error: give misses an initial value
 public static string? region { get; set; } = null;   // compiles: starts as null
 public static string? zone { get; set; }         // compile error: give zone an initial value
-private static List<int> sizes = [10, 25].map(size => size * 2);   // compiles: runs once, when the app first uses the class's statics
+public static List<int> sizes { get; } = [10, 25].map(size => size * 2);   // compiles: runs once, when the app first uses the class's statics
 public static int limit { get; } = 10;           // compiles: get-only, set only by its initial value and the static constructor
 ```
 
@@ -1273,6 +1345,7 @@ public class OrdersController
     public string index() => "orders";
     public string show(int id) => `order ${id}`;
     private string audit() => "audit";
+    public string log() => this.audit();
 }
 ```
 
@@ -1740,6 +1813,8 @@ public StoreService(
 ) {
     if (!account.active) { throw new InactiveAccount(account); }
 }
+
+public Planner plans() => this.planner;
 ```
 
 **A member declared on a parameter is a property like one declared in the class body:** its access levels, accessors, accessor bodies, observers, behaviors and attributes, and a default after its accessors and behaviors, which the call may leave out. A default before the accessors, as PHP orders a promoted property, is a compile error that says to write it after them. The argument is a write while the constructor runs, so a `set` body and the behaviors run on it, and on the default too, while the observers wait until the object is built, as section 6.2 says. A parameter without a default is required by every call, so `required` on one is a compile error. A computed property and `lazy` compute their own value, and a parameter receives one, and `static` belongs to no one object, so each goes on a member in the class body:
@@ -2050,6 +2125,8 @@ public class Labels
 
 **`typeof(T).encode(value)` gives the stored form as a value, the inverse of `typeof(T).parse(value)` (section 25),** each JSON object `Json.encode` would write a `Map` and each JSON array a `List`, with every field `parse` reads at any visibility, so a storage layer in another namespace keeps a class's `internal` fields, and `typeof(T).parse(typeof(T).encode(x)).unwrap() == x`.
 
+**`Yaml` and `Toml` read and write as `Json` does.** `Yaml.parse<T>(text)` and `Toml.parse<T>(text)` each give a `Result<T, ParseError>`, and `Yaml.encode(value)` and `Toml.encode(value)` write the stored form, which `parse` reads back. Each problem of a `ParseError` stands under its line, its column and its path, as "4:9: severity: expected error or warning, got string 'loud'". YAML is read as YAML 1.2 by its core schema, so `no`, `on` and `yes` are text. A second document, a key that is a list or a map, a key written twice and a tag outside the core schema are each a `ParseError`. A whole-number key reads as an `int` key, as in a `Map<int, T>`. A TOML date or time reads as its RFC 3339 text, so a `DateTime` field parses it as it parses JSON's. `Toml.encode` leaves a null field out, which reads back as null, and takes a class, a struct or a `Map`, so `Toml.encode(5)` is a compile error. Both are in the native build alone.
+
 ### Families of types
 
 Mark a sealed interface, an abstract class or a data enum `[Tag("type")]` to read and write its variants by a tag.
@@ -2291,7 +2368,7 @@ public class Basket<TItem : Priced>
 
 **Declaring type parameters:**
 
-- **Names start with `T`:** `TItem`, `TKey`. Another capitalized name is a naming warning, as a name out of its case is (section 24).
+- **Names start with `T`:** `TItem`, `TKey`. Another capitalized name is a compile error, as a name out of its case is (section 24).
 - **The bound is written inline:** `<TItem : DatabaseEntity>`.
 - **Several bounds use `&`:** `<TItem : DatabaseEntity & Shareable>`.
 - **`Object` bounds a type parameter to any object,** `<TValue : Object>`. It joins other bounds with `&`, as in `<TValue : Object & Shareable>`.
@@ -2716,6 +2793,38 @@ public class Totals
 }
 ```
 
+**A PHP# constructor takes the collection plain PHP passes, and checks it as the method above does:**
+
+<!-- example collection-arguments: statements -->
+```php
+$good = new App\Tally([1, 2, 3]);
+$good->total();                      // 6
+$bad = new App\Tally([1, 'two']);    // throws TypeError
+```
+
+<!-- example collection-arguments -->
+```csharp
+public class Tally
+{
+    public Tally(List<int> counts)
+    {
+        this.counts = counts;
+    }
+
+    private List<int> counts;
+
+    public int total()
+    {
+        int total = 0;
+        for (const count of this.counts) {
+            total += count;
+        }
+
+        return total;
+    }
+}
+```
+
 **Element types are checked where a collection enters PHP# from plain PHP,** not on every write. Plain PHP can change only its own copy, so a wrong element reaches PHP# code only by crossing in:
 
 - a plain PHP caller passes a collection to a PHP# method
@@ -2736,6 +2845,36 @@ $held = &$order->number;
 $held = 5;                           // throws: "Cannot assign int to reference held by property App\\Order::$number of type string"
 $number->setValue($order, 'A-12');
 $order->number;                      // "A-12"
+```
+
+A property of a class, of a nullable class and of a union holds its type the same way:
+
+<!-- example plain-object-property-writes -->
+```csharp
+// app/Parcel.sharp
+namespace App;
+
+public class Parcel
+{
+    public late Parcel inner { get; set; }
+    public late Parcel? next { get; set; }
+    public late int|string reference { get; set; }
+}
+```
+
+<!-- example plain-object-property-writes: statements -->
+```php
+$parcel = new App\Parcel();
+$inner = new ReflectionProperty(App\Parcel::class, 'inner');
+$inner->setValue($parcel, new stdClass());   // throws: "Cannot assign stdClass to property App\\Parcel::$inner of type App\\Parcel"
+$next = new ReflectionProperty(App\Parcel::class, 'next');
+$next->setValue($parcel, new stdClass());    // throws: "Cannot assign stdClass to property App\\Parcel::$next of type ?App\\Parcel"
+$next->setValue($parcel, null);
+$next->setValue($parcel, new App\Parcel());
+$reference = new ReflectionProperty(App\Parcel::class, 'reference');
+$reference->setValue($parcel, 1.5);          // throws: "Cannot assign float to property App\\Parcel::$reference of type string|int"
+$reference->setValue($parcel, 'A-1');
+$reference->setValue($parcel, 7);
 ```
 
 **Plain PHP's write into a PHP# collection is checked too.** A `Map` or a `Set` PHP# code makes carries its type from when it is made, as `new` of a generic class does: a literal takes the type of where it lands, `entries()`, `groupBy()`, `associateBy()` and `toSet()` the type of their result, `filter()` its receiver's, and a PHP array that crosses into a typed place the type of that place. One plain PHP makes, as `new \Sharp\Map()`, takes its type at the first typed place that holds it, a property, a parameter or a return. Each keeps its one type from then on. A property's initial value that makes one whose type names a type parameter, as `Map<string, T> index = [:]`, runs in the constructor, and a static's for each type argument, so it has the object's or the type argument's type. A literal in a generic method whose place names the method's own type parameter, as `Map<string, TItem> made = [:]` in `build<TItem>()`, has the type argument of the call. So does a literal in a lambda written in that method, since the lambda sees its method's type arguments. A parameter's default runs with neither, so a `Map` or a `Set` it makes whose type names a type parameter has no type, and plain PHP's writes into it are not checked. A key and a value plain PHP writes into a `Map`, as `$larder->stock["k"] = "x"`, and an element it adds to a `Set` cross as a PHP array's entry does, and a wrong one throws the `TypeError` at the write. A write into a `List` property, as `$order->counts[] = "z"`, a write into a `Map`'s value, as `$larder->shelves["k"][] = "x"`, an index write, a nested write, a write through a reference, `sort()`, `array_push()` and `foreach` by reference, writes plain PHP's value. The next PHP# read of the property or of the `Map`'s entries, by an index, a loop, a method such as `values()` or `filter()`, `json_encode` or `serialize`, throws the `TypeError` that names its type and the element. So PHP# code never reads an element its type doesn't hold.
@@ -2982,7 +3121,7 @@ stock[sku] = counts;                          // stores the changed list back
 
 <!-- example map-reads: statements alone
 string plan = "pro";
-private void charge(int price) { }
+public void charge(int price) { }
 -->
 ```csharp
 Map<string, int> prices = ["basic": 900, "pro": 2900];
@@ -3457,7 +3596,8 @@ for (const order of bag) { count += 1; }                   // compiles: a Bag<Or
 bag.filter(o => o.paid).toList().count();                  // compiles: Iterable<T>'s lazy operations
 report.tally(bag);                                         // compiles: tally takes an Iterable<Order>
 for (const [name, n] of new Tally()) { count += n; }       // compiles: each element is a [string, int]
-bag is Iterable<Order>;                                    // true, read from Bag's type argument with no element read
+Any? held = bag;
+held is Iterable<Order>;                                   // true, read from Bag's type argument with no element read
 ```
 
 **Plain PHP receives the object as a `Traversable` whose `foreach` reads `elements()`.** An element that is a `[key, value]` tuple comes as that key and value, as a `Map` reaches plain PHP as the array of its entries, and any other element comes under the keys 0, 1, 2 and on. So plain PHP's `foreach ($tally as $pair)` gets only the value of each pair, as it does for a `Map`:
@@ -3567,7 +3707,7 @@ public class Order
 
 public void render(readonly Order order)
 {
-    order.number;              // compiles: a get accessor
+    const number = order.number;   // compiles: a get accessor
     order.totalIn("USD");      // compiles: totalIn is marked readonly
     order.markPaid();          // compile error: markPaid is not marked readonly
     order.number = "A-1";      // compile error: order is readonly
@@ -3613,15 +3753,21 @@ public class Square : Shape
 }
 ```
 
-### `readonly` methods and warnings
+### `readonly` methods
 
-Write `readonly` on a method that changes nothing, and drop a `readonly` that warns because it cannot matter.
+Write `readonly` on a method that changes nothing, and drop a `readonly` that cannot matter, which is a compile error.
 
-**A `readonly` that can't matter warns,** as a `?` that can't matter does, and the code compiles: before a type whose value never changes, an `int`, a `string`, an enum, a struct, a function type or a collection of them, in `is` or `as`, and after the parameters of a method with no `this` to keep:
+<!-- example readonly-method: members -->
+```csharp
+public int size { get; set; } = 0;
+public int doubled() readonly => this.size * 2;      // compiles: it changes nothing
+```
+
+**A `readonly` that can't matter is a compile error,** as a `?` that can't matter is: before a type whose value never changes, an `int`, a `string`, an enum, a struct, a function type or a collection of them, in `is` or `as`, and after the parameters of a method with no `this` to keep:
 
 <!-- example readonly-cannot-matter: members -->
 ```csharp
-public int count(readonly List<int> numbers) => 0;   // compiles, and warns: a List<int> never changes, so write List<int>
+public int count(readonly List<int> numbers) => 0;   // compile error: a List<int> never changes, so write List<int>
 ```
 
 **A method's `readonly` is its last clause,** after `on` and `uses`, because it talks about the `this` inside the body. Anywhere else it is a compile error that says to write it last:
@@ -3736,9 +3882,9 @@ A function type is written as `Function<ReturnType(ParameterTypes)>`, in the sam
 
 <!-- example function-types: members -->
 ```csharp
-Function<Money?(readonly Line, string)> priceOf = (line, currency) => null
-Function<void(Order)>? onPaid = null
-public Function<bool(Order)> eligibleFor(Account account)
+public Function<Money?(readonly Line, string)> priceOf { get; } = (line, currency) => null;
+public Function<void(Order)>? onPaid { get; } = null;
+public Function<bool(Order)> eligibleFor(Account account);
 ```
 
 **A function fits a function type when it takes every parameter the type passes.** A function for a type that returns `void` gives no value, and the result of a call that returns `void` is no value to use:
@@ -3921,7 +4067,7 @@ load().name;                 // "Ada"
 loaded.name;                 // "Ada"
 -->
 
-A read typed `Any?` this way compiles with no warning, and an `as`, an `is` or a `match` states its type, as in `Contact? owner = subscription.owner as Contact;`. A write to such a property takes any value. A read after a write is still what `__get` gives back, so `row.count = "7"; return row.count;` reads `Any?`, not `string`.
+A read typed `Any?` this way compiles as written, and an `as`, an `is` or a `match` states its type, as in `Contact? owner = subscription.owner as Contact;`. A write to such a property takes any value. A read after a write is still what `__get` gives back, so `row.count = "7"; return row.count;` reads `Any?`, not `string`.
 
 A declared property the code can't read, such as an Eloquent model's protected `table` or `hidden`, is the property `__get` reads, as plain PHP reads it from outside the class.
 
@@ -4089,6 +4235,7 @@ public class Invoice : Ledger
     public extern string reference { get; set; }        // compiles: __set stores it
     private int printed = 0;                            // compiles: the class's own memory
     public string number { get; set; } = "";            // compile error: `Invoice`'s parent `Ledger` stores properties through `__get` and `__set`, so a public `number` would never be saved.
+    public int prints() => this.printed;
 }
 ```
 
@@ -4110,7 +4257,7 @@ Write `a ?? b` for a fallback, `a?.b` to read through a possible `null`, and `??
 
 - **`a ?? b`:** `b` when `a` is null.
 - **`a ??= b`:** assigns `b` only when `a` is null.
-- **`a?.b`:** reads `b`, or gives null when `a` is null. PHP writes this as `?->`. A null `a` skips the rest of the chain, so in `a?.items[0].name` only `a` may be null, and a second `?.` on a link that is never null warns.
+- **`a?.b`:** reads `b`, or gives null when `a` is null. PHP writes this as `?->`. A null `a` skips the rest of the chain, so in `a?.items[0].name` only `a` may be null, and a second `?.` on a link that is never null is a compile error.
 - **`a?.b = c`:** writes `b` only when `a` is not null, as `=`, every compound assignment, `++`, `--` and an index write such as `a?.tags["vip"] = true` do.
 - **`f?.(x)`:** calls `f` only when it is not null.
 - **`a ?? throw …`, `a ?? return`, `a ?? continue` and `a ?? break`:** leave when `a` is null. `return` takes a value when the method returns one.
@@ -4183,7 +4330,7 @@ order?.total += this.fee();                          // compiles: fee() runs onl
 order?.customer.name = "Ada";                        // compiles: skips when order is null; customer is not nullable
 ```
 
-**A `?` or a null check that cannot matter warns,** and the code compiles: a null check, `?.` or `??` on a value whose type has no `?`. Section 24 gives the rule for `?`. A nullable return type on a method that never returns null compiles with no warning.
+**A `?` or a null check that cannot matter is a compile error:** a null check, `?.` or `??` on a value whose type has no `?`. Section 24 gives the rule for `?`. A nullable return type on a method that never returns null compiles.
 
 <!-- example needless-null-checks: members
 private Customer customer = new Customer();
@@ -4191,8 +4338,8 @@ private Customer customer = new Customer();
 ```csharp
 public void renew(Customer customer, Plan plan)
 {
-    if (customer != null) { … }                     // compiles, and warns: customer is Customer, so it can never be null
-    int price = plan.price ?? 0;                     // compiles, and warns: plan.price is int, so ?? never applies
+    if (customer != null) { … }                     // compile error: customer is Customer, so it can never be null
+    int price = plan.price ?? 0;                     // compile error: plan.price is int, so ?? never applies
 }
 public Customer? current() { return this.customer; } // compiles: a caller handles a null it never gets
 ```
@@ -4473,7 +4620,7 @@ public class ImportScreen
 
 Call `Jobs.enqueue(event)` to run an event's listeners in a worker, after your code has finished.
 
-**Later:** `Jobs.enqueue(event)` runs an event's listeners in a worker, after the code that enqueues it has finished. It stores the event as a row of the table `sharp_jobs` in the app's own database. `Jobs.install(schema)` records it, and `sharp_scheduled`, in the `MigrationBuilder` of a migration, which `Migrations` writes with the statements of the database's own types. An app calls it from one of its migrations under `app/Migrations/`, which run with the migration role's rights, so `Jobs` runs no DDL and an app whose runtime database role has no `CREATE` right can use it. `enqueue` and `work` on a database without the tables throw `Jobs: the table sharp_jobs does not exist. Call Jobs.install(schema) from a migration in app/Migrations/.` Inside a `Database.transaction` the row commits or rolls back with the caller's work. An app maps the worker as a command, `Commands.add("jobs:work", "Runs queued and scheduled jobs until SIGTERM.", this.jobs.work)`. It takes each due row under a lock, so no two workers run one, runs the listeners of its event in a scope of its own (section 32), each on a new object, and deletes the row when they return. A listener that throws runs again after a delay that grows with each attempt, `attempt⁴ + 15 + random(0..30) × (attempt + 1)` seconds, and a job whose tenth attempt throws stays in the table as `failed`, with its error. `[Sharp.Jobs.AutomaticRetry(attempts: 10, delays: [])]` on an event's class, as Hangfire's `[AutomaticRetry]` on a job, sets that job's own runs, the first included, and the seconds before each retry in order, the last repeating once the list runs out: an empty list keeps the growing delay, and `attempts: 0` makes the first failure final. `[Sharp.Jobs.UniqueFor(seconds)]` on an event's class makes `enqueue` store nothing while a `queued` or `running` row of the same event and the same payload is younger than `seconds`, counted from the time the row is due. The check and the insert run in one transaction that holds a lock on the event and its payload, so two workers that enqueue one payload at once store one row: PostgreSQL's `pg_advisory_xact_lock`, released at commit, MySQL's `GET_LOCK`, released after the commit, and SQLite's one write lock. An event with neither attribute keeps the ten attempts and the growing delay. The worker reads both once for each event class, with `attributeData<T>()`. On `SIGTERM` the worker finishes the job in hand and returns `ExitCode.success`. `enqueue` takes an event: any other value is the `invalid-event` compile error `emit` gives. It adds no syntax. PostgreSQL, MySQL and SQLite are supported. `Jobs.schedule(name, job, cron, zone)` declares a recurring job, as Hangfire's `RecurringJob` does: `Cron.parse` reads a five-field cron expression (minute, hour, day of month, month, day of week with 0 for Sunday, each `*`, a number, a range, or a list of those, with an optional step), and the worker enqueues the job once at each due time of the expression on the clocks of `zone`, UTC when it is null. A time a spring change skips is due at the change's instant, and a time an autumn change repeats is due once, at its earlier instant, unless the minute or the hour is a range, a list, a step or `*`, which is due at both. A worker that was away through several due times enqueues one job, and each due time is claimed by a row of the table `sharp_scheduled`, so any number of workers enqueue it once. A second schedule of one name throws `ArgumentException`, and `schedule` stores nothing, so an app calls it in `main`, before it maps `jobs:work`.
+**Later:** `Jobs.enqueue(event)` runs an event's listeners in a worker, after the code that enqueues it has finished. It stores the event as a row of the table `sharp_jobs` in the app's own database. `Jobs.install(schema)` records it, and `sharp_scheduled`, in the `MigrationBuilder` of a migration, which `Migrations` writes with the statements of the database's own types. An app calls it from one of its migrations under `app/Migrations/`, which run with the migration role's rights, so `Jobs` runs no DDL and an app whose runtime database role has no `CREATE` right can use it. `enqueue` and `work` on a database without the tables throw `Jobs: the table sharp_jobs does not exist. Call Jobs.install(schema) from a migration in app/Migrations/.` Inside a `Database.transaction` the row commits or rolls back with the caller's work. An app maps the worker as a command, `Commands.add("jobs:work", "Runs queued and scheduled jobs until SIGTERM.", this.jobs.work)`. It takes each due row under a lock, so no two workers run one, runs the listeners of its event in a scope of its own (section 32), each on a new object, and deletes the row when they return. A listener that throws runs again after a delay that grows with each attempt, `attempt⁴ + 15 + random(0..30) × (attempt + 1)` seconds, and a job whose tenth attempt throws stays in the table as `failed`, with its error. `[Sharp.Jobs.AutomaticRetry(attempts: 10, delays: [])]` on an event's class, as Hangfire's `[AutomaticRetry]` on a job, sets that job's own runs, the first included, and the seconds before each retry in order, the last repeating once the list runs out: an empty list keeps the growing delay, and `attempts: 0` makes the first failure final. `[Sharp.Jobs.UniqueFor(seconds)]` on an event's class makes `enqueue` store nothing while a `queued` or `running` row of the same event and the same payload is younger than `seconds`, counted from the time the row is due. The check and the insert run in one transaction that holds a lock on the event and its payload until the outermost transaction ends, so two workers that enqueue one payload at once store one row, and `enqueue` returns the ID of the row it stored or found: PostgreSQL's `pg_advisory_xact_lock`, released at commit, MySQL's `GET_LOCK`, released after the commit, and SQLite's one write lock. An event with neither attribute keeps the ten attempts and the growing delay. The worker reads both once for each event class, with `attributeData<T>()`. On `SIGTERM` the worker finishes the job in hand and returns `ExitCode.success`. `enqueue` takes an event: any other value is the `invalid-event` compile error `emit` gives. It adds no syntax. PostgreSQL, MySQL and SQLite are supported. `Jobs.schedule(name, job, cron, zone)` declares a recurring job, as Hangfire's `RecurringJob` does: `Cron.parse` reads a five-field cron expression (minute, hour, day of month, month, day of week with 0 for Sunday, each `*`, a number, a range, or a list of those, with an optional step), and the worker enqueues the job once at each due time of the expression on the clocks of `zone`, UTC when it is null. A time a spring change skips is due at the change's instant, and a time an autumn change repeats is due once, at its earlier instant, unless the minute or the hour is a range, a list, a step or `*`, which is due at both. A worker that was away through several due times enqueues one job, and each due time is claimed by a row of the table `sharp_scheduled`, so any number of workers enqueue it once. A second schedule of one name throws `ArgumentException`, and `schedule` stores nothing, so an app calls it in `main`, before it maps `jobs:work`.
 
 <!-- example enqueue-event: members
 import Sharp.Jobs.Jobs;
@@ -5343,16 +5490,17 @@ public class Permissions
 bool isAdmin = true;
 bool isOwner = false;
 int count = -1;
+private int stored() => 0;
 -->
 ```csharp
-const READ = 1;
-const WRITE = 2;
-const DELETE = 4;
-let permissions = READ | WRITE;               // compiles
-permissions |= DELETE;                        // compiles
-if (permissions & WRITE != 0) { … }           // compiles: means (permissions & WRITE) != 0
-if ((permissions & WRITE) != 0) { … }         // compiles: the same meaning
-if (permissions & WRITE) { … }                // compile error: int is not bool
+const canRead = 1;
+const canWrite = 2;
+const canDelete = 4;
+let permissions = this.stored() | canRead | canWrite;               // compiles
+permissions |= canDelete;                        // compiles
+if (permissions & canWrite != 0) { … }           // compiles: means (permissions & canWrite) != 0
+if ((permissions & canWrite) != 0) { … }         // compiles: the same meaning
+if (permissions & canWrite) { … }                // compile error: int is not bool
 const shown = isAdmin | isOwner;              // compile error: | takes int; write ||
 const mask = 1 << count;                      // throws ArithmeticError when count is negative
 ```
@@ -5389,7 +5537,7 @@ const mask = 1 << count;                      // throws ArithmeticError when cou
 
 PHP's `and`, `xor` and `or` do not exist (section 21).
 
-**Interface names** have no `I` prefix and no `Interface` suffix: `Comparable`, `Linkable`. `IComparable` and `ComparableInterface` are naming warnings, as a name out of its case is (section 24).
+**Interface names** have no `I` prefix and no `Interface` suffix: `Comparable`, `Linkable`. `IComparable` and `ComparableInterface` are compile errors, as a name out of its case is (section 24).
 
 ## 20. Enums
 
@@ -5987,7 +6135,7 @@ Payment result = new Paid();
 int? code = 7;
 -->
 ```csharp
-if (result is not Paid or Refunded) { … }      // compiles: (not Paid) or Refunded
+if (result is not Paid or Refunded) { … }      // compile error: (not Paid) or Refunded, so `or Refunded` adds no case
 if (result is not (Paid or Refunded)) { … }    // compiles: neither Paid nor Refunded
 if (code is not null and not 0) { … }          // compiles: (not null) and (not 0)
 ```
@@ -6005,6 +6153,21 @@ private Circle next() => new Circle();
 if (x is int?) { … }                   // compiles: an int or null
 Circle circle = this.next();
 if (circle is Square) { … }            // compile error: This pattern never matches the value it tests.
+```
+
+**A check knows a value from three facts alone:** its declared type, a literal written in the expression, and the narrowing of this section. A named constant, a local and a computed value read as their declared or widened type, so `let n = 5;` then `if (n > 3)` compiles, as `Billing.TRIAL_DAYS > 7 ? 3 : 1` does, and `if (true)` is a compile error. A law may state what always holds, since its proof judges it, so only a test that can never match is an error there.
+
+<!-- example decided-tests: members
+public const int TRIAL_DAYS = 14;
+-->
+```csharp
+public int grace()
+{
+    let days = 5;
+    if (true) { days += 1; }                                   // compile error: a written literal decides the test
+    if (days > 3) { days = Example.TRIAL_DAYS > 7 ? 3 : 1; }    // compiles: a local and a constant are read by their type
+    return days;
+}
 ```
 
 ### Testing function and generic types
@@ -6772,7 +6935,7 @@ Reflection lists a class's traits, just as it lists the class's interfaces.
 
 Write `namespace App.Shop;` and `import Vendor.Name;`, with `.` between the parts and each part in Pascal case.
 
-Namespace parts are separated with `.`, and imports use `import`. Every part of a `namespace` line is in Pascal case, as every type but the built-in ones is (section 24), so `namespace App.store;` is a naming warning and `namespace App.Store;` is none.
+Namespace parts are separated with `.`, and imports use `import`. Every part of a `namespace` line is in Pascal case, as every type but the built-in ones is (section 24), so `namespace App.store;` is a compile error and `namespace App.Store;` compiles.
 
 <!-- example namespace-and-import -->
 ```csharp
@@ -7427,9 +7590,9 @@ namespace App.Billing;
 public event InvoicePaid(int invoiceId, Money amount);         // event
 ```
 
-A name that breaks the rule is a warning, as in "Method name `TotalIn` should be in camel case."
+A name that breaks the rule is a compile error, as in "Method name `TotalIn` should be in camel case."
 
-**Names are case-sensitive,** so names that differ only in case are two names: `total()` and `Total()` are two methods, and `Order` and `order` are two classes. Code reaches a declaration only by the name it declares, plain PHP code that calls PHP# code included. PHP's own classes and functions keep PHP's rule. A call written in another case reaches nothing, and the error names the declaration, as PHP# code's compile error "`App\Billing\Invoice` has no member `TotalIn`; did you mean `totalIn`?" and plain PHP's `Error` "Call to undefined method App\Billing\Invoice::TotalIn(); did you mean totalIn()?" do. A type written in another case names nothing either, as the compile error "Cannot find type `INVOICE`; did you mean `Invoice`?" says, and plain PHP's `new`, `instanceof`, `class_exists`, reflection, `unserialize` and autoloader find no class by it. A method that differs from an inherited one only in case is a second method, and an override names its parent's method exactly:
+**Names are case-sensitive,** so names that differ only in case are two names: `toJson()` and `toJSON()` are two methods, and `HtmlPage` and `HTMLPage` are two classes. Code reaches a declaration only by the name it declares, plain PHP code that calls PHP# code included. PHP's own classes and functions keep PHP's rule. A call written in another case reaches nothing, and the error names the declaration, as PHP# code's compile error "`App\Billing\Invoice` has no member `TotalIn`; did you mean `totalIn`?" and plain PHP's `Error` "Call to undefined method App\Billing\Invoice::TotalIn(); did you mean totalIn()?" do. A type written in another case names nothing either, as the compile error "Cannot find type `INVOICE`; did you mean `Invoice`?" says, and plain PHP's `new`, `instanceof`, `class_exists`, reflection, `unserialize` and autoloader find no class by it. A method that differs from an inherited one only in case is a second method, and an override names its parent's method exactly:
 
 <!-- example exact-names: statements
 public int totalIn(string currency) => 1;
@@ -7439,7 +7602,7 @@ this.totalIn("EUR");        // compiles
 this.TotalIn("EUR");        // compile error: no member TotalIn; did you mean totalIn?
 ```
 
-**A plain PHP class below a PHP# class overrides one twin by its exact name, and can't declare the other.** It is written in PHP, where two method names that differ only in case are one name. So a plain subclass of a class with `total()` and `Total()` may declare `Total()`, which overrides `Total()` alone, and declaring both is PHP's "Cannot redeclare". A plain class that implements a PHP# interface and uses its `Defaults` trait takes both twins from the trait, as two methods.
+**A plain PHP class below a PHP# class overrides one twin by its exact name, and can't declare the other.** It is written in PHP, where two method names that differ only in case are one name. So a plain subclass of a class with `toJson()` and `toJSON()` may declare `toJSON()`, which overrides `toJSON()` alone, and declaring both is PHP's "Cannot redeclare". A plain class that implements a PHP# interface and uses its `Defaults` trait takes both twins from the trait, as two methods.
 
 ### Nullable and union types
 
@@ -7463,6 +7626,7 @@ A `null` default needs the `?` too, for every type, on a field, a property or a 
 ```csharp
 private string name = null;              // compile error: write string? name = null
 private string? nickname = null;         // compiles
+public string? nick() => this.nickname;
 public void tag(string label = null)     // compile error: write string? label = null
 ```
 
@@ -7889,7 +8053,7 @@ string body = "{}";
 Any? payload = Json.parse<JsonValue>(body).unwrap().value;
 payload.order;                              // compile error: check what payload is first
 if (payload is WebhookPayload) {
-    payload.order.total;                    // narrowed to WebhookPayload
+    const total = payload.order.total;      // narrowed to WebhookPayload
 }
 ```
 
@@ -8257,6 +8421,7 @@ public class Product
     [Stored] int? stock = null;
     public string name { get; } = "tea";
     public string label => this.name.uppercase();
+    public int stocked() => this.tags.count() + (this.stock ?? 0);
 }
 ```
 
@@ -8758,6 +8923,8 @@ internal class FieldAudit : Audit
 {
     private int count = 1;
 
+    public int reads() => this.count;
+
     public Any? read(Object target) => typeof(FieldAudit).fields()[0].get(target);   // compiles: a field's read runs no code
 }
 ```
@@ -8990,10 +9157,11 @@ public class Pages
 <!-- example class-value-equality: statements
 public class Box<T> { }
 public class Invoice { }
+Class<Any?> invoices = typeof(Box<Invoice>);
 -->
 ```csharp
 typeof(Box<Order>) == typeof(Box<Order>);       // true
-typeof(Box<Order>) == typeof(Box<Invoice>);     // false: the same class with other type arguments
+typeof(Box<Order>) == invoices;                 // false: the same class with other type arguments
 ```
 
 ### `Self`
@@ -9060,6 +9228,8 @@ public class Store
     public static string pick(string table = Self.TABLE) => table;   // the TABLE of the class pick was called on
     public static bool holds(string value) => value is Self.TABLE;   // tests the TABLE of the class holds was called on
     public static string key() => Self.KEY;                  // compile error: a subclass has no private KEY: write Store.KEY
+    public string name() => Self.TABLE;                      // the TABLE of the object's own class
+    public static string describe(Store store) => store.name();
 }
 ```
 
@@ -9071,6 +9241,8 @@ namespace App.Tables;
 public class OrderStore : Store
 {
     public const string TABLE = "orders";
+
+    public static string viaSuper() => super.table();        // Self stays OrderStore through super
 }
 ```
 
@@ -9081,6 +9253,8 @@ App\Tables\OrderStore::table();   // "orders": plain PHP called it on the subcla
 App\Tables\Store::$opened;        // 2
 App\Tables\OrderStore::pick();    // "orders"
 App\Tables\OrderStore::holds("orders");   // true
+App\Tables\Store::describe(new App\Tables\OrderStore());   // "orders": a Store reference holds an OrderStore
+App\Tables\OrderStore::viaSuper();       // "orders"
 ```
 
 ### `required` constructors
@@ -9406,7 +9580,7 @@ public class Import
 }
 ```
 
-- `main` is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`, or, for a web front controller, `public void main(HttpContext context)`, and any other `main` is a compile error. Under php-http, the request is `context.request`, the response is written only through `context.response`, and printing goes to the server's log. A throw that escapes `main`, a fatal error or the memory budget answers 500 with problem details and none of the request's headers, unless the response was already flushed. A throw that escapes `main` is first logged through the app's `Logger`, at the error level with the message "An unhandled exception has occurred while executing the request." and the request's `method` and `path` as fields, inside the request's scope. A `BadHttpRequestException` that escapes `main` is the request's fault, not the app's: php-http answers it with its `status`, a 4xx, and problem details whose `title` is its message, and logs nothing. `context.request.host` is the host the client named, the `Host` header or HTTP/2's `:authority`, without its port, and `context.endpoint` is the `Endpoint` the request matched, the `RoutePath` whose `pattern` is the route's template, set by `Routes` before the route's handler runs, and null until a route matches, so a group's filter reads it after its `next` returns. `routes.mcp(path, tools)` serves each method of `tools` marked `[McpTool("what it does")]`, its own and those it inherits, as an MCP server's tool, over JSON-RPC 2.0 on the Streamable HTTP transport with no session. A tool's name is the attribute's `name`, as in `[McpTool("Reads one swipe.", name: "swipe.get")]`, or else its method's. A name that isn't 1 to 128 of the characters A-Z, a-z, 0-9, `_`, `-` and `.`, two tools of one name, and a tool that takes a struct JSON doesn't write as an object are compile errors. `tools/list` gives each tool's name, its description, the JSON Schema of the one struct it takes as its `inputSchema`, and, when it gives a struct with fields, that struct's as its `outputSchema`. `tools/call` reads the arguments as the struct the tool takes, or answers the error -32602 with the struct's problems, then calls the method directly and awaits an `async` one. A struct with fields is answered as `structuredContent` and as the same JSON in text content, and any other result as text content alone. A `Result.Ok` is answered as its value. A `Result.Err` is answered as its error's `message`, and a throw as "An error occurred invoking '<name>'.", both with `isError` true, and the app's `Logger` gets the exception. A schema describes the JSON that `Json.encode` writes, so a struct backed by a value has its backing type's schema, and a type that holds itself is a `$ref` to where it first stands. `mago compile` writes each class's tools into the generation's registry, and the call of `routes.mcp` has the effects of every tool it serves.
+- `main` is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`, or, for a web front controller, `public void main(HttpContext context)`, and any other `main` is a compile error. Under php-http, the request is `context.request`, the response is written only through `context.response`, and printing goes to the server's log. A throw that escapes `main`, a fatal error or the memory budget answers 500 with problem details and none of the request's headers, unless the response was already flushed. A throw that escapes `main` is first logged through the app's `Logger`, at the error level with the message "An unhandled exception has occurred while executing the request." and the request's `method` and `path` as fields, inside the request's scope. A `BadHttpRequestException` that escapes `main` is the request's fault, not the app's: php-http answers it with its `status`, a 4xx, and problem details whose `title` is its message, and logs nothing. `context.response.onCompleted(callback)` keeps an `async` callback for this request. Once the client has the whole response, php-http awaits each callback, the newest first, one added by a callback next, inside the request's scope. A callback that throws is logged as a throw that escapes `main` is, the next still runs, and the client keeps its response. After a throw that escapes `main`, the client gets the answer to it and then the callbacks run. `Process.exit`, a fatal error or the request's time limit ends the request, and no further callback runs. A client that is gone stops the request at its next flush as a `timeout` stops a call, so its `finally` blocks run and its `using` values are disposed, and then its callbacks run. `context.request.host` is the host the client named, the `Host` header or HTTP/2's `:authority`, without its port, and `context.endpoint` is the `Endpoint` the request matched, the `RoutePath` whose `pattern` is the route's template, set by `Routes` before the route's handler runs, and null until a route matches, so a group's filter reads it after its `next` returns. `routes.mcp(path, tools)` serves each method of `tools` marked `[McpTool("what it does")]`, its own and those it inherits, as an MCP server's tool, over JSON-RPC 2.0 on the Streamable HTTP transport with no session. A tool's name is the attribute's `name`, as in `[McpTool("Reads one swipe.", name: "swipe.get")]`, or else its method's. A name that isn't 1 to 128 of the characters A-Z, a-z, 0-9, `_`, `-` and `.`, two tools of one name, and a tool that takes a struct JSON doesn't write as an object are compile errors. `tools/list` gives each tool's name, its description, the JSON Schema of the one struct it takes as its `inputSchema`, and, when it gives a struct with fields, that struct's as its `outputSchema`. `tools/call` reads the arguments as the struct the tool takes, or answers the error -32602 with the struct's problems, then calls the method directly and awaits an `async` one. A struct with fields is answered as `structuredContent` and as the same JSON in text content, and any other result as text content alone. A `Result.Ok` is answered as its value. A `Result.Err` is answered as its error's `message`, and a throw as "An error occurred invoking '<name>'.", both with `isError` true, and the app's `Logger` gets the exception. A schema describes the JSON that `Json.encode` writes, so a struct backed by a value has its backing type's schema, and a type that holds itself is a `$ref` to where it first stands. `mago compile` writes each class's tools into the generation's registry, and the call of `routes.mcp` has the effects of every tool it serves.
 - When PHP runs the file as its script, the CLI's script, a server's script or `auto_prepend_file`, the engine builds the class through the container, as it builds a class that declares an `on` method, with no module binding, and calls `main`. Before it builds the class, the engine loads the project's Composer autoloader.
 - `ExitCode`, in `Sharp.System`, is the status a program ends with. `new ExitCode(code)` throws `ArgumentException` for a code outside 0 to 255, and `ExitCode.success` is 0 and `ExitCode.failure` is 1.
 - A `void` `main` returns to PHP, as a web front controller that names the `.sharp` file as the server's script does, and as a prepend does, so a script exits 0.
@@ -9630,7 +9804,7 @@ routes.group("/admin", this.adminsOnly, …)    // adminsOnly(context, next) => 
 if (!await this.authorization.allows(context, this.policies.owns, order)) { return HttpResponse.statusCode(403); }
 ```
 
-A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances. `limits.reset(key)` clears the key's count, so its next request starts a new window with every permit, as an app does once a sign-in the key limits succeeds. `limits.take(key, permits, window, permitCount)` spends `permitCount` permits, 1 by default, as ASP.NET Core's `AttemptAcquire(permitCount)` does: with `permitCount: 0` it spends none, and gives null while the key has a permit left and the wait while it has none, so a form can show "try again in N minutes" before it counts an attempt. A `permitCount` below 0 or above `permits` throws `ArgumentException`.
+A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances. `limits.reset(key)` clears the key's count, so its next request starts a new window with every permit, as an app does once a sign-in the key limits succeeds. `limits.take(key, permits, window, permitCount)` spends `permitCount` permits, 1 by default, as ASP.NET Core's `AttemptAcquire(permitCount)` does: with `permitCount: 0` it spends none, and gives null while the key has a permit left and the wait while it has none, so a form can show "try again in N minutes" before it counts an attempt. A `permitCount` below 0 or above `permits` throws `ArgumentException`.
 
 <!-- example rate-limit-filter: members in Front
 import Sharp.Async;
@@ -9691,7 +9865,7 @@ public class Drafts
 
 A web app shows its text in the request's language through `Localizer`, in `Sharp.Globalization`. Each culture has one JSON file, `<folder>/<culture>.json`, that holds a `Map<string, string>` of message keys to ICU messages, and `Localizer.read(files, folder, cultures, fallback)` reads them all with `files.read`, so a module binds it `singleton Localizer(Files files) = Localizer.read(files, "lang", ["en", "fr"], "en");` and the files are read once as the module builds it, a path relative to the server's working directory. A culture whose file doesn't exist throws a `IOException` that names its path. `localizer.culture(request)` gives the culture of `cultures` that the request's `Accept-Language` header asks for first, each tag ordered by its `q` quality and then by its place in the header, matched as PHP's `locale_lookup` matches (`fr-BE` asks for `fr`, and `fr-CH` for `fr_CH` when `cultures` holds it), and spelled as `cultures` spells it. A request with no header, or with no tag that matches, gets `fallback`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so a request finds the header however it was written, and two header names that differ only in case throw `ArgumentException`. `localizer.text(culture, key, arguments)` formats the message `key` of `culture` in ICU's message syntax, so `{count, plural, one {# order} other {# orders}}` and `{name}` take their values from `arguments`, a `Map<string, Any?>`. A key `culture` has no message for takes the message of `fallback`. A key in neither throws an `ArgumentOutOfRangeException` for `key` that names the key and both cultures, and a message ICU can't format throws a `ArgumentException` that names the key.
 
-A test sends a request through the app's own routes with no server through `TestServer<TFront>`, in `Sharp.Testing`. It builds the web front controller `TFront` through the container, as php-http does, so a test file's module supplies its services (section 32), and runs its `main` with an `HttpContext` whose response is kept in memory instead of sent. `get(url)` sends a GET of a path such as `/health`, which names it on `localhost`, or of a whole URL, and `send(request)` sends any `HttpRequest`. Both give the `HttpResponse` the app answered: its status, 200 until the app sets one, each header under its lowercase name, and its body. The app writes through the same `HttpResponseWriter` it has under php-http, whose calls go to an `HttpResponseFeature`, `SystemHttpResponseFeature` under php-http and `Sharp.Testing.FakeHttpResponseFeature` under `TestServer`, so a cookie is the header `set-cookie` in both.
+A test sends a request through the app's own routes with no server through `TestServer<TFront>`, in `Sharp.Testing`. It builds the web front controller `TFront` through the container, as php-http does, so a test file's module supplies its services (section 32), and runs its `main` with an `HttpContext` whose response is kept in memory instead of sent. `get(url)` sends a GET of a path such as `/health`, which names it on `localhost`, or of a whole URL, and `send(request)` sends any `HttpRequest`. Both give the `HttpResponse` the app answered: its status, 200 until the app sets one, each header under its lowercase name, and its body. The app writes through the same `HttpResponseWriter` it has under php-http, whose calls go to an `HttpResponseFeature`, `SystemHttpResponseFeature` under php-http and `Sharp.Testing.FakeHttpResponseFeature` under `TestServer`, so a cookie is the header `set-cookie` in both. `send` returns after the callbacks `onCompleted` kept ran.
 
 <!-- example test-server: members in Front
 import Sharp.Net.HttpContext;
@@ -9931,7 +10105,7 @@ Run `sharp build`. It checks the whole project, and no `.sharp` file runs until 
 sharp build
 ```
 
-**A `.sharp` file runs only after the checker accepts it.** A type error stops it from running. A comment is text in every file Mago reads, `.sharp` and `.php` alike, so no comment hides an issue. A project turns a rule off in its `mago.toml`. `mago.toml`'s `ignore` or the baseline can hide a warning, never one of the language's errors. They can hide an error of an extension host's rule, whose code names its host, as `acme/no-raw-sql`.
+**A `.sharp` file runs only after the checker accepts it.** A type error stops it from running. A comment is text in every file Mago reads, `.sharp` and `.php` alike, so no comment hides an issue. **PHP# has no warnings.** Every check of PHP# code is a compile error. It errs only on what this page defines, so a newer compiler refuses code that built only when this page changes (section 21). A check an extension adds keeps the level the extension gives it, and a plain PHP file's issues keep theirs. A project turns a rule off in its `mago.toml`. `mago.toml`'s `ignore` or the baseline can hide a plain PHP file's warning, never one of the language's errors. They can hide an error of an extension host's rule, whose code names its host, as `acme/no-raw-sql`.
 
 <!-- example a-comment-hides-no-error: members -->
 ```csharp
@@ -9950,8 +10124,8 @@ app/Orders/Order.sharp was compiled for a different PHP# engine. Install the mag
 ```
 
 - php-http runs the newest generation in `.sharp/generations/`. For each next one a compile publishes, it starts new workers on it, sends them every new connection once each has started, and lets the old workers finish their connections. A request that loads a file the compile refused gets that file's refusal, as the CLI does. It never compares a running build with its sources.
-- When opcache has no room left until it restarts, as after many saves that each rewrite a large plain PHP file, php-http also moves to a new process of itself, once the switch has finished: the new process starts on the newest generation with an empty opcache, takes the same socket, and the old one finishes its connections. The process php-http started as keeps its ID, passes each stop signal on, and exits with the new one's code. What the server holds in memory, such as rate limit counts, starts again.
-- Each worker's app builds the singletons its front controller reaches when it starts, before the worker serves a request on it, so a service that fails to build fails the worker's start. php-http prints `Now listening on:` once every worker has run its start.
+- When opcache has no room left until it restarts, as after many saves that each rewrite a large plain PHP file, php-http also moves to a new worker process, once the switch has finished: the new worker starts on the newest generation with an empty opcache, takes the same socket, and the old one finishes its connections. The process php-http started as holds the socket and serves nothing: it starts each worker, passes each stop signal on, and exits with the newest one's code. A worker whose first process is gone stops as at SIGTERM. What the server holds in memory, such as rate limit counts, starts again.
+- The app builds the singletons its front controller reaches once, before the server takes a request, so a service that fails to build fails its start. Under php-http each worker's app builds its own, and php-http prints `Now listening on:` once every worker has run its start.
 - **An edit that keeps a file's declarations keeps every file that reads it current.** A compiled file names the hash of its file's declarations: each type's and member's name and signature, a method's without its body. A file that reads another `.sharp` file of the project, through its declarations as `typeof(Money)` does or by calling its methods as `money.amount()` does, records that hash beside the other file's stamp. After an edit of a method body, the engine runs it while the other file's compiled file names the hash it recorded, reading that compiled file's header and never the edited source, and the next compile leaves its compiled file as it is, unless a return or an effect it took from the edited body changed. The edited file itself is out of date until it compiles. A file keeps the stamp of each plain PHP file and each file in `vendor/` it reads, of each source its laws reach, and of a `.sharp` file that states an `extern` line or declares an event or a struct, so any change to one makes it out of date.
 - **A deploy runs `sharp publish --container`, which builds the app's container image with no Dockerfile and no Docker, so the server compiles nothing when it runs the platform it was published on:**
 
@@ -10719,7 +10893,7 @@ public class Transfers : DbContext
 
 **A property marked `[NotMapped]` is in no table.** It is in no statement and no migration. A row the context reads holds in it what the class's initial value and constructor give it, so it declares an initial value or is `late`. A lambda that reads it is a compile error: "`Funnel.totals` is in no table, because it is [NotMapped], so a query can't read it."
 
-**A property of a family's type is stored in the columns of its tag and fields.** A sealed interface marked `[Tag("status")]` whose cases are structs marked `[Key("active")]` has a column named after the property, which holds the case's key, and one column for each field of each case, named `<property>_<field>`, or as `[Column]` on the field says, which also names the column of a struct property's field. A field the row's case doesn't have is null.
+**A property of a family's type is stored in the columns of its tag and fields.** A sealed interface marked `[Tag("status")]` whose cases are structs marked `[Key("active")]` has a column named after the property, which holds the case's key, and one column for each field of each case, named `<property>_<field>`, or as `[Column]` on the field says, which also names the column of a struct property's field. A save writes the columns of the row's own case. A column of another case keeps the default the table gives it, or null, and gets it back when the row changes its case. SQLite can't set a default in an update, so there it becomes null.
 
 #### Filters and bulk writes
 
@@ -11012,6 +11186,45 @@ public ExampleRun(private Echo echo) { }
 await this.echo.back("one line");   // "one line"
 -->
 
+**`Files.readLines(path)` gives a file's lines without their line endings,** and `null` for a file that does not exist:
+
+<!-- example files-read-lines -->
+```csharp
+// app/Notes.sharp
+namespace App;
+
+import Sharp.IO.Files;
+
+public class Notes
+{
+    public Notes(private Files files) { }
+
+    public async string? joined(string path)
+    {
+        await this.files.write(path, "one\ntwo\nthree");
+        const lines = await this.files.readLines(path);
+        await this.files.delete(path);
+
+        return lines?.join("|");   // compiles: Notes holds a Files, so it has the effect Files
+    }
+}
+```
+
+<!-- example files-read-lines -->
+```csharp
+// app/Module.sharp
+namespace App;
+
+module
+{
+    transient Notes = Notes;   // the standard library's module gives it the app's Files
+}
+```
+<!-- run files-read-lines
+public ExampleRun(private Notes notes) { }
+await this.notes.joined("/tmp/spec-read-lines.txt");   // "one|two|three"
+-->
+
 ### Zip archives
 
 Open a ZIP archive with `ZipArchive.open(path)`, and make one with `ZipArchive.create(path)`.
@@ -11259,7 +11472,7 @@ Take an effect object as a constructor or method parameter, and return it, like 
 ```csharp
 public class TenantCache
 {
-    public TenantCache(private SessionStore store) { }
+    public TenantCache(SessionStore store) { }
 }
 ```
 
@@ -11329,8 +11542,8 @@ public interface PaymentGateway
     Charge charge(Cart cart) uses Http;              // implementations may reach Http, nothing else
 }
 
-Function<Money(Offer)> priceOf = (offer) => Money.zero("USD");      // a pure function value
-Function<Charge(Cart) uses Http> charge = (cart) => new Charge();   // may reach Http
+public Function<Money(Offer)> priceOf { get; } = (offer) => Money.zero("USD");      // a pure function value
+public Function<Charge(Cart) uses Http> charge { get; } = (cart) => new Charge();   // may reach Http
 ```
 
 ### Effects in function types
@@ -11341,10 +11554,10 @@ List a function type's effects inside its brackets, after the parameter types.
 
 <!-- example function-type-effects: members -->
 ```csharp
-Function<Charge(Cart) uses Http> charge = (cart) => new Charge();          // compiles
-Function<Charge(Cart) uses Http>? fallback = null;                          // compiles
-Map<string, Function<Charge(Cart) uses Http, Mail>> handlers = [:];         // compiles: Http and Mail are both effects
-Function<int(Function<int(int) uses Http>)> apply = (step) => 0;            // compiles
+public Function<Charge(Cart) uses Http> charge { get; } = (cart) => new Charge();  // compiles
+public Function<Charge(Cart) uses Http>? fallback { get; } = null;                  // compiles
+public Map<string, Function<Charge(Cart) uses Http, Mail>> handlers { get; } = [:]; // compiles: Http and Mail are both effects
+public Function<int(Function<int(int) uses Http>)> apply { get; } = (step) => 0;    // compiles
 ```
 
 An implementation that calls plain PHP fits the declaration only through an `extern` line that names effects the declaration allows:
@@ -11621,6 +11834,7 @@ public class Rates
 public class Pricing
 {
     private Function<int(int)> rate = (cents) => cents;          // a field: no uses means pure, as today
+    public int price(int cents) => this.rate(cents);
 
     public void setRate(Function<int(int) uses none> rate)
         => this.rate = rate;                                      // compiles: the type states it's pure
@@ -11663,7 +11877,7 @@ public [Money, int] totals() { return [this.total, this.count]; }   // compiles:
 const [money, items] = order.totals();                              // unpack an unnamed tuple
 ```
 
-- **A tuple can have any number of elements.** The checker suggests a struct past four.
+- **A tuple can have any number of elements.**
 - **Names are optional in a tuple type.** `[Money, int]` compiles.
 - **A named element that holds a function is called by its name,** as a property that holds one is (section 14): `entry.twice(2)` on a `[Function<int(int)> twice, string name]` runs the element's function, checked by its function type.
 - **A list literal becomes a tuple** when the declared type is a tuple, whatever its elements are: an element a lambda gives, as `[data, media.values().map((Media r) => Reference.copy(r))]`, and a literal a lambda returns through a generic method into a declared tuple. A tuple a `Map` holds stays one through `get(k) ?? throw`, so `const [tag, named, value] = tags.get(k) ?? throw …` unpacks it.
@@ -11887,7 +12101,7 @@ import App.Features.Flags;          // compiles: App.Mail imports App.Features, 
 
 public class FlaggedMailer : Mailer
 {
-    public FlaggedMailer(private Flags flags) { }
+    public FlaggedMailer(Flags flags) { }
 }
 ```
 
@@ -12094,7 +12308,7 @@ module : App.Shop
 
 public class CheckoutTest
 {
-    public CheckoutTest(private Checkout checkout, private Mailer mailer) { }
+    public CheckoutTest(private Checkout checkout, private FakeMailer mailer) { }
 
     [Test]
     public void sendsTheReceipt()
@@ -12121,7 +12335,7 @@ import App.PaymentGateway;
 
 public class Checkout
 {
-    public Checkout(private Mailer mailer, private PaymentGateway gateway) { }
+    public Checkout(Mailer mailer, PaymentGateway gateway) { }
 }
 ```
 
@@ -12663,7 +12877,7 @@ Run `sharp test`. It prints each test that fails, with its file and line.
 sharp test
 ```
 
-- **`sharp test` prints what failed, as it fails.** A failed test is a block: `failed OrdersTests.refundsOnce (1 ms)`, then its file, line and why it failed, with both values of a failed comparison, then `Printed:` with what the test printed. A passed test prints nothing, and the build prints its errors and warnings alone. A test with arguments is one block, with its first failed case and the count of the others. The last 10 lines a test printed are kept, and each value is cut to 300 characters. `--output detailed` cuts nothing. The run ends with one line, which counts the failed tests, the passed ones and those that didn't run.
+- **`sharp test` prints what failed, as it fails.** A failed test is a block: `failed OrdersTests.refundsOnce (1 ms)`, then its file, line and why it failed, with both values of a failed comparison, then `Printed:` with what the test printed. A passed test prints nothing, and the build prints what it reports alone. A test with arguments is one block, with its first failed case and the count of the others. The last 10 lines a test printed are kept, and each value is cut to 300 characters. `--output detailed` cuts nothing. The run ends with one line, which counts the failed tests, the passed ones and those that didn't run.
 - **Every test has 60 seconds,** or the seconds `--test-timeout` gives. A test that runs longer is ended and fails, with the line it was on. A test that ends its process fails alone. The tests after either one run in a new process.
 - **A test run stops after 20 failed tests,** or as many as `--maximum-failed-tests` gives. The tests that didn't run run the next time.
 - **Stopping `sharp` stops what it started.** Ctrl+C's signal, a hangup, as closing a terminal sends, or `kill` ends `sharp watch` with the app and the build it runs, `sharp build --watch` with its build, and `sharp test`, `--watch` included, with its test processes and what runs in their process groups. A program a test starts through `Process` runs in a group of its own. `kill -9` ends `sharp` alone.

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::mem::MaybeUninit;
 use std::ops::Range;
 
@@ -65,19 +66,134 @@ pub fn strpos(text: &[u8], needle: &[u8], offset: i64) -> Result<Option<i64>, Va
 
 /// PHP's `str_contains`.
 #[must_use]
+#[inline]
 pub fn str_contains(text: &[u8], needle: &[u8]) -> bool {
+    if let [byte] = *needle
+        && text.len() <= SHORT
+    {
+        return has_byte(text, byte);
+    }
+
     find(text, needle).is_some()
+}
+
+/// Whether the byte stands in a short text, looked for 8 bytes at a time, of which the last overlap those before them.
+#[inline]
+#[expect(clippy::host_endian_bytes, reason = "it asks whether a byte is there, and not where")]
+fn has_byte(text: &[u8], byte: u8) -> bool {
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    let has = |word: u64| {
+        let same = word ^ (LOW * u64::from(byte));
+
+        same.wrapping_sub(LOW) & !same & (LOW << 7) != 0
+    };
+    if let Some(last) = text.last_chunk::<8>() {
+        let whole = &text[..text.len() - 1];
+
+        return whole.as_chunks::<8>().0.iter().any(|word| has(u64::from_ne_bytes(*word)))
+            || has(u64::from_ne_bytes(*last));
+    }
+    if let (Some(first), Some(last)) = (text.first_chunk::<4>(), text.last_chunk::<4>()) {
+        let [first, last] = [first, last].map(|bytes| u64::from(u32::from_ne_bytes(*bytes)));
+
+        return has(first | (last << 32));
+    }
+
+    text.contains(&byte)
+}
+
+/// Whether two texts of one length are the same, with no call for as few bytes as most have.
+#[inline(always)]
+pub(crate) fn are_same(one: &[u8], other: &[u8]) -> bool {
+    /// Whether the first and the last bytes are the same as two `Part`s, which meet or overlap.
+    #[inline(always)]
+    fn ends<const SIZE: usize>(one: &[u8], other: &[u8]) -> bool {
+        one.first_chunk::<SIZE>() == other.first_chunk() && one.last_chunk::<SIZE>() == other.last_chunk()
+    }
+
+    match one.len() {
+        0 => true,
+        1 => one[0] == other[0],
+        2..=3 => ends::<2>(one, other),
+        4..=7 => ends::<4>(one, other),
+        8..=16 => ends::<8>(one, other),
+        _ => one == other,
+    }
+}
+
+/// The order of two texts by their bytes, with no call for two that differ in the first eight.
+#[inline(always)]
+pub(crate) fn ordered(one: &[u8], other: &[u8]) -> Ordering {
+    /// The first eight bytes as a number, in which zeros stand for those a shorter text lacks.
+    #[inline(always)]
+    #[expect(clippy::big_endian_bytes, reason = "the first byte decides before those after it")]
+    fn start(text: &[u8]) -> u64 {
+        if let Some(eight) = text.first_chunk::<8>() {
+            return u64::from_be_bytes(*eight);
+        }
+        if let (Some(first), Some(last)) = (text.first_chunk::<4>(), text.last_chunk::<4>()) {
+            let after = u32::from_be_bytes(*last).checked_shl(8 * (8 - text.len()) as u32).unwrap_or(0);
+
+            return (u64::from(u32::from_be_bytes(*first)) << 32) | u64::from(after);
+        }
+
+        text.iter().zip([56, 48, 40]).map(|(byte, place)| u64::from(*byte) << place).sum()
+    }
+
+    start(one).cmp(&start(other)).then_with(|| one.cmp(other))
 }
 
 /// How many places that start as `needle` does a search tries before it takes a linear one.
 const TRIES: usize = 64;
 
+/// How long a text is at most that is looked through eight bytes at a time, with no call.
+const SHORT: usize = 32;
+
+/// Where the first `byte` stands from `from` on, or how many bytes there are.
+#[inline(always)]
+#[expect(clippy::little_endian_bytes, reason = "the first byte is in the lowest bits")]
+pub(crate) fn find_byte(bytes: &[u8], from: usize, byte: u8) -> usize {
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    let mut at = from;
+    while let Some(eight) = bytes.get(at..at + 8) {
+        let same = u64::from_le_bytes(eight.try_into().unwrap_or_default()) ^ (LOW * u64::from(byte));
+        let found = same.wrapping_sub(LOW) & !same & (LOW << 7);
+        if found != 0 {
+            return at + found.trailing_zeros() as usize / 8;
+        }
+        at += 8;
+    }
+    if let Some(last) = bytes.last_chunk::<8>()
+        && at < bytes.len()
+    {
+        let start = bytes.len() - 8;
+        let same = u64::from_le_bytes(*last) ^ (LOW * u64::from(byte));
+        // No byte says anything of the one after it here, so those before `at` can be left out.
+        let others = ((same & (LOW * 0x7f)) + LOW * 0x7f) | same | (LOW * 0x7f);
+        let found = !others >> (8 * (at - start)) << (8 * (at - start));
+
+        return if found == 0 { bytes.len() } else { start + found.trailing_zeros() as usize / 8 };
+    }
+    while bytes.get(at).is_some_and(|&held| held != byte) {
+        at += 1;
+    }
+
+    at
+}
+
 /// Where `needle` first starts in `text`: at the places its first byte is, which are few in most texts.
 pub(crate) fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
     let [first, .., last] = *needle else {
-        return needle.first().map_or(Some(0), |&byte| memchr(byte, text));
+        return match needle.first() {
+            Some(&byte) if text.len() <= SHORT => Some(find_byte(text, 0, byte)).filter(|&at| at < text.len()),
+            Some(&byte) => memchr(byte, text),
+            None => Some(0),
+        };
     };
     let starts = text.len().checked_sub(needle.len())? + 1;
+    if starts <= SHORT {
+        return find_near(text, needle);
+    }
     for (tried, at) in memchr_iter(first, &text[..starts]).enumerate() {
         if text[at + needle.len() - 1] == last && &text[at..at + needle.len()] == needle {
             return Some(at);
@@ -94,7 +210,7 @@ pub(crate) fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
 #[must_use]
 #[inline]
 pub fn str_starts_with(text: &[u8], prefix: &[u8]) -> bool {
-    text.starts_with(prefix)
+    text.get(..prefix.len()).is_some_and(|start| are_same(start, prefix))
 }
 
 /// PHP's `rtrim`: `text` without the bytes of `characters` at its end, or without whitespace and NUL when `characters`
@@ -162,7 +278,9 @@ fn cut_end(text: &[u8], taken: impl Fn(u8) -> bool) -> &[u8] {
 #[must_use]
 #[inline]
 pub fn str_ends_with(text: &[u8], suffix: &[u8]) -> bool {
-    text.ends_with(suffix)
+    let start = text.len().checked_sub(suffix.len());
+
+    start.is_some_and(|start| are_same(&text[start..], suffix))
 }
 
 /// PHP's `ord`: the first byte, or 0 for an empty text.
@@ -293,6 +411,7 @@ pub fn explode<'text>(separator: &[u8], text: &'text [u8], limit: i64) -> Result
 
 /// PHP's `chr`: the byte of `value`, which wraps around outside 0 to 255, with a warning.
 #[must_use]
+#[inline]
 pub fn chr(value: i64, warn: &mut Warn<'_>) -> u8 {
     if !(0..=255).contains(&value) {
         warn(&format!(
@@ -352,16 +471,36 @@ pub fn strpbrk<'text>(text: &'text [u8], characters: &[u8]) -> Result<Option<&'t
     Ok(at.map(|at| &text[at..]))
 }
 
-/// PHP's `strrpos` with no offset: where `needle` last starts in `text`.
-#[must_use]
-pub fn strrpos(text: &[u8], needle: &[u8]) -> Option<i64> {
-    let found = match *needle {
+/// PHP's `strrpos`: where `needle` last starts in `text`, at `offset` or after it, or no further than a negative
+/// `offset` from the end.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an `offset` outside the text.
+pub fn strrpos(text: &[u8], needle: &[u8], offset: i64) -> Result<Option<i64>, ValueError> {
+    let outside = ValueError("strrpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)");
+    let searched = searched(text.len(), needle.len(), offset).ok_or(outside)?;
+
+    Ok(last(&text[searched.clone()], needle).map(|at| (searched.start + at) as i64))
+}
+
+/// The part of a text of `size` bytes that `strrpos` searches from `offset`, or none for an offset outside it.
+fn searched(size: usize, needle: usize, offset: i64) -> Option<Range<usize>> {
+    let distance = usize::try_from(offset.unsigned_abs()).ok().filter(|&distance| distance <= size)?;
+    if offset >= 0 {
+        return Some(distance..size);
+    }
+    // A match may start at the offset, and reach past it by the needle's length.
+    Some(0..if distance < needle { size } else { size - distance + needle })
+}
+
+/// Where `needle` last starts in `text`.
+fn last(text: &[u8], needle: &[u8]) -> Option<usize> {
+    match *needle {
         [] => Some(text.len()),
         [byte] => memrchr(byte, text),
         [first, ..] => rfind(text, needle, first),
-    };
-
-    found.map(|at| at as i64)
+    }
 }
 
 fn rfind(text: &[u8], needle: &[u8], first: u8) -> Option<usize> {
@@ -409,6 +548,63 @@ pub fn str_ireplace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]
     }
 
     text.into_owned()
+}
+
+/// Whether a short text holds the byte nowhere, looked for 8 bytes at a time. Nothing is said of a longer one.
+#[inline]
+pub(crate) fn lacks(byte: u8, text: &[u8]) -> bool {
+    const SHORT: usize = 64;
+    // Every byte is compared, so the compiler compares all 8 at once.
+    let has = |bytes: &[u8; 8]| bytes.iter().fold(u8::MAX, |least, held| least.min(held ^ byte)) == 0;
+    if text.len() > SHORT {
+        return false;
+    }
+    // The last 8 bytes overlap those before them.
+    let Some(last) = text.last_chunk::<8>() else {
+        return !text.contains(&byte);
+    };
+
+    !has(last) && !text.as_chunks::<8>().0.iter().any(has)
+}
+
+/// Where the text holds the needle, of which one starts past the end of the one before. An empty one stands nowhere.
+pub(crate) fn places<'text>(needle: &'text [u8], text: &'text [u8]) -> impl Iterator<Item = usize> + 'text {
+    let mut finder = None;
+    let mut from = if needle.is_empty() { text.len() + 1 } else { 0 };
+
+    std::iter::from_fn(move || {
+        let rest = text.get(from..)?;
+        // Many needles stand close to one another, and a search of what is near takes no call.
+        let near = &rest[..rest.len().min(SHORT)];
+        let at = match find_near(near, needle) {
+            Some(at) => at,
+            None if near.len() == rest.len() => return None,
+            None => {
+                let looked_at = (near.len() + 1).saturating_sub(needle.len());
+
+                looked_at + finder.get_or_insert_with(|| memmem::Finder::new(needle)).find(&rest[looked_at..])?
+            }
+        };
+        let place = from + at;
+        from = place + needle.len();
+
+        Some(place)
+    })
+}
+
+/// Where the needle of one byte or more first starts in a text of few.
+#[inline(always)]
+fn find_near(text: &[u8], needle: &[u8]) -> Option<usize> {
+    let starts = (text.len() + 1).checked_sub(needle.len())?;
+    let mut at = find_byte(text, 0, needle[0]);
+    while at < starts {
+        if are_same(&text[at..at + needle.len()], needle) {
+            return Some(at);
+        }
+        at = find_byte(text, at + 1, needle[0]);
+    }
+
+    None
 }
 
 /// [`str_replace`], which adds to `count` each text it gave way.
@@ -713,10 +909,14 @@ fn span(text: &[u8], characters: &[u8], wanted: bool) -> i64 {
     at.unwrap_or(text.len()) as i64
 }
 
-/// PHP's `strripos` with no offset: [`strrpos`] with ASCII letters lowered.
-#[must_use]
-pub fn strripos(text: &[u8], needle: &[u8]) -> Option<i64> {
-    strrpos(&text.to_ascii_lowercase(), &needle.to_ascii_lowercase())
+/// PHP's `strripos`: [`strrpos`] with ASCII letters lowered.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an `offset` outside the text.
+pub fn strripos(text: &[u8], needle: &[u8], offset: i64) -> Result<Option<i64>, ValueError> {
+    strrpos(&text.to_ascii_lowercase(), &needle.to_ascii_lowercase(), offset)
+        .map_err(|_| ValueError("strripos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"))
 }
 
 /// PHP's `strrchr`: `text` from where the first byte of `needle` last is, or the part before it.
@@ -886,6 +1086,17 @@ pub fn ucfirst(text: &[u8]) -> Vec<u8> {
     }
 
     raised
+}
+
+/// PHP's `lcfirst`.
+#[must_use]
+pub fn lcfirst(text: &[u8]) -> Vec<u8> {
+    let mut lowered = text.to_vec();
+    if let Some(first) = lowered.first_mut() {
+        first.make_ascii_lowercase();
+    }
+
+    lowered
 }
 
 /// PHP's `ucwords`: the first letter, and each that follows one of `separators`, raised.

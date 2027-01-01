@@ -332,6 +332,8 @@ public synchronized class Shop
         const sold = await this.db.transaction(async () => 1);
         this.sold += sold;
     }
+
+    public int stocked() => this.stock;
 }
 SHARP;
 

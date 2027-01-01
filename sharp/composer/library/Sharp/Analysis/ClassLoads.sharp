@@ -6,7 +6,7 @@ import ReflectionClass;
 extern int Engine.class_count() uses none;
 extern ReflectionClass uses none;
 
-internal class ClassLoads
+internal synchronized class ClassLoads
 {
     private List<string> log = [];
 
@@ -25,19 +25,25 @@ internal class ClassLoads
     internal static ClassLoads start()
     {
         const loads = new ClassLoads(global.random_int(1, global.PHP_INT_MAX));
-        global.spl_autoload_register(
-            (string className) => {
-                loads.asked.add(className);
-            },
-            true,
-            true,
-        );
+        // A compiled host's classes are all there when it starts, so it loads none while it serves.
+        if (Hosts.channel == null) {
+            global.spl_autoload_register(
+                (string className) => {
+                    loads.asked.add(className);
+                },
+                true,
+                true,
+            );
+        }
 
         return loads;
     }
 
     internal int end()
     {
+        if (Hosts.channel != null) {
+            return this.log.count();
+        }
         const classCount = Engine.class_count();
         if (classCount == this.classCount && this.asked.isEmpty()) {
             return this.log.count();
@@ -45,9 +51,9 @@ internal class ClassLoads
         this.classCount = classCount;
         const declared =
             [
-                global.get_declared_classes() as List<string> ?? [],
-                global.get_declared_interfaces() as List<string> ?? [],
-                global.get_declared_traits() as List<string> ?? [],
+                global.get_declared_classes(),
+                global.get_declared_interfaces(),
+                global.get_declared_traits(),
             ];
         List<string> added = [];
         for (let index = 0; index < 3; index++) {

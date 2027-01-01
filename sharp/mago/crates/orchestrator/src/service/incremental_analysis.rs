@@ -49,6 +49,7 @@ use mago_analyzer::external::read_answer;
 use mago_analyzer::is_collection_member;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
+use mago_analyzer::sharp_calls::is_gone_from_sharp;
 #[cfg(not(target_arch = "wasm32"))]
 use mago_analyzer::telemetry as analyzer_telemetry;
 use mago_analyzer::too_wide_members;
@@ -108,6 +109,7 @@ use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_semantics::SemanticsChecker;
 use mago_semantics::drop_follow_on_issues;
+use mago_semantics::refuse_sharp_issues;
 use mago_sharp_bridge::unit;
 #[cfg(not(target_arch = "wasm32"))]
 use mago_sharp_lean::Reach;
@@ -398,9 +400,6 @@ struct AnalysisReads {
 /// borrows the service's when it encodes, and is owned when it decodes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Persisted<'state> {
-    /// The codebase without the parts the tree's other blobs hold: what no file owns and no copy of a codebase shares,
-    /// as the derived maps and the prelude's constants.
-    codebase: Cow<'state, CodebaseMetadata>,
     pass_reads: Cow<'state, ExtensionReads>,
     codebase_issues: Cow<'state, IssueCollection>,
     lifecycle_issues: Cow<'state, IssueCollection>,
@@ -449,6 +448,12 @@ impl<'state> ReferenceGraphs<'state> {
 
 /// The name of the blob of an analysis's tree that holds its [`Persisted`] state, after the key it was stored under.
 const STATE: &[u8] = b"state";
+
+/// The name of the blob of an analysis's tree that holds the codebase without the parts the tree's other blobs hold,
+/// what no file owns and no copy of a codebase shares, as the derived maps and the standard library's constants. It
+/// holds no key, because the [`STATE`] blob of its tree does, so a run that changes only a file's state finds it held
+/// under its content's ID, and writes none of it.
+const REST: &[u8] = b"rest";
 
 /// The name of the blob of an analysis's tree that holds its [`ReferenceGraphs`].
 const REFERENCES: &[u8] = b"references";
@@ -1914,7 +1919,6 @@ impl IncrementalAnalysisService {
         let codebase_scan_files = plain.map_or(&self.codebase_scan_files, |plain| &plain.codebase_scan_files);
         let refinements = plain.map_or(&self.refinements, |plain| &plain.refinements);
         let state = Persisted {
-            codebase: Cow::Owned(rest),
             pass_reads: Cow::Borrowed(pass_reads),
             codebase_issues: Cow::Borrowed(codebase_issues),
             lifecycle_issues: Cow::Borrowed(lifecycle_issues),
@@ -1936,6 +1940,7 @@ impl IncrementalAnalysisService {
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
+        let rest_bytes = encode_part(&rest)?;
         let mut tree = Tree::new();
         let mut hosted_bytes = 0;
         if let Some(plain) = plain {
@@ -1990,6 +1995,7 @@ impl IncrementalAnalysisService {
             bytes.len()
         );
         tree.insert(STATE, Kind::Blob, batch.write_blob(&bytes).map_err(not_stored)?);
+        tree.insert(REST, Kind::Blob, batch.write_blob(&rest_bytes).map_err(not_stored)?);
         tree.insert(REFERENCES, Kind::Blob, references_id);
         tree.insert(EFFECT_SUMMARIES, Kind::Tree, summaries_tree);
         if let Some((_, blob)) = effects {
@@ -2115,6 +2121,13 @@ impl IncrementalAnalysisService {
         let Some(Ok(state)) = bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>) else {
             return Ok(false);
         };
+        let Some(Ok(rest)) = tree
+            .get(REST)
+            .and_then(|(_, id)| objects.read_blob(id).ok())
+            .map(|bytes| decode_part::<CodebaseMetadata>(&bytes))
+        else {
+            return Ok(false);
+        };
         let hosted_alone = state.hosted_alone.map(Cow::into_owned);
         if hosted_alone.is_some() && hosted_alone.as_deref() != hosts {
             return Ok(false);
@@ -2153,6 +2166,7 @@ impl IncrementalAnalysisService {
             .filter(|(name, ..)| {
                 ![
                     STATE,
+                    REST,
                     REFERENCES,
                     HOSTED,
                     HOSTED_STALE,
@@ -2254,7 +2268,7 @@ impl IncrementalAnalysisService {
             return Ok(false);
         };
         self.prelude_entries = prelude.shared_entries();
-        let mut codebase = state.codebase.into_owned();
+        let mut codebase = rest;
         codebase.join(std::iter::once(prelude).chain(joined));
         self.codebase = codebase;
         self.effects.take();
@@ -2819,7 +2833,13 @@ impl IncrementalAnalysisService {
             issues.extend(codebase.unwrap_or(&state.codebase_issues).iter().cloned());
         }
 
-        issues
+        self.refused_in_sharp(issues)
+    }
+
+    fn refused_in_sharp(&self, issues: IssueCollection) -> IssueCollection {
+        let is_sharp = |id| self.database.get(&id).is_ok_and(|file| Dialect::of(&file).is_sharp());
+
+        refuse_sharp_issues(issues, is_sharp, is_gone_from_sharp)
     }
 
     /// Caches each analyzed file's effect summaries, writing each only where their blob's ID changed, after a pass
@@ -5269,7 +5289,7 @@ impl IncrementalAnalysisService {
                     .reconcile(analyzer_issues),
             );
         }
-        issues
+        self.refused_in_sharp(issues)
     }
 
     /// The analyzer of one file against the current codebase, with the references the before-analysis hooks

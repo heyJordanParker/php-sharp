@@ -55,6 +55,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Type::Int => 2,
             Type::Float => 3,
             Type::Text => COUNTED_TAG,
+            Type::Object => COUNTED_TAG + 2,
             _ => return Err(Failure::new("a value of any type has no test for this type")),
         };
         let value = self.value(value)?;
@@ -139,6 +140,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         value: &'body Expression,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = self.value(value)?;
+
+        self.unboxed_value(kind, value)
+    }
+
+    pub(super) fn unboxed_value(
+        &self,
+        kind: Type,
+        value: BasicValueEnum<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let [word, tag] = self.words(value)?;
         let pointer = self.context.ptr_type(AddressSpace::default());
 

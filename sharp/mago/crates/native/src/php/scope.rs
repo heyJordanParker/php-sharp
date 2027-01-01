@@ -7,9 +7,12 @@
 
 use std::rc::Rc;
 
+use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::Construct;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::Property;
 
 use super::ARRAY;
 use super::Body;
@@ -18,12 +21,17 @@ use super::Front;
 use super::Unsupported;
 use super::Value;
 use super::boxed;
+use super::visit_code;
 use crate::mir;
 use crate::mir::Type;
 
 /// The function that gives the object of a class's static properties, setting their first values before the first read.
 /// No method has the name.
 pub(super) const STATICS: &[u8] = b"static properties";
+
+/// The start of the name of the function that reads a static property, or writes it where `=` follows the property's
+/// name, for the text that runs and finds the class by its name. No method has the name.
+pub(super) const STATIC_PROPERTY: &[u8] = b"static$";
 
 /// The field of that object that says whether the first values are set. No property has the name.
 pub(super) fn started(declared_by: &[u8]) -> Rc<Field<'_>> {
@@ -81,7 +89,7 @@ pub(super) fn runs_text(node: Node<'_, '_>) -> bool {
                 | Construct::RequireOnce(_)
         )
     );
-    node.visit_children(&mut |child| found = found || runs_text(child));
+    visit_code(node, &mut |child| found = found || runs_text(child));
 
     found
 }
@@ -134,6 +142,14 @@ pub(super) fn open(body: &mut Body, method: Node<'_, '_>, statements: &mut Vec<m
     body.scope = Some(Scope { held, slot });
 }
 
+/// The `static` variables of the method, each held in a shared place, in the order of their holders.
+fn held_statics(body: &Body) -> Vec<(mir::Local, Vec<u8>)> {
+    let mut statics: Vec<_> = body.shared.iter().map(|(name, holder)| (*holder, name.clone())).collect();
+    statics.sort_unstable_by_key(|(holder, _)| holder.0);
+
+    statics
+}
+
 /// Puts each variable that is set in the scope's array. A variable that not every path here has set holds null where
 /// none set it, so its null goes in only where the array has the name already.
 fn fill(body: &Body, scope: Scope) -> Vec<mir::Statement> {
@@ -148,7 +164,14 @@ fn fill(body: &Body, scope: Scope) -> Vec<mir::Statement> {
         mir::Statement::Set(scope.held, mir::Expression::Given("sharp_scope_put", Type::Array, held))
     };
 
-    held_variables(body).into_iter().map(entry).collect()
+    let shared = |(holder, name): (mir::Local, Vec<u8>)| {
+        let value = mir::Expression::Runtime("sharp_shared_get", Type::Mixed, vec![mir::Expression::Local(holder)]);
+
+        mir::Statement::ArraySet(mir::Place::Local(scope.held), key(&name), value)
+    };
+    let statics = held_statics(body).into_iter().filter(|(_, name)| body.set.contains(name)).map(shared);
+
+    held_variables(body).into_iter().map(entry).chain(statics).collect()
 }
 
 /// Reads each variable back from the scope's array, where a name that is not there is unset.
@@ -159,7 +182,16 @@ fn read_back(body: &Body, scope: Scope) -> Vec<mir::Statement> {
         mir::Statement::Set(local, mir::Expression::ArrayGet(held, Box::new(key(&name))))
     };
 
-    held_variables(body).into_iter().map(entry).collect()
+    let shared = |(holder, name): (mir::Local, Vec<u8>)| {
+        let held = Box::new(mir::Expression::Local(scope.held));
+        let value = mir::Expression::ArrayGet(held, Box::new(key(&name)));
+        let given = vec![mir::Expression::Local(holder), value];
+
+        mir::Statement::Evaluate(mir::Expression::Runtime("sharp_shared_set", Type::Bool, given))
+    };
+    let statics = held_statics(body).into_iter().filter(|(_, name)| body.set.contains(name)).map(shared);
+
+    held_variables(body).into_iter().map(entry).chain(statics).collect()
 }
 
 /// After text ran, no variable is known to be set.
@@ -203,6 +235,39 @@ impl Front<'_> {
         ];
 
         Ok(self.written(class, STATICS, 0, Body::default(), Some((Type::Object, None)), body))
+    }
+
+    /// The function `STATIC_PROPERTY` starts the name of: the read of a static property, or its write.
+    pub(super) fn static_property_function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
+        let written = name.strip_prefix(STATIC_PROPERTY).unwrap_or(name);
+        let (property, set) = written.strip_suffix(b"=").map_or((written, false), |property| (property, true));
+        let id = self.use_statics(class)?;
+        let Some(index) = self.used[id.0].properties.iter().position(|held| held.name == property) else {
+            return Err(self.unsupported("A static property the class does not declare"));
+        };
+        let field = Rc::clone(&self.used[id.0].properties[index]);
+        let object = self.statics(class, id);
+        if !set {
+            let at = self.members_of(class).into_iter().find_map(|(_, member)| match member {
+                ClassLikeMember::Property(Property::Plain(held)) if held.modifiers.iter().any(Modifier::is_static) => {
+                    Some(held)
+                }
+                _ => None,
+            });
+            let Some(at) = at else {
+                return Err(self.unsupported("A static property the class does not declare"));
+            };
+            let mut body = Body::default();
+            let read = self.field_read(&mut body, object, (id, index), &field, at)?;
+            let statements = vec![mir::Statement::Return(Some(read))];
+
+            return Ok(self.written(class, name, 0, body, Some(field.kind), statements));
+        }
+        let mut body = Body::default();
+        let given = mir::Expression::Local(body.temporary(field.kind));
+        let write = self.property_written(object, id, index, &field, given);
+
+        Ok(self.written(class, name, 1, body, None, vec![write]))
     }
 
     /// A call of the runtime that runs text, with what it runs first, then the scope, `$this`, the class the code is

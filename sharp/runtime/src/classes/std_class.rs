@@ -1,6 +1,7 @@
 //! Zend/zend_builtin_functions.stub.php's `stdClass`, whose objects hold the properties the program gives them, in the
 //! order it gave them, each under its name as text.
 
+use crate::value::no_object_key;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::AtomicUsize;
 
@@ -44,6 +45,7 @@ pub fn to_object(value: &Mixed) -> Mixed {
                 let name = match &key {
                     Key::Text(name) => name.clone(),
                     Key::Word(word) => Text::new(word.to_string().into_bytes()),
+                    Key::Object(_) => no_object_key(),
                 };
                 set_property(&object, &name, value);
             }
@@ -74,6 +76,9 @@ pub fn property(object: &Mixed, name: &Text, kept: &AtomicUsize, file: &[u8], li
         let message = format!("Typed property {class}::${} must not be accessed before initialization", shown(name));
         assert!(names::raise(b"error", &message), "{message}");
     }
+
+    // A property with no type that an `unset` removed is found by nobody, as a property that was never declared.
+    let found = if matches!(found, Some(Mixed::Null)) && names::removed(held, name) { None } else { found };
 
     found.or_else(|| overloaded::call(held, b"__get", name, None)).unwrap_or_else(|| {
         let class = names::class_of(object, b"");
@@ -186,6 +191,7 @@ pub fn to_array(value: &Mixed) -> Array {
                 let key = match &key {
                     Key::Text(name) => key_of(name),
                     Key::Word(word) => Key::Word(*word),
+                    Key::Object(_) => no_object_key(),
                 };
                 array.insert(key, value);
             }
@@ -211,10 +217,10 @@ pub fn walk(
     keyed: bool,
     scope: &[u8],
     (file, line): (&[u8], i64),
-) -> Option<(usize, Option<Key>, Mixed)> {
+) -> Option<(usize, Option<Mixed>, Mixed)> {
     let entry = |array: &Array| {
         if keyed {
-            array.entry_from(from).map(|(next, key, value)| (next, Some(key), value))
+            array.entry_from(from).map(|(next, key, value)| (next, Some(key_value(&key)), value))
         } else {
             array.value_from(from).map(|(next, value)| (next, None, value))
         }
@@ -223,6 +229,7 @@ pub fn walk(
         Mixed::Array(array) => entry(array),
         Mixed::Object(object) => object.with_properties(entry).unwrap_or_else(|| {
             classes::walked(object, from)
+                .map(|held| held.map(|(next, key, value)| (next, key.map(|key| key_value(&key)), value)))
                 .or_else(|| classes::iterator::walked(subject, from, keyed))
                 .unwrap_or_else(|| declared(object, from, keyed, scope))
         }),
@@ -234,13 +241,13 @@ pub fn walk(
 }
 
 /// The entry of a `foreach` over an object's declared properties, at the place `from` or after it.
-fn declared(object: &Reference, from: usize, keyed: bool, scope: &[u8]) -> Option<(usize, Option<Key>, Mixed)> {
+fn declared(object: &Reference, from: usize, keyed: bool, scope: &[u8]) -> Option<(usize, Option<Mixed>, Mixed)> {
     let mut properties = names::slots(object)?.properties.into_iter().enumerate().skip(from);
     let (at, property) = properties.find(|(_, property)| {
         property.unwritten.is_none() && names::reaches(property.visibility, &property.declared_by, scope)
     })?;
 
-    Some((at + 1, keyed.then(|| key_of(&Text::new(property.name))), property.value))
+    Some((at + 1, keyed.then(|| key_value(&key_of(&Text::new(property.name)))), property.value))
 }
 
 /// What a `foreach` of a text runs over: the value, or an empty array and PHP's warning for one nothing runs over.
@@ -410,7 +417,7 @@ pub unsafe extern "C" fn sharp_iteration_next(
         return false;
     };
     if let (Some(out), Some(key)) = (key_out, key) {
-        *out = key_value(&key).into_slot();
+        *out = key.into_slot();
     }
     *value_out = value.into_slot();
     *position = next;

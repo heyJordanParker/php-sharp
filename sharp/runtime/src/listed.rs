@@ -1,6 +1,7 @@
 //! PHP's `extract` and `compact` as compiled code calls them: it passes the variables of the method that calls, and
 //! takes back what each one holds.
 
+use crate::value::no_object_key;
 use std::mem::ManuallyDrop;
 
 use crate::mixed::Array;
@@ -64,6 +65,7 @@ pub extern "C" fn sharp_extract(
         let (name, numbered) = match &key {
             Key::Text(name) => (name.to_vec(), false),
             Key::Word(number) => (number.to_string().into_bytes(), true),
+            Key::Object(_) => no_object_key(),
         };
         let exists = !numbered && held.get(&key).is_some();
         let prefixed = || [&**prefix, b"_", &name].concat();

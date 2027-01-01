@@ -1,0 +1,48 @@
+namespace App;
+
+import Sharp.Time.Date;
+import Sharp.Time.Duration;
+import Sharp.Time.Instant;
+
+internal class Times
+{
+    internal int parsedDates()
+    {
+        List<string> texts = [];
+        for (let day = 1; day <= 28; day++) {
+            texts.add(`2026-02-${`${day}`.padStart(2, "0")}`);
+        }
+        let sum = 0;
+        for (let turn = 0; turn < 2000; turn++) {
+            for (const text of texts) {
+                sum += Date.parse(text).unwrap().epochDay;
+            }
+        }
+
+        return sum;
+    }
+
+    internal int plusDays()
+    {
+        let date = Date.parse("2000-01-01").unwrap();
+        for (let index = 0; index < 50000; index++) {
+            date = date.plusDays(1);
+        }
+
+        return date.epochDay;
+    }
+
+    internal int instants()
+    {
+        let length = 0;
+        for (let index = 0; index < 20000; index++) {
+            const at = Instant.ofEpochMilliseconds(index * 86400000).plus(Duration.ofMinutes(index));
+            const text = at.toString();
+            if (Instant.parse(text).unwrap() == at) {
+                length += text.length();
+            }
+        }
+
+        return length;
+    }
+}

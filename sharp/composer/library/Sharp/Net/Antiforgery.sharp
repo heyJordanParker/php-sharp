@@ -1,7 +1,6 @@
 namespace Sharp.Net;
 
 import Sharp.Security.Secret;
-import Sharp.WeakMap;
 
 public static class Antiforgery
 {
@@ -11,12 +10,10 @@ public static class Antiforgery
 
     internal static string headerName => "RequestVerificationToken";
 
-    private static WeakMap<HttpContext, string> issued = new WeakMap();
-
     public static AntiforgeryTokens tokens(HttpContext context)
     {
-        const token = Antiforgery.issued.get(context) ?? Antiforgery.cookieToken(context) ?? Antiforgery.issue(context);
-        Antiforgery.issued.set(context, token);
+        const token = context.antiforgeryToken ?? Antiforgery.cookieToken(context) ?? Antiforgery.issue(context);
+        context.antiforgeryToken = token;
 
         return new AntiforgeryTokens(Antiforgery.protect(token));
     }

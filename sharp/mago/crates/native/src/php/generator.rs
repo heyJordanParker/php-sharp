@@ -83,10 +83,9 @@ impl Front<'_> {
 
                 (symbol, [Some(pair.key), Some(pair.value)])
             }
-            Yield::From(_) if suspends => {
-                return self.refuse(yielded, "A `yield from` in a method of a compiled class");
+            Yield::From(from) => {
+                (if suspends { "sharp_suspend_from" } else { "sharp_yield_from" }, [None, Some(from.iterator)])
             }
-            Yield::From(from) => ("sharp_yield_from", [None, Some(from.iterator)]),
             Yield::Spread(_) => return self.refuse(yielded, "A `yield` that spreads"),
         };
         let [key, value] = parts;

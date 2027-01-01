@@ -126,7 +126,7 @@ internal final class Query
 
     internal string selectJoined(EntityModel model, List<IncludeJoin> joins, QueryWriter writer)
     {
-        const inner = this.select(model.columnNames().join(", "), model, writer);
+        const inner = this.select(model.selected, model, writer);
         const clauses = joins.map(join => join.clause(writer)).join("");
         const order =
             [

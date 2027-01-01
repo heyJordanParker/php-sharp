@@ -1,0 +1,12 @@
+namespace App;
+
+internal enum Word : string
+{
+    case Define = "define";
+    case Lambda = "lambda";
+    case If = "if";
+    case Plus = "+";
+    case Minus = "-";
+    case Times = "*";
+    case Less = "<";
+}

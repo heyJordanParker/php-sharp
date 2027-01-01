@@ -31,6 +31,11 @@ name = "interpret"
 path = "tests/interpret.rs"
 required-features = ["interpret"]
 
+[[test]]
+name = "names"
+path = "tests/names.rs"
+required-features = ["interpret"]
+
 # The program `sharp/bin/phpt` runs PHP's tests through.
 [[example]]
 name = "phpt_host"
@@ -67,6 +72,8 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 cc = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The processor time of one thread, which a test reads of the compiler.
+libc = { workspace = true }
 mago-database = { workspace = true }
 sharp-runtime = { path = "../../../runtime" }
 tempfile = { workspace = true }

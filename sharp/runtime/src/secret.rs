@@ -4,6 +4,8 @@
 //! XChaCha20-Poly1305 encryption of the value's stored text, with the name of the field that holds the `Secret` as the
 //! additional data, so it decrypts in that field alone.
 
+use std::ffi::c_void;
+
 use chacha20::R20;
 use chacha20::hchacha;
 use ring::aead::Aad;
@@ -86,6 +88,23 @@ fn key(id: Option<&[u8]>) -> Result<Ring, Refusal> {
 ///
 /// Panics when the system gives no random bytes, where PHP throws.
 pub fn encrypt(text: &[u8], field: &[u8]) -> Result<Vec<u8>, Refusal> {
+    // SAFETY: it gives the static below, or none.
+    let encrypts = unsafe { sharp_secrets().cast::<Encrypts>().as_ref() };
+
+    encrypts.map_or(Err(Refusal::Outside), |encrypts| encrypts(text, field))
+}
+
+type Encrypts = fn(&[u8], &[u8]) -> Result<Vec<u8>, Refusal>;
+
+/// What engine/parts.c gives. A program with no `Secret` links none of it.
+#[unsafe(export_name = "sharp_every_secret")]
+static EVERY_SECRET: Encrypts = encrypted;
+
+unsafe extern "C" {
+    safe fn sharp_secrets() -> *const c_void;
+}
+
+fn encrypted(text: &[u8], field: &[u8]) -> Result<Vec<u8>, Refusal> {
     let ring = key(None)?;
     let length = u8::try_from(ring.id.len()).map_err(|_| Refusal::Malformed(1))?;
     let Ok(Ok(nonce)) = random_bytes(24).map(<[u8; NONCE]>::try_from) else {

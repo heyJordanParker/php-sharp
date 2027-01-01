@@ -28,11 +28,36 @@ public struct Url : string
                 "": `\`Url.parse\` reads an absolute URL, such as "https://example.com/path", and "${text}" is not one.`,
             ]));
 
-    private static bool runsScript(string scheme) =>
-        global.in_array(global.strtolower(scheme), ["javascript", "data", "vbscript"], true);
+    private static bool runsScript(string scheme)
+    {
+        const List<string> scripts = ["javascript", "data", "vbscript"];
+
+        return scripts.contains(global.strtolower(scheme));
+    }
+
+    // Where the parts of a web address stand, which a native program finds without making one, or -1 for any other text.
+    private static int places(string text) => -1;
 
     private static Url? read(string text)
     {
+        const places = Url.places(text);
+        if (places >= 0) {
+            const scheme = places & 31;
+            const host = places >> 5 & 4095;
+            const port = places >> 17 & 131071;
+            const authority = host + (places >> 34 & 7);
+            const path = places >> 37 & 4095;
+            const query = places >> 49;
+
+            return new Url(
+                text.substring(0, scheme),
+                text.substring(scheme + 3, host),
+                port == 0 ? null : port - 1,
+                text.substring(authority, path),
+                path < query ? text.substring(path + 1, query) : null,
+                query < text.length() ? text.substring(query + 1) : null,
+            );
+        }
         if (!Url.isValid(text) || global.parse_url(text) is not Map<string, int|string> parts) {
             return null;
         }
@@ -40,7 +65,7 @@ public struct Url : string
         return new Url(
             Url.part(parts, "scheme") ?? "",
             Url.part(parts, "host") ?? "",
-            parts.get("port") is int port ? port : null,
+            Url.number(parts, "port"),
             Url.part(parts, "path") ?? "",
             Url.part(parts, "query"),
             Url.part(parts, "fragment"),
@@ -51,6 +76,9 @@ public struct Url : string
 
     private static string? part(Map<string, int|string> parts, string name) =>
         parts.get(name) is string text ? text : null;
+
+    private static int? number(Map<string, int|string> parts, string name) =>
+        parts.get(name) is int number ? number : null;
 
     public Map<int|string, Any?> queryValues() => Query.values(this.query ?? "");
 

@@ -1,0 +1,10 @@
+namespace App;
+
+internal struct Grade
+{
+    internal Grade(
+        internal int pupil { get; },
+        internal string subject { get; },
+        internal int points { get; },
+    ) {}
+}

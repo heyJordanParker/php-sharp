@@ -19,6 +19,7 @@ use super::after;
 use super::builtin;
 use super::full_name;
 use super::kept;
+use super::library::is_library;
 use super::reference;
 use super::scope;
 use super::told_argument;
@@ -108,7 +109,8 @@ impl<'program> Front<'program> {
         let place = found(resolved).or_else(|| global.and_then(found))?;
         // A global declaration never replaces PHP's own function, which its file guards it against.
         let full = self.free[place].full;
-        let replaces = !full.contains(&b'\\') && builtin(full, call.argument_list.arguments.len()).is_some();
+        let replaces =
+            !full.contains(&b'\\') && (builtin(full, call.argument_list.arguments.len()).is_some() || is_library(full));
 
         (!replaces).then_some(place)
     }
@@ -144,7 +146,7 @@ impl<'program> Front<'program> {
 
             return Ok(Some((call, returns)));
         }
-        let arguments = self.placed(expression, Some(&function.parameter_list), fixed, first)?;
+        let (arguments, hoisted) = self.placed(expression, Some(&function.parameter_list), fixed, first)?;
         let given = arguments.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
         let mut passed = Vec::with_capacity(kinds.len());
         let from = body.back.len();
@@ -178,13 +180,16 @@ impl<'program> Front<'program> {
             passed.push(value?);
         }
         if let Some(last) = variadic {
-            // The parameter's type reads names as the function's own file does.
-            let outer = self.enter((class, class));
-            let rest = self.variadic(body, last, rest, |position| told_argument(full, last, fixed + position));
-            self.enter(outer);
-            passed.push(rest?);
+            let rest = self
+                .variadic(body, last, rest, (class, class), |position| told_argument(full, last, fixed + position))?;
+            passed.push(rest);
         }
 
+        if !hoisted.is_empty() {
+            let referenced =
+                |position: usize| parameters.iter().nth(position).is_some_and(|one| one.ampersand.is_some());
+            self.hoisted(body, expression, &mut passed, &hoisted, &kinds, referenced)?;
+        }
         let told = if counts {
             let kinds: Vec<_> = kinds.iter().map(|kind| kind.0).collect();
             Some(self.telling(body, &mut passed, &kinds, given + past.len(), past, variadic.is_some())?)
@@ -260,7 +265,8 @@ impl<'program> Front<'program> {
         for parameter in function.parameter_list.parameters.iter() {
             self.widen(&mut body, parameter.variable.name, &mut statements);
         }
-        self.enclosing = Enclosing { class: Vec::new(), bound: false, written: [full, b"()".as_slice()].concat() };
+        let written = [full, b"()".as_slice()].concat();
+        self.enclosing = Enclosing { class: Vec::new(), bound: false, written, ..Enclosing::default() };
         self.take_arguments(&mut body, Node::Function(function), None, taken, &mut statements);
         self.declare_unsettled(&mut body, &mut statements);
         self.declare_named(&mut body, Node::Function(function), &mut statements);
@@ -274,6 +280,7 @@ impl<'program> Front<'program> {
         self.unsettle_listed(Node::Function(function))?;
         if self.scoped {
             scope::open(&mut body, Node::Function(function), &mut statements);
+            reference::declare_statics(&mut body, function.body.statements.as_slice(), &mut statements);
         } else {
             let block = function.body.statements.as_slice();
             reference::declare_shared(&mut body, block, &mut statements);
@@ -298,6 +305,37 @@ impl<'program> Front<'program> {
         })
     }
 
+    /// The function as one that throws where it runs, for what this program does not compile yet.
+    pub(super) fn refused_free_function(
+        &mut self,
+        class: usize,
+        name: &[u8],
+        unsupported: Unsupported,
+    ) -> Result<mir::Function, Unsupported> {
+        let found = self.free.iter().find(|free| free.class == class && free.full.eq_ignore_ascii_case(name));
+        let Some(Free { full, function, .. }) = found.copied() else {
+            return Err(unsupported);
+        };
+        let (kinds, returns) = self.function_signature(class, function)?;
+        let mut body = Body { returns, ..Body::default() };
+        for kind in &kinds {
+            body.temporary(*kind);
+        }
+        let message = [unsupported.construct.as_bytes(), b" is not compiled yet, in ", full, b"."].concat();
+        let line = self.line_of(function);
+        let thrown = self.error_made(b"Error", line, mir::Expression::Text(message))?;
+
+        Ok(mir::Function {
+            asynchronous: false,
+            name: [b"::", full].concat(),
+            parameters: kinds.len(),
+            locals: body.locals,
+            returns: returns.map(|kind| kind.0),
+            yields: None,
+            body: vec![mir::Statement::Throw(thrown)],
+        })
+    }
+
     /// The class that holds what each function takes of a call by name: one with no name, which no code asks for.
     pub(super) fn functions_taken(&mut self) -> Result<Option<mir::Class>, Unsupported> {
         let mut signatures = Vec::new();
@@ -313,13 +351,18 @@ impl<'program> Front<'program> {
             let written = self.classes[class].full.to_vec();
             let taken = self.taken_of(&written, function.parameter_list.parameters.iter().zip(kinds));
             self.enter(outer);
-            signatures.push((mir::FunctionId(self.first + held), taken?));
+            match taken {
+                Ok(found) => signatures.push((mir::FunctionId(self.first + held), found)),
+                Err(_) if self.stubs => {}
+                Err(unsupported) => return Err(unsupported),
+            }
         }
         if signatures.is_empty() {
             return Ok(None);
         }
 
         Ok(Some(mir::Class {
+            keyed: None,
             name: Vec::new(),
             fields: Vec::new(),
             late: Vec::new(),
@@ -327,6 +370,7 @@ impl<'program> Front<'program> {
             cases: Vec::new(),
             exception: None,
             cyclic: false,
+            shared: false,
             numbered: false,
             json: None,
             writes: None,
@@ -337,8 +381,10 @@ impl<'program> Front<'program> {
             above: Vec::new(),
             destructs: false,
             interface: true,
+            case_of: None,
             restricted: Vec::new(),
             signatures,
+            uses: Vec::new(),
         }))
     }
 }

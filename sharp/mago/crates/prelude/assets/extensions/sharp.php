@@ -319,6 +319,48 @@ function jsonEncode(mixed $value, int $flags, int $indent): string {}
 function jsonDecode(string $json): mixed {}
 
 /**
+ * The value the YAML text `$yaml` holds, as `jsonDecode` gives JSON's. The standard library's `Yaml.parse<T>` reads by it.
+ *
+ * @throws \Sharp\FormatException
+ */
+function yamlDecode(string $yaml): mixed {}
+
+/**
+ * The YAML of the stored form of `$value`. The standard library's `Yaml.encode` writes by it.
+ */
+function yamlEncode(mixed $value): string {}
+
+/**
+ * Each problem of `$fields` under the line and column of the YAML text `$yaml` its path stands at.
+ *
+ * @param \Sharp\Map<string, string> $fields
+ *
+ * @return \Sharp\Map<string, string>
+ */
+function yamlPlaced(string $yaml, \Sharp\Map $fields): \Sharp\Map {}
+
+/**
+ * The value the TOML text `$toml` holds, as `jsonDecode` gives JSON's. The standard library's `Toml.parse<T>` reads by it.
+ *
+ * @throws \Sharp\FormatException
+ */
+function tomlDecode(string $toml): mixed {}
+
+/**
+ * The TOML of the stored form of `$value`. The standard library's `Toml.encode` writes by it.
+ */
+function tomlEncode(mixed $value): string {}
+
+/**
+ * Each problem of `$fields` under the line and column of the TOML text `$toml` its path stands at.
+ *
+ * @param \Sharp\Map<string, string> $fields
+ *
+ * @return \Sharp\Map<string, string>
+ */
+function tomlPlaced(string $toml, \Sharp\Map $fields): \Sharp\Map {}
+
+/**
  * The first part of `$value` JSON can't hold, as its path from `$value` and what it holds, or null when JSON can hold
  * all of it: null, a bool, an int, a finite float, a string, or a List or Map of them, at every depth. The path writes
  * a list's position as `[1]` and a map's key as `["key"]`, and what it holds is `NAN`, `INF`, `-INF` or its type's name
@@ -536,11 +578,18 @@ final class TakesResultType {}
 final class TakesKeyOrder {}
 
 /**
- * Marks the parameter of a standard library method that writes its argument as JSON text, as `Json.encode`'s, so the
- * checker refuses an argument holding a `Map` key with no JSON text.
+ * Marks the parameter of a standard library method that writes its argument's stored form as text, as `Json.encode`'s,
+ * so the checker refuses an argument holding a `Map` key with no text.
  */
 #[\Attribute(\Attribute::TARGET_PARAMETER)]
-final class EncodedAsJson {}
+final class Encoded {}
+
+/**
+ * Marks the parameter of a standard library method that writes its argument as a table, as `Toml.encode`'s, so the
+ * checker refuses an argument that is no class, struct or `Map`.
+ */
+#[\Attribute(\Attribute::TARGET_PARAMETER)]
+final class EncodedTable {}
 
 /**
  * Marks the standard library class that is the effect of `emit`, as `Events` is. `just regen-sharp-classes` reads the
@@ -1119,6 +1168,8 @@ function entityMapping(string $class): mixed {}
  */
 function entityRow(string $class, array $values): mixed {}
 
+function entityRowAt(string $class, string $answer, int $row): mixed {}
+
 /**
  * The value of the instance property `$property` that `$class` declares on `$receiver`, a column of an entity, read as
  * `Property.get` reads it. Only the code of `Sharp.Data` calls it, which declares it with no effects.
@@ -1136,19 +1187,36 @@ function readField(?object $receiver, string $class, string $field): mixed {}
 
 /**
  * The calls a native web program's `SystemHttpResponseFeature` makes, which only sharp/runtime/web answers.
- * `requestHeaders` gives each header as `name:value` and a line break.
  */
 function requestMethod(): string {}
 
 function requestUrl(): string {}
 
-function requestHeaders(): string {}
+/**
+ * Each header of the request by its name in lower case.
+ *
+ * @return \Sharp\Map<string, string>
+ */
+function requestHeaders(): \Sharp\Map {}
 
 function requestBody(): string {}
 
 function requestRemoteAddress(): string {}
 
 function requestHost(): string {}
+
+/**
+ * The fields of the form a native program's request posted.
+ *
+ * @return \Sharp\Map<int|string, mixed>
+ */
+function requestForm(): \Sharp\Map {}
+
+function requestFileCount(): int {}
+
+function requestFile(int $at, int $part): string {}
+
+function requestFileSize(int $at): int {}
 
 function responseStatus(int $code): void {}
 
@@ -1166,6 +1234,16 @@ function responseFinish(): void {}
  * answer.
  */
 function databaseOpen(string $driver, string $settings, string $user, string $password): int {}
+
+/**
+ * What `databaseHold` keeps under `$key` for the calling thread, null when it keeps nothing.
+ */
+function databaseHeld(string $key): mixed {}
+
+/**
+ * Keeps `$value` under `$key` for the calling thread alone, and nothing for null.
+ */
+function databaseHold(string $key, mixed $value): void {}
 
 /**
  * @param list<mixed> $parameters
@@ -1192,10 +1270,11 @@ function databaseAffected(int $call): int {}
  */
 function databaseRows(int $call): array {}
 
-/**
- * @return list<list<mixed>>
- */
-function databaseValues(int $call): array {}
+function databaseAnswer(int $call): string {}
+
+function databaseCount(string $answer): int {}
+
+function databaseColumn(string $answer, int $row, int $at): mixed {}
 
 /**
  * @return ?array<string, mixed>
@@ -1391,6 +1470,8 @@ function callTool(object $tools, string $name, mixed $argument): \Generator {}
  * a tool that throws.
  */
 function reportException(\Throwable $thrown): void {}
+
+function kept(\Closure $callback): \Closure {}
 
 /**
  * Records the route `Routes` matched: the receiver and method `$handler` closes over, which the

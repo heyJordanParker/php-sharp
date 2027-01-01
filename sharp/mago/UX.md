@@ -60,7 +60,7 @@ Sees: `sharp auth logout repo.acme.com` prints "Removed the login for repo.acme.
 Goes to: the shell.
 
 ## Build a project
-Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", and exits 0. A type error prints the file, the line of code with a mark under each wrong part, and what was expected, and exits 1. A call that doesn't show a method's `when` prints the call and what is still to show, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
+Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", and exits 0. Each mistake it knows of prints the file, the line of code with a mark under each wrong part, and what to write, and exits 1. It prints no warning of its own. A call that doesn't show a method's `when` prints the call and what is still to show, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
 Goes to: the compiled project in .sharp/.
 
 ### A check that runs code of the app
@@ -72,8 +72,9 @@ Sees: `sharp format` prints each pass it runs, ending "All files are already for
 Goes to: the formatted project.
 
 ## Publish a project
-Sees: `sharp publish` prints "Compiled 2 PHP# files into .sharp/.", and exits 0.
-Goes to: the folder with only what the runtime reads.
+Sees: `sharp publish` prints "Published bin/shop, 4.1 MB.", and exits 0. A file of the project's own at `bin/shop`
+prints why it stays, and exits 1.
+Goes to: the app in its one file, `bin/shop`.
 
 ## Publish a container image
 Sees: `sharp publish --container` prints "Built shop on ghcr.io/heyjordanparker/php-sharp:0.24.106, linux/arm64." and "Loaded it into Docker. Run it with: docker run -p 8080:8080 shop", and exits 0. With `--registry ghcr.io/acme --tag 1.4.0` it prints "Pushed ghcr.io/acme/shop:1.4.0 for linux/arm64.". A platform it can't write code for gets two lines saying the app compiles when a container starts. With no Docker or Podman, no login or a login the registry refuses, it prints an error line and exits 1.

@@ -1,0 +1,9 @@
+namespace App;
+
+internal enum Work
+{
+    case Arrives(int part);
+    case Finishes(int machine, int part);
+    case Breaks(int machine);
+    case Repaired(int machine);
+}

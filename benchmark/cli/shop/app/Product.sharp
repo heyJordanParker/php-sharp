@@ -1,0 +1,29 @@
+namespace App;
+
+internal class Product
+{
+    public Product(
+        internal string code { get; },
+        internal string category { get; },
+        internal int price { get; },
+        internal int stock {
+            get;
+            private set;
+        },
+    ) {}
+
+    internal Result<int, OutOfStock> take(int quantity)
+    {
+        if (quantity > this.stock) {
+            return Result.Err(new OutOfStock(this.code, this.stock));
+        }
+        this.stock -= quantity;
+
+        return Result.Ok(this.stock);
+    }
+
+    internal void fill(int quantity)
+    {
+        this.stock += quantity;
+    }
+}

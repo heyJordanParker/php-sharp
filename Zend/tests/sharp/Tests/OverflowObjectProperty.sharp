@@ -1,6 +1,6 @@
 namespace Tests;
 
-import Demo.Meter;
+import Demo.Odometer;
 import Sharp.IO.Console;
 import Sharp.IO.Path;
 
@@ -13,14 +13,14 @@ public class OverflowObjectProperty
 
     public void main()
     {
-        this.attempt(() => Meter.increment(new Meter(Int.MAX - 1)));
-        this.attempt(() => Meter.increment(new Meter(Int.MAX)));
-        this.attempt(() => Meter.decrement(new Meter(Int.MIN)));
-        this.attempt(() => Meter.add(new Meter(Int.MAX)));
-        this.attempt(() => Meter.power(new Meter(3037000500)));
+        this.attempt(() => Odometer.increment(new Odometer(Int.MAX - 1)));
+        this.attempt(() => Odometer.increment(new Odometer(Int.MAX)));
+        this.attempt(() => Odometer.decrement(new Odometer(Int.MIN)));
+        this.attempt(() => Odometer.add(new Odometer(Int.MAX)));
+        this.attempt(() => Odometer.power(new Odometer(3037000500)));
 
-        const meter = new Meter(Int.MAX);
-        this.attempt(() => Meter.increment(meter));
+        const meter = new Odometer(Int.MAX);
+        this.attempt(() => Odometer.increment(meter));
         this.console.writeLine(`int(${meter.value})`);
     }
 

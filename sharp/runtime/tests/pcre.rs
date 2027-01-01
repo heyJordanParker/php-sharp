@@ -3,10 +3,12 @@ use sharp_runtime::pcre::preg_grep;
 use sharp_runtime::pcre::preg_last_error_msg;
 use sharp_runtime::pcre::preg_match;
 use sharp_runtime::pcre::preg_match_all;
+use sharp_runtime::pcre::preg_match_from;
 use sharp_runtime::pcre::preg_quote;
 use sharp_runtime::pcre::preg_replace;
 use sharp_runtime::pcre::preg_split;
 use sharp_runtime::pcre::preg_test;
+use sharp_runtime::value::Text;
 
 /// What PHP's `preg_match` and `$matches` hold, as `name=value` and `value` entries, and each warning.
 fn run(pattern: &[u8], subject: &[u8]) -> (Result<Option<Vec<String>>, PregError>, Vec<String>) {
@@ -140,13 +142,13 @@ fn preg_replace_writes_each_group_the_replacement_names() {
         let mut ignore = |_: &str| {};
         let replaced = preg_replace(pattern.as_bytes(), replacement.as_bytes(), subject.as_bytes(), limit, &mut ignore);
 
-        assert_eq!(replaced, Ok((expected.as_bytes().to_vec(), count)), "{pattern} {replacement}");
+        assert_eq!(replaced, Ok((expected.as_bytes().into(), count)), "{pattern} {replacement}");
     }
 }
 
 /// Each set `preg_match_all` answers, its groups joined by `,` and its mark after a `:`.
 fn all(pattern: &[u8], subject: &[u8]) -> Result<Vec<String>, PregError> {
-    let sets = preg_match_all(pattern, subject, &mut |_| {})?;
+    let sets = preg_match_all(pattern, subject, &mut |_| {}, |found| found)?;
 
     Ok(sets
         .into_iter()
@@ -229,4 +231,17 @@ fn replaces_by_a_callback_that_matches_too_and_keeps_the_last_error() {
     assert_eq!(preg_last_error(), None);
     assert_eq!(preg_match(b"/./u", b"\xff", &mut |_| {}), Err(sharp_runtime::pcre::PregError::BadUtf8));
     assert_eq!(preg_last_error(), Some(sharp_runtime::pcre::PregError::BadUtf8));
+}
+
+#[test]
+fn a_search_from_an_offset_checks_the_offset_and_the_subject_of_a_utf_pattern() {
+    let from = |subject: &[u8], offset| {
+        let subject = Text::new(subject.to_vec());
+
+        preg_match_from(b"/./u", &subject, offset, &mut |_| {}).map(|found| found.is_some())
+    };
+
+    assert_eq!(from(b"\xc3\xa9a", 2), Ok(true));
+    assert_eq!(from(b"\xc3\xa9a", 1), Err(PregError::BadUtf8Offset));
+    assert_eq!(from(b"a\xff", 0), Err(PregError::BadUtf8));
 }

@@ -1,0 +1,81 @@
+namespace App;
+
+import Sharp.ArgumentException;
+import Sharp.ParseError;
+import Sharp.Result;
+
+internal class Calls
+{
+    private int checked(int number)
+    {
+        if (number % 10 == 0) {
+            throw new ArgumentException("ten");
+        }
+
+        return number;
+    }
+
+    internal int thrown()
+    {
+        let sum = 0;
+        for (let index = 0; index < 100000; index++) {
+            try {
+                sum += this.checked(index);
+            } catch (ArgumentException exception) {
+                sum += exception.getMessage().length();
+            }
+        }
+
+        return sum;
+    }
+
+    private Result<int, ParseError> read(int number) =>
+        number % 10 == 0 ? Result.Err(new ParseError(["": "ten"])) : Result.Ok(number);
+
+    internal int results()
+    {
+        let sum = 0;
+        for (let index = 0; index < 1000000; index++) {
+            sum += match (this.read(index)) {
+                Result.Ok(int number) => number,
+                Result.Err(ParseError error) => 3,
+            };
+        }
+
+        return sum;
+    }
+
+    private Function<int(int)> adder(int more) => (int number) => number + more;
+
+    internal int closures()
+    {
+        let sum = 0;
+        List<Function<int(int)>> adders = [];
+        for (let index = 0; index < 100; index++) {
+            adders.add(this.adder(index));
+        }
+        for (let turn = 0; turn < 50000; turn++) {
+            for (const adder of adders) {
+                sum = adder(sum) % 1000003;
+            }
+        }
+
+        return sum;
+    }
+
+    internal int shapes()
+    {
+        List<Shape> shapes = [];
+        for (let index = 0; index < 1000; index++) {
+            shapes.add(index % 3 == 0 ? new Round((float) index) : new Square((float) index));
+        }
+        let sum = 0.0;
+        for (let turn = 0; turn < 5000; turn++) {
+            for (const shape of shapes) {
+                sum += shape.area();
+            }
+        }
+
+        return (int) (sum / 1000.0);
+    }
+}

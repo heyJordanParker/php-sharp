@@ -39,6 +39,7 @@ use crate::resolver::class_name::ResolvedClassname;
 use crate::resolver::class_name::resolve_classnames_from_expression;
 use crate::resolver::selector::ResolvedSelector;
 use crate::resolver::selector::resolve_constant_selector;
+use crate::statement::get_general_type;
 use crate::utils::names::display_class_like_name;
 use crate::utils::names::display_member;
 use crate::visibility::check_internal_reach;
@@ -337,7 +338,7 @@ fn find_constant_in_class<'ctx>(
         crate::utils::availability::check_class_constant_availability(context, constant_metadata, &display, const_span);
         check_internal_reach(context, &block_context.scope, metadata, Some(Member::Constant(const_name)), const_span);
 
-        let const_type = read_type(context.codebase, metadata, constant_metadata);
+        let const_type = read_type(context.codebase, metadata, constant_metadata, context.reads_declared_types);
 
         return Some(ResolvedConstant { const_type });
     }
@@ -361,7 +362,8 @@ fn find_constant_in_class<'ctx>(
         };
 
         if let Some(constant_metadata) = required_metadata.constants.get(&const_name) {
-            let const_type = read_type(context.codebase, required_metadata, constant_metadata);
+            let const_type =
+                read_type(context.codebase, required_metadata, constant_metadata, context.reads_declared_types);
 
             return Some(ResolvedConstant { const_type });
         }
@@ -391,7 +393,12 @@ fn find_constant_in_class<'ctx>(
 /// a list or a keyed array, and one that declares a function type reads as it, where a lambda's own type is only a
 /// `Closure`. Otherwise a constant's type is its declared type, which its value may only narrow, as a literal string
 /// narrows `string`, so the type its value is inferred to have comes instead when the declared type holds it.
-fn read_type(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, constant: &ClassLikeConstantMetadata) -> TUnion {
+fn read_type(
+    codebase: &CodebaseMetadata,
+    class: &ClassLikeMetadata,
+    constant: &ClassLikeConstantMetadata,
+    as_declared: bool,
+) -> TUnion {
     let expanded = |mut union: TUnion| {
         expander::expand_union(
             codebase,
@@ -407,6 +414,15 @@ fn read_type(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, constant: &
         union
     };
     let declared = constant.type_metadata.as_ref().map(|declared| expanded(declared.type_union.clone()));
+    // Spec section 21: a check knows a named constant by its declared type, or by its value's general type.
+    if as_declared {
+        return declared.unwrap_or_else(|| {
+            constant
+                .inferred_type
+                .clone()
+                .map_or_else(get_mixed, |inferred| get_general_type(&expanded(wrap_atomic(inferred)), codebase))
+        });
+    }
     if let Some(type_metadata) = &constant.type_metadata
         && (type_metadata.from_docblock
             || (class.flags.is_sharp()

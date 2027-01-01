@@ -16,6 +16,7 @@ use sharp_runtime::array::array_unshift;
 use sharp_runtime::array::array_values;
 use sharp_runtime::compiled::sharp_array_next;
 use sharp_runtime::cycles::gc_collect_cycles;
+use sharp_runtime::cycles::sharp_cycles;
 use sharp_runtime::json::json_encode;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
@@ -135,6 +136,7 @@ fn a_write_to_a_referenced_entry_writes_the_shared_value_which_a_copy_holds_too(
 /// `$a = [1]; $a[0] = &$a; unset($a); echo gc_collect_cycles();` prints 1.
 #[test]
 fn the_collector_frees_an_array_that_holds_itself_through_a_reference() {
+    sharp_cycles();
     let mut array = Array::list([Mixed::Int(1)]);
     let shared = array.share(&Key::Word(0));
     shared.set(Mixed::Array(array.clone()));

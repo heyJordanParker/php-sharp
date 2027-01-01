@@ -12,7 +12,6 @@ use mago_codex::ttype::add_optional_union_type;
 use mago_codex::ttype::comparator::ComparisonResult;
 use mago_codex::ttype::comparator::union_comparator;
 use mago_codex::ttype::get_list;
-use mago_codex::ttype::get_mixed;
 use mago_codex::ttype::get_never;
 use mago_codex::ttype::union::TUnion;
 use mago_span::Span;
@@ -809,12 +808,9 @@ fn substitute_types(
         return existing_type;
     }
 
+    // Another branch may have given the variable what this one started from, so that type stays.
     if existing_type.eq(&old_type) {
-        let Some(new_type) = new_type else {
-            return existing_type;
-        };
-
-        return add_optional_union_type(get_mixed(), Some(new_type), context.codebase);
+        return add_optional_union_type(existing_type, new_type, context.codebase);
     }
 
     let updated_type = subtract_union_types(context, existing_type, old_type);

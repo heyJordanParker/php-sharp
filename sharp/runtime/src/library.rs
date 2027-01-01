@@ -1,6 +1,29 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
-pub(crate) mod arguments;
+/// Each function compiled code calls with no table, so a program that calls it links no other of the table: the row,
+/// and what runs it. None of them asks for a class or a function by its name.
+macro_rules! alone {
+    ($($row:ident $symbol:ident $signature:literal $function:expr;)*) => { $(
+        pub(super) const $row: (&str, super::Function) = ($signature, $function);
+
+        /// As [`super::sharp_library_row`] runs it.
+        ///
+        /// # Safety
+        ///
+        /// As there.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $symbol(arguments: *const crate::names::Words, count: usize) -> crate::names::Words {
+            static ROW: std::sync::LazyLock<super::Row> =
+                std::sync::LazyLock::new(|| super::Row::read($row.0, super::Run::Reads($row.1)));
+
+            // SAFETY: the caller's contract.
+            unsafe { super::ran(&ROW, arguments, count, false) }
+        }
+    )* };
+}
+
+mod alone;
+pub mod arguments;
 mod contexts;
 pub(crate) mod curl;
 mod dates;
@@ -8,6 +31,7 @@ mod filtering;
 mod hashing;
 mod intl;
 mod multibyte;
+mod openssl;
 mod program;
 mod signals;
 mod standard;
@@ -19,14 +43,16 @@ pub use traces::Interpreted;
 pub use traces::Running;
 pub use traces::interpreting;
 
+use crate::value::no_object_key;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
-use std::sync::LazyLock;
 use std::sync::Once;
+use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use self::writers::Writer;
@@ -79,6 +105,7 @@ use crate::stream::Stream;
 use crate::string;
 use crate::url;
 use crate::value::Key;
+use crate::value::Slot;
 use crate::value::Text;
 use crate::var;
 use crate::version;
@@ -108,7 +135,10 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("gettype(mixed $value)", |a| Ok(Mixed::text(at(a, 0).gettype()))),
     ("get_debug_type(mixed $value)", get_debug_type),
     ("get_class(object $object=)", get_class),
-    ("function_exists(string $function)", |a| Ok(Mixed::Bool(names::has_function(&bytes(at(a, 0)))))),
+    ("function_exists(string $function)", |a| {
+        let name = bytes(at(a, 0));
+        Ok(Mixed::Bool(names::has_function(&name) || row(&name).is_some()))
+    }),
     ("call_user_func(callable $callback, mixed ...$args)", |a| call(at(a, 0), a[1..].to_vec())),
     ("call_user_func_array(callable $callback, array $args)", |a| {
         returned(names::call_value_with(at(a, 0), &array_of(at(a, 1))?))
@@ -134,13 +164,19 @@ const FUNCTIONS: &[(&str, Function)] = &[
         }))
     }),
     ("intval(mixed $value, int $base=)", |a| Ok(Mixed::Int(int(at(a, 0))))),
-    ("floatval(mixed $value)", |a| Ok(Mixed::Float(float(at(a, 0))))),
+    alone::FLOATVAL,
     ("doubleval(mixed $value)", |a| Ok(Mixed::Float(float(at(a, 0))))),
     ("boolval(mixed $value)", |a| Ok(Mixed::Bool(at(a, 0).to_bool()))),
     ("strval(mixed $value)", |a| Ok(written(bytes(at(a, 0))))),
     ("strlen(string $string)", |a| Ok(Mixed::Int(string::strlen(&bytes(at(a, 0)))))),
-    ("count(Countable|array $value, int $mode=)", |a| Ok(Mixed::Int(array_of(at(a, 0))?.len() as i64))),
-    ("sizeof(Countable|array $value, int $mode=)", |a| Ok(Mixed::Int(array_of(at(a, 0))?.len() as i64))),
+    ("count(Countable|array $value, int $mode=)", |a| {
+        let mode = given(a, 1).map_or(0, int);
+        Ok(Mixed::Int(crate::offsets::entries(&array_of(at(a, 0))?, mode)))
+    }),
+    ("sizeof(Countable|array $value, int $mode=)", |a| {
+        let mode = given(a, 1).map_or(0, int);
+        Ok(Mixed::Int(crate::offsets::entries(&array_of(at(a, 0))?, mode)))
+    }),
     ("str_repeat(string $string, int $times)", |a| {
         string::str_repeat(&bytes(at(a, 0)), int(at(a, 1))).map(written).map_err(value_error)
     }),
@@ -193,9 +229,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         let found = string::strpos(&bytes(at(a, 0)), &bytes(at(a, 1)), a.get(2).map_or(0, int)).map_err(value_error)?;
         Ok(found.map_or(Mixed::Bool(false), Mixed::Int))
     }),
-    ("strrpos(string $haystack, string $needle, int $offset=)", |a| {
-        Ok(string::strrpos(&bytes(at(a, 0)), &bytes(at(a, 1))).map_or(Mixed::Bool(false), Mixed::Int))
-    }),
+    alone::STRRPOS,
     ("strcmp(string $string1, string $string2)", |a| Ok(Mixed::Int(bytes(at(a, 0)).cmp(&bytes(at(a, 1))) as i64))),
     ("strcasecmp(string $string1, string $string2)", |a| {
         Ok(Mixed::Int(string::strcasecmp(&bytes(at(a, 0)), &bytes(at(a, 1)))))
@@ -228,12 +262,12 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("pi()", |_| Ok(Mixed::Float(std::f64::consts::PI))),
     ("decbin(int $num)", |a| Ok(written(math::decbin(int(at(a, 0)))))),
     ("decoct(int $num)", |a| Ok(written(math::decoct(int(at(a, 0)))))),
-    ("dechex(int $num)", |a| Ok(written(math::dechex(int(at(a, 0)))))),
+    alone::DECHEX,
     ("crc32(string $string)", |a| Ok(Mixed::Int(string::crc32(&bytes(at(a, 0)))))),
     ("md5(string $string, bool $binary=)", |a| {
         Ok(written(hash::md5(&bytes(at(a, 0)), a.get(1).is_some_and(Mixed::to_bool))))
     }),
-    ("urlencode(string $string)", |a| Ok(written(url::urlencode(&bytes(at(a, 0)))))),
+    alone::URLENCODE,
     ("rawurlencode(string $string)", |a| Ok(written(url::rawurlencode(&bytes(at(a, 0)))))),
     ("htmlspecialchars(string $string, int $flags=, ?string $encoding=, bool $double_encode=)", htmlspecialchars),
     ("array_keys(array $array, mixed $filter_value=, bool $strict=)", |a| {
@@ -290,13 +324,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("floor(int|float $num)", |a| Ok(Mixed::Float(float(at(a, 0)).floor()))),
     ("ceil(int|float $num)", |a| Ok(Mixed::Float(float(at(a, 0)).ceil()))),
-    ("intdiv(int $num1, int $num2)", |a| {
-        let divided = math::intdiv(int(at(a, 0)), int(at(a, 1)));
-        divided.map(Mixed::Int).map_err(|error| match error {
-            math::DivisionError::ByZero => (b"DivisionByZeroError".as_slice(), "Division by zero".to_owned()),
-            _ => (b"ArithmeticError".as_slice(), "Division of PHP_INT_MIN by -1 is not an integer".to_owned()),
-        })
-    }),
+    alone::INTDIV,
     ("fdiv(float $num1, float $num2)", |a| Ok(Mixed::Float(float(at(a, 0)) / float(at(a, 1))))),
     ("pow(mixed $num, mixed $exponent)", |a| {
         let whole = match (at(a, 0), at(a, 1)) {
@@ -443,13 +471,13 @@ const FUNCTIONS: &[(&str, Function)] = &[
         };
         Ok(or_false(process::getenv(&bytes(name)).map(written)))
     }),
-    ("hexdec(string $hex_string)", |a| Ok(scalar(math::hexdec(&bytes(at(a, 0)), &mut names::warn)))),
+    alone::HEXDEC,
     ("ini_get(string $option)", |a| Ok(or_false(ini::ini_get(&bytes(at(a, 0))).map(written)))),
     ("ini_set(string $option, string|int|float|bool|null $value)", |a| {
         Ok(or_false(ini::ini_set(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
     }),
-    ("is_dir(string $filename)", |a| Ok(Mixed::Bool(file::is_dir(&bytes(at(a, 0)))))),
-    ("is_file(string $filename)", |a| Ok(Mixed::Bool(file::is_file(&bytes(at(a, 0)))))),
+    alone::IS_DIR,
+    alone::IS_FILE,
     ("is_finite(float $num)", |a| Ok(Mixed::Bool(math::is_finite(float(at(a, 0)))))),
     ("is_link(string $filename)", |a| Ok(Mixed::Bool(file::is_link(&bytes(at(a, 0)))))),
     ("is_nan(float $num)", |a| Ok(Mixed::Bool(math::is_nan(float(at(a, 0)))))),
@@ -501,7 +529,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         let before = a.get(2).is_some_and(Mixed::to_bool);
         Ok(or_false(string::strstr(&bytes(at(a, 0)), &bytes(at(a, 1)), before).map(Mixed::text)))
     }),
-    ("time()", |_| Ok(Mixed::Int(clock::time()))),
+    alone::TIME,
     ("unlink(path $filename, $context=)", |a| Ok(Mixed::Bool(file::unlink(&bytes(at(a, 0)), &mut names::warn)))),
     ("set_error_handler(?callable $callback, int $error_levels=)", |a| {
         // `E_ALL`.
@@ -524,9 +552,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
         if a.get(1).is_some_and(Mixed::to_bool) {
             return Err((b"Error", "unserialize() with options is not answered yet".to_owned()));
         }
-        var::unserialize(&bytes(at(a, 0)), &mut names::warn).map_err(|why| (b"Error".as_slice(), why.to_owned()))
+        var::unserialize(&bytes(at(a, 0)), &mut names::warn)
     }),
-    ("strrev(string $string)", |a| Ok(written(string::strrev(&bytes(at(a, 0)))))),
+    alone::STRREV,
     ("ob_start(?callable $callback=, int $chunk_size=, int $flags=)", |a| {
         if given(a, 0).is_some() || a.get(1).map_or(0, int) != 0 {
             let why = "ob_start() with a callback or a chunk size is not answered yet";
@@ -581,34 +609,14 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
-    ("fopen(opened $filename, string $mode, bool $use_include_path=, $context=)", |a| {
-        if a.get(2).is_some_and(Mixed::to_bool) {
-            let why = "fopen() with the include path is not answered yet";
-
-            return Err((b"Error", why.to_owned()));
-        }
-        let mut opened = stream::fopen(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn);
-        // A file takes no option of a context, which the stream keeps.
-        if let (Some(opened), Some(Mixed::Resource(context))) = (&mut opened, given(a, 3)) {
-            opened.context = Some(context.clone());
-        }
-
-        Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
-    }),
+    alone::FOPEN,
     // `STDIN`, `STDOUT` and `STDERR`, which a script reads as constants.
     ("__stdin()", |_| Ok(or_false(Resource::standard(1).map(Mixed::Resource)))),
     ("__stdout()", |_| Ok(or_false(Resource::standard(2).map(Mixed::Resource)))),
     ("__stderr()", |_| Ok(or_false(Resource::standard(3).map(Mixed::Resource)))),
     ("tmpfile()", |_| Ok(or_false(stream::tmpfile().map(|opened| Mixed::Resource(Resource::new(opened)))))),
     ("is_resource(mixed $value)", |a| Ok(Mixed::Bool(resource::is_resource(at(a, 0))))),
-    ("fclose($stream)", |a| {
-        streamed(a, "fclose", |_| ())?;
-        if let Mixed::Resource(open) = at(a, 0) {
-            open.close();
-        }
-
-        Ok(Mixed::Bool(true))
-    }),
+    alone::FCLOSE,
     ("fread($stream, int $length)", |a| {
         let length = usize::try_from(int(at(a, 1))).ok().filter(|&length| length > 0);
         let read = streamed(a, "fread", |open| {
@@ -746,7 +754,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("constant(string $name)", |a| unthrown(defined::read(&bytes(at(a, 0))))),
     ("class_alias(string $class, string $alias, bool $autoload=)", class_alias),
     ("getmypid()", |_| Ok(Mixed::Int(process::getmypid()))),
-    ("sys_get_temp_dir()", |_| Ok(written(file::sys_get_temp_dir()))),
+    alone::SYS_GET_TEMP_DIR,
     ("escapeshellarg(path $arg)", |a| Ok(written(process::escapeshellarg(&bytes(at(a, 0)))))),
     ("shell_exec(path $command)", |a| {
         let command = bytes(at(a, 0));
@@ -777,11 +785,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("ctype_space(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_space(at(a, 0))))),
     ("ctype_upper(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_upper(at(a, 0))))),
     ("ctype_xdigit(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_xdigit(at(a, 0))))),
-    ("gmdate(string $format, ?int $timestamp=)", |a| {
-        let timestamp = given(a, 1).map_or_else(clock::time, int);
-
-        Ok(written(date::gmdate(&bytes(at(a, 0)), timestamp)))
-    }),
+    alone::GMDATE,
     ("preg_split(string $pattern, string $subject, int $limit=, int $flags=)", writers::preg_split),
     ("preg_last_error()", |_| Ok(Mixed::Int(pcre::preg_last_error().map_or(0, |error| error as i64)))),
     ("preg_last_error_msg()", |_| Ok(written(pcre::preg_last_error_msg(pcre::preg_last_error()).as_bytes().to_vec()))),
@@ -820,22 +824,8 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("random_int(int $min, int $max)", |a| {
         random::random_int(int(at(a, 0)), int(at(a, 1))).map(Mixed::Int).map_err(value_error)
     }),
-    ("hrtime(bool $as_number=)", |a| {
-        let now = clock::hrtime();
-        if a.first().is_some_and(Mixed::to_bool) {
-            return Ok(Mixed::Int(now));
-        }
-        let parts = [now.div_euclid(1_000_000_000), now.rem_euclid(1_000_000_000)];
-
-        Ok(Mixed::Array(Array::list(parts.into_iter().map(Mixed::Int))))
-    }),
-    ("number_format(float $num, int $decimals=, ?string $decimal_separator=, ?string $thousands_separator=)", |a| {
-        let places = a.get(1).map_or(0, int);
-        let point = given(a, 2).map_or_else(|| b".".to_vec(), bytes);
-        let separator = given(a, 3).map_or_else(|| b",".to_vec(), bytes);
-
-        Ok(written(math::number_format(float(at(a, 0)), places, &point, &separator)))
-    }),
+    alone::HRTIME,
+    alone::NUMBER_FORMAT,
     ("wordwrap(string $string, int $width=, string $break=, bool $cut_long_words=)", |a| {
         let width = a.get(1).map_or(75, int);
         let line_break = optional(a, 2).unwrap_or_else(|| b"\n".to_vec());
@@ -1082,7 +1072,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("is_writeable(string $filename)", |a| Ok(Mixed::Bool(file::is_writable(&bytes(at(a, 0)))))),
     ("is_readable(string $filename)", |a| Ok(Mixed::Bool(file::is_readable(&bytes(at(a, 0)))))),
     ("str_getcsv(string $string, string $separator=, string $enclosure=, string $escape=)", str_getcsv),
-    ("urldecode(string $string)", |a| Ok(written(url::urldecode(&bytes(at(a, 0)))))),
+    alone::URLDECODE,
     ("rawurldecode(string $string)", |a| Ok(written(url::rawurldecode(&bytes(at(a, 0)))))),
     ("atan2(float $y, float $x)", |a| Ok(Mixed::Float(math::atan2(float(at(a, 0)), float(at(a, 1)))))),
     ("is_infinite(float $num)", |a| Ok(Mixed::Bool(math::is_infinite(float(at(a, 0)))))),
@@ -1200,7 +1190,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         }
         let mut told = Array::new();
         for (name, part) in parts {
-            told.insert(Key::Text(Text::new(name.to_vec())), Mixed::text(part));
+            told.insert(Key::Text(Text::of(name)), Mixed::text(part));
         }
 
         Ok(Mixed::Array(told))
@@ -1266,11 +1256,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(or_false(found.map(|part| written(part.to_vec()))))
     }),
     ("strripos(string $haystack, string $needle, int $offset=)", |a| {
-        if a.get(2).is_some_and(|offset| int(offset) != 0) {
-            return Err((b"Error", "strripos() with an offset is not answered yet".to_owned()));
-        }
-
-        Ok(or_false(string::strripos(&bytes(at(a, 0)), &bytes(at(a, 1))).map(Mixed::Int)))
+        let found =
+            string::strripos(&bytes(at(a, 0)), &bytes(at(a, 1)), a.get(2).map_or(0, int)).map_err(value_error)?;
+        Ok(or_false(found.map(Mixed::Int)))
     }),
     ("array_intersect_assoc(array $array, array ...$arrays)", |a| {
         let others = a.iter().skip(1).map(array_of).collect::<Result<Vec<_>, _>>()?;
@@ -1459,6 +1447,8 @@ const READ_CALLER: &[&str] = &[
     "get_called_class",
     "get_class_methods",
     "get_object_vars",
+    "preg_replace_callback",
+    "preg_replace_callback_array",
     "property_exists",
     "get_parent_class",
     "is_callable",
@@ -1490,6 +1480,29 @@ pub fn reads_caller(name: &[u8]) -> bool {
     READ_CALLER.iter().any(|held| held.as_bytes().eq_ignore_ascii_case(name))
 }
 
+/// The functions `alone!` writes.
+const ALONE: &[&str] = &[
+    "dechex",
+    "fclose",
+    "floatval",
+    "fopen",
+    "gmdate",
+    "hash",
+    "hash_hmac",
+    "hexdec",
+    "hrtime",
+    "intdiv",
+    "is_dir",
+    "is_file",
+    "number_format",
+    "strrev",
+    "strrpos",
+    "sys_get_temp_dir",
+    "time",
+    "urldecode",
+    "urlencode",
+];
+
 /// Each function's signature, and what runs it.
 fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
     let reading = FUNCTIONS
@@ -1499,6 +1512,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(filtering::FILTERING)
         .chain(hashing::HASHING)
         .chain(curl::CURL)
+        .chain(openssl::OPENSSL)
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(signals::SIGNALS)
@@ -1517,34 +1531,68 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
     reading.chain(writing).chain(linked).chain(linked_writing)
 }
 
+/// How many rows there are where the program links ICU.
+const MOST: usize = FUNCTIONS.len()
+    + multibyte::MULTIBYTE.len()
+    + program::PROGRAM.len()
+    + filtering::FILTERING.len()
+    + hashing::HASHING.len()
+    + curl::CURL.len()
+    + openssl::OPENSSL.len()
+    + standard::STANDARD.len()
+    + system::SYSTEM.len()
+    + signals::SIGNALS.len()
+    + contexts::CONTEXTS.len()
+    + traces::TRACES.len()
+    + dates::DATES.len()
+    + writers::WRITERS.len()
+    + intl::INTL.len()
+    + intl::WRITERS.len();
+
+/// The row at the place, which the first call of its function reads: a program calls few of them.
+fn row_at(place: usize) -> &'static Row {
+    static READ: [AtomicPtr<Row>; MOST] = [const { AtomicPtr::new(std::ptr::null_mut()) }; MOST];
+    // SAFETY: a place holds null, or a row that is never freed.
+    if let Some(row) = unsafe { READ[place].load(Ordering::Acquire).as_ref() } {
+        return row;
+    }
+    let (signature, function) = signatures().nth(place).unwrap_or_else(|| panic!("no function has the row {place}"));
+    let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
+    READ[place].store(std::ptr::from_ref(row).cast_mut(), Ordering::Release);
+
+    row
+}
+
 /// Every function's row: those that only read their arguments, then those that write one.
-static ROWS: LazyLock<Vec<Row>> =
-    LazyLock::new(|| signatures().map(|(signature, function)| Row::read(signature, function)).collect());
+fn rows() -> impl Iterator<Item = &'static Row> {
+    (0..signatures().count()).map(row_at)
+}
 
 /// Each function's name in the order of its row.
 ///
-/// Beside each stand the arguments it writes, those of them it reads first, and `caller` where it [`reads_caller`].
-/// The compiler reads them as it builds, from `rows.txt`.
+/// Beside each stand the arguments it writes, those of them it reads first, `caller` where it [`reads_caller`],
+/// and `alone` where it has a function of its own. The compiler reads them as it builds, from `rows.txt`.
 #[must_use]
 pub fn row_table() -> String {
-    let line = |row: &Row| {
+    let line = |row: &'static Row| {
         let (written, read) = writes(row.name.as_bytes());
 
         let caller = if reads_caller(row.name.as_bytes()) { " caller" } else { "" };
+        let alone = if ALONE.contains(&row.name) { " alone" } else { "" };
 
-        [row.name, " ", &written.to_string(), " ", &read.to_string(), caller, "\n"].concat()
+        [row.name, " ", &written.to_string(), " ", &read.to_string(), caller, alone, "\n"].concat()
     };
 
     // ICU's rows come last, and only a program that links it has them.
     let icu: Vec<&str> = intl::INTL.iter().map(|(of, _)| *of).chain(intl::WRITERS.iter().map(|(of, _)| *of)).collect();
-    let linked_always = |row: &&Row| !icu.iter().any(|of| of.split('(').next() == Some(row.name));
+    let linked_always = |row: &&'static Row| !icu.iter().any(|of| of.split('(').next() == Some(row.name));
 
-    ROWS.iter().filter(linked_always).map(line).collect()
+    rows().filter(linked_always).map(line).collect()
 }
 
 /// The name and the parameters of PHP's function of the name.
 pub(crate) fn parameters(name: &[u8]) -> Option<(Vec<u8>, Parameters)> {
-    let row = ROWS.iter().find(|row| row.name.as_bytes().eq_ignore_ascii_case(name))?;
+    let row = rows().find(|row| row.name.as_bytes().eq_ignore_ascii_case(name))?;
     let variadic = row.most == usize::MAX;
     let count = row.parameters.len();
 
@@ -1556,10 +1604,10 @@ const WRITING: &str = "&";
 
 /// Declares every function by its name. One that writes an argument is also declared by `&` and its name, which answers
 /// a list of what it gave and then each argument as it left it.
-pub fn declare() {
+pub(crate) fn declare_all() {
     static DECLARED: Once = Once::new();
     DECLARED.call_once(|| {
-        for row in ROWS.iter() {
+        for row in rows() {
             let context = std::ptr::from_ref(row).cast();
             names::declare_function(row.name.as_bytes(), run, context);
             if matches!(row.function, Run::Writes(_)) {
@@ -1577,7 +1625,7 @@ pub fn row(name: &[u8]) -> Option<u32> {
         Some(name) => (name, true),
         None => (name, false),
     };
-    let place = ROWS.iter().position(|row| {
+    let place = rows().position(|row| {
         row.name.as_bytes().eq_ignore_ascii_case(name) && (!writing || matches!(row.function, Run::Writes(_)))
     })?;
 
@@ -1591,7 +1639,7 @@ pub fn row(name: &[u8]) -> Option<u32> {
 /// `arguments` points at `count` values, one holder of each, which this takes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words, count: usize) -> Words {
-    let row = &ROWS[(number / 2) as usize];
+    let row = row_at((number / 2) as usize);
 
     // SAFETY: the caller's contract.
     unsafe { ran(row, arguments, count, number % 2 == 1) }
@@ -1612,6 +1660,29 @@ pub unsafe extern "C" fn sharp_library_row_from(
 ) -> Words {
     // SAFETY: the caller's contract above.
     names::calling_from(&class, &called, || unsafe { sharp_library_row(number, arguments, count) })
+}
+
+/// PHP's `fgets` of a stream, or null where it gives `false`.
+///
+/// # Panics
+///
+/// Panics where PHP throws and no program is there to take it.
+///
+/// # Safety
+///
+/// `stream` points at a value of any type as compiled code holds it, which keeps its holder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_fgets(stream: *const Slot) -> Option<Text> {
+    // SAFETY: the caller's contract above.
+    let stream = [Mixed::of_slot(unsafe { &*stream })];
+    match streamed(&stream, "fgets", |open| open.next_line(Text::of)) {
+        Ok(line) => line,
+        Err((class, why)) => {
+            assert!(names::raise(class, &why), "{why}");
+
+            None
+        }
+    }
 }
 
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
@@ -1670,7 +1741,7 @@ unsafe fn ran(row: &Row, arguments: *const Words, count: usize, writing: bool) -
         // SAFETY: each is initialized.
         let words = unsafe { argument.read() };
         // SAFETY: the caller gives one holder of each.
-        unsafe { words.take() }
+        unsafe { words.take() }.received()
     };
     let call = |given: &mut [Mixed]| {
         let returned = row.answer(given);
@@ -1745,10 +1816,7 @@ fn int(value: &Mixed) -> i64 {
 fn float(value: &Mixed) -> f64 {
     match value {
         Mixed::Float(value) => *value,
-        Mixed::String(text) => {
-            let text = String::from_utf8_lossy(text);
-            text.trim().parse().unwrap_or_else(|_| int(value) as f64)
-        }
+        Mixed::String(text) => Scalar::String(text).to_float(),
         other => int(other) as f64,
     }
 }
@@ -1762,8 +1830,9 @@ fn key(value: &Mixed) -> Key {
 }
 
 fn array_of(value: &Mixed) -> Result<Array, (&'static [u8], String)> {
-    match value {
-        Mixed::Array(array) => Ok(array.clone()),
+    // Compiled code passes a `Map` and a `Set` as themselves.
+    match value.clone().received() {
+        Mixed::Array(array) => Ok(array),
         other => {
             let why = format!("An argument must be of type array, {} given", String::from_utf8_lossy(other.gettype()));
 
@@ -1892,7 +1961,7 @@ fn is_bcrypt(algo: &Mixed) -> bool {
 fn option(options: Option<&Mixed>, name: &[u8]) -> Result<Option<Mixed>, (&'static [u8], String)> {
     let options = options.map(array_of).transpose()?;
 
-    Ok(options.and_then(|options| options.get(&Key::Text(Text::new(name.to_vec())))))
+    Ok(options.and_then(|options| options.get(&Key::Text(Text::of(name)))))
 }
 
 /// The `cost` among `password_hash`'s options, or bcrypt's own.
@@ -1972,7 +2041,7 @@ fn stat_told(path: &[u8], link: bool) -> Mixed {
 fn stat_array(entries: &[(&'static [u8], i64)]) -> Mixed {
     let mut told = Array::list(entries.iter().map(|&(_, number)| Mixed::Int(number)));
     for &(name, number) in entries {
-        told.insert(Key::Text(Text::new(name.to_vec())), Mixed::Int(number));
+        told.insert(Key::Text(Text::of(name)), Mixed::Int(number));
     }
 
     Mixed::Array(told)
@@ -2220,6 +2289,7 @@ fn strtr(arguments: &[Mixed]) -> Given {
             let from = match from {
                 Key::Word(word) => word.to_string().into_bytes(),
                 Key::Text(name) => name.to_vec(),
+                Key::Object(_) => no_object_key(),
             };
 
             (from, bytes(&to))
@@ -2227,6 +2297,11 @@ fn strtr(arguments: &[Mixed]) -> Given {
         .collect();
 
     Ok(written(string::strtr_pairs(&text, &pairs, &mut names::warn)))
+}
+
+/// PHP's `parse_url` of the whole URL, as compiled code calls it.
+pub(crate) fn parsed_url(url: &Text) -> Mixed {
+    parse_url(&[Mixed::String(url.clone())]).unwrap_or(Mixed::Bool(false))
 }
 
 fn parse_url(arguments: &[Mixed]) -> Given {
@@ -2238,9 +2313,11 @@ fn parse_url(arguments: &[Mixed]) -> Given {
 
         return Err((b"ValueError", format!("{why}{component} given")));
     }
-    let Some(found) = url::parse_url(&bytes(at(arguments, 0))) else {
+    let url = bytes(at(arguments, 0));
+    let Some(found) = url::parse_url(&url) else {
         return Ok(Mixed::Bool(false));
     };
+    let written = |part: Cow<'_, [u8]>| written(part.into_owned());
     let parts = [
         found.scheme.map(written),
         found.host.map(written),
@@ -2257,7 +2334,7 @@ fn parse_url(arguments: &[Mixed]) -> Given {
     let mut held = Array::default();
     for (name, part) in PARTS.iter().zip(parts) {
         if let Some(part) = part {
-            held.insert(key(&written(name.to_vec())), part);
+            held.insert(key(&written(Cow::Borrowed(*name))), part);
         }
     }
 
@@ -2623,13 +2700,20 @@ fn json_decode(arguments: &[Mixed]) -> Given {
     let flags = json_flags(arguments, 3, "json_decode", JSON_OBJECT_AS_ARRAY)?;
     let depth = json_depth(arguments, 2, "json_decode")?;
     let text = bytes(at(arguments, 0));
-    let decoded = json::json_decode(&text, depth);
     let arrays = given(arguments, 1).map_or(flags & JSON_OBJECT_AS_ARRAY != 0, Mixed::to_bool);
-    if !arrays && decoded.is_ok() && opens_an_object(&text) {
-        return Err((b"Error", "json_decode() into objects is not answered yet".to_owned()));
-    }
+    let decode = if arrays { json::json_decode } else { json::json_decode_objects };
+    let decoded = decode(&text, depth);
 
     json_given(decoded, flags, Mixed::Null)
+}
+
+/// PHP's `json_decode` of `json`, which raises what it refuses.
+pub(crate) fn json_decoded(json: Text, arrays: bool) -> Mixed {
+    json_decode(&[Mixed::String(json), Mixed::Bool(arrays)]).unwrap_or_else(|(class, why)| {
+        assert!(names::raise(class, &why), "{why}");
+
+        Mixed::Null
+    })
 }
 
 fn json_validate(arguments: &[Mixed]) -> Given {
@@ -2638,18 +2722,6 @@ fn json_validate(arguments: &[Mixed]) -> Given {
     let checked = json::checked(&bytes(at(arguments, 0)), depth);
 
     json_given(checked.map(|()| Mixed::Bool(true)), flags, Mixed::Bool(false))
-}
-
-/// Whether a valid JSON document holds an object.
-fn opens_an_object(text: &[u8]) -> bool {
-    let (mut quoted, mut escaped) = (false, false);
-    text.iter().any(|&byte| {
-        let opens = byte == b'{' && !quoted;
-        quoted ^= byte == b'"' && !escaped;
-        escaped = quoted && byte == b'\\' && !escaped;
-
-        opens
-    })
 }
 
 fn get_debug_type(arguments: &[Mixed]) -> Given {
@@ -2686,7 +2758,13 @@ fn get_class(arguments: &[Mixed]) -> Given {
         return Err((b"TypeError", "get_class(): Argument #1 ($object) must be of type object".to_owned()));
     }
 
-    Ok(written(names::written(&class)))
+    let mut name = names::written(&class);
+    // A PHP# class is declared with dots, and only an anonymous class has one of its own.
+    if !name.contains(&b'@') {
+        name.iter_mut().filter(|byte| **byte == b'.').for_each(|byte| *byte = b'\\');
+    }
+
+    Ok(written(name))
 }
 
 fn implode(arguments: &[Mixed]) -> Given {
@@ -2697,6 +2775,11 @@ fn implode(arguments: &[Mixed]) -> Given {
     };
 
     Ok(written(array::implode(&separator, &pieces, &mut names::warn)))
+}
+
+/// PHP's `filter_var` of a filter and its flags, where no flag makes it throw.
+pub(crate) fn filtered(value: Mixed, filter: i64, flags: i64) -> Mixed {
+    filtering::filter_var(&[value, Mixed::Int(filter), Mixed::Int(flags)]).unwrap_or(Mixed::Null)
 }
 
 fn htmlspecialchars(arguments: &[Mixed]) -> Given {

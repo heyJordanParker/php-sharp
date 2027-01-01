@@ -52,11 +52,13 @@ use crate::mir::Local;
 use crate::mir::Type;
 
 /// The slots of an `Async` object, after its count and table. A `void` one has no [`VALUE`]. The values the call gave
-/// follow the last slot.
+/// follow the last slot. [`SOURCE`] holds the object a method with `yield` was made from, such as the `Iterable` of a
+/// `List`, so a test of the `Iterable` can ask what it was made from.
 const FRAME: u32 = 2;
 const RAN: u32 = 3;
 const THROWN: u32 = 4;
-const VALUE: u32 = 5;
+const SOURCE: u32 = 5;
+const VALUE: u32 = 6;
 
 /// What [`RAN`] holds of a method with `yield`: how far it was read, in its low two bits, and then these.
 const AT_FIRST: u64 = 1;
@@ -93,7 +95,8 @@ impl Frame<'_> {
 fn layout<'context>(context: &'context Context, gives: Option<Type>, taken: &[Type]) -> StructType<'context> {
     let pointer = context.ptr_type(AddressSpace::default());
     let (count, ran) = (context.i64_type().into(), context.i8_type().into());
-    let mut slots: Vec<BasicTypeEnum<'_>> = vec![count, pointer.into(), pointer.into(), ran, pointer.into()];
+    let mut slots: Vec<BasicTypeEnum<'_>> =
+        vec![count, pointer.into(), pointer.into(), ran, pointer.into(), pointer.into()];
     slots.extend(gives.into_iter().chain(taken.iter().copied()).map(|kind| value_type(context, kind)));
 
     context.struct_type(&slots, false)
@@ -148,10 +151,6 @@ impl<'context> Writer<'context, '_, '_> {
 
     /// The frame and the object of a method with `yield` that gives values of the type, and holds `locals`.
     pub(super) fn generator(&self, gives: Type, locals: &[Type]) -> Result<Frame<'context>, Failure> {
-        if gives == Type::Mixed {
-            return Err(Failure::new("a `yield` of an `Any`"));
-        }
-
         self.frame(Some(gives), locals, true)
     }
 
@@ -171,20 +170,21 @@ impl<'context> Writer<'context, '_, '_> {
         let size = intrinsic(&self.builder, self.module, c"llvm.coro.size", &mut sized, &mut [])?;
         // SAFETY: `llvm.coro.size.i64` gives an `i64`.
         let size = unsafe { IntValue::new(size) };
-        let memory = self.memory(size)?;
+        let memory = self.room_for(size)?;
         let begin = c"llvm.coro.begin";
         let handle = intrinsic(&self.builder, self.module, begin, &mut [], &mut [id, memory.as_value_ref()])?;
 
         let layout = layout(self.context, gives, taken);
-        let size = layout.size_of().ok_or(Failure::new("an `Async` has no size"))?;
-        let object = self.memory(size)?;
-        self.builder.build_store(object, integer.const_int(1, false))?;
+        let object = self.memory(layout)?;
+        self.builder.build_store(object, integer.const_zero())?;
         let table = self.builder.build_struct_gep(layout, object, 1, "")?;
         let entries = match (generator, gives) {
             (true, Some(gives)) => self.table_of_generators(gives, taken)?,
             _ => self.table_of_asyncs(gives, taken)?,
         };
         self.builder.build_store(table, entries)?;
+        let source = self.builder.build_struct_gep(layout, object, SOURCE, "")?;
+        self.builder.build_store(source, self.context.ptr_type(AddressSpace::default()).const_null())?;
         let owner = self.side();
         let close =
             gives.and_then(|gives| self.module.get_function(&format!("close.generator.{owner}{gives:?}.{taken:?}")));
@@ -398,26 +398,27 @@ impl<'context> Writer<'context, '_, '_> {
         closing.build_return(None)?;
         builder.build_call(close, &[held.into()], "")?;
         if gives == Type::Mixed {
-            self.counting.release_any(&builder, layout, held, VALUE)?;
+            let value = self.counting.held_by_any(&builder, layout, held, VALUE)?;
+            builder.build_call(self.counting.release, &[value.into()], "")?;
         }
         let value = (gives.is_counted() && gives != Type::Mixed).then_some(VALUE);
-        for slot in value.into_iter().chain([THROWN]) {
+        for slot in value.into_iter().chain([THROWN, SOURCE]) {
             let slot = builder.build_struct_gep(layout, held, slot, "")?;
             let owned = builder.build_load(pointer, slot, "")?;
             builder.build_call(self.counting.release, &[owned.into()], "")?;
         }
-        let fields: Vec<Type> = [Type::Object, gives].into_iter().chain(locals.iter().copied()).collect();
+        let fields: Vec<Type> = [Type::Object, Type::Object, gives].into_iter().chain(locals.iter().copied()).collect();
         let visit = if fields[1..].iter().copied().any(Type::may_hold_objects) {
             builder.build_call(self.counting.forget, &[held.into()], "")?;
             self.counting.visit(&format!("generator.{kind}"), layout, THROWN, &fields)?
         } else {
             pointer.const_null()
         };
-        builder.build_call(self.counting.free, &[held.into()], "")?;
+        self.counting.free(&builder, layout, held)?;
         builder.build_return(None)?;
         let none = pointer.const_null();
         let drop = drop.as_global_value().as_pointer_value();
-        let entries = pointer.const_array(&[drop, visit, none, none, none, drop]);
+        let entries = pointer.const_array(&[drop, visit, none, none, none, none, drop]);
         let table = self.module.add_global(entries.get_type(), None, &name);
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -504,7 +505,11 @@ impl<'context> Writer<'context, '_, '_> {
         let memory = intrinsic(&self.builder, self.module, free, &mut [], &mut [frame.id, frame.handle])?;
         // SAFETY: `llvm.coro.free` gives a pointer.
         let memory = unsafe { PointerValue::new(memory) };
-        self.builder.build_call(self.runtime.free, &[memory.into()], "")?;
+        let mut sized = [self.context.i64_type().as_type_ref()];
+        let size = intrinsic(&self.builder, self.module, c"llvm.coro.size", &mut sized, &mut [])?;
+        // SAFETY: `llvm.coro.size.i64` gives an `i64`.
+        let size = unsafe { IntValue::new(size) };
+        self.builder.build_call(self.runtime.free, &[memory.into(), size.into()], "")?;
         self.builder.build_unconditional_branch(frame.suspends)?;
 
         self.builder.position_at_end(frame.suspends);
@@ -544,7 +549,8 @@ impl<'context> Writer<'context, '_, '_> {
         let value = gives.filter(|kind| kind.is_counted() && *kind != Type::Mixed).map(|_| VALUE);
         let first = VALUE + u32::from(gives.is_some());
         if gives == Some(Type::Mixed) {
-            self.counting.release_any(&builder, layout, held, VALUE)?;
+            let value = self.counting.held_by_any(&builder, layout, held, VALUE)?;
+            builder.build_call(self.counting.release, &[value.into()], "")?;
         }
         for slot in value.into_iter().chain([THROWN]).chain((first..).take(taken.len())) {
             let slot = builder.build_struct_gep(layout, held, slot, "")?;
@@ -552,7 +558,8 @@ impl<'context> Writer<'context, '_, '_> {
             builder.build_call(self.counting.release, &[owned.into()], "")?;
         }
         // What the call gave and what the body gave or threw follow one another, from what it threw.
-        let fields: Vec<Type> = std::iter::once(Type::Object).chain(gives).chain(taken.iter().copied()).collect();
+        let fields: Vec<Type> =
+            [Type::Object, Type::Object].into_iter().chain(gives).chain(taken.iter().copied()).collect();
         let mut held_types = gives.into_iter().chain(taken.iter().copied());
         let visit = if held_types.any(|kind| kind == Type::Mixed || kind.may_hold_objects()) {
             builder.build_call(self.counting.forget, &[held.into()], "")?;
@@ -560,11 +567,11 @@ impl<'context> Writer<'context, '_, '_> {
         } else {
             pointer.const_null()
         };
-        builder.build_call(self.counting.free, &[held.into()], "")?;
+        self.counting.free(&builder, layout, held)?;
         builder.build_return(None)?;
         let none = pointer.const_null();
         let drop = drop.as_global_value().as_pointer_value();
-        let entries = pointer.const_array(&[drop, visit, none, none, none, drop]);
+        let entries = pointer.const_array(&[drop, visit, none, none, none, none, drop]);
         let table = self.module.add_global(entries.get_type(), None, &name);
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -813,5 +820,35 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.release(object.into())?;
 
         Ok(self.context.bool_type().const_int(1, false).into())
+    }
+
+    /// The `Async` of `operand`, once it keeps the object of `source`.
+    pub(super) fn kept_origin(
+        &mut self,
+        operand: &'body Expression,
+        source: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let object = self.value(operand)?;
+        let mark = self.kept.len();
+        self.keep(object);
+        let held = self.value(source)?;
+        self.kept.truncate(mark);
+        let slot =
+            self.builder.build_struct_gep(layout(self.context, None, &[]), object.into_pointer_value(), SOURCE, "")?;
+        self.store(slot, held)?;
+
+        Ok(object)
+    }
+
+    /// The object the `Async` of `operand` keeps, or null.
+    pub(super) fn origin(&mut self, operand: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let object = self.value(operand)?.into_pointer_value();
+        let slot = self.builder.build_struct_gep(layout(self.context, None, &[]), object, SOURCE, "")?;
+        let held = self.builder.build_load(pointer, slot, "")?;
+        self.retain(held)?;
+        self.release(object.into())?;
+
+        Ok(held)
     }
 }

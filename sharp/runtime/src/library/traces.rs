@@ -214,16 +214,25 @@ pub trait Interpreted {
 
 /// Does the work of a run of the interpreter, whose functions every trace taken meanwhile lists in the run's place.
 pub fn interpreting<T>(run: &dyn Interpreted, work: impl FnOnce() -> T) -> T {
-    // SAFETY: the run is taken off the list below, while it is still borrowed.
+    // SAFETY: the run is taken off the list as this is left, by a return or a panic, while it is still borrowed.
     let run: *const dyn Interpreted = unsafe { std::mem::transmute::<&dyn Interpreted, &'static dyn Interpreted>(run) };
     KEPT.with_borrow_mut(|kept| kept.runs.push(run));
+    let _listed = Listed;
     let mut work = Some(work);
     let mut done = None;
     let mut call = || done = work.take().map(|work| work());
     trace::entered(&mut call);
-    KEPT.with_borrow_mut(|kept| kept.runs.pop());
 
     done.unwrap_or_else(|| unreachable!("the frame calls its work once"))
+}
+
+/// The last run of the list, which leaves it when dropped.
+struct Listed;
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        KEPT.with_borrow_mut(|kept| kept.runs.pop());
+    }
 }
 
 /// The functions running, the innermost first: those of the stack the program is on, then those of what resumed its

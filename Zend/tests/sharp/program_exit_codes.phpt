@@ -4,6 +4,8 @@ Each way a PHP# program ends exits with its code, after Rust's Termination: void
 <?php
 require __DIR__ . '/program.inc';
 
+// A parameter is a member only in a program that reads it, since a member nothing reads is an error.
+$member = static fn (string $body, string $name) => str_contains($body, "this.$name") ? 'private ' : '';
 $program = static fn (string $name, string $returns, string $body, string $fields = '') => <<<SHARP
 namespace App.Console;
 
@@ -14,7 +16,7 @@ import Sharp.System.Process;
 
 public class $name
 {
-    public $name(private Environment environment, private Process process) { }
+    public $name({$member($body, "environment")}Environment environment, {$member($body, "process")}Process process) { }
 $fields
     public $returns main()
     {

@@ -76,9 +76,6 @@ jobs:
   MAC:
     runs-on: ${{ vars.MAC_RUNNER || 'macos-15' }}
     timeout-minutes: 120
-    concurrency:
-      group: llvm-mac
-      cancel-in-progress: false
     permissions:
       contents: write
     steps:

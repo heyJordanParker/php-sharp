@@ -190,9 +190,14 @@ impl Front<'_> {
             named.push(mir::Item::Next(self.value_of(body, argument, Type::Mixed)?));
         }
         let mut setup = Vec::new();
-        let held = self.held(body, true, &mut setup);
+        // A script's variables are each a local, so it has no array of those it sets by name.
+        let held = if self.script {
+            self.defined_variables(body)
+        } else {
+            mir::Expression::Local(self.held(body, true, &mut setup))
+        };
         let passed = vec![
-            mir::Expression::Local(held),
+            held,
             mir::Expression::ArrayOf(named),
             mir::Expression::Text(self.file.as_bytes().to_vec()),
             mir::Expression::Int(i64::from(self.line_of(node))),

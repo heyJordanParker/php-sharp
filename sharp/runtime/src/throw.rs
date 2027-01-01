@@ -3,6 +3,7 @@
 use std::mem::offset_of;
 
 use crate::layout::Layout;
+use crate::mixed::Mixed;
 use crate::value;
 
 /// An exception object, as compiled code lays it out.
@@ -86,6 +87,28 @@ impl Exception {
     }
 }
 
+impl Exception {
+    /// What PHP's method of the name gives for this exception, or none for a method it holds nothing of.
+    ///
+    /// # Safety
+    ///
+    /// The exception's file points at its bytes.
+    #[must_use]
+    pub unsafe fn answered(&self, method: &[u8]) -> Option<Mixed> {
+        let text = |bytes: Vec<u8>| Mixed::String(value::Text::new(bytes));
+
+        match method.to_ascii_lowercase().as_slice() {
+            b"getmessage" => Some(Mixed::String(self.message.clone())),
+            // SAFETY: the caller's contract above.
+            b"getfile" => Some(text(unsafe { self.file.read() }.into_owned().into_bytes())),
+            b"getline" => Some(Mixed::Int(self.line)),
+            b"getcode" => Some(Mixed::Int(0)),
+            b"gettraceasstring" => Some(text(b"#0 {main}".to_vec())),
+            _ => None,
+        }
+    }
+}
+
 /// The path from the folder the tests run in, which is the project's.
 fn whole(file: &str) -> String {
     std::env::current_dir().map_or_else(|_| file.to_owned(), |folder| folder.join(file).display().to_string())
@@ -105,6 +128,32 @@ pub unsafe extern "C" fn sharp_exception_class(exception: *const Exception) -> v
     let namespace = if exception.kind < SHARP_TYPES { "Sharp." } else { "" };
 
     value::Text::new(format!("{namespace}{name}").into_bytes())
+}
+
+/// The file an exception object was thrown in.
+///
+/// # Safety
+///
+/// `exception` points at an exception object whose file points at its bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_exception_file(exception: *const Exception) -> value::Text {
+    // SAFETY: the caller's contract above.
+    let exception = unsafe { &*exception };
+    // SAFETY: the exception's file points at its bytes.
+    let file = unsafe { exception.file.read() };
+
+    value::Text::new(file.into_owned().into_bytes())
+}
+
+/// The line an exception object was thrown at.
+///
+/// # Safety
+///
+/// `exception` points at an exception object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_exception_line(exception: *const Exception) -> i64 {
+    // SAFETY: the caller's contract above.
+    unsafe { (*exception).line }
 }
 
 /// The class value of an exception object, as a class's table holds it, with `\` between its namespace's parts.
@@ -129,6 +178,20 @@ thread_local! {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_raise(exception: *const std::ffi::c_void) {
     THROWN.set(exception);
+}
+
+/// Sends what an `==` or a `hash()` the runtime called threw to the code that asked for the key, unless one already is
+/// on its way there.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_key_threw(exception: *const std::ffi::c_void) {
+    if THROWN.get().is_null() {
+        THROWN.set(exception);
+    }
+}
+
+/// Whether an exception is on its way to the code that asked for what threw it.
+pub(crate) fn pending() -> bool {
+    !THROWN.get().is_null()
 }
 
 /// The exception the last call by name threw, with its holder, or null. The call's result is null then.
@@ -190,7 +253,7 @@ pub(crate) fn end_on_a_throw() {
 /// `exception` points at an exception object whose name and file point at their bytes, and whose message is a `string`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
-    crate::handlers::uncaught(|| {
+    crate::handlers::uncaught(&|| {
         let held = crate::names::Words::object(exception.cast());
         // SAFETY: the caller's exception is an object, whose holder it gives up here.
         unsafe { held.take() }
@@ -209,7 +272,7 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     // SAFETY: the exception's name points at its bytes.
     let name = unsafe { exception.name.read() };
     if exception.line == 0
-        && let Some(fatal) = crate::names::fatal(name.as_ref(), &held)
+        && let Some(fatal) = crate::names::told_of(name.as_ref(), &held)
     {
         crate::console::log(|output| output.write_all(fatal.as_bytes()));
         crate::handlers::sharp_shutdown();

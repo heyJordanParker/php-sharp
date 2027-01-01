@@ -8,5 +8,5 @@ public interface Recording
 
     int total() => 3;
 
-    int Total() => 4;
+    int toTal() => 4;
 }

@@ -14,7 +14,9 @@ public static class Uses
 
     public static string shape()
     {
-        let shape = Shape.class(3);
-        return shape is Shape.class ? `class with ${shape.sides} sides` : "dot";
+        let shape = Shape.Class(3);
+        return Uses.opaque(shape) is Shape.Class named ? `class with ${named.sides} sides` : "dot";
     }
+
+    private static Any? opaque(Any? value) => value;
 }

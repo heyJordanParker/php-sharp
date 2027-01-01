@@ -47,9 +47,10 @@ impl Front<'_> {
 
             return Ok((mir::Expression::Runtime("sharp_clone_object", Type::Mixed, passed), Type::Mixed));
         };
-        let mut classes: Vec<usize> = (0..self.classes.len())
-            .filter(|&below| !self.is_interface(below) && self.closure(below).contains(&class))
-            .filter(|&below| !self.is_abstract(below))
+        let mut classes: Vec<usize> = self
+            .below(class)
+            .into_iter()
+            .filter(|&below| !self.is_interface(below) && !self.is_abstract(below))
             .collect();
         // A class is asked about before the one it extends, whose instance it also is.
         classes.sort_by_key(|&below| std::cmp::Reverse(self.closure(below).len()));

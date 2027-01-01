@@ -18502,11 +18502,11 @@ fn a_case_read_is_a_class_constant_in_every_place() {
         ("src/Lib/Registry.php", "<?php namespace Lib; final class Registry { public const string PAUSED = 'p'; }");
     let status = (
         "src/App/Tenant/Status.sharp",
-        "namespace App.Tenant;\n\nimport Lib.Registry;\n\npublic enum Status : string\n{\n    case Active = \"a\";\n    case Paused = Registry.PAUSED;\n\n    public const Status Default = Status.Active;\n\n    public bool active() => this == Status.Active;\n\n    public string label() => this.name;\n}\n",
+        "namespace App.Tenant;\n\nimport Lib.Registry;\n\npublic enum Status : string\n{\n    case Active = \"a\";\n    case Paused = Registry.PAUSED;\n\n    public const Status DEFAULT = Status.Active;\n\n    public bool active() => this == Status.Active;\n\n    public string label() => this.name;\n}\n",
     );
     let r#enum = Lowered::with(status.1, &[registry]);
     let lowered = Lowered::with(
-        "namespace App.Tenant;\n\nclass Report\n{\n    public string run(Status status = Status.Active)\n    {\n        if (status == Status.Active) {\n            return Status.Active.label();\n        }\n        return Status.Default.label();\n    }\n}\n",
+        "namespace App.Tenant;\n\nclass Report\n{\n    public string run(Status status = Status.Active)\n    {\n        if (status == Status.Active) {\n            return Status.Active.label();\n        }\n        return Status.DEFAULT.label();\n    }\n}\n",
         &[registry, status],
     );
     let reads = |lowered: &Lowered| -> Vec<String> {
@@ -18520,7 +18520,7 @@ fn a_case_read_is_a_class_constant_in_every_place() {
     };
 
     assert_eq!(reads(&r#enum), ["ZVAL \"PAUSED\"", "ZVAL \"Active\"", "ZVAL \"Active\""]);
-    assert_eq!(reads(&lowered), ["ZVAL \"Active\"", "ZVAL \"Active\"", "ZVAL \"Active\"", "ZVAL \"Default\""]);
+    assert_eq!(reads(&lowered), ["ZVAL \"Active\"", "ZVAL \"Active\"", "ZVAL \"Active\"", "ZVAL \"DEFAULT\""]);
     assert_eq!(
         lowered.body(),
         indoc! {r#"
@@ -18545,7 +18545,7 @@ fn a_case_read_is_a_class_constant_in_every_place() {
                 METHOD_CALL
                   CLASS_CONST
                     ZVAL "App\\Tenant\\Status"
-                    ZVAL "Default"
+                    ZVAL "DEFAULT"
                   ZVAL "label"
                   ARG_LIST
         "#}
@@ -21389,7 +21389,7 @@ fn a_call_whose_type_arguments_write_a_union_out_of_order_gives_the_written_orde
         {
             public static List<T> all<T>(List<T> items) => items;
 
-            public static List<B> pair<A, B>(List<A> first, List<B> second) => second;
+            public static List<TB> pair<TA, TB>(List<TA> first, List<TB> second) => second;
 
             public List<(string|int|float|bool)?> written() => Reads.all<(string|int|float|bool)?>([]);
 

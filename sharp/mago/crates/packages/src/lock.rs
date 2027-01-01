@@ -292,7 +292,10 @@ impl Lock {
     ///
     /// When the text is no lock of the form this `sharp` writes.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let lock: Self = serde_norway::from_str(text).map_err(|error| format!("sharp.lock can't be read: {error}."))?;
+        let unread = |error: &dyn std::fmt::Display| format!("sharp.lock can't be read: {error}.");
+        let read = sharp_yaml::read(text).map_err(|error| unread(&error))?;
+        let read = serde_json::to_value(read).map_err(|error| unread(&error))?;
+        let lock: Self = serde_json::from_value(read).map_err(|error| unread(&error))?;
         if lock.version != FORM && lock.version != PLATFORM_FORM {
             let found = lock.version;
             return Err(format!(
@@ -309,7 +312,9 @@ impl Lock {
     ///
     /// When the lock can't be written as YAML.
     pub fn text(&self) -> Result<String, String> {
-        serde_norway::to_string(self).map_err(|error| format!("sharp.lock can't be written: {error}."))
+        let lock = serde_json::to_value(self).map_err(|error| format!("sharp.lock can't be written: {error}."))?;
+
+        Ok(sharp_yaml::write(&lock))
     }
 
     /// The version each package is locked at, for a solve to keep.

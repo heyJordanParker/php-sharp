@@ -1,0 +1,11 @@
+namespace App;
+
+internal struct Ray
+{
+    public Ray(
+        internal Vector origin { get; },
+        internal Vector direction { get; },
+    ) {}
+
+    internal Vector at(float distance) => this.origin + this.direction.scaled(distance);
+}

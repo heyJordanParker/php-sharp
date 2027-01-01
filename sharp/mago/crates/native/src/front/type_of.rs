@@ -154,7 +154,7 @@ fn class_value(written: String) -> Option<Vec<u8>> {
 }
 
 /// The name PHP writes for the class or interface `class`, in its declared case, from any spelling of it.
-fn spelled(templates: &Declarations, interfaces: &Declarations, class: &[u8]) -> Vec<u8> {
+pub(super) fn spelled(templates: &Declarations, interfaces: &Declarations, class: &[u8]) -> Vec<u8> {
     let key = class.to_ascii_lowercase();
     match templates.get(&key).or_else(|| interfaces.get(&key)) {
         // A declaration keeps its name as PHP# writes it, with `.` between its parts.
@@ -191,11 +191,25 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
 
             wrapped(&name, &instance.arguments.iter().collect::<Vec<_>>())
         }
+        Concrete::Either(parts) => {
+            let parts = parts.iter().map(text).collect::<Option<Vec<_>>>()?;
+
+            Some(parts.join(&b" | "[..]))
+        }
+        Concrete::Both(parts) => {
+            let parts = parts.iter().map(|part| text(&Concrete::Object(part.clone()))).collect::<Option<Vec<_>>>()?;
+
+            Some(parts.join(&b" & "[..]))
+        }
         Concrete::List(element) => wrapped(b"List", &[element]),
         Concrete::Set(element) => wrapped(b"Set", &[element]),
         Concrete::Map(key, value) => wrapped(b"Map", &[key, value]),
         // `Any?` is nullable already.
         Concrete::Nullable(held) if matches!(**held, Concrete::Value(Type::Mixed)) => text(held),
+        // A type parameter's text ends with its bound, so its own `?` follows parentheses.
+        Concrete::Nullable(held) if matches!(&**held, Concrete::Object(parameter) if parameter.class.contains(&b' ')) => {
+            Some([b"(", text(held)?.as_slice(), b")?"].concat())
+        }
         Concrete::Nullable(held) => Some([text(held)?.as_slice(), b"?"].concat()),
         Concrete::Function(returns, parameters, effects) => {
             let returns = match returns {

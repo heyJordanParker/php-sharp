@@ -7,6 +7,8 @@ public class Row : Entry
 
     private static int made = 0;
 
+    public static int counted() => Row.made;
+
     public static int loads { get; set; } = 0;
 
     public string name { get; set; } = "row";

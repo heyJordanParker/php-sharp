@@ -1,0 +1,28 @@
+namespace App;
+
+internal class Ball : Shape
+{
+    public Ball(
+        private Vector center,
+        private float radius,
+        private Vector color,
+        private float shine,
+    ) {}
+
+    public Hit? hit(Ray ray)
+    {
+        const offset = ray.origin - this.center;
+        const half = offset.dot(ray.direction);
+        const rest = half * half - offset.dot(offset) + this.radius * this.radius;
+        if (rest < 0.0) {
+            return null;
+        }
+        const distance = -half - Math.sqrt(rest);
+        if (distance < 0.0001) {
+            return null;
+        }
+        const point = ray.at(distance);
+
+        return new Hit(distance, point, (point - this.center).normalized(), this.color, this.shine);
+    }
+}

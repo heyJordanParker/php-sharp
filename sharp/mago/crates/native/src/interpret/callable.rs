@@ -55,7 +55,7 @@ pub(crate) fn made(named: Vec<Mixed>, from: &[u8]) -> Mixed {
     let callable = match <[Mixed; 2]>::try_from(named) {
         Ok([object, method]) => Mixed::Array(Array::list([object, method])),
         Err(mut named) => match named.pop().unwrap_or(Mixed::Null) {
-            closure @ Mixed::Object(_) => return closure,
+            closure @ Mixed::Object(_) if names::is_a(&closure, b"Closure") => return closure,
             Mixed::String(name) if !name.windows(2).any(|pair| pair == b"::") => match function(&name) {
                 Some(found) => found,
                 None => return Mixed::Null,

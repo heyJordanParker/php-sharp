@@ -2133,7 +2133,7 @@ fn an_indexer_follows_csharp_rules() {
 /// Spec section 19: an interface named with C#'s `I` prefix or an `Interface` suffix is a naming warning, as a name
 /// out of its case is, and a name that only starts with `I`, as `Invoice`, or is only `Interface`, gets none.
 #[test]
-fn an_interface_named_with_an_i_prefix_or_an_interface_suffix_is_a_warning() {
+fn an_interface_named_with_an_i_prefix_or_an_interface_suffix_is_refused() {
     for (name, expected) in [
         ("IComparable", vec!["3:11 Interface name `IComparable` should have no `I` prefix and no `Interface` suffix."]),
         (
@@ -2147,18 +2147,18 @@ fn an_interface_named_with_an_i_prefix_or_an_interface_suffix_is_a_warning() {
         let code = leak(format!("namespace App.Tenant;\n\ninterface {name}\n{{\n}}\n"));
 
         assert_eq!(issues(code), expected, "{name}");
-        assert!(check_in_type_file(code).iter().all(|issue| issue.level == mago_reporting::Level::Warning), "{name}");
+        assert!(check_in_type_file(code).iter().all(|issue| issue.level == mago_reporting::Level::Error), "{name}");
     }
 
     let helped = check_in_type_file("namespace App.Tenant;\n\ninterface IComparable\n{\n}\n");
     assert_eq!(helped[0].help.as_deref(), Some("Rename it `Comparable`."));
 }
 
-/// Spec section 23: a namespace part out of Pascal case is a warning at that part, as every declared name's casing
-/// is, as Rust warns: the first part, a namespace of one part, a part that starts with `_`, and each such part on its
+/// Spec section 23: a namespace part out of Pascal case is an error at that part, as every declared name's casing
+/// is: the first part, a namespace of one part, a part that starts with `_`, and each such part on its
 /// own.
 #[test]
-fn a_namespace_part_out_of_pascal_case_is_a_warning() {
+fn a_namespace_part_out_of_pascal_case_is_refused() {
     for (code, expected) in [
         ("namespace App.store;", vec!["1:15 Namespace name `store` should be in Pascal case."]),
         ("namespace app;", vec!["1:11 Namespace name `app` should be in Pascal case."]),
@@ -2175,7 +2175,7 @@ fn a_namespace_part_out_of_pascal_case_is_a_warning() {
         let code = leak(format!("{code}\n\nclass Report\n{{\n}}\n"));
 
         assert_eq!(issues(code), expected, "{code}");
-        assert!(check_in_type_file(code).iter().all(|issue| issue.level == mago_reporting::Level::Warning), "{code}");
+        assert!(check_in_type_file(code).iter().all(|issue| issue.level == mago_reporting::Level::Error), "{code}");
     }
 }
 
@@ -4042,19 +4042,12 @@ fn a_tuple_type_and_an_unpacked_tuple_are_in_the_slice() {
     assert_eq!(issues(code), Vec::<String>::new());
 }
 
-/// Spec section 30: "The checker suggests a struct past four" elements, which reads each by its name. A tuple's element
-/// is a value, so it is never `void`.
+/// Spec section 30: a tuple has any number of elements. A tuple's element is a value, so it is never `void`.
 #[test]
-fn a_tuple_past_four_elements_suggests_a_struct_and_holds_no_void() {
+fn a_tuple_takes_five_elements_and_holds_no_void() {
     let code = "namespace App.Tenant;\n\nclass Report\n{\n    public [int, int, int, int] four() { return [1, 2, 3, 4]; }\n\n    public [int a, int b, int c, int d, int e] five() { return [1, 2, 3, 4, 5]; }\n\n    public void run([int, void] pair) { }\n}\n";
 
-    assert_eq!(
-        issues(code),
-        [
-            "7:12 A tuple of 5 elements is hard to read: declare a struct, whose fields have names.",
-            "9:27 A tuple's element cannot be `void`: `void` is only a return type.",
-        ]
-    );
+    assert_eq!(issues(code), ["9:27 A tuple's element cannot be `void`: `void` is only a return type.",]);
 }
 
 #[test]
@@ -4573,23 +4566,23 @@ fn the_generics_examples_of_the_spec_are_in_the_slice() {
 /// A type parameter's name is `T`, or `T` and an uppercase letter, as C# names them, spec section 11, a struct's too.
 /// It is a naming convention, so another name is a warning, as Rust warns on a name out of its case.
 #[test]
-fn a_type_parameter_whose_name_does_not_start_with_t_and_an_uppercase_letter_is_a_warning() {
+fn a_type_parameter_whose_name_does_not_start_with_t_and_an_uppercase_letter_is_refused() {
     let code = "namespace App.Tenant;\n\npublic class Box<Item, T, TKey, Tkey, T1, TK>\n{\n    public void run<Value>() { }\n}\n";
     let r#struct = "namespace App.Tenant;\n\npublic struct Pair<Item, out TOther>\n{\n}\n";
-    let warning =
+    let refusal =
         |name: &str| format!("Type parameter name `{name}` should be `T`, or `T` and a capital letter, as in `TItem`.");
 
     assert_eq!(
         issues(code),
         [
-            format!("3:18 {}", warning("Item")),
-            format!("3:33 {}", warning("Tkey")),
-            format!("3:39 {}", warning("T1")),
-            format!("5:21 {}", warning("Value"))
+            format!("3:18 {}", refusal("Item")),
+            format!("3:33 {}", refusal("Tkey")),
+            format!("3:39 {}", refusal("T1")),
+            format!("5:21 {}", refusal("Value"))
         ]
     );
-    assert_eq!(issues(r#struct), [format!("3:20 {}", warning("Item"))]);
-    assert!(check_in_type_file(code).iter().all(|issue| issue.level == mago_reporting::Level::Warning));
+    assert_eq!(issues(r#struct), [format!("3:20 {}", refusal("Item"))]);
+    assert!(check_in_type_file(code).iter().all(|issue| issue.level == mago_reporting::Level::Error));
 }
 
 /// A type parameter is a type, so it starts with a capital letter as every PHP# type does, which the parser reads: a

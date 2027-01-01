@@ -16,4 +16,17 @@ internal static class EntityCode
     /// An object of that class, from the value of each column, by its place.
     internal static Any? row(string written, List<Any?> values) =>
         global.call_user_func(global.sprintf("%s::__sharpRow", written), values);
+
+    /// How many rows an answer of `Database.answer` holds.
+    internal static int count(Any answer) => EntityCode.listed(answer).count();
+
+    /// The column of a row of the answer, by its place.
+    internal static Any? column(Any answer, int row, int at) => EntityCode.listed(answer)[row][at];
+
+    /// An object of that class, from a row of the answer whose columns are each a property's value as it arrives.
+    internal static Any? rowAt(string written, Any answer, int row) =>
+        EntityCode.row(written, EntityCode.listed(answer)[row]);
+
+    private static List<List<Any?>> listed(Any answer) =>
+        answer is ListRows rows ? rows.all : throw new InvalidOperationException("Database: an answer with no rows.");
 }

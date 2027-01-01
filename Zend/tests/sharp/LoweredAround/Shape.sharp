@@ -1,8 +1,8 @@
 namespace LoweredAround;
 
-// A case named `class` that carries data, which runs as a class of its own.
+// A case named `Class` that carries data, which runs as a class of its own.
 public enum Shape
 {
-    case class(int sides);
+    case Class(int sides);
     case Dot;
 }

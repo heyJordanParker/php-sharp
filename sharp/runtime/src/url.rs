@@ -1,5 +1,7 @@
 //! ext/standard/url.c's `parse_url` and encoders, http.c's `http_build_query`, and `parse_str`.
 
+use std::borrow::Cow;
+
 use memchr::memchr;
 
 use crate::Warn;
@@ -11,18 +13,19 @@ use crate::mixed::key_of;
 use crate::mixed::text_of;
 use crate::value::Key;
 use crate::value::Text;
+use crate::value::no_object_key;
 
 /// The parts of a URL, as `parse_url` answers them. Each control character of a part reads as `_`.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Url {
-    pub scheme: Option<Vec<u8>>,
-    pub host: Option<Vec<u8>>,
+pub struct Url<'url> {
+    pub scheme: Option<Cow<'url, [u8]>>,
+    pub host: Option<Cow<'url, [u8]>>,
     pub port: Option<u16>,
-    pub user: Option<Vec<u8>>,
-    pub pass: Option<Vec<u8>>,
-    pub path: Option<Vec<u8>>,
-    pub query: Option<Vec<u8>>,
-    pub fragment: Option<Vec<u8>>,
+    pub user: Option<Cow<'url, [u8]>>,
+    pub pass: Option<Cow<'url, [u8]>>,
+    pub path: Option<Cow<'url, [u8]>>,
+    pub query: Option<Cow<'url, [u8]>>,
+    pub fragment: Option<Cow<'url, [u8]>>,
 }
 
 /// Where the parser goes on after the scheme.
@@ -35,13 +38,13 @@ enum Next {
 
 /// PHP's `parse_url`, or `None` for a URL it can't read.
 #[must_use]
-pub fn parse_url(url: &[u8]) -> Option<Url> {
+pub fn parse_url(url: &[u8]) -> Option<Url<'_>> {
     let mut parts = split(url)?;
     // Printable ASCII is no control byte, and a URL is almost all of it, which this reads many bytes at a time.
     if url.iter().fold(false, |other, &byte| other | !matches!(byte, b' '..=b'~')) {
         let Url { scheme, host, port: _, user, pass, path, query, fragment } = &mut parts;
         for part in [scheme, host, user, pass, path, query, fragment].into_iter().flatten() {
-            for byte in part {
+            for byte in part.to_mut() {
                 *byte = if is_cntrl(*byte) { b'_' } else { *byte };
             }
         }
@@ -50,7 +53,7 @@ pub fn parse_url(url: &[u8]) -> Option<Url> {
     Some(parts)
 }
 
-fn split(url: &[u8]) -> Option<Url> {
+fn split(url: &[u8]) -> Option<Url<'_>> {
     let mut parts = Url::default();
     let slashes = |at: usize| url[at..].starts_with(b"//");
     let relative = |at: usize| if slashes(at) { Next::Host(at + 2) } else { Next::Path(at) };
@@ -128,7 +131,7 @@ fn split(url: &[u8]) -> Option<Url> {
 }
 
 /// Reads the login, host and port that start at `start`, and answers where they end.
-fn authority(url: &[u8], mut start: usize, parts: &mut Url) -> Option<usize> {
+fn authority<'url>(url: &'url [u8], mut start: usize, parts: &mut Url<'url>) -> Option<usize> {
     let end =
         url[start..].iter().position(|&byte| matches!(byte, b'/' | b'?' | b'#')).map_or(url.len(), |at| start + at);
     if let Some(at) = url[start..end].iter().rposition(|&byte| byte == b'@') {
@@ -167,7 +170,7 @@ fn authority(url: &[u8], mut start: usize, parts: &mut Url) -> Option<usize> {
 }
 
 /// Reads the path, query and fragment.
-fn rest(mut text: &[u8], parts: &mut Url) {
+fn rest<'url>(mut text: &'url [u8], parts: &mut Url<'url>) {
     let whole = text.len();
     if let Some(at) = memchr(b'#', text) {
         parts.fragment = part(&text[at + 1..]);
@@ -182,8 +185,44 @@ fn rest(mut text: &[u8], parts: &mut Url) {
     }
 }
 
-fn part(text: &[u8]) -> Option<Vec<u8>> {
-    Some(text.to_vec())
+#[expect(clippy::unnecessary_wraps, reason = "each part is one a URL may lack")]
+fn part(text: &[u8]) -> Option<Cow<'_, [u8]>> {
+    Some(Cow::Borrowed(text))
+}
+
+/// Where the parts of a web address stand, such as `https://example.com:8080/a?b=1#c`.
+///
+/// None for one that holds a login, an address in brackets or a byte outside ASCII, or that no filter answers. From the
+/// lowest bit, 5 bits hold the end of the scheme, 12 that of the host, 17 the port and one more, 3 how many bytes the
+/// port takes with its colon, 12 the end of the path and 12 that of the query.
+#[must_use]
+pub fn places(url: &[u8]) -> Option<i64> {
+    let scheme = [&b"https"[..], b"http"].into_iter().find(|scheme| url.starts_with(scheme))?.len();
+    let start = scheme + 3;
+    if url.len() >= 1 << 12 || !url[scheme..].starts_with(b"://") || !url.iter().all(u8::is_ascii_graphic) {
+        return None;
+    }
+    let find = |from: usize, ends: &[u8]| {
+        url[from..].iter().position(|byte| ends.contains(byte)).map_or(url.len(), |at| from + at)
+    };
+    let authority = find(start, b"/?#");
+    let host = find(start, b":/?#");
+    let port = match &url[host..authority] {
+        [] => 0,
+        [_, digits @ ..] if (1..6).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit) => {
+            1 + i64::from(read_port(digits)?)
+        }
+        _ => return None,
+    };
+    if !crate::filter::hostname(&url[start..host]) {
+        return None;
+    }
+    let query = find(authority, b"#");
+    let path = find(authority, b"?#");
+
+    let ends = [(host, 5), (authority - host, 34), (path, 37), (query, 49)];
+
+    Some(ends.into_iter().fold(scheme as i64 | (port << 17), |places, (end, at)| places | ((end as i64) << at)))
 }
 
 /// The port C's `strtol` reads at the start of `text`, when it reads one.
@@ -412,6 +451,7 @@ impl Query<'_, '_> {
                     self.text.extend_from_slice(numeric_prefix);
                     self.text.extend_from_slice(itoa::Buffer::new().format(word).as_bytes());
                 }
+                Key::Object(_) => no_object_key(),
             }
             if let Mixed::Array(deeper) = &value {
                 if prefix.is_some() {
@@ -439,16 +479,20 @@ impl Query<'_, '_> {
 }
 
 /// The most variables `parse_str` reads, PHP's `max_input_vars`.
-const MOST_VARIABLES: usize = 1000;
+pub(crate) const MOST_VARIABLES: usize = 1000;
 /// The deepest a variable's name may nest, PHP's `max_input_nesting_level`.
 const DEEPEST: usize = 64;
 
 /// PHP's `parse_str`.
 #[must_use]
 pub fn parse_str(text: &[u8], warn: &mut Warn<'_>) -> Array {
-    let mut variables = Array::new();
     // C reads the text, which ends at its first NUL.
-    let text = &text[..memchr(0, text).unwrap_or(text.len())];
+    post_variables(&text[..memchr(0, text).unwrap_or(text.len())], warn)
+}
+
+/// The variables of an `application/x-www-form-urlencoded` body, as PHP reads `$_POST`.
+pub(crate) fn post_variables(text: &[u8], warn: &mut Warn<'_>) -> Array {
+    let mut variables = Array::new();
     for (count, pair) in text.split(|&byte| byte == b'&').filter(|pair| !pair.is_empty()).enumerate() {
         if count == MOST_VARIABLES {
             warn("parse_str(): Input variables exceeded 1000. To increase the limit change max_input_vars in php.ini.");
@@ -466,8 +510,38 @@ pub fn parse_str(text: &[u8], warn: &mut Warn<'_>) -> Array {
     variables
 }
 
+/// The variables of a request's `cookie` header, as PHP reads `$_COOKIE`: the first of a plain name stays.
+pub fn cookies(header: &[u8], warn: &mut Warn<'_>) -> Array {
+    let mut cookies = Array::new();
+    let pairs = header.split(|&byte| byte == b';').map(|pair| pair.trim_ascii_start());
+    for (count, pair) in pairs.filter(|pair| !matches!(pair.first(), None | Some(b'='))).enumerate() {
+        if count == MOST_VARIABLES {
+            warn("Input variables exceeded 1000. To increase the limit change max_input_vars in php.ini.");
+            break;
+        }
+        let (name, value) = match memchr(b'=', pair) {
+            Some(at) => (&pair[..at], rawurldecode(&pair[at + 1..])),
+            None => (pair, Vec::new()),
+        };
+        let value = Mixed::text(&value);
+        if name.contains(&b'[') {
+            register(&mut cookies, name.to_vec(), value);
+            continue;
+        }
+        let mut read = Array::new();
+        register(&mut read, name.to_vec(), value);
+        for (key, value) in &read {
+            if cookies.get(&key).is_none() {
+                cookies.insert(key, value);
+            }
+        }
+    }
+
+    cookies
+}
+
 /// `php_register_variable_ex`: puts `value` where a name such as `a[b][]` says.
-fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
+pub fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
     let spaces = name.iter().take_while(|&&byte| byte == b' ').count();
     name.drain(..spaces);
     // The name as it was given, as far as a forbidden prefix reaches.
@@ -496,7 +570,7 @@ fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
     let mut at = opening;
     loop {
         if path.len() == DEEPEST {
-            variables.remove(&key_of(&Text::new(name[..length].to_vec())));
+            variables.remove(&key_of(&Text::of(&name[..length])));
             return;
         }
         at += 1;
@@ -520,10 +594,11 @@ fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
         }
     }
     // A `[` with no `]` is part of the first name, and nothing to a deeper one.
-    let mut first = name[..length].to_vec();
+    let mut first = Cow::Borrowed(&name[..length]);
     if let Some(start) = unclosed
         && path.is_empty()
     {
+        let first = first.to_mut();
         first.push(b'_');
         first.extend(name[start..].iter().map(|&byte| if matches!(byte, b' ' | b'.' | b'[') { b'_' } else { byte }));
     }
@@ -538,7 +613,7 @@ fn put(table: &mut Array, key: Option<&[u8]>, given: &[u8], value: Mixed) {
     match key {
         None => table.push(value),
         Some(key) if forbidden(key, given) => {}
-        Some(key) => table.insert(key_of(&Text::new(key.to_vec())), value),
+        Some(key) => table.insert(key_of(&Text::of(key)), value),
     }
 }
 
@@ -557,7 +632,7 @@ fn descend(table: &mut Array, key: Option<&[u8]>, path: &[Option<&[u8]>], given:
     if forbidden(key, given) {
         return;
     }
-    let key = key_of(&Text::new(key.to_vec()));
+    let key = key_of(&Text::of(key));
     let mut child = match table.get(&key) {
         Some(Mixed::Array(child)) => {
             // The table lets go of the array, so it changes in place.

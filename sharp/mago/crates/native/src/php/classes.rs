@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::Call;
@@ -20,7 +21,6 @@ use super::Body;
 use super::Field;
 use super::Front;
 use super::Kind;
-use super::NEW;
 use super::Value;
 use super::boxed;
 use super::full_name;
@@ -66,6 +66,10 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     [
         b"AppendIterator".as_slice(),
         b"DateInterval",
+        b"DOMDocument",
+        b"DOMElement",
+        b"DOMNodeList",
+        b"DOMText",
         b"DateTime",
         b"DateTimeImmutable",
         b"DateTimeInterface",
@@ -79,6 +83,10 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"Fiber",
         b"FilesystemIterator",
         b"InfiniteIterator",
+        b"IntlCalendar",
+        b"IntlDateFormatter",
+        b"IntlGregorianCalendar",
+        b"IntlTimeZone",
         b"IteratorIterator",
         b"LimitIterator",
         b"Locale",
@@ -235,16 +243,8 @@ impl Front<'_> {
             statements.push(mir::Statement::Throw(thrown));
             return Ok(self.written(class, function, 1, body, Some((Type::Object, Some(class))), statements));
         }
-        let Some(error) = self.class_named(b"ValueError") else {
-            return Err(self.unsupported("A class that no file declares"));
-        };
-        self.made.insert(error);
-        let thrown = self.use_class(error)?;
-        let maker = self.function_of(error, &[NEW, b" ", site].concat());
-        let arguments = vec![message, mir::Expression::Int(0), mir::Expression::Null(Type::Mixed)];
-        let thrown = mir::Expression::New(thrown, maker, arguments);
-        let at = mir::Site { file: self.file.to_owned(), line };
-        statements.push(mir::Statement::Throw(mir::Expression::At(at, Box::new(thrown))));
+        let thrown = self.error_made(b"ValueError", line, message)?;
+        statements.push(mir::Statement::Throw(thrown));
 
         Ok(self.written(class, function, 1, body, Some((Type::Object, Some(class))), statements))
     }
@@ -293,9 +293,8 @@ impl Front<'_> {
     /// The classes whose objects are of the class `wanted`.
     pub(super) fn made_of(&mut self, wanted: usize) -> Result<Vec<mir::ClassId>, Unsupported> {
         let mut ids = Vec::new();
-        for declared in 0..self.classes.len() {
-            let made = !self.is_interface(declared) && self.classes[declared].enumeration.is_none();
-            if made && self.closure(declared).contains(&wanted) {
+        for declared in self.below(wanted) {
+            if !self.is_interface(declared) && self.classes[declared].enumeration.is_none() {
                 ids.push(self.use_class(declared)?);
             }
         }
@@ -351,10 +350,9 @@ impl Front<'_> {
 
     /// Whether an object of the class `found` may also be of the class `wanted`.
     pub(super) fn may_be(&self, found: usize, wanted: usize) -> bool {
-        (0..self.classes.len()).any(|declared| {
-            let classes = self.closure(declared);
-            !self.is_interface(declared) && classes.contains(&found) && classes.contains(&wanted)
-        })
+        self.below(found)
+            .into_iter()
+            .any(|declared| !self.is_interface(declared) && self.closure(declared).contains(&wanted))
     }
 
     /// Whether the object's class may be one below `class` that declares the method `class` lacks.
@@ -474,6 +472,17 @@ impl Front<'_> {
         }
     }
 
+    /// Whether the expression is a variable that holds an object of an interface, which declares no property: the
+    /// object's own class does, so the program finds the property by name while it runs.
+    fn of_interface(&self, body: &Body, expression: &Expression<'_>) -> bool {
+        let Expression::Variable(Variable::Direct(variable)) = expression else {
+            return false;
+        };
+        let class = body.names.get(variable.name).and_then(|local| body.classes.get(local.0).copied().flatten());
+
+        class.is_some_and(|class| self.is_interface(class))
+    }
+
     /// Whether the expression is a property that the program finds while it runs.
     pub(super) fn loose_property(&self, body: &Body, expression: &Expression<'_>) -> bool {
         matches!(expression, Expression::Access(Access::Property(access)) if self.found_by_name(body, access))
@@ -565,12 +574,13 @@ impl Front<'_> {
     /// PHP's `(array)` cast.
     pub(super) fn array_cast(&mut self, body: &mut Body, operand: &Expression<'_>) -> Result<Value, Unsupported> {
         let value = self.value_of(body, operand, Type::Mixed)?;
+        self.dumps |= !self.script;
 
         Ok((self.runtime_array("sharp_to_array", value), Type::Array))
     }
 
     /// The object and the name of a property that is found while the program runs.
-    fn named_property(
+    pub(super) fn named_property(
         &mut self,
         body: &mut Body,
         access: &PropertyAccess<'_>,
@@ -579,7 +589,10 @@ impl Front<'_> {
         if !found {
             return Ok(None);
         }
-        self.computed |= !self.script && !matches!(access.property, ClassLikeMemberSelector::Identifier(_));
+        let computed = !self.script && !matches!(access.property, ClassLikeMemberSelector::Identifier(_));
+        self.computed |= computed;
+        self.computed_names |= computed;
+        self.named_reads.set(true);
         let object = self.value_of(body, access.object, Type::Mixed)?;
         let name = match &access.property {
             ClassLikeMemberSelector::Identifier(name) => mir::Expression::Text(name.value.to_vec()),
@@ -595,10 +608,14 @@ impl Front<'_> {
 
     /// Whether the program finds the property while it runs: its object holds any value, a hook runs for it, or its
     /// name is computed.
-    fn found_by_name(&self, body: &Body, access: &PropertyAccess<'_>) -> bool {
+    pub(super) fn found_by_name(&self, body: &Body, access: &PropertyAccess<'_>) -> bool {
         match &access.property {
             ClassLikeMemberSelector::Identifier(_) => {
-                self.loose(body, access.object) || self.hooked(access) || self.overloaded(body, access)
+                self.loose(body, access.object)
+                    || self.of_interface(body, access.object)
+                    || self.hooked(access)
+                    || self.overloaded(body, access)
+                    || self.outside_property(body, access)
             }
             ClassLikeMemberSelector::Variable(_) | ClassLikeMemberSelector::Expression(_) => true,
             ClassLikeMemberSelector::Missing(_) => false,
@@ -626,9 +643,15 @@ impl Front<'_> {
     }
 
     /// The read, with the file and line PHP's warning names where nothing holds the name.
-    fn property_read(&self, object: mir::Expression, name: mir::Expression, access: &Access<'_>) -> mir::Expression {
+    pub(super) fn property_read(
+        &self,
+        object: mir::Expression,
+        name: mir::Expression,
+        access: &impl HasSpan,
+    ) -> mir::Expression {
         let file = mir::Expression::Text(self.file.as_bytes().to_vec());
         let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(access))));
+        self.named_reads.set(true);
 
         self.located(access, mir::Expression::Runtime("sharp_property", Type::Mixed, vec![object, name, file, line]))
     }
@@ -691,9 +714,10 @@ impl Front<'_> {
         )?;
         let name = mir::Expression::Text(name.value.to_vec());
         let read = self.property_read(mir::Expression::Local(held), name, &plain);
+        let skipped = self.skipped(access.span());
         let chosen = mir::Expression::Conditional(
             Box::new(mir::Expression::Cast(Type::Bool, Box::new(is_null.0))),
-            Box::new(mir::Expression::Null(Type::Mixed)),
+            Box::new(skipped),
             Box::new(read),
         );
         let before = vec![mir::Statement::Set(held, object)];
@@ -734,16 +758,40 @@ impl Front<'_> {
 
             return Ok(Some((self.property_read(object, name, access), Type::Mixed)));
         }
-        let (Expression::Variable(Variable::Direct(variable)), ClassLikeMemberSelector::Identifier(name)) =
-            (property.object, &property.property)
-        else {
+        let ClassLikeMemberSelector::Identifier(name) = &property.property else {
             return Ok(None);
         };
-        let Some(&local) = body.names.get(variable.name).filter(|_| variable.name != b"$this") else {
-            return Ok(None);
-        };
-        let Some(class) = body.classes.get(local.0).copied().flatten() else {
-            return Ok(None);
+        let (held, class) = match property.object {
+            // `$this` of an abstract class is an object of a class below it, which may declare what the class lacks.
+            Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this" => {
+                let node = self.classes.get(self.class).and_then(|held| held.class);
+                if !node.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {
+                    return Ok(None);
+                }
+
+                (mir::Expression::Local(body.this()), self.class)
+            }
+            Expression::Variable(Variable::Direct(variable)) => {
+                let Some(&local) = body.names.get(variable.name) else {
+                    return Ok(None);
+                };
+                let Some(class) = body.classes.get(local.0).copied().flatten() else {
+                    return Ok(None);
+                };
+
+                (mir::Expression::Local(local), class)
+            }
+            object @ Expression::Access(Access::Property(_)) => {
+                let (value, Type::Object) = self.value(body, object)? else {
+                    return Ok(None);
+                };
+                let Some(class) = self.class_of(body, &value) else {
+                    return Ok(None);
+                };
+
+                (value, class)
+            }
+            _ => return Ok(None),
         };
         if !self.is_interface(class) {
             let id = self.use_class(class)?;
@@ -753,7 +801,7 @@ impl Front<'_> {
             }
         }
         self.read_by_name(access)?;
-        let object = boxed(Type::Object, mir::Expression::Local(local));
+        let object = boxed(Type::Object, held);
         let name = mir::Expression::Text(name.value.to_vec());
 
         Ok(Some((self.property_read(object, name, access), Type::Mixed)))
@@ -790,7 +838,20 @@ impl Front<'_> {
                 self.combined(target, operator, current, operand)?
             }
         };
-        let mut passed = vec![object, name, super::boxed(written.1, written.0)];
+        let written = self.property_write(held, object, name, super::boxed(written.1, written.0));
+
+        Ok(Some(mir::Statement::Evaluate(written)))
+    }
+
+    /// The write of the value to the property of the name, which the program finds while it runs.
+    pub(super) fn property_write(
+        &mut self,
+        held: &Access<'_>,
+        object: mir::Expression,
+        name: mir::Expression,
+        value: mir::Expression,
+    ) -> mir::Expression {
+        let mut passed = vec![object, name, value];
         self.raises = true;
         // Compiled code says which class it stands in, which decides the properties that are written.
         let symbol = if self.script {
@@ -803,8 +864,6 @@ impl Front<'_> {
             "sharp_property_write"
         };
 
-        let written = self.located(held, mir::Expression::Runtime(symbol, Type::Mixed, passed));
-
-        Ok(Some(mir::Statement::Evaluate(written)))
+        self.located(held, mir::Expression::Runtime(symbol, Type::Mixed, passed))
     }
 }

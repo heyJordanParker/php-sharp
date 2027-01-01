@@ -21,7 +21,7 @@ package.version = "0.0.0"
 package.homepage = "https://github.com/heyJordanParker/php-sharp"
 package.repository = "https://github.com/heyJordanParker/php-sharp"
 package.rust-version = "1.97.1"
-members = ["crates/*", "docs", "../runtime"]
+members = ["crates/*", "docs", "../runtime", "../runtime/web", "../../benchmark/sharp-perf"]
 exclude = ["crates/syntax/fuzz"]
 
 [workspace.lints.rust]
@@ -188,6 +188,7 @@ mago-bytes = { path = "crates/bytes" }
 mago-hash = { path = "crates/hash" }
 mago-linter = { path = "crates/linter" }
 mago-names = { path = "crates/names", features = ["serde"] }
+sharp-yaml = { path = "crates/yaml" }
 mago-reporting = { path = "crates/reporting", default-features = false }
 mago-span = { path = "crates/span" }
 mago-php-version = { path = "crates/php-version" }
@@ -225,7 +226,8 @@ tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
 allocator-api2 = "0.2"
 blink-alloc = "0.3"
 hashbrown = "0.17.1"
-serde_norway = "0.9.42"
+saphyr-parser = "0.5.0"
+serde-saphyr = { version = "3.2.0", default-features = false, features = ["serialize"] }
 toml = "1.0.3"
 toml_edit = "0.23"
 md-5 = "0.10"
@@ -264,7 +266,10 @@ itertools = "0.14.0"
 indexmap = { version = "2.8.0", features = ["serde"] }
 smallvec = { version = "1.16.0", features = ["serde"] }
 base64 = "0.23.1"
-keyring = "4.2.0"
+keyring-core = "1.1.0"
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+windows-native-keyring-store = "1.1.0"
+zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rust"] }
 resolvo = "0.13"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 rand = "0.9.0"
@@ -346,7 +351,6 @@ tar = { workspace = true }
 flate2 = { workspace = true }
 zip = { workspace = true }
 tracing = { workspace = true }
-serde_norway = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 diffy = { workspace = true }

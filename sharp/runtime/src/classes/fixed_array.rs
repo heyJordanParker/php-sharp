@@ -1,5 +1,6 @@
 //! ext/spl's `SplFixedArray`, whose object holds a set number of values under the offsets from 0.
 
+use crate::value::no_object_key;
 use std::cell::RefCell;
 use std::ffi::c_void;
 
@@ -151,6 +152,7 @@ unsafe extern "C" fn from_array(_: *const c_void, arguments: *const Words, count
         let Some(at) = (match key {
             Key::Word(word) => usize::try_from(word).ok(),
             Key::Text(_) => None,
+            Key::Object(_) => no_object_key(),
         }) else {
             thrown(b"invalidargumentexception", "array must contain only positive integer keys");
 

@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 
 use crate::library::traces;
 use crate::library::traces::Running;
@@ -38,8 +39,34 @@ struct Stack {
     size: usize,
 }
 
+/// The most stacks a thread keeps for its next fibers once theirs ended: a generator runs on one, and mapping one
+/// anew is three system calls and its page faults.
+const SPARE: usize = 16;
+
+thread_local! {
+    static SPARES: RefCell<Vec<Mapping>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A kept stack, which is unmapped with its thread.
+struct Mapping {
+    base: *mut c_void,
+    size: usize,
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: the mapping is this value's alone, and no code runs on it.
+        unsafe { libc::munmap(self.base, self.size) };
+    }
+}
+
 impl Stack {
     fn new() -> Option<Self> {
+        if let Some(spare) = SPARES.with_borrow_mut(Vec::pop) {
+            let spare = ManuallyDrop::new(spare);
+
+            return Some(Self { base: spare.base, size: spare.size });
+        }
         // SAFETY: a call with no preconditions.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
         let size = STACK + page;
@@ -49,11 +76,14 @@ impl Stack {
         if base == libc::MAP_FAILED {
             return None;
         }
-        let stack = Self { base, size };
         // SAFETY: the page is the mapping's first.
         let guarded = unsafe { libc::mprotect(base, page, libc::PROT_NONE) };
+        // A stack with no guard is unmapped, and kept by nobody.
+        if guarded != 0 {
+            drop(Mapping { base, size });
+        }
 
-        (guarded == 0).then_some(stack)
+        (guarded == 0).then_some(Self { base, size })
     }
 
     /// The address past the stack's highest byte, which it grows down from.
@@ -65,8 +95,14 @@ impl Stack {
 
 impl Drop for Stack {
     fn drop(&mut self) {
-        // SAFETY: the mapping is this value's alone, and no code runs on it.
-        unsafe { libc::munmap(self.base, self.size) };
+        let mapping = Mapping { base: self.base, size: self.size };
+        // A thread that ends keeps none.
+        let _ = SPARES.try_with(|spares| {
+            let mut spares = spares.borrow_mut();
+            if spares.len() < SPARE {
+                spares.push(mapping);
+            }
+        });
     }
 }
 
@@ -197,6 +233,11 @@ unsafe fn method(
     Words::new(answer(&object, fiber(&object), values))
 }
 
+/// Where the function a fiber's stack starts at is, which a walk of that stack ends at.
+pub(crate) fn first_function() -> usize {
+    run as *const () as usize
+}
+
 /// Runs the fiber's call on its own stack, then leaves the stack for good.
 unsafe extern "C" fn run(entered: Transfer) -> ! {
     // SAFETY: the first switch passes the fiber, which its place in `RUNNING` holds.
@@ -275,24 +316,48 @@ unsafe extern "C" fn construct(_: *const c_void, arguments: *const Words, count:
 }
 
 unsafe extern "C" fn start(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    let answer = |object: &Reference, this: &Fiber, values: Vec<Mixed>| {
-        if this.status.get() != Status::Ready {
-            return refuse("Cannot start a fiber that has already been started");
-        }
-        let Some(stack) = Stack::new() else {
-            return refuse("Fiber stack allocate failed: no memory left");
-        };
-        // SAFETY: the stack is mapped, and lives while the fiber may run.
-        this.context.set(unsafe { make_fcontext(stack.top(), STACK, run) });
-        this.stack.set(Some(stack));
-        let arguments = Array::list(values.iter().cloned());
-        this.arguments.replace(values);
-
-        go_on(object, this, b"Fiber::start", arguments)
-    };
+    let answer = |object: &Reference, this: &Fiber, values: Vec<Mixed>| started(object, this, values);
 
     // SAFETY: a method's call passes its arguments so.
     unsafe { method(arguments, count, answer) }
+}
+
+/// Starts a fiber, which runs until it first suspends.
+fn started(object: &Reference, this: &Fiber, values: Vec<Mixed>) -> Mixed {
+    if this.status.get() != Status::Ready {
+        return refuse("Cannot start a fiber that has already been started");
+    }
+    let Some(stack) = Stack::new() else {
+        return refuse("Fiber stack allocate failed: no memory left");
+    };
+    // SAFETY: the stack is mapped, and lives while the fiber may run.
+    this.context.set(unsafe { make_fcontext(stack.top(), STACK, run) });
+    this.stack.set(Some(stack));
+    let arguments = Array::list(values.iter().cloned());
+    this.arguments.replace(values);
+
+    go_on(object, this, b"Fiber::start", arguments)
+}
+
+/// What a compiled generator does with the fiber its function runs on, with no call by name: starts it, goes on with
+/// it, or throws in it. Gives what it suspended with.
+#[must_use]
+pub fn start_with(object: &Reference, arguments: Vec<Mixed>) -> Mixed {
+    started(object, fiber(object), arguments)
+}
+
+/// Goes on with the suspended fiber, whose `suspend` gives the value, or throws it.
+#[must_use]
+pub fn go_on_with(object: &Reference, value: Mixed, throws: bool) -> Mixed {
+    resumed(object, fiber(object), vec![value], throws)
+}
+
+/// What the fiber's function returned, once it ended.
+#[must_use]
+pub fn ended_with(object: &Reference) -> Option<Mixed> {
+    let this = fiber(object);
+
+    matches!(this.status.get(), Status::Returned | Status::Threw).then(|| this.returned.borrow().clone())
 }
 
 /// Goes on with a suspended fiber, whose `suspend` gives the value, or throws it.
@@ -325,6 +390,17 @@ unsafe extern "C" fn throw(_: *const c_void, arguments: *const Words, count: usi
 unsafe extern "C" fn suspend(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
     let value = unsafe { passed(arguments, count) }.into_iter().next().unwrap_or(Mixed::Null);
+
+    pause(value)
+}
+
+/// Suspends the running fiber with the value, and gives what it is resumed with.
+///
+/// # Panics
+///
+/// Panics where what `Fiber::throw` gave is no `Throwable`.
+#[must_use]
+pub fn pause(value: Mixed) -> Words {
     let Some(object) = RUNNING.with(|running| running.borrow().last().cloned()) else {
         return Words::new(refuse("Cannot suspend outside of a fiber"));
     };

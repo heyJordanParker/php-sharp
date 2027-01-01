@@ -27,7 +27,7 @@ is_object 0 0
 is_scalar 0 0
 is_numeric 0 0
 intval 0 0
-floatval 0 0
+floatval 0 0 alone
 doubleval 0 0
 boolval 0 0
 strval 0 0
@@ -52,7 +52,7 @@ str_ends_with 0 0
 substr 0 0
 mb_substr 0 0
 strpos 0 0
-strrpos 0 0
+strrpos 0 0 alone
 strcmp 0 0
 strcasecmp 0 0
 ord 0 0
@@ -83,10 +83,10 @@ hypot 0 0
 pi 0 0
 decbin 0 0
 decoct 0 0
-dechex 0 0
+dechex 0 0 alone
 crc32 0 0
 md5 0 0
-urlencode 0 0
+urlencode 0 0 alone
 rawurlencode 0 0
 htmlspecialchars 0 0
 array_keys 0 0
@@ -112,7 +112,7 @@ min 0 0
 abs 0 0
 floor 0 0
 ceil 0 0
-intdiv 0 0
+intdiv 0 0 alone
 fdiv 0 0
 pow 0 0
 addcslashes 0 0
@@ -161,11 +161,11 @@ gc_enabled 0 0
 gc_status 0 0
 getcwd 0 0
 getenv 0 0
-hexdec 0 0
+hexdec 0 0 alone
 ini_get 0 0
 ini_set 0 0
-is_dir 0 0
-is_file 0 0
+is_dir 0 0 alone
+is_file 0 0 alone
 is_finite 0 0
 is_link 0 0
 is_nan 0 0
@@ -186,7 +186,7 @@ stripos 0 0
 strncasecmp 0 0
 strncmp 0 0
 strstr 0 0
-time 0 0
+time 0 0 alone
 unlink 0 0
 set_error_handler 0 0
 get_error_handler 0 0
@@ -197,7 +197,7 @@ restore_exception_handler 0 0
 trigger_error 0 0
 user_error 0 0
 unserialize 0 0
-strrev 0 0
+strrev 0 0 alone
 ob_start 0 0
 assert 0 0
 spl_autoload_register 0 0 caller
@@ -209,13 +209,13 @@ interface_exists 0 0
 trait_exists 0 0
 enum_exists 0 0
 register_shutdown_function 0 0 caller
-fopen 0 0
+fopen 0 0 alone
 __stdin 0 0
 __stdout 0 0
 __stderr 0 0
 tmpfile 0 0
 is_resource 0 0
-fclose 0 0
+fclose 0 0 alone
 fread 0 0
 fwrite 0 0
 fputs 0 0
@@ -245,7 +245,7 @@ defined 0 0 caller
 constant 0 0 caller
 class_alias 0 0
 getmypid 0 0
-sys_get_temp_dir 0 0
+sys_get_temp_dir 0 0 alone
 escapeshellarg 0 0
 shell_exec 0 0
 preg_grep 0 0
@@ -260,7 +260,7 @@ ctype_punct 0 0
 ctype_space 0 0
 ctype_upper 0 0
 ctype_xdigit 0 0
-gmdate 0 0
+gmdate 0 0 alone
 preg_split 0 0
 preg_last_error 0 0
 preg_last_error_msg 0 0
@@ -272,8 +272,8 @@ mt_srand 0 0
 mt_rand 0 0
 random_bytes 0 0
 random_int 0 0
-hrtime 0 0
-number_format 0 0
+hrtime 0 0 alone
+number_format 0 0 alone
 wordwrap 0 0
 levenshtein 0 0
 preg_quote 0 0
@@ -315,7 +315,7 @@ is_writable 0 0
 is_writeable 0 0
 is_readable 0 0
 str_getcsv 0 0
-urldecode 0 0
+urldecode 0 0 alone
 rawurldecode 0 0
 atan2 0 0
 is_infinite 0 0
@@ -443,6 +443,7 @@ is_a 0 0
 is_subclass_of 0 0
 class_implements 0 0
 class_parents 0 0
+class_uses 0 0
 extension_loaded 0 0
 ini_get_all 0 0
 array_find 0 0
@@ -457,9 +458,9 @@ filter_var 0 0
 filter_var_array 0 0
 filter_list 0 0
 filter_id 0 0
-hash 0 0
+hash 0 0 alone
 hash_file 0 0
-hash_hmac 0 0
+hash_hmac 0 0 alone
 hash_hmac_file 0 0
 hash_init 0 0
 hash_update 0 0
@@ -486,8 +487,10 @@ curl_close 0 0
 curl_reset 0 0
 curl_copy_handle 0 0
 curl_strerror 0 0
+curl_version 0 0
 curl_escape 0 0
 curl_unescape 0 0
+openssl_x509_parse 0 0
 current 0 0
 key 0 0
 array_first 0 0
@@ -580,6 +583,7 @@ strtotime 0 0
 mktime 0 0
 gmmktime 0 0
 date_default_timezone_get 0 0
+locale_get_default 0 0
 timezone_name_from_abbr 0 0
 timezone_abbreviations_list 0 0
 date_default_timezone_set 0 0
@@ -625,5 +629,5 @@ str_ireplace 8 0
 preg_match 4 0
 preg_match_all 4 0
 preg_replace 16 0
-preg_replace_callback 16 0
-preg_replace_callback_array 8 0
+preg_replace_callback 16 0 caller
+preg_replace_callback_array 8 0 caller

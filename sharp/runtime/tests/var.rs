@@ -87,8 +87,19 @@ fn unserialize_reads_and_refuses_as_php_does() {
     for refused in ["s:13:\"abc\";", "a:10:{}", "a:1:{d:1;i:1;}", ""] {
         assert_eq!(read(refused), Ok("b:0;".to_owned()));
     }
-    let why = "unserialize() of an object or a reference is not answered yet";
-    assert_eq!(read("O:8:\"stdClass\":0:{}"), Err(why));
+    let why = |what: &str| Err((b"Error".as_slice(), format!("unserialize() of {what} is not answered yet")));
+    let generator = Err((b"Exception".as_slice(), "Unserialization of 'Generator' is not allowed".to_owned()));
+    assert_eq!(read("O:9:\"Generator\":0:{}"), generator);
+    assert_eq!(read("C:9:\"Generator\":0:{}"), generator);
+    assert_eq!(read("O:8:\"stdClass\":0:{}"), why("an object of stdClass"));
+    // Entries that are one reference are one again, also inside the array they refer to.
+    for held in ["a:2:{i:0;i:1;i:1;R:2;}", "a:1:{i:0;a:1:{i:0;R:2;}}", "a:2:{i:0;a:1:{i:0;i:5;}i:1;R:3;}"] {
+        assert_eq!(read(held), Ok(held.to_owned()));
+    }
+    // A number that names no value, and an `r:` that names no object.
+    for refused in ["a:2:{i:0;i:1;i:1;R:9;}", "a:2:{i:0;i:1;i:1;r:2;}"] {
+        assert_eq!(read(refused), Ok("b:0;".to_owned()));
+    }
     assert_eq!(
         warned,
         [
@@ -96,6 +107,8 @@ fn unserialize_reads_and_refuses_as_php_does() {
             "unserialize(): Error at offset 6 of 7 bytes",
             "unserialize(): Error at offset 9 of 14 bytes",
             "unserialize(): Error at offset 0 of 0 bytes",
+            "unserialize(): Error at offset 17 of 22 bytes",
+            "unserialize(): Error at offset 17 of 22 bytes",
         ]
     );
 }

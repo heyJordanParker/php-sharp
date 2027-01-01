@@ -589,6 +589,9 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context);
  * awaited call, and its generators are unwinding. The server's heartbeat reads it and fires the worker no more, so the
  * cleanup of the stopped call, which may await, runs to its end. */
 ZEND_API zend_atomic_bool *sharp_async_unwinding_flag(void);
+/* Stops the program that runs, as a `timeout` stops a call: each `finally` runs and each `using` value is disposed, in
+ * every call, and no code of it takes the stop for an end of its own. Called from a function the program called. */
+ZEND_API ZEND_COLD void sharp_stop_program(void);
 
 /* Spec section 30: the Map of `entries`, each array key to its value, with the type arguments `type_arguments` spells,
  * `K, V`, or none when NULL, as Sharp\Map::from builds it. NULL after the throw that refuses an entry or the type

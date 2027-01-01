@@ -550,7 +550,7 @@ fn scope(folder: &Path) -> Result<Scope, String> {
     Ok(mago_database::workspace::find(folder)?.unwrap_or_else(|| Scope::Alone(folder.to_path_buf())))
 }
 
-fn project_name(folder: &Path) -> Result<String, String> {
+pub(crate) fn project_name(folder: &Path) -> Result<String, String> {
     if let Scope::Root(found) = scope(folder)? {
         let workspace = found.settings.table.get("workspace").and_then(|table| table.get("name"));
 

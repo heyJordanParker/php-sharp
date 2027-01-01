@@ -1,5 +1,7 @@
 //! PHP's `eval`, and the `include` of a file while the program runs: the text runs in the interpreter.
 
+use std::any::Any;
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::ffi::c_void;
@@ -8,15 +10,19 @@ use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
+use std::panic::set_hook;
+use std::panic::take_hook;
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Once;
 use std::time::SystemTime;
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
 use sharp_runtime::console;
+use sharp_runtime::handlers;
 use sharp_runtime::library;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
@@ -51,6 +57,9 @@ use crate::php::Script;
 ///
 /// Returns the first construct that is not interpreted yet, or what ended the text early.
 pub fn run(text: &[u8], output: &mut impl Write) -> Result<Mixed, Box<dyn std::error::Error>> {
+    // The classes and functions the text declares are this run's own, as the tests of the interpreter, which share a
+    // process, each declare `Bag` under another parent.
+    let _names = names::Run::start();
     let script = lowered_script("eval", text)?;
 
     Ok(script_run(script, output)?.1)
@@ -138,8 +147,12 @@ impl std::fmt::Display for Unparsed {
 impl std::error::Error for Unparsed {}
 
 /// What a text's lowering asks the program it runs in.
-const COMPILED: php::Compiled =
-    php::Compiled { class: names::makes, writes: library::writes, declares: names::declares_variant };
+const COMPILED: php::Compiled = php::Compiled {
+    class: names::makes,
+    interface: names::is_interface,
+    writes: library::writes,
+    declares: names::declares_variant,
+};
 
 fn lowered_script(file: &str, text: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
     php::lower_script(file, text, COMPILED).map_err(|refused| {
@@ -188,7 +201,7 @@ fn visibility_of(number: u8) -> Visibility {
 }
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
-    library::declare();
+    names::declare_library();
     let Script {
         classes,
         functions,
@@ -198,6 +211,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         traits,
         listed,
         methods,
+        signatures,
         variables,
         shared,
         caught,
@@ -205,7 +219,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         later,
         later_functions,
     } = script;
-    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables, shared)?;
     prepared.catches(caught);
@@ -229,6 +243,9 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     prepared.declared_as(identities);
     for name in &traits {
         names::declare_trait(name);
+    }
+    for (class, method, signature) in &signatures {
+        names::declare_signature(class, method, signature);
     }
     // A class declared as its statement runs has no members before then, which would make its name declared.
     let named_later =
@@ -507,6 +524,168 @@ pub unsafe extern "C" fn sharp_eval(
     ended(returned.map(Words::new))
 }
 
+/// What `Internal.includeGlobal` calls: an `include` whose top-level variables are the program's globals. It gives why
+/// the file cannot be read, or nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_include_global(path: ManuallyDrop<Text>) -> Text {
+    let file = Path::new(OsStr::from_bytes(&path));
+    match guarded(|| include(file, false, &mut Console)) {
+        Ok(Some(_)) => Text::new(Vec::new()),
+        Ok(None) => Text::new(format!("PhpGlobals.include: \"{}\" cannot be read", file.display()).into_bytes()),
+        Err(error) => {
+            ended(Err(error));
+
+            Text::new(Vec::new())
+        }
+    }
+}
+
+/// What PHP's command line runs: a file, the code `-r` gives, or the standard input.
+enum Given {
+    File(PathBuf),
+    Code(Vec<u8>),
+    Standard,
+}
+
+/// PHP's command line as a program started by the name `php` reads it: each `-d` setting, what it runs, and the arguments
+/// the script reads after its own name.
+struct CommandLine {
+    settings: Vec<Vec<u8>>,
+    given: Given,
+    script: Vec<Vec<u8>>,
+}
+
+impl CommandLine {
+    fn read(arguments: &[Vec<u8>]) -> Result<Self, String> {
+        let mut settings = Vec::new();
+        let mut rest = arguments.iter().skip(1).peekable();
+        while let Some(argument) = rest.next_if(|argument| argument.starts_with(b"-") && argument.as_slice() != b"-") {
+            let mut option = |name: &[u8]| -> Result<Vec<u8>, String> {
+                if argument.len() > 2 {
+                    return Ok(argument[2..].to_vec());
+                }
+
+                rest.next()
+                    .cloned()
+                    .ok_or_else(|| format!("Option -{} requires an argument", String::from_utf8_lossy(name)))
+            };
+            match argument.get(1) {
+                Some(b'd') => settings.push(option(b"d")?),
+                Some(b'r') => {
+                    let code = option(b"r")?;
+
+                    return Ok(Self {
+                        settings,
+                        given: Given::Code(code),
+                        script: after(rest, b"Standard input code"),
+                    });
+                }
+                Some(b'f') => {
+                    let file = option(b"f")?;
+
+                    return Ok(Self { settings, script: after(rest, &file), given: Given::File(path(&file)) });
+                }
+                Some(b'-') if argument.len() == 2 => break,
+                _ => return Err(format!("Unknown option {}", String::from_utf8_lossy(argument))),
+            }
+        }
+        match rest.next() {
+            Some(file) if file.as_slice() != b"-" => {
+                Ok(Self { settings, script: after(rest, file), given: Given::File(path(file)) })
+            }
+            _ => Ok(Self { settings, script: after(rest, b"-"), given: Given::Standard }),
+        }
+    }
+}
+
+fn path(file: &[u8]) -> PathBuf {
+    PathBuf::from(OsStr::from_bytes(file))
+}
+
+/// The script's own name, then the arguments after it.
+fn after<'argument>(rest: impl Iterator<Item = &'argument Vec<u8>>, name: &[u8]) -> Vec<Vec<u8>> {
+    std::iter::once(name.to_vec()).chain(rest.cloned()).collect()
+}
+
+/// What a program started by the name `php` does in place of its `main`.
+///
+/// It runs as PHP's command line, with a file, `-r` code or the standard input, and each `-d` setting, and ends the
+/// process as PHP does. It gives false for a program started by another name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_php_command_line() -> bool {
+    let started = sharp_runtime::builtin::started_with();
+    let named = started
+        .first()
+        .is_some_and(|program| Path::new(OsStr::from_bytes(program)).file_name() == Some("php".as_ref()));
+    if !named {
+        return false;
+    }
+    let line = match CommandLine::read(started) {
+        Ok(line) => line,
+        Err(why) => {
+            console::write(|output| writeln!(output, "{why}"));
+
+            ended_with(1)
+        }
+    };
+    for setting in &line.settings {
+        let (name, value) = match setting.iter().position(|byte| *byte == b'=') {
+            Some(at) => (&setting[..at], &setting[at + 1..]),
+            None => (setting.as_slice(), b"1".as_slice()),
+        };
+        let _ = sharp_runtime::ini::ini_set(name, value);
+    }
+    // PHP's command line gives the script its arguments as the globals `$argv` and `$argc`.
+    let argv = line.script.iter().map(|argument| Mixed::String(Text::new(argument.clone()))).collect::<Vec<_>>();
+    statics::set_global(b"argc", Mixed::Int(i64::try_from(argv.len()).unwrap_or_default()));
+    statics::set_global(b"argv", Mixed::Array(Array::list(argv)));
+    sharp_runtime::builtin::keep_script_arguments(line.script);
+    let before = statics::sharp_script_scope();
+    let ran = guarded(|| match line.given {
+        Given::File(file) => match include(&file, false, &mut Console)? {
+            Some(_) => Ok(true),
+            None => {
+                console::write(|output| writeln!(output, "Could not open input file: {}", file.display()));
+
+                Ok(false)
+            }
+        },
+        Given::Code(code) => {
+            run_in(&code, "Command line code", &mut Array::new(), Mixed::Null, b"", &mut Console).map(|_| true)
+        }
+        Given::Standard => {
+            let mut code = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::stdin(), &mut code)?;
+
+            script_run(lowered_file("Standard input code", &code)?, &mut Console)?;
+
+            Ok(true)
+        }
+    });
+    let _ = statics::in_function(!before);
+    let found = match ran {
+        Ok(found) => found,
+        Err(error) => {
+            let _ = ended(Err(error));
+
+            true
+        }
+    };
+    if throw::throwing() {
+        // SAFETY: what is thrown is an exception object.
+        unsafe { throw::sharp_uncaught(throw::sharp_thrown().cast()) };
+    }
+    ended_with(i32::from(!found))
+}
+
+/// Ends the process with `status`, after what the program still writes.
+#[expect(clippy::exit, reason = "PHP's command line ends the process with its status")]
+fn ended_with(status: i32) -> ! {
+    sharp_runtime::handlers::sharp_shutdown();
+
+    std::process::exit(status)
+}
+
 /// What an `include` in compiled PHP calls, which gives `false` for a file that is not there. It takes what `sharp_eval`
 /// takes after the path and `once`.
 ///
@@ -538,7 +717,7 @@ pub unsafe extern "C" fn sharp_include(
 /// What a function named by `(...)` in compiled PHP gives.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_callable(name: ManuallyDrop<Text>) -> Words {
-    library::declare();
+    names::declare_library();
 
     Words::new(callable::made(vec![Mixed::String((*name).clone())], b""))
 }
@@ -553,6 +732,14 @@ pub extern "C" fn sharp_callable_method(
     let named = vec![(*borrowed(holder)).clone(), Mixed::String((*method).clone())];
 
     Words::new(callable::made(named, &from))
+}
+
+/// What `$value(...)` in compiled PHP gives, which calls the value as the code of the class `from` may.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_callable_value(value: &sharp_runtime::value::Slot, from: ManuallyDrop<Text>) -> Words {
+    names::declare_library();
+
+    Words::new(callable::made(vec![(*borrowed(value)).clone()], &from))
 }
 
 /// What a `require` in compiled PHP calls.
@@ -633,16 +820,49 @@ pub(crate) fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Word
 pub(crate) fn guarded<T>(
     run: impl FnOnce() -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|payload| {
-        let written = payload.downcast_ref::<String>().map(String::as_str);
-        let why = written.or_else(|| payload.downcast_ref::<&str>().copied());
+    quiet_in_texts();
+    GUARDED.set(GUARDED.get() + 1);
+    let ran = catch_unwind(AssertUnwindSafe(run));
+    GUARDED.set(GUARDED.get() - 1);
 
-        Err(why.unwrap_or("The text stopped").into())
-    })
+    ran.unwrap_or_else(|failure| Err(why(failure.as_ref()).into()))
+}
+
+/// What a panic of the runtime says.
+pub(crate) fn why(failure: &(dyn Any + Send)) -> String {
+    let written = failure.downcast_ref::<String>().map(String::as_str);
+    let why = written.or_else(|| failure.downcast_ref::<&str>().copied());
+
+    why.unwrap_or("The text stopped").to_owned()
+}
+
+thread_local! {
+    /// How many texts the thread is in, whose panics are errors of the program and print nothing of their own.
+    static GUARDED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Keeps a panic inside a text from printing, which the text's caller takes as PHP's error.
+fn quiet_in_texts() {
+    static SET: Once = Once::new();
+    SET.call_once(|| {
+        let printed = take_hook();
+        set_hook(Box::new(move |panic| {
+            if GUARDED.get() == 0 {
+                printed(panic);
+            }
+        }));
+    });
 }
 
 /// Throws what PHP throws for the failure to the compiled code that ran the text.
-fn raise_failure(why: &str) -> bool {
+pub(crate) fn raise_failure(why: &str) -> bool {
+    // What PHP compiles none of ends the run, which no `catch` takes.
+    if why.starts_with("Fatal error: ") {
+        console::write(|output| writeln!(output, "\n{why}"));
+        handlers::exit(&Mixed::Int(255));
+
+        return true;
+    }
     let type_error = why.strip_prefix("TypeError: ");
     let operands = why.starts_with("Unsupported operand types") || why.starts_with("Illegal offset type");
     match type_error {

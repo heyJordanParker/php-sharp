@@ -63,8 +63,9 @@ pub struct Write {
 /// An entity class, as a build writes it.
 pub struct Entity {
     /// Its table, then a list for each column, each relation and each list of related entities, then the property no
-    /// column holds, whether a row alone gives a later save what the row's object held, and the family that shares
-    /// the table.
+    /// column holds, whether a row alone gives a later save what the row's object held, the family that shares
+    /// the table, and the names of its columns as a `SELECT` takes them, or null for a class of a family, whose columns
+    /// `EntityModel.mappingOf` adds up.
     pub mapping: Datum,
     pub row: Row,
 }
@@ -85,6 +86,7 @@ pub fn entity(types: &Types, name: &[u8], empty: bool) -> Option<Entity> {
     let table = entities.table(class)?;
     let mut stored = Vec::new();
     let mut hooked = false;
+    let mut selected: Vec<Vec<u8>> = Vec::new();
 
     let mut columns = Vec::new();
     let mut references = Vec::new();
@@ -153,18 +155,21 @@ pub fn entity(types: &Types, name: &[u8], empty: bool) -> Option<Entity> {
             .and_then(|class| Some((class.original_name.as_bytes(), class.struct_backing_type.clone()?)));
         let is_backed = backing.is_some();
         let cases = if json || is_backed { Vec::new() } else { entities.cases_of(&bare, &column) };
-        let fields = if let Some((class, backing)) = backing {
-            let held = TUnion::from_atomic(backing);
-
-            vec![entities.column_field(&(column.clone(), class, b"value".to_vec(), &held))]
+        let held = backing.as_ref().map(|(_, backing)| TUnion::from_atomic(backing.clone()));
+        let fields = if let (Some((class, _)), Some(held)) = (backing, &held) {
+            vec![(column.clone(), class, b"value".to_vec(), held)]
         } else if json {
             Vec::new()
+        } else if cases.is_empty() {
+            entities.fields_of(&bare, &column)
         } else {
-            let fields =
-                if cases.is_empty() { entities.fields_of(&bare, &column) } else { entities.shared(&bare, &column) };
-
-            fields.iter().map(|field| entities.column_field(field)).collect()
+            entities.shared(&bare, &column)
         };
+        if !cases.is_empty() || fields.is_empty() {
+            selected.push(column.clone());
+        }
+        selected.extend(fields.iter().map(|field| field.0.clone()));
+        let fields = fields.iter().map(|field| entities.column_field(field)).collect();
         hooked |= property.hooks.contains_key(&word("set"));
         stored.push((declaring, name.clone()));
         columns.push(Datum::List(vec![
@@ -184,6 +189,8 @@ pub fn entity(types: &Types, name: &[u8], empty: bool) -> Option<Entity> {
         Datum::List(vec![Datum::Text(name), Datum::Text(type_text(&declared, codebase).into_bytes())])
     });
     let (row, takes_promoted) = entities.row(class, empty, &stored);
+    let family = entities.family(class, table_class);
+    let selected = if matches!(family, Datum::Null) { Datum::Text(selected.join(&b", "[..])) } else { Datum::Null };
     let mapping = Datum::List(vec![
         Datum::Text(table),
         Datum::List(columns),
@@ -191,7 +198,8 @@ pub fn entity(types: &Types, name: &[u8], empty: bool) -> Option<Entity> {
         Datum::List(lists),
         unstored,
         Datum::Bool(takes_promoted && !hooked),
-        entities.family(class, table_class),
+        family,
+        selected,
     ]);
 
     Some(Entity { mapping, row })

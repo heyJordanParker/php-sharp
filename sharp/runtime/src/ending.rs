@@ -6,6 +6,8 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::parallel;
+
 thread_local! {
     /// Whether the request this thread answers has to end.
     pub static ENDED: AtomicBool = const { AtomicBool::new(false) };
@@ -19,6 +21,7 @@ static SERVING: AtomicBool = AtomicBool::new(false);
 /// Says that the program answers requests from here on.
 pub fn serve() {
     SERVING.store(true, Ordering::Relaxed);
+    parallel::thread(true);
 }
 
 #[must_use]

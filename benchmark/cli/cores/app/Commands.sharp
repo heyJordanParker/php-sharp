@@ -1,0 +1,49 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int primes(int from, int to)
+    {
+        let count = 0;
+        for (let number = from; number < to; number++) {
+            if (this.isPrime(number)) {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private bool isPrime(int number)
+    {
+        if (number < 2) {
+            return false;
+        }
+        for (let by = 2; by * by <= number; by++) {
+            if (number % by == 0) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public ExitCode main()
+    {
+        List<int> starts = [];
+        for (let start = 0; start < 256; start++) {
+            starts.add(start);
+        }
+        const counts = starts.parallel().map(start => this.primes(start * 4000, start * 4000 + 4000));
+        this.console.writeLine(`${counts.sumOf(count => count)}`);
+
+        return ExitCode.success;
+    }
+}

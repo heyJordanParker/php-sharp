@@ -231,6 +231,8 @@ while ($running !== [] || ($left !== [] && $in_time())) {
             $status = $state['signaled'] ? -$state['termsig'] : $state['exitcode'];
             // A test expects the name run-tests.php gives its file.
             $printed = str_replace('/zc.php', '/' . basename($test, '.phpt') . '.php', $printed);
+            // A trace ends at the test's file, not at the `require` of `phpt_host` that runs it.
+            $printed = preg_replace('/^#(\d+) Host\.php\(\d+\): require\(\)\n#\d+ \{main\}/m', '#$1 {main}', $printed);
             [$kind, $why] = $status === -XCPU
                 ? ['crash', 'works past ' . TEST_SECONDS . ' processor seconds']
                 : judged($text, $printed, $said, $status);

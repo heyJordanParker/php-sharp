@@ -1,0 +1,9 @@
+namespace App;
+
+internal struct Found
+{
+    internal Found(
+        internal int page { get; },
+        internal float score { get; },
+    ) {}
+}

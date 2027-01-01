@@ -21,6 +21,14 @@ impl Front<'_> {
         self.unsettled.iter().any(|held| held == name)
     }
 
+    /// Whether a write names a variable of the function's own that may hold nothing where it is written.
+    pub(super) fn written_unset(&self, body: &Body, name: &[u8]) -> bool {
+        name != b"$GLOBALS"
+            && !body.set.contains(name)
+            && !body.globals.contains(name)
+            && !body.shared.contains_key(name)
+    }
+
     /// Holds the variable as one that may hold nothing, which has its function written again.
     pub(super) fn unsettle<T>(&mut self, node: &impl HasSpan, name: &[u8]) -> Result<T, Unsupported> {
         if !self.is_unsettled(name) {
@@ -65,6 +73,30 @@ impl Front<'_> {
             Some(&local) if self.is_unsettled(variable.name) => Ok(mir::Statement::Set(local, unwritten())),
             _ => self.unsettle(value, variable.name),
         }
+    }
+
+    /// The value of an expression that PHP reads with no warning where it is a variable that is not set, as `isset` and
+    /// `??` do.
+    pub(super) fn quiet_value(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        kind: Type,
+    ) -> Result<mir::Expression, Unsupported> {
+        self.enclosing.quiet = matches!(expression, Expression::Variable(Variable::Direct(_)));
+
+        self.value_of(body, expression, kind)
+    }
+
+    /// A read of a variable of a text's script, which warns where it is not set unless the read is quiet.
+    pub(super) fn script_read(
+        &mut self,
+        node: &impl HasSpan,
+        name: &[u8],
+        local: mir::Local,
+        quiet: bool,
+    ) -> mir::Expression {
+        if quiet { super::defined(local) } else { self.unsettled_read(node, name, local) }
     }
 
     /// The read of the variable's local, which warns where nothing is written to it.

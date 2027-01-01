@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 5af794847289792b5b42fd02144bf871b4cbcf28 */
+ * Stub hash: 17b313fd71b773390db179a4283f2898db3d4c21 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -389,6 +389,10 @@ ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_reportException, 0, 1, IS_VOID, 0)
 	ZEND_ARG_OBJ_INFO(0, thrown, Throwable, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_kept, 0, 1, Closure, 0)
+	ZEND_ARG_OBJ_INFO(0, callback, Closure, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_endpoint, 0, 2, IS_VOID, 0)
@@ -829,6 +833,7 @@ ZEND_FUNCTION(Sharp_Internal_closeScope);
 ZEND_FUNCTION(Sharp_Internal_mcpTools);
 ZEND_FUNCTION(Sharp_Internal_callTool);
 ZEND_FUNCTION(Sharp_Internal_reportException);
+ZEND_FUNCTION(Sharp_Internal_kept);
 ZEND_FUNCTION(Sharp_Internal_endpoint);
 ZEND_FUNCTION(Sharp_Internal_openGroup);
 ZEND_FUNCTION(Sharp_Internal_closeGroup);
@@ -1002,6 +1007,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "mcpTools"), zif_Sharp_Internal_mcpTools, arginfo_Sharp_Internal_mcpTools, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "callTool"), zif_Sharp_Internal_callTool, arginfo_Sharp_Internal_callTool, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "reportException"), zif_Sharp_Internal_reportException, arginfo_Sharp_Internal_reportException, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "kept"), zif_Sharp_Internal_kept, arginfo_Sharp_Internal_kept, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "endpoint"), zif_Sharp_Internal_endpoint, arginfo_Sharp_Internal_endpoint, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "openGroup"), zif_Sharp_Internal_openGroup, arginfo_Sharp_Internal_openGroup, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "closeGroup"), zif_Sharp_Internal_closeGroup, arginfo_Sharp_Internal_closeGroup, 0, NULL, NULL)

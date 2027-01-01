@@ -71,6 +71,7 @@ fn key_value(key: &Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(*word),
         Key::Text(text) => Mixed::String(text.clone()),
+        Key::Object(object) => Mixed::Object(object.clone()),
     }
 }
 

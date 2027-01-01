@@ -1,0 +1,10 @@
+namespace App;
+
+internal enum Value
+{
+    case Number(int value);
+    case Symbol(string name);
+    case Items(List<Value> items);
+    case Lambda(List<string> parameters, Value body, Scope scope);
+    case Nothing;
+}

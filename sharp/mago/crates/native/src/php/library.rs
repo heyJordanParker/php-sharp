@@ -11,8 +11,8 @@ use super::writes_argument;
 use crate::front::Unsupported;
 use crate::mir;
 
-/// Each row of the table: the function's name, the arguments it writes and reads first, and `caller` where its answer
-/// depends on the class that calls it.
+/// Each row of the table: the function's name, the arguments it writes and reads first, `caller` where its answer
+/// depends on the class that calls it, and `alone` where the runtime has a function that runs it with no table.
 const ROWS: &str = include_str!("../../../../../runtime/rows.txt");
 
 /// The functions that find a class or a function by its name, which the program then declares.
@@ -25,6 +25,7 @@ const FINDS: &[&[u8]] = &[
     b"class_exists",
     b"class_implements",
     b"class_parents",
+    b"class_uses",
     b"function_exists",
     b"interface_exists",
     b"method_exists",
@@ -49,6 +50,47 @@ fn row(name: &[u8]) -> Option<(i64, (u32, u32), bool)> {
     })
 }
 
+/// The runtime's function that runs the row of the number with no table, so the program links no other row.
+#[cfg(feature = "llvm")]
+pub(crate) fn row_alone(number: i64) -> Option<String> {
+    let line = ROWS.lines().nth(usize::try_from(number / 2).ok()?)?;
+    let (name, said) = line.split_once(' ')?;
+
+    said.ends_with(" alone").then(|| format!("sharp_row_{name}"))
+}
+
+/// Whether PHP's own function of the name is one of the table's.
+pub(super) fn is_library(name: &[u8]) -> bool {
+    row(name).is_some()
+}
+
+/// The number of the row that answers a call of `name` with `arguments` arguments from what it is passed alone, where
+/// its answer doesn't depend on the class that calls it, and a bit for each argument it writes. A row that writes one
+/// gives a list of its answer and then each argument as it left it.
+pub(crate) fn row_number(name: &[u8], arguments: usize) -> Option<(i64, u32)> {
+    // A compiled class does not list its methods, and `get_class()` alone asks which class it stands in.
+    let unanswered = name == b"get_class_methods" || (name == b"get_class" && arguments == 0);
+    let (place, (written, _), _) = row(name).filter(|(.., reads_caller)| !reads_caller && !unanswered)?;
+    let written = if arguments > written.trailing_zeros() as usize { written } else { 0 };
+
+    // A row's number is twice its place, and one more for what it wrote.
+    Some((place * 2 + i64::from(written != 0), written))
+}
+
+/// The functions that give an object's properties by their names.
+const DUMPS: [&[u8]; 10] = [
+    b"serialize",
+    b"var_export",
+    b"var_dump",
+    b"print_r",
+    b"json_encode",
+    b"get_object_vars",
+    b"get_class_vars",
+    b"property_exists",
+    b"iterator_to_array",
+    b"array_walk",
+];
+
 impl Front<'_> {
     /// A call of one of PHP's functions that names an argument, or nothing for a call this does not place: one that
     /// names a parameter the function writes, or names the arguments out of the order of its parameters.
@@ -65,7 +107,7 @@ impl Front<'_> {
         else {
             return Ok(None);
         };
-        if !named || self.script {
+        if !named {
             return Ok(None);
         }
         let mut placed = vec![None; parameters.len()];
@@ -136,7 +178,7 @@ impl Front<'_> {
     ) -> Result<Value, Unsupported> {
         // The class `static` names, which a method that asks for it is written once for.
         if name == b"get_called_class" && arguments.is_empty() && !self.classes[self.class].name.is_empty() {
-            let called = self.classes[self.class_named_by_static()].full.to_vec();
+            let called = self.shown_class(self.class_named_by_static());
 
             return Ok((mir::Expression::Text(called), mir::Type::Text));
         }
@@ -144,9 +186,18 @@ impl Front<'_> {
         let unanswered = name == b"get_class_methods" || (name == b"get_class" && arguments.is_empty());
         let found = row(name).filter(|_| !unanswered && !writes_argument(name));
         let Some((place, (written, read), reads_caller)) = found else {
+            // A package's code runs until it reaches a call of a function there is none of.
+            if self.stubs && row(name).is_none() {
+                let message = [b"Call to undefined function ".as_slice(), name, b"()"].concat();
+                let line = self.line_of(expression);
+                let error = self.error_made(b"Error", line, mir::Expression::Text(message))?;
+
+                return Ok((mir::Expression::Throw(Box::new(error), mir::Type::Mixed), mir::Type::Mixed));
+            }
             return self.refuse(expression, "A call of this function");
         };
         self.unserializes |= name == b"unserialize" && !self.script;
+        self.dumps |= DUMPS.contains(&name) && !self.script;
         // It names a method as text, so every method a call by name reaches is written.
         self.computed |= name == b"is_callable" && !self.script;
         if FINDS.contains(&name) {
@@ -183,6 +234,7 @@ impl Front<'_> {
 type Named = (&'static [u8], &'static [&'static [u8]], usize, &'static [Option<i64>]);
 
 const NAMED: &[Named] = &[
+    (b"array_slice", &[b"array", b"offset", b"length", b"preserve_keys"], 2, &[None, Some(0)]),
     (b"preg_match", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
     (b"preg_match_all", &[b"pattern", b"subject", b"matches", b"flags", b"offset"], 2, &[None, Some(0), Some(0)]),
     (b"preg_split", &[b"pattern", b"subject", b"limit", b"flags"], 2, &[Some(-1), Some(0)]),

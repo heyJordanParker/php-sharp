@@ -601,7 +601,7 @@ fn a_singleton_that_fails_to_build_stops_php_http_before_it_listens() {
     let failing = "namespace App;\n\npublic class Failing\n{\n    \
                    public static Failing make()\n    {\n        throw new IOException(\"the service failed to build\");\n    }\n}\n";
     let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-               public Web(private Failing failing) { }\n\n    \
+               public Web(Failing failing) { }\n\n    \
                public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n";
     let project = Project::new(
         "failing-singleton",
@@ -690,9 +690,9 @@ fn a_worker_builds_its_app_before_php_http_says_it_is_listening() {
 /// request.
 #[test]
 fn a_worker_builds_a_singleton_its_front_controller_reaches_through_a_transient_before_it_listens() {
-    let boot = "namespace App;\n\npublic class Boot\n{\n    public Boot(private Slow slow) { }\n}\n";
+    let boot = "namespace App;\n\npublic class Boot\n{\n    public Boot(Slow slow) { }\n}\n";
     let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-               public Web(private Boot boot) { }\n\n    \
+               public Web(Boot boot) { }\n\n    \
                public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n";
     let module = "namespace App;\n\nmodule\n{\n    singleton Slow = Slow.make();\n    \
                   transient Boot(Slow slow) = new Boot(slow);\n}\n";
@@ -734,7 +734,7 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
             (
                 "app/Web.sharp",
                 "namespace App;\n\nimport App.Delivery.Courier;\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-                 public Web(private Courier courier) { }\n\n    \
+                 public Web(Courier courier) { }\n\n    \
                  public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n",
             ),
         ],
@@ -743,6 +743,15 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
     let printed = stops_before_listening(&project.root.join("app/Web.sharp"), &[]);
 
     assert!(printed.contains("The singleton") && printed.contains("ArgumentException"), "{printed}");
+}
+
+/// Reads `stream` to its end on a thread of its own.
+fn drain(mut stream: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).expect("php-http's stream");
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
 }
 
 /// php-http on the front controller `front`, with `variables` set, which exits within 30 s before it says it is
@@ -757,6 +766,10 @@ fn stops_before_listening(front: &Path, variables: &[(&str, &str)]) -> String {
         .stderr(Stdio::piped())
         .spawn()
         .expect("php-http starts");
+    // Both streams are read while php-http runs: a pipe can hold less than a failed start prints, as one of a user who
+    // already holds many does, and php-http then waits in its write.
+    let out = drain(child.stdout.take().expect("piped stdout"));
+    let err = drain(child.stderr.take().expect("piped stderr"));
     let ceiling = Instant::now() + Duration::from_secs(30);
     while child.try_wait().expect("php-http's status").is_none() && Instant::now() < ceiling {
         std::thread::park_timeout(Duration::from_millis(50));
@@ -765,11 +778,11 @@ fn stops_before_listening(front: &Path, variables: &[(&str, &str)]) -> String {
     if !stopped {
         child.kill().expect("php-http stops");
     }
-    let output = child.wait_with_output().expect("php-http's output");
-    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let status = child.wait().expect("php-http's status");
+    let printed = format!("{}{}", out.join().expect("php-http's output"), err.join().expect("php-http's errors"));
 
     assert!(stopped, "php-http still runs 30 s after it started: {printed}");
-    assert!(!output.status.success(), "{printed}");
+    assert!(!status.success(), "{printed}");
     assert!(!printed.contains("Now listening on"), "{printed}");
 
     printed
@@ -827,22 +840,14 @@ fn cached_array(save: usize) -> String {
     text
 }
 
-/// Each save rewrites a large plain PHP file, so opcache holds each old copy until it restarts, which it can't while a
-/// worker keeps its request open. php-http then moves to a new process of itself, so opcache takes files again, and each
-/// request meanwhile is answered.
-#[test]
-fn saves_that_fill_opcache_move_the_server_to_a_new_process() {
-    let index = |save: usize| {
-        format!(
-            "namespace App;\n\nimport Sharp.Net.HttpContext;\n\nextern Probe uses any;\n\npublic class Web\n{{\n    \
-             public void main(HttpContext context)\n    {{\n        context.response.write(`{save} ${{Probe.state()}}`);\n    \
-             }}\n}}\n"
-        )
-    };
+/// php-http on a 32 MB opcache, over a front controller that answers `<save> <process> <restart pending>`, compiled
+/// with `server`, its `extra.sharp.server`. Each [`save`] rewrites a large plain PHP file, so opcache holds each old
+/// copy until it restarts, which it can't while a worker keeps its request open.
+fn full_opcache(name: &str, server: &str) -> (Project, Server) {
     let probe = "<?php\n\nnamespace App;\n\nfinal class Probe\n{\n    public static function state(): string\n    {\n        \
                  require __DIR__ . '/../cache.php';\n        $status = opcache_get_status(false);\n\n        \
                  return getmypid() . ' ' . (int) $status['restart_pending'];\n    }\n}\n";
-    let project = Project::new("full-opcache", &[("app/Probe.php", probe), ("app/Web.sharp", &index(0))]);
+    let project = Project::new(name, &[("app/Probe.php", probe), ("app/Web.sharp", &answering_save(0))]);
     project.write("cache.php", &cached_array(0));
     project.write(
         "vendor/autoload.php",
@@ -854,44 +859,90 @@ fn saves_that_fill_opcache_move_the_server_to_a_new_process() {
         "ini/opcache.ini",
         "opcache.enable_cli=1\nopcache.memory_consumption=32\nopcache.file_update_protection=0\nopcache.jit=disable\n",
     );
+    project.server(server);
+    project.compile();
     let ini = project.root.join("ini");
     let server = Server::serving(
         &project.root.join("app/Web.sharp"),
         &[("PHP_INI_SCAN_DIR", ini.to_str().expect("a UTF-8 path"))],
     );
-    let first = server.get("/", &[]).body;
-    let mut processes = vec![first.split(' ').nth(1).expect("the process").to_owned()];
+    (project, server)
+}
 
-    let mut last = first;
-    for save in 1..=12 {
-        project.write("cache.php", &cached_array(save));
-        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + save as u64);
-        std::fs::File::options()
-            .write(true)
-            .open(project.root.join("cache.php"))
-            .and_then(|file| file.set_modified(modified))
-            .expect("the file's time");
-        project.write("app/Web.sharp", &index(save));
-        project.compile();
-        let served = within_two_seconds(
-            || server.get("/", &[]),
-            |reply| reply.status != 200 || reply.body.starts_with(&format!("{save} ")),
-        );
-        assert_eq!(served.status, 200, "save {save}: {}", server.stderr.lock().expect("the stderr buffer"));
-        assert!(served.body.starts_with(&format!("{save} ")), "save {save}: {}", served.body);
-        let process = served.body.split(' ').nth(1).expect("the process").to_owned();
-        if !processes.contains(&process) {
-            processes.push(process);
+fn answering_save(number: usize) -> String {
+    format!(
+        "namespace App;\n\nimport Sharp.Net.HttpContext;\n\nextern Probe uses any;\n\npublic class Web\n{{\n    \
+         public void main(HttpContext context)\n    {{\n        context.response.write(`{number} ${{Probe.state()}}`);\n    \
+         }}\n}}\n"
+    )
+}
+
+/// Makes save `number` of a [`full_opcache`] project, and returns the body that serves it, within 2 s.
+fn save(project: &Project, server: &Server, number: usize) -> String {
+    project.write("cache.php", &cached_array(number));
+    let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + number as u64);
+    std::fs::File::options()
+        .write(true)
+        .open(project.root.join("cache.php"))
+        .and_then(|file| file.set_modified(modified))
+        .expect("the file's time");
+    project.write("app/Web.sharp", &answering_save(number));
+    project.compile();
+    let served = within_two_seconds(
+        || server.get("/", &[]),
+        |reply| reply.status != 200 || reply.body.starts_with(&format!("{number} ")),
+    );
+    assert_eq!(served.status, 200, "save {number}: {}", server.stderr.lock().expect("the stderr buffer"));
+    assert!(served.body.starts_with(&format!("{number} ")), "save {number}: {}", served.body);
+    served.body
+}
+
+/// The process a [`full_opcache`] project's `body` names.
+fn process(body: &str) -> String {
+    body.split(' ').nth(1).expect("the process").to_owned()
+}
+
+/// php-http moves to a new process when opcache is full, so opcache takes files again, and each request meanwhile is
+/// answered.
+#[test]
+fn saves_that_fill_opcache_move_the_server_to_a_new_process() {
+    let (project, server) = full_opcache("full-opcache", "");
+    let mut last = server.get("/", &[]).body;
+    let mut processes = vec![process(&last)];
+
+    for number in 1..=12 {
+        last = save(&project, &server, number);
+        if !processes.contains(&process(&last)) {
+            processes.push(process(&last));
         }
-        last = served.body;
     }
 
     assert!(processes.len() > 1, "one process served all 12 saves: {last}");
     // The requests after the last switch can fill opcache, which the next save moves from.
-    project.write("app/Web.sharp", &index(13));
+    project.write("app/Web.sharp", &answering_save(13));
     project.compile();
     let moved = within_two_seconds(|| server.get("/", &[]).body, |body| body.ends_with(" 0"));
     assert!(moved.ends_with(" 0"), "opcache waits for its restart: {moved}");
+}
+
+/// A connection that sends half a request's head keeps the process the server moves from draining. Each save is served
+/// all the same, the move of the process that took its place included.
+#[test]
+fn a_save_while_a_request_holds_the_old_process_is_served() {
+    let (project, server) = full_opcache("held-opcache", "request-headers-timeout = 300\nshutdown-timeout = 300\n");
+    let _held = send(&server, b"GET / HTTP/1.1\r\nHost: localhost\r\n");
+    let mut processes = vec![process(&server.get("/", &[]).body)];
+    let mut number = 0;
+
+    while processes.len() < 3 {
+        number += 1;
+        assert!(number <= 30, "30 saves moved the server {} times", processes.len() - 1);
+        let body = save(&project, &server, number);
+        if !processes.contains(&process(&body)) {
+            processes.push(process(&body));
+        }
+    }
+    save(&project, &server, number + 1);
 }
 
 /// Plain PHP that installs an exception handler, which writes its line to stderr, then throws while the project's
@@ -1674,16 +1725,36 @@ final class Legacy
         return $work->run();
     }
 
+    /** How the front controller calls the member: `timeout`, `parallel`, or `plain` with neither. */
+    public static function is(string $way): bool
+    {
+        return self::way() === $way;
+    }
+
+    private static function way(): string
+    {
+        return (string) ($_GET['way'] ?? '');
+    }
+
+    public static function log(string $line): void
+    {
+        error_log($line . ' ' . self::way() . '.');
+    }
+
     public static function end(): string
     {
         if (isset($_GET['leave'])) {
             file_get_contents((string) $_GET['leave']);
             // The write that finds the client gone ends the request.
-            for ($written = 0; $written < 200; $written++) {
-                self::$context->response->write(str_repeat('x', 65536));
-                self::$context->response->flush();
+            try {
+                for ($written = 0; $written < 200; $written++) {
+                    self::$context->response->write(str_repeat('x', 65536));
+                    self::$context->response->flush();
+                }
+                error_log('the request ran on');
+            } finally {
+                self::log('plain finally, aborted ' . connection_aborted());
             }
-            error_log('the request ran on');
         }
         if (isset($_GET['fatal'])) {
             trigger_error('a fatal error inside the call', E_USER_ERROR);
@@ -1709,14 +1780,52 @@ final class Legacy
 
 /// The app whose front controller runs ENDS_IN_A_CALL, compiled with `server`, its `extra.sharp.server`.
 fn project_ending_in_a_call(name: &str, server: &str) -> Project {
-    let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
-               public Web(private Work work) {}\n\n    public async void main(HttpContext context)\n    {\n        \
-               await this.work.outer(context);\n    }\n}\n";
+    let web = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+public class Web
+{
+    public Web(private Work work, private Clock clock) {}
+
+    public async void main(HttpContext context)
+    {
+        if (!Legacy.is("plain")) {
+            context.response.onCompleted(async () => {
+                Legacy.log("callback");
+            });
+        }
+
+        try {
+            using held = new Held();
+
+            if (Legacy.is("timeout")) {
+                (await this.clock.timeout(Duration.ofSeconds(60), this.work.outer(context))).unwrap();
+            } else if (Legacy.is("parallel")) {
+                await Async.parallel(this.work.outer(context), this.work.beside());
+            } else {
+                await this.work.outer(context);
+            }
+
+            Legacy.log("ran on");
+        } finally {
+            await this.clock.sleep(Duration.ofMilliseconds(1));
+            Legacy.log("finally");
+        }
+    }
+}
+"#;
     let work = "namespace App;\n\nimport Sharp.Net.HttpContext;\nimport Sharp.Time.Clock;\nimport Sharp.Time.Duration;\n\n\
                 extern Legacy uses none;\n\ninternal class Work\n{\n    internal Work(private Clock clock) {}\n\n    \
                 internal async string run()\n    {\n        await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        \
                 return Legacy.end();\n    }\n\n    internal async string outer(HttpContext context)\n    {\n        \
-                await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        return Legacy.call(this, context);\n    }\n}\n";
+                await this.clock.sleep(Duration.ofMilliseconds(1));\n\n        return Legacy.call(this, context);\n    }\n\n    \
+                internal async string beside()\n    {\n        try {\n            await this.clock.sleep(Duration.ofSeconds(60));\n\n            \
+                return \"beside\";\n        } finally {\n            Legacy.log(\"beside finally\");\n        }\n    }\n}\n";
+    let held = "namespace App;\n\ninternal class Held : Disposable\n{\n    public void dispose()\n    {\n        \
+                Legacy.log(\"disposed\");\n    }\n}\n";
     let module = "namespace App;\n\nimport Sharp.Time.Clock;\n\nmodule\n{\n    \
                   transient Work(Clock clock) = new Work(clock);\n}\n";
     let project = Project::new(
@@ -1724,6 +1833,7 @@ fn project_ending_in_a_call(name: &str, server: &str) -> Project {
         &[
             ("app/Legacy.php", ENDS_IN_A_CALL),
             ("app/Web.sharp", web),
+            ("app/Held.sharp", held),
             ("app/Work.sharp", work),
             ("app/Module.sharp", module),
         ],
@@ -1739,8 +1849,10 @@ fn project_ending_in_a_call(name: &str, server: &str) -> Project {
     project
 }
 
-/// A client can leave while its request writes inside a plain PHP call of an `async` member, which ends the request
-/// there. It ends alone: the next requests, which make the same call, are all answered.
+/// A client can leave while its request writes inside a plain PHP call of an `async` member. The write stops the
+/// request as a `timeout` stops a call: each `finally` runs and each `using` value is disposed, in the member's plain
+/// PHP and in every call that runs, and neither a `timeout` nor `Async.parallel` around the write takes the stop for its
+/// own end. The next requests, which make the same call, are all answered.
 #[test]
 fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_requests_answered() {
     let project = project_ending_in_a_call("leaves-in-a-call", "");
@@ -1750,7 +1862,7 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
     let start = |parameter: &str| -> Vec<_> {
         (0..workers)
             .map(|worker| {
-                let fifo = Fifo::new(&format!("{parameter}-in-a-call-{worker}"));
+                let fifo = Fifo::new(&format!("{}-in-a-call-{worker}", parameter.replace(['=', '&'], "-")));
                 let head = format!("GET /?{parameter}={} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
                 let client = send(&server, head.as_bytes());
                 // The open returns once the request reads the FIFO.
@@ -1762,9 +1874,12 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
             })
             .collect()
     };
-    for (client, writer, _fifo) in start("leave") {
-        drop(client);
-        drop(writer);
+    let ways = ["plain", "timeout", "parallel"];
+    for way in ways {
+        for (client, writer, _fifo) in start(&format!("way={way}&leave")) {
+            drop(client);
+            drop(writer);
+        }
     }
 
     let answered: Vec<u16> = start("hold")
@@ -1778,6 +1893,93 @@ fn a_client_that_leaves_inside_a_call_of_an_async_member_leaves_the_next_request
     let written = server.stderr.lock().expect("the stderr buffer").clone();
     assert_eq!(answered, vec![200; workers], "{written}");
     assert!(!written.contains("the request ran on"), "a client's request ends at its write: {written}");
+    for way in ways {
+        assert!(!written.contains(&format!("ran on {way}.")), "the stop ends the program: {written}");
+        for line in ["plain finally, aborted 1", "disposed", "finally"] {
+            let ran = written.lines().filter(|written| written.ends_with(&format!("{line} {way}."))).count();
+            let expected = if line == "finally" && way == "parallel" { 2 * workers } else { workers };
+            assert_eq!(ran, expected, "`{line} {way}.`: {written}");
+        }
+    }
+    assert_eq!(written.matches("beside finally parallel.").count(), workers, "{written}");
+    for (way, expected) in [("plain", 0), ("timeout", workers), ("parallel", workers)] {
+        let ran = written.lines().filter(|written| written.ends_with(&format!("callback {way}."))).count();
+        assert_eq!(ran, expected, "`callback {way}.`: {written}");
+    }
+}
+
+/// What `onCompleted` kept runs once the client has the whole response, also the 500 of a program that threw.
+#[test]
+fn a_callback_runs_once_the_client_has_the_whole_response() {
+    let web = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+
+extern Legacy uses none;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        context.response.header("x-kept", "yes");
+        context.response.onCompleted(async () => {
+            Legacy.wait();
+        });
+        context.response.write("the page");
+
+        if (Legacy.throws()) {
+            throw new InvalidOperationException("thrown");
+        }
+    }
+}
+"#;
+    let legacy = r"<?php
+
+namespace App;
+
+final class Legacy
+{
+    public static function throws(): bool
+    {
+        return isset($_GET['throw']);
+    }
+
+    public static function wait(): void
+    {
+        file_get_contents((string) $_GET['until']);
+        error_log('the callback went on');
+    }
+}
+";
+    let project = Project::new("after-response", &[("app/Legacy.php", legacy), ("app/Web.sharp", web)]);
+    project.write(
+        "vendor/autoload.php",
+        "<?php\n\nrequire_once dirname(__DIR__) . '/app/Legacy.php';\n\
+         require_once __DIR__ . '/composer/autoload_real.php';\n\
+         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+    );
+    project.compile();
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    for (query, status, header) in [("", 200, Some("yes")), ("&throw", 500, None)] {
+        let fifo = Fifo::new(&format!("after-response{}", query.replace('&', "-")));
+        let head = format!("GET /?until={}{query} HTTP/1.1\r\nHost: localhost\r\n\r\n", fifo.path.display());
+        let mut client = send(&server, head.as_bytes());
+
+        // The callback waits for the FIFO's writer, so the whole response came before it went on.
+        let reply = read_reply(&mut client);
+
+        assert_eq!((reply.status, reply.header("x-kept")), (status, header), "{query}");
+        if status == 200 {
+            assert_eq!(reply.body, "the page");
+        } else {
+            assert_eq!(reply.header("content-type"), Some("application/problem+json"));
+            assert!(reply.body.contains("\"status\":500"), "{}", reply.body);
+        }
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo.path).expect("the FIFO opens"));
+    }
+
+    assert!(server.writes_to_stderr("the callback went on"), "the callback goes on once the FIFO opens");
 }
 
 /// A request can also end inside such a call by a fatal error, its time limit or its memory limit, and a shutdown
@@ -3003,7 +3205,7 @@ fn php_http_starts_only_with_an_otlp_log_exporter_it_knows_and_an_endpoint_it_ca
     );
 }
 
-/// An app whose `/flood` request logs 3,000 `information` records.
+/// An app whose `/flood` request logs 5,000 `information` records.
 const FLOODING_WEB: &str = r#"namespace App;
 
 import Sharp.Logging.Logger;
@@ -3015,7 +3217,7 @@ public class Web
 
     public void main(HttpContext context)
     {
-        for (int index = 0; index < 3000; index += 1) {
+        for (int index = 0; index < 5000; index += 1) {
             this.logger.information("flood", ["index": index]);
         }
         context.response.write("logged");
@@ -3025,7 +3227,9 @@ public class Web
 
 #[test]
 fn a_full_export_queue_drops_records_and_says_how_many_in_the_loggers_shape() {
-    let receiver = Receiver::start(200, Duration::from_secs(2));
+    // The receiver never answers, so a batch of 512 leaves the queue only as an export's 10 s end. The queue of 2,048
+    // then overflows whenever the app logs more than about 105 records a second, however slow its build.
+    let receiver = Receiver::start(200, Duration::MAX);
     let project = Project::new("otlp-flood", &[("app/Web.sharp", FLOODING_WEB)]);
     let variables = exporting_to(&receiver);
     let server = Server::serving(&project.root.join("app/Web.sharp"), &variables_of(&variables));
@@ -3419,6 +3623,65 @@ public class Web
 
 const ORDER_ROUTE: &str =
     "namespace App;\n\ninternal struct OrderRoute\n{\n    public OrderRoute(public int id { get; }) {}\n}\n";
+
+/// A front controller whose handlers each write a console line before they return their response.
+const PRINTING_WEB: &str = r#"namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public Web(private Console console) {}
+
+    public void main(HttpContext context)
+    {
+        this.console.writeLine("asked");
+        new Routes(context)
+            .get(new RoutePath<Page>("/moved"), this.moved)
+            .get(new RoutePath<Page>("/page"), this.page);
+    }
+
+    private HttpResponse moved(HttpContext context, Page page)
+    {
+        this.console.writeLine("moving");
+
+        return HttpResponse.redirect("/there");
+    }
+
+    private HttpResponse page(HttpContext context, Page page)
+    {
+        this.console.writeLine("showing");
+
+        return HttpResponse.text("the page");
+    }
+}
+"#;
+
+/// Spec section 27: what a program prints goes to the server's log, and the response is what the request writes to it.
+#[test]
+fn a_console_line_leaves_the_response_its_status_and_headers() {
+    let page = "namespace App;\n\ninternal struct Page\n{\n    public Page() {}\n}\n";
+    let project = Project::new("printing", &[("app/Web.sharp", PRINTING_WEB), ("app/Page.sharp", page)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let moved = server.get("/moved", &[]);
+    let head = request(&mut server.connection(), "HEAD", "/by-head", &[], &[]);
+    let page = server.get("/page", &[]);
+
+    assert_eq!((moved.status, moved.header("location")), (302, Some("/there")));
+    assert_eq!(head.status, 404);
+    assert_eq!((page.status, page.body.as_str()), (200, "the page"));
+    assert_eq!(page.header("content-type"), Some("text/plain; charset=utf-8"));
+    assert!(server.writes_to_stderr("showing"), "{}", server.stderr.lock().expect("the stderr buffer"));
+    let written = server.stderr.lock().expect("the stderr buffer").clone();
+    // Each request writes a line, the HEAD request's too.
+    assert_eq!((written.matches("asked").count(), written.matches("moving").count()), (3, 1), "{written}");
+    assert!(!written.contains("Warning"), "{written}");
+}
 
 #[test]
 fn a_matched_routes_endpoint_reaches_its_handler_and_its_groups_filter() {

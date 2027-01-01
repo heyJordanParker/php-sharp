@@ -1,9 +1,18 @@
-//! With the `llvm` feature, compiles src/lld.cpp and links the lld libraries of the LLVM sharp/llvm/build installs,
+//! With the `llvm` feature, compiles the C++ of src and links the lld libraries of the LLVM sharp/llvm/build installs,
 //! which `LLVM_SYS_231_PREFIX` names. llvm-sys links LLVM's own.
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/lld.cpp");
+    println!("cargo::rerun-if-changed=src/split.cpp");
+    println!("cargo::rerun-if-changed=src/bitcode.cpp");
+    println!("cargo::rerun-if-changed=src/divisions.cpp");
+    println!("cargo::rerun-if-changed=src/loops.cpp");
+    println!("cargo::rerun-if-changed=src/forwards.cpp");
+    println!("cargo::rerun-if-changed=src/merges.cpp");
+    println!("cargo::rerun-if-changed=src/registers.cpp");
+    println!("cargo::rerun-if-changed=src/widths.cpp");
+    println!("cargo::rerun-if-changed=src/loops.h");
     println!("cargo::rerun-if-env-changed=LLVM_SYS_231_PREFIX");
     #[cfg(feature = "llvm")]
     lld();
@@ -18,10 +27,20 @@ fn lld() {
     cc::Build::new()
         .cpp(true)
         .std("c++17")
+        .opt_level(2)
         .flag("-fno-exceptions")
         .flag("-fno-rtti")
-        .include(prefix.join("include"))
+        .flag("-isystem")
+        .flag(prefix.join("include"))
         .file("src/lld.cpp")
+        .file("src/split.cpp")
+        .file("src/bitcode.cpp")
+        .file("src/loops.cpp")
+        .file("src/forwards.cpp")
+        .file("src/merges.cpp")
+        .file("src/registers.cpp")
+        .file("src/widths.cpp")
+        .file("src/divisions.cpp")
         .compile("sharp-lld");
     println!("cargo::rustc-link-search=native={}", prefix.join("lib").display());
     for library in ["lldELF", "lldMachO", "lldCommon"] {

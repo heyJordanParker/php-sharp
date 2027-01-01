@@ -26,6 +26,7 @@ use super::bound;
 use super::inheritance;
 use super::members::classes;
 use super::members::declared_text;
+use super::members::listed as listed_members;
 use super::members::thrown;
 use super::names_of;
 use super::names_self;
@@ -409,6 +410,54 @@ fn method_type_function(tables: &Tables) -> mir::FunctionId {
     })
 }
 
+/// The `get` and the `set` each property of the class of `instance` runs, as methods that `methods()` does not list: a
+/// property's `Method`s are named `$name::get` and `$name::set`.
+pub(super) fn accessor_methods(tables: &Tables, instance: &Instance) -> Vec<(Vec<u8>, Method)> {
+    let Some((members, _)) = listed_members(tables, instance) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (declaring, member) in members {
+        let Some(runs) = member.accessors.filter(|_| !member.is_field) else {
+            continue;
+        };
+        let owner = Instance { class: declaring.to_vec(), arguments: Vec::new() };
+        let Some(text) = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(owner)) else {
+            continue;
+        };
+        for (set, runs) in runs.into_iter().enumerate() {
+            let (hook, visibility, returns, parameters) = if set == 1 {
+                let value = Parameter {
+                    name: b"value".to_vec(),
+                    kind: Typed::Written(member.written.clone()),
+                    variadic: false,
+                    default: None,
+                };
+
+                (b"set".as_slice(), member.writer, Typed::Named(b"void".to_vec()), vec![value])
+            } else {
+                (b"get".as_slice(), Some(member.visibility), Typed::Written(member.written.clone()), Vec::new())
+            };
+            let Some(visibility) = visibility.filter(|_| runs) else {
+                continue;
+            };
+            found.push((
+                text.clone(),
+                Method {
+                    name: [b"$".as_slice(), &member.name, b"::", hook].concat(),
+                    visibility,
+                    facts: [member.is_static, false, false, false],
+                    returns,
+                    parameters,
+                    effects: Some(Vec::new()),
+                },
+            ));
+        }
+    }
+
+    found
+}
+
 /// The text of the class value of `typed`, with `arguments` for the class's type parameters.
 fn class_text(tables: &Tables, typed: &Typed, arguments: &[(Vec<u8>, Concrete)]) -> Option<Vec<u8>> {
     match typed {
@@ -431,8 +480,10 @@ fn by_method(
         let Some(methods) = listed(tables, &instance) else {
             continue;
         };
-        let values = methods.into_iter().map(|(declaring, method)| {
-            (method.name.clone(), value(&instance, &declaring, method).unwrap_or_else(unread))
+        let accessors = accessor_methods(tables, &instance);
+        let values = methods.into_iter().map(|(declaring, method)| (declaring, method.clone())).chain(accessors);
+        let values = values.map(|(declaring, method)| {
+            (method.name.clone(), value(&instance, &declaring, &method).unwrap_or_else(unread))
         });
         arms.push((text, by_text(values.collect(), name, &unread())));
     }

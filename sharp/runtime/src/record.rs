@@ -111,21 +111,8 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
         [b'a', ..] => {
             // SAFETY: a value of any type is its two words.
             let held = Mixed::of_slot(&unsafe { read::<Slot>(value) });
-            match held {
-                Mixed::Null => null(out),
-                // SAFETY: the value is the `int` the shape says, and so for each shape below.
-                Mixed::Int(value) => unsafe { export((&raw const value).cast(), b"i", indent, out) },
-                // SAFETY: as above.
-                Mixed::Float(value) => unsafe { export((&raw const value).cast(), b"f", indent, out) },
-                // SAFETY: as above.
-                Mixed::Bool(value) => unsafe { export((&raw const value).cast(), b"b", indent, out) },
-                // SAFETY: as above.
-                Mixed::String(value) => unsafe { export((&raw const value).cast(), b"s", indent, out) },
-                _ => {
-                    out.extend_from_slice(b"object");
-                    "object"
-                }
-            }
+
+            export_mixed(&held, indent, out)
         }
         [b'o', ..] => {
             out.extend_from_slice(b"object");
@@ -259,6 +246,50 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
     }
 }
 
+/// Writes what `var_export` writes for a value of any type, and gives its PHP type.
+fn export_mixed(held: &Mixed, indent: usize, out: &mut Vec<u8>) -> &'static str {
+    match held {
+        Mixed::Null => {
+            out.extend_from_slice(b"NULL");
+            "NULL"
+        }
+        // SAFETY: the value is the `int` the shape says, and so for each shape below.
+        Mixed::Int(value) => unsafe { export((&raw const *value).cast(), b"i", indent, out) },
+        // SAFETY: as above.
+        Mixed::Float(value) => unsafe { export((&raw const *value).cast(), b"f", indent, out) },
+        // SAFETY: as above.
+        Mixed::Bool(value) => unsafe { export((&raw const *value).cast(), b"b", indent, out) },
+        // SAFETY: as above.
+        Mixed::String(value) => unsafe { export((&raw const *value).cast(), b"s", indent, out) },
+        Mixed::Array(array) => {
+            out.extend_from_slice(b"array (\n");
+            for (key, value) in array {
+                let mut name = Vec::new();
+                match &key {
+                    Key::Word(word) => name.extend_from_slice(word.to_string().as_bytes()),
+                    Key::Text(text) => {
+                        // SAFETY: a key's text is a `Text`.
+                        unsafe { export((&raw const *text).cast(), b"s", 0, &mut name) };
+                    }
+                    Key::Object(_) => name.extend_from_slice(b"object"),
+                }
+                entry(&name, indent, out);
+                if matches!(value, Mixed::Array(_)) {
+                    out.push(b'\n');
+                    out.resize(out.len() + indent + 2, b' ');
+                }
+                export_mixed(&value, indent + 2, out);
+                out.extend_from_slice(b",\n");
+            }
+            closed(indent, out)
+        }
+        _ => {
+            out.extend_from_slice(b"object");
+            "object"
+        }
+    }
+}
+
 /// How many bytes the shape at the start of `shapes` takes.
 fn shape_length(shapes: &[u8]) -> usize {
     match shapes {
@@ -295,6 +326,7 @@ unsafe fn export_key(key: &Key, shape: &[u8], indent: usize, out: &mut Vec<u8>) 
     let held = match key {
         Key::Word(word) => std::ptr::from_ref(word).cast::<u8>(),
         Key::Text(text) => std::ptr::from_ref(text).cast(),
+        Key::Object(object) => std::ptr::from_ref(object).cast(),
     };
     // A key of either kind, `a`, is held as the one it is.
     let shape = match key {

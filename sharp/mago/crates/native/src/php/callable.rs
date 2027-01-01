@@ -42,31 +42,31 @@ impl Front<'_> {
                     ("sharp_callable", vec![text(&named)])
                 }
                 held if script => ("sharp_callable", vec![self.value_of(body, held, Type::Mixed)?]),
-                _ => return self.refuse(expression, "A closure of a value"),
+                held => {
+                    let value = self.value_of(body, held, Type::Mixed)?;
+
+                    ("sharp_callable_value", vec![value, text(self.classes[self.text].full)])
+                }
             },
             PartialApplication::Method(call) if takes_all(&call.argument_list) => {
-                let ClassLikeMemberSelector::Identifier(name) = &call.method else {
-                    return self.refuse(expression, "A call of a computed method");
-                };
+                let name = self.method_name(body, expression, &call.method)?;
                 let object = self.value_of(body, call.object, Type::Mixed)?;
                 if script {
-                    ("sharp_callable", vec![object, text(name.value)])
+                    ("sharp_callable", vec![object, super::boxed(Type::Text, name)])
                 } else {
-                    ("sharp_callable_method", vec![object, text(name.value), text(self.classes[self.text].full)])
+                    ("sharp_callable_method", vec![object, name, text(self.classes[self.text].full)])
                 }
             }
             PartialApplication::StaticMethod(call) if takes_all(&call.argument_list) => {
-                let ClassLikeMemberSelector::Identifier(name) = &call.method else {
-                    return self.refuse(expression, "A call of a computed method");
-                };
+                let name = self.method_name(body, expression, &call.method)?;
                 let class = match call.class {
                     Expression::Identifier(class) => self.named_in_file(expression, class)?,
-                    Expression::Self_(_) if !script => self.classes[self.text].full.to_vec(),
+                    Expression::Self_(_) if !script => self.classes[self.class].full.to_vec(),
                     Expression::Static(_) if !script => self.classes[self.class].full.to_vec(),
                     _ => return self.refuse(expression, "A closure of a method of `self`, `static` or `parent`"),
                 };
                 let holder = match call.class {
-                    Expression::Self_(_) => Some(self.text),
+                    Expression::Self_(_) => Some(self.class),
                     Expression::Static(_) => Some(self.class),
                     named => self.class_of_name(named).ok(),
                 };
@@ -74,19 +74,49 @@ impl Front<'_> {
                     self.use_class(holder)?;
                 }
                 if script {
-                    ("sharp_callable", vec![text(&[class.as_slice(), b"::", name.value].concat())])
+                    let class = mir::Expression::Text([class.as_slice(), b"::"].concat());
+                    let joined = mir::Expression::Join(vec![class, name]);
+
+                    ("sharp_callable", vec![super::boxed(Type::Text, joined)])
                 } else {
                     let holder = super::boxed(Type::Text, text(&class));
 
-                    ("sharp_callable_method", vec![holder, text(name.value), text(self.classes[self.text].full)])
+                    ("sharp_callable_method", vec![holder, name, text(self.classes[self.class].full)])
                 }
             }
             _ => return self.refuse(expression, "A call that leaves only some arguments"),
         };
         self.raises = true;
-        self.computed |= symbol == "sharp_callable_method";
+        self.computed |= matches!(symbol, "sharp_callable_method" | "sharp_callable_value");
 
         Ok((mir::Expression::Runtime(symbol, Type::Mixed, passed), Type::Mixed))
+    }
+
+    /// The name a call of a method gives, as text: a word, or what an expression makes while the program runs.
+    fn method_name(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        selector: &ClassLikeMemberSelector<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let variable;
+        let written = match selector {
+            ClassLikeMemberSelector::Identifier(name) => {
+                let text = mir::Expression::Text(name.value.to_vec());
+
+                return Ok(text);
+            }
+            ClassLikeMemberSelector::Expression(braced) => braced.expression,
+            ClassLikeMemberSelector::Variable(held) => {
+                variable = Expression::Variable(held.clone());
+                &variable
+            }
+            _ => return self.refuse(expression, "A call of a computed method"),
+        };
+        self.computed = true;
+        let name = self.value_of(body, written, Type::Text)?;
+
+        Ok(name)
     }
 
     /// The full name of what the file calls by the name.

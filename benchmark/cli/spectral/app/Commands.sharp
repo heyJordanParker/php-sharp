@@ -1,0 +1,51 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Math;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private float cell(int row, int column) => 1.0 / (float) ((row + column) * (row + column + 1) / 2 + row + 1);
+
+    private List<float> times(List<float> vector, bool turned)
+    {
+        List<float> product = [];
+        const count = vector.count();
+        for (let row = 0; row < count; row++) {
+            let sum = 0.0;
+            for (let column = 0; column < count; column++) {
+                sum += (turned ? this.cell(column, row) : this.cell(row, column)) * vector[column];
+            }
+            product.add(sum);
+        }
+
+        return product;
+    }
+
+    public ExitCode main()
+    {
+        List<float> u = [];
+        List<float> v = [];
+        for (let index = 0; index < 2000; index++) {
+            u.add(1.0);
+        }
+        for (let turn = 0; turn < 10; turn++) {
+            v = this.times(this.times(u, false), true);
+            u = this.times(this.times(v, false), true);
+        }
+        let both = 0.0;
+        let square = 0.0;
+        for (let index = 0; index < 2000; index++) {
+            both += u[index] * v[index];
+            square += v[index] * v[index];
+        }
+        this.console.writeLine(`${(int) (Math.sqrt(both / square) * 1000000000.0)}`);
+
+        return ExitCode.success;
+    }
+}

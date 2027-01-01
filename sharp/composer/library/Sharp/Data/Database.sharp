@@ -2,6 +2,7 @@ namespace Sharp.Data;
 
 import Sharp.Async;
 import Sharp.Internal;
+import Sharp.TransactionLock;
 
 extern Internal.holdEmits uses none;
 extern Internal.releaseEmits uses Events;
@@ -17,9 +18,10 @@ public effect abstract class Database
 
     public abstract async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []);
 
-    /// The rows of `query`, each column by its place in the statement, as `DbContext` reads them.
-    internal virtual async List<List<Any?>> rows(string sql, List<Any?> parameters) =>
-        (await this.query(sql, parameters)).map(row => row.values());
+    /// The rows of `query`, as `DbContext` reads them: `EntityCode` gives a column of a row by its place in the
+    /// statement.
+    internal virtual async Any answer(string sql, List<Any?> parameters) =>
+        new ListRows((await this.query(sql, parameters)).map(row => row.values()));
 
     public abstract async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []);
 
@@ -28,6 +30,12 @@ public effect abstract class Database
     public abstract async int execute(string sql, List<Any?> parameters = []);
 
     internal virtual async int upsert(string sql, List<Any?> parameters) => await this.execute(sql, parameters);
+
+    /// SQLite's one write lock already lasts to the end, so it takes none.
+    internal virtual async bool takeLock(string key) => true;
+
+    /// Frees what `takeLock` took, where the end of the transaction doesn't.
+    internal virtual async void releaseLock(string key) {}
 
     public async T transaction<T>(
         Function<Async<T>() uses Database, Events, Clock> body,
@@ -113,9 +121,11 @@ public effect abstract class Database
             await this.begin();
         }
         const held = Internal.holdEmits();
+        const locks = new TransactionLock((string key) => this.takeLock(key));
         try {
             const run = Internal.scoped("sharp.emits", held, Database.run<T>(body, scope));
-            const result = await Internal.scoped(this.scopeKey(), scope, run);
+            const locked = Internal.scoped(TransactionLock.scopeName(this), locks, run);
+            const result = await Internal.scoped(this.scopeKey(), scope, locked);
             await this.commit();
             scope.committed = true;
             for (const participant of scope.participants) {
@@ -125,13 +135,19 @@ public effect abstract class Database
 
             return result;
         } finally {
-            if (!scope.committed) {
-                Internal.dropEmits(held);
-                await this.rollback();
-                for (const participant of scope.participants) {
-                    participant.rolledBack();
+            try {
+                if (!scope.committed) {
+                    Internal.dropEmits(held);
+                    await this.rollback();
+                    for (const participant of scope.participants) {
+                        participant.rolledBack();
+                    }
+                    scope.rolledBack = true;
                 }
-                scope.rolledBack = true;
+            } finally {
+                for (const key of locks.keys) {
+                    await this.releaseLock(key);
+                }
             }
         }
     }
@@ -162,7 +178,8 @@ public effect abstract class Database
         this.held = null;
     }
 
-    private DatabaseTurn turn() => this.held ??= new DatabaseTurn();
+    // The library's own databases give each thread the turn on its own connection.
+    internal virtual DatabaseTurn turn() => this.held ??= new DatabaseTurn();
 
     private string scopeKey() => `transaction.${global.spl_object_id(this)}`;
 

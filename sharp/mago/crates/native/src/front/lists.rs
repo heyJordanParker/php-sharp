@@ -132,17 +132,19 @@ impl<'program> Front<'program, '_> {
         }
     }
 
-    /// Whether `object` is a `List` of an `int?`, a `float?`, a `bool?` or a `string?`.
+    /// Whether `object` is a `List` of an `int?`, a `float?`, a `bool?`, a `string?` or a value of any type, which
+    /// are searched by PHP's `===`.
     fn holds_built_in(&self, body: &Body<'_>, object: &Expression<'_>) -> bool {
         let found = self.concrete(self.checked.types().expression_type(object), body.arguments);
         let Some(Concrete::List(element)) = found else {
             return false;
         };
 
-        matches!(
-            *element,
-            Concrete::Nullable(held)
-                if matches!(*held, Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text))
-        )
+        element.slot() == Type::Mixed
+            || matches!(
+                *element,
+                Concrete::Nullable(held)
+                    if matches!(*held, Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text))
+            )
     }
 }

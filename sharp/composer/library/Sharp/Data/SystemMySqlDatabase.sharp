@@ -28,14 +28,16 @@ public effect class SystemMySqlDatabase : Database, Disposable
         }
     }
 
+    internal override DatabaseTurn turn() => this.database.turn();
+
     public override async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.query(sql, parameters));
 
     // A subclass may override `query` to see each statement, so only this class itself reads past it.
-    internal override async List<List<Any?>> rows(string sql, List<Any?> parameters) =>
+    internal override async Any answer(string sql, List<Any?> parameters) =>
         Class.of(this) == typeof(SystemMySqlDatabase)
-            ? await this.inTurn(this.database.rows(sql, parameters))
-            : (await this.query(sql, parameters)).map(row => row.values());
+            ? await this.inTurn(this.database.answer(sql, parameters))
+            : new ListRows((await this.query(sql, parameters)).map(row => row.values()));
 
     public override async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []) =>
         await this.inTurn(this.database.queryFirst(sql, parameters));
@@ -55,6 +57,14 @@ public effect class SystemMySqlDatabase : Database, Disposable
         this.checkWrites("execute");
 
         return await this.inTurn(this.database.upsert(sql, parameters));
+    }
+
+    internal override async bool takeLock(string key) => await this.scalar("SELECT GET_LOCK(?, 30)", [key]) == 1;
+
+    // Runs as `commit` does, past the turn the ending transaction holds.
+    internal override async void releaseLock(string key)
+    {
+        await this.database.scalar("SELECT RELEASE_LOCK(?)", [key]);
     }
 
     protected override async void begin()

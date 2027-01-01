@@ -10,5 +10,5 @@ public enum Kind
 
     public int total() => 3;
 
-    public int Total() => 4;
+    public int toTal() => 4;
 }

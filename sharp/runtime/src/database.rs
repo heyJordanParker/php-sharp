@@ -41,6 +41,7 @@ use crate::value::Held;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::List;
+use crate::value::Slot;
 use crate::value::Text;
 
 /// How many prepared statements a connection keeps.
@@ -210,6 +211,38 @@ fn text(value: &Text) -> String {
 
 fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+thread_local! {
+    /// What this thread keeps for a `DriverConnection`: its connection's number, and the turn on it.
+    static HELD: RefCell<HashMap<Vec<u8>, Mixed>> = RefCell::default();
+}
+
+/// What [`sharp_database_hold`] keeps under `key` for this thread, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_held(key: ManuallyDrop<Text>) -> Words {
+    let held = HELD.with_borrow(|kept| kept.get(&key[..]).cloned());
+
+    Words::of(held.unwrap_or(Mixed::Null))
+}
+
+/// Keeps `value` under `key` for this thread alone, and nothing for null.
+///
+/// # Safety
+///
+/// `value` points at the two words of an `Any`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_database_hold(key: ManuallyDrop<Text>, value: *const Slot) -> bool {
+    // SAFETY: the caller's contract above.
+    let value = Mixed::of_slot(unsafe { &*value });
+    // What it replaces is dropped after the borrow, since its end may run code that reads here.
+    let replaced = HELD.with_borrow_mut(|kept| match value {
+        Mixed::Null => kept.remove(&key[..]),
+        value => kept.insert(key.to_vec(), value),
+    });
+    drop(replaced);
+
+    true
 }
 
 /// Opens a connection of `driver` from PDO's settings, as "host=db;dbname=shop".
@@ -484,10 +517,120 @@ pub extern "C" fn sharp_database_rows(call: i64) -> List<crate::value::Reference
     List::new(rows_of(call).iter().map(|row| map(row).into_reference()).collect())
 }
 
-/// The rows of an ended call, each a `List` of its values, by their columns' places.
+/// The rows of an ended call as one `string`, which lives while anything holds it.
+///
+/// It holds the counts of rows and columns, each column's type, where each value of each row starts and how long it is,
+/// then the values as PostgreSQL gave them.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_database_values(call: i64) -> List<List<Held>> {
-    List::new(rows_of(call).iter().map(|row| list((0..row.len()).map(|at| cell(row, at)))).collect())
+pub extern "C" fn sharp_database_answer(call: i64) -> Text {
+    Text::new(answer(&rows_of(call)))
+}
+
+/// The length that stands for a null value in an answer.
+const NULL_LENGTH: u32 = u32::MAX;
+
+fn answer(rows: &[Row]) -> Vec<u8> {
+    let columns = rows.first().map_or(0, Row::len);
+    let start = 8 + 4 * columns + 8 * columns * rows.len();
+    let mut held = Vec::with_capacity(start + 16 * columns * rows.len());
+    let word = |held: &mut Vec<u8>, value: usize| {
+        held.extend_from_slice(&u32::try_from(value).unwrap_or(NULL_LENGTH).to_be_bytes());
+    };
+    word(&mut held, rows.len());
+    word(&mut held, columns);
+    for column in rows.first().map(Row::columns).unwrap_or_default() {
+        word(&mut held, column.type_().oid() as usize);
+    }
+    held.resize(start, 0);
+    let mut place = 8 + 4 * columns;
+    for row in rows {
+        for at in 0..columns {
+            let offset = held.len();
+            let length = match row.try_get::<_, Cell<'_>>(at) {
+                Ok(Cell(Some(raw))) => {
+                    held.extend_from_slice(raw);
+                    u32::try_from(raw.len()).unwrap_or(NULL_LENGTH)
+                }
+                _ => NULL_LENGTH,
+            };
+            let offset = u32::try_from(offset).unwrap_or(NULL_LENGTH);
+            held[place..place + 4].copy_from_slice(&offset.to_be_bytes());
+            held[place + 4..place + 8].copy_from_slice(&length.to_be_bytes());
+            place += 8;
+        }
+    }
+
+    held
+}
+
+/// The `u32` of an answer at `place`.
+fn word_at(held: &[u8], place: usize) -> u32 {
+    held.get(place..place + 4).and_then(|word| word.try_into().ok()).map_or(0, u32::from_be_bytes)
+}
+
+/// The type's OID and the bytes of the column `at` of the row `row` of an answer, or none for a null or a place
+/// outside it.
+fn raw_of(held: &[u8], row: usize, at: usize) -> Option<(u32, &[u8])> {
+    let columns = word_at(held, 4) as usize;
+    if row >= word_at(held, 0) as usize || at >= columns {
+        return None;
+    }
+    let place = 8 + 4 * columns + 8 * (columns * row + at);
+    let offset = word_at(held, place) as usize;
+    let length = word_at(held, place + 4);
+    let raw = held.get(offset..offset + length as usize).filter(|_| length != NULL_LENGTH)?;
+
+    Some((word_at(held, 8 + 4 * at), raw))
+}
+
+/// The value of the column `at` of the row `row` of an answer, or null outside it.
+fn column_of(held: &[u8], row: usize, at: usize) -> Mixed {
+    raw_of(held, row, at).map_or(Mixed::Null, |(oid, raw)| decoded(Type::from_oid(oid).as_ref(), raw))
+}
+
+/// A row or column as a place in an answer, which holds none for a number below zero.
+fn place(value: i64) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
+/// How many rows an answer holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_count(answer: ManuallyDrop<Text>) -> i64 {
+    i64::from(word_at(&answer, 0))
+}
+
+/// The value of one column of one row of an answer, by their places.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_column(answer: ManuallyDrop<Text>, row: i64, at: i64) -> Words {
+    Words::of(column_of(&answer, place(row), place(at)))
+}
+
+/// Whether the column holds an `int2`, `int4` or `int8`, which `sharp_database_int` reads.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_is_int(answer: ManuallyDrop<Text>, row: i64, at: i64) -> bool {
+    let kinds = [Type::INT2.oid(), Type::INT4.oid(), Type::INT8.oid()];
+
+    raw_of(&answer, place(row), place(at)).is_some_and(|(oid, _)| kinds.contains(&oid))
+}
+
+/// The `int` of a column `sharp_database_is_int` holds for, with no value of any type made for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_int(answer: ManuallyDrop<Text>, row: i64, at: i64) -> i64 {
+    raw_of(&answer, place(row), place(at)).map_or(0, |(_, raw)| integer(raw))
+}
+
+/// Whether the column holds a `text`, `varchar` or `char`, which `sharp_database_text` reads.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_is_text(answer: ManuallyDrop<Text>, row: i64, at: i64) -> bool {
+    let kinds = [Type::TEXT.oid(), Type::VARCHAR.oid(), Type::BPCHAR.oid()];
+
+    raw_of(&answer, place(row), place(at)).is_some_and(|(oid, _)| kinds.contains(&oid))
+}
+
+/// The text of a column `sharp_database_is_text` holds for.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_text(answer: ManuallyDrop<Text>, row: i64, at: i64) -> Text {
+    Text::new(raw_of(&answer, place(row), place(at)).map_or_else(Vec::new, |(_, raw)| raw.to_vec()))
 }
 
 /// The first row of an ended call, or null.
@@ -524,12 +667,23 @@ fn cell(row: &Row, at: usize) -> Mixed {
     let Ok(Cell(Some(raw))) = row.try_get::<_, Cell<'_>>(at) else {
         return Mixed::Null;
     };
-    let integer = |bytes: &[u8]| -> i64 {
-        let sign = if bytes.first().is_some_and(|byte| *byte & 0x80 != 0) { -1 } else { 0 };
 
-        bytes.iter().fold(sign, |value, byte| (value << 8) | i64::from(*byte))
+    decoded(Some(row.columns()[at].type_()), raw)
+}
+
+/// A signed integer from its bytes, the most significant first.
+fn integer(bytes: &[u8]) -> i64 {
+    let sign = if bytes.first().is_some_and(|byte| *byte & 0x80 != 0) { -1 } else { 0 };
+
+    bytes.iter().fold(sign, |value, byte| (value << 8) | i64::from(*byte))
+}
+
+/// A value from its bytes and its column's type, or as its text for a type that is not built in.
+fn decoded(kind: Option<&Type>, raw: &[u8]) -> Mixed {
+    let Some(kind) = kind else {
+        return Mixed::text(raw);
     };
-    match *row.columns()[at].type_() {
+    match *kind {
         Type::BOOL => Mixed::Bool(raw.first() == Some(&1)),
         Type::INT2 | Type::INT4 | Type::INT8 => Mixed::Int(integer(raw)),
         Type::OID => Mixed::Int(integer(raw) & 0xFFFF_FFFF),

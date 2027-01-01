@@ -31,10 +31,6 @@ name = "theirs"
 path = "benches/theirs.rs"
 harness = false
 
-[features]
-# A web program counts what it holds against its heap-hard-limit.
-budget = []
-
 [dependencies]
 argon2 = { workspace = true }
 base64-simd = "0.8"
@@ -48,10 +44,15 @@ itoa = { workspace = true }
 libc = { workspace = true }
 md-5 = { workspace = true }
 memchr = { workspace = true }
-mimalloc = { workspace = true }
+num-bigint = "0.4"
 rand = { workspace = true }
 ring = { workspace = true }
+roxmltree = "0.21"
+serde = { workspace = true }
+serde-saphyr = { workspace = true }
 sha2 = { workspace = true }
+sharp-yaml = { workspace = true }
+toml = { workspace = true }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 unicode-normalization = { workspace = true }
@@ -75,7 +76,6 @@ jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 pcre2 = "0.2"
 percent-encoding = "2.3"
 regex = { workspace = true }
-serde = "1"
 serde_json = { workspace = true }
 subtle = "2.6"
 url = "2.5"

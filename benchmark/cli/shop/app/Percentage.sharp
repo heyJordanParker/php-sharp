@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Percentage : Discount
+{
+    public Percentage(
+        private int percent,
+    ) {}
+
+    public int off(Order order) => (order.total() * this.percent).floorDiv(100);
+}

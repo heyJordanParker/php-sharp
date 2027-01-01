@@ -1,0 +1,10 @@
+namespace App;
+
+internal struct Token
+{
+    internal Token(
+        internal Kind kind { get; },
+        internal string text { get; },
+        internal int line { get; },
+    ) {}
+}

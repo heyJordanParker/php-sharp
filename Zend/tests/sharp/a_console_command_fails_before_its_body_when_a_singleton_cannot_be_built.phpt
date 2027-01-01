@@ -46,7 +46,7 @@ namespace App.Delivery;
 
 public class Dispatch
 {
-    public Dispatch(private Courier courier) { }
+    public Dispatch(Courier courier) { }
 }
 
 SHARP,
@@ -74,7 +74,7 @@ import Sharp.IO.Console;
 
 public class Report
 {
-    public Report(private Console console, private Dispatch dispatch) { }
+    public Report(private Console console, Dispatch dispatch) { }
 
     public void main()
     {

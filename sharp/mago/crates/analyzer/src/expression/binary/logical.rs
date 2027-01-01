@@ -573,11 +573,21 @@ pub fn analyze_logical_or_operation<'ctx, 'arena>(
         let combined_right_clauses =
             saturate_clauses(clauses_for_right_analysis.iter(), &context.settings.algebra_thresholds());
 
-        let (right_type_assertions, active_right_type_assertions) = find_satisfying_assignments(
+        let (mut right_type_assertions, active_right_type_assertions) = find_satisfying_assignments(
             combined_right_clauses.as_slice(),
             Some(binary.rhs.span()),
             &mut right_referenced_var_ids,
         );
+
+        // A PHP# name the right side of `||` brings is one its pattern binds, which the right side's own `&&` has
+        // narrowed, so reading its test again here would call the written type redundant.
+        if context.dialect.is_sharp() {
+            right_type_assertions.retain(|var_id, _| {
+                var_id.as_bytes().iter().any(|byte| matches!(byte, b'-' | b'[' | b':'))
+                    || block_context.locals.contains_key(var_id)
+                    || !right_block_context.locals.contains_key(var_id)
+            });
+        }
 
         if !right_type_assertions.is_empty() {
             let mut right_changed_var_ids = WordSet::default();

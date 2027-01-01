@@ -345,7 +345,7 @@ FROM php-build AS install
 
 RUN set -eux; \
 	mkdir /install/; \
-	tar -C /usr/local --exclude='./bin/*' --exclude=./libexec/sharp/php -cf - . | tar -C /install -xf -; \
+	tar -C /usr/local --exclude='./bin/*' --exclude=./libexec/sharp/php -cf - . | tar --ignore-zeros -C /install -xf -; \
 	mkdir -p /install/bin; \
 	while read -r name; do \
 		cp -a "/usr/local/bin/$name" /install/bin/; \

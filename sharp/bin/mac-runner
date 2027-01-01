@@ -7,32 +7,38 @@ set -euo pipefail
 # FSEvents stream heard 1 of 30 writes, and eight staging batches failed MAC_TESTS on its watch tests. A machine has a
 # kernel of its own, so no write on the build host reaches its file events.
 #
-# Each job runs in a fresh clone of one built machine, php-sharp-runner-image, as GitHub's hosted runners run each job
+# The build host runs two machines at once, in place 1 and place 2, the most macOS runs on one Mac, so two jobs don't
+# wait for each other. Each place has its own built machine, php-sharp-runner-image-<place>, its own registration,
+# php-sharp-mac-<place>, its own launchd job and its own log, and neither knows of the other.
+#
+# Each job runs in a fresh clone of its place's built machine, as GitHub's hosted runners run each job
 # on a fresh machine (#1681). One long-lived machine kept every job's writes, and its disk file grew to 68 GB, since
 # the host file never shrinks. A clone shares its image's blocks on APFS until it writes them, takes 0.1 s, and boots
 # to an ssh login in 12.7 s.
 #
-# `sharp/bin/mac-runner image` builds the image machine from Cirrus Labs' vanilla macOS 26 image, and builds it again
-# from that image when what it installs changes: the Command Line Tools, Homebrew with the formulae the Mac jobs build
-# and test with, rustup, elan and the GitHub Actions runner, which it registers. Its standard input is the runner's
+# `sharp/bin/mac-runner image` builds a machine from Cirrus Labs' vanilla macOS 26 image, and builds it again from that
+# image when what it installs changes: the Command Line Tools, Homebrew with the formulae the Mac jobs build and test
+# with, rustup, elan and the GitHub Actions runner. It then makes each place's image from a clone of that machine, which
+# shares its blocks, and registers the clone's runner. Its standard input is the runner's
 # registration token, which the MacBook's gh mints, so the build host keeps no GitHub credential:
 #
 #   gh api -X POST repos/{owner}/{repo}/actions/runners/registration-token --jq .token |
 #     ssh <test host> <checkout>/sharp/bin/mac-runner image
 #
-# The token lasts an hour, which the whole build fits in. A rebuild builds the new machine under another name beside
-# the one jobs clone, and renames it once its last step passes, so no job stops for it. Every clone carries the one
-# registration, whose credential the runner never rewrites, and runs its runner with `run.sh --once`, which takes one
-# job and exits; the machine then shuts itself down. GitHub refuses a second session for one registration, so one
-# clone runs at a time. A clone can hang as it boots, with no address and no runner, while GitHub shows its job as
+# The token lasts an hour, which the whole build fits in. A rebuild builds under other names beside the images jobs
+# clone, and renames each once its last step passes. It needs one of the two machines macOS allows, so it first takes
+# place 2 once its job ended, and place 1 goes on. Every clone of a place's image carries that place's registration,
+# whose credential the runner never rewrites, and runs its runner with `run.sh --once`, which takes one job and exits;
+# the machine then shuts itself down. GitHub refuses a second session for one registration, so each place runs one
+# clone at a time. A clone can hang as it boots, with no address and no runner, while GitHub shows its job as
 # queued, so `serve` stops one whose runner isn't up within boot_limit seconds and starts the next. A runner that is up
 # runs its job with no limit.
 #
-# `image` installs a launchd job on the build host that runs `sharp/bin/mac-runner serve`, the loop that clones the
-# image machine, runs the clone until its job ends, and deletes it, as the runner's own svc.sh installs a launchd job
+# `image` installs a launchd job for each place that runs `sharp/bin/mac-runner serve <place>`, the loop that clones the
+# place's image, runs the clone until its job ends, and deletes it, as the runner's own svc.sh installs a launchd job
 # that runs its runsvc.sh: KeepAlive with SuccessfulExit false starts it again when it stops, and at the build host's
-# login. Every host registers its runner under the one name php-sharp-mac with config.sh's default labels, and
-# `--replace` takes the registration another host held.
+# login. Every host registers its runners under the names php-sharp-mac-1 and php-sharp-mac-2 with config.sh's default
+# labels, and `--replace` takes the registration another host held.
 #
 # `sharp/bin/mac-runner host` sets up the build host itself, from a terminal on it: it installs there what the image
 # installs, the Command Line Tools, the Homebrew formulae, rustup and elan, then clones the repository to
@@ -46,20 +52,19 @@ set -euo pipefail
 usage() {
   echo "usage: sharp/bin/mac-runner image [step] < registration-token" >&2
   echo "       sharp/bin/mac-runner host" >&2
-  echo "       sharp/bin/mac-runner serve" >&2
+  echo "       sharp/bin/mac-runner serve <1|2>" >&2
   echo "steps: ${steps[*]}" >&2
   exit 2
 }
 # Each step of a build, in order. `image` runs them all, and `image <step>` runs one, so each runs as a command of its
 # own on the build host, where every command ends within 5 minutes.
-steps=(clone sip boot sudoers tcc autologin work clt homebrew formulae runner lean path register check rename)
+steps=(free clone sip boot sudoers tcc autologin work clt homebrew formulae runner lean path stop place-1 place-2)
 runner=php-sharp-runner
 runner_name=php-sharp-mac
 lanes=(engine laws speed bugs)
-# The machine each job clones, the one a rebuild builds before it takes that name, and the clone a job runs in.
-built=$runner-image
+# The images a place's jobs clone and the clone a job runs in are $runner-image-<place> and $runner-job-<place>. A
+# rebuild builds $runner-image-next, and each place's image from it under its own name before it takes the image's.
 next=$runner-image-next
-job=$runner-job
 # Pinned by digest, so a rebuild starts from the image the last one did; the digest moves only with this line.
 vanilla=ghcr.io/cirruslabs/macos-tahoe-vanilla@sha256:eeec54bfe1f076e27786c5d92b89187a05b1d109b5071eb2dcdf02d596e34640
 # Sized to the job, as GitHub's own macOS runners are: a staging job's peak memory is 7.2 to 8.7 GiB at the median, and a
@@ -149,7 +154,7 @@ host() {
   done
 }
 
-# Whether the clone, which the process $1 runs, brings its runner up within boot_limit seconds. A machine that has
+# Whether the clone $job, which the process $1 runs, brings its runner up within boot_limit seconds. A machine that has
 # already ended counts as up, since its tart run says how it ended.
 comes_up() {
   local deadline=$((SECONDS + boot_limit)) ip
@@ -164,11 +169,21 @@ comes_up() {
   return 1
 }
 
-if [[ $1 == serve ]]; then
+# A rebuild makes this file to take place 2, whose loop then ends between two jobs, and removes it once the place has
+# its new image.
+taken="$home/rebuild"
+
+if [[ $1 == serve && ($# -eq 2 && ($2 == 1 || $2 == 2)) ]]; then
+  place=$2
+  built=$runner-image-$place
+  job=$runner-job-$place
   # A clone a crash left is deleted before the next, so every job starts on the image machine as built.
   while true; do
     if "$tart" get "$job" > /dev/null 2>&1; then
       "$tart" delete "$job"
+    fi
+    if [[ $place == 2 && -e $taken ]]; then
+      exit 0
     fi
     "$tart" clone "$built" "$job"
     "$tart" run --no-graphics "$job" &
@@ -193,7 +208,6 @@ if [[ $# -eq 2 && " ${steps[*]} " != *" $2 "* ]]; then
   usage
 fi
 label=actions.runner.$(repository | tr / -).$runner
-plist="$HOME/Library/LaunchAgents/$label.plist"
 logs="$HOME/Library/Logs/$label"
 
 mkdir -p "$home" "$logs"
@@ -220,27 +234,26 @@ if [[ ! -x $packer ]]; then
   )
 fi
 
-# A pull needs the image's compressed size free, and the build host keeps 60 GB free beside it for every lane's build.
-# An image Tart's cache holds clones with no pull, as APFS copies a file's blocks only when one copy writes them.
-if ! "$tart" list --source oci --quiet | grep -qxF "$vanilla"; then
-  size="$(curl -fsS "https://ghcr.io/token?scope=repository:cirruslabs/macos-tahoe-vanilla:pull" |
-    /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])' |
-    { read -r pull; curl -fsS -H "Authorization: Bearer $pull" -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
-      "https://ghcr.io/v2/cirruslabs/macos-tahoe-vanilla/manifests/${vanilla#*@}"; } |
-    /usr/bin/python3 -c 'import json, sys; print(sum(layer["size"] for layer in json.load(sys.stdin)["layers"]))')"
-  need=$(((size + 999999999) / 1000000000 + 60))
-  free="$(df -g /System/Volumes/Data | awk 'NR == 2 {print $4}')"
-  if ((free < need)); then
-    echo "The image needs $need GB free on the build host, its $((size / 1000000000)) GB and 60 more, and $free GB are." >&2
-    exit 1
-  fi
-fi
-
 guest() {
   ssh "${ssh_options[@]}" -i "$key" "admin@$("$tart" ip "$next" --wait 300)" "$@"
 }
 
 clone() {
+  # A pull needs the image's compressed size free, and the build host keeps 60 GB free beside it for every lane's build.
+  # An image Tart's cache holds clones with no pull, as APFS copies a file's blocks only when one copy writes them.
+  if ! "$tart" list --source oci --quiet | grep -qxF "$vanilla"; then
+    size="$(curl -fsS "https://ghcr.io/token?scope=repository:cirruslabs/macos-tahoe-vanilla:pull" |
+      /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])' |
+      { read -r pull; curl -fsS -H "Authorization: Bearer $pull" -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+        "https://ghcr.io/v2/cirruslabs/macos-tahoe-vanilla/manifests/${vanilla#*@}"; } |
+      /usr/bin/python3 -c 'import json, sys; print(sum(layer["size"] for layer in json.load(sys.stdin)["layers"]))')"
+    need=$(((size + 999999999) / 1000000000 + 60))
+    free="$(df -g /System/Volumes/Data | awk 'NR == 2 {print $4}')"
+    if ((free < need)); then
+      echo "The image needs $need GB free on the build host, its $((size / 1000000000)) GB and 60 more, and $free GB are." >&2
+      exit 1
+    fi
+  fi
   # The new machine builds beside the one jobs clone, from what a failed build left deleted first.
   if "$tart" get "$next" > /dev/null 2>&1; then
     "$tart" delete "$next"
@@ -259,8 +272,24 @@ sip() {
     -var "cpus=$cpus" -var "memory_gb=$((memory_mib / 1024))" -var "disk_gb=$disk_gb" "$template"
 }
 
+free() {
+  # macOS runs two machines on one Mac, and a build needs one. Place 2's loop ends once it sees $taken, so its job runs
+  # to its end, and a clone that waits for a job is stopped, since none may come for hours.
+  touch "$taken"
+  local job=$runner-job-2 status
+  while "$tart" get "$job" > /dev/null 2>&1; do
+    # pgrep exits 1 where the machine answers and runs no job, and ssh exits 255 where it doesn't answer.
+    status=0
+    ssh "${ssh_options[@]}" -i "$key" "admin@$("$tart" ip "$job")" 'pgrep -f Runner.Worker' > /dev/null 2>&1 || status=$?
+    if ((status == 1)); then
+      "$tart" stop "$job" || true
+    fi
+    sleep 10
+  done
+}
+
 boot() {
-  # The machine runs on past this step, for the steps after it, until check stops it.
+  # The machine runs on past this step, for the steps after it, until it is shut down.
   nohup "$tart" run --no-graphics "$next" > "$logs/image.log" 2>&1 < /dev/null &
   local ip
   ip="$("$tart" ip "$next" --wait 300)"
@@ -369,8 +398,11 @@ register() {
   printf '%s\n' "$token" | guest 'cd ~/actions-runner &&
     read -r token &&
     ./config.sh --unattended --replace --url https://github.com/'"$(repository)"' --token "$token" \
-      --name '"$runner_name"' --work /Volumes/Work/_work --disableupdate > /dev/null'
+      --name '"$runner_name-$place"' --work /Volumes/Work/_work --disableupdate > /dev/null'
   guest "echo '$path' > ~/actions-runner/.path"
+}
+
+daemon() {
   # In place of svc.sh's launchd job, a daemon runs the runner for one job when a clone boots, as admin, then shuts
   # the clone down, which ends the serve loop's tart run. launchd starts it on its own default PATH, so it exports .path
   # first, as the runner's runsvc.sh does before it starts the listener.
@@ -406,8 +438,12 @@ check() {
   # bare, and two staging MAC_TESTS failed on "brew: command not found" (#1681).
   # shellcheck disable=SC2016 # The guest's shell expands .path and EPOCHREALTIME.
   guest 'env -i HOME=/Users/admin /bin/bash -c '\''cd /Users/admin/actions-runner && export PATH="$(cat .path)" && brew --version && bash -c "echo \${EPOCHREALTIME:?}"'\'''
+  stop
+}
+
+stop() {
   # The guest shuts itself down, so every file this build wrote reaches its disk: tart stop powers the machine off,
-  # and a clone of it lacked the runner's registration and this daemon.
+  # and a clone of it lacked the runner's registration and its daemon.
   guest 'sudo shutdown -h now' || true
   for _ in $(seq 60); do
     if [[ "$("$tart" get "$next" --format json | /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin)["State"])')" == stopped ]]; then
@@ -419,8 +455,19 @@ check() {
   exit 1
 }
 
-rename() {
-  # The new machine takes the name jobs clone only now, once every step before has passed.
+# Makes place $1's image from the built machine, registers its runner, and starts the place's launchd job.
+place() {
+  local place=$1 base=$next built=$runner-image-$1 job=$label-$1
+  local next=$next-$1 logs="$logs-$1" plist="$HOME/Library/LaunchAgents/$job.plist"
+  mkdir -p "$logs"
+  if "$tart" get "$next" > /dev/null 2>&1; then
+    "$tart" delete "$next"
+  fi
+  "$tart" clone "$base" "$next"
+  boot
+  register
+  daemon
+  check
   if "$tart" get "$built" > /dev/null 2>&1; then
     "$tart" delete "$built"
   fi
@@ -440,7 +487,7 @@ rename() {
 		<false/>
 	</dict>
 	<key>Label</key>
-	<string>$label</string>
+	<string>$job</string>
 	<key>ProcessType</key>
 	<string>Interactive</string>
 	<key>ProgramArguments</key>
@@ -448,6 +495,7 @@ rename() {
 		<string>/bin/bash</string>
 		<string>$home/mac-runner</string>
 		<string>serve</string>
+		<string>$place</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -460,11 +508,25 @@ rename() {
 </dict>
 </plist>
 PLIST
-  # A serving loop already clones the new machine for its next job, so only a first build starts it.
-  if ! launchctl print "gui/$(id -u)/$label" > /dev/null 2>&1; then
+  if [[ $place == 2 ]]; then
+    rm -f "$taken"
+  fi
+  # A serving loop already clones the new image for its next job, so kickstart starts only one that ended.
+  if ! launchctl print "gui/$(id -u)/$job" > /dev/null 2>&1; then
     launchctl bootstrap "gui/$(id -u)" "$plist"
   fi
-  echo "launchd's $label clones $built for each job, and its runner $runner_name takes the jobs MAC_RUNNER sends it."
+  launchctl kickstart "gui/$(id -u)/$job"
+  echo "launchd's $job clones $built for each job, and its runner $runner_name-$place takes the jobs MAC_RUNNER sends it."
+}
+
+place-1() {
+  place 1
+}
+
+place-2() {
+  place 2
+  # Each place holds its own image now, so the machine they were made from goes.
+  "$tart" delete "$next"
 }
 
 if [[ $# -eq 2 ]]; then

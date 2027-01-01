@@ -7,6 +7,7 @@ use super::Body;
 use super::Front;
 use super::Unsupported;
 use crate::mir;
+use crate::mir::Element;
 use crate::mir::Type;
 
 impl Front<'_, '_> {
@@ -21,10 +22,14 @@ impl Front<'_, '_> {
         let (symbol, gives, parameters): (_, _, &[Type]) = match name {
             b"requestMethod" => ("sharp_request_method", Type::Text, &[]),
             b"requestUrl" => ("sharp_request_url", Type::Text, &[]),
-            b"requestHeaders" => ("sharp_request_headers", Type::Text, &[]),
+            b"requestHeaders" => ("sharp_request_headers", Type::Table { text: true, values: Element::Counted }, &[]),
             b"requestBody" => ("sharp_request_body", Type::Text, &[]),
             b"requestRemoteAddress" => ("sharp_request_remote_address", Type::Text, &[]),
             b"requestHost" => ("sharp_request_host", Type::Text, &[]),
+            b"requestForm" => ("sharp_request_form", Type::Table { text: false, values: Element::Mixed }, &[]),
+            b"requestFileCount" => ("sharp_request_file_count", Type::Int, &[]),
+            b"requestFile" => ("sharp_request_file", Type::Text, &[Type::Int, Type::Int]),
+            b"requestFileSize" => ("sharp_request_file_size", Type::Int, &[Type::Int]),
             b"responseStatus" => ("sharp_response_status", Type::Bool, &[Type::Int]),
             b"responseHeader" => ("sharp_response_header", Type::Bool, &[Type::Text, Type::Text]),
             b"responseBytes" => ("sharp_response_bytes", Type::Bool, &[Type::Text]),

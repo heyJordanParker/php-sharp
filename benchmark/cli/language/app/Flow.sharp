@@ -1,0 +1,80 @@
+namespace App;
+
+internal class Flow
+{
+    private Iterable<int> counted(int limit)
+    {
+        for (let number = 0; number < limit; number++) {
+            yield number;
+        }
+    }
+
+    private Iterable<int> squares(Iterable<int> numbers)
+    {
+        for (const number of numbers) {
+            yield number * number % 1009;
+        }
+    }
+
+    internal int generated()
+    {
+        let sum = 0;
+        for (const number of this.squares(this.counted(3000000))) {
+            sum += number;
+        }
+
+        return sum;
+    }
+
+    private async int doubled(int number) => number * 2;
+
+    private async int summed(int limit)
+    {
+        let sum = 0;
+        for (let number = 0; number < limit; number++) {
+            sum += await this.doubled(number) % 7;
+        }
+
+        return sum;
+    }
+
+    internal async int awaited() => await this.summed(2000000);
+
+    private int deep(int depth)
+    {
+        if (depth == 0) {
+            throw new OverflowException("deep");
+        }
+
+        return this.deep(depth - 1) + 1;
+    }
+
+    internal int unwound()
+    {
+        let sum = 0;
+        for (let turn = 0; turn < 50000; turn++) {
+            try {
+                sum += this.deep(10);
+            } catch (OverflowException) {
+                sum += turn % 3;
+            } finally {
+                sum++;
+            }
+        }
+
+        return sum;
+    }
+
+    private [int, int] divided(int number, int by) => [number / by, number % by];
+
+    internal int tuples()
+    {
+        let sum = 0;
+        for (let number = 0; number < 20000000; number++) {
+            const [whole, rest] = this.divided(number, 7 + (number & 3));
+            sum += whole ^ rest;
+        }
+
+        return sum;
+    }
+}

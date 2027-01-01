@@ -1,5 +1,6 @@
 //! ext/standard/array.c, and `implode` of string.c.
 
+use crate::value::no_object_key;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -25,6 +26,7 @@ fn key_value(key: &Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(*word),
         Key::Text(text) => Mixed::String(text.clone()),
+        Key::Object(object) => Mixed::Object(object.clone()),
     }
 }
 
@@ -32,6 +34,7 @@ fn owned_key_value(key: Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(word),
         Key::Text(text) => Mixed::String(text),
+        Key::Object(object) => Mixed::Object(object),
     }
 }
 
@@ -84,6 +87,7 @@ pub fn array_merge(arrays: &[Array]) -> Array {
             match key {
                 Key::Word(_) => merged.push(value),
                 Key::Text(_) => merged.insert(key, value),
+                Key::Object(_) => merged.insert(key, value),
             }
         }
     }
@@ -1044,7 +1048,7 @@ pub fn range(start: &Mixed, end: &Mixed, step: Option<&Mixed>, warn: &mut Warn<'
                     if from > to { from - by } else { from + by }
                 });
 
-                return Ok(Array::of_plain(Text::of_each_byte(characters, Mixed::String)));
+                return Ok(Array::of_plain(characters.map(|byte| Mixed::String(Text::of_byte(byte))).collect()));
             }
             (None, _) => {
                 if !matches!(high, End::Digit(..)) {
@@ -1345,6 +1349,7 @@ pub fn array_change_key_case(array: &Array, upper: bool) -> Array {
                 let cased = if upper { text.to_ascii_uppercase() } else { text.to_ascii_lowercase() };
                 Key::Text(Text::new(cased))
             }
+            Key::Object(_) => no_object_key(),
         };
         changed.insert(key, value);
     }

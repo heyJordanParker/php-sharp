@@ -14,6 +14,8 @@ use crate::commands::changes::Changes;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::outcome::CommandOutcome;
+#[cfg(feature = "native")]
+use crate::commands::restore::Install;
 use crate::config::Configuration;
 use crate::enum_variants;
 use crate::error::Error;
@@ -52,6 +54,16 @@ pub struct BuildCommand {
     /// Hands each test's hash to the `sharp test` that runs after.
     #[arg(skip)]
     pub hashes_tests: bool,
+
+    /// Hands the analysis to the native compile that follows.
+    #[arg(skip)]
+    pub keeps_server: bool,
+
+    /// Writes the project's one executable under `bin/` when the project has one, as
+    /// [`crate::commands::native::executable_entry`] says.
+    #[cfg(feature = "native")]
+    #[arg(skip = true)]
+    pub writes_executable: bool,
 }
 
 /// The build `sharp run`, `sharp test` and `sharp watch` start: the whole project, in the format `sharp build` reports
@@ -65,6 +77,9 @@ impl Default for BuildCommand {
             watch: false,
             reporting_format: default_reporting_format(),
             hashes_tests: false,
+            keeps_server: false,
+            #[cfg(feature = "native")]
+            writes_executable: false,
         }
     }
 }
@@ -79,12 +94,22 @@ impl BuildCommand {
         let whole_project = !self.staged && !stdin_input && self.path.is_empty();
         let path: Vec<PathBuf> = self.stdin_input.clone().into_iter().chain(self.path).collect();
 
+        #[cfg(feature = "native")]
+        let entry = (self.writes_executable && whole_project)
+            .then(|| {
+                crate::commands::native::executable_entry(&configuration.source.workspace, configuration.publishing)
+            })
+            .flatten();
+        #[cfg(not(feature = "native"))]
+        let entry: Option<&str> = None;
+        let writes = entry.is_some();
         let analyze = AnalyzeCommand {
             path: path.clone(),
             staged: self.staged,
             stdin_input,
             keeps_hosts_run: true,
             hashes_tests: self.hashes_tests,
+            keeps_server: self.keeps_server || writes,
             reporting: reporting.clone(),
             ..AnalyzeCommand::default()
         };
@@ -92,6 +117,7 @@ impl BuildCommand {
         let summary = outcome.summary.take();
         let files = outcome.carries.files.take().filter(|_| whole_project);
         let tests = outcome.carries.tests.take();
+        let server = outcome.carries.server.take();
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome);
         }
@@ -107,14 +133,26 @@ impl BuildCommand {
         };
         let outcome = lint.execute(configuration.clone(), color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
+            server.into_iter().for_each(|kept| kept.0.leak());
+
             return Ok(outcome);
         }
 
         let guard =
             GuardCommand { path, stdin_input, reporting, ends_without_rules: true, files, ..GuardCommand::default() };
-        let mut outcome = guard.execute(configuration, color_choice)?;
+        let mut outcome = guard.execute(configuration.clone(), color_choice)?;
         outcome.carries.tests = tests;
-        if let Some(summary) = summary.filter(|_| outcome.exit_code == ExitCode::SUCCESS) {
+        if outcome.exit_code == ExitCode::SUCCESS && !writes {
+            outcome.carries.server = server;
+        } else if outcome.exit_code == ExitCode::SUCCESS {
+            #[cfg(feature = "native")]
+            if let Some(entry) = entry {
+                outcome.exit_code = write_executable(entry, server.map(|kept| kept.0), configuration, color_choice)?;
+            }
+        } else {
+            server.into_iter().for_each(|kept| kept.0.leak());
+        }
+        if let Some(summary) = summary.filter(|_| outcome.exit_code == ExitCode::SUCCESS && !writes) {
             tracing::info!("{summary}");
         }
 
@@ -141,4 +179,25 @@ pub(crate) fn watch(
 /// This command line without its `--watch`, which each save runs.
 pub(crate) fn without_watch() -> Vec<OsString> {
     std::env::args_os().skip(1).filter(|argument| argument != "--watch").collect()
+}
+
+/// Compiles the project's program `entry` into its one executable, from the analysis this build holds.
+#[cfg(feature = "native")]
+fn write_executable(
+    entry: &str,
+    server: Option<mago_server::Server>,
+    configuration: Configuration,
+    color_choice: ColorChoice,
+) -> Result<ExitCode, Error> {
+    let install = match Install::find() {
+        Ok(install) => install,
+        Err(message) => {
+            eprintln!("{message}");
+
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let root = configuration.source.workspace.clone();
+
+    crate::commands::native::write_project_executable(&install, &root, entry, server, configuration, color_choice)
 }

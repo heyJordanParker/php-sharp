@@ -22,6 +22,9 @@ impl Builtin {
     }
 }
 
+/// Gives the number a `string` holds as its digits.
+pub(crate) const WRITTEN: &str = "sharp_number_written";
+
 /// PHP's `abs` of an `int`, which gives an `int`. `Int.abs` throws before it reaches the smallest one.
 pub(crate) const INT_ABS: Builtin =
     Builtin { symbol: "sharp_abs_int", parameters: &[Type::Int], returns: Type::Int, missing: false };
@@ -43,6 +46,18 @@ pub(crate) fn of_floats(name: &[u8]) -> Option<Builtin> {
     };
 
     Some(Builtin { symbol, parameters: &[Type::Float, Type::Float], returns: Type::Float, missing: false })
+}
+
+/// The function that runs `hash` of `values`, where the program names the algorithm of the one text it digests.
+pub(crate) fn digest(values: &[Expression]) -> Option<&'static str> {
+    let [_, Expression::Boxed(Type::Text, algorithm), Expression::Boxed(Type::Text, _)] = values else {
+        return None;
+    };
+    match &**algorithm {
+        Expression::Text(name) if name == b"sha256" => Some("sharp_hash_sha256"),
+        Expression::Text(name) if name == b"sha512" => Some("sharp_hash_sha512"),
+        _ => None,
+    }
 }
 
 /// The function `name`, for a call with `arguments` arguments.
@@ -83,9 +98,8 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"max" if arguments == 2 => ("sharp_greater_int", &[Type::Int, Type::Int], Type::Int),
         b"min" if arguments == 2 => ("sharp_lesser_int", &[Type::Int, Type::Int], Type::Int),
         b"min" if arguments == 1 => ("sharp_min", INTS, Type::Int),
+        b"hash_equals" => ("sharp_hash_equals", TEXTS, Type::Bool),
         b"is_numeric" => ("sharp_is_numeric", TEXT, Type::Bool),
-        // Of two `int`s, and the standard library gives them.
-        b"max" if arguments == 2 => ("sharp_max_of", &[Type::Int, Type::Int], Type::Int),
         // `Decimal` and `BigInteger` check that both texts are numbers first, and give a scale of 0 or more.
         b"bccomp" if arguments == 3 => ("sharp_bccomp", &[Type::Text, Type::Text, Type::Int], Type::Int),
         // Both of `BigInteger`'s bases are from 2 to 36, and its number is one of its base.
@@ -107,6 +121,8 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
 }
 
 /// `preg_match`'s `$matches`, a `Map<int|string, string>`, and `preg_match_all`'s, a `List` of them.
+/// The `Map<string, string>` of a `parse`'s problems.
+const PROBLEMS: Type = Type::Table { text: true, values: Element::Counted };
 pub(crate) const GROUPS: Type = Type::Table { text: false, values: Element::Counted };
 pub(crate) const SETS: Type = Type::List(Element::Counted);
 
@@ -143,6 +159,9 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"str_replace" => ("sharp_str_replace", &[TEXT, TEXT, TEXT], TEXT, false),
         b"strpos" if arguments == 3 => ("sharp_strpos_at", &[TEXT, TEXT, INT], INT, true),
         b"strcspn" if arguments == 3 => ("sharp_strcspn", &[TEXT, TEXT, INT], INT, false),
+        b"strspn" if arguments == 2 => ("sharp_strspn_first", &[TEXT, TEXT], INT, false),
+        b"strspn" if arguments == 3 => ("sharp_strspn", &[TEXT, TEXT, INT], INT, false),
+        b"fgets" if arguments == 1 => ("sharp_fgets", &[Type::Mixed], TEXT, false),
         b"strpbrk" => ("sharp_strpbrk", &[TEXT, TEXT], TEXT, false),
         b"preg_match" if arguments == 2 => ("sharp_preg_match", &[TEXT, TEXT], INT, true),
         // The third argument takes the groups, which the call writes after it.
@@ -170,8 +189,18 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"addcslashes" => ("sharp_addcslashes", &[TEXT, TEXT], TEXT, false),
         b"strtr" if arguments == 3 => ("sharp_strtr", &[TEXT, TEXT, TEXT], TEXT, false),
         b"base64_decode" if arguments == 2 => ("sharp_base64_decode", &[TEXT, Type::Bool], TEXT, false),
+        b"parse_url" if arguments == 1 => ("sharp_parse_url", &[TEXT], Type::Mixed, false),
         b"filter_var" if arguments == 2 => ("sharp_filter_var", &[TEXT, INT], TEXT, false),
         // Its values follow the format, however many there are.
+        b"filter_var" if arguments == 3 => ("sharp_filter_value", &[Type::Mixed, INT, INT], Type::Mixed, false),
+        b"basename" if arguments == 1 => ("sharp_path_name", &[TEXT], TEXT, false),
+        b"dirname" if arguments == 1 => ("sharp_path_directory", &[TEXT], TEXT, false),
+        b"pathinfo" if arguments == 2 => ("sharp_path_part", &[TEXT, INT], TEXT, false),
+        b"htmlspecialchars" if arguments == 1 => ("sharp_html_escape", &[TEXT], TEXT, false),
+        b"htmlspecialchars_decode" if arguments == 1 => ("sharp_html_unescape", &[TEXT], TEXT, false),
+        b"html_entity_decode" if arguments == 1 => ("sharp_html_decode_entities", &[TEXT], TEXT, false),
+        b"strip_tags" if arguments == 1 => ("sharp_html_strip_tags", &[TEXT], TEXT, false),
+        b"json_decode" if arguments == 2 => ("sharp_json_decode_as", &[TEXT, Type::Bool], Type::Mixed, false),
         b"sprintf" => ("sharp_sprintf_values", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
         b"pack" => ("sharp_pack", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
         // Only the format `C*` compiles, which gives a `List` where PHP gives an array.
@@ -195,9 +224,25 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
     Some(Builtin { symbol, parameters, returns, missing })
 }
 
+pub(crate) const INCLUDE_GLOBAL: &str = "sharp_include_global";
+pub(crate) const WRITE_ELEMENT: &str = "sharp_write_global_element";
+
 /// The function of `Internal.name`.
-pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
+pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
+    let global: Option<(&str, &[Type], Type)> = match (name, arguments) {
+        (b"readGlobal", 1) => Some(("sharp_read_global", &[Type::Text], Type::Mixed)),
+        (b"readGlobal", 2) => Some(("sharp_read_global_element", &[Type::Text, Type::Text], Type::Mixed)),
+        (b"writeGlobal", 2) => Some(("sharp_write_global", &[Type::Text, Type::Mixed], Type::Text)),
+        (b"writeGlobal", 3) => Some((WRITE_ELEMENT, &[Type::Text, Type::Mixed, Type::Text], Type::Text)),
+        _ => None,
+    };
+    if let Some((symbol, parameters, returns)) = global {
+        return Some(Builtin { symbol, parameters, returns, missing: false });
+    }
     match name {
+        b"includeGlobal" => {
+            Some(Builtin { symbol: INCLUDE_GLOBAL, parameters: &[Type::Text], returns: Type::Text, missing: false })
+        }
         b"directoryEntries" => Some(Builtin {
             symbol: "sharp_directory_entries",
             parameters: &[Type::Text],
@@ -207,6 +252,12 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
         b"silencedWarning" => {
             Some(Builtin { symbol: "sharp_silenced_warning", parameters: &[], returns: Type::Text, missing: false })
         }
+        b"resolve" => Some(Builtin {
+            symbol: "sharp_resolve",
+            parameters: &[Type::Text],
+            returns: Type::List(Element::Counted),
+            missing: false,
+        }),
         b"processorCount" => {
             Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int, missing: false })
         }
@@ -235,6 +286,42 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
             symbol: "sharp_json_decode",
             parameters: &[Type::Text],
             returns: Type::Mixed,
+            missing: false,
+        }),
+        b"yamlDecode" => Some(Builtin {
+            symbol: "sharp_yaml_decode",
+            parameters: &[Type::Text],
+            returns: Type::Mixed,
+            missing: false,
+        }),
+        b"yamlEncode" => Some(Builtin {
+            symbol: "sharp_yaml_encode",
+            parameters: &[Type::Mixed],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"yamlPlaced" => Some(Builtin {
+            symbol: "sharp_yaml_placed",
+            parameters: &[Type::Text, PROBLEMS],
+            returns: PROBLEMS,
+            missing: false,
+        }),
+        b"tomlDecode" => Some(Builtin {
+            symbol: "sharp_toml_decode",
+            parameters: &[Type::Text],
+            returns: Type::Mixed,
+            missing: false,
+        }),
+        b"tomlEncode" => Some(Builtin {
+            symbol: "sharp_toml_encode",
+            parameters: &[Type::Mixed],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"tomlPlaced" => Some(Builtin {
+            symbol: "sharp_toml_placed",
+            parameters: &[Type::Text, PROBLEMS],
+            returns: PROBLEMS,
             missing: false,
         }),
         b"compare" => Some(Builtin {
@@ -281,9 +368,21 @@ pub(crate) fn constant(name: &[u8]) -> Option<Expression> {
         b"MB_CASE_TITLE" => Expression::Int(2),
         b"MB_CASE_FOLD_SIMPLE" => Expression::Int(7),
         b"STR_PAD_LEFT" => Expression::Int(0),
+        b"FILTER_VALIDATE_BOOLEAN" => Expression::Int(258),
+        b"FILTER_NULL_ON_FAILURE" => Expression::Int(0x0800_0000),
+        b"PATHINFO_EXTENSION" => Expression::Int(4),
+        b"PATHINFO_FILENAME" => Expression::Int(8),
         b"FILTER_VALIDATE_URL" => Expression::Int(273),
         b"FILTER_VALIDATE_EMAIL" => Expression::Int(274),
         b"FILTER_VALIDATE_IP" => Expression::Int(275),
+        b"FILTER_VALIDATE_DOMAIN" => Expression::Int(277),
+        b"FILTER_FLAG_HOSTNAME" => Expression::Int(0x0010_0000),
+        b"PREG_SET_ORDER" => Expression::Int(2),
+        b"SORT_REGULAR" => Expression::Int(0),
+        b"SIGHUP" => Expression::Int(1),
+        b"SIGINT" => Expression::Int(2),
+        b"SIGQUIT" => Expression::Int(3),
+        b"SIGTERM" => Expression::Int(15),
         b"STR_PAD_RIGHT" => Expression::Int(1),
         b"JSON_HEX_TAG" => Expression::Int(1),
         b"JSON_HEX_AMP" => Expression::Int(2),

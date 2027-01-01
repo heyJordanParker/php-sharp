@@ -1,0 +1,55 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<Person> people(int count)
+    {
+        const first = ["Ada", "Bo", "Cleo", "Dan", "Eve", "Finn", "Gus"];
+        const last = ["Moss", "Reed", "Stone", "Vale", "West"];
+        const teams = ["sales", "support", "design", "build", "finance", "people"];
+        const skills = ["sql", "php", "rust", "figma", "excel", "writing", "talks"];
+        List<Person> people = [];
+        let seed = 9;
+        for (let id = 1; id <= count; id++) {
+            seed = seed * 16807 % 2147483647;
+            people.add(
+                new Person(
+                    id,
+                    `${first[seed % 7]} ${last[seed % 5]} ${seed % 1000}`,
+                    teams[seed % 6],
+                    seed % 45 + 20,
+                    (float) (seed % 9000) + 2500.5,
+                    [skills[seed % 7], skills[seed % 11 % 7]],
+                ),
+            );
+        }
+
+        return people;
+    }
+
+    public ExitCode main()
+    {
+        const staff = new Staff(this.people(100000));
+        for (const line of staff.teams()) {
+            this.console.writeLine(line);
+        }
+        const raised = new Staff(staff.raised(50, 4.5));
+        for (const person of raised.best(5)) {
+            this.console.writeLine(`${person.name} ${person.team} ${person.salary.round(2)}`);
+        }
+        for (const line of raised.skills()) {
+            this.console.writeLine(line);
+        }
+        const [above, below] = raised.split(8000.0);
+        this.console.writeLine(`${above} ${below}`);
+
+        return ExitCode.success;
+    }
+}

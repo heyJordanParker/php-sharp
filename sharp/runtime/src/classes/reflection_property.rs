@@ -35,6 +35,8 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"isStatic", is_static),
         (b"getAttributes", get_attributes),
         (b"getValue", get_value),
+        (b"setValue", set_value),
+        (b"isInitialized", is_initialized),
     ],
     statics: &[],
 };
@@ -130,6 +132,39 @@ unsafe extern "C" fn get_value(_: *const c_void, arguments: *const Words, count:
         }
 
         Words::new(names::property_value(object, &held.name).unwrap_or(Mixed::Null))
+    })
+}
+
+/// A write through reflection reaches a property whoever may write it, and takes the value as the property's type does.
+unsafe extern "C" fn set_value(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |held, values| {
+        let mut values = values.into_iter();
+        let target = values.next();
+        let Some(target @ Mixed::Object(object)) = &target else {
+            return refuse("No object provided for setValue() on instance property", 0);
+        };
+        if !names::is_a(target, &held.declared_by) {
+            return refuse("Given object is not an instance of the class this property was declared in", 0);
+        }
+        let value = values.next().unwrap_or(Mixed::Null);
+        if let Some(value) = names::write_field(object, &held.name, value, &held.declared_by) {
+            drop(names::set_field(object, &held.name, value));
+        }
+
+        Words::default()
+    })
+}
+
+/// Whether the object holds a value for the property, which a typed property holds only after its first write.
+unsafe extern "C" fn is_initialized(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |held, values| {
+        let Some(Mixed::Object(object)) = values.first() else {
+            return refuse("No object provided for isInitialized() on instance property", 0);
+        };
+
+        Words::new(Mixed::Bool(names::initialized(object, &held.name)))
     })
 }
 

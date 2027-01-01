@@ -1,0 +1,57 @@
+namespace App;
+
+internal class Warehouse
+{
+    private Map<string, Map<string, int>> shelves = [:];
+
+    internal void put(string shelf, string item, int amount)
+    {
+        let items = this.shelves.getOrPut(shelf, () => [:]);
+        items[item] = (items[item] ?? 0) + amount;
+        this.shelves[shelf] = items;
+    }
+
+    internal int takeFrom(string shelf, string item, int amount)
+    {
+        let items = this.shelves.get(shelf);
+        if (items == null) {
+            return 0;
+        }
+        const held = items[item] ?? 0;
+        const taken = held < amount ? held : amount;
+        if (taken == held) {
+            items.remove(item);
+        } else {
+            items[item] = held - taken;
+        }
+        this.shelves[shelf] = items;
+
+        return taken;
+    }
+
+    internal void take(string item, int amount)
+    {
+        const held = this.shelves.sumOf((Map<string, int> items) => items[item] ?? 0);
+        if (held < amount) {
+            throw new ShortageException(item, amount - held);
+        }
+        let left = amount;
+        for (const shelf of this.shelves.keys()) {
+            if (left == 0) {
+                break;
+            }
+            left -= this.takeFrom(shelf, item, left);
+        }
+    }
+
+    internal List<string> report()
+    {
+        List<string> lines = [];
+        for (const [shelf, items] of this.shelves) {
+            const held = items.sumOf((int amount) => amount);
+            lines.add(`${shelf.padEnd(6)} ${items.count()} items, ${`${held}`.padStart(7)} pieces`);
+        }
+
+        return lines.sortedBy((string line) => line);
+    }
+}
