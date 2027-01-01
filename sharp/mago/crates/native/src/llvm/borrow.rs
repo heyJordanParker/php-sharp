@@ -1,7 +1,7 @@
 //! What a function only reads, and so counts nowhere, as Swift counts no argument.
 //!
 //! A caller holds what it passes until the call returns, so no function counts a parameter or `this` it assigns nothing
-//! to. In a copy that `parallel()` runs, whose counts are atomic, what is read from such a value stays held too while
+//! to. In a copy that `parallel()` runs, whose counts are atomic, and in a page's code, what is read from such a value stays held too while
 //! nothing changes it: a field that neither the function nor anything it calls writes, and an element of a `List` held
 //! that way. No other code can write one, since the build refuses a run's write to what was made before it. A local
 //! that only ever holds such values counts nothing either. Every other value is counted, as is a lent one once it
@@ -27,7 +27,7 @@ pub(super) struct Lender<'program> {
     /// Whether each local only ever holds what another holder keeps.
     locals: Vec<bool>,
     written: &'program Written,
-    /// Whether the function is the copy that `parallel()` runs.
+    /// Whether the function is the copy that `parallel()` runs, or a page's, whose counts would be most of what it does.
     shared: bool,
     constructs: bool,
 }
@@ -36,7 +36,7 @@ impl<'program> Lender<'program> {
     pub(super) fn new(function: &Function, constructs: bool, shared: bool, written: &'program Written) -> Self {
         // A paused body outlives the call that gave its values, so it holds each of them.
         let lends = !function.asynchronous && function.yields.is_none();
-        // Only a copy lends what a local took from elsewhere.
+        // Only such a function lends what a local took from elsewhere.
         let locals = (0..function.locals.len()).map(|local| lends && (shared || local < function.parameters)).collect();
         let mut lender = Self { locals, written, shared, constructs };
         if !lends {
@@ -106,6 +106,31 @@ impl<'program> Lender<'program> {
     }
 }
 
+/// How the names of the runtime's functions start that run none of the program's code and change no field.
+const PLAIN: [&str; 17] = [
+    "sharp_page_attribute",
+    "sharp_page_flag",
+    "sharp_page_float",
+    "sharp_page_int",
+    "sharp_page_listen",
+    "sharp_page_row_",
+    "sharp_page_text",
+    "sharp_float_to_text",
+    "sharp_htmlspecialchars",
+    "sharp_implode",
+    "sharp_list_has_",
+    "sharp_list_slice_",
+    "sharp_mb_",
+    "sharp_number_",
+    "sharp_str",
+    "sharp_text_",
+    "sharp_trim",
+];
+
+pub(super) fn runs_none(symbol: &str) -> bool {
+    PLAIN.iter().any(|name| symbol.starts_with(name))
+}
+
 /// The local a change of the place changes, or none for a place in a field.
 fn local_of(place: &Place) -> Option<Local> {
     match place {
@@ -167,6 +192,7 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
                     called.extend((*slot < width).then_some(functions + slot));
                     None
                 }
+                Node::Expression(Expression::Runtime(symbol, ..)) if runs_none(symbol) => None,
                 // The runtime runs the program's code by name, and a paused body runs beside this one.
                 Node::Expression(
                     Expression::Named(..)
@@ -185,6 +211,10 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>) -> Vec<
                 }
                 Node::Expression(Expression::SetField(object, class, index, _)) if !own(object) => {
                     writes.insert((class.0, *index));
+                    None
+                }
+                // Nothing has lent a field of an object that is made here.
+                Node::Expression(Expression::Initialize(object, ..)) if matches!(**object, Expression::Allocate(_)) => {
                     None
                 }
                 Node::Expression(Expression::Initialize(_, class, values)) => {

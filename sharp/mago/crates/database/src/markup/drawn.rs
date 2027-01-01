@@ -324,10 +324,71 @@ impl Emitter<'_> {
         if page && side == Side::Browser {
             self.started(class_name, &parameters);
         }
+        if let Some((start, end)) = code {
+            self.derived_members(start, end);
+        }
         self.scaffold(0, "\n    public void sharpDraw(int sharpB0)\n    {\n");
+        for name in self.derived.clone() {
+            self.scaffold(0, &format!("        this.sharpKept{} = null;\n", capital(&name)));
+        }
         self.block(nodes, b"", 0);
         self.scaffold(0, "    }\n}\n");
         self.import_tags(imported);
+    }
+
+    /// Writes what keeps the value of each property that works it out and that the markup reads more than once, as
+    /// Svelte's `$derived` does: nothing changes while a view is drawn, so the value is the same at each place.
+    fn derived_members(&mut self, start: usize, end: usize) {
+        let mut at = start;
+        while at < end {
+            at += self.source[at..end].iter().take_while(|byte| byte.is_ascii_whitespace()).count();
+            let member = (at, super::member_end(self.source, at, end));
+            at = member.1.max(at + 1);
+            let Some((kind, name)) = derived(self.source, member) else { continue };
+            let wanted = [b"this.", name].concat();
+            let places = self.source.windows(wanted.len()).enumerate().filter(|(place, word)| {
+                *word == wanted
+                    && !(start..end).contains(place)
+                    && !self.source.get(place + wanted.len()).is_some_and(|&byte| super::is_name_part(byte))
+            });
+            // What stands in the rows of a list is read for each of them.
+            let times: usize =
+                places.map(|(place, _)| if contains(&self.source[..place], b"@for") { 2 } else { 1 }).sum();
+            if times < 2 {
+                continue;
+            }
+            let (kind, name) = (String::from_utf8_lossy(kind).into_owned(), name.to_vec());
+            let (called, own) = (String::from_utf8_lossy(&name).into_owned(), capital(&name));
+            self.scaffold(
+                member.0,
+                &format!(
+                    "    private {kind}? sharpKept{own} = null;\n    private {kind} sharpOnce{own}() => this.sharpKept{own} ??= this.{called};\n"
+                ),
+            );
+            self.derived.push(name);
+        }
+    }
+
+    /// Copies an expression the drawing reads as it goes.
+    fn value(&mut self, start: usize, end: usize) {
+        let mut from = start;
+        // A function runs after the drawing, when what it reads may be another.
+        if !self.derived.is_empty() && !contains(&self.source[start..end], b"=>") {
+            for at in start..end {
+                let Some(rest) = self.source[at..end].strip_prefix(b"this.") else { continue };
+                let length = rest.iter().take_while(|&&byte| super::is_name_part(byte)).count();
+                if at > start && super::is_name_part(self.source[at - 1])
+                    || !self.derived.iter().any(|name| *name == rest[..length])
+                {
+                    continue;
+                }
+                let name = capital(&rest[..length]);
+                self.copy(from, at + 5);
+                from = at + 5 + length;
+                self.scaffold(at + 5, &format!("sharpOnce{name}()"));
+            }
+        }
+        self.copy(from, end);
     }
 
     /// Each import that only tags use, whose classes are [`Self::import_tags`]'s.
@@ -671,7 +732,7 @@ impl Emitter<'_> {
         match step {
             Step::Text { value: (start, end), cell, node } => {
                 self.scaffold(start, &format!("        Drawing.text(sharpB{number}, {cell}, {node}, "));
-                self.copy(start, end);
+                self.value(start, end);
                 self.scaffold(end, ");\n");
             }
             Step::Joined { children, cell, node } => {
@@ -685,7 +746,7 @@ impl Emitter<'_> {
                         }
                         Node::Expression((start, end)) => {
                             self.scaffold(*start, "${");
-                            self.copy(*start, *end);
+                            self.value(*start, *end);
                             self.scaffold(*end, "}");
                         }
                         _ => self.error(at, "This element holds text alone: print a value in it with `@`.".into()),
@@ -712,7 +773,7 @@ impl Emitter<'_> {
                     start,
                     &format!("        Drawing.{call}(sharpB{number}, {cell}, {node}, \"{name}\", {}", text.1),
                 );
-                self.copy(start, end);
+                self.value(start, end);
                 self.scaffold(end, &format!("{after});\n"));
             }
             Step::Listen { event, value: (start, end), cell, node } => {
@@ -751,7 +812,7 @@ impl Emitter<'_> {
                 let (call, name, event) =
                     if checked { ("flag", "checked", "change") } else { ("attribute", "value", "input") };
                 self.scaffold(start, &format!("        Drawing.{call}(sharpB{number}, {cell}, {node}, \"{name}\", "));
-                self.copy(start, end);
+                self.value(start, end);
                 self.scaffold(
                     end,
                     &format!(");\n        Drawing.listen(sharpB{number}, {}, {node}, \"{event}\", () => {{ ", cell + 1),
@@ -764,7 +825,7 @@ impl Emitter<'_> {
                 let parent = if boxed { TAG } else { b"div" };
                 for (index, ((start, end), body)) in branches.iter().enumerate() {
                     self.scaffold(at, if index == 0 { "        if (" } else { " else if (" });
-                    self.copy(*start, *end);
+                    self.value(*start, *end);
                     self.scaffold(*end, ") {\n");
                     self.inner(at, body, parent, (number, cell, node), index);
                     self.scaffold(at, "        }");
@@ -784,7 +845,7 @@ impl Emitter<'_> {
             Step::Match { boxed, at, subject, arms, cell, node } => {
                 let parent = if boxed { TAG } else { b"div" };
                 self.scaffold(at, "        match (");
-                self.copy(subject.0, subject.1);
+                self.value(subject.0, subject.1);
                 self.scaffold(subject.1, ") {\n");
                 for (index, ((start, end), body)) in arms.iter().enumerate() {
                     self.scaffold(*start, "            ");
@@ -854,7 +915,7 @@ impl Emitter<'_> {
             at,
             &format!("        const sharpR{inner} = Drawing.rows(sharpB{outer}, {cell}, {node});\n        for ("),
         );
-        self.copy(header.0, header.1);
+        self.value(header.0, header.1);
         self.scaffold(header.1, &format!(") {{\n        const sharpB{inner} = Drawing.row(sharpR{inner}, "));
         self.copy(start, end);
         self.scaffold(end, ");\n");
@@ -884,7 +945,7 @@ impl Emitter<'_> {
                     let text = escape(&self.source[start..end]);
                     self.scaffold(start, &format!("\"{text}\""));
                 }
-                Value::Expression((start, end)) => self.copy(start, end),
+                Value::Expression((start, end)) => self.value(start, end),
             }
             self.scaffold(attribute.name.1, ";\n");
             given.push((attribute.name.0, written.trim_start_matches('@').to_owned(), value));
@@ -991,7 +1052,7 @@ impl Emitter<'_> {
                         self.scaffold(start, &format!("\"{text}\""));
                     }
                     Value::Expression((start, end)) => {
-                        self.copy(start, end);
+                        self.value(start, end);
                         if kind == Given::Bound {
                             self.scaffold(end, ", given => { ");
                             self.copy(start, end);
@@ -1127,6 +1188,37 @@ fn named(source: &[u8], start: usize, end: usize) -> (Range, usize) {
     }
 
     ((first, last), accessors)
+}
+
+/// The type and the name of the property the member is, where it is the view's own and works its value out.
+fn derived(source: &[u8], (start, end): Range) -> Option<(&[u8], &[u8])> {
+    let head = source[start..end].iter().position(|byte| matches!(byte, b'{' | b'=' | b'(' | b';' | b'['))? + start;
+    let body = source[head..end].trim_ascii();
+    let getter = body.strip_prefix(b"{").map(<[u8]>::trim_ascii_start).and_then(|body| body.strip_prefix(b"get"));
+    let works = body.starts_with(b"=>")
+        || getter.is_some_and(|getter| {
+            getter.trim_ascii_start().starts_with(b"{") || getter.trim_ascii_start().starts_with(b"=>")
+        });
+    let (name, _) = named(source, start, head);
+    let kind = source[type_start(source, start, head)..name.0].trim_ascii();
+
+    // A value that may be null says nothing of whether it was worked out.
+    (works && !kind.is_empty() && !kind.ends_with(b"?") && !kind.starts_with(b"static"))
+        .then(|| (kind, &source[name.0..name.1]))
+}
+
+/// The name with a capital first letter, as it goes on after another word.
+fn capital(name: &[u8]) -> String {
+    let mut name = String::from_utf8_lossy(name).into_owned();
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+
+    name
+}
+
+fn contains(source: &[u8], word: &[u8]) -> bool {
+    source.windows(word.len()).any(|held| held == word)
 }
 
 /// Where the white space before `end` starts.

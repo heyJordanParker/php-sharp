@@ -546,7 +546,8 @@ fn emit<'context>(
         unwinds: Cell::new(None),
     };
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
-        let lender = Some(borrow::Lender::new(function, constructors.contains(&id), false, &written_fields[id]));
+        let lender =
+            Some(borrow::Lender::new(function, constructors.contains(&id), layouts::is_browser(), &written_fields[id]));
         let written = Writer { lender, ..writer(*value) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
         written.located(0);
@@ -4048,12 +4049,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
                 let lent = matches!(*symbol, "sharp_property" | "sharp_property_isset") && arguments.iter().all(steady);
+                let plain = layouts::is_browser() && borrow::runs_none(symbol);
                 let mark = self.kept.len();
                 let mut read = Vec::with_capacity(arguments.len());
                 let mut held = Vec::with_capacity(arguments.len());
                 for argument in arguments {
                     let value = match argument {
                         Expression::Local(local) if lent => self.load(local.0)?,
+                        argument if plain => {
+                            let (value, lent) = self.lend(argument)?;
+                            if !lent {
+                                self.keep(value);
+                                held.push(value);
+                            }
+                            value
+                        }
                         argument => {
                             let value = self.value(argument)?;
                             self.keep(value);

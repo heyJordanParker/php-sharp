@@ -88,6 +88,8 @@ struct Rows {
     places: HashMap<RowKey, u32>,
     found: bool,
     left: usize,
+    /// Whether a drawing of the rows started and didn't end.
+    open: bool,
 }
 
 struct Row {
@@ -587,9 +589,16 @@ pub extern "C" fn sharp_page_rows(at: i64, cell: i64, node: i64) -> i64 {
             places: HashMap::default(),
             found: false,
             left: 0,
+            open: false,
         }));
     }
     let Cell::Rows(rows) = held else { return 0 };
+    // What threw in the drawing before this one left some rows drawn and others not, so all are made again.
+    if std::mem::replace(&mut rows.open, true) {
+        for row in rows.before.drain(..).flatten().chain(rows.rows.drain(..)) {
+            row.block.close(true);
+        }
+    }
     let drawn = std::mem::take(&mut rows.rows);
     rows.rows.reserve(drawn.len());
     rows.left = drawn.len();
@@ -656,6 +665,7 @@ impl Rows {
 
     /// Takes the rows this drawing left out of the page, and puts the new and the moved ones in their places.
     fn end(&mut self) {
+        self.open = false;
         if self.left > 0 {
             let whole = self.left == self.before.len();
             if whole && let Some(Some(first)) = self.before.first() {

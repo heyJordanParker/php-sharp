@@ -781,6 +781,8 @@ struct Emitter<'source> {
     html_members: Vec<Vec<u8>>,
     /// The names of the view's parameters.
     members: Vec<Vec<u8>>,
+    /// The names of the view's own properties that work their value out, which a drawing does once.
+    derived: Vec<Vec<u8>>,
     /// What the view imports of JavaScript, each by its short name.
     scripts: Vec<String>,
     /// The members of the view's `@code`.
@@ -809,6 +811,7 @@ impl<'source> Emitter<'source> {
             builders: 0,
             html_members: Vec::new(),
             members: Vec::new(),
+            derived: Vec::new(),
             scripts: Vec::new(),
             code: (0, 0),
             tags: Vec::new(),
