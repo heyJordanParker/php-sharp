@@ -555,12 +555,6 @@ unsafe extern "C" {
     safe fn sharp_named_classes() -> *const c_void;
 }
 
-/// What wasm.rs gives in place of engine/parts.c.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn named_classes_here() -> *const c_void {
-    (&raw const EVERY_NAMED_CLASS).cast()
-}
-
 fn named_classes() -> Option<&'static NamedClasses> {
     // SAFETY: it gives the static above, or none.
     unsafe { sharp_named_classes().cast::<NamedClasses>().as_ref() }
@@ -590,7 +584,8 @@ fn declare_built_ins(names: &mut Names) {
 /// PHP's own interfaces, which a module's names hold from their start, and the classes only as
 /// [`crate::wasm::named`] says.
 #[cfg(target_arch = "wasm32")]
-pub(crate) static EVERY_BUILT_IN: BuiltIns = BuiltIns {
+#[unsafe(export_name = "sharp_every_built_in")]
+static EVERY_BUILT_IN: BuiltIns = BuiltIns {
     classes: declare_built_in_interfaces,
     date: |object| {
         declare_program();

@@ -110,6 +110,7 @@ fn main() {
     crypts();
     hashes();
     dates();
+    optional();
     if is_module() {
         rows();
         println!("cargo::rerun-if-changed=wasm/libc.c");
@@ -195,15 +196,20 @@ fn curl() {
     cc::Build::new().file("src/engine/curl_none.c").compile("sharp_curl_none");
 }
 
+/// The weak functions that give the parts of the runtime a program can do without, which its own take the place of.
+fn optional() {
+    for name in ["parts", "icu_none"] {
+        println!("cargo::rerun-if-changed=src/engine/{name}.c");
+        part().file(format!("src/engine/{name}.c")).compile(&format!("sharp_{name}"));
+    }
+}
+
 /// ICU, for the functions PHP answers from it. The runtime holds no more than a weak function that says there is none.
 /// The archive that takes its place is linked into a program that names one of them, and into the tests where the
 /// system has ICU, which `sharp_icu` says.
 fn icu() {
-    println!("cargo::rerun-if-changed=src/engine/parts.c");
-    cc::Build::new().file("src/engine/parts.c").compile("sharp_parts");
     println!("cargo::rerun-if-changed=intl/icu.c");
     println!("cargo::rustc-check-cfg=cfg(sharp_icu)");
-    cc::Build::new().file("src/engine/icu_none.c").compile("sharp_icu_none");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
         return;
     }

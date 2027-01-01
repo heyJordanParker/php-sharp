@@ -6,7 +6,10 @@
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LegacyPassManager.h"
+#include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Linker/Linker.h"
@@ -16,6 +19,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Transforms/IPO/Internalize.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
 #include <string>
 
@@ -196,10 +200,53 @@ void panicShortly(Module &module) {
   }
 }
 
+// Has each product of two `int`s that both fit in 32 bits be one multiplication, as it can't overflow. WebAssembly has no
+// wider product, so any other one calls a function that works it out in parts.
+void multiplyShortly(Module &module) {
+  SmallVector<IntrinsicInst *> products;
+  for (Function &function : module)
+    for (Instruction &instruction : instructions(function))
+      if (auto *product = dyn_cast<IntrinsicInst>(&instruction);
+          product && product->getIntrinsicID() == Intrinsic::smul_with_overflow &&
+          product->getArgOperand(0)->getType()->isIntegerTy(64))
+        products.push_back(product);
+  if (products.empty())
+    return;
+  LLVMContext &context = module.getContext();
+  Type *integer = Type::getInt64Ty(context);
+  Function *wide = Function::Create(FunctionType::get(products[0]->getType(), {integer, integer}, false),
+                                    GlobalValue::InternalLinkage, "sharp_wide_product", module);
+  for (Attribute::AttrKind kind : {Attribute::NoInline, Attribute::Cold, Attribute::NoUnwind, Attribute::OptimizeForSize})
+    wide->addFnAttr(kind);
+  wide->setMemoryEffects(MemoryEffects::none());
+  IRBuilder<> builder(BasicBlock::Create(context, "", wide));
+  builder.CreateRet(
+      builder.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, wide->getArg(0), wide->getArg(1)));
+  for (IntrinsicInst *product : products) {
+    builder.SetInsertPoint(product);
+    Value *one = product->getArgOperand(0), *other = product->getArgOperand(1), *half = builder.getInt64(1LL << 31);
+    Value *either = builder.CreateOr(builder.CreateAdd(one, half), builder.CreateAdd(other, half));
+    Instruction *fits, *past;
+    SplitBlockAndInsertIfThenElse(builder.CreateICmpULT(either, builder.getInt64(1LL << 32)), product, &fits, &past,
+                                  MDBuilder(context).createLikelyBranchWeights());
+    builder.SetInsertPoint(fits);
+    Value *whole = builder.CreateInsertValue(
+        ConstantStruct::getNullValue(product->getType()), builder.CreateNSWMul(one, other), 0);
+    builder.SetInsertPoint(past);
+    Value *parts = builder.CreateCall(wide, {one, other});
+    builder.SetInsertPoint(product);
+    PHINode *either_way = builder.CreatePHI(product->getType(), 2);
+    either_way->addIncoming(whole, fits->getParent());
+    either_way->addIncoming(parts, past->getParent());
+    product->replaceAllUsesWith(either_way);
+    product->eraseFromParent();
+  }
+}
+
 } // namespace
 
-// Writes the object of `program` with the runtime's bitcode at `runtime` to `object`. `names` is what declareNamed takes. It gives null, or a message
-// LLVMDisposeMessage frees.
+// Writes the object of `program` with the runtime's bitcode at `runtime` to `object`. `names` is what declareNamed takes.
+// It gives null, or a message LLVMDisposeMessage frees.
 extern "C" char *sharp_write_module(LLVMTargetMachineRef machine, LLVMModuleRef program, const char *runtime,
                                     const char *names, const char *object) {
   auto &target = *reinterpret_cast<TargetMachine *>(machine);
@@ -267,6 +314,12 @@ extern "C" char *sharp_write_module(LLVMTargetMachineRef machine, LLVMModuleRef 
   builder.registerLoopAnalyses(loops);
   builder.crossRegisterProxies(loops, functions, components, modules);
   builder.buildPerModuleDefaultPipeline(OptimizationLevel::O2).run(module, modules);
+  multiplyShortly(module);
+  // The products' new branches are in no analysis the first pipeline kept.
+  modules.clear();
+  functions.clear();
+  components.clear();
+  loops.clear();
   builder.buildLTODefaultPipeline(OptimizationLevel::O2, nullptr).run(module, modules);
 
   std::error_code failed;

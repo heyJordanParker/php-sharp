@@ -242,24 +242,6 @@ unsafe extern "C" fn sharp_handles_grow_list(_list: *mut c_void) {
     sharp_handles_grow();
 }
 
-/// The parts of the runtime a program can do without, as engine/parts.c gives them.
-macro_rules! parts {
-    ($($gives:ident $holds:expr;)*) => { $(
-        #[unsafe(no_mangle)]
-        extern "C" fn $gives() -> *const c_void {
-            $holds
-        }
-    )* };
-}
-
-parts! {
-    sharp_built_ins (&raw const crate::names::EVERY_BUILT_IN).cast();
-    sharp_named_classes crate::names::named_classes_here();
-    sharp_encodings std::ptr::null();
-    sharp_icu std::ptr::null();
-    sharp_secrets crate::secret::every_secret_here();
-}
-
 /// Says that an `int` can't cross between the program and its host, which throws it once the call returned.
 #[unsafe(no_mangle)]
 extern "C" fn sharp_module_refuse(place: i32) {
