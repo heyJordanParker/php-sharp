@@ -1,5 +1,6 @@
 //! `sharp watch` follows `dotnet watch`: it builds and starts the app as `sharp run` does, and on each change to what
-//! the build read, or under `public/`, it builds again, stops the app and starts it again.
+//! the build read, or under `public/`, it builds again, stops the app and starts it again. The open pages of an app that
+//! has pages in the browser then load again.
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -9,6 +10,12 @@ use clap::Parser;
 use mago_extension_api::ForegroundProcess;
 
 use crate::commands::changes::Changes;
+#[cfg(feature = "native")]
+use crate::commands::native;
+#[cfg(feature = "native")]
+use crate::commands::reload;
+#[cfg(feature = "native")]
+use crate::commands::reload::Reload;
 use crate::commands::run::App;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -46,11 +53,23 @@ impl WatchCommand {
             .collect();
         let mut changes = Changes::of(&configuration, |_| {}, build, &["public"])?;
         let mut running: Option<ForegroundProcess> = None;
+        #[cfg(feature = "native")]
+        let reload = match native::has_pages(&root).then(Reload::start).transpose() {
+            Ok(reload) => reload,
+            Err(error) => {
+                eprintln!("error: sharp can't tell the pages of a new build: {error}.");
+
+                return Ok(ExitCode::FAILURE);
+            }
+        };
         loop {
             if changes.build()? {
                 // Dropping the last app stops it, so the next one can listen where it did.
                 drop(running.take());
-                running = match ForegroundProcess::spawn(&mut app.command()) {
+                let mut command = app.command();
+                #[cfg(feature = "native")]
+                command.envs(reload.iter().map(|reload| (reload::VARIABLE, reload.address())));
+                running = match ForegroundProcess::spawn(&mut command) {
                     Ok(app) => Some(app),
                     Err(error) => {
                         eprintln!("error: sharp can't start the app: {error}.");
@@ -58,6 +77,8 @@ impl WatchCommand {
                         return Ok(ExitCode::FAILURE);
                     }
                 };
+                #[cfg(feature = "native")]
+                reload.iter().for_each(Reload::tell);
             } else {
                 eprintln!("error: the build failed. The app keeps running until the next save.");
             }

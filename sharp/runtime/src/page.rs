@@ -75,11 +75,21 @@ enum Mark {
 }
 
 /// What the build wrote for a page's head: the tags of the files each page loads. An app that runs with no build of
-/// its pages has none.
+/// its pages has none. Under `sharp watch` the page loads again once the next build of the app answers.
 fn files() -> &'static str {
     static FILES: OnceLock<String> = OnceLock::new();
 
-    FILES.get_or_init(|| std::fs::read_to_string("public/_app/.head").unwrap_or_default())
+    FILES.get_or_init(|| {
+        let mut tags = std::fs::read_to_string("public/_app/.head").unwrap_or_default();
+        if let Ok(watch) = std::env::var("SHARP_WATCH") {
+            tags.push_str(&format!(
+                "<script>new EventSource(\"{watch}\").onmessage=function again(){{fetch(location.href,{{method:\"HEAD\"}})\
+                 .then(()=>location.reload(),()=>setTimeout(again,50))}}</script>"
+            ));
+        }
+
+        tags
+    })
 }
 
 impl Block {

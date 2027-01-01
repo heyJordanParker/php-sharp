@@ -38,6 +38,8 @@ pub mod packages;
 pub mod project;
 pub mod project_shape;
 pub mod publish;
+#[cfg(feature = "native")]
+mod reload;
 pub mod remove;
 pub mod rename;
 pub mod restore;

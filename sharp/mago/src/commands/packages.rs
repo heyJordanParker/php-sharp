@@ -351,7 +351,8 @@ fn drawn_with(name: &str, manifest: &Value) -> Result<Vec<String>, String> {
             found.push(renderer);
         }
         for part in of(&integration, "dependencies") {
-            let plugs = read(&part)?.is_some_and(|part| of(&part, "peerDependencies").iter().any(|peer| peer == "vite"));
+            let plugs =
+                read(&part)?.is_some_and(|part| of(&part, "peerDependencies").iter().any(|peer| peer == "vite"));
             if plugs {
                 if !of(&draws, "dependencies").contains(&part) && part != name {
                     found.push(part);

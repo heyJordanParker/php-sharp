@@ -51,6 +51,16 @@ mod compared;
 
 const SETTLE: Duration = Duration::from_millis(30);
 
+/// The folder a build writes what the pages load into.
+const PACKED: &str = "public/_app";
+
+/// What the names of the files end in that a page takes from JavaScript, and that of its style sheet.
+const PAGE_FILES: [&str; 8] = ["css", "js", "jsx", "mjs", "svelte", "ts", "tsx", "vue"];
+
+fn is_page_file(path: &Path) -> bool {
+    path.extension().and_then(|ending| ending.to_str()).is_some_and(|ending| PAGE_FILES.contains(&ending))
+}
+
 const SETTINGS: [&str; 2] = ["composer.json", "sharp.toml"];
 
 fn watch(
@@ -390,6 +400,8 @@ impl Changes {
             _ => false,
         };
         let compiled = self.root.join(unit::COMPILED_FOLDER);
+        let packed = self.root.join(PACKED);
+        let components = self.root.join("app");
         let folders = CanonicalFolders::default();
 
         event
@@ -397,9 +409,11 @@ impl Changes {
             .iter()
             .find(|path| {
                 !path.starts_with(&compiled)
+                    && !path.starts_with(&packed)
                     && !self.copies.iter().any(|copy| path.starts_with(copy))
                     && (self.read.contains(*path)
                         || self.also.iter().any(|folder| path.starts_with(folder))
+                        || (path.starts_with(&components) && is_page_file(path))
                         || self.neighbors.iter().any(|neighbor| {
                             path.strip_prefix(neighbor).is_ok_and(|inside| {
                                 !["vendor", ".sharp", "tests", ".git"].iter().any(|out| inside.starts_with(out))
