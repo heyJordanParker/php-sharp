@@ -1528,7 +1528,16 @@ async fn read_more(transport: &Transport, buffer: &mut Vec<u8>) -> std::io::Resu
             }
             None => {
                 buffer.reserve(16 * 1024);
-                stream.try_read_buf(buffer)
+                let room = buffer.capacity() - buffer.len();
+                let read = stream.try_read_buf(buffer);
+                // A read that leaves room took all there was. Saying so waits for the next bytes with no read that
+                // finds none, as Tokio's own reads do: more that came since wakes the connection.
+                if matches!(read, Ok(length) if length > 0 && length < room) {
+                    let _ = stream
+                        .try_io(tokio::io::Interest::READABLE, || Err::<(), _>(std::io::ErrorKind::WouldBlock.into()));
+                }
+
+                read
             }
         };
         match read {
