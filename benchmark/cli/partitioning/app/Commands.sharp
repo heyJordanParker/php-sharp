@@ -1,0 +1,30 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const sorter = new Sorter();
+        let x = 59;
+        let sum = 0;
+        for (let turn = 0; turn < 20; turn++) {
+            List<int> values = [];
+            for (let i = 0; i < 1500; i++) {
+                x = x * 48271 % 2147483647;
+                values.add(x % 10000);
+            }
+            const sorted = sorter.sorted(values);
+            sum = (sum * 31 + sorted[10] + sorted[700] * 3 + sorted[1499]) % 1000003;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,23 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const counter = new Counter();
+        let sum = 0;
+        for (let turn = 0; turn < 8; turn++) {
+            sum = (sum * 31 + new Counter().ways(40 + turn, 30)) % 1000003;
+        }
+        this.console.writeLine(`${sum} ${counter.ways(12, 12)}`);
+
+        return ExitCode.success;
+    }
+}

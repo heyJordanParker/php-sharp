@@ -1,0 +1,46 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Map<int, int> factors(int number)
+    {
+        Map<int, int> found = [:];
+        let left = number;
+        let by = 2;
+        while (by * by <= left) {
+            while (left % by == 0) {
+                found[by] = (found[by] ?? 0) + 1;
+                left = left / by;
+            }
+            by++;
+        }
+        if (left > 1) {
+            found[left] = (found[left] ?? 0) + 1;
+        }
+
+        return found;
+    }
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        for (let number = 2; number < 12000; number++) {
+            let divisors = 1;
+            for (const [prime, times] of Commands.factors(number)) {
+                divisors *= times + 1;
+                sum = (sum + prime) % 1000003;
+            }
+            sum = (sum * 3 + divisors) % 1000003;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

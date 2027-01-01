@@ -1,0 +1,43 @@
+namespace App;
+
+internal class Sorter
+{
+    private List<int> values = [];
+
+    internal Sorter() {}
+
+    internal List<int> sorted(List<int> values)
+    {
+        this.values = values;
+        this.sort(0, values.count() - 1);
+
+        return this.values;
+    }
+
+    private void sort(int low, int high)
+    {
+        if (low >= high) {
+            return;
+        }
+        const pivot = this.values[(low + high) / 2];
+        let left = low;
+        let right = high;
+        while (left <= right) {
+            while (this.values[left] < pivot) {
+                left++;
+            }
+            while (this.values[right] > pivot) {
+                right--;
+            }
+            if (left <= right) {
+                const held = this.values[left];
+                this.values[left] = this.values[right];
+                this.values[right] = held;
+                left++;
+                right--;
+            }
+        }
+        this.sort(low, right);
+        this.sort(left, high);
+    }
+}

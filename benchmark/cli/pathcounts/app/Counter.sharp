@@ -1,0 +1,24 @@
+namespace App;
+
+internal class Counter
+{
+    private Map<string, int> known = [:];
+
+    internal Counter() {}
+
+    internal int ways(int row, int column)
+    {
+        if (row == 0 || column == 0) {
+            return 1;
+        }
+        const key = `${row},${column}`;
+        const known = this.known[key] ?? null;
+        if (known != null) {
+            return known;
+        }
+        const found = (this.ways(row - 1, column) + this.ways(row, column - 1)) % 1000003;
+        this.known[key] = found;
+
+        return found;
+    }
+}

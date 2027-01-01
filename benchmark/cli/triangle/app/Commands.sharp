@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        for (let turn = 1; turn <= 40; turn++) {
+            List<List<int>> rows = [[1]];
+            for (let row = 1; row < 60; row++) {
+                const above = rows[row - 1];
+                List<int> line = [1];
+                for (let i = 1; i < row; i++) {
+                    line.add((above[i - 1] + above[i]) % (1000 + turn));
+                }
+                line.add(1);
+                rows.add(line);
+            }
+            sum = (sum * 31 + rows.sumOf((row) => row.sumOf((value) => value)) + rows[59][30]) % 1000003;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

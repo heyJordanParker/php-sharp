@@ -1,0 +1,52 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const letters = "abcd".characters();
+        Set<string> words = [];
+        for (const a of letters) {
+            for (const b of letters) {
+                for (const c of letters) {
+                    for (const d of letters) {
+                        if (a != d || b == c) {
+                            words.add(a + b + c + d);
+                        }
+                    }
+                }
+            }
+        }
+        let sum = 0;
+        for (const start of words.toList().slice(0, 12)) {
+            Map<string, int> steps = [start: 0];
+            List<string> queue = [start];
+            let at = 0;
+            while (at < queue.count()) {
+                const word = queue[at];
+                at++;
+                const taken = (steps[word] ?? 0) + 1;
+                for (let i = 0; i < 4; i++) {
+                    for (const letter of letters) {
+                        const next = word.substring(0, i) + letter + word.substring(i + 1);
+                        if (words.contains(next) && !steps.has(next)) {
+                            steps[next] = taken;
+                            queue.add(next);
+                        }
+                    }
+                }
+            }
+            sum = (sum * 31 + steps.count() * 10 + (steps[queue[queue.count() - 1]] ?? 0)) % 1000003;
+        }
+        this.console.writeLine(`${sum} ${words.count()}`);
+
+        return ExitCode.success;
+    }
+}

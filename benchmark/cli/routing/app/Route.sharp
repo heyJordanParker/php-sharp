@@ -1,0 +1,30 @@
+namespace App;
+
+internal class Route
+{
+    private List<string> parts;
+
+    internal Route(
+        internal string name { get; },
+        string path,
+    ) {
+        this.parts = path.split("/");
+    }
+
+    internal List<string>? matched(List<string> parts)
+    {
+        if (parts.count() != this.parts.count()) {
+            return null;
+        }
+        List<string> held = [];
+        for (let i = 0; i < parts.count(); i++) {
+            if (this.parts[i].startsWith("{")) {
+                held.add(parts[i]);
+            } else if (this.parts[i] != parts[i]) {
+                return null;
+            }
+        }
+
+        return held;
+    }
+}

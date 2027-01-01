@@ -1,0 +1,18 @@
+namespace App;
+
+internal class Field
+{
+    internal Field(
+        private List<List<int>> cells { get; set; },
+    ) {}
+
+    internal int flood(int row, int column)
+    {
+        if (row < 0 || column < 0 || row >= this.cells.count() || column >= this.cells[0].count() || this.cells[row][column] != 1) {
+            return 0;
+        }
+        this.cells[row][column] = 2;
+
+        return 1 + this.flood(row - 1, column) + this.flood(row + 1, column) + this.flood(row, column - 1) + this.flood(row, column + 1);
+    }
+}

@@ -1,0 +1,46 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string? handled(List<Route> routes, string path)
+    {
+        const parts = path.split("/");
+        for (const route of routes) {
+            const held = route.matched(parts);
+            if (held != null) {
+                return `${route.name}:${held.join("-")}`;
+            }
+        }
+
+        return null;
+    }
+
+    public ExitCode main()
+    {
+        const routes = [
+            new Route("home", "/"), new Route("users", "/users"), new Route("user", "/users/{id}"),
+            new Route("post", "/users/{id}/posts/{post}"), new Route("files", "/files/{name}"),
+            new Route("about", "/about/team"),
+        ];
+        let x = 73;
+        let sum = 0;
+        for (let i = 0; i < 15000; i++) {
+            x = x * 48271 % 2147483647;
+            const path = x % 5 == 0 ? "/about/team"
+                : x % 5 == 1 ? `/users/${x % 1000}`
+                : x % 5 == 2 ? `/users/${x % 1000}/posts/${x % 77}`
+                : x % 5 == 3 ? `/files/report-${x % 9}.txt` : "/missing/page";
+            sum = (sum * 31 + (Commands.handled(routes, path) ?? "none").length()) % 1000003;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

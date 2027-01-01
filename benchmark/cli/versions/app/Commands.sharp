@@ -1,0 +1,45 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<int> parts(string version) =>
+        version.split(".").map((part) => Int.parse(part).unwrap());
+
+    private static int order(List<int> one, List<int> other)
+    {
+        for (let i = 0; i < one.count() && i < other.count(); i++) {
+            if (one[i] != other[i]) {
+                return one[i] - other[i];
+            }
+        }
+
+        return one.count() - other.count();
+    }
+
+    public ExitCode main()
+    {
+        List<string> versions = [];
+        let x = 43;
+        for (let i = 0; i < 1500; i++) {
+            x = x * 48271 % 2147483647;
+            versions.add(x % 4 == 0 ? `${x % 7}.${x / 7 % 12}` : `${x % 7}.${x / 7 % 12}.${x / 84 % 30}`);
+        }
+        let sum = 0;
+        for (let turn = 0; turn < 4; turn++) {
+            const sorted = versions.sortedWith((a, b) => Commands.order(Commands.parts(a), Commands.parts(b)));
+            sum = sum * 31 % 1000003 + sorted[700].length() + sorted[turn].length();
+            if (turn == 3) {
+                this.console.writeLine(`${sum} ${sorted[0]} ${sorted[1499]}`);
+            }
+        }
+
+        return ExitCode.success;
+    }
+}
