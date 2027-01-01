@@ -412,11 +412,6 @@ fn a_library_runs_the_programs_migrations_add_and_database_update_write() {
         "namespace App.Data;\n\nimport Sharp.Data.Key;\nimport Sharp.Data.Table;\n\n[Table(\"words\")]\npublic class Word\n{\n    [Key]\n    public late int id { get; private set; }\n\n    public string text { get; set; } = \"\";\n}\n",
     )
     .unwrap();
-    std::fs::write(
-        root.join("app/Data/AppData.sharp"),
-        "namespace App.Data;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.DbContext;\nimport Sharp.Data.DbSet;\n\npublic class AppData : DbContext\n{\n    public AppData(Database database) : super(database) {}\n\n    public DbSet<Word> words => this.set<Word>();\n}\n",
-    )
-    .unwrap();
     let module = |imports: &str, bindings: &str| {
         std::fs::write(
             root.join("app/Module.sharp"),

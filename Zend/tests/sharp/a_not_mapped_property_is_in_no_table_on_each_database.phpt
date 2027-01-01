@@ -1,5 +1,5 @@
 --TEST--
-A [NotMapped] property is in no column and in no statement: the app sets it on a row, saves, and reads the row back without it, on each database
+A [NotMapped] property is in no column and in no statement: the app sets it on a row, writes the row, and reads the row back without it, on each database
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -21,12 +21,12 @@ $files = query_files(<<<'SHARP'
 
         public async void run()
         {
-            const data = new AppData(this.database);
-            const post = await data.posts.include(row => row.author).first();
+            const post = await this.database.from<Post>().include(row => row.author).first();
             this.console.writeLine(post.note ?? "no note");
             post.note = "held in memory";
             post.scores = [3, 4];
-            const written = await data.saveChanges();
+            post.title = "second";
+            const written = await this.database.updateRow(post).execute();
             this.console.writeLine(`${written} written, ${post.note ?? "lost"}`);
         }
     }
@@ -64,4 +64,4 @@ remove_project($root);
 ?>
 --EXPECT--
 no note
-0 written, held in memory
+1 written, held in memory

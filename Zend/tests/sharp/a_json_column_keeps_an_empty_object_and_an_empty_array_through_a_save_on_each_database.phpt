@@ -49,20 +49,6 @@ $root = container_project('empty-json', [
             public late int id { get; private set; }
         }
         SHARP,
-    'app/Data/Shop.sharp' => <<<'SHARP'
-        namespace App.Data;
-
-        import Sharp.Data.Database;
-        import Sharp.Data.DbContext;
-        import Sharp.Data.DbSet;
-
-        public class Shop : DbContext
-        {
-            public Shop(Database database) : super(database) {}
-
-            public DbSet<Doc> docs => this.set<Doc>();
-        }
-        SHARP,
     'app/Data/Queries.sharp' => <<<'SHARP'
         namespace App.Data;
 
@@ -75,12 +61,13 @@ $root = container_project('empty-json', [
 
             public async void run()
             {
-                const data = new Shop(this.database);
-                for (const doc of await data.docs.toList()) {
-                    data.docs.add(new Doc("copy of " + doc.name, doc.value, doc.bag));
+                int written = 0;
+                for (const doc of await this.database.from<Doc>().toList()) {
+                    written += await this.database.insert(new Doc("copy of " + doc.name, doc.value, doc.bag)).execute();
                     doc.name = "kept " + doc.name;
+                    written += await this.database.updateRow(doc).execute();
                 }
-                this.console.writeLine(`${await data.saveChanges()} saved`);
+                this.console.writeLine(`${written} saved`);
             }
         }
         SHARP,

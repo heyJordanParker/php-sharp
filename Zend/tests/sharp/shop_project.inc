@@ -88,7 +88,7 @@ function shop_files(string $queries): array
                 public required late Customer customer { get; set; }
 
                 [InverseProperty(nameof(OrderLine.order))]
-                public late List<OrderLine> lines { get; private set; }
+                public late List<OrderLine> lines { get; }
             }
             SHARP,
         'app/Data/OrderLine.sharp' => <<<'SHARP'
@@ -188,30 +188,37 @@ function shop_files(string $queries): array
                 public late int id { get; private set; }
             }
             SHARP,
-        'app/Data/ShopData.sharp' => <<<'SHARP'
+        'app/Data/ShopModel.sharp' => <<<'SHARP'
             namespace App.Data;
 
-            import Sharp.Data.Database;
-            import Sharp.Data.DbContext;
-            import Sharp.Data.DbSet;
-            import Sharp.Data.Interceptor;
+            import Sharp.Data.DbModel;
             import Sharp.Data.ModelBuilder;
 
-            public class ShopData : DbContext
+            public class ShopModel : DbModel
             {
-                public ShopData(Database database, public Tenant tenant { get; }, List<Interceptor> interceptors = [])
-                    : super(database, interceptors) {}
+                public ShopModel(public Tenant tenant { get; }) {}
 
-                public DbSet<Customer> customers => this.set<Customer>();
-                public DbSet<Order> orders => this.set<Order>();
-                public DbSet<OrderLine> lines => this.set<OrderLine>();
-                public DbSet<Product> products => this.set<Product>();
-                public DbSet<Account> accounts => this.set<Account>();
-
-                protected override void onModelCreating(ModelBuilder model)
+                public virtual void onModelCreating(ModelBuilder model)
                 {
                     model.entity<Order>().hasQueryFilter(ShopFilter.Tenant, order => order.tenantId == this.tenant.id);
                 }
+            }
+            SHARP,
+        'app/Data/Rows.sharp' => <<<'SHARP'
+            namespace App.Data;
+
+            import Sharp.Data.Database;
+
+            // Stores the rows a test starts with, each returned as the database holds it.
+            public class Rows
+            {
+                public Rows(private Database database) {}
+
+                public async Customer customer(Customer row) => await this.database.insert(row).returningOne();
+                public async Order order(Order row) => await this.database.insert(row).returningOne();
+                public async OrderLine line(OrderLine row) => await this.database.insert(row).returningOne();
+                public async Product product(Product row) => await this.database.insert(row).returningOne();
+                public async Account account(Account row) => await this.database.insert(row).returningOne();
             }
             SHARP,
         'app/Data/Queries.sharp' => $queries,
