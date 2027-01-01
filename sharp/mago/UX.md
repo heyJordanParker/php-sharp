@@ -35,6 +35,18 @@ Goes to: each project's own .sharp/.
 Sees: `sharp add package psr/log` prints "Added psr/log ^3.0 to sharp.toml." and "Installed 1 package.", and exits 0. A package no registry has prints `packagist.org has no package "nope/nope".`, and exits 1. A project with packages in composer.json prints Composer's progress.
 Goes to: the project with the package in sharp.toml and sharp.lock.
 
+## Add a package from npm
+Sees: `sharp add npm:react-day-picker` prints "Added npm:react-day-picker ^9.11 to sharp.toml." and "Installed 12 packages.", and exits 0. A package written in another framework adds that framework too.
+Goes to: the project, whose pages can import `ReactDayPicker`.
+
+## Add a component of shadcn's
+Sees: `sharp add shadcn:dialog` prints each file it wrote, as "Wrote app/Components/Ui/dialog.tsx.", and what it installed, and exits 0. A file that is there stays as it is, as "Kept app/Components/Ui/button.tsx." says.
+Goes to: the project, whose pages can import `App.Components.Ui.Dialog`.
+
+## Make a mistake with a package from npm
+Sees: `sharp build` prints "`recharts` has no `BarChrt`. Did you mean `BarChart`?", with the file, the line and a mark under the name, and exits 1. Code the server runs that calls a package gets "`Titles.shown` runs on the server, and `LodashEs.startCase` runs in the browser alone.".
+Goes to: stays.
+
 ## Remove a package
 Sees: `sharp remove package psr/log` prints "Removed psr/log from sharp.toml." and "Installed 0 packages.", and exits 0.
 Goes to: the project without the package.
@@ -104,12 +116,16 @@ Goes to: stays.
 Sees: `sharp run` prints the build's INFO lines, then the program's output. A web project prints "Now listening on: http://127.0.0.1:8391" for `--urls http://127.0.0.1:8391`. With `--no-build` it prints no build lines.
 Goes to: the program, until it ends.
 
+## Run a web app with pages that run in the browser
+Sees: `sharp run` prints "Built bin/linux-64/shop, 35.1 MB." and "Now listening on: http://127.0.0.1:8080". A visitor sees the page's HTML at once, and its buttons answer once its program has loaded.
+Goes to: the program, until it ends.
+
 ## Run a lone file
 Sees: `sharp run Hello.sharp` prints the build's INFO lines, then the program's output, and exits 0.
 Goes to: the program, until it ends.
 
 ## Watch a project
-Sees: `sharp watch` prints the build's INFO lines, then the program's output. A save prints "app/Till.sharp changed.", the build's lines, and the program starts again. A failed save prints the errors, then "error: the build failed. The app keeps running until the next save.".
+Sees: `sharp watch` prints the build's INFO lines, then the program's output. A save prints "app/Till.sharp changed.", the build's lines, and the program starts again. A page open in a browser loads again by itself. A failed save prints the errors, then "error: the build failed. The app keeps running until the next save.".
 Goes to: stays, until the developer stops it.
 
 ## Build on each save

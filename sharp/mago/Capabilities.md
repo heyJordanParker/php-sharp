@@ -30,9 +30,10 @@
 - A PHP# developer can remove and update a package.
 - A PHP# developer can list the packages, the outdated ones and the vulnerable ones.
 - A PHP# developer can see why a package is installed.
-- A PHP# developer can use a JavaScript or TypeScript package from npm in a page. (not built)
-- A PHP# developer can show a React, Svelte or Vue component from npm in a page. (not built)
-- A PHP# developer can show a component of their own React, Svelte or Vue folder in a page. (not built)
+- A PHP# developer can use a JavaScript or TypeScript package from npm in a page.
+- A PHP# developer can show a React, Svelte or Vue component from npm in a page.
+- A PHP# developer can show a React, Svelte or Vue component of their own in a page.
+- A PHP# developer can take a component of shadcn's into the app, as its own file.
 - A PHP# developer can keep a registry's login outside the project.
 - A PHP# developer can keep several projects in one repository under one sharp.lock.
 - A PHP# developer can build, test, format and restore all of them at once.
@@ -52,6 +53,8 @@
 - A PHP# developer can see the smallest value tried that breaks a law. (not built)
 - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
 - A PHP# developer can compile a project.
+- A PHP# developer can have a page run in the browser, compiled to WebAssembly beside its server.
+- A PHP# developer can have a use of an npm package checked against the package's types.
 - A PHP# developer can have a project checked and compiled again after each save.
 - A PHP# developer can format a project.
 - A PHP# developer can apply a project's fixes.
@@ -77,6 +80,8 @@
 - A PHP# developer can run all of a project's tests.
 - A PHP# developer can see each failed test with its place, both values and what it printed.
 - A PHP# developer can have a test that never ends stopped, failed and named.
+- A PHP# developer can have an open page load again after each save that builds.
+- A PHP# developer can test the HTML a page starts with.
 - A PHP# developer can test an app against a real database or server.
 - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
 - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)

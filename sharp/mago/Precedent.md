@@ -1,5 +1,9 @@
 # sharp
 
+- A page that runs in the browser: SvelteKit. The server sends its HTML, its code takes that over, and a link between two pages loads no page again.
+- What a page's code is compiled to: Blazor's `InteractiveWebAssembly`, as its first line says.
+- When an `@await` asks again: Remix's revalidation. Each call that may change the server's data is followed by the page's reads.
+- A component of another library in the app: shadcn's `add`. The component is the app's own file.
 - The commands: Bun's command line. A command is a verb, its options, then what it acts on, as `sharp add npm:zod`. An action that Bun has takes Bun's word and option. (not built)
 - Several projects under one lock: Cargo's virtual workspace. `members`, one lock at the root, a command at the root acts on every member, and one in a member acts on that member.
 - Migrations: Entity Framework Core. `migrations add` and `database update`.
