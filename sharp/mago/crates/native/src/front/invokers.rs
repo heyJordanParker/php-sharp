@@ -131,6 +131,75 @@ impl<'program> Front<'program, '_> {
         Some(made)
     }
 
+    /// `object.name` read as a value: the method `name` of the object's class, which the value calls on the object it was
+    /// read from. None where the class has no such method.
+    pub(super) fn method_reference(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        object: &Expression<'program>,
+        name: &[u8],
+        awaited: bool,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let Some(instance) = self.class_of(body, object) else { return Ok(None) };
+        let tables = body.tables;
+        let Some(methods) = listed(tables, &instance) else { return Ok(None) };
+        let method = methods.iter().find(|(_, method)| method.name == name && !method.is_static());
+        let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+        let (Some((_, method)), Some(Concrete::Function(returns, parameters, effects))) = (method, found) else {
+            return Ok(None);
+        };
+        // As in [`Self::static_reference`].
+        let returns = match returns {
+            Some(returns) if awaited && returns.kind() != Type::Async => {
+                Some(Box::new(Concrete::Async(Some(returns))))
+            }
+            returns => returns,
+        };
+        let kind = Concrete::Function(returns.clone(), parameters.clone(), effects.clone()).kind();
+        let taken: Vec<Type> = parameters.iter().map(Concrete::kind).collect();
+        let gives = returns.as_deref().map(Concrete::kind);
+        let receiver = Concrete::Object(instance.clone());
+        let wanted = Wanted {
+            spreads: false,
+            kind,
+            returns: returns.as_deref().cloned(),
+            parameters: std::iter::once(receiver).chain(parameters).collect(),
+            effects,
+            text: String::new(),
+        };
+        let Some(called) = self.delegate_function(tables, &instance, method, &wanted, &[], Vec::new()) else {
+            return Ok(None);
+        };
+        let number = tables.number_function();
+        let class = tables.add_class(b"lambda", vec![Type::Object], Some(number));
+        let this = mir::Expression::Local(mir::Local(0));
+        let held = mir::Expression::Field(Box::new(this.clone()), class, 0);
+        let given = (1..=taken.len()).map(|at| mir::Expression::Local(mir::Local(at)));
+        let call = mir::Expression::Call(called, [this, held].into_iter().chain(given).collect());
+        let mut locals = vec![Type::Object];
+        locals.extend(taken);
+        tables.write_function(
+            number,
+            mir::Function {
+                name: b"lambda".to_vec(),
+                parameters: locals.len(),
+                locals,
+                returns: gives,
+                asynchronous: false,
+                yields: None,
+                body: vec![match gives {
+                    Some(_) => mir::Statement::Return(Some(call)),
+                    None => mir::Statement::Evaluate(call),
+                }],
+            },
+        );
+        let object = self.expression(body, object)?;
+        let made = mir::Expression::Initialize(Box::new(mir::Expression::Allocate(class)), class, vec![(0, object)]);
+
+        Ok(Some(made))
+    }
+
     /// Gives `class`, the value of `method`, a function for each count of trailing arguments a call of it may leave
     /// out, at that count's slot, which takes the rest and runs each default the declaration writes, spec section 27.
     fn defaulting(

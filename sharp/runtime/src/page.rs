@@ -360,3 +360,24 @@ pub extern "C" fn sharp_page_starts(
 
     Text::new([before, &script, after].concat())
 }
+
+/// A call of the browser alone, which the server never makes.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_fetch(_: ManuallyDrop<Text>, _: ManuallyDrop<Text>) -> i64 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_fetched(_: i64) -> bool {
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_status(_: i64) -> i64 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_answer(_: i64) -> Text {
+    Text::new(b"Only the browser sends a call.".to_vec())
+}

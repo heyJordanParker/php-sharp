@@ -34,6 +34,9 @@ impl Front<'_, '_> {
             b"pageEnd" => Some(("sharp_page_end", TEXT, &[INT])),
             b"pageMarkup" => Some(("sharp_page_markup", Type::Bool, &[INT, INT, INT, TEXT])),
             b"pageStarts" => Some(("sharp_page_starts", TEXT, &[TEXT, TEXT, TEXT])),
+            b"pageFetch" => Some(("sharp_page_fetch", INT, &[TEXT, TEXT])),
+            b"pageStatus" => Some(("sharp_page_status", INT, &[INT])),
+            b"pageAnswer" => Some(("sharp_page_answer", TEXT, &[INT])),
             b"pageEvent" => Some(("sharp_page_event_text", TEXT, &[TEXT])),
             _ => None,
         };
@@ -51,6 +54,25 @@ impl Front<'_, '_> {
         };
 
         Ok(Some(match (name, taken) {
+            // The call pauses until the answer came, and the page goes on meanwhile.
+            (b"pageAwait", [call]) => {
+                let call = self.expression_as(body, call, Some(INT))?;
+                let held = body.temporary(INT);
+                let over =
+                    mir::Expression::Runtime("sharp_page_fetched", Type::Bool, vec![mir::Expression::Local(held)]);
+                let turns = mir::Statement::Loop {
+                    condition: mir::Expression::Unary(mir::Unary::Not, Box::new(over)),
+                    body: vec![mir::Statement::Evaluate(mir::Expression::Pause)],
+                    step: Vec::new(),
+                    test_first: true,
+                };
+
+                mir::Expression::Around(
+                    vec![mir::Statement::Set(held, call), turns],
+                    Box::new(mir::Expression::Bool(true)),
+                    Vec::new(),
+                )
+            }
             (b"pageText", [block, cell, node, value]) => {
                 let kind = self.type_of(body, value)?;
                 let symbol = match kind {

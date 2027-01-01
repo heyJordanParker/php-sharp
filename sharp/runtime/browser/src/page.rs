@@ -752,3 +752,63 @@ pub extern "C" fn sharp_page_event_text(name: ManuallyDrop<Text>) -> Text {
 
     Text::new(held)
 }
+
+#[link(wasm_import_module = "sharp")]
+unsafe extern "C" {
+    /// Sends what is given to the address, and calls [`sharp_page_answered`] with the number once the answer came.
+    fn send(number: u32, address: *const u8, address_length: usize, given: *const u8, length: usize);
+}
+
+/// What the server answered a call, or nothing before it did.
+struct Answer {
+    status: i64,
+    text: Text,
+}
+
+thread_local! {
+    static ANSWERS: RefCell<HashMap<u32, Answer, foldhash::fast::FixedState>> =
+        const { RefCell::new(HashMap::with_hasher(foldhash::fast::FixedState::with_seed(0))) };
+    static CALLS: Kept<u32> = const { Kept::new(0) };
+}
+
+/// Sends a call to the server, and gives its number.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_fetch(address: ManuallyDrop<Text>, given: ManuallyDrop<Text>) -> i64 {
+    let number = CALLS.get() + 1;
+    CALLS.set(number);
+    // SAFETY: the browser reads both texts before the call returns.
+    unsafe { send(number, address.as_ptr(), address.len(), given.as_ptr(), given.len()) };
+
+    number.into()
+}
+
+/// Takes the answer of a call, whose text the browser wrote at a place [`crate::memory::sharp_page_room`] gave it.
+///
+/// # Safety
+///
+/// `text` is such a place with `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_page_answered(number: u32, status: u32, text: *mut u8, length: usize) {
+    // SAFETY: the caller's contract above.
+    let text = Text::new(unsafe { Vec::from_raw_parts(text, length, length) });
+    ANSWERS.with_borrow_mut(|answers| answers.insert(number, Answer { status: status.into(), text }));
+    sharp_page_turn();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_fetched(number: i64) -> bool {
+    ANSWERS.with_borrow(|answers| answers.contains_key(&(number as u32)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_status(number: i64) -> i64 {
+    ANSWERS.with_borrow(|answers| answers.get(&(number as u32)).map_or(0, |answer| answer.status))
+}
+
+/// The text of the answer, which goes with it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_page_answer(number: i64) -> Text {
+    let answer = ANSWERS.with_borrow_mut(|answers| answers.remove(&(number as u32)));
+
+    answer.map_or_else(|| Text::new(Vec::new()), |answer| answer.text)
+}

@@ -1,0 +1,9 @@
+namespace Sharp.Web;
+
+// A class whose `async` methods a page calls, each one that isn't private: in the browser each call is sent to the server, which runs the
+// method and sends back what it gives. `Routes.remote` maps the object that answers.
+public interface Remote
+{
+    // The compiler writes it, and gives null for a name that is no such method.
+    async string? sharpAnswer(string sharpMethod, string sharpGiven);
+}

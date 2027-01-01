@@ -37,7 +37,8 @@ use crate::mir::Program;
 const FEATURES: &str = "+bulk-memory,+mutable-globals,+nontrapping-fptoint,+sign-ext";
 
 /// What the page's JavaScript calls.
-const EXPORTS: [&str; 4] = ["main", "sharp_page_event", "sharp_page_turn", "sharp_page_room"];
+const EXPORTS: [&str; 5] =
+    ["main", "sharp_page_event", "sharp_page_turn", "sharp_page_room", "sharp_page_answered"];
 
 /// What a function of sharp/runtime/browser that a browser can't answer is named after.
 const OUTSIDE: &str = "sharp_outside_";
@@ -94,11 +95,15 @@ fn write(program: &Program, runtime: &[u8], builtins: &Path, file: &Path) -> Res
         for name in ["target-cpu", "target-features"] {
             function.remove_string_attribute(AttributeLoc::Function, name);
         }
+        for name in std::env::var("GOALC_ATTR").unwrap_or("optsize".into()).split(',').filter(|n| !n.is_empty()) {
+            let kind = Attribute::get_named_enum_kind_id(name);
+            function.add_attribute(AttributeLoc::Function, context.create_enum_attribute(kind, 0));
+        }
     }
 
     // A page has one thread, so its counts need no atomic steps, which no pass may take away.
     let kept = EXPORTS.map(|name| format!("preserve-gv={name}")).join(";");
-    let passes = format!("internalize<{kept}>,function(lower-atomic),globaldce,default<O2>,globaldce");
+    let passes = format!("internalize<{kept}>,function(lower-atomic),globaldce,{},globaldce", std::env::var("GOALC_OPT").unwrap_or("default<O2>".into()));
     module.run_passes(&passes, &machine, PassBuilderOptions::create()).map_err(|message| message.to_string())?;
     if let Some(name) = outside(&module) {
         return Err(format!(
@@ -261,7 +266,7 @@ pub(super) fn main<'context>(
 fn link(object: &Path, builtins: &Path, file: &Path) -> Result<(), String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let mut arguments =
-        vec!["wasm-ld".to_owned(), "--no-entry".to_owned(), "--gc-sections".to_owned(), "--strip-all".to_owned()];
+        vec!["wasm-ld".to_owned(), "--no-entry".to_owned(), "--gc-sections".to_owned(), (if std::env::var_os("GOALC_NAMES").is_some() { "--strip-debug" } else { "--strip-all" }).to_owned()];
     arguments.extend(["-O2", "-z", "stack-size=262144", "--export=__heap_base", "-o"].map(str::to_owned));
     arguments.push(text(file));
     arguments.extend(EXPORTS.map(|name| format!("--export-if-defined={name}")));

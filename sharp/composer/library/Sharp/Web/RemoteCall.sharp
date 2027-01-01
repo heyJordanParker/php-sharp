@@ -1,0 +1,43 @@
+namespace Sharp.Web;
+
+import Sharp.Encoding.Json;
+import Sharp.Encoding.JsonValue;
+import Sharp.Internal;
+
+extern Internal.pageFetch uses any;
+extern Internal.pageAwait uses any;
+extern Internal.pageStatus uses any;
+extern Internal.pageAnswer uses any;
+
+// What the compiler writes a `Remote` class with.
+public static class RemoteCall
+{
+    public static bool names(string method, string name) => method == name;
+
+    public static T given<T>(string given, int place)
+    {
+        const values = Json.parse<JsonValue>(given).ok()?.value as List<Any?> ?? [];
+        if (place >= values.count()) {
+            throw new ArgumentException("The call gives too few values.");
+        }
+
+        return typeof(T).parse(values[place]).unwrap();
+    }
+
+    public static string answer<T>(T value) => Json.encode(value);
+
+    public static async string send(string method, string given)
+    {
+        const call = Internal.pageFetch("/_remote/" + method, given);
+        Internal.pageAwait(call);
+        const status = Internal.pageStatus(call);
+        const answer = Internal.pageAnswer(call);
+        if (status != 200) {
+            throw new IOException(answer == "" ? "The server can't be reached." : answer);
+        }
+
+        return answer;
+    }
+
+    public static T read<T>(string answer) => Json.parse<T>(answer).unwrap();
+}

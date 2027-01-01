@@ -99,6 +99,7 @@ pub mod membership;
 pub mod process;
 #[cfg(feature = "loader")]
 pub mod project;
+pub mod remote;
 #[cfg(feature = "watcher")]
 pub mod watcher;
 #[cfg(feature = "loader")]
@@ -334,10 +335,20 @@ impl<'config> Database<'config> {
         reached
     }
 
-    /// Makes each view a page's drawing reaches the one drawn on `side`.
+    /// Makes each view a page's drawing reaches the one drawn on `side`, and each class a page calls on the server the
+    /// one that answers there, or sends the call in the browser.
     pub fn draw_pages(&mut self, side: markup::Side) {
         for view in self.page_views() {
             self.add(view.drawn(side));
+        }
+        let called: Vec<File> = self
+            .files
+            .values()
+            .filter(|file| !file.is_standard_library && file.name.ends_with(b".sharp"))
+            .filter_map(|file| file.called(side))
+            .collect();
+        for class in called {
+            self.add(class);
         }
     }
 

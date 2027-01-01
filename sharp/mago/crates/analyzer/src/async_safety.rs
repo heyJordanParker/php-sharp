@@ -65,6 +65,10 @@ pub(crate) fn check_method<'ctx, 'arena>(
     let Some(class) = block_context.scope.get_class_like() else {
         return;
     };
+    // A view belongs to the one page that shows it. Its visitor goes on while a call of it waits, as in any page.
+    if class.attributes.iter().any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Text\\View")) {
+        return;
+    }
 
     let mut findings = Vec::new();
     check_returned_object(context, class, method, &mut findings);

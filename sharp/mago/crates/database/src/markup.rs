@@ -52,6 +52,13 @@ pub struct Segment {
     pub copied: bool,
 }
 
+impl Segment {
+    /// The run of `length` bytes at `generated` that comes from `source`.
+    pub(crate) fn new(generated: usize, source: usize, length: usize, copied: bool) -> Self {
+        Self { generated: generated as u32, length: length as u32, source: source as u32, copied }
+    }
+}
+
 /// A mistake in a `.sharphtml` file, at a place of the lowered source.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct LoweringError {

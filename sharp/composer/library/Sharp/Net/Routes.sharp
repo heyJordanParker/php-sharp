@@ -4,6 +4,7 @@ import Sharp.Encoding.Json;
 import Sharp.Encoding.JsonValue;
 import Sharp.Async;
 import Sharp.Internal;
+import Sharp.Web.Remote;
 
 extern Internal.endpoint uses none;
 extern Internal.openGroup uses none;
@@ -78,6 +79,44 @@ public final class Routes
         }
 
         return this.route([HttpMethod.Post], path, this.answerMcp, [:]);
+    }
+
+    // Answers each call a page makes to the object's public `async` methods.
+    public Routes remote<TRemote : Remote>(TRemote remote)
+    {
+        const path = `/_remote/${Class.of(remote).name()}/`;
+        if (this.answered || !this.requestPath.startsWith(path)) {
+            return this;
+        }
+        if (this.context.request.method != HttpMethod.Post) {
+            this.elsewhere = true;
+
+            return this;
+        }
+        this.answered = true;
+        // Another site's form can't send JSON, so the cookie that came along is from a page of this app.
+        if (!this.json()) {
+            Internal.endpoint(null, HttpResponse.statusCode(415));
+
+            return this;
+        }
+        const method = this.requestPath.substring(path.length());
+        Internal.endpoint((HttpContext context) => Routes.answerRemote(remote, method, context), null);
+
+        return this;
+    }
+
+    private static async HttpResponse answerRemote(Remote remote, string method, HttpContext context)
+    {
+        try {
+            const answer = await remote.sharpAnswer(method, context.request.body?.toText() ?? "[]");
+
+            return answer is null
+                ? HttpResponse.statusCode(404)
+                : new HttpResponse(200, ["content-type" : ["application/json"]], answer.toBytes());
+        } catch (ArgumentException refused) {
+            return HttpResponse.text(refused.getMessage(), 400);
+        }
     }
 
     public void fallback(Function<HttpResponse|Async<HttpResponse>(HttpContext)> handler)

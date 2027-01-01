@@ -1266,6 +1266,17 @@ function pageRow(int $rows, mixed $key): int {}
 
 function pageRowsEnd(int $rows): void {}
 
+/**
+ * Sends a page's call to the server, and `pageAwait` pauses until its answer came, with its status.
+ */
+function pageFetch(string $address, string $given): int {}
+
+function pageAwait(int $call): void {}
+
+function pageStatus(int $call): int {}
+
+function pageAnswer(int $call): string {}
+
 function pageBegin(): int {}
 
 function pageEnd(int $drawing): string {}

@@ -228,7 +228,7 @@ impl Emitter<'_> {
         self.taken(class_name, &parameters);
         let page = nodes.iter().any(|node| matches!(node, Node::RenderMode));
         let named = if namespace.is_empty() { class_name.to_owned() } else { format!("{namespace}.{class_name}") };
-        self.rendered(&named, page, &parameters);
+        self.rendered(&named, page && side == Side::Server, &parameters);
         if page && side == Side::Browser {
             self.started(class_name, &parameters);
         }
@@ -244,10 +244,11 @@ impl Emitter<'_> {
         self.scaffold(name.0, " ");
         self.copy(name.0, name.1);
         match side {
-            Side::Server => self.scaffold(
-                name.1,
-                " => throw new InvalidOperationException(\"Only the browser calls an injected class.\");\n",
-            ),
+            Side::Server => {
+                self.scaffold(name.1, " => Drawing.injected<");
+                self.copy(kind.0, kind.1);
+                self.scaffold(kind.1, ">();\n");
+            }
             Side::Browser => {
                 self.scaffold(name.1, " { get; } = new ");
                 self.copy(kind.0, kind.1);
@@ -331,17 +332,14 @@ impl Emitter<'_> {
     /// The method that starts the page in the browser, from what the server drew it with.
     fn started(&mut self, class_name: &str, parameters: &[Parameter]) {
         self.scaffold(0, "\n    public static void sharpStart()\n    {\n");
-        if !parameters.is_empty() {
-            self.scaffold(0, "        const given = Drawing.given();\n");
-        }
         self.scaffold(0, &format!("        const page = new {class_name}("));
         for (place, parameter) in parameters.iter().enumerate() {
             let (start, end) = parameter.declaration;
             let (name, _) = named(self.source, start, end);
             self.copy(name.0, name.1);
-            self.scaffold(name.0, ": typeof(");
+            self.scaffold(name.0, ": Drawing.given<");
             self.copy(type_start(self.source, start, end), trimmed_end(self.source, name.0));
-            self.scaffold(name.0, &format!(").parse(given[{place}]).unwrap(), "));
+            self.scaffold(name.0, &format!(">({place}), "));
         }
         self.scaffold(0, ");\n        Drawing.run(() => { page.sharpDraw(0); });\n    }\n");
     }

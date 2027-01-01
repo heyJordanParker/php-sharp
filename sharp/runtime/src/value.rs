@@ -1528,7 +1528,7 @@ pub const KEYED: Layout = Layout {
 /// `hash_64` does it.
 #[inline]
 fn chain_of(hash: u64, chains: usize) -> usize {
-    hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(chains.leading_zeros() + 1) as usize
+    hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr((chains as u64).leading_zeros() + 1) as usize
 }
 
 impl Entries {

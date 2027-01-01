@@ -83,9 +83,19 @@ public static class Drawing
     // Whether the page that starts is the one of the name.
     public static bool starts(string page) => Internal.pageEvent("page") == page;
 
-    // What the server drew the page that starts with, each parameter in its order.
-    public static List<Any?> given() =>
-        Json.parse<JsonValue>(Internal.pageEvent("given")).ok()?.value as List<Any?> ?? [];
+    // The parameter the server drew the page that starts with, by its place in their order.
+    public static T given<T>(int place)
+    {
+        const given = Json.parse<JsonValue>(Internal.pageEvent("given")).ok()?.value as List<Any?> ?? [];
+
+        return typeof(T).parse(given[place]).ok() ?? throw new InvalidOperationException("The page got no such parameter");
+    }
+
+    // An object a view calls on the server. Only an event calls it, and events are the browser's.
+    public static T injected<T>()
+    {
+        throw new InvalidOperationException("Only the browser calls an injected class.");
+    }
 
     public static void run<T>(T draw)
     {

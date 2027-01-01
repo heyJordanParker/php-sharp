@@ -268,6 +268,18 @@ export async function start(source, root = document, more = {}) {
       clearTimeout(timer)
       timer = setTimeout(() => page.sharp_page_turn(), milliseconds)
     },
+    send(number, at, length, given, givenLength) {
+      const answered = (status, text) => {
+        const written = writer.encode(text), room = page.sharp_page_room(written.length)
+        view().set(written, room)
+        page.sharp_page_answered(number, status, room, written.length)
+      }
+      fetch(decode(at, length), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: decode(given, givenLength),
+      }).then(async (answer) => answered(answer.status, await answer.text()), () => answered(0, ''))
+    },
     event(at, length) {
       const name = text(at, length)
       const value = now?.node[name] ?? now?.event[name] ?? ''

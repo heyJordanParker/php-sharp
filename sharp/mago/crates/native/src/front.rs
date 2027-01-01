@@ -10817,6 +10817,13 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 return Ok(value);
             }
+            if let Expression::Access(Access::Property(access)) = expression.unparenthesized()
+                && let ClassLikeMemberSelector::Identifier(name) = &access.property
+                && matches!(function_of(kind), Some((_, Some(Type::Async))))
+                && let Some(value) = self.method_reference(body, expression, access.object, name.value, true)?
+            {
+                return Ok(value);
+            }
             if let Expression::ConstantAccess(name) = expression.unparenthesized()
                 && body.read(name.name.value()).is_some_and(|(_, held)| held != kind)
             {
@@ -11186,6 +11193,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 if let ClassLikeMemberSelector::Identifier(name) = &access.property
                     && let Some(named) = self.named_class(body, access.object)
                     && let Some(value) = self.static_reference(body, expression, &named, name.value, false)
+                {
+                    return Ok(value);
+                }
+                if let ClassLikeMemberSelector::Identifier(name) = &access.property
+                    && let Some(value) = self.method_reference(body, expression, access.object, name.value, false)?
                 {
                     return Ok(value);
                 }
