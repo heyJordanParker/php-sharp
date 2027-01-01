@@ -60,6 +60,7 @@ pub struct BuildCommand {
     pub keeps_server: bool,
 
     /// Writes the project's one executable under `bin/` when the project is a console app.
+    #[cfg(feature = "native")]
     #[arg(skip = true)]
     pub writes_executable: bool,
 }
@@ -76,6 +77,7 @@ impl Default for BuildCommand {
             reporting_format: default_reporting_format(),
             hashes_tests: false,
             keeps_server: false,
+            #[cfg(feature = "native")]
             writes_executable: false,
         }
     }
