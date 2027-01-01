@@ -636,9 +636,11 @@ enum Source {
 #[inline(always)]
 const fn source(layout: Layout) -> Source {
     let (size, align) = (layout.size(), layout.align());
-    if is_piece(if align > 8 { size.next_multiple_of(16) } else { size }) && align <= 16 {
-        // A piece for a size that is a multiple of 16 starts at one.
-        return Source::Piece(if align > 8 { size.next_multiple_of(16) } else { size });
+    // What Rust allocates starts at a multiple of 16, as `malloc`'s does, which the unwinder's exception needs. A piece
+    // for a size that is a multiple of 16 starts at one.
+    let rounded = size.next_multiple_of(16);
+    if is_piece(rounded) && align <= 16 {
+        return Source::Piece(rounded);
     }
     if align > pages::PAGE || align > 16 && size + align <= pages::PAGE {
         return Source::Within;
@@ -884,6 +886,50 @@ mod tests {
             assert!(piece >= size, "{size} bytes take {piece}");
             assert!(size < 16 || piece < size * 5 / 4 + 8, "{size} bytes take {piece}");
             assert!(!size.is_multiple_of(16) || piece.is_multiple_of(16), "{size} bytes take {piece}");
+        }
+    }
+
+    /// What C's `malloc` gives, which the unwinder's exception and vector code read as 16 bytes at a time.
+    #[test]
+    fn every_block_of_rust_starts_at_a_multiple_of_16() {
+        for align in [1, 2, 4, 8, 16] {
+            let mut blocks = Vec::new();
+            for size in (1..=LARGEST + 100).step_by(7).chain([MAPPED, MAPPED + 8]) {
+                let layout = Layout::from_size_align(size, align).unwrap();
+                // SAFETY: the layout has some bytes, and the test frees the block below with it.
+                let block = unsafe { Heap.alloc(layout) };
+                assert!(block.addr().is_multiple_of(16), "{size} bytes of alignment {align} start at {}", block.addr());
+                // SAFETY: as above.
+                let zeros = unsafe { Heap.alloc_zeroed(layout) };
+                assert!(
+                    zeros.addr().is_multiple_of(16),
+                    "{size} zeroed bytes of alignment {align} start at {}",
+                    zeros.addr()
+                );
+                // SAFETY: the block is the test's own, and the new size is one the alignment takes.
+                let grown = unsafe { Heap.realloc(zeros, layout, size + 24) };
+                assert!(
+                    grown.addr().is_multiple_of(16),
+                    "{size} grown bytes of alignment {align} start at {}",
+                    grown.addr()
+                );
+                blocks.push((block, layout));
+                blocks.push((grown, Layout::from_size_align(size + 24, align).unwrap()));
+            }
+            for (block, layout) in blocks {
+                // SAFETY: each block came from this heap for its layout.
+                unsafe { Heap.dealloc(block, layout) };
+            }
+        }
+    }
+
+    /// The panic object is the unwinder's, and it reads the object 16 bytes at a time.
+    #[test]
+    fn a_panic_is_caught_after_blocks_of_each_size_were_given_and_taken() {
+        for size in 1..200usize {
+            std::hint::black_box(vec![0u8; size]);
+            let caught = std::panic::catch_unwind(|| std::panic::resume_unwind(Box::new(size)));
+            assert_eq!(*caught.unwrap_err().downcast::<usize>().unwrap(), size);
         }
     }
 
