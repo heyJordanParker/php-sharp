@@ -53,6 +53,7 @@ use crate::commands::run::RunCommand;
 use crate::commands::search::SearchCommand;
 use crate::commands::show::ShowCommand;
 use crate::commands::task::TaskCommand;
+use crate::commands::trace::TraceCommand;
 use crate::commands::update::UpdateCommand;
 use crate::commands::watch::WatchCommand;
 use crate::commands::why::WhyCommand;
@@ -297,6 +298,12 @@ pub enum SharpCommand {
     /// **Usage**: `sharp graph <symbol>...`
     #[command(name = "graph")]
     Graph(GraphCommand),
+
+    /// Print the code a call of a method runs.
+    ///
+    /// **Usage**: `sharp trace <symbol>...`
+    #[command(name = "trace")]
+    Trace(TraceCommand),
 
     /// Rename a declaration and every use of it.
     ///

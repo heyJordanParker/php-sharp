@@ -92,12 +92,8 @@ impl ShowCommand {
     /// # Errors
     ///
     /// Returns the error of loading or analyzing the project.
-    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        configuration.include_every_use()?;
-        let orchestrator = whole_workspace(&configuration, color_choice, false)?;
-        let (mut server, _) = restored_server(&configuration, &orchestrator, None)?;
-        server.keep_restored_analysis();
-        server.analyze_changed()?;
+    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        let server = analyzed(configuration, color_choice)?;
 
         let name = self.name.strip_prefix("Sharp.").filter(|name| built_in(name).is_some()).unwrap_or(&self.name);
         let (mut shown, subject) = if BUILT_IN_TYPES.contains(&name) {
@@ -122,13 +118,7 @@ impl ShowCommand {
                         return Ok(ExitCode::SUCCESS);
                     }
 
-                    let near = nearest(declarations(&server, |_, _| true).map(|declaration| declaration.name), name);
-                    let near = if near.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" The nearest names are {}.", listed(&near))
-                    };
-                    eprintln!("error: nothing is named `{}`.{near}", self.name);
+                    eprintln!("error: nothing is named `{}`.{}", self.name, near(&server, name));
 
                     return Ok(ExitCode::FAILURE);
                 }
@@ -184,6 +174,22 @@ impl ShowCommand {
             }
         }
     }
+}
+
+/// The analysis of the project and of every place that uses it, as the last compile left it, brought up to date in
+/// memory with the files that changed since.
+///
+/// # Errors
+///
+/// Returns the error of loading or analyzing the project.
+pub(crate) fn analyzed(mut configuration: Configuration, color_choice: ColorChoice) -> Result<Server, Error> {
+    configuration.include_every_use()?;
+    let orchestrator = whole_workspace(&configuration, color_choice, false)?;
+    let (mut server, _) = restored_server(&configuration, &orchestrator, None)?;
+    server.keep_restored_analysis();
+    server.analyze_changed()?;
+
+    Ok(server)
 }
 
 /// Each declaration `name` is the full name of or an ending of, in order of their full names.
@@ -283,6 +289,12 @@ pub(crate) fn counted(count: usize, one: &str, several: &str) -> String {
     }
 
     format!("{written} {}", if count == 1 { one } else { several })
+}
+
+/// A sentence that names the declarations nearest to `name`, which names none, or nothing when none is near.
+pub(crate) fn near(server: &Server, name: &str) -> String {
+    let near = nearest(declarations(server, |_, _| true).map(|declaration| declaration.name), name);
+    if near.is_empty() { String::new() } else { format!(" The nearest names are {}.", listed(&near)) }
 }
 
 /// The names as a sentence lists them: `A, B and C`.

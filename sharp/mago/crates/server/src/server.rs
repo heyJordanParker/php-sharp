@@ -191,9 +191,9 @@ impl Server {
         self.service.call_targets(file_id)
     }
 
-    /// Every name the file `file_id` writes, each in full, as PHP writes it.
+    /// Every name the file `file_id` writes, each where it starts and in full, as PHP writes it.
     #[must_use]
-    pub fn resolved_names(&self, file_id: FileId) -> Vec<Vec<u8>> {
+    pub fn resolved_names(&self, file_id: FileId) -> Vec<(u32, Vec<u8>)> {
         self.service.resolved_names(file_id)
     }
 

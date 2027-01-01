@@ -18,6 +18,7 @@ use crate::commands::show::What;
 use crate::commands::show::analyzed;
 use crate::commands::show::listed;
 use crate::commands::show::named;
+use crate::commands::show::near;
 use crate::config::Configuration;
 use crate::error::Error;
 
@@ -106,7 +107,7 @@ pub(crate) fn declaration(server: &Server, name: &str) -> Result<Declaration, St
         return Err(format!("{} declarations end in `{name}`: {}.", names.len(), listed(&names)));
     }
 
-    found.pop().ok_or_else(|| format!("nothing is named `{name}`, and no file is at that path."))
+    found.pop().ok_or_else(|| format!("nothing is named `{name}`.{}", near(server, name)))
 }
 
 /// Each of `files`, once, with its name from `root`.
