@@ -291,11 +291,10 @@ impl Front<'_, '_> {
         // Nothing but the fields it was given is written when an object of the class is made.
         let writes =
             template.methods.iter().any(|method| method.name.ends_with(SETS) || method.name.ends_with(WILL_SETS));
-        let plain = !checks
-            && !writes
-            && template.empty_constructor
+        let plain = !writes
+            && (template.empty_constructor && !checks || !template.constructs)
+            && !template.runs_initial_values
             && !template.impure_construction
-            && template.initialized.is_empty()
             && template.base.is_none()
             && template.exception.is_none()
             && template.unions.is_empty();
@@ -351,21 +350,27 @@ impl Front<'_, '_> {
         };
         let info = self.info(tables, instance)?;
         let signature = self.method_of(tables, instance, CONSTRUCTOR, Vec::new())?;
-        let taken = &template.reflected.as_ref()?.parameters;
-        let constructor = template.methods.iter().find(|method| method.name == CONSTRUCTOR)?;
-        // A field that no parameter gives, or a parameter that is no field, is read the other way.
-        if constructor.parameters.len() != taken.len() || fields.len() != taken.len() {
+        let taken = template.reflected.as_ref().map(|reflected| reflected.parameters.as_slice()).unwrap_or_default();
+        let constructor = template.methods.iter().find(|method| method.name == CONSTRUCTOR);
+        let types = constructor.map(|constructor| constructor.parameters.as_slice()).unwrap_or_default();
+        // A parameter that is no field is read the other way.
+        if types.len() != taken.len() {
             return None;
         }
         let none = || give(mir::Expression::Null(Type::Object));
         let fail = || vec![mir::Statement::Evaluate(asked("sharp_typed_fail", Type::Bool)), none()];
         let mut arguments = vec![None; taken.len()];
+        let (mut given, mut kept) = (Vec::new(), Vec::new());
         let mut arms = Vec::new();
         let mut after = Vec::new();
         let [first, next, field] = [Type::Bool, Type::Int, Type::Int].map(|kind| written.local(kind));
         for (place, mir::Member { key: _, held: name, omits_null, sealed }) in fields.iter().enumerate() {
-            let position = taken.iter().position(|taken| taken.name == *name)?;
-            let kind = constructor.parameters.get(position)?.with(&info.arguments)?;
+            let position = taken.iter().position(|taken| taken.name == *name);
+            let kind = match position {
+                Some(position) => types.get(position),
+                None => template.fields.iter().find(|(field, _)| field == name).map(|(_, kind)| kind),
+            };
+            let kind = kind?.with(&info.arguments)?;
             if !sealed.is_empty() {
                 return None;
             }
@@ -384,16 +389,25 @@ impl Front<'_, '_> {
             ];
             arms.push((place, arm));
             let nullable = *omits_null || matches!(kind, Concrete::Nullable(_) | Concrete::Value(Type::Mixed));
-            let missing = match &taken.get(position)?.default {
+            let default = position.and_then(|position| taken.get(position)?.default.as_ref());
+            let missing = match default {
                 Some(default) if is_value(default) => {
                     vec![mir::Statement::Set(held, default.value(kind.kind(), &tables.classes)?)]
                 }
                 Some(_) => return None,
+                // The object keeps the initial value of a field the text leaves out.
+                None if position.is_none() && template.initialized.contains(name) => {
+                    kept.push((info.fields.get(name.as_slice())?.0, has, held));
+                    continue;
+                }
                 None if nullable => vec![mir::Statement::Set(held, mir::Expression::Null(kind.kind()))],
                 None => fail(),
             };
             after.push(when(not(local(has)), missing));
-            *arguments.get_mut(position)? = Some(local(held));
+            match position {
+                Some(position) => *arguments.get_mut(position)? = Some(local(held)),
+                None => given.push((info.fields.get(name.as_slice())?.0, local(held))),
+            }
         }
         let arguments = arguments.into_iter().collect::<Option<Vec<_>>>()?;
         let names = names_of(fields.iter().map(|member| member.key.as_slice()))?;
@@ -428,7 +442,20 @@ impl Front<'_, '_> {
         });
         written.body.push(when(equal(Type::Int, local(field), number(FAILED)), vec![none()]));
         written.body.append(&mut after);
-        written.body.push(give(mir::Expression::New(info.id, signature.id, arguments)));
+        let made = mir::Expression::New(info.id, signature.id, arguments);
+        let made = if given.is_empty() { made } else { mir::Expression::Initialize(Box::new(made), info.id, given) };
+        if kept.is_empty() {
+            written.body.push(give(made));
+
+            return Some(());
+        }
+        let object = written.local(Type::Object);
+        written.body.push(mir::Statement::Set(object, made));
+        for (field, has, held) in kept {
+            let set = mir::Expression::SetField(Box::new(local(object)), info.id, field, Box::new(local(held)));
+            written.body.push(when(local(has), vec![mir::Statement::Evaluate(set)]));
+        }
+        written.body.push(give(local(object)));
 
         Some(())
     }

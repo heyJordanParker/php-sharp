@@ -881,6 +881,8 @@ pub struct Declared {
     constants: Vec<(Vec<u8>, f64)>,
     /// The stored properties that have an initial value, which `parse` keeps when the data leaves them out.
     initialized: Vec<Vec<u8>>,
+    /// Whether making an object works out an initial value or a behavior of a property with the program's code.
+    runs_initial_values: bool,
     /// Whether an enum's cases, or a struct, are backed by a value `parse` reads.
     backed: bool,
     /// The type a backed struct's value is.
@@ -4884,6 +4886,7 @@ impl<'program, 'check> Front<'program, 'check> {
             cases: Vec::new(),
             constants: Vec::new(),
             initialized: Vec::new(),
+            runs_initial_values: false,
             backed: false,
             wraps: None,
             unions: Vec::new(),
@@ -6339,6 +6342,10 @@ impl<'program, 'check> Front<'program, 'check> {
             cases,
             constants,
             initialized: self.initialized(class),
+            runs_initial_values: class.members.iter().any(|member| {
+                matches!(member, ClassLikeMember::Property(property)
+                    if property.initial_value_runs_as_code() || property.runs_in_constructor(&[]))
+            }),
             backed: class.backing.is_some(),
             wraps,
             unions: self.unions(class),
@@ -6638,6 +6645,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 cases,
                 constants: Vec::new(),
                 initialized: Vec::new(),
+                runs_initial_values: false,
                 backed: false,
                 wraps: None,
                 unions: Vec::new(),
