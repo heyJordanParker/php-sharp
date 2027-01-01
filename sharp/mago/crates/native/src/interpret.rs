@@ -2364,10 +2364,15 @@ fn turns<const WINDOW: usize>(
                     line.clear();
                 }
                 Instruction::Join { to, first, count } => {
-                    let parts = &v[first as usize..][..count as usize];
                     let mut joined = Vec::new();
-                    for part in parts {
-                        joined.extend_from_slice(text(part)?);
+                    for at in first as usize..first as usize + count as usize {
+                        // An object joins as what its `__toString` gives.
+                        if matches!(&v[at], held @ Mixed::Object(_) if names::has_method(&names::class_of(held, b""), TO_TEXT))
+                        {
+                            let object = v[at].clone();
+                            v[at] = called!(names::invoke_method(TO_TEXT, vec![object], b""));
+                        }
+                        joined.extend_from_slice(text(&v[at])?);
                     }
                     value!(to) = Mixed::String(Text::new(joined));
                 }

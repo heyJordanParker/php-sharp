@@ -10,18 +10,16 @@ use crate::mir::Binary;
 
 /// `*`, as compiled code numbers it, which gives any value the number PHP reads it as when the other side is 1.
 const MULTIPLY: u64 = 2;
-/// `<` and `>`, as compiled code numbers them.
-const LESS: u64 = 9;
-const GREATER: u64 = 11;
+/// `<=>`, as compiled code numbers it.
+const COMPARE: u64 = 19;
 
 pub(super) fn operate(operator: Binary, one: &Mixed, two: &Mixed) -> Result<Mixed, Fault> {
     if operator == Binary::Compare {
-        if compiled::refuses(one) || compiled::refuses(two) {
+        if !ordered(one, two) {
             return Err(Fault::Form);
         }
-        let holds = |operator| compiled::operator(operator, one, two).to_bool();
 
-        return Ok(Mixed::Int(i64::from(holds(GREATER)) - i64::from(holds(LESS))));
+        return Ok(compiled::operator(COMPARE, one, two));
     }
     // `&`, `|` and `^` read two `string`s byte by byte, and every other operator here reads numbers.
     let bytewise = matches!(
@@ -113,4 +111,17 @@ fn power(one: &Mixed, two: &Mixed) -> Mixed {
     }
 
     Mixed::Float(float(&one).powf(float(&two)))
+}
+
+/// Whether the runtime orders the two values, where PHP's order of an object or an array beside another type is not one
+/// of them yet.
+fn ordered(one: &Mixed, two: &Mixed) -> bool {
+    match (one, two) {
+        (Mixed::Array(_), Mixed::Array(_) | Mixed::String(_) | Mixed::Int(_) | Mixed::Float(_))
+        | (Mixed::String(_) | Mixed::Int(_) | Mixed::Float(_), Mixed::Array(_))
+        | (Mixed::Object(_), Mixed::Object(_))
+        | (Mixed::Null | Mixed::Bool(_), _)
+        | (_, Mixed::Null | Mixed::Bool(_)) => true,
+        _ => !compiled::refuses(one) && !compiled::refuses(two),
+    }
 }

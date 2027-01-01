@@ -15300,6 +15300,25 @@ echo $word;
 }
 
 #[test]
+fn a_text_compares_arrays_and_joins_objects() -> Result<(), Box<dyn std::error::Error>> {
+    let text = br#"
+class Word { public function __toString(): string { return 'ab'; } }
+$nan = fdiv(0, 0);
+echo [1, 2] <=> [], [] <=> [1], [1] <=> [1], $nan <=> 1, [] <=> $nan, ';';
+$joined = new Word;
+$joined .= new Word;
+echo $joined;
+"#;
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "1-1011;abab");
+
+    Ok(())
+}
+
+#[test]
 fn a_text_s_jump_to_nowhere_is_refused_at_its_line() {
     for (text, why) in [
         ("\nbreak;", "'break' not in the 'loop' or 'switch' context"),
