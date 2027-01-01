@@ -150,6 +150,8 @@ const DIVISION: (Exception, &str) = (Exception::DivideByZero, "Division by zero"
 const MODULO: (Exception, &str) = (Exception::DivideByZero, "Modulo by zero");
 const SHIFT: (Exception, &str) = (Exception::Overflow, "Bit shift by negative number");
 const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a negative power");
+/// The last passes of `-O3` find that two reads of memory are one, and so that the same thing is asked twice.
+const PASSES: &str = "default<O3>,function(early-cse<memssa>,simplifycfg)";
 
 /// Writes `program` to `object`, optimized at `-O2`. The object's `main` calls the program's and returns its exit code.
 ///
@@ -233,7 +235,7 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
         module.verify().map_err(|message| message.to_string())?;
     }
     let passes = PassBuilderOptions::create();
-    module.run_passes("default<O3>", &machine, passes).map_err(|message| message.to_string())?;
+    module.run_passes(PASSES, &machine, passes).map_err(|message| message.to_string())?;
     if traces.lists {
         // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy
         // is.
@@ -5511,6 +5513,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         };
 
                         self.builder.build_int_z_extend_or_bit_cast(result, integer, "")?.into()
+                    }
+                    // As the check of an index asks, so that one of the two goes.
+                    Type::Int if self.spans.is_unsigned(expression) => {
+                        let predicate = match operator {
+                            Binary::Less => IntPredicate::ULT,
+                            Binary::LessOrEqual => IntPredicate::ULE,
+                            Binary::Greater => IntPredicate::UGT,
+                            _ => IntPredicate::UGE,
+                        };
+
+                        self.builder
+                            .build_int_compare(predicate, lhs.into_int_value(), rhs.into_int_value(), "")?
+                            .into()
                     }
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
                 }

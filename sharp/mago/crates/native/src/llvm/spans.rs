@@ -159,6 +159,9 @@ pub(super) struct Spans {
     natural: HashMap<*const Expression, bool>,
     /// The factors and the indexes that are never below 0.
     positive: HashSet<*const Expression>,
+    /// The comparisons of a number in a field with a length, or with one in another field, where neither is below 0.
+    /// LLVM knows as much of a local.
+    unsigned: HashSet<*const Expression>,
     /// The highest that each index is which is never below 0 and never above [`NEAR`].
     near: HashMap<*const Expression, u64>,
     /// The fields that hold less than any `int`.
@@ -209,6 +212,11 @@ impl Spans {
     /// Whether the value, which an operator multiplies or is an index, is never below 0.
     pub(super) fn is_not_below_zero(&self, value: &Expression) -> bool {
         self.positive.contains(&std::ptr::from_ref(without_site(value)))
+    }
+
+    /// Whether the comparison is of a number in a field with a length or another field's, and neither is below 0.
+    pub(super) fn is_unsigned(&self, comparison: &Expression) -> bool {
+        self.unsigned.contains(&std::ptr::from_ref(comparison))
     }
 
     /// The highest that the index is, where that is known and near, and it is never below 0.
@@ -768,6 +776,22 @@ impl<'program> Finds<'program> {
                 if let (Binary::Multiply, Some(marks)) = (operator, &mut self.marks) {
                     let factors = [(one, first), (two, second)].into_iter().filter(|(_, span)| span.low >= 0);
                     marks.positive.extend(factors.map(|(factor, _)| std::ptr::from_ref(without_site(factor))));
+                }
+                let is_field = |side: &Expression| matches!(without_site(side), Expression::Field(..));
+                let is_length = |side: &Expression| {
+                    matches!(
+                        without_site(side),
+                        Expression::Count(_) | Expression::TextLength(_) | Expression::Field(..)
+                    )
+                };
+                let is_end = is_field(one) && is_length(two) || is_length(one) && is_field(two);
+                if let (Binary::Less | Binary::LessOrEqual | Binary::Greater | Binary::GreaterOrEqual, Some(marks)) =
+                    (operator, &mut self.marks)
+                    && is_end
+                    && first.low >= 0
+                    && second.low >= 0
+                {
+                    marks.unsigned.insert(std::ptr::from_ref(expression));
                 }
                 match operator {
                     Binary::Add | Binary::Subtract | Binary::Multiply => {
