@@ -4711,6 +4711,7 @@ impl Checker<'_> {
         }
         let mut wanted = Vec::new();
         for mut element in self.parts(pattern) {
+            eprintln!("ELEMENT {:?} {:?}", self.kind(element), self.parts(element).first().map(|&one| self.kind(one)));
             while self.kind(element) == NodeKind::Pattern {
                 element = *self.parts(element).first()?;
             }
