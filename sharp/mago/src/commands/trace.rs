@@ -77,8 +77,8 @@ const HELPER_SHARE: usize = 40;
                   `StripePayments` in `sharp trace Checkout.pay StripePayments.charge`."
 )]
 pub struct TraceCommand {
-    /// The names of methods, functions or classes.
-    #[arg(required = true, value_name = "SYMBOL")]
+    /// The names of methods, functions or classes. With none, the code the app starts at, each `main` of the project.
+    #[arg(value_name = "SYMBOL")]
     pub symbols: Vec<String>,
 
     /// How many characters the answer takes at most. The nearest calls are printed first, and the rest is named.
@@ -97,12 +97,22 @@ impl TraceCommand {
 
         let mut exit = ExitCode::SUCCESS;
         let mut starting: Vec<Declaration> = Vec::new();
+        if self.symbols.is_empty() {
+            starting = mains(&server);
+            if starting.is_empty() {
+                eprintln!("error: no class of the project has a `main`. Name a method, as `sharp trace Checkout.pay`.");
+            }
+        }
         for symbol in &self.symbols {
             let (starts, refused) = starts(&server, symbol);
             if let Some(refused) = refused {
                 eprintln!("error: {refused}");
                 if starts.is_empty() {
                     exit = ExitCode::FAILURE;
+                    let mains: Vec<String> = mains(&server).into_iter().map(|main| main.name).collect();
+                    if !mains.is_empty() {
+                        eprintln!("The project starts at {}.", first_of(&mains, NAMESAKES));
+                    }
                 }
             }
             for declaration in starts {
@@ -110,6 +120,10 @@ impl TraceCommand {
                     starting.push(declaration);
                 }
             }
+        }
+
+        if starting.is_empty() {
+            return Ok(ExitCode::FAILURE);
         }
 
         let mut trace =
@@ -137,6 +151,19 @@ impl TraceCommand {
 
         Ok(exit)
     }
+}
+
+/// The `main` of each class of the project, which an app starts at, in order of their names.
+fn mains(server: &Server) -> Vec<Declaration> {
+    let mut mains: Vec<Declaration> = named(server, "main");
+    mains.retain(|main| match main.what {
+        What::Callee(FunctionLikeIdentifier::Method(class, _)) => {
+            server.codebase().get_class_like(class).is_some_and(|class| is_printed(server, class))
+        }
+        _ => false,
+    });
+
+    mains
 }
 
 /// The class `symbol` names, alone or before a method, whether or not the class has the method.
@@ -355,15 +382,21 @@ impl<'s> Trace<'s> {
     /// Prints the code every call runs, then the data that code names, when all of the code fits.
     fn follow(&mut self, limit: usize) {
         self.follow_calls(limit);
-        if !self.left.is_empty() {
-            return;
+        if self.left.is_empty() {
+            self.print_data(limit);
+            self.follow_calls(limit);
         }
+        self.print_bindings(limit);
+    }
+
+    /// Prints each class the printed code names that has no method, which holds data alone, as the fields of a row or the
+    /// paths of the routes, while they fit.
+    fn print_data(&mut self, limit: usize) {
         for name in self.named.clone() {
             let Some(class) = self.server.codebase().get_class_like(name) else {
                 continue;
             };
             let part = Part::Class(class.name);
-            // A class with no method holds data alone, as the fields of a row or the paths of the routes.
             if self.seen.contains(&part) || !self.methods(class).is_empty() {
                 continue;
             }
@@ -374,7 +407,46 @@ impl<'s> Trace<'s> {
                 self.print(part, file, &spans, size);
             }
         }
-        self.follow_calls(limit);
+    }
+
+    /// Prints the line of each module that says how a class the printed code is or names is built, and how long it is
+    /// kept, while they fit.
+    fn print_bindings(&mut self, limit: usize) {
+        let codebase = self.server.codebase();
+        let key = |name: Word| codebase.get_class_like(name).map(|class| class.name);
+        let met: HashSet<Word> = self
+            .named
+            .iter()
+            .filter_map(|name| key(*name))
+            .chain(self.seen.iter().map(|part| match part {
+                Part::Method(class, _) | Part::Class(class) => *class,
+            }))
+            .collect();
+        for module in codebase.modules.iter().filter(|module| module.kind != ModuleKind::Test) {
+            let file = module.span.file_id;
+            let Ok(read) = self.server.database().get(&file) else {
+                continue;
+            };
+            if !is_own(self.server, module.span) || is_test(&String::from_utf8_lossy(&read.name)) {
+                continue;
+            }
+            for binding in &module.bindings {
+                let service = binding.service.type_union.get_single_named_object().and_then(|named| key(named.name));
+                if !service.is_some_and(|service| met.contains(&service)) {
+                    continue;
+                }
+                let header = if self.printed.contains_key(&file) { 0 } else { read.name.len() + 9 };
+                let size = binding.span.length() as usize + 6 + header;
+                if self.size + size > limit {
+                    return;
+                }
+                self.size += size;
+                if header > 0 {
+                    self.order.push(file);
+                }
+                self.printed.entry(file).or_default().push(binding.span);
+            }
+        }
     }
 
     /// Follows every call, the nearest first. Once a part doesn't fit in the answer, none that is further away is printed.

@@ -207,6 +207,9 @@ Sees: in each class, "not run: refund, close" names the methods left out, or "no
 Sees: past 28,000 characters, or the `--limit` given, "Called too, and past the limit, so `sharp trace` prints them by name:" names the other methods with their places, and "Complete:" is not there. A method the whole project calls is named after "Called too, and helpers of the whole project:".
 Sees: `sharp trace Checkout.pay StripePayments.charge`, where several classes are `Payments`, prints the code of `StripePayments` alone among them.
 Sees: `sharp trace Basket.pay`, where no Basket has a `pay`, prints the error with the nearest names, then the code of each `pay` of the project, up to three. With more it prints their names, and exits 1.
+Sees: `sharp trace Basket.refund`, where nothing has a `refund`, prints the error with the nearest names and "The project starts at App.Web.main.", and exits 1.
+Sees: `sharp trace` alone prints the code the project's `main` runs.
+Sees: last, the lines of `app/Module.sharp` that build the services the printed code takes, as `singleton Payments = StripePayments;`.
 Goes to: the shell.
 
 ## Draw a machine
