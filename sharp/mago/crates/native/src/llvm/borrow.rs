@@ -18,6 +18,7 @@ use super::flows::Frees;
 use super::letters;
 use crate::mir::Expression;
 use crate::mir::Function;
+use crate::mir::FunctionId;
 use crate::mir::Item;
 use crate::mir::Local;
 use crate::mir::Part;
@@ -40,6 +41,8 @@ pub(super) struct Lender<'program> {
     /// what another local leads to.
     flows: Vec<bool>,
     written: &'program Written,
+    /// Which functions of the program [`quiet`] finds.
+    quiet: &'program [bool],
     constructs: bool,
     jumps: bool,
     catches: bool,
@@ -52,7 +55,7 @@ impl<'program> Lender<'program> {
         id: usize,
         constructs: bool,
         frees: Option<&Frees>,
-        written: &'program Written,
+        (written, quiet): (&'program Written, &'program [bool]),
     ) -> Self {
         let function = &program.functions[id];
         let count = function.locals.len();
@@ -61,6 +64,7 @@ impl<'program> Lender<'program> {
             fixed: vec![false; count],
             flows: vec![false; count],
             written,
+            quiet,
             constructs,
             jumps: false,
             catches: false,
@@ -233,6 +237,11 @@ impl<'program> Lender<'program> {
         self.locals[local.0]
     }
 
+    /// Whether a call of the function runs no code but its own, and lets no object go.
+    pub(super) fn is_quiet(&self, function: FunctionId) -> bool {
+        self.quiet[function.0]
+    }
+
     /// Whether the value of the expression is one that another holder keeps for as long as code that names it runs.
     pub(super) fn lends(&self, expression: &Expression) -> bool {
         self.keeps(expression, &|local| self.stays(local))
@@ -242,10 +251,11 @@ impl<'program> Lender<'program> {
     /// operator works out the operands `after` it first. `calls` says whether the operator runs code of the program's.
     pub(super) fn lends_beside(&self, expression: &Expression, after: &[&Expression], calls: bool) -> bool {
         let holds = |local: Local| self.stays(local) || !after.iter().any(|one| writes(one, local));
+        let quiet = |function: FunctionId| self.quiet[function.0];
 
         self.keeps(expression, &holds)
             || (!calls
-                && after.iter().all(|one| is_quiet(letters::part(one).unwrap_or(one)))
+                && after.iter().all(|one| is_quiet_where(letters::part(one).unwrap_or(one), &quiet))
                 && self.stands(expression, &holds))
     }
 
@@ -457,6 +467,12 @@ pub(super) fn writes(expression: &Expression, local: Local) -> bool {
 
 /// Whether working the expression out runs no code but its own and lets no object go.
 pub(super) fn is_quiet(expression: &Expression) -> bool {
+    is_quiet_where(expression, &|_| false)
+}
+
+/// As [`is_quiet`], where the functions that `quiet` names run no code but theirs and let no object go.
+fn is_quiet_where(expression: &Expression, quiet: &dyn Fn(FunctionId) -> bool) -> bool {
+    let all = |values: &[&Expression]| values.iter().all(|value| is_quiet_where(value, quiet));
     match expression {
         Expression::Int(_)
         | Expression::Float(_)
@@ -475,16 +491,57 @@ pub(super) fn is_quiet(expression: &Expression) -> bool {
         | Expression::Some(value)
         | Expression::Unwrap(value)
         | Expression::IntToFloat(value)
-        | Expression::FloatToInt(value) => is_quiet(value),
-        Expression::Numbers(_, values) => values.iter().all(is_quiet),
-        Expression::Binary(_, kind, one, two) => !kind.is_counted() && is_quiet(one) && is_quiet(two),
-        Expression::Index(one, two, kind) => !kind.is_counted() && is_quiet(one) && is_quiet(two),
-        Expression::And(one, two) | Expression::Or(one, two) | Expression::Within(one, two) => {
-            is_quiet(one) && is_quiet(two)
-        }
-        Expression::Conditional(one, two, three) => is_quiet(one) && is_quiet(two) && is_quiet(three),
+        | Expression::FloatToInt(value) => all(&[value]),
+        Expression::Numbers(_, values) => all(&values.iter().collect::<Vec<_>>()),
+        Expression::Binary(_, kind, one, two) => !kind.is_counted() && all(&[one, two]),
+        Expression::Index(one, two, kind) => !kind.is_counted() && all(&[one, two]),
+        Expression::And(one, two) | Expression::Or(one, two) | Expression::Within(one, two) => all(&[one, two]),
+        Expression::Conditional(one, two, three) => all(&[one, two, three]),
+        Expression::Call(function, given) => quiet(*function) && all(&given.iter().collect::<Vec<_>>()),
         _ => false,
     }
+}
+
+/// Which functions run no code but theirs, or that of another such one, and let no object go: each only works a number
+/// out. What a field holds stays there while one runs.
+pub(super) fn quiet(program: &Program) -> Vec<bool> {
+    let mut quiet: Vec<bool> = program
+        .functions
+        .iter()
+        .map(|function| {
+            let has_number = function.returns.is_some_and(|kind| !kind.is_counted());
+
+            has_number && !function.asynchronous && function.yields.is_none()
+        })
+        .collect();
+    loop {
+        let calls = |function: FunctionId| quiet[function.0];
+        let next: Vec<bool> = (program.functions.iter().enumerate())
+            .map(|(id, function)| quiet[id] && are_quiet(&function.body, function, &calls))
+            .collect();
+        if next == quiet {
+            return quiet;
+        }
+        quiet = next;
+    }
+}
+
+fn are_quiet(statements: &[Statement], function: &Function, calls: &dyn Fn(FunctionId) -> bool) -> bool {
+    let is_quiet = |value: &Expression| is_quiet_where(value, calls);
+    let are = |statements: &[Statement]| are_quiet(statements, function, calls);
+    statements.iter().all(|statement| match statement {
+        Statement::Line(_)
+        | Statement::Instance
+        | Statement::Shown(_)
+        | Statement::Break(_)
+        | Statement::Continue(_)
+        | Statement::Return(None) => true,
+        Statement::Set(local, value) => !function.locals[local.0].is_counted() && is_quiet(value),
+        Statement::Evaluate(value) | Statement::Return(Some(value)) => is_quiet(value),
+        Statement::If { condition, then, otherwise } => is_quiet(condition) && are(then) && are(otherwise),
+        Statement::Loop { condition, body, step, .. } => is_quiet(condition) && are(body) && are(step),
+        _ => false,
+    })
 }
 
 /// Calls `found` with each local the node itself writes.

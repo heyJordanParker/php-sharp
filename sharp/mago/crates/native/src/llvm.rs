@@ -734,6 +734,7 @@ fn emit<'context>(
     // The counts of the copy that `parallel()` runs.
     let atomic = Counting::new(context, module, &runtime, true)?;
     let frees = flows::Frees::of(program, &written_fields);
+    let quiet = borrow::quiet(program);
     let families = families(&program.classes);
     let mut classes = program
         .classes
@@ -896,8 +897,13 @@ fn emit<'context>(
     let last = if closes || settings.is_some() { None } else { ending::last(program) };
     let reads = parts::Reads::of(program);
     for (id, (function, value)) in program.functions.iter().zip(&functions).enumerate() {
-        let lender =
-            Some(borrow::Lender::new(program, id, constructors.contains(&id), Some(&frees), &written_fields[id]));
+        let lender = Some(borrow::Lender::new(
+            program,
+            id,
+            constructors.contains(&id),
+            Some(&frees),
+            (&written_fields[id], &quiet),
+        ));
         let parts = lender.as_ref().map(|lender| reads.parts(program, id, lender)).unwrap_or_default();
         // LLVM puts no call of a function in place of itself, so a small one that calls itself is written a few times,
         // each calling the next, and the first then holds the code of all of them.
@@ -1187,7 +1193,8 @@ fn emit<'context>(
     loop {
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
-            let lender = Some(borrow::Lender::new(program, id, constructors.contains(&id), None, &written_fields[id]));
+            let lender =
+                Some(borrow::Lender::new(program, id, constructors.contains(&id), None, (&written_fields[id], &quiet)));
             let parts = lender.as_ref().map(|lender| reads.parts(program, id, lender)).unwrap_or_default();
             let writer =
                 Writer { shared: true, lender, parts, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
@@ -5561,7 +5568,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Call(id, arguments) => {
                 let mark = self.kept.len();
-                let arguments = self.passed(arguments)?;
+                let is_quiet = self.lender.as_ref().is_some_and(|lender| lender.is_quiet(*id));
+                let arguments = self.passed(arguments, !is_quiet)?;
                 let arguments: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
                 let function = match self.again {
                     Some((own, next)) if own == id.0 => next,
@@ -6020,14 +6028,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if lent { Ok(()) } else { self.release(value) }
     }
 
-    /// The values a call passes, which the function borrows. The caller holds each until the call returns.
-    fn passed(&mut self, expressions: &'body [Expression]) -> Result<Vec<BasicValueEnum<'context>>, Failure> {
+    /// The values a call passes, which the function borrows. The caller holds each until the call returns. `calls` says
+    /// whether the function may run other code or let an object go.
+    fn passed(
+        &mut self,
+        expressions: &'body [Expression],
+        calls: bool,
+    ) -> Result<Vec<BasicValueEnum<'context>>, Failure> {
         expressions
             .iter()
             .enumerate()
             .map(|(place, expression)| {
                 let after: Vec<&Expression> = expressions[place + 1..].iter().collect();
-                let (value, lent) = self.lend_beside(expression, &after, true)?;
+                let (value, lent) = self.lend_beside(expression, &after, calls)?;
                 if !lent {
                     self.keep(value);
                 }
@@ -6912,7 +6925,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let mark = self.kept.len();
         self.keep(object.into());
-        let arguments = self.passed(arguments)?;
+        let arguments = self.passed(arguments, true)?;
         let mut values: Vec<BasicMetadataValueEnum<'context>> = vec![object.into()];
         values.extend(arguments.into_iter().map(BasicMetadataValueEnum::from));
         let call = self.builder.build_call(self.program_function(constructor), &values, "")?;
@@ -6957,7 +6970,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         arguments: &'body [Expression],
     ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
         let mark = self.kept.len();
-        let values = self.passed(arguments)?;
+        let values = self.passed(arguments, true)?;
         let object = values.first().ok_or(Failure::new("a call of an interface method takes no object"))?;
         let method = match arguments.first().and_then(|object| self.target(object, slot)) {
             Some(method) => method,
