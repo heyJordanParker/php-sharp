@@ -417,6 +417,9 @@ public interface Payments
 public class StripePayments : Payments
 5 public void charge(int amount) {}
 
+=== app/Shop/OrderPaid.sharp
+internal event OrderPaid(int orderId)
+
 === app/Shop/Receipts.sharp
 internal class Receipts
 5 private void send(OrderPaid paid) on OrderPaid {}
@@ -532,5 +535,55 @@ public enum State
         String::from_utf8_lossy(&output.stderr).contains("The nearest names are App.Shop.Checkout.pay.\n"),
         "{}",
         printed(&output)
+    );
+}
+
+#[test]
+fn trace_prints_a_view_as_it_is_written_and_names_the_classes_the_code_mentions() {
+    let project = shop();
+    write(project.path(), "app/Shop/Cart.sharp", "namespace App.Shop;\n\npublic class Cart {}\n");
+    write(
+        project.path(),
+        "app/Pages/CartPage.sharphtml",
+        "<h1>@this.title</h1>
+
+@code {
+    [Parameter] public string title { get; init; }
+}
+",
+    );
+    write(
+        project.path(),
+        "app/Pages/Pages.sharp",
+        "namespace App.Pages;
+
+import App.Shop.Cart;
+import Sharp.Net.HttpResponse;
+
+public class Pages
+{
+    public HttpResponse cart(Cart? cart) =>
+        HttpResponse.html(new CartPage(title: cart is null ? \"Empty\" : \"Cart\"));
+}
+",
+    );
+    compile(project.path());
+
+    let shown = stdout(&sharp(project.path(), &["trace", "Pages.cart"]));
+
+    assert!(
+        shown.ends_with(
+            "
+=== app/Pages/CartPage.sharphtml
+1 <h1>@this.title</h1>
+3 @code {
+4     [Parameter] public string title { get; init; }
+5 }
+
+=== Outside
+App.Shop.Cart app/Shop/Cart.sharp
+"
+        ),
+        "{shown}"
     );
 }

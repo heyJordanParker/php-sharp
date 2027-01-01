@@ -158,6 +158,8 @@ struct Trace<'s> {
     members: HashMap<Word, BTreeMap<u32, u32>>,
     /// The methods several classes give, by where the method they give starts.
     given: HashMap<(FileId, u32), Vec<String>>,
+    /// The classes the printed code names.
+    mentioned: HashSet<Word>,
     next: VecDeque<Piece>,
     seen: HashSet<(Word, Word)>,
     /// The classes each file names, with where it names them, and whether `new` stands before the name.
@@ -174,6 +176,7 @@ impl<'s> Trace<'s> {
             classes: Vec::new(),
             members: HashMap::default(),
             given: HashMap::default(),
+            mentioned: HashSet::default(),
             next: VecDeque::new(),
             seen: HashSet::default(),
             named: HashMap::default(),
@@ -205,6 +208,18 @@ impl<'s> Trace<'s> {
             .is_some_and(|after| self.namespace.is_empty() || after.starts_with('.'))
     }
 
+    /// The name of `class` and the path of its file.
+    fn place(&self, class: &ClassLikeMetadata) -> Result<String, Error> {
+        let file = file_of(self.server, class.span)?;
+
+        Ok(format!("{} {}", dotted(class.original_name.as_bytes()), String::from_utf8_lossy(&file.name)))
+    }
+
+    /// Whether `file` is a view, whose class the compiler writes.
+    fn is_view(&self, file: FileId) -> bool {
+        self.server.database().get(&file).is_ok_and(|file| file.name.ends_with(b".sharphtml"))
+    }
+
     /// Names what `class` declares at `start..end` by its signature.
     fn name(&mut self, class: &ClassLikeMetadata, start: u32, end: u32) {
         let Ok(file) = file_of(self.server, class.span) else {
@@ -212,9 +227,19 @@ impl<'s> Trace<'s> {
         };
         let source = String::from_utf8_lossy(file.sharp_source());
         let from = source[..start as usize].rfind('\n').map_or(0, |at| at + 1);
-        let shown = format!("{} {}", dotted(class.original_name.as_bytes()), String::from_utf8_lossy(&file.name));
-        let (_, signatures) = self.outside.entry(shown).or_insert_with(|| (class.name, BTreeMap::new()));
+        let Ok(place) = self.place(class) else {
+            return;
+        };
+        let (_, signatures) = self.outside.entry(place).or_insert_with(|| (class.name, BTreeMap::new()));
         signatures.insert(start, signature(&source[from..end as usize]).replace("( ", "(").replace(", )", ")"));
+    }
+
+    /// Prints the line that declares `class`, over its members.
+    fn head(&mut self, class: Word) {
+        if !self.members.contains_key(&class) {
+            self.classes.push(class);
+            self.members.insert(class, BTreeMap::new());
+        }
     }
 
     /// Prints every member `name` declares, and what they run.
@@ -222,10 +247,7 @@ impl<'s> Trace<'s> {
         let Some(class) = self.class(name) else {
             return;
         };
-        if !self.members.contains_key(&class.name) {
-            self.classes.push(class.name);
-            self.members.insert(class.name, BTreeMap::new());
-        }
+        self.head(class.name);
         for method in &class.methods {
             self.reach(class.name, *method);
         }
@@ -239,9 +261,7 @@ impl<'s> Trace<'s> {
 
     /// Prints the piece of `class` at `start..end`. Gives whether it is new.
     fn print(&mut self, class: Word, start: u32, end: u32) -> bool {
-        if !self.members.contains_key(&class) {
-            self.classes.push(class);
-        }
+        self.head(class);
 
         self.members.entry(class).or_default().insert(start, end).is_none()
     }
@@ -263,6 +283,15 @@ impl<'s> Trace<'s> {
             return;
         }
         if !self.seen.insert((class, method)) {
+            return;
+        }
+        // Whoever makes a view shows it, so what it writes runs too.
+        if let Some(owner) = self.class(class)
+            && self.is_view(file)
+        {
+            self.print(class, owner.span.start.offset, owner.span.end.offset);
+            self.next.push_back(Piece { file, start: owner.span.start.offset, end: owner.span.end.offset });
+
             return;
         }
         let (givers, run) = self.givers(class, method);
@@ -368,8 +397,13 @@ impl<'s> Trace<'s> {
                 if !within(at, at) {
                     continue;
                 }
+                self.mentioned.insert(class);
                 if made {
                     self.reach(class, word("__construct"));
+                    // An event's own line holds its constructor.
+                    if self.class(class).is_some_and(|class| self.inside(class)) {
+                        self.head(class);
+                    }
                 }
                 let Some(event) = self.class(class).map(|class| dotted(class.original_name.as_bytes())) else {
                     continue;
@@ -425,6 +459,16 @@ impl<'s> Trace<'s> {
             let file = file_of(self.server, class.span)?;
             let source = String::from_utf8_lossy(file.sharp_source());
             let head = signature(&source[class.span.start.offset as usize..class.span.end.offset as usize]);
+            if self.is_view(class.span.file_id) {
+                let _ = writeln!(shown, "\n=== {}", String::from_utf8_lossy(&file.name));
+                for (number, line) in (1..).zip(String::from_utf8_lossy(file.contents()).lines()) {
+                    if !line.trim().is_empty() {
+                        let _ = writeln!(shown, "{number} {line}");
+                    }
+                }
+
+                continue;
+            }
             let held = held_lines(&file, source.as_bytes());
             let _ = writeln!(shown, "\n=== {}\n{head}", String::from_utf8_lossy(&file.name));
             let mut until = 0;
@@ -458,17 +502,25 @@ impl<'s> Trace<'s> {
                 }
             }
         }
-        let mut outside = String::new();
-        for (class, (name, signatures)) in &self.outside {
+        let mut named: BTreeMap<String, Vec<&String>> = BTreeMap::new();
+        for name in self.mentioned.iter().filter(|name| !self.members.contains_key(*name)) {
+            if let Some(class) = self.class(*name) {
+                named.insert(self.place(class)?, Vec::new());
+            }
+        }
+        for (place, (name, signatures)) in &self.outside {
             // Another symbol's trace may print what this one only names.
             let printed = |start: &u32| self.members.get(name).is_some_and(|members| members.contains_key(start));
-            let named: Vec<&String> =
+            let left: Vec<&String> =
                 signatures.iter().filter(|(start, _)| !printed(start)).map(|(_, signature)| signature).collect();
-            if named.is_empty() {
-                continue;
+            if !left.is_empty() {
+                named.insert(place.clone(), left);
             }
-            let _ = writeln!(outside, "{class}");
-            for signature in named {
+        }
+        let mut outside = String::new();
+        for (place, signatures) in named {
+            let _ = writeln!(outside, "{place}");
+            for signature in signatures {
                 let _ = writeln!(outside, " {signature}");
             }
         }
