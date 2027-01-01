@@ -175,9 +175,11 @@ pub fn ord(text: &[u8]) -> i64 {
 /// PHP's `bin2hex`.
 #[must_use]
 pub fn bin2hex(data: &[u8]) -> Vec<u8> {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    // `a` is 39 past the byte that follows `9`.
+    let digit = |half: u8| half + b'0' + u8::from(half > 9) * 39;
+    let pairs: Vec<[u8; 2]> = data.iter().map(|&byte| [digit(byte >> 4), digit(byte & 15)]).collect();
 
-    data.iter().flat_map(|&byte| [DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]]).collect()
+    pairs.into_flattened()
 }
 
 /// PHP's `implode` of strings.

@@ -11,6 +11,7 @@ use std::process::Output;
 
 use mago_database::process;
 use mago_native::link::System;
+use mago_native::llvm::KNOWN_ASCII;
 use mago_native::llvm::measured;
 use mago_native::mir::Binary;
 use mago_native::mir::Expression;
@@ -3594,6 +3595,7 @@ fn compiled_code_lays_out_each_object_as_the_runtime_does() -> Result<(), String
         layout::EXCEPTION_TEXT,
         layout::EXCEPTION,
     ];
+    assert_eq!(KNOWN_ASCII, layout::KNOWN_ASCII, "what a literal says of its bytes");
     let compiled = measured()?;
     assert_eq!(compiled.len(), runtime.len(), "an object one side lays out and the other does not");
 

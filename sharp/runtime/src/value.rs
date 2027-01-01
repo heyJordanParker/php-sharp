@@ -616,6 +616,8 @@ const ASCII: u64 = 1 << 54;
 const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID;
 /// The bits of the word that are no part of the hash.
 const CHARS: u64 = UTF8_CHECKED | ASCII;
+/// What the word says of an ASCII text, which compiled code writes into each literal that is one.
+pub const KNOWN_ASCII: u64 = UTF8_VALID | ASCII;
 
 pub trait Chars {
     fn chars_bytes(&self) -> &[u8];
@@ -814,6 +816,16 @@ impl Text {
         })
     }
 
+    /// A text of the `length` bytes that `fill` writes, each 0 before, in one allocation with its object.
+    pub(crate) fn written(length: usize, fill: impl FnOnce(&mut [u8])) -> Self {
+        Self::beside(length, |place| {
+            // SAFETY: the place holds `length` bytes, and nothing else has the new allocation.
+            unsafe { place.write_bytes(0, length) };
+            // SAFETY: as above, and each byte is written.
+            fill(unsafe { NonNull::slice_from_raw_parts(place, length).as_mut() });
+        })
+    }
+
     /// A text of the `length` bytes that `fill` writes from the place it gets, in one allocation with its object.
     fn beside(length: usize, fill: impl FnOnce(NonNull<u8>)) -> Self {
         let layout = Bytes::with_bytes(length);
@@ -839,12 +851,14 @@ impl Text {
     /// The texts one after another.
     fn joined(parts: &[Self]) -> Self {
         let length = parts.iter().map(|part| part.len()).sum();
+        // What each part is known to be, all of them together are.
+        let known = parts.iter().fold(KNOWN_ASCII, |known, part| known & part.bytes().hash.load(Ordering::Relaxed));
         let Some((first, rest)) = parts.split_first().filter(|(first, _)| {
             // Where the first part is the smaller one, a copy of it costs no more than the others do.
             first.len() >= GROWS && length - first.len() <= first.len()
         }) else {
             // SAFETY: the place holds the bytes of all parts, and nothing else has it yet.
-            return Self::beside(length, |place| unsafe { write_all(place, parts) });
+            return Self::beside(length, |place| unsafe { write_all(place, parts) }).known(known);
         };
         let added = length - first.len();
         if added == 0 {
@@ -862,7 +876,7 @@ impl Text {
                 // SAFETY: `take` gave these bytes to this call alone.
                 unsafe { write_all(place, rest) };
 
-                return Self::within(held.start, length, buffer.clone());
+                return Self::within(held.start, length, buffer.clone()).known(known);
             }
         }
         let buffer = Growing::with_room(length);
@@ -871,7 +885,32 @@ impl Text {
         // SAFETY: it has room for all parts, and nothing else has it yet.
         unsafe { write_all(start, parts) };
 
-        Self::within(start, length, buffer)
+        Self::within(start, length, buffer).known(known)
+    }
+
+    /// The text, which was just made, once it says what its bytes are known to be: some of [`KNOWN_ASCII`], or nothing.
+    fn known(self, known: u64) -> Self {
+        // No other holder reads it yet, and no hash was asked for.
+        self.bytes().hash.store(known, Ordering::Relaxed);
+
+        self
+    }
+
+    /// The text, which was just made and holds ASCII bytes alone.
+    pub(crate) fn known_ascii(self) -> Self {
+        self.known(KNOWN_ASCII)
+    }
+
+    /// A text of its own of a part of this one, which is ASCII where this one is known to be.
+    #[must_use]
+    pub fn part(&self, part: &[u8]) -> Self {
+        let taken = Self::of_part(part);
+        // The texts of one byte are shared, and each keeps what it is.
+        if part.len() != 1 && self.bytes().hash.load(Ordering::Relaxed) & ASCII != 0 {
+            return taken.known_ascii();
+        }
+
+        taken
     }
 
     /// The text of the `length` bytes at `start`, which `of` keeps.
@@ -953,7 +992,8 @@ impl Text {
     }
 
     /// A text of its own of a part of another.
-    pub(crate) fn of_part(part: &[u8]) -> Self {
+    #[must_use]
+    pub fn of_part(part: &[u8]) -> Self {
         match *part {
             [byte] => Self::of_byte(byte),
             _ => Self::copied(part),
@@ -996,7 +1036,7 @@ pub unsafe extern "C" fn sharp_text_join(parts: *const Text, count: usize) -> Te
 /// `value` in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_int(value: i64) -> Text {
-    Text::copied(itoa::Buffer::new().format(value).as_bytes())
+    Text::copied(itoa::Buffer::new().format(value).as_bytes()).known_ascii()
 }
 
 /// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.
@@ -1649,6 +1689,7 @@ impl Clone for Entry {
 }
 
 impl Drop for Entry {
+    #[inline]
     fn drop(&mut self) {
         if self.mark != 0 {
             drop(ManuallyDrop::into_inner(self.key().held()));
@@ -1718,7 +1759,8 @@ impl Entries {
         chain_of(hash, self.heads.len())
     }
 
-    #[inline]
+    /// Where the key is. It is written into each caller, which knows what its keys are.
+    #[inline(always)]
     fn place(&self, hash: u64, key: &Key) -> Option<usize> {
         let mut place = *self.heads.get(self.chain(hash))?;
         while place != END {
@@ -1746,6 +1788,14 @@ impl Entries {
 
             return false;
         }
+        self.add(hash, key, value);
+
+        true
+    }
+
+    /// Adds a key the table doesn't have, whose hash is `hash`. The table takes the key and the value.
+    #[inline(always)]
+    fn add(&mut self, hash: u64, key: Key, value: Slot) {
         if let Key::Word(word) = key {
             self.next = self.next.max(word.saturating_add(1));
         }
@@ -1757,8 +1807,6 @@ impl Entries {
         self.listed.push(Entry::new(hash, key, value, self.heads[chain]));
         self.heads[chain] = place as u32;
         self.length += 1;
-
-        true
     }
 
     /// Takes the gaps out when they are more than one entry in 32, and else doubles the room, as
@@ -1774,6 +1822,21 @@ impl Entries {
             self.heads.resize(room, END);
             self.listed.change(|listed| listed.reserve_exact(room - listed.len()));
         }
+        self.link();
+    }
+
+    /// Gives back the room past the one a table of this many entries takes, when it is most of it.
+    fn fit(&mut self) {
+        let room = self.listed.len().next_power_of_two().max(LEAST);
+        if room * 4 <= self.heads.len() {
+            self.heads = vec![END; room];
+            self.listed.change(|listed| listed.shrink_to(room));
+            self.link();
+        }
+    }
+
+    /// Puts each entry into the chain of its key.
+    fn link(&mut self) {
         self.heads.fill(END);
         let chains = self.heads.len();
         for (place, entry) in self.listed.iter_mut().enumerate() {
@@ -1867,6 +1930,9 @@ impl Clone for Entries {
 
 impl Drop for Entries {
     fn drop(&mut self) {
+        if !self.counted && !self.mixed {
+            return;
+        }
         for entry in self.listed.iter().filter(|entry| !entry.is_gone()) {
             if counts(self.counted, self.mixed, entry.value) {
                 release(entry.value);
@@ -2567,6 +2633,9 @@ impl Keyed {
     }
 }
 
+/// What builds a `Map` or a `Set` whole, and never key by key.
+pub mod whole;
+
 /// The key a property's name is, without taking a holder of it.
 pub(crate) fn name_key(name: &Text) -> ManuallyDrop<Key> {
     // SAFETY: the copy is never dropped, so the text keeps the holders it has.
@@ -2745,7 +2814,7 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, kind: u8) -> Refe
             Key::Object(_) => None,
         });
 
-        return List::new(keys.collect::<Vec<_>>()).0;
+        return List::new(gathered(keys, table.len())).0;
     }
     let keys = table.iter().filter_map(|(key, _)| match &*key {
         Key::Word(word) => Some(*word),
@@ -2753,7 +2822,15 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, kind: u8) -> Refe
         Key::Object(object) => Some(ManuallyDrop::new(object.clone()).0.as_ptr() as i64),
     });
     // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
-    List::new(keys.collect::<Vec<_>>()).0
+    List::new(gathered(keys, table.len())).0
+}
+
+/// The values the walk gives, `count` of them at most.
+fn gathered<T>(values: impl Iterator<Item = T>, count: usize) -> Vec<T> {
+    let mut held = Vec::with_capacity(count);
+    held.extend(values);
+
+    held
 }
 
 /// The `List` of the keys of a `Map` whose keys are of both kinds, each as a value of any type, in the order they were
@@ -2816,7 +2893,7 @@ pub extern "C" fn sharp_map_equals(one: ManuallyDrop<Keyed>, two: ManuallyDrop<K
 pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) -> Reference {
     let values = table.iter().map(|(_, value)| *value);
     if table.entries().mixed {
-        return List::new(values.map(Held::taking).collect::<Vec<_>>()).0;
+        return List::new(gathered(values.map(Held::taking), table.len())).0;
     }
     if table.entries().counted {
         let values = values.filter_map(|value| {
@@ -2824,13 +2901,13 @@ pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) ->
             ManuallyDrop::into_inner(held(value))
         });
 
-        return List::new(values.collect::<Vec<_>>()).0;
+        return List::new(gathered(values, table.len())).0;
     }
     if size == 1 {
-        return List::new(values.map(|value| value[0] & 0xff != 0).collect::<Vec<_>>()).0;
+        return List::new(gathered(values.map(|value| value[0] & 0xff != 0), table.len())).0;
     }
 
-    List::new(values.map(|value| value[0].cast_signed()).collect::<Vec<_>>()).0
+    List::new(gathered(values.map(|value| value[0].cast_signed()), table.len())).0
 }
 
 /// The message of a read or a write of a `List` at an index it does not have.

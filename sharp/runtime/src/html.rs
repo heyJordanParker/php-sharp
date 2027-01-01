@@ -381,6 +381,43 @@ fn plain(byte: u8) -> bool {
     byte < 0x80 && !matches!(byte, b'&' | b'<' | b'>' | b'"' | b'\'')
 }
 
+/// The text with an entity for each `&`, `<`, `>`, `"` and `'` of it, as `htmlspecialchars` escapes UTF-8 by default,
+/// or none for a text with none of them.
+#[must_use]
+pub fn escaped(text: &[u8]) -> Option<Vec<u8>> {
+    let special = |&byte: &u8| matches!(byte, b'&' | b'<' | b'>' | b'"' | b'\'');
+    let first = text.iter().position(special)?;
+    let mut escaped = Vec::with_capacity(text.len() + text.len() / 2 + 16);
+    escaped.extend_from_slice(&text[..first]);
+    for run in text[first..].chunks(16) {
+        // Read without an early end, so the compiler reads the run at once.
+        if !run.iter().fold(false, |found, byte| found | special(byte)) {
+            escaped.extend_from_slice(run);
+            continue;
+        }
+        for &byte in run {
+            match byte {
+                b'&' => escaped.extend_from_slice(b"&amp;"),
+                b'<' => escaped.extend_from_slice(b"&lt;"),
+                b'>' => escaped.extend_from_slice(b"&gt;"),
+                b'"' => escaped.extend_from_slice(b"&quot;"),
+                b'\'' => escaped.extend_from_slice(b"&#039;"),
+                _ => escaped.push(byte),
+            }
+        }
+    }
+
+    Some(escaped)
+}
+
+/// What the text starts with and stands for, where it is an entity as [`escaped`] writes them.
+fn written_entity(text: &[u8]) -> Option<(u8, usize)> {
+    let entities: [(&[u8], u8); 5] =
+        [(b"&amp;", b'&'), (b"&quot;", b'"'), (b"&#039;", b'\''), (b"&lt;", b'<'), (b"&gt;", b'>')];
+
+    entities.iter().find(|(name, _)| text.starts_with(name)).map(|(name, byte)| (*byte, name.len()))
+}
+
 /// `php_escape_html_entities_ex`.
 fn escape(text: &[u8], all: bool, flags: i64, charset: Charset, double_encode: bool) -> Vec<u8> {
     let document = flags & DOCUMENT;
@@ -539,6 +576,15 @@ fn unescape(text: &[u8], all: bool, flags: i64, charset: Charset) -> Cow<'_, [u8
         if text.len() - at < 4 {
             decoded.extend_from_slice(&text[at..]);
             break;
+        }
+        // Both kinds of quote are decoded, so each entity stands for its byte.
+        if !all
+            && flags & (SINGLE_QUOTE | DOUBLE_QUOTE) == SINGLE_QUOTE | DOUBLE_QUOTE
+            && let Some((byte, taken)) = written_entity(&text[at..])
+        {
+            decoded.push(byte);
+            at += taken;
+            continue;
         }
         match decode_entity(&text[at..], all, flags, charset, &mut decoded) {
             Some(taken) => at += taken,

@@ -257,12 +257,14 @@ of_two_strings! {
 /// PHP's mbstring and string functions that `string`'s members run, each with the arguments they give it. The members
 /// check their arguments before the call, so none of these meets an argument PHP refuses.
 pub(crate) mod text {
+    use std::borrow::Cow;
     use std::cell::Cell;
     use std::cell::RefCell;
     use std::mem::ManuallyDrop;
 
     use crate::Scalar;
     use crate::Warn;
+    use crate::ascii;
     use crate::base64;
     use crate::csv;
     use crate::file;
@@ -273,6 +275,7 @@ pub(crate) mod text {
     use crate::json;
     use crate::json::JsonError;
     use crate::library;
+    use crate::math;
     use crate::mbstring;
     use crate::mixed;
     use crate::mixed::Mixed;
@@ -286,6 +289,7 @@ pub(crate) mod text {
     use crate::secret;
     use crate::secret::Refusal;
     use crate::string;
+    use crate::url;
     use crate::value::Chars;
     use crate::value::Key;
     use crate::value::Keyed;
@@ -541,6 +545,11 @@ pub(crate) mod text {
         SILENCED.with_borrow(|warning| warning.as_ref().map(|warning| Text::new(warning.as_bytes().to_vec())))
     }
 
+    /// Whether the encoding is the one every method of a `string` names.
+    fn is_utf8(encoding: &Text) -> bool {
+        **encoding == *b"UTF-8"
+    }
+
     fn texts<'text>(parts: impl IntoIterator<Item = &'text [u8]>) -> List<Text> {
         List::new(parts.into_iter().map(Text::of_part).collect())
     }
@@ -569,13 +578,17 @@ pub(crate) mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strlen(text: Taken, encoding: Taken) -> i64 {
+        if is_utf8(&encoding) && text.ascii() {
+            return text.len() as i64;
+        }
+
         quietly(|warn| mbstring::mb_strlen(&*text, Some(&encoding), warn)).unwrap_or_default()
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_substr(text: Taken, start: i64, count: i64, encoding: Taken) -> Text {
-        if text.ascii() && **encoding == *b"UTF-8" {
-            return Text::of_part(string::substr(&text, start, Some(count)));
+        if is_utf8(&encoding) && text.ascii() {
+            return text.part(string::substr(&text, start, Some(count)));
         }
 
         Text::new(
@@ -602,45 +615,74 @@ pub(crate) mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_convert_case(text: Taken, mode: i64, encoding: Taken) -> Text {
-        Text::new(quietly(|warn| mbstring::mb_convert_case(&text[..], mode, Some(&encoding), warn)).unwrap_or_default())
+        if is_utf8(&encoding) && text.ascii() {
+            // `MB_CASE_*`, in the order of their numbers.
+            match mode {
+                0 | 4 => return ascii::cased(&text, true),
+                1 | 3 | 5 | 7 => return ascii::cased(&text, false),
+                2 | 6 => return ascii::titled(&text),
+                _ => {}
+            }
+        }
+
+        Text::new(quietly(|warn| mbstring::mb_convert_case(&*text, mode, Some(&encoding), warn)).unwrap_or_default())
     }
 
     macro_rules! trims {
-        ($($symbol:ident $function:ident,)*) => { $(
+        ($($symbol:ident $function:ident, $start:literal, $end:literal;)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, characters: ManuallyDrop<Option<Text>>) -> Text {
                 let characters = characters.as_ref().map(|characters| &**characters);
+                // A program that sets PHP's internal encoding trims by that.
+                if mbstring::is_utf8_inside()
+                    && let Some(trimmed) = ascii::trimmed(&text, characters, $start, $end)
+                {
+                    return trimmed;
+                }
 
-                Text::new(quietly(|warn| mbstring::$function(&text[..], characters, None, warn)).unwrap_or_default())
+                Text::new(quietly(|warn| mbstring::$function(&*text, characters, None, warn)).unwrap_or_default())
             }
         )* };
     }
 
     trims! {
-        sharp_mb_trim mb_trim,
-        sharp_mb_ltrim mb_ltrim,
-        sharp_mb_rtrim mb_rtrim,
+        sharp_mb_trim mb_trim, true, true;
+        sharp_mb_ltrim mb_ltrim, true, false;
+        sharp_mb_rtrim mb_rtrim, false, true;
     }
 
     macro_rules! cased {
-        ($($symbol:ident $function:ident,)*) => { $(
+        ($($symbol:ident $function:ident, $upper:literal, $first:literal;)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, encoding: Taken) -> Text {
-                Text::new(quietly(|warn| mbstring::$function(&text[..], Some(&encoding), warn)).unwrap_or_default())
+                let changed = (is_utf8(&encoding) && if $first { text.utf8().is_some() } else { text.ascii() })
+                    .then(|| if $first { ascii::first_cased(&text, $upper) } else { Some(ascii::cased(&text, $upper)) });
+                if let Some(changed) = changed.flatten() {
+                    return changed;
+                }
+
+                Text::new(quietly(|warn| mbstring::$function(&*text, Some(&encoding), warn)).unwrap_or_default())
             }
         )* };
     }
 
     cased! {
-        sharp_mb_strtolower mb_strtolower,
-        sharp_mb_strtoupper mb_strtoupper,
-        sharp_mb_ucfirst mb_ucfirst,
-        sharp_mb_lcfirst mb_lcfirst,
+        sharp_mb_strtolower mb_strtolower, false, false;
+        sharp_mb_strtoupper mb_strtoupper, true, false;
+        sharp_mb_ucfirst mb_ucfirst, true, true;
+        sharp_mb_lcfirst mb_lcfirst, false, true;
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_str_pad(text: Taken, width: i64, pad: Taken, side: i64, encoding: Taken) -> Text {
-        let padded = quietly(|warn| mbstring::mb_str_pad::<[u8]>(&text, width, &pad, side, Some(&encoding), warn));
+        // `STR_PAD_LEFT` and `STR_PAD_RIGHT`.
+        if is_utf8(&encoding)
+            && matches!(side, 0 | 1)
+            && let Some(padded) = ascii::padded(&text, width, &pad, side == 0)
+        {
+            return padded;
+        }
+        let padded = quietly(|warn| mbstring::mb_str_pad(&*text, width, &pad, side, Some(&encoding), warn));
 
         Text::new(padded.unwrap_or_default())
     }
@@ -693,12 +735,12 @@ pub(crate) mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr_from(text: Taken, from: i64) -> Text {
-        Text::of_part(string::substr(&text, from, None))
+        text.part(string::substr(&text, from, None))
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr(text: Taken, from: i64, length: i64) -> Text {
-        Text::of_part(string::substr(&text, from, Some(length)))
+        text.part(string::substr(&text, from, Some(length)))
     }
 
     #[unsafe(no_mangle)]
@@ -724,19 +766,74 @@ pub(crate) mod text {
         Text::new(string::str_repeat(&text, times).unwrap_or_default())
     }
 
+    /// PHP's `ctype_` functions of a `string`: whether it holds a byte, and each of them is of the class.
+    macro_rules! classes {
+        ($($symbol:ident $is:expr;)*) => { $(
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $symbol(text: Taken) -> bool {
+                !text.is_empty() && text.iter().all($is)
+            }
+        )* };
+    }
+
+    classes! {
+        sharp_is_alphanumeric u8::is_ascii_alphanumeric;
+        sharp_is_alphabetic u8::is_ascii_alphabetic;
+        sharp_is_digits u8::is_ascii_digit;
+        sharp_is_lowercase u8::is_ascii_lowercase;
+        sharp_is_space |byte| matches!(byte, b' ' | b'\t'..=b'\r');
+        sharp_is_uppercase u8::is_ascii_uppercase;
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_dechex(value: i64) -> Text {
+        Text::new(math::dechex(value)).known_ascii()
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_floatval(text: Taken) -> f64 {
+        Scalar::String(&text).to_float()
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_hash_equals(known: Taken, given: Taken) -> bool {
+        hash::hash_equals(&known, &given)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_number_format(value: f64, places: i64, point: Taken, separator: Taken) -> Text {
+        Text::new(math::number_format(value, places, &point, &separator))
+    }
+
+    /// Where `needle` last stands in `text`, or -1 where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strpos_last(text: Taken, needle: Taken) -> i64 {
+        string::strrpos(&text, &needle, 0).ok().flatten().unwrap_or(-1)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_urlencode(text: Taken) -> Text {
+        Text::new(url::urlencode(&text)).known_ascii()
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_urldecode(text: Taken) -> Text {
+        Text::new(url::urldecode(&text))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_trim_text(text: Taken) -> Text {
-        Text::new(quietly(|warn| string::trim(&text, None, warn).to_vec()))
+        text.part(quietly(|warn| string::trim(&text, None, warn)))
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_trim_characters(text: Taken, characters: Taken) -> Text {
-        Text::new(quietly(|warn| string::trim(&text, Some(&characters), warn).to_vec()))
+        text.part(quietly(|warn| string::trim(&text, Some(&characters), warn)))
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_ltrim_characters(text: Taken, characters: Taken) -> Text {
-        Text::new(quietly(|warn| string::ltrim(&text, Some(&characters), warn).to_vec()))
+        text.part(quietly(|warn| string::ltrim(&text, Some(&characters), warn)))
     }
 
     /// PHP's `str_split`: each byte of the text.
@@ -767,7 +864,7 @@ pub(crate) mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_rtrim(text: Taken, characters: Taken) -> Text {
-        Text::new(quietly(|warn| string::rtrim(&text, Some(&characters), warn).to_vec()))
+        text.part(quietly(|warn| string::rtrim(&text, Some(&characters), warn)))
     }
 
     #[unsafe(no_mangle)]
@@ -863,13 +960,21 @@ pub(crate) mod text {
     /// PHP's `htmlspecialchars` with its default flags, `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_html_escape(text: Taken) -> Text {
+        // What is UTF-8 has no byte to put another in place of.
+        if text.utf8().is_some() {
+            return html::escaped(&text).map_or_else(|| Text::clone(&text), Text::new);
+        }
+
         Text::new(quietly(|warn| html::htmlspecialchars(&text, 11, None, true, warn).into_owned()))
     }
 
     /// PHP's `htmlspecialchars_decode` with its default flags.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_html_unescape(text: Taken) -> Text {
-        Text::new(html::htmlspecialchars_decode(&text, 11).into_owned())
+        match html::htmlspecialchars_decode(&text, 11) {
+            Cow::Borrowed(_) => Text::clone(&text),
+            Cow::Owned(decoded) => Text::new(decoded),
+        }
     }
 
     /// PHP's `html_entity_decode` with its default flags.

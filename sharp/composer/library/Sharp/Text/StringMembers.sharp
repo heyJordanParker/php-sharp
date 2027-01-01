@@ -9,9 +9,9 @@ public static class StringMembers
     private static string folded(string text, bool ignoreCase) =>
         ignoreCase ? global.mb_convert_case(text, global.MB_CASE_FOLD_SIMPLE, "UTF-8") : text;
 
-    private static bool isEach(string text, string characterClass, string member) =>
-        global.preg_match(`/\\A[${characterClass}]+\\z/u`, text) is int found
-            ? found == 1
+    private static bool isEach(int|bool found, string member) =>
+        found is int matches
+            ? matches == 1
             : throw new ArgumentException(`\`${member}\` reads UTF-8 text, and the text is not.`);
 
     extension(string text)
@@ -192,18 +192,27 @@ public static class StringMembers
                     "": `\`string.parseCsv\` reads one CSV record, such as "a,\\"b, c\\"", and "${text}" is not one.`,
                 ]));
 
-        public bool isLetter() => StringMembers.isEach(text, "\\p{L}", "isLetter");
+        public bool isLetter() =>
+            global.ctype_alpha(text) || StringMembers.isEach(global.preg_match("/\\A[\\p{L}]+\\z/u", text), "isLetter");
 
-        public bool isDigit() => StringMembers.isEach(text, "\\p{Nd}", "isDigit");
+        public bool isDigit() =>
+            global.ctype_digit(text) || StringMembers.isEach(global.preg_match("/\\A[\\p{Nd}]+\\z/u", text), "isDigit");
 
-        public bool isLetterOrDigit() => StringMembers.isEach(text, "\\p{L}\\p{Nd}", "isLetterOrDigit");
+        public bool isLetterOrDigit() =>
+            global.ctype_alnum(text) || StringMembers.isEach(global.preg_match("/\\A[\\p{L}\\p{Nd}]+\\z/u", text), "isLetterOrDigit");
 
         public bool isWhitespace() =>
-            StringMembers.isEach(text, "\\p{Z}\\t\\n\\x{0B}\\f\\r\\x{1C}-\\x{1F}", "isWhitespace");
+            global.ctype_space(text)
+            || StringMembers.isEach(
+                global.preg_match("/\\A[\\p{Z}\\t\\n\\x{0B}\\f\\r\\x{1C}-\\x{1F}]+\\z/u", text),
+                "isWhitespace",
+            );
 
-        public bool isUppercase() => StringMembers.isEach(text, "\\p{Lu}", "isUppercase");
+        public bool isUppercase() =>
+            global.ctype_upper(text) || StringMembers.isEach(global.preg_match("/\\A[\\p{Lu}]+\\z/u", text), "isUppercase");
 
-        public bool isLowercase() => StringMembers.isEach(text, "\\p{Ll}", "isLowercase");
+        public bool isLowercase() =>
+            global.ctype_lower(text) || StringMembers.isEach(global.preg_match("/\\A[\\p{Ll}]+\\z/u", text), "isLowercase");
 
         public string normalized(NormalizationForm form = NormalizationForm.C) =>
             global.normalizer_normalize(text, form.value) is string normalized

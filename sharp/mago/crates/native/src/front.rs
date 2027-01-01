@@ -295,8 +295,9 @@ fn stored(table: mir::Expression, key: mir::Expression, kind: Type, value: Type)
     if !value.is_maybe() && value.maybe().is_maybe() { mir::Expression::Unwrap(Box::new(found)) } else { found }
 }
 
-fn empty_set(element: Type) -> mir::Expression {
-    mir::Expression::Table { key: element, values: mir::Element::Word, entries: Vec::new() }
+/// The type of a `Set` of `element`s.
+fn set_type(element: Type) -> Type {
+    Type::Table { text: element == Type::Text, values: mir::Element::Word }
 }
 
 fn is_empty(list: mir::Expression) -> mir::Expression {
@@ -551,6 +552,49 @@ fn compared_numbers(body: &mut Body<'_>, kind: Type, [left, right]: [mir::Expres
     let kept = mir::Expression::Then(Box::new(mir::Expression::Assign(second, Box::new(right))), Box::new(order));
 
     mir::Expression::Then(Box::new(mir::Expression::Assign(first, Box::new(left))), Box::new(kept))
+}
+
+/// sharp/runtime's function that gives the `Set` of a `List` of `element`s.
+fn set_of(element: Type) -> Option<&'static str> {
+    match element {
+        Type::Int => Some("sharp_set_of_ints"),
+        Type::Text => Some("sharp_set_of_texts"),
+        _ => None,
+    }
+}
+
+/// sharp/runtime's function that gives the `Map` of a `List` of `element`s by the list of their `key`s: each element
+/// under its key, or with `grouped` the `List` of those of each key.
+fn by_keys(element: Type, key: Type, grouped: bool) -> Option<&'static str> {
+    let names = match (element.element(), key) {
+        (mir::Element::Word, Type::Int) => ["sharp_list_associated_words_by_ints", "sharp_list_grouped_words_by_ints"],
+        (mir::Element::Byte, Type::Int) => ["sharp_list_associated_bytes_by_ints", "sharp_list_grouped_bytes_by_ints"],
+        (mir::Element::Counted, Type::Int) => {
+            ["sharp_list_associated_references_by_ints", "sharp_list_grouped_references_by_ints"]
+        }
+        (mir::Element::Word, Type::Text) => {
+            ["sharp_list_associated_words_by_texts", "sharp_list_grouped_words_by_texts"]
+        }
+        (mir::Element::Byte, Type::Text) => {
+            ["sharp_list_associated_bytes_by_texts", "sharp_list_grouped_bytes_by_texts"]
+        }
+        (mir::Element::Counted, Type::Text) => {
+            ["sharp_list_associated_references_by_texts", "sharp_list_grouped_references_by_texts"]
+        }
+        _ => return None,
+    };
+
+    Some(names[usize::from(grouped)])
+}
+
+/// sharp/runtime's function that gives the `Map` of a `List` of `element`s by their places.
+fn numbering(element: Type) -> Option<&'static str> {
+    match element.element() {
+        mir::Element::Word => Some("sharp_list_numbered_words"),
+        mir::Element::Byte => Some("sharp_list_numbered_bytes"),
+        mir::Element::Counted => Some("sharp_list_numbered_references"),
+        mir::Element::Mixed => None,
+    }
 }
 
 /// sharp/runtime's function that gives each value of a `List` of `element`s once.
@@ -3335,6 +3379,17 @@ impl Tables {
                     vec![found(empty, thrown("The list is empty.")), returned(*read(result))],
                 )
             }
+            (b"associateBy" | b"groupBy", true) if let Some(symbol) = by_keys(element, given, name == b"groupBy") => {
+                let values = if name == b"groupBy" { mir::Element::Counted } else { element.element() };
+                let gives = Type::Table { text: given == Type::Text, values };
+                let gathered = mir::Expression::Runtime(symbol, gives, vec![*read(list), *read(result)]);
+                (
+                    Type::List(given.element()),
+                    Some(mir::Expression::List(given.element(), Vec::new())),
+                    Some(vec![mir::Statement::Append(mir::Place::Local(result), answer())]),
+                    vec![returned(gathered)],
+                )
+            }
             (b"associateBy", true) => {
                 let text = text(given)?;
                 (
@@ -3378,28 +3433,6 @@ impl Tables {
                     vec![returned(*read(result))],
                 )
             }
-            (b"union" | b"intersect" | b"subtract", true) => {
-                text(element)?;
-                let has = mir::Expression::Has(read(taken), read(held), element);
-                let added = put(*read(held), None, element);
-                let (start, turn) = match name {
-                    b"union" => (*read(taken), added),
-                    b"intersect" => (empty_set(element), found(has, added)),
-                    _ => (empty_set(element), found(mir::Expression::Unary(mir::Unary::Not, Box::new(has)), added)),
-                };
-                (kind, Some(start), Some(vec![turn]), vec![returned(*read(result))])
-            }
-            (b"isSubsetOf", true) => {
-                text(element)?;
-                let has = Box::new(mir::Expression::Has(read(taken), read(held), element));
-                let lacks = mir::Expression::Unary(mir::Unary::Not, has);
-                (
-                    Type::Bool,
-                    None,
-                    Some(vec![found(lacks, returned(mir::Expression::Bool(false)))]),
-                    vec![returned(mir::Expression::Bool(true))],
-                )
-            }
             (b"toSet", false) => {
                 let text = if element == Type::Object { false } else { text(element)? };
                 (
@@ -3430,9 +3463,15 @@ impl Tables {
             }
             _ => return None,
         };
-        // `sortedBy` gathers a list of the keys, and returns the values it sorts by them.
-        let sorts = matches!(name, b"sortedBy" | b"sortedByDescending");
-        let returned_type = if sorts { Type::List(element.element()) } else { returns };
+        // These gather a list of the keys, and return what the runtime makes of the values by them.
+        let returned_type = match name {
+            b"sortedBy" | b"sortedByDescending" => Type::List(element.element()),
+            b"associateBy" | b"groupBy" => Type::Table {
+                text: given == Type::Text,
+                values: if name == b"groupBy" { mir::Element::Counted } else { element.element() },
+            },
+            _ => returns,
+        };
         let held_result = if matches!(name, b"minBy" | b"maxBy") { element } else { returns };
         let mut body: Vec<mir::Statement> =
             before.into_iter().map(|value| mir::Statement::Set(result, value)).collect();
@@ -4183,6 +4222,40 @@ impl Tables {
         ];
 
         Some(self.written("groupBy", 2, locals, grouped, body))
+    }
+
+    /// The function of a `filter` of a `table`: it takes the table and a function of the type `kind`, and gives the
+    /// entries the function keeps. It asks about each value of a `Map`, or each of a `Set`, an `element`.
+    fn filter_whole(&self, table: Type, set: bool, element: Type, kind: Type) -> mir::FunctionId {
+        let [source, function, list, kept, index] = [0, 1, 2, 3, 4].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let held = mir::Expression::Index(read(list), read(index), element);
+        let asked = mir::Expression::Invoke(0, Some(Type::Bool), vec![*read(function), held]);
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let count = Box::new(mir::Expression::Count(read(list)));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![mir::Statement::Append(mir::Place::Local(kept), asked)],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let filtered = mir::Expression::Runtime("sharp_table_filtered", table, vec![*read(source), *read(kept)]);
+        let locals = vec![table, kind, Type::List(element.element()), Type::List(mir::Element::Byte), Type::Int];
+        let asked_of = if set {
+            mir::Expression::Keys(read(source), element)
+        } else {
+            mir::Expression::Values(read(source), element)
+        };
+        let body = vec![
+            mir::Statement::Set(list, asked_of),
+            mir::Statement::Set(kept, mir::Expression::List(mir::Element::Byte, Vec::new())),
+            mir::Statement::Set(index, *int(0)),
+            each,
+            mir::Statement::Return(Some(filtered)),
+        ];
+
+        self.written("filter", 2, locals, table, body)
     }
 
     /// The function of a `Map`'s `filter`: the entries whose value the function keeps, under their keys.
@@ -12394,6 +12467,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 });
             }
             let list = self.listed(body, expression, key, &items)?;
+            if let Some(symbol) = set_of(key) {
+                return Ok(mir::Expression::Runtime(symbol, set_type(key), vec![list]));
+            }
             let Some(walk) = body.tables.walk(b"toSet", key, None, None) else {
                 return self.refuse(expression, "A `Set` literal that spreads values of this type");
             };
@@ -13678,6 +13754,17 @@ impl<'program, 'check> Front<'program, 'check> {
                     let source = mir::Expression::Values(table, value);
                     return self.walked(body, expression, walked, source, value, Some(argument));
                 }
+                (b"filter", None, [argument]) if matches!(key, Type::Int | Type::Text) => {
+                    let kind = self.type_of(body, argument)?;
+                    let taken = function_of(kind)
+                        .filter(|(parameters, returns)| *parameters == [key] && *returns == Some(Type::Bool));
+                    if taken.is_none() {
+                        return self.refuse(expression, "A function of this type over a collection");
+                    }
+                    let function = self.expression_as(body, argument, Some(kind))?;
+                    let walk = body.tables.filter_whole(set_type(key), true, key, kind);
+                    mir::Expression::Call(walk, vec![*table, function])
+                }
                 (
                     walked @ (b"map" | b"sumOf" | b"any" | b"first" | b"firstOrNull" | b"sortedBy" | b"filter"),
                     None,
@@ -13688,6 +13775,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     return self.walked(body, expression, walked, source, key, Some(argument));
                 }
                 (b"filter", Some(value), [argument]) if !value.is_maybe() => {
+                    let whole = !self.holds_null(body, object);
                     let kind = self.type_of(body, argument)?;
                     let taken = function_of(kind)
                         .filter(|(parameters, returns)| *parameters == [value] && *returns == Some(Type::Bool));
@@ -13695,21 +13783,29 @@ impl<'program, 'check> Front<'program, 'check> {
                         return self.refuse(expression, "A function of this type over a `Map`");
                     }
                     let function = self.expression_as(body, argument, Some(kind))?;
+                    if whole {
+                        let gives = Type::Table { text: key == Type::Text, values: value.element() };
+                        let walk = body.tables.filter_whole(gives, false, value, kind);
+
+                        return Ok(mir::Expression::Call(walk, vec![*table, function]));
+                    }
                     let walk = body.tables.filter_entries(key, value, kind);
                     let keys = mir::Expression::Keys(table.clone(), key);
                     mir::Expression::Call(walk, vec![keys, function, *table])
                 }
                 (b"union" | b"intersect" | b"subtract" | b"isSubsetOf", None, [other]) => {
-                    let set = Type::Table { text: key == Type::Text, values: mir::Element::Word };
-                    let other = self.expression_as(body, other, Some(set))?;
-                    let keys = |table| mir::Expression::Keys(Box::new(table), key);
-                    // A union adds the other set's values to this one. Each other member walks this set's values.
-                    let (source, taken) =
-                        if name.value == b"union" { (keys(other), *table) } else { (keys(*table), other) };
-                    let Some(walk) = body.tables.walk(name.value, key, Some((set, key)), None) else {
+                    if !matches!(key, Type::Int | Type::Text) {
                         return self.refuse(expression, "This method of a `Set` of these values");
+                    }
+                    let set = set_type(key);
+                    let other = self.expression_as(body, other, Some(set))?;
+                    let (symbol, gives) = match name.value {
+                        b"union" => ("sharp_set_union", set),
+                        b"intersect" => ("sharp_set_intersect", set),
+                        b"subtract" => ("sharp_set_subtract", set),
+                        _ => ("sharp_set_is_subset", Type::Bool),
                     };
-                    mir::Expression::Call(walk, vec![source, taken])
+                    mir::Expression::Runtime(symbol, gives, vec![*table, other])
                 }
                 _ => return self.refuse(expression, "This method of a `Map` or a `Set`"),
             });
@@ -13924,6 +14020,13 @@ impl<'program, 'check> Front<'program, 'check> {
                     };
                     let left = Box::new(mir::Expression::Count(Box::new(written)));
                     mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, count, left)
+                }
+                (b"toSet", None, _) if let Some(symbol) = set_of(element) => {
+                    mir::Expression::Runtime(symbol, set_type(element), vec![*list])
+                }
+                (b"entries", None, _) if let Some(symbol) = numbering(element) => {
+                    let gives = Type::Table { text: false, values: element.element() };
+                    mir::Expression::Runtime(symbol, gives, vec![*list])
                 }
                 (walked @ (b"toSet" | b"entries"), None, _) => {
                     return self.walked(body, expression, walked, *list, element, None);
@@ -14819,7 +14922,9 @@ impl<'program, 'check> Front<'program, 'check> {
             None => None,
         };
         let walk = match argument {
-            Some((kind, given)) if name == b"groupBy" => body.tables.group(element, kind, given),
+            Some((kind, given)) if name == b"groupBy" && by_keys(element, given, true).is_none() => {
+                body.tables.group(element, kind, given)
+            }
             _ => body.tables.walk(name, element, argument, None),
         };
         let Some(walk) = walk else {

@@ -157,6 +157,11 @@ fn settings() -> Settings {
     SETTINGS.get()
 }
 
+/// Whether the internal encoding, which a call that names none works in, is UTF-8.
+pub(crate) fn is_utf8_inside() -> bool {
+    settings().internal.is_none_or(|internal| internal.is(utf8()))
+}
+
 pub(crate) fn utf8() -> &'static Encoding {
     // SAFETY: a constant of libmbfl.
     unsafe { &mbfl_encoding_utf8 }

@@ -15,6 +15,7 @@ pub use crate::value::ANY;
 pub use crate::value::HANDLES;
 pub use crate::value::HEADER;
 pub use crate::value::KEYED;
+pub use crate::value::KNOWN_ASCII;
 pub use crate::value::LIST;
 pub use crate::value::SLOT;
 pub use crate::value::STRING;

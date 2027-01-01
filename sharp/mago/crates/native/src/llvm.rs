@@ -1233,8 +1233,8 @@ fn literal_object<'context>(
         bytes.into_pointer_value().into(),
         length.into_int_value().into(),
         pointer.const_null().into(),
-        // The hash, which the runtime writes once a `Map` asks for it.
-        integer.const_zero().into(),
+        // The hash, which the runtime writes once a `Map` asks for it, and beside it what the bytes are.
+        integer.const_int(if text.is_ascii() { KNOWN_ASCII } else { 0 }, false).into(),
     ]);
     // Each holder writes the count, so the object is no constant.
     let global = module.add_global(object.get_type(), None, &name);
@@ -1490,6 +1490,9 @@ struct Layout<'context> {
 
 /// The bit of an object's count that says it is app state, as sharp/runtime lays the count out.
 const APP: u64 = 1 << 59;
+
+/// What the word of a `string`'s hash says of an ASCII one, as sharp/runtime lays it out.
+pub const KNOWN_ASCII: u64 = 1 << 55 | 1 << 54;
 
 /// A value, and whether something else holds it while it is read.
 type Lent<'context> = (BasicValueEnum<'context>, bool);

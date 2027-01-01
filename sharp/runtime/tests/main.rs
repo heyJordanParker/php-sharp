@@ -4,6 +4,7 @@ use std::fmt::Write;
 
 mod any;
 mod array;
+mod ascii;
 mod base64;
 mod bcmath;
 mod builtin;
@@ -55,6 +56,7 @@ mod url;
 mod value;
 mod var;
 mod version;
+mod whole;
 
 /// A digest in hex, as PHP's `hash` answers it.
 fn hex(digest: impl AsRef<[u8]>) -> String {

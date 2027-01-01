@@ -8,6 +8,7 @@ use std::ffi::c_int;
 
 pub mod any;
 pub mod array;
+pub mod ascii;
 pub mod base64;
 pub mod bcmath;
 #[cfg(feature = "budget")]
