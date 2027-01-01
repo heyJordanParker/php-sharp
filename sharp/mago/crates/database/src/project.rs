@@ -34,15 +34,39 @@ pub const LOCK: &str = "sharp.lock";
 /// The tables `sharp.toml` takes.
 const TABLES: [&str; 5] = ["workspace", "server", "extension-hosts", "tasks", "container"];
 
-const TASK_KEYS: [&str; 11] =
-    ["args", "clean-env", "cmd", "cores", "cwd", "depends-on", "description", "env", "inputs", "limit", "outputs"];
+const TASK_KEYS: [&str; 12] = [
+    "args",
+    "clean-env",
+    "cmd",
+    "cores",
+    "cwd",
+    "depends-on",
+    "description",
+    "env",
+    "env-file",
+    "inputs",
+    "limit",
+    "outputs",
+];
 
 /// The keys of `sharp.toml`'s `[container]` table.
 const CONTAINER_KEYS: [&str; 9] =
     ["base-image", "env", "labels", "platforms", "ports", "registry", "repository", "tags", "user"];
 
 /// The keys of `sharp.toml`'s `[workspace]` table.
-const WORKSPACE_KEYS: [&str; 7] = ["name", "version", "namespace", "exclude", "library", "root", "requires-sharp"];
+const WORKSPACE_KEYS: [&str; 11] = [
+    "name",
+    "version",
+    "namespace",
+    "exclude",
+    "library",
+    "root",
+    "requires-sharp",
+    "description",
+    "license",
+    "repository",
+    "readme",
+];
 
 #[derive(Debug, Default)]
 pub struct Task {
@@ -51,6 +75,8 @@ pub struct Task {
     pub args: Vec<TaskArgument>,
     pub cwd: Option<String>,
     pub env: Vec<(String, String)>,
+    /// A file of `NAME=value` lines the command's environment takes, by its path from the project's folder.
+    pub env_file: Option<String>,
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,
     pub description: Option<String>,
@@ -86,14 +112,14 @@ pub struct TaskArgument {
     pub choices: Option<Vec<String>>,
 }
 
-/// The tasks of the `sharp.toml` in `directory`, by name, none when it holds no `sharp.toml`.
+/// The tasks of the `sharp.toml` in `directory` on this platform, by name, none when it holds no `sharp.toml`.
 ///
 /// # Errors
 ///
 /// When `sharp.toml` can't be read or parsed, or a task of it can't.
 pub fn read_tasks(directory: &Path) -> Result<BTreeMap<String, Task>, String> {
     match workspace::settings(directory)? {
-        Some(settings) => tasks(&settings.table),
+        Some(settings) => tasks(&settings.table, this_platform()),
         None => Ok(BTreeMap::new()),
     }
 }
@@ -234,7 +260,8 @@ pub struct Packages {
     pub solve_strategy: Option<String>,
     pub dependencies: Vec<PackageDependency>,
     pub constraints: Vec<(String, String)>,
-    pub overrides: Vec<(String, String)>,
+    /// What replaces whatever any package asks of the one named: a range of versions, or a source.
+    pub overrides: Vec<(String, From)>,
     pub ignored_advisories: Vec<String>,
 }
 
@@ -285,7 +312,17 @@ fn parsed(text: &str) -> Result<toml::Table, String> {
 pub fn listed_packages(table: &toml::Table) -> Result<Option<Packages>, String> {
     let empty = toml::Table::new();
     let workspace = table.get("workspace").and_then(toml::Value::as_table).unwrap_or(&empty);
-    let said = PACKAGE_TABLES.iter().any(|name| table.contains_key(*name))
+    // A `[target.<platform>]` table of tasks alone says nothing about packages.
+    let tasks_alone = |tables: &toml::Value| {
+        tables.as_table().is_some_and(|tables| {
+            tables
+                .values()
+                .all(|tables| tables.as_table().is_some_and(|tables| tables.keys().all(|key| key == "tasks")))
+        })
+    };
+    let said = PACKAGE_TABLES
+        .iter()
+        .any(|name| table.get(*name).is_some_and(|value| *name != "target" || !tasks_alone(value)))
         || PACKAGE_KEYS.iter().any(|key| workspace.contains_key(*key));
     if !said {
         return Ok(None);
@@ -335,7 +372,7 @@ pub fn listed_packages(table: &toml::Table) -> Result<Option<Packages>, String> 
         solve_strategy: one_of(workspace, "solve-strategy", &["highest", "lowest", "lowest-direct"])?,
         dependencies,
         constraints: ranges(table.get("constraints"), "[constraints]")?,
-        overrides: ranges(table.get("dependency-overrides"), "[dependency-overrides]")?,
+        overrides: overrides(table.get("dependency-overrides"))?,
         ignored_advisories,
     }))
 }
@@ -381,6 +418,25 @@ fn channel(value: &toml::Value) -> Result<Channel, String> {
     }
 }
 
+/// What `[dependency-overrides]` writes for each package.
+fn overrides(value: Option<&toml::Value>) -> Result<Vec<(String, From)>, String> {
+    section(value, "[dependency-overrides]")?
+        .into_iter()
+        .flatten()
+        .map(|(package, entry)| match from(package, entry)? {
+            From::Channel { channel: Some(_), .. } => {
+                Err(format!("{FILE}'s [dependency-overrides] \"{package}\" takes no channel."))
+            }
+            from => Ok((package.clone(), from)),
+        })
+        .collect()
+}
+
+/// Refuses an entry of `[workspace.dependencies]` that names no one source of a package.
+pub(crate) fn check_dependency(name: &str, entry: &toml::Value) -> Result<(), String> {
+    from(name, entry).map(|_| ())
+}
+
 fn ranges(value: Option<&toml::Value>, name: &str) -> Result<Vec<(String, String)>, String> {
     section(value, name)?
         .into_iter()
@@ -409,8 +465,10 @@ fn targets(
         let Some(tables) = section(Some(tables), &name)? else {
             continue;
         };
-        if let Some(key) = tables.keys().find(|key| *key != "dependencies") {
-            return Err(format!("{FILE}'s {name} has no `{key}`. It takes: dependencies."));
+        // A platform's tasks are the project's, so a feature's table takes none.
+        let takes: &[&str] = if feature.is_none() { &["dependencies", "tasks"] } else { &["dependencies"] };
+        if let Some(key) = tables.keys().find(|key| !takes.contains(&key.as_str())) {
+            return Err(format!("{FILE}'s {name} has no `{key}`. It takes: {}.", takes.join(", ")));
         }
         let table = format!("[{under}target.{platform}.dependencies]");
         listed(tables.get("dependencies"), &table, feature, Some(platform), dependencies)?;
@@ -445,6 +503,10 @@ fn from(name: &str, entry: &toml::Value) -> Result<From, String> {
         return Ok(From::Channel { range: range.clone(), channel: None });
     }
     let entry = entry.as_table().ok_or_else(|| format!("\"{name}\" is a version range or a table."))?;
+    // A member of a workspace has the root's entry in its place.
+    if entry.contains_key("workspace") {
+        return Err(format!("\"{name}\" takes the workspace's dependency, and this project is in no workspace."));
+    }
 
     let sources: Vec<&str> =
         ["version", "git", "path", "url"].into_iter().filter(|key| entry.contains_key(*key)).collect();
@@ -558,7 +620,10 @@ fn manifest_of(table: &toml::Table, composer: Option<&Value>) -> Result<Value, S
     if namespace.split('.').any(str::is_empty) {
         return Err(format!("{FILE}'s [workspace] namespace `{namespace}` is no namespace. Write it as `Acme.Shop`."));
     }
-    tasks(table)?;
+    // The tasks of every platform are checked on each, as the packages are.
+    for platform in PLATFORMS {
+        tasks(table, platform)?;
+    }
     let library = match workspace.get("library") {
         None => false,
         Some(toml::Value::Boolean(library)) => *library,
@@ -579,6 +644,17 @@ fn manifest_of(table: &toml::Table, composer: Option<&Value>) -> Result<Value, S
     manifest.insert("name".to_owned(), Value::String(name));
     if let Some(version) = version {
         manifest.insert("version".to_owned(), Value::String(version));
+    }
+    // What a library says of itself to those who install it, under Composer's names.
+    for key in ["description", "license", "readme"] {
+        if let Some(text) = workspace_string(workspace, key)? {
+            manifest.insert(key.to_owned(), Value::String(text));
+        }
+    }
+    if let Some(repository) = workspace_string(workspace, "repository")? {
+        let mut support = Map::new();
+        support.insert("source".to_owned(), Value::String(repository));
+        manifest.insert("support".to_owned(), Value::Object(support));
     }
     let kind = if library { "library" } else { "project" };
     manifest.insert("type".to_owned(), Value::String(kind.to_owned()));
@@ -641,7 +717,11 @@ fn manifest_of(table: &toml::Table, composer: Option<&Value>) -> Result<Value, S
                 "autoload" => {}
                 "extra" => extra(&mut manifest, value)?,
                 _ => {
-                    manifest.insert(key.clone(), value.clone());
+                    if manifest.insert(key.clone(), value.clone()).is_some() {
+                        return Err(format!(
+                            "composer.json's `{key}` is set in {FILE} too. Delete it from composer.json."
+                        ));
+                    }
                 }
             }
         }
@@ -650,17 +730,25 @@ fn manifest_of(table: &toml::Table, composer: Option<&Value>) -> Result<Value, S
     Ok(Value::Object(manifest))
 }
 
-fn tasks(table: &toml::Table) -> Result<BTreeMap<String, Task>, String> {
-    let Some(value) = table.get("tasks") else {
-        return Ok(BTreeMap::new());
-    };
-    let Some(table) = value.as_table() else {
-        return Err(format!("{FILE}'s [tasks] is a table."));
-    };
-    let tasks = table
-        .iter()
-        .map(|(name, value)| task(name, value).map(|task| (name.clone(), task)))
-        .collect::<Result<BTreeMap<_, _>, _>>()?;
+/// The tasks the settings hold for `platform`: `[tasks]`, and over it each `[target.<platform>.tasks]` that names the
+/// platform, the closest last.
+fn tasks(table: &toml::Table, platform: &str) -> Result<BTreeMap<String, Task>, String> {
+    let mut tables = vec![(0, "[tasks]".to_owned(), table.get("tasks"))];
+    for (selector, target) in section(table.get("target"), "[target]")?.into_iter().flatten() {
+        check_platform(selector)?;
+        let written = format!("[target.{selector}]");
+        let listed = section(Some(target), &written)?.and_then(|target| target.get("tasks"));
+        if let Some(closeness) = closeness(Some(selector), platform) {
+            tables.push((closeness, format!("[target.{selector}.tasks]"), listed));
+        }
+    }
+    tables.sort_by_key(|(closeness, ..)| *closeness);
+    let mut tasks = BTreeMap::new();
+    for (_, written, listed) in tables {
+        for (name, value) in section(listed, &written)?.into_iter().flatten() {
+            tasks.insert(name.clone(), task(name, value)?);
+        }
+    }
     let names = tasks.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
     for (name, task) in &tasks {
         if let Some(dependency) = task.depends_on.iter().find(|dependency| !tasks.contains_key(&dependency.task)) {
@@ -754,6 +842,7 @@ fn task(name: &str, value: &toml::Value) -> Result<Task, String> {
             })
             .ok_or_else(|| wrong("env", "a table of strings"))?,
     };
+    let env_file = string("env-file")?;
     let clean_env = match table.get("clean-env") {
         None => false,
         Some(value) => value.as_bool().ok_or_else(|| wrong("clean-env", "true or false"))?,
@@ -765,6 +854,7 @@ fn task(name: &str, value: &toml::Value) -> Result<Task, String> {
         args: task_arguments(name, table.get("args"))?,
         cwd: string("cwd")?,
         env,
+        env_file,
         inputs: strings("inputs")?,
         outputs: strings("outputs")?,
         description: string("description")?,
@@ -947,6 +1037,65 @@ mod tests {
     const WORKSPACE: &str = "[workspace]\nname = \"acme/shop\"\nnamespace = \"Acme.Shop\"\n";
 
     #[test]
+    fn an_override_takes_any_source_and_no_channel() {
+        let text = format!(
+            "{WORKSPACE}[dependency-overrides]\n\"a/git\" = {{ git = \"https://example.test/a\", rev = \"abc\" }}\n\
+             \"a/path\" = {{ path = \"../a\" }}\n"
+        );
+
+        let read = packages(&text).unwrap().unwrap();
+
+        assert_eq!(
+            read.overrides,
+            [
+                ("a/git".to_owned(), From::Git("git+https://example.test/a?rev=abc".to_owned())),
+                ("a/path".to_owned(), From::Folder { path: "../a".to_owned(), editable: false }),
+            ]
+        );
+        let pinned = format!("{WORKSPACE}[dependency-overrides]\n\"a/b\" = {{ version = \"1\", channel = \"c\" }}\n");
+        assert_eq!(packages(&pinned).unwrap_err(), "sharp.toml's [dependency-overrides] \"a/b\" takes no channel.");
+    }
+
+    #[test]
+    fn a_platforms_tasks_stand_over_the_tasks_the_closest_last_and_say_nothing_about_packages() {
+        let text = format!(
+            "{WORKSPACE}[tasks]\nbuild = \"base\"\nserve = \"base\"\n[target.linux.tasks]\nbuild = \"linux\"\n\
+             serve = \"linux\"\n[target.linux-64.tasks]\nbuild = \"linux-64\"\n"
+        );
+        let table: toml::Table = text.parse().unwrap();
+        let line = |platform: &str, name: &str| match &tasks(&table, platform).unwrap()[name].command {
+            Some(TaskCommandLine::Line(line)) => line.clone(),
+            other => panic!("{other:?}"),
+        };
+
+        assert_eq!(line("linux-64", "build"), "linux-64");
+        assert_eq!(line("linux-64", "serve"), "linux");
+        assert_eq!(line("linux-aarch64", "build"), "linux");
+        assert_eq!(line("osx-arm64", "build"), "base");
+        assert_eq!(listed_packages(&table).unwrap(), None);
+    }
+
+    #[test]
+    fn a_library_says_what_it_is_to_those_who_install_it() {
+        let text = format!(
+            "{WORKSPACE}library = true\ndescription = \"Money\"\nlicense = \"MIT\"\nreadme = \"README.md\"\n\
+             repository = \"https://example.test/money\"\n"
+        );
+
+        let read = manifest(&text, None).unwrap();
+
+        assert_eq!(read["description"], "Money");
+        assert_eq!(read["license"], "MIT");
+        assert_eq!(read["readme"], "README.md");
+        assert_eq!(read["support"]["source"], "https://example.test/money");
+        let composer = serde_json::json!({ "license": "GPL-2.0" });
+        assert_eq!(
+            manifest(&text, Some(&composer)).unwrap_err(),
+            "composer.json's `license` is set in sharp.toml too. Delete it from composer.json."
+        );
+    }
+
+    #[test]
     fn each_line_of_the_package_tables_is_read() {
         let text = format!(
             "{WORKSPACE}channels = [\"packagist\", {{ channel = \"https://repo.acme.test\", exclude-newer = false }}]\n\
@@ -978,7 +1127,7 @@ mod tests {
         assert_eq!(of("a/url").from, From::Archive("https://acme.test/a.zip".to_owned()));
         assert_eq!(of("a/test").feature.as_deref(), Some("test"));
         assert_eq!(read.constraints, [("a/c".to_owned(), ">=1".to_owned())]);
-        assert_eq!(read.overrides, [("a/o".to_owned(), "3.0.2".to_owned())]);
+        assert_eq!(read.overrides, [("a/o".to_owned(), From::Channel { range: "3.0.2".to_owned(), channel: None })]);
         assert_eq!(read.ignored_advisories, ["CVE-1"]);
     }
 
@@ -1030,7 +1179,7 @@ mod tests {
         );
         assert_eq!(
             refusal("[target.linux-64.constraints]\n"),
-            "sharp.toml's [target.linux-64] has no `constraints`. It takes: dependencies."
+            "sharp.toml's [target.linux-64] has no `constraints`. It takes: dependencies, tasks."
         );
         assert_eq!(
             refusal("[feature.test.tasks]\n"),
