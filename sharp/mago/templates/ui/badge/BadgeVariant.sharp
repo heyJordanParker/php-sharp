@@ -1,0 +1,9 @@
+namespace {{namespace}}.Components;
+
+public enum BadgeVariant
+{
+    case Default;
+    case Secondary;
+    case Destructive;
+    case Outline;
+}

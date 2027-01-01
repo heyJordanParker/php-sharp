@@ -1,0 +1,10 @@
+namespace App.Components;
+
+public enum ButtonSize
+{
+    case Default;
+    case ExtraSmall;
+    case Small;
+    case Large;
+    case Icon;
+}

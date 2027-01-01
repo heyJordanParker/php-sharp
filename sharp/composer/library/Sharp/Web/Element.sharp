@@ -2,11 +2,11 @@ namespace Sharp.Web;
 
 public final class Element : Node
 {
-    private const Set<string> EMPTY_ELEMENTS = [
+    private static Set<string> emptyElements { get; } = [
         "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr",
     ];
 
-    private const Set<string> TEXT_ELEMENTS = ["option", "script", "style", "textarea", "title"];
+    private static Set<string> textElements { get; } = ["option", "script", "style", "textarea", "title"];
 
     public Element(
         public string name { get; },
@@ -31,12 +31,12 @@ public final class Element : Node
     public string html(Drawn? within = null)
     {
         const open = `<${this.name}${this.attributes.map((ElementAttribute attribute) => attribute.html()).join("")}>`;
-        if (Element.EMPTY_ELEMENTS.contains(this.name)) {
+        if (Element.emptyElements.contains(this.name)) {
             return open;
         }
 
         // A value that is all an element holds is its one text, so nothing marks it, and no mark can stand in a title.
-        const alone = Element.TEXT_ELEMENTS.contains(this.name)
+        const alone = Element.textElements.contains(this.name)
             || (this.children.count() == 1 && this.children[0] is Text);
 
         return `${open}${this.children.map((Node child) => child.html(alone ? null : within)).join("")}</${this.name}>`;

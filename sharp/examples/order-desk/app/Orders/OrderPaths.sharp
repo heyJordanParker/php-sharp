@@ -1,0 +1,15 @@
+namespace App.Orders;
+
+import App.Help.HelpRoute;
+import Sharp.Net.RoutePath;
+
+public static class OrderPaths
+{
+    public static RoutePath<OrdersRoute> orders { get; } = new RoutePath<OrdersRoute>("/");
+
+    public static RoutePath<HelpRoute> help { get; } = new RoutePath<HelpRoute>("/help");
+
+    public static RoutePath<OrderSearch> search { get; } = new RoutePath<OrderSearch>("/orders");
+
+    public static RoutePath<OrderRoute> pay { get; } = new RoutePath<OrderRoute>("/orders/{id}/pay");
+}

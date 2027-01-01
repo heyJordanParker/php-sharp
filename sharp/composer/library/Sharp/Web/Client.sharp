@@ -6,7 +6,7 @@ import Sharp.Dom;
 // The page in one tab, which page.js calls. Each call gives what page.js has to do.
 public final synchronized class Client
 {
-    private Map<string, Scope> islands = [:];
+    private Map<string, PagePart> islands = [:];
 
     public Client(
         private Page page,
@@ -14,10 +14,10 @@ public final synchronized class Client
     ) {}
 
     // Draws an island, or takes the one the server sent.
-    public string start(string island, Function<void(Scope) uses none> draw)
+    public string start(string island, Function<void(PagePart) uses none> draw)
     {
         this.islands.get(island)?.end();
-        const scope = new Scope(this.page, this.dom);
+        const scope = new PagePart(this.page, this.dom);
         this.islands[island] = scope;
         draw(scope);
 

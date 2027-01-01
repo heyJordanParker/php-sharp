@@ -13,74 +13,66 @@ public final class ElementAttribute
         private bool written { get; } = false,
         internal string? handles { get; } = null,
         internal Function<Async<void>(DomEvent) uses Clock, Console, Dom, Random>? handler { get; } = null,
-        internal Function<Function<void() uses Clock, Console, Dom, Random>(DomElement) uses Clock, Console, Dom, Random>?
-            attaches { get; } = null,
+        internal List<Function<Function<void() uses Clock, Console, Dom, Random>(DomElement) uses Clock, Console, Dom, Random>>
+            attaches { get; } = [],
     ) {}
 
     public static ElementAttribute raw(string name, string html) => new ElementAttribute(name, html, true);
 
     public static ElementAttribute of(string name, string|int|float value) =>
-        new ElementAttribute(name, value is string text ? text : `${value}`);
+        new ElementAttribute(name, Text.textOf(value));
 
     public static ElementAttribute flag(string name, bool on) => new ElementAttribute(name, on ? "" : null);
 
     public static ElementAttribute url(string name, Url value) => new ElementAttribute(name, value.value);
 
-    public static ElementAttribute on(
+    // The function of an event, by what it takes and whether it waits.
+    public static ElementAttribute on(string name, Function<void() uses Clock, Console, Dom, Random> handler) =>
+        ElementAttribute.onEventAsync(name, async (DomEvent happened) => handler());
+
+    public static ElementAttribute onEvent(string name, Function<void(DomEvent) uses Clock, Console, Dom, Random> handler) =>
+        ElementAttribute.onEventAsync(name, async (DomEvent happened) => handler(happened));
+
+    public static ElementAttribute onAsync(
         string name,
-        Function<void() uses Clock, Console, Dom, Random>
-            |Function<Async<void>() uses Clock, Console, Dom, Random>
-            |Function<void(DomEvent) uses Clock, Console, Dom, Random>
-            |Function<Async<void>(DomEvent) uses Clock, Console, Dom, Random> handler,
-    ) => ElementAttribute.handling(name, async (DomEvent happened) => {
-        if (handler is Function<void() uses Clock, Console, Dom, Random> plain) {
-            plain();
-        } else if (handler is Function<Async<void>() uses Clock, Console, Dom, Random> waiting) {
-            await waiting();
-        } else if (handler is Function<void(DomEvent) uses Clock, Console, Dom, Random> taking) {
-            taking(happened);
-        } else {
-            await handler(happened);
-        }
-    });
+        Function<Async<void>() uses Clock, Console, Dom, Random> handler,
+    ) => ElementAttribute.onEventAsync(name, (DomEvent happened) => handler());
+
+    public static ElementAttribute onEventAsync(
+        string name,
+        Function<Async<void>(DomEvent) uses Clock, Console, Dom, Random> handler,
+    ) => new ElementAttribute(`@on${name}`, null, false, name, handler);
 
     public static ElementAttribute attach(
         Function<Function<void() uses Clock, Console, Dom, Random>(DomElement) uses Clock, Console, Dom, Random> attach,
-    ) => new ElementAttribute("@attach", null, false, null, null, attach);
+    ) => new ElementAttribute("@attach", null, false, null, null, [attach]);
 
-    public static List<ElementAttribute> bind(State<string>|State<bool>|State<int> state)
-    {
-        if (state is State<bool> on) {
-            return [
-                ElementAttribute.flag("checked", on.value),
-                ElementAttribute.handling("change", async (DomEvent happened) => on.set(happened.checked)),
-            ];
-        }
-        if (state is State<int> number) {
-            return [
-                ElementAttribute.of("value", number.value),
-                ElementAttribute.handling("input", async (DomEvent happened) => {
-                    if (Int.parse(happened.value).ok() is int value) {
-                        number.set(value);
-                    }
-                }),
-            ];
-        }
+    // An input's value, held in a State, by what the State holds.
+    public static List<ElementAttribute> bind(State<string> state) => [
+        ElementAttribute.of("value", state.value),
+        ElementAttribute.onEvent("input", (DomEvent happened) => state.set(happened.value)),
+    ];
 
-        State<string> text = state;
+    public static List<ElementAttribute> bindNumber(State<int> state) => [
+        ElementAttribute.of("value", state.value),
+        ElementAttribute.onEvent("input", (DomEvent happened) => {
+            if (Int.parse(happened.value).ok() is int number) {
+                state.set(number);
+            }
+        }),
+    ];
 
-        return [
-            ElementAttribute.of("value", text.value),
-            ElementAttribute.handling("input", async (DomEvent happened) => text.set(happened.value)),
-        ];
-    }
+    public static List<ElementAttribute> bindFlag(State<bool> state) => [
+        ElementAttribute.flag("checked", state.value),
+        ElementAttribute.onEvent("change", (DomEvent happened) => state.set(happened.checked)),
+    ];
 
     // The attributes as JSON, and back. A page the server sent holds no handler among them.
     public static Map<string, string?> sent(List<ElementAttribute> attributes)
     {
         Map<string, string?> sent = [:];
         for (const attribute of attributes) {
-            if (attribute.handles is null && attribute.attaches is null) {
+            if (attribute.handles is null && attribute.attaches.isEmpty()) {
                 sent[attribute.name] = attribute.written
                     ? Html.decodeEntities(attribute.value ?? "")
                     : attribute.value;
@@ -102,9 +94,4 @@ public final class ElementAttribute
 
     public string html() =>
         this.value is string value ? ` ${this.name}="${this.written ? value : Html.escape(value)}"` : "";
-
-    private static ElementAttribute handling(
-        string name,
-        Function<Async<void>(DomEvent) uses Clock, Console, Dom, Random> handler,
-    ) => new ElementAttribute(`@on${name}`, null, false, name, handler);
 }

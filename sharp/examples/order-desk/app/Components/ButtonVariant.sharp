@@ -1,0 +1,11 @@
+namespace App.Components;
+
+public enum ButtonVariant
+{
+    case Default;
+    case Destructive;
+    case Outline;
+    case Secondary;
+    case Ghost;
+    case Link;
+}

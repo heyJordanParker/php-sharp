@@ -1,0 +1,5 @@
+@import App.Site.Layout;
+<Layout title="Orders">
+  <h1 class="text-xl font-semibold">Orders</h1>
+  <OrderList />
+</Layout>

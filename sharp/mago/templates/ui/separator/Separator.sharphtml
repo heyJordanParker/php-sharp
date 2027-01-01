@@ -1,6 +1,6 @@
-<div data-slot="separator" role="separator" aria-orientation=@this.orientation class=@`shrink-0 bg-border ${this.orientation == "vertical" ? "h-full w-px" : "h-px w-full"} ${this.class}` @attributes></div>
+<div data-slot="separator" role="separator" aria-orientation=@this.orientation.value class=@`shrink-0 bg-border ${this.orientation == SeparatorOrientation.Vertical ? "h-full w-px" : "h-px w-full"} ${this.class}` @attributes></div>
 
 @code {
-    [Parameter] public string orientation { get; init; } = "horizontal";
+    [Parameter] public SeparatorOrientation orientation { get; init; } = SeparatorOrientation.Horizontal;
     [Parameter] public string class { get; init; } = "";
 }

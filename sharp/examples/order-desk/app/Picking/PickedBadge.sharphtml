@@ -1,0 +1,7 @@
+@import App.Components.Badge;
+@import App.Components.BadgeVariant;
+<Badge variant=@BadgeVariant.Secondary><span id="picked">@this.count.value</span>&nbsp;picked</Badge>
+
+@code {
+    private Computed<int> count => Computed.of(() => Picked.orders.value.count());
+}

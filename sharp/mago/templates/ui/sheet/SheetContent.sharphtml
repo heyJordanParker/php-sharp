@@ -8,14 +8,14 @@
 
 @code {
     [Parameter] public string id { get; init; }
-    [Parameter] public string side { get; init; } = "right";
+    [Parameter] public SheetSide side { get; init; } = SheetSide.Right;
     [Parameter] public string class { get; init; } = "";
     [Parameter] public Html content { get; init; }
 
     private string look() => match (this.side) {
-        "left" => "mr-auto h-dvh max-h-none w-3/4 border-r sm:max-w-sm starting:open:-translate-x-full",
-        "top" => "mb-auto w-dvw max-w-none border-b starting:open:-translate-y-full",
-        "bottom" => "mt-auto w-dvw max-w-none border-t starting:open:translate-y-full",
-        default => "ml-auto h-dvh max-h-none w-3/4 border-l sm:max-w-sm starting:open:translate-x-full",
+        SheetSide.Left => "mr-auto h-dvh max-h-none w-3/4 border-r sm:max-w-sm starting:open:-translate-x-full",
+        SheetSide.Top => "mb-auto w-dvw max-w-none border-b starting:open:-translate-y-full",
+        SheetSide.Bottom => "mt-auto w-dvw max-w-none border-t starting:open:translate-y-full",
+        SheetSide.Right => "ml-auto h-dvh max-h-none w-3/4 border-l sm:max-w-sm starting:open:translate-x-full",
     };
 }

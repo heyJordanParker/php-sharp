@@ -1,0 +1,14 @@
+namespace App.Picking;
+
+import Sharp.Web.State;
+
+// The orders picked in this tab, which each part of the page shares.
+public static class Picked
+{
+    internal static State<Set<int>> orders { get; } = new State<Set<int>>([]);
+
+    public static void toggle(int id) =>
+        Picked.orders.update((Set<int> picked) => picked.contains(id)
+            ? picked.filter((int one) => one != id)
+            : picked.union([id]));
+}

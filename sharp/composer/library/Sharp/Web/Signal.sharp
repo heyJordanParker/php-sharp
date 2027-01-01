@@ -28,7 +28,7 @@ public final class Signal
         this.readers.clear();
     }
 
-    internal static int reader => Signal.running;
+    internal static int current => Signal.running;
 
     // Makes `reader` what every read counts for, and gives the one before it.
     internal static int reading(int reader)
@@ -39,16 +39,13 @@ public final class Signal
         return outer;
     }
 
-    // The oldest reader a change woke, so what holds a part of the page runs before the part.
-    internal static int? next()
+    // The readers that changes woke, the oldest first, so what holds a part of the page runs before the part.
+    internal static List<int> takeWoken()
     {
-        if (Signal.woken.isEmpty()) {
-            return null;
-        }
-        const first = Signal.woken.toList().min();
-        Signal.woken.remove(first);
+        const woken = Signal.woken;
+        Signal.woken = [];
 
-        return first;
+        return woken.toList().sortedBy((int reader) => reader);
     }
 
     // Notes how to take back each change from here on, until `taken` gives them.

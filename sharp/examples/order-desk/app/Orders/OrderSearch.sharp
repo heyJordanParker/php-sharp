@@ -1,0 +1,6 @@
+namespace App.Orders;
+
+internal struct OrderSearch
+{
+    public OrderSearch(internal string text { get; } = "") {}
+}

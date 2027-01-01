@@ -22,6 +22,7 @@ pub const COMPONENTS: &[Component] = &[
             ("Alert.sharphtml", include_str!("../../../templates/ui/alert/Alert.sharphtml")),
             ("AlertDescription.sharphtml", include_str!("../../../templates/ui/alert/AlertDescription.sharphtml")),
             ("AlertTitle.sharphtml", include_str!("../../../templates/ui/alert/AlertTitle.sharphtml")),
+            ("AlertVariant.sharp", include_str!("../../../templates/ui/alert/AlertVariant.sharp")),
         ],
     ),
     (
@@ -73,7 +74,13 @@ pub const COMPONENTS: &[Component] = &[
             ("AvatarImage.sharphtml", include_str!("../../../templates/ui/avatar/AvatarImage.sharphtml")),
         ],
     ),
-    ("badge", &[("Badge.sharphtml", include_str!("../../../templates/ui/badge/Badge.sharphtml"))]),
+    (
+        "badge",
+        &[
+            ("Badge.sharphtml", include_str!("../../../templates/ui/badge/Badge.sharphtml")),
+            ("BadgeVariant.sharp", include_str!("../../../templates/ui/badge/BadgeVariant.sharp")),
+        ],
+    ),
     (
         "breadcrumb",
         &[
@@ -88,7 +95,14 @@ pub const COMPONENTS: &[Component] = &[
             ),
         ],
     ),
-    ("button", &[("Button.sharphtml", include_str!("../../../templates/ui/button/Button.sharphtml"))]),
+    (
+        "button",
+        &[
+            ("Button.sharphtml", include_str!("../../../templates/ui/button/Button.sharphtml")),
+            ("ButtonSize.sharp", include_str!("../../../templates/ui/button/ButtonSize.sharp")),
+            ("ButtonVariant.sharp", include_str!("../../../templates/ui/button/ButtonVariant.sharp")),
+        ],
+    ),
     (
         "button-group",
         &[("ButtonGroup.sharphtml", include_str!("../../../templates/ui/button-group/ButtonGroup.sharphtml"))],
@@ -289,7 +303,13 @@ pub const COMPONENTS: &[Component] = &[
         &[("ScrollArea.sharphtml", include_str!("../../../templates/ui/scroll-area/ScrollArea.sharphtml"))],
     ),
     ("select", &[("Select.sharphtml", include_str!("../../../templates/ui/select/Select.sharphtml"))]),
-    ("separator", &[("Separator.sharphtml", include_str!("../../../templates/ui/separator/Separator.sharphtml"))]),
+    (
+        "separator",
+        &[
+            ("Separator.sharphtml", include_str!("../../../templates/ui/separator/Separator.sharphtml")),
+            ("SeparatorOrientation.sharp", include_str!("../../../templates/ui/separator/SeparatorOrientation.sharp")),
+        ],
+    ),
     (
         "sheet",
         &[
@@ -298,6 +318,7 @@ pub const COMPONENTS: &[Component] = &[
             ("SheetDescription.sharphtml", include_str!("../../../templates/ui/sheet/SheetDescription.sharphtml")),
             ("SheetFooter.sharphtml", include_str!("../../../templates/ui/sheet/SheetFooter.sharphtml")),
             ("SheetHeader.sharphtml", include_str!("../../../templates/ui/sheet/SheetHeader.sharphtml")),
+            ("SheetSide.sharp", include_str!("../../../templates/ui/sheet/SheetSide.sharp")),
             ("SheetTitle.sharphtml", include_str!("../../../templates/ui/sheet/SheetTitle.sharphtml")),
             ("SheetTrigger.sharphtml", include_str!("../../../templates/ui/sheet/SheetTrigger.sharphtml")),
         ],

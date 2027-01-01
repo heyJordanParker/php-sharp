@@ -1,0 +1,8 @@
+namespace App;
+
+import App.Orders.OrderDesk;
+
+module
+{
+    singleton OrderDesk = new OrderDesk();
+}

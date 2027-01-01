@@ -1,0 +1,7 @@
+namespace {{namespace}}.Components;
+
+public enum AlertVariant
+{
+    case Default;
+    case Destructive;
+}

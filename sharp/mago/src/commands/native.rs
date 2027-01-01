@@ -942,6 +942,22 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> bool
         // without naming `Bytes`, and the response's cookies read a `Duration`.
         let requested: [&[u8]; 3] = [mago_native::web::FEATURE.as_bytes(), b"sharp\\bytes", b"sharp\\time\\duration"];
         named.called.extend(requested.map(<[u8]>::to_vec));
+        // A view's own methods take what the browser gives them, and the server's program holds them as the page's does.
+        let browser: [&[u8]; 5] = [
+            b"sharp\\dom",
+            b"sharp\\web\\domelement",
+            b"sharp\\web\\domevent",
+            b"sharp\\web\\domresponse",
+            b"sharp\\web\\domsocket",
+        ];
+        let named_in = |file: &File| {
+            let text = String::from_utf8_lossy(&file.contents()).into_owned();
+
+            ["Dom", "DomElement", "DomEvent"].iter().any(|name| super::browser::names(&text, name))
+        };
+        if database.files().any(|file| file.name.starts_with(b"app/") && named_in(&file)) {
+            named.called.extend(browser.map(<[u8]>::to_vec));
+        }
     }
     loop {
         let taken = named.taken.len();

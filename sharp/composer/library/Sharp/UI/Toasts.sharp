@@ -7,8 +7,8 @@ public struct Toasts
         public int next { get; } = 1,
     ) {}
 
-    public Toasts show(string title, string description = "", string variant = "default") =>
-        new Toasts([...this.shown, new Toast(this.next, title, description, variant)], this.next + 1);
+    public Toasts show(string title, string description = "", bool destructive = false) =>
+        new Toasts([...this.shown, new Toast(this.next, title, description, destructive)], this.next + 1);
 
     public Toasts dismiss(int id) => new Toasts(this.shown.filter((Toast toast) => toast.id != id), this.next);
 

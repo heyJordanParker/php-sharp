@@ -35,6 +35,10 @@ Goes to: each project's own .sharp/.
 Sees: `sharp add package psr/log` prints "Added psr/log ^3.0 to sharp.toml." and "Installed 1 package.", and exits 0. A package no registry has prints `packagist.org has no package "nope/nope".`, and exits 1. A project with packages in composer.json prints Composer's progress.
 Goes to: the project with the package in sharp.toml and sharp.lock.
 
+## Add a component
+Sees: `sharp ui add button` prints "Wrote app/Components/Button.sharphtml." and a line for each other file, and exits 0. A project with no app/Web.css gets one. A component the project has prints "app/Components/Button.sharphtml is there already, and it is yours, so nothing is written.", and exits 1. An unknown name prints the names there are, and exits 1.
+Goes to: the project with the component's files in app/Components/.
+
 ## Remove a package
 Sees: `sharp remove package psr/log` prints "Removed psr/log from sharp.toml." and "Installed 0 packages.", and exits 0.
 Goes to: the project without the package.
@@ -62,6 +66,9 @@ Goes to: the shell.
 ## Build a project
 Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", and exits 0. Each mistake it knows of prints the file, the line of code with a mark under each wrong part, and what to write, and exits 1. It prints no warning of its own. A call that doesn't show a method's `when` prints the call and what is still to show, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
 Goes to: the compiled project in .sharp/.
+
+### A page that runs in the browser
+Sees: `sharp build` prints nothing more, and writes public/build/app.wasm and public/build/page.js, and public/build/web.css for a project with app/Web.css.
 
 ### A check that runs code of the app
 Sees: the build stops at the line, and says what to write in its place. Exits 1.

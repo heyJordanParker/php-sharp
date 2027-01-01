@@ -1,0 +1,16 @@
+namespace App.Orders;
+
+public struct Order
+{
+    public Order(
+        internal int id { get; },
+        internal string customer { get; },
+        internal int cents { get; },
+        internal bool paid { get; },
+    ) {}
+
+    internal Order settled() => new Order(this.id, this.customer, this.cents, true);
+
+    law aSettledOrderIsPaid(Order order) => order.settled().paid;
+    law settlingKeepsTheAmount(Order order) => order.settled().cents == order.cents;
+}

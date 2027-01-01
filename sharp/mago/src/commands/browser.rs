@@ -15,7 +15,7 @@ use sha2::Digest;
 use sha2::Sha256;
 
 /// The program's own project.
-const FOLDER: &str = ".sharp/browser";
+pub const FOLDER: &str = ".sharp/browser";
 
 /// The class page.js calls.
 const PROGRAM: &str = "app/BrowserTab.sharp";
@@ -89,7 +89,6 @@ pub fn compile(root: &Path, runtime: impl FnOnce() -> Result<PathBuf, String>) -
     let runtime = runtime()?;
     let folder = root.join(FOLDER);
     write(&folder, &files).map_err(|error| format!("error: {FOLDER} can't be written: {error}."))?;
-    sharp(&folder, &["build"])?;
     let written = folder.join("app.wasm");
     sharp(
         &folder,
@@ -180,7 +179,7 @@ fn parts(classes: &BTreeMap<PathBuf, Class>) -> Vec<&PathBuf> {
 }
 
 /// Whether `text` writes `name` with no part of another name beside it.
-fn names(text: &str, name: &str) -> bool {
+pub fn names(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(at, _)| {
         let part = |character: char| character.is_alphanumeric() || character == '_';
 
@@ -194,17 +193,21 @@ fn program<'class>(namespace: &str, views: impl Iterator<Item = &'class str>) ->
     let views: Vec<&str> = views.collect();
     let imports: String =
         views.iter().enumerate().map(|(place, view)| format!("import {view} as View{place};\n")).collect();
-    let arms: String = views
+    let entries: String = views
         .iter()
         .enumerate()
-        .map(|(place, view)| format!("            \"{view}\" => View{place}.from(island, lines).draw(scope),\n"))
+        .map(|(place, view)| {
+            let takes = "(PagePart scope, string island, List<string> props)";
+
+            format!("        \"{view}\": {takes} => View{place}.from(island, props).draw(scope),\n")
+        })
         .collect();
     let named = if namespace.is_empty() { String::new() } else { format!("namespace {namespace};\n\n") };
 
     format!(
         r#"{named}{imports}import Sharp.Interop.Export;
 import Sharp.Web.Client;
-import Sharp.Web.Scope;
+import Sharp.Web.PagePart;
 
 public class BrowserTab
 {{
@@ -220,34 +223,36 @@ public class BrowserTab
     [Export("start")]
     public static string start(string island, string view, string props)
     {{
+        const draw = BrowserTab.views().get(view) ?? throw new ArgumentException(`The page has no view ${{view}}.`);
         const lines = props.split("\n");
 
-        return BrowserTab.opened().start(island, (Scope scope) => match (view) {{
-{arms}            default => throw new ArgumentException(`The page has no view ${{view}}.`),
-        }});
+        return BrowserTab.tab().start(island, (PagePart scope) => draw(scope, island, lines));
     }}
 
     [Export("stop")]
-    public static string stop(string island) => BrowserTab.opened().stop(island);
+    public static string stop(string island) => BrowserTab.tab().stop(island);
 
     [Export("happened")]
     public static string happened(int element, string name, string value, bool checked, string key) =>
-        BrowserTab.opened().happened(element, name, value, checked, key);
+        BrowserTab.tab().happened(element, name, value, checked, key);
 
     [Export("answered")]
     public static string answered(int request, int status, string body) =>
-        BrowserTab.opened().answered(request, status, body);
+        BrowserTab.tab().answered(request, status, body);
 
     [Export("received")]
-    public static string received(int socket, string message) => BrowserTab.opened().received(socket, message);
+    public static string received(int socket, string message) => BrowserTab.tab().received(socket, message);
 
     [Export("rang")]
-    public static string rang(int timer) => BrowserTab.opened().rang(timer);
+    public static string rang(int timer) => BrowserTab.tab().rang(timer);
 
     [Export("turn")]
-    public static string turn() => BrowserTab.opened().turn();
+    public static string turn() => BrowserTab.tab().turn();
 
-    private static Client opened() => BrowserTab.client ?? throw new InvalidOperationException("The page is not open.");
+    private static Map<string, Function<void(PagePart, string, List<string>) uses none>> views() => [
+{entries}    ];
+
+    private static Client tab() => BrowserTab.client ?? throw new InvalidOperationException("The page is not open.");
 }}
 "#
     )
@@ -259,7 +264,8 @@ fn module(namespace: &str) -> String {
 
     format!(
         "{named}import Sharp.Web.Client;\nimport Sharp.Web.Page;\nimport Sharp.Web.PageDom;\n\nmodule\n{{\n    \
-         singleton Page = Page;\n    singleton PageDom = PageDom;\n    singleton Client = Client;\n}}\n"
+         singleton Page() = new Page();\n    singleton PageDom(Page page) = new PageDom(page);\n    \
+         singleton Client(Page page, PageDom dom) = new Client(page, dom);\n}}\n"
     )
 }
 

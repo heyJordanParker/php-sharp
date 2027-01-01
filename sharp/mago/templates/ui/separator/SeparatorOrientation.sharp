@@ -1,0 +1,7 @@
+namespace {{namespace}}.Components;
+
+public enum SeparatorOrientation : string
+{
+    case Horizontal = "horizontal";
+    case Vertical = "vertical";
+}

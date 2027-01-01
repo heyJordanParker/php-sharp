@@ -9,7 +9,7 @@ internal final class Block
 
     private Shown shown = new Shown();
 
-    internal Block(private Scope scope, private int place) {}
+    internal Block(private PagePart scope, private int place) {}
 
-    internal void show(Function<void(Scope) uses none> draw) => this.scope.replace(this.place, this.shown, draw);
+    internal void show(Function<void(PagePart) uses none> draw) => this.scope.replace(this.place, this.shown, draw);
 }

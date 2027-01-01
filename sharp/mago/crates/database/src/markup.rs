@@ -132,6 +132,7 @@ fn lower_to(source: &[u8], class_name: &str, namespace: Option<&str>, browser: b
         reads_parameters: false,
         bare: false,
         island: None,
+        code: None,
     };
 
     emitter.file(class_name, namespace, &nodes, &parser.problems);
@@ -875,6 +876,8 @@ struct Emitter<'source> {
     /// Whether an attribute is written as one value, and not as one of a list's.
     bare: bool,
     island: Option<Island>,
+    /// The `@code` block.
+    code: Option<Range>,
 }
 
 /// What a lowered view imports, each under a name of its own where a project could have a class of the library's name.
@@ -896,7 +899,7 @@ const IMPORTS: &[(&str, &str)] = &[
 
 /// What the class of a view in the browser imports beside them.
 const BROWSER_IMPORTS: &[(&str, &str)] =
-    &[("Sharp.Web.Branch", "ViewBranch"), ("Sharp.Web.Scope", "ViewScope"), ("Sharp.Web.Signal", "ViewSignal")];
+    &[("Sharp.Web.Branch", "ViewBranch"), ("Sharp.Web.PagePart", "ViewPart"), ("Sharp.Web.Signal", "ViewSignal")];
 
 /// The names of `Sharp.Web` a view writes with no import, each imported where the file writes it.
 const NAMES: &[&str] = &["Computed", "DomElement", "DomEvent", "State"];
@@ -988,6 +991,7 @@ impl Emitter<'_> {
             Node::Code(range) => Some(*range),
             _ => None,
         });
+        self.code = code;
         let mut parameters = Vec::new();
         let mut mounts = false;
         if let Some((start, end)) = code {
@@ -1019,7 +1023,7 @@ impl Emitter<'_> {
         }
 
         if self.browser {
-            self.draw(class_name, nodes, &parameters, mounts);
+            self.draw(class_name, nodes, &parameters, mounts, !passed.is_empty());
             if self.island.as_ref().is_some_and(|island| island.starts) {
                 self.from(class_name, &parameters, !passed.is_empty());
             }
@@ -1046,7 +1050,8 @@ impl Emitter<'_> {
         }
         self.nodes(0, nodes);
         if mounts {
-            self.scaffold(0, ", this.onMount)");
+            let mount = self.mount();
+            self.scaffold(0, &format!(", {mount})"));
         }
         if island.is_some() && self.flags.ssr {
             self.island_end(nodes, &parameters);
@@ -1495,10 +1500,35 @@ impl Emitter<'_> {
                 }
                 return;
             }
-            "@bind" => format!("{}ViewAttribute.bind(", if self.bare { "" } else { "..." }),
+            "@bind" => {
+                let held = match attribute.value {
+                    Value::Expression(range) => self.declared_type(range),
+                    _ => String::new(),
+                };
+                let method = match held.as_str() {
+                    "State<bool>" => "bindFlag",
+                    "State<int>" => "bindNumber",
+                    _ => "bind",
+                };
+
+                format!("{}ViewAttribute.{method}(", if self.bare { "" } else { "..." })
+            }
             "@attach" => "ViewAttribute.attach(".to_owned(),
             _ => match name.strip_prefix("@on").filter(|event| !event.is_empty()) {
-                Some(event) => format!("ViewAttribute.on(\"{event}\", "),
+                Some(event) => {
+                    let (takes, waits) = match attribute.value {
+                        Value::Expression(range) => self.shape(range),
+                        _ => (false, false),
+                    };
+                    let method = match (takes, waits) {
+                        (false, false) => "on",
+                        (true, false) => "onEvent",
+                        (false, true) => "onAsync",
+                        (true, true) => "onEventAsync",
+                    };
+
+                    format!("ViewAttribute.{method}(\"{event}\", ")
+                }
                 None => {
                     self.error(
                         at,
@@ -1519,6 +1549,93 @@ impl Emitter<'_> {
         self.scaffold(at, &before);
         self.copy(start, end);
         self.scaffold(end, &format!("){}", self.separator()));
+    }
+
+    /// Whether the function the file writes at `range` takes a value, and whether it is `async`. A name is that of a
+    /// method or a property of the view, and one of another class takes nothing and waits for nothing.
+    fn shape(&self, range: Range) -> (bool, bool) {
+        let mut text = self.source[range.0..range.1].trim_ascii();
+        while text.first() == Some(&b'(') && text.last() == Some(&b')') && find(text, 0, b"=>").is_some() {
+            let inner = Parser { source: text, position: 0, block_depth: 0, problems: Vec::new() };
+            if inner.balanced(0) != Some(text.len() - 1) {
+                break;
+            }
+            text = text[1..text.len() - 1].trim_ascii();
+        }
+        if find(text, 0, b"=>").is_some() {
+            let waits = text.strip_prefix(b"async").filter(|rest| !rest.first().copied().is_some_and(is_name_part));
+            let lambda = waits.unwrap_or(text).trim_ascii_start();
+            let empty = lambda.strip_prefix(b"(").is_some_and(|rest| rest.trim_ascii_start().starts_with(b")"));
+
+            let body = find(text, 0, b"=>").map_or(&[][..], |arrow| text[arrow + 2..].trim_ascii_start());
+            let called = body.strip_prefix(b"this.").and_then(|call| Some(&call[..find(call, 0, b"(")?]));
+
+            return (!empty, waits.is_some() || called.is_some_and(|name| self.member_shape(name).1));
+        }
+        text.strip_prefix(b"this.").map_or((false, false), |name| self.member_shape(name))
+    }
+
+    /// The `State` type the view declares the value at `range` with, where it is the view's own.
+    fn declared_type(&self, range: Range) -> String {
+        let text = self.source[range.0..range.1].trim_ascii();
+        let (Some(name), Some((start, end))) = (text.strip_prefix(b"this."), self.code) else {
+            return String::new();
+        };
+        let mut index = start;
+        while index < end {
+            let member_end = member_end(self.source, index, end).clamp(index + 1, end);
+            let member = &self.source[index..member_end];
+            index = member_end;
+            if let Some(at) = declared_at(member, name) {
+                let written = String::from_utf8_lossy(&member[..at]);
+
+                return written.find("State<").map_or_else(String::new, |from| written[from..].trim_end().to_owned());
+            }
+        }
+
+        String::new()
+    }
+
+    /// [`Self::shape`] of the view's own method or property `name`.
+    fn member_shape(&self, name: &[u8]) -> (bool, bool) {
+        let (mut index, end) = self.code.unwrap_or_default();
+        while index < end {
+            if self.source[index].is_ascii_whitespace() {
+                index += 1;
+                continue;
+            }
+            let member_end = member_end(self.source, index, end).clamp(index + 1, end);
+            let member = &self.source[index..member_end];
+            index = member_end;
+            let Some(at) = declared_at(member, name) else {
+                continue;
+            };
+            let (before, after) = (&member[..at], member[at + name.len()..].trim_ascii_start());
+            let (gives, takes) = match after.strip_prefix(b"(") {
+                Some(parameters) => (before, parameters),
+                None => {
+                    let Some(open) = find(before, 0, b"(") else {
+                        return (false, false);
+                    };
+
+                    (&before[..open], &before[open + 1..])
+                }
+            };
+            let waits = writes_name(gives, b"async") || writes_name(gives, b"Async");
+
+            return (!takes.trim_ascii_start().starts_with(b")"), waits);
+        }
+
+        (false, false)
+    }
+
+    /// `onMount` as the function the library calls, whatever it takes and gives.
+    fn mount(&self) -> String {
+        let (takes, waits) = self.member_shape(b"onMount");
+
+        let call = format!("this.onMount({})", if takes { "dom" } else { "" });
+
+        if waits { format!("(ViewDom dom) => {call}") } else { format!("async (ViewDom dom) => {call}") }
     }
 
     fn html_attribute(&mut self, element: &str, attribute: &Attr) {
@@ -1736,6 +1853,21 @@ fn writes_name(source: &[u8], name: &[u8]) -> bool {
         from = at + name.len();
     }
     false
+}
+
+/// Where the member declares `name`: where the name stands before its parameters, its accessors or its value.
+fn declared_at(member: &[u8], name: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    while let Some(at) = find(member, from, name) {
+        from = at + name.len();
+        let alone = !at.checked_sub(1).is_some_and(|before| is_name_part(member[before]) || member[before] == b'.');
+        let after = member[from..].trim_ascii_start().first();
+        if alone && matches!(after, Some(b'(' | b'{' | b'=' | b';')) {
+            return Some(at);
+        }
+    }
+
+    None
 }
 
 /// Whether the members `code` holds state the page's `const bool name = value;`.

@@ -5,8 +5,8 @@
 }
 
 @code {
-    [Parameter] public string variant { get; init; } = "default";
-    [Parameter] public string size { get; init; } = "default";
+    [Parameter] public ButtonVariant variant { get; init; } = ButtonVariant.Default;
+    [Parameter] public ButtonSize size { get; init; } = ButtonSize.Default;
     [Parameter] public string? href { get; init; } = null;
     [Parameter] public string type { get; init; } = "button";
     [Parameter] public string class { get; init; } = "";
@@ -15,19 +15,19 @@
     private string look() => `inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 ${this.color()} ${this.room()} ${this.class}`;
 
     private string color() => match (this.variant) {
-        "destructive" => "bg-destructive text-white hover:bg-destructive/90",
-        "outline" => "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground",
-        "secondary" => "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-        "ghost" => "hover:bg-accent hover:text-accent-foreground",
-        "link" => "text-primary underline-offset-4 hover:underline",
-        default => "bg-primary text-primary-foreground hover:bg-primary/90",
+        ButtonVariant.Destructive => "bg-destructive text-white hover:bg-destructive/90",
+        ButtonVariant.Outline => "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground",
+        ButtonVariant.Secondary => "bg-secondary text-secondary-foreground hover:bg-secondary/80",
+        ButtonVariant.Ghost => "hover:bg-accent hover:text-accent-foreground",
+        ButtonVariant.Link => "text-primary underline-offset-4 hover:underline",
+        ButtonVariant.Default => "bg-primary text-primary-foreground hover:bg-primary/90",
     };
 
     private string room() => match (this.size) {
-        "xs" => "h-6 gap-1 rounded-md px-2 text-xs",
-        "sm" => "h-8 gap-1.5 rounded-md px-3",
-        "lg" => "h-10 rounded-md px-6",
-        "icon" => "size-9",
-        default => "h-9 px-4 py-2",
+        ButtonSize.ExtraSmall => "h-6 gap-1 rounded-md px-2 text-xs",
+        ButtonSize.Small => "h-8 gap-1.5 rounded-md px-3",
+        ButtonSize.Large => "h-10 rounded-md px-6",
+        ButtonSize.Icon => "size-9",
+        ButtonSize.Default => "h-9 px-4 py-2",
     };
 }

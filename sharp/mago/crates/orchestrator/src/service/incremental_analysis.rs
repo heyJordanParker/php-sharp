@@ -3025,6 +3025,10 @@ impl IncrementalAnalysisService {
         let (too_wide, unused) = &*held.answer;
         let mut too_wide = too_wide.issues(&self.codebase);
         too_wide.extend(unused.issues(&self.codebase));
+        // The program of a project's pages holds a part of a project that was checked whole.
+        if !self.settings.find_unused_definitions {
+            too_wide = IssueCollection::default();
+        }
         self.use_findings = Some(held);
         let mut issues: HashMap<FileId, IssueCollection> = HashMap::default();
         let mut in_no_file = IssueCollection::default();

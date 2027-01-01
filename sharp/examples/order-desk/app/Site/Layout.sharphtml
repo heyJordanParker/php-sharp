@@ -1,0 +1,24 @@
+@import App.Picking.PickedBadge;
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>@this.title</title>
+  <link rel="stylesheet" href="/build/web.css">
+</head>
+<body class="bg-background text-foreground">
+  <nav class="flex items-center gap-4 border-b p-4">
+    <a href="/">Orders</a>
+    <a href="/help">Help</a>
+    @if (this.counts) { <PickedBadge /> }
+  </nav>
+  <main class="mx-auto max-w-2xl p-4">@this.content</main>
+</body>
+</html>
+
+@code {
+    [Parameter] public string title { get; init; }
+    [Parameter] public bool counts { get; init; } = true;
+    [Parameter] public Html content { get; init; }
+}

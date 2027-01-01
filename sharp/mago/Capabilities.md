@@ -66,6 +66,17 @@
 - A PHP# developer can move a class into another namespace.
 - A PHP# developer can move every class of a namespace into another namespace.
 
+## Web pages
+- A PHP# developer can run a view's code in the browser, written in PHP#.
+- A PHP# developer can send a page that loads no script.
+- A PHP# developer can show a change at once, and have it taken back when the server refuses.
+- A PHP# developer can keep a view's state while a visitor moves between pages.
+- A PHP# developer can have the browser draw a page alone.
+- A PHP# developer can have the build refuse a page that would load a script.
+- A PHP# developer can style a page with Tailwind, with no Node.
+- A PHP# developer can copy one of shadcn's components into a project.
+- A PHP# developer can test a page in a real browser.
+
 ## Run and test
 - A PHP# developer can build a project and run it.
 - A PHP# developer can choose the URL a web project listens on.

@@ -1,0 +1,52 @@
+@import App.Components.Badge;
+@import App.Components.BadgeVariant;
+@import App.Components.Button;
+@import App.Components.ButtonSize;
+@import App.Components.ButtonVariant;
+@import App.Picking.Picked;
+@import Sharp.Net.HttpMethod;
+<div class="flex items-center gap-4 py-4">
+  <input id="query" @bind=@this.query placeholder="Search orders" class="rounded-md border px-3 py-1" />
+  <label><input id="unpaid" type="checkbox" @bind=@this.unpaid /> Unpaid only</label>
+</div>
+@await (let orders = this.search(dom, this.query.value)) {
+  <ul class="divide-y">
+    @for (const order of this.shown(orders.value)) {
+      <li @key=@order.id id=@`order-${order.id}` class="flex items-center gap-4 py-2">
+        <span class="grow">@order.customer</span>
+        <Badge variant=@(order.paid ? BadgeVariant.Secondary : BadgeVariant.Outline)>@(order.paid ? "Paid" : "Open")</Badge>
+        @if (!order.paid) {
+          <Button size=@ButtonSize.Small class="pay" @onclick=@((DomEvent e) => this.pay(order.id, orders, e.dom))>Mark as paid</Button>
+        }
+        <Button size=@ButtonSize.Small variant=@ButtonVariant.Ghost class="pick" @onclick=@(() => Picked.toggle(order.id))>Pick</Button>
+      </li>
+    }
+  </ul>
+} loading {
+  <p>Loading</p>
+} catch (Throwable e) {
+  <p role="alert">@e.getMessage()</p>
+}
+
+@code {
+    private State<string> query = State.of("");
+    private State<bool> unpaid = State.of(false);
+
+    private List<Order> shown(List<Order> orders) =>
+        this.unpaid.value ? orders.filter((Order order) => !order.paid) : orders;
+
+    private async List<Order> search(Dom dom, string text)
+    {
+        const answer = await dom.send(HttpMethod.Get, OrderPaths.search.path(new OrderSearch(text)));
+
+        return answer.ensureSuccess().json<List<Order>>();
+    }
+
+    // The order shows as paid at once, and as open again when the server refuses.
+    private async void pay(int id, State<List<Order>> orders, Dom dom)
+    {
+        orders.update((List<Order> all) => all.map((Order order) => order.id == id ? order.settled() : order));
+        const answer = await dom.send(HttpMethod.Post, OrderPaths.pay.path(new OrderRoute(id)));
+        answer.ensureSuccess();
+    }
+}

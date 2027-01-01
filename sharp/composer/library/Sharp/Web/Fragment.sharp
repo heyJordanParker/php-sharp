@@ -63,8 +63,7 @@ public final class Fragment : Node
 
     public static Node mounted(
         Node node,
-        Function<void(Dom) uses Clock, Console, Dom, Random>
-            |Function<Async<void>(Dom) uses Clock, Console, Dom, Random> onMount,
+        Function<Async<void>(Dom) uses Clock, Console, Dom, Random> onMount,
     ) => node;
 
     public string html(Drawn? within = null)

@@ -1,0 +1,9 @@
+namespace {{namespace}}.Components;
+
+public enum SheetSide
+{
+    case Right;
+    case Left;
+    case Top;
+    case Bottom;
+}

@@ -5,9 +5,11 @@ internal final class Shown
 {
     internal string? text { get; set; } = null;
 
+    internal bool drawn { get; set; } = false;
+
     internal int place { get; set; } = -1;
 
-    internal Scope? scope { get; set; } = null;
+    internal PagePart? scope { get; set; } = null;
 
     internal Shown() {}
 }

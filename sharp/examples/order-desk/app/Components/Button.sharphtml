@@ -1,0 +1,33 @@
+@if (this.href is string address) {
+  <a data-slot="button" href=@Url.parse(address).unwrap() class=@this.look() @attributes>@this.content</a>
+} else {
+  <button data-slot="button" type=@this.type class=@this.look() @attributes>@this.content</button>
+}
+
+@code {
+    [Parameter] public ButtonVariant variant { get; init; } = ButtonVariant.Default;
+    [Parameter] public ButtonSize size { get; init; } = ButtonSize.Default;
+    [Parameter] public string? href { get; init; } = null;
+    [Parameter] public string type { get; init; } = "button";
+    [Parameter] public string class { get; init; } = "";
+    [Parameter] public Html content { get; init; }
+
+    private string look() => `inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 ${this.color()} ${this.room()} ${this.class}`;
+
+    private string color() => match (this.variant) {
+        ButtonVariant.Destructive => "bg-destructive text-white hover:bg-destructive/90",
+        ButtonVariant.Outline => "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground",
+        ButtonVariant.Secondary => "bg-secondary text-secondary-foreground hover:bg-secondary/80",
+        ButtonVariant.Ghost => "hover:bg-accent hover:text-accent-foreground",
+        ButtonVariant.Link => "text-primary underline-offset-4 hover:underline",
+        ButtonVariant.Default => "bg-primary text-primary-foreground hover:bg-primary/90",
+    };
+
+    private string room() => match (this.size) {
+        ButtonSize.ExtraSmall => "h-6 gap-1 rounded-md px-2 text-xs",
+        ButtonSize.Small => "h-8 gap-1.5 rounded-md px-3",
+        ButtonSize.Large => "h-10 rounded-md px-6",
+        ButtonSize.Icon => "size-9",
+        ButtonSize.Default => "h-9 px-4 py-2",
+    };
+}

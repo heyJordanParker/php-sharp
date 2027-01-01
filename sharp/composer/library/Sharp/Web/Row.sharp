@@ -7,6 +7,6 @@ internal final class Row<T>
         internal int number { get; },
         internal int place { get; },
         internal State<T> value { get; },
-        internal Scope scope { get; },
+        internal PagePart scope { get; },
     ) {}
 }

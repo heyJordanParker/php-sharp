@@ -1,0 +1,20 @@
+@import App.Site.Layout;
+@import Sharp.UI.Rect;
+<Layout title="Help" counts=@false>
+  <h1 class="text-xl font-semibold">Help</h1>
+  <p>Pick the orders you pack, and mark an order paid once the money is there.</p>
+  <svg viewBox="0 0 800 600" role="img" aria-label="The list on the left, and the picked orders on the right" class="w-full">
+    @for (const part of this.parts()) {
+      <rect x=@part.x y=@part.y width=@part.width height=@part.height fill="none" stroke="currentColor" />
+    }
+  </svg>
+</Layout>
+
+@code {
+    private List<Rect> parts()
+    {
+        const page = new Rect(0, 0, 800, 600);
+
+        return [DeskLayout.list(page), DeskLayout.bar(page)];
+    }
+}

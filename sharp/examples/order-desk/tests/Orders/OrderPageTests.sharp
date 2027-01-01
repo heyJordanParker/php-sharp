@@ -1,0 +1,97 @@
+namespace Tests.Orders;
+
+import App.Help.HelpPage;
+import App.Web;
+import Sharp.IO.Files;
+import Sharp.System.Environment;
+import Sharp.System.Process;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Testing.TestBrowser;
+import Sharp.Time.Clock;
+
+public class OrderPageTests
+{
+    private TestBrowser<Web> browser;
+
+    public OrderPageTests(Process process, Environment environment, Files files, Clock clock)
+    {
+        this.browser = new TestBrowser<Web>(process, environment, files, clock);
+    }
+
+    [Test]
+    public void theHelpPageIsHtmlAlone()
+    {
+        Expect.that(!new HelpPage().render().html().contains("<script"));
+    }
+
+    [Test]
+    public async void aStaticPageLoadsNoScriptAndAPageThatReactsDoes()
+    {
+        await this.browser.open("/help");
+        const still = this.browser.requests;
+        await this.browser.open("/");
+        await this.browser.shows("Ada");
+        const reacts = this.browser.requests;
+        await this.browser.close();
+
+        Expect.that(still.all((string path) => !path.endsWith(".js") && !path.endsWith(".wasm")));
+        Expect.that(reacts.contains("/build/app.wasm"));
+    }
+
+    [Test]
+    public async void anOrderIsPaidAtOnceAndOpenAgainWhenTheBankRefuses()
+    {
+        await this.browser.open("/");
+        await this.browser.click("#order-1 .pay");
+        const paid = await this.browser.text("#order-1");
+        const reported = await this.browser.evaluate("new Promise((done) => { "
+            + "window.reportError = (error) => done(error.message); "
+            + "document.querySelector('#order-3 .pay').click(); "
+            + "window.at = document.querySelector('#order-3').innerText; })");
+        const atOnce = await this.browser.evaluate("window.at") ?? "";
+        const refused = await this.browser.text("#order-3");
+        await this.browser.close();
+
+        Expect.that(paid.contains("Paid"));
+        Expect.that(atOnce.contains("Paid"));
+        Expect.that(refused.contains("Open"));
+        Expect.that(reported == "The server answered 402.");
+    }
+
+    [Test]
+    public async void aSearchAndAFilterShowTheOrdersTheyFind()
+    {
+        await this.browser.open("/");
+        await this.browser.fill("#query", "gr");
+        await this.browser.hides("Ada");
+        const found = await this.browser.count("li");
+        await this.browser.fill("#query", "");
+        await this.browser.evaluate("document.querySelector('#query').value = ''; "
+            + "document.querySelector('#query').dispatchEvent(new Event('input', {bubbles: true}))");
+        await this.browser.shows("Ada");
+        await this.browser.click("#unpaid");
+        await this.browser.hides("Grace");
+        await this.browser.close();
+
+        Expect.that(found == 1);
+    }
+
+    [Test]
+    public async void aLinkOpensInPlaceAndAPickCountsInTheWholePage()
+    {
+        await this.browser.open("/");
+        await this.browser.evaluate("window.same = 'yes'");
+        await this.browser.click("#order-1 .pick");
+        const picked = await this.browser.text("#picked");
+        await this.browser.click("a[href='/help']");
+        await this.browser.shows("once the money is there");
+        const same = await this.browser.evaluate("window.same");
+        await this.browser.click("a[href='/']");
+        await this.browser.shows("Ada");
+        const kept = await this.browser.text("#picked");
+        await this.browser.close();
+
+        Expect.that([picked, same, kept] == ["1", "yes", "1"]);
+    }
+}

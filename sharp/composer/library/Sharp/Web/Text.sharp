@@ -17,12 +17,24 @@ public final class Text : Node
             return Fragment.content(html);
         }
 
-        return new Text(value is string text ? text : `${value}`);
+        return new Text(Text.textOf(value));
     }
 
     // The one text of an element that holds no markup, as `<title>` and `<textarea>`.
     public static string join(List<string|int|float> parts) =>
-        parts.map((string|int|float part) => part is string text ? text : `${part}`).join("");
+        parts.map((string|int|float part) => Text.textOf(part)).join("");
+
+    internal static string textOf(string|int|float value)
+    {
+        if (value is string text) {
+            return text;
+        }
+        if (value is int number) {
+            return `${number}`;
+        }
+
+        return `${value}`;
+    }
 
     // Whether a value of the view stands here, and not text the file writes.
     internal bool changes => !this.written;

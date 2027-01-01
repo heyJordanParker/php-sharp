@@ -63,21 +63,26 @@ public final synchronized class Page
         this.reactions.remove(reaction);
     }
 
-    // Runs each part a change woke, the oldest first, so what holds a part of the page runs before the part.
+    // Runs each part a change woke, and each that those wake, until none is left.
     internal void settle()
     {
-        while (Signal.next() is int number) {
-            this.reactions.get(number)?.run();
+        List<int> woken = Signal.takeWoken();
+        while (woken.isNotEmpty()) {
+            for (const number of woken) {
+                this.reactions.get(number)?.run();
+            }
+            woken = Signal.takeWoken();
         }
     }
 
     internal void listen(int element, string name, Function<ElementAttribute?() uses none> handler)
     {
-        const known = this.handlers.get(element) ?? [:];
+        Map<string, Function<ElementAttribute?() uses none>> known = this.handlers.get(element) ?? [:];
         if (!known.has(name)) {
             this.say("e", [element, name]);
         }
-        this.handlers[element] = [...known, name: handler];
+        known[name] = handler;
+        this.handlers[element] = known;
     }
 
     internal ElementAttribute? handler(int element, string name)

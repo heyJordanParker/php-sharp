@@ -15,8 +15,8 @@
     </TableBody>
   </Table>
   <div class="flex items-center justify-end gap-2">
-    <Button variant="outline" size="sm" disabled=@(!this.state.value.hasPrevious) @onclick=@(() => this.state.update(table => table.previous()))>Previous</Button>
-    <Button variant="outline" size="sm" disabled=@(!this.state.value.hasNext) @onclick=@(() => this.state.update(table => table.next()))>Next</Button>
+    <Button variant=@ButtonVariant.Outline size=@ButtonSize.Small disabled=@(!this.state.value.hasPrevious) @onclick=@(() => this.state.update(table => table.previous()))>Previous</Button>
+    <Button variant=@ButtonVariant.Outline size=@ButtonSize.Small disabled=@(!this.state.value.hasNext) @onclick=@(() => this.state.update(table => table.next()))>Next</Button>
   </div>
 </div>
 

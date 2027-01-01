@@ -27,7 +27,7 @@ pub(super) struct Row {
     held: String,
 }
 
-/// What a part of the page that can change is, as the methods of `Sharp.Web.Scope` are.
+/// What a part of the page that can change is, as the methods of `Sharp.Web.PagePart` are.
 const SCOPE: &str = "scope";
 
 /// The elements that hold text alone, where a browser reads no comment.
@@ -35,8 +35,15 @@ const TEXT_ELEMENTS: &[&str] = &["option", "script", "style", "textarea", "title
 
 impl Emitter<'_> {
     /// The methods that draw the view and that take what it is given anew.
-    pub(super) fn draw(&mut self, class_name: &str, nodes: &[Node], parameters: &[Parameter], mounts: bool) {
-        if !parameters.is_empty() {
+    pub(super) fn draw(
+        &mut self,
+        class_name: &str,
+        nodes: &[Node],
+        parameters: &[Parameter],
+        mounts: bool,
+        passes: bool,
+    ) {
+        if !parameters.is_empty() || passes {
             self.scaffold(0, "\n    private ViewSignal parameters = new ViewSignal();\n");
         }
         self.scaffold(0, "\n    public ViewNode render() => new ViewEmpty();\n");
@@ -46,14 +53,18 @@ impl Emitter<'_> {
             let name = String::from_utf8_lossy(&self.source[start..end]).into_owned();
             self.scaffold(start, &format!("        this.{name} = next.{name};\n"));
         }
-        if !parameters.is_empty() {
+        if passes {
+            self.scaffold(0, "        this.attributes = next.attributes;\n");
+        }
+        if !parameters.is_empty() || passes {
             self.scaffold(0, "        this.parameters.changed();\n");
         }
-        self.scaffold(0, &format!("    }}\n\n    public void draw(ViewScope {SCOPE})\n    {{\n"));
-        self.reads_parameters = !parameters.is_empty();
+        self.scaffold(0, &format!("    }}\n\n    public void draw(ViewPart {SCOPE})\n    {{\n"));
+        self.reads_parameters = !parameters.is_empty() || passes;
         self.drawn(nodes, SCOPE, false);
         if mounts {
-            self.scaffold(0, &format!("{SCOPE}.mounted(this.onMount);\n"));
+            let mount = self.mount();
+            self.scaffold(0, &format!("{SCOPE}.mounted({mount});\n"));
         }
         self.scaffold(0, "    }\n");
     }
@@ -180,7 +191,7 @@ impl Emitter<'_> {
     /// Writes a function that draws `nodes` into the scope it is given.
     fn drawing(&mut self, at: usize, nodes: &[Node]) {
         let scope = self.block_name();
-        self.scaffold(at, &format!("(ViewScope {scope}) => {{\n"));
+        self.scaffold(at, &format!("(ViewPart {scope}) => {{\n"));
         self.drawn(nodes, &scope, false);
         self.scaffold(at, "}");
     }
@@ -244,7 +255,7 @@ impl Emitter<'_> {
                 self.drawing(*at, loading);
                 for (named, body) in [(Some(*name), loaded), (*exception, failed)] {
                     let inner = self.block_name();
-                    self.scaffold(*at, &format!(", (ViewScope {inner}, "));
+                    self.scaffold(*at, &format!(", (ViewPart {inner}, "));
                     match named {
                         Some((start, end)) => self.copy(start, end),
                         None => self.scaffold(*at, "Throwable thrown"),
@@ -378,7 +389,9 @@ impl Emitter<'_> {
         });
         self.scaffold(
             at,
-            &format!(", ({name} view, ViewScope inner) => view.draw(inner), ({name} view, {name} next) => view.take(next));\n"),
+            &format!(
+                ", ({name} view, ViewPart inner) => view.draw(inner), ({name} view, {name} next) => view.take(next));\n"
+            ),
         );
     }
 
@@ -405,7 +418,11 @@ impl Emitter<'_> {
         let row = row_element(self.source, body);
 
         self.scaffold(at, &format!("{scope}.each("));
-        self.function(at, &[values], |this| this.copy(values.0, values.1));
+        self.function(at, &[values], |this| {
+            this.scaffold(at, "ViewPart.listed(");
+            this.copy(values.0, values.1);
+            this.scaffold(at, ")");
+        });
         self.scaffold(at, ", ");
         match keyed(self.source, row, body) {
             Some((start, end)) if pattern.starts_with('[') => {
@@ -447,11 +464,11 @@ impl Emitter<'_> {
         let list = format!("parts{}", self.lists);
         self.scaffold(at, &format!("{scope}.branch(() => {{\n"));
         let names = self.named(&[header]);
-        self.scaffold(at, &format!("{names}List<Function<void(ViewScope) uses none>> {list} = [];\nfor ("));
+        self.scaffold(at, &format!("{names}List<Function<void(ViewPart) uses none>> {list} = [];\nfor ("));
         self.copy(header.0, header.1);
         self.scaffold(at, &format!(") {{\n{list}.add("));
         self.with_named(&[header], |this| this.drawing(at, body));
-        self.scaffold(at, &format!(");\n}}\nreturn new ViewBranch(0, true, ViewScope.all({list}));\n}});\n"));
+        self.scaffold(at, &format!(");\n}}\nreturn new ViewBranch(0, true, ViewPart.all({list}));\n}});\n"));
     }
 
     /// The nodes that print, without the space a browser leaves out of the page: that around `<html>`, `<head>` and
@@ -580,7 +597,8 @@ mod tests {
         let lowered = lower_for_browser(source.as_bytes(), "Card", Some("App"));
         assert_eq!(lowered.errors, vec![]);
         let text = String::from_utf8(lowered.text).unwrap();
-        let start = text.find("public void draw(ViewScope scope)\n    {\n").unwrap() + 40;
+        let opening = "public void draw(ViewPart scope)\n    {\n";
+        let start = text.find(opening).unwrap() + opening.len();
 
         text[start..].split("\n    }\n").next().unwrap().to_owned()
     }
@@ -614,7 +632,7 @@ mod tests {
                 "<ul>@for (const order of this.orders) {\n  <li @key=@order.id @onclick=@(() => this.pick(order.id))>@order.name</li>\n}</ul>"
             ),
             "scope.open(\"ul\", \"\");\n\
-             scope.each(() =>  this.orders, (order) => ViewElement.keyOf(order.id), true, (scope1, row1) => {\n\
+             scope.each(() => ViewPart.listed( this.orders), (order) => ViewElement.keyOf(order.id), true, (scope1, row1) => {\n\
              scope1.open(\"li\", \"\");\n\
              scope1.attribute(() => {\nconst order = row1.value;\nreturn ViewAttribute.on(\"click\", () => this.pick(order.id));\n});\n\
              scope1.print(() => {\nconst order = row1.value;\nreturn order.name;\n}, true);\n\
@@ -631,7 +649,7 @@ mod tests {
 
         assert!(
             drawn.contains(
-                "scope1.branch(() => {\nconst order = row1.value;\nreturn (order.paid ? new ViewBranch(0, true, (ViewScope scope2) => {\n"
+                "scope1.branch(() => {\nconst order = row1.value;\nreturn (order.paid ? new ViewBranch(0, true, (ViewPart scope2) => {\n"
             ),
             "{drawn}"
         );
@@ -644,13 +662,32 @@ mod tests {
             drawn(
                 "<Row order=@this.order @onclick=@this.pick>@this.name</Row>\n@code {\n    [Parameter] public Order order { get; init; }\n}"
             ),
-            "const content1 = Html.drawn(1, (ViewScope scope2) => {\n\
+            "const content1 = Html.drawn(1, (ViewPart scope2) => {\n\
              scope2.print(() => {\nthis.parameters.read();\nreturn this.name;\n}, false);\n\
              });\n\
              scope.component(() => {\nthis.parameters.read();\nreturn new Row(order: this.order, attributes: [ViewAttribute.on(\"click\", this.pick), ], content: content1);\n}, \
-             (Row view, ViewScope inner) => view.draw(inner), (Row view, Row next) => view.take(next));\n\
+             (Row view, ViewPart inner) => view.draw(inner), (Row view, Row next) => view.take(next));\n\
              scope.html(\"\\n\", 1);"
         );
+    }
+
+    /// The library takes each shape of a handler by a method of its own.
+    #[test]
+    fn a_handler_is_taken_by_what_it_takes_and_whether_it_waits() {
+        let code = "\n@code {\n    [Parameter] public Function<Async<void>(DomEvent)> save { get; init; }\n    private void up() => this.count.update(n => n + 1);\n    private async void load(DomEvent event) { }\n}";
+        for (handler, method) in [
+            ("this.up", "on"),
+            ("this.load", "onEventAsync"),
+            ("this.save", "onEventAsync"),
+            ("Picked.clear", "on"),
+            ("(() => this.up())", "on"),
+            ("((DomEvent e) => e.preventDefault())", "onEvent"),
+            ("(async () => { await this.load(1); })", "onAsync"),
+            ("(() => this.load(1))", "onAsync"),
+        ] {
+            let drawn = drawn(&format!("<b @onclick=@{handler}>x</b>{code}"));
+            assert!(drawn.contains(&format!("ViewAttribute.{method}(\"click\", ")), "{handler}: {drawn}");
+        }
     }
 
     #[test]

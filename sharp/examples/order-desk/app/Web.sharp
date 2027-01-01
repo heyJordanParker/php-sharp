@@ -1,0 +1,25 @@
+namespace App;
+
+import App.Help.HelpPage;
+import App.Help.HelpRoute;
+import App.Orders.OrderDesk;
+import App.Orders.OrderPaths;
+import App.Orders.OrdersPage;
+import App.Orders.OrdersRoute;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public Web(private OrderDesk desk) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .get(OrderPaths.orders, (HttpContext c, OrdersRoute route) => HttpResponse.html(new OrdersPage()))
+            .get(OrderPaths.help, (HttpContext c, HelpRoute route) => HttpResponse.html(new HelpPage()))
+            .get(OrderPaths.search, this.desk.search)
+            .post(OrderPaths.pay, this.desk.pay);
+    }
+}

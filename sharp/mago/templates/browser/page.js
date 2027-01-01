@@ -30,7 +30,9 @@ const view = page((id, name, event) => {
   },
   cancel: (id) => clearTimeout(timers.get(id)),
   send: (id, method, address, body) => {
-    fetch(address, { method, ...(body && { body, headers: { 'content-type': 'application/json' } }) }).then(
+    // A form of another site can't send JSON, so the server takes it with no antiforgery token.
+    const json = method === 'GET' ? {} : { 'content-type': 'application/json' };
+    fetch(address, { method, headers: json, ...(body && { body }) }).then(
       async (answer) => [answer.status, await answer.text()],
       (error) => [0, `${error}`],
     ).then(([status, text]) => after(() => program.answered(+id, status, text)));

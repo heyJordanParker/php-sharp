@@ -132,7 +132,7 @@ const page = (tell, asks) => {
     '~': (id) => out(at[id][0].nextSibling, at[id][1]),
     '@': (id) => go(at[id][1].parentNode, at[id][1]),
     '<': (id, before) => go(at[id][1].parentNode, +before ? first(at[before]) : at[id][1]),
-    '^': back,
+    '^': (id) => void back(),
     '-': (id) => {
       const node = at[id];
       delete at[id];

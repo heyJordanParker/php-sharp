@@ -1,0 +1,28 @@
+namespace App.Orders;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+
+// The orders, held in memory. The bank refuses each payment of over 100.00.
+public synchronized class OrderDesk
+{
+    private List<Order> orders = [
+        new Order(1, "Ada", 4_000, false),
+        new Order(2, "Grace", 1_250, true),
+        new Order(3, "Edsger", 25_000, false),
+    ];
+
+    public HttpResponse search(HttpContext context, OrderSearch search) => HttpResponse.json(
+        this.orders.filter((Order order) => order.customer.contains(search.text, ignoreCase: true)),
+    );
+
+    public HttpResponse pay(HttpContext context, OrderRoute route)
+    {
+        if (this.orders.any((Order order) => order.id == route.id && order.cents > 10_000)) {
+            return HttpResponse.statusCode(402);
+        }
+        this.orders = this.orders.map((Order order) => order.id == route.id ? order.settled() : order);
+
+        return HttpResponse.statusCode(204);
+    }
+}

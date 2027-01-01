@@ -3,7 +3,7 @@ namespace Sharp.Text;
 import Sharp.Web.Empty;
 import Sharp.Web.HtmlDrawing;
 import Sharp.Web.Node;
-import Sharp.Web.Scope;
+import Sharp.Web.PagePart;
 import Sharp.Web.Text;
 
 public final class Html
@@ -14,14 +14,14 @@ public final class Html
     ) {}
 
     // Markup the browser draws, as the content a component is given. `place` tells it from the other content of its view.
-    public static Html drawn(int place, Function<void(Scope) uses none> draw) =>
+    public static Html drawn(int place, Function<void(PagePart) uses none> draw) =>
         new Html(new Empty(), new HtmlDrawing(place, draw));
 
     public string markup => this.node.html();
 
     // Markup the server sent a view of the page, which the browser shows where the view puts it.
     public static Html sent(string island, int place) =>
-        new Html(new Empty(), new HtmlDrawing(-2 - place, (Scope scope) => scope.sent(island, place)));
+        new Html(new Empty(), new HtmlDrawing(-2 - place, (PagePart scope) => scope.sent(island, place)));
 
     public static Html raw(string html) => new Html(Text.raw(html));
 
