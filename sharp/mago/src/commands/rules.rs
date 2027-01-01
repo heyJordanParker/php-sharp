@@ -2,7 +2,8 @@
 //!
 //! `sharp/bin/build-mago --rules` compiles them to one object with one exported entry and links it into `sharp`, so they
 //! run in this process. The check types a file, and then a rule reads the rows of the method it checks and their types,
-//! the ones the check reads, through the functions below. It holds a row and a type as its number.
+//! the ones the check reads, through the functions below. It holds a row and a type as its number. What the check and
+//! the rules report prints as `@path:line code`.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -11,12 +12,9 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use mago_allocator::LocalArena;
-use mago_database::file::File;
 use mago_syntax::cst::NodeKind;
 use mago_tables::Row;
-use mago_tables::Tables;
-use mago_tables::check::load::Plain;
+use mago_tables::project::Project;
 use mago_tables::types::Type;
 use mago_tables::types::TypeId;
 
@@ -144,7 +142,7 @@ pub extern "C" fn sharp_rules_report(at: i64) -> i64 {
 /// `sharp debug rules`.
 #[derive(Parser, Debug)]
 pub struct RulesCommand {
-    /// The folder whose `.sharp` files the rules check.
+    /// The project's folder, whose `.sharp` files the check and the rules read.
     #[arg(default_value = ".")]
     pub folder: PathBuf,
 }
@@ -162,48 +160,12 @@ impl RulesCommand {
     }
 }
 
-/// The rules check the folder's files alone, with no plain PHP beside them.
-struct Alone;
-
-impl Plain for Alone {
-    fn class(&self, _full: &[u8]) -> Option<File> {
-        None
-    }
-
-    fn functions(&self) -> Vec<File> {
-        Vec::new()
-    }
-
-    fn holders(&self, _namespace: &[u8]) -> Vec<Vec<u8>> {
-        Vec::new()
-    }
-
-    fn project_files(&self) -> Vec<File> {
-        Vec::new()
-    }
-}
-
 fn check(folder: &Path) -> std::io::Result<ExitCode> {
-    let entries = std::fs::read_dir(folder)?.map(|entry| Ok(entry?.path()));
-    let mut paths: Vec<PathBuf> = entries.collect::<std::io::Result<_>>()?;
-    paths.retain(|path| path.extension().is_some_and(|extension| extension == "sharp"));
-    paths.sort();
-
-    let mut arena = LocalArena::new();
-    let mut tables = Tables::default();
-    let mut files = Vec::new();
-    for path in paths {
-        let name = path.file_name().unwrap_or_default().as_encoded_bytes().to_vec();
-        let file = File::ephemeral(name.clone().into(), std::fs::read(&path)?.into());
-        tables.read(&arena, &file);
-        arena.reset();
-        files.push((name, file));
-    }
-
-    // Each file's methods the rules report on, and what they report, by the file's number and the row.
+    let mut project = Project::read(&[folder.to_path_buf()])?;
+    // What the rules report, by the file's number and the row.
     let mut found = Vec::new();
     let mut failed = None;
-    mago_tables::check::check(&mut tables, &Alone, &mut |file, answers, classes| {
+    let report = mago_tables::check::check(&mut project.tables, &project.packages, &mut |file, answers, classes| {
         let rows = &classes.tables.files[file as usize];
         CHECKED.with_borrow_mut(|checked| {
             checked.rows.clone_from(rows);
@@ -218,30 +180,29 @@ fn check(folder: &Path) -> std::io::Result<ExitCode> {
                 failed = Some(code);
             }
             let reported = CHECKED.with_borrow_mut(|checked| std::mem::take(&mut checked.found));
-            found.extend(reported.into_iter().map(|(at, code)| (file as usize, at, code)));
+            found.extend(reported.into_iter().map(|(at, code)| (file, at as u32, code)));
         }
     });
     if let Some(code) = failed {
         return Ok(u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from));
     }
 
+    for one in &report.found {
+        print(&project, one.file, one.row, one.closing, one.code.as_bytes())?;
+    }
     found.sort();
-    for (file, at, code) in &found {
-        let Some((name, source)) = files.get(*file) else {
-            continue;
-        };
-        let (start, _) = Tables::offset(&arena, name, source.contents(), *at as u32);
-        let line = source.contents().iter().take(start).filter(|&&byte| byte == b'\n').count() + 1;
-        report(name, line, code)?;
+    for (file, row, code) in &found {
+        print(&project, *file, *row, false, code)?;
     }
 
-    Ok(if found.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    Ok(if report.found.is_empty() && found.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
-fn report(name: &[u8], line: usize, code: &[u8]) -> std::io::Result<()> {
+/// Prints one report as `tables-gate` prints it, so the two set beside each other.
+fn print(project: &Project, file: u32, row: u32, closing: bool, code: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
 
-    let (name, code) = (String::from_utf8_lossy(name), String::from_utf8_lossy(code));
+    let (path, line) = project.line(file, row, closing)?;
 
-    writeln!(std::io::stdout(), "{name}:{line} {code}")
+    writeln!(std::io::stdout(), "@{}:{line} {}", path.display(), String::from_utf8_lossy(code))
 }

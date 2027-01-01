@@ -2,37 +2,20 @@
 
 #![allow(clippy::print_stdout, clippy::use_debug, reason = "a measuring tool prints what it measured")]
 
-use std::path::Path;
 use std::path::PathBuf;
 
 use mago_allocator::LocalArena;
 use mago_codex::metadata::CodebaseMetadata;
-use mago_composer::autoload::Autoload;
-use mago_composer::autoload::vendor_folder;
 use mago_database::Database;
-use mago_database::file::File;
 use mago_tables::Tables;
-use mago_tables::project::Packages;
+use mago_tables::project::Project;
 use mimalloc::MiMalloc;
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 
 fn main() -> std::io::Result<()> {
-    let mut paths = Vec::new();
-    let mut names = mago_hash::HashMap::default();
-    for folder in std::env::args_os().skip(1) {
-        let found = paths.len();
-        find(Path::new(&folder), "sharp", &mut paths)?;
-        for path in &paths[found..] {
-            let name = path.strip_prefix(&folder).unwrap_or(path);
-            names.insert(path.clone(), name.as_os_str().as_encoded_bytes().to_vec());
-        }
-    }
-    paths.sort();
-    // The first folder is the project, whose `vendor` holds its packages.
-    let project = std::env::args_os().nth(1).map(PathBuf::from).unwrap_or_default();
-    let autoload = vendor_folder(&project).and_then(|vendor| Autoload::read(&vendor)).map_err(std::io::Error::other)?;
+    let folders: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
     // What each part of the prelude costs, decoded alone.
     if let Ok(part) = std::env::var("TABLES_PRELUDE") {
@@ -55,22 +38,9 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
 
-    let manifest = std::fs::read_to_string(project.join("composer.json")).unwrap_or_default();
-    let mut tables = Tables::default();
-    tables.library = manifest.replace(' ', "").contains(r#""type":"library""#);
+    let mut project = Project::read(&folders)?;
     let mut arena = LocalArena::new();
-    let mut lines = 0;
-    for path in &paths {
-        let contents = std::fs::read(path)?;
-        lines += contents.split(|&byte| byte == b'\n').count() - 1;
-        let name = names.get(path).cloned().unwrap_or_default();
-        tables.read(&arena, &File::ephemeral(name.into(), contents.into()));
-        arena.reset();
-    }
-
-    // The check reads no syntax tree of the files read above, so their arena goes before it starts.
-    drop(arena);
-    let mut arena = LocalArena::new();
+    let (tables, paths, lines) = (&project.tables, project.paths.clone(), project.lines);
 
     if std::env::var_os("TABLES_DUMP").is_some() {
         for rows in &tables.files {
@@ -96,7 +66,7 @@ fn main() -> std::io::Result<()> {
         tables.names.len()
     );
 
-    let report = mago_tables::check::check(&mut tables, &Packages(autoload, project), &mut |_, _, _| {});
+    let report = mago_tables::check::check(&mut project.tables, &project.packages, &mut |_, _, _| {});
     println!(
         "{} bodies, {} expressions, {} of unknown type, {} types, {} reports, {}",
         report.bodies,
@@ -117,12 +87,7 @@ fn main() -> std::io::Result<()> {
     // Every error as `path:line code`, to set beside today's check.
     if std::env::var_os("TABLES_LINES").is_some() {
         for found in &report.found {
-            let path = &paths[found.file as usize];
-            let contents = std::fs::read(path)?;
-            let (start, end) = Tables::offset(&arena, path.as_os_str().as_encoded_bytes(), &contents, found.row);
-            let at = if found.closing { end.saturating_sub(1) } else { start };
-            arena.reset();
-            let line = contents[..at.min(contents.len())].split(|&byte| byte == b'\n').count();
+            let (path, line) = project.line(found.file, found.row, found.closing)?;
             println!("@{}:{line} {}", path.display(), found.code);
         }
     }
@@ -150,19 +115,6 @@ fn main() -> std::io::Result<()> {
     }
     if std::env::var_os("TABLES_UNKNOWN").is_some() {
         println!("{:?}", report.why);
-    }
-
-    Ok(())
-}
-
-fn find(folder: &Path, kind: &str, paths: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            find(&path, kind, paths)?;
-        } else if path.extension().is_some_and(|extension| extension == kind) {
-            paths.push(path);
-        }
     }
 
     Ok(())
