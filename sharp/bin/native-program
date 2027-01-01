@@ -3109,6 +3109,46 @@ for ((request = 0; request < 64; request++)); do
   fi
 done
 echo "Package code of the native web program read each request's own superglobals."
+# `sharp publish` of a new web app writes its one file, which serves the app, with the project's `public/` files, from
+# whatever folder it starts in, and the app alone from a copy outside the project. `sharp` runs from an install folder.
+cd "$project"
+local install="$project/install"
+mkdir -p "$install/bin" "$install/libexec/sharp/native" "$project/alone"
+cp "$sharp" "$install/bin/sharp"
+ln -s "$(dirname "$sharp")/library" "$install/libexec/sharp/library"
+ln -s /bin/true "$install/libexec/sharp/php-http"
+: > "$install/libexec/sharp/composer.phar"
+ln -s "$web_runtime" "$install/libexec/sharp/native/libsharp_web.a"
+ln -s "$SHARP_SYSTEM_LIBRARIES" "$install/libexec/sharp/native/system"
+"$sharp" new web shop
+cd shop
+output="$("$install/bin/sharp" publish 2>&1)" || { echo "sharp publish of a new web app failed: $output" >&2; exit 1; }
+if [[ $output != *"Published bin/shop, "*" MB."* ]]; then
+  echo "sharp publish of a new web app said: $output" >&2
+  exit 1
+fi
+cp bin/shop "$project/alone/shop"
+cd "$project"
+local program flag given status page
+for program in "shop/bin/shop --listen 127.0.0.1:0" "alone/shop --urls http://127.0.0.1:0"; do
+  read -r program flag given <<< "$program"
+  rm -f shop-address
+  mkfifo shop-address
+  "$project/$program" "$flag" "$given" > shop-address &
+  server=$!
+  read -r -t 30 _ _ _ address < shop-address
+  page="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --write-out '%{http_code}' "${address%/}/")"
+  status="$("$root/sharp/bin/network" curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' \
+    "${address%/}/favicon.ico")"
+  kill "$server"
+  wait "$server"
+  # The copy has no `public/` beside it, so it serves the app's routes alone.
+  if [[ $page != '<!doctype html>'*200 || $status != "$([[ $program == shop/* ]] && echo 200 || echo 404)" ]]; then
+    echo "The published web app $program answered: $page, and $status for /favicon.ico." >&2
+    exit 1
+  fi
+done
+echo "The published web app served its page and its public files from its one file."
 }
 
 timeouts() {

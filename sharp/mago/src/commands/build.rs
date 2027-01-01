@@ -60,7 +60,8 @@ pub struct BuildCommand {
     #[arg(skip)]
     pub keeps_server: bool,
 
-    /// Writes the project's one executable under `bin/` when the project is a console app or a web app.
+    /// Writes the project's one executable under `bin/` when the project has one, as
+    /// [`crate::commands::native::executable_entry`] says.
     #[cfg(feature = "native")]
     #[arg(skip = true)]
     pub writes_executable: bool,
@@ -120,12 +121,12 @@ impl BuildCommand {
         let path: Vec<PathBuf> = self.stdin_input.clone().into_iter().chain(self.path).collect();
 
         #[cfg(feature = "native")]
-        let writes = self.writes_executable
-            && whole_project
-            && (crate::commands::native::is_console_project(&configuration.source.workspace)
-                || crate::commands::native::is_web_project(&configuration.source.workspace));
+        let entry = (self.writes_executable && whole_project)
+            .then(|| crate::commands::native::executable_entry(&configuration.source.workspace))
+            .flatten();
         #[cfg(not(feature = "native"))]
-        let writes = false;
+        let entry: Option<&str> = None;
+        let writes = entry.is_some();
         let analyze = AnalyzeCommand {
             path: path.clone(),
             staged: self.staged,
@@ -169,8 +170,8 @@ impl BuildCommand {
             outcome.carries.server = server;
         } else if outcome.exit_code == ExitCode::SUCCESS {
             #[cfg(feature = "native")]
-            {
-                outcome.exit_code = write_executable(server.map(|kept| kept.0), configuration, color_choice)?;
+            if let Some(entry) = entry {
+                outcome.exit_code = write_executable(entry, server.map(|kept| kept.0), configuration, color_choice)?;
             }
         } else {
             server.into_iter().for_each(|kept| kept.0.leak());
@@ -204,9 +205,10 @@ pub(crate) fn without_watch() -> Vec<OsString> {
     std::env::args_os().skip(1).filter(|argument| argument != "--watch").collect()
 }
 
-/// Compiles the console project into its one executable, from the analysis this build holds.
+/// Compiles the project's program `entry` into its one executable, from the analysis this build holds.
 #[cfg(feature = "native")]
 fn write_executable(
+    entry: &str,
     server: Option<mago_server::Server>,
     configuration: Configuration,
     color_choice: ColorChoice,
@@ -221,5 +223,5 @@ fn write_executable(
     };
     let root = configuration.source.workspace.clone();
 
-    crate::commands::native::write_project_executable(&install, &root, server, configuration, color_choice)
+    crate::commands::native::write_project_executable(&install, &root, entry, server, configuration, color_choice)
 }

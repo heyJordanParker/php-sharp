@@ -251,6 +251,7 @@ impl Server {
     /// Returns [`ServerError`] if the underlying analysis fails. The failed
     /// pass leaves no state behind: the next pass analyzes the whole workspace.
     pub fn analyze(&mut self) -> Result<AnalysisResult, ServerError> {
+        self.service.update_database(self.database.read_only());
         self.pass(IncrementalAnalysisService::analyze)
     }
 

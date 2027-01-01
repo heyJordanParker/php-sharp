@@ -72,8 +72,9 @@ Sees: `sharp format` prints each pass it runs, ending "All files are already for
 Goes to: the formatted project.
 
 ## Publish a project
-Sees: `sharp publish` prints "Compiled 2 PHP# files into .sharp/.", and exits 0.
-Goes to: the folder with only what the runtime reads.
+Sees: `sharp publish` prints "Published bin/shop, 4.1 MB.", and exits 0. A file of the project's own at `bin/shop`
+prints why it stays, and exits 1.
+Goes to: the app in its one file, `bin/shop`.
 
 ## Publish a container image
 Sees: `sharp publish --container` prints "Built shop on ghcr.io/heyjordanparker/php-sharp:0.24.106, linux/arm64." and "Loaded it into Docker. Run it with: docker run -p 8080:8080 shop", and exits 0. With `--registry ghcr.io/acme --tag 1.4.0` it prints "Pushed ghcr.io/acme/shop:1.4.0 for linux/arm64.". A platform it can't write code for gets two lines saying the app compiles when a container starts. With no Docker or Podman, no login or a login the registry refuses, it prints an error line and exits 1.
