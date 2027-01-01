@@ -1,0 +1,159 @@
+namespace Tests.Command;
+
+import Sharp.IO.Files;
+import Sharp.IO.SystemFiles;
+import Sharp.System.Environment;
+import Sharp.System.Process;
+import Sharp.System.SystemEnvironment;
+import Sharp.System.SystemProcess;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Tests.Projects;
+
+module : Tests.Command
+{
+    singleton Files = SystemFiles;
+    singleton Process = SystemProcess;
+    singleton Environment = SystemEnvironment;
+    transient Projects = Projects;
+}
+
+// Each test runs in an app of its own, so what one leaves in a static is never there for the next, whichever tests share
+// its process.
+public class StaticsTests
+{
+    public StaticsTests(
+        private Projects projects,
+    ) {}
+
+    [Test]
+    public async void eachTestStartsWithTheInitialValueOfEachStatic()
+    {
+        const project =
+            await this.projects.create("statics", [
+                "tests/Counts.sharp": `namespace Tests;
+
+public static class Counts
+{
+    private static int number = 0;
+
+    private static Map<string, int> byName = ["a": 1];
+
+    private static List<int> numbers = [1];
+
+    private static int worked = Counts.work(20);
+
+    private static int work(int number)
+    {
+        let result = number;
+        for (let step = 0; step < 1; step++) {
+            result += 1;
+        }
+
+        return result;
+    }
+
+    internal static string next(string name)
+    {
+        Counts.number += 1;
+        Counts.byName[name] = (Counts.byName.get(name) ?? 0) + 1;
+        Counts.numbers.add(2);
+        Counts.worked += 1;
+
+        return \`\${Counts.number} \${Counts.byName.get(name) ?? 0} \${Counts.numbers.count()} \${Counts.worked}\`;
+    }
+}
+`,
+                "tests/CountsTests.sharp": `namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class CountsTests
+{
+    [Test(arguments: [1, 2, 3, 4])]
+    public void startsAgain(int number)
+    {
+        Expect.that(\`\${Counts.next("a")} \${number > 0}\` == "1 2 2 22 true");
+        Expect.that(\`\${Counts.next("a")} \${number > 0}\` == "2 3 3 23 true");
+    }
+}
+`,
+            ]);
+
+        for (const threads of ["1", "4"]) {
+            const result = await project.sharp(["--threads", threads, "test", "--all"]);
+
+            Expect.that(result.output.contains("✔ Test run with 4 tests passed"));
+        }
+        await project.remove();
+    }
+
+    [Test]
+    public async void aGenericClassAndABaseClassStartEachTestAgainToo()
+    {
+        const project =
+            await this.projects.create("generic-statics", [
+                "tests/Kept.sharp": `namespace Tests;
+
+public class Kept<T>
+{
+    private static int number = 0;
+
+    internal static int next()
+    {
+        Kept<T>.number += 1;
+
+        return Kept<T>.number;
+    }
+}
+`,
+                "tests/Base.sharp": `namespace Tests;
+
+public abstract class Base
+{
+    protected static int number = 0;
+}
+`,
+                "tests/Child.sharp": `namespace Tests;
+
+public class Child : Base
+{
+    private static int own = 3;
+
+    internal static int next()
+    {
+        Base.number += 1;
+        Child.own += 1;
+
+        return Base.number * 10 + Child.own;
+    }
+}
+`,
+                "tests/GenTests.sharp": `namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class GenTests
+{
+    [Test(arguments: [1, 2, 3])]
+    public void generic(int number)
+    {
+        Expect.that(Kept<int>.next() == 1 && number > 0);
+        Expect.that(Kept<int>.next() == 2 && number > 0);
+        Expect.that(Kept<string>.next() == 1 && number > 0);
+    }
+
+    [Test(arguments: [1, 2, 3])]
+    public void inherited(int number) { Expect.that(Child.next() == 14 && number > 0); }
+}
+`,
+            ]);
+
+        const result = await project.sharp(["--threads", "1", "test", "--all"]);
+
+        Expect.that(result.output.contains("✔ Test run with 6 tests passed"));
+        await project.remove();
+    }
+}

@@ -12246,7 +12246,7 @@ module
 **A nested namespace's module overrides its parent's services.** A test or environment module overrides with `module : App.Shop { … }`, and the compiler checks every environment's set of services: the base modules under all of that environment's modules at once.
 
 - **An environment module is `Module.<Environment>.sharp`** beside the `Module.sharp` it overrides, such as `Module.Production.sharp`. `SHARP_ENV` picks it.
-- **A test module is declared in the test file that uses it,** with the same header. While a test of that file runs, its services are the test module's over the base modules, with no environment module, which is the set the compiler checks. A test class takes its services in its main constructor, and each test gets a new test object whose services come from the test module over the base modules.
+- **A test module is declared in the test file that uses it,** with the same header. While a test of that file runs, its services are the test module's over the base modules, with no environment module, which is the set the compiler checks. A test class takes its services in its main constructor, and each test gets a new test object whose services come from the test module over the base modules. Each static of the project's PHP# classes holds its initial value again when a test starts, so no test reads what another left there.
 - **A PHPUnit test class is not PHP# code.** A PHP# file that imports PHPUnit is a compile error, "PHP# tests use `[Test]` and `Expect`, not PHPUnit.", and `sharp convert` moves a PHPUnit test class of a plain PHP file to the `[Test]` form. One in a PHP# file is moved by hand.
 
 <!-- example environment-module -->

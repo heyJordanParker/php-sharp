@@ -2468,7 +2468,7 @@ ZEND_API zend_result zend_class_init_sharp_statics(zend_class_entry *class_type)
  * statics' initial values first, spec section 6. Its state goes from true to false while it runs, so a use of the
  * statics inside it runs it no second time, then to null once it returns, or to what it threw. A throw reaches the
  * caller as EG(exception). Returns what an earlier run of one of them threw, with that class in `failed`, or NULL. */
-static zend_object *zend_sharp_static_constructors(zend_class_entry *ce, zend_class_entry **failed) /* {{{ */
+ZEND_API zend_object *zend_sharp_static_constructors(zend_class_entry *ce, zend_class_entry **failed) /* {{{ */
 {
 	if (ce->parent) {
 		zend_object *failure = zend_sharp_static_constructors(ce->parent, failed);

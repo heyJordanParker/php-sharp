@@ -319,6 +319,10 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	zend_string *container_library;
 	HashTable container_tests;
 	HashTable *container_test;
+	/* Spec section 32: what the statics of each class held before a test used them, by the class's entry, and whether a
+	 * test started and did not end, see sharp_statics_restart. */
+	HashTable test_statics;
+	bool test_runs;
 	HashTable container_singletons;
 	/* Whether the host's start built every singleton its program reaches, which sharp_start_singletons does once and a
 	 * test's start and end forget. */
@@ -16807,6 +16811,172 @@ static void sharp_container_forget(void)
 	zend_hash_clean(&SHARP_G(container_main_scopes).started_in->services);
 }
 
+/* The values the statics of a class start a test with, or none when they hold an object a test can change, so each test
+ * makes them anew. */
+typedef struct {
+	uint32_t count;
+	zval values[];
+} sharp_initial_statics;
+
+static void sharp_initial_statics_free(zval *held)
+{
+	sharp_initial_statics *initial = Z_PTR_P(held);
+	for (uint32_t i = 0; i < initial->count; i++) {
+		zval_ptr_dtor(&initial->values[i]);
+	}
+	efree(initial);
+}
+
+/* Whether nothing a holder of value does changes what another holder of it reads: every value of PHP#, spec section 12,
+ * and every object but one of a class. */
+static bool sharp_value_is_fixed(const zval *value)
+{
+	ZVAL_DEREF(value);
+	if (Z_TYPE_P(value) == IS_ARRAY) {
+		zval *element;
+		ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(value), element) {
+			if (!sharp_value_is_fixed(element)) {
+				return false;
+			}
+		} ZEND_HASH_FOREACH_END();
+		return true;
+	}
+	if (Z_TYPE_P(value) != IS_OBJECT) {
+		return Z_TYPE_P(value) != IS_RESOURCE;
+	}
+	if (SHARP_IS_TABLE(value)) {
+		SHARP_TABLE_FOREACH(sharp_table_of(Z_OBJ_P(value)), bucket) {
+			if (!sharp_value_is_fixed(&bucket->key) || !sharp_value_is_fixed(&bucket->value)) {
+				return false;
+			}
+		} SHARP_TABLE_FOREACH_END();
+		return true;
+	}
+	if (Z_OBJCE_P(value)->ce_flags & ZEND_ACC_ENUM) {
+		return true;
+	}
+	if (!instanceof_function(Z_OBJCE_P(value), sharp_ce_struct)) {
+		return false;
+	}
+	for (int i = 0; i < Z_OBJCE_P(value)->default_properties_count; i++) {
+		if (!sharp_value_is_fixed(OBJ_PROP_NUM(Z_OBJ_P(value), i))) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/* Gives the static of ce at offset the value, which this takes. Its place stays, since code that used it holds it. */
+static void sharp_static_replace(zend_class_entry *ce, uint32_t offset, zval *value)
+{
+	zval *held = CE_STATIC_MEMBERS(ce) + offset;
+	if (Z_ISREF_P(held)) {
+		zend_property_info *info;
+		ZEND_REF_FOREACH_TYPE_SOURCES(Z_REF_P(held), info) {
+			if (info->ce == ce && info->offset == offset) {
+				ZEND_REF_DEL_TYPE_SOURCE(Z_REF_P(held), info);
+				break; /* stop iteration here, the array might be realloc()'ed */
+			}
+		} ZEND_REF_FOREACH_TYPE_SOURCES_END();
+	}
+	zval old;
+	ZVAL_COPY_VALUE(&old, held);
+	ZVAL_COPY_VALUE(held, value);
+	zval_ptr_dtor(&old);
+}
+
+/* Gives each static ce declares its initial value again, as its first use did, and runs its static constructor when
+ * one ran. False when that threw, which the next use of the statics throws again. */
+static bool sharp_statics_run_again(zend_class_entry *ce)
+{
+	const zval *state = sharp_static_constructor_state(ce);
+	bool constructed = state && Z_TYPE_P(state) != IS_TRUE;
+	for (int i = 0; i < ce->default_static_members_count; i++) {
+		if (Z_TYPE(CE_STATIC_MEMBERS(ce)[i]) == IS_INDIRECT) {
+			continue;
+		}
+		zval value;
+		ZVAL_COPY_OR_DUP(&value, &ce->default_static_members_table[i]);
+		if (Z_TYPE(value) == IS_CONSTANT_AST && zval_update_constant_ex(&value, ce) != SUCCESS) {
+			zval_ptr_dtor(&value);
+			return false;
+		}
+		sharp_static_replace(ce, (uint32_t) i, &value);
+	}
+	if (!state) {
+		return zend_class_init_sharp_statics(ce) == SUCCESS;
+	}
+	zend_class_entry *failed;
+	return !constructed || (!zend_sharp_static_constructors(ce, &failed) && !EG(exception));
+}
+
+/* Spec section 32: a test runs in an app of its own, so the statics of the project's PHP# classes hold what they held
+ * before a test used them, whichever tests the process ran before. The standard library's statics hold only what its
+ * code works out, and plain PHP's keep PHP's rules. The first test that uses a class shows that it has statics to give
+ * back, so that test's end runs their initial values once more, and keeps them for each later test. */
+static void sharp_statics_restart(void)
+{
+	SHARP_G(test_runs) = false;
+	/* Initial values can load classes, which the table then holds behind these. */
+	for (uint32_t at = EG(persistent_classes_count); at < EG(class_table)->nNumUsed; at++) {
+		const zval *entry = &EG(class_table)->arData[at].val;
+		if (Z_TYPE_P(entry) != IS_PTR) {
+			continue;
+		}
+		zend_class_entry *ce = Z_PTR_P(entry);
+		if (ce->type != ZEND_USER_CLASS || !ce->default_static_members_count || !CE_STATIC_MEMBERS(ce)
+				|| !sharp_class_is_sharp(ce)
+				|| zend_string_starts_with_literal(ce->name, "Sharp\\")) {
+			continue;
+		}
+		zend_ulong key = (zend_ulong) (uintptr_t) ce;
+		const sharp_initial_statics *initial = zend_hash_index_find_ptr(&SHARP_G(test_statics), key);
+		if (initial && initial->count) {
+			for (uint32_t i = 0; i < initial->count; i++) {
+				const zval *value = &initial->values[i], *held = CE_STATIC_MEMBERS(ce) + i;
+				if (Z_TYPE_P(held) == IS_INDIRECT || (Z_TYPE_INFO_P(held) == Z_TYPE_INFO_P(value)
+						&& (Z_TYPE_P(held) <= IS_TRUE || Z_LVAL_P(held) == Z_LVAL_P(value)))) {
+					continue;
+				}
+				zval copy;
+				ZVAL_COPY(&copy, value);
+				sharp_static_replace(ce, i, &copy);
+			}
+			continue;
+		}
+		const zval *state = sharp_static_constructor_state(ce);
+		if (!initial && state && Z_TYPE_P(state) == IS_TRUE) {
+			continue;
+		}
+		if (!sharp_statics_run_again(ce)) {
+			zend_clear_exception();
+			continue;
+		}
+		if (initial) {
+			continue;
+		}
+		uint32_t count = (uint32_t) ce->default_static_members_count;
+		for (uint32_t i = 0; i < count; i++) {
+			const zval *held = CE_STATIC_MEMBERS(ce) + i;
+			if (Z_TYPE_P(held) != IS_INDIRECT && !sharp_value_is_fixed(held)) {
+				count = 0;
+			}
+		}
+		sharp_initial_statics *kept = emalloc(sizeof(sharp_initial_statics) + count * sizeof(zval));
+		kept->count = count;
+		for (uint32_t i = 0; i < count; i++) {
+			zval *held = CE_STATIC_MEMBERS(ce) + i;
+			if (Z_TYPE_P(held) == IS_INDIRECT) {
+				ZVAL_NULL(&kept->values[i]);
+			} else {
+				ZVAL_COPY_DEREF(&kept->values[i], held);
+			}
+		}
+		zend_hash_index_update_ptr(&SHARP_G(test_statics), key, kept);
+	}
+}
+
 /* Spec section 32: a test of class starts, so the container uses the module of class's test file before every
  * other module, and builds every service again. The method the compiler gives each class of a test file, which
  * `sharp test` runs before each of its tests, calls this. */
@@ -16819,6 +16989,10 @@ ZEND_FUNCTION(Sharp_Internal_startTest)
 	ZEND_PARSE_PARAMETERS_END();
 
 	sharp_container_forget();
+	if (SHARP_G(test_runs)) {
+		sharp_statics_restart();
+	}
+	SHARP_G(test_runs) = true;
 	zval *module = zend_hash_find(&SHARP_G(container_tests), class);
 	SHARP_G(container_test) = module ? Z_ARRVAL_P(module) : NULL;
 	sharp_container_activations_clear();
@@ -16878,6 +17052,7 @@ ZEND_FUNCTION(Sharp_Internal_endTest)
 	sharp_container_forget();
 	SHARP_G(container_test) = NULL;
 	sharp_container_activations_clear();
+	sharp_statics_restart();
 }
 
 /* Spec section 27: whether the .sharp file whose code calls the running function, execute_data's, runs as PHP's
@@ -23845,6 +24020,8 @@ static PHP_RINIT_FUNCTION(sharp)
 	SHARP_G(container_library) = NULL;
 	zend_hash_init(&SHARP_G(container_tests), 8, NULL, ZVAL_PTR_DTOR, false);
 	SHARP_G(container_test) = NULL;
+	zend_hash_init(&SHARP_G(test_statics), 0, NULL, sharp_initial_statics_free, false);
+	SHARP_G(test_runs) = false;
 	zend_hash_init(&SHARP_G(container_singletons), 8, NULL, ZVAL_PTR_DTOR, false);
 	SHARP_G(container_started) = false;
 	zend_hash_init(&SHARP_G(container_activations), 8, NULL, ZVAL_PTR_DTOR, false);
@@ -23909,6 +24086,7 @@ static PHP_RSHUTDOWN_FUNCTION(sharp)
 	}
 	SHARP_G(container_test) = NULL;
 	zend_hash_destroy(&SHARP_G(container_tests));
+	zend_hash_destroy(&SHARP_G(test_statics));
 	zend_hash_destroy(&SHARP_G(listener_tables));
 	zend_hash_destroy(&SHARP_G(event_listeners));
 	zend_hash_destroy(&SHARP_G(class_attributes));
