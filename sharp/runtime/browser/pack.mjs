@@ -282,7 +282,8 @@ const declare = async () => {
         const attributes = opening.attributes
         const whole = checker.getContextualType(attributes)
         const members = whole ? (whole.isUnion() ? whole.types : [whole]) : []
-        const any = !whole || members.some((one) => one.flags & ts.TypeFlags.Any)
+        // TypeScript reads no types from a framework's own kind of file, as `.vue`, so it may take any name.
+        const any = !whole || !exportsOf.get(tag.from.module)?.length || members.some((one) => one.flags & ts.TypeFlags.Any)
         names = [...new Set(members.flatMap((one) => checker.getPropertiesOfType(one).map(({ name }) => name)))]
         props = (name) => {
           const property = attributes.properties.find((one) => one.name?.getText() === name)
@@ -519,15 +520,17 @@ open(${any ? `{ packages: packages({
     if (typeof plugin === 'function') added.push(plugin())
   }
   const renderers = [...frameworks.values()].map(({ renderer }) => `/node_modules/${renderer}/`)
+  // The modules a renderer asks its host for what an app sets of it, which is nothing here.
+  const SETTINGS = 'virtual:astro:'
   const sharp = {
     name: 'sharp',
     enforce: 'pre',
     resolveId(id, from) {
-      if (id.startsWith('sharp:')) return `\0${id}`
+      if (id.startsWith('sharp:') || id.startsWith(SETTINGS)) return `\0${id}`
       // The app's own files and the page's code take their packages from where `sharp` keeps them.
       if (from && !from.includes('/node_modules/') && /^(@[\w.-]+\/)?[\w.-]+(\/|$)/.test(id)) return this.resolve(id, join(here, 'package.json'), { skipSelf: true })
     },
-    load: (id) => ids.get(id),
+    load: (id) => id.startsWith(`\0${SETTINGS}`) ? 'export default undefined' : ids.get(id),
     // A component draws in the event that changed it. A transition would put it off, and a field would lose what was typed.
     transform(code, id) {
       if (renderers.some((one) => id.includes(one)) && code.includes('startTransition')) return { code: code.replaceAll(/\bstartTransition\(/g, '((run) => run())('), map: null }
