@@ -77,6 +77,7 @@ mod any;
 mod borrow;
 mod called;
 mod choose;
+mod compared;
 mod copied;
 mod coroutine;
 mod cycles;
@@ -564,6 +565,7 @@ fn emit<'context>(
         gotten::with_gotten,
         fused::with_fused,
         ranked::with_ranked,
+        compared::with_compared,
         laid::with_laid,
         sliced::with_sliced,
         lanes::with_lanes,

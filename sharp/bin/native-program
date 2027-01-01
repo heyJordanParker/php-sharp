@@ -10096,6 +10096,24 @@ public class Commands
         } catch (Throwable) {
             this.console.writeLine("past the end");
         }
+        for (const text of ["banana bandana, a banana and a bandana", "naïve bananas: ñandú, année, naïveté", "mississippi"]) {
+            List<int> places = [];
+            for (let i = 0; i < text.length(); i++) {
+                places.add(i);
+            }
+            const sorted = places.sortedWith((a, b) => text.substring(a).compareTo(text.substring(b)));
+            const cut = places.slice(0, 9).sortedWith((a, b) => text.substring(a, a + 2).compareTo(text.substring(b, b + 2)));
+            this.console.writeLine(`${sorted.map((at) => `${at}`).join(" ")} / ${cut.map((at) => `${at}`).join(" ")}`);
+            for (const outside of [-1, 99]) {
+                try {
+                    places.add(outside);
+                    const held = places.sortedWith((a, b) => text.substring(a).compareTo(text.substring(b)));
+                    this.console.writeLine(`${held.count()}`);
+                } catch (Throwable) {
+                    this.console.writeLine("outside");
+                }
+            }
+        }
 
         return ExitCode.success;
     }
@@ -10112,6 +10130,15 @@ too far apart
 0:6 0:18 0:27 0:29
 a shared start 9, a shared start 9
 past the end
+15 28 24 17 30 6 14 37 23 16 29 5 13 35 21 3 11 19 1 25 32 8 18 0 31 7 27 34 10 36 22 4 12 20 2 26 33 9 / 6 5 1 3 8 0 7 2 4
+outside
+outside
+21 5 28 14 20 27 13 7 9 16 22 11 1 30 6 18 4 26 33 8 10 0 29 17 23 24 12 34 3 32 35 25 2 31 15 19 / 5 7 1 6 4 0 8 3 2
+outside
+outside
+10 7 4 1 0 9 8 6 3 5 2 / 7 1 4 0 8 3 6 2 5
+outside
+outside
 OUTPUT
 echo "The native program's sorts by keys ran as expected."
 }
