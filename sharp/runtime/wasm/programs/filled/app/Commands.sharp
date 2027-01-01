@@ -1,0 +1,34 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+/// A loop that adds to a list on every turn, and an inner loop and an `if` that add to the same one.
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const words = ["the", "release", "keeps", "few"];
+        List<string> lines = [];
+        List<int> numbers = [];
+        for (let section = 0; section < 20; section++) {
+            lines.add("");
+            numbers.add(section);
+            for (let line = 0; line < 3; line++) {
+                List<string> parts = [];
+                for (let word = 0; word < 9; word++) {
+                    parts.add(words[word % words.count()]);
+                }
+                lines.add(parts.join(" "));
+            }
+            if (section % 2 == 0) {
+                numbers.add(-section);
+            }
+        }
+        this.console.writeLine(`${lines.count()} ${lines.join("x").length()} ${numbers.count()}`);
+        for (const number of numbers) {
+            this.console.writeLine(`${number}`);
+        }
+    }
+}
