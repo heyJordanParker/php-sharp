@@ -30,8 +30,8 @@ use mago_packages::install::Store;
 use mago_packages::lock::Lock;
 use mago_packages::login::Logins;
 use mago_packages::npm::BunRelease;
-use mago_packages::npm::FOLDER;
 use mago_packages::npm::Npm;
+use mago_packages::npm::latest;
 use mago_packages::restore::LOCK;
 use mago_packages::restore::Mode;
 use mago_packages::restore::Project;
@@ -275,62 +275,93 @@ pub fn add(
     Ok(())
 }
 
-/// Lists the npm package `name` in `sharp.toml`, in `feature`'s table when one is named, and installs it. With no
-/// range asked, the one written is the newest version's.
+/// A package of npm to add: its name, and the range asked for it.
+pub type NpmAsked = (String, Option<String>);
+
+/// Lists the npm packages in `sharp.toml`, in `feature`'s table when one is named, and installs them. With no range
+/// asked, the one written is the newest version's. A component's package brings the packages that draw it.
 ///
 /// # Errors
 ///
 /// As [`add`].
-pub fn add_npm(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&str>) -> Result<(), String> {
+pub fn add_npm(workspace: &Path, asked: &[NpmAsked], feature: Option<&str>) -> Result<(), String> {
     refuse_at_the_root(workspace)?;
     if matches!(scope(workspace)?, Scope::Alone(_)) && is_composers(workspace)? {
         return Err("sharp.toml lists a project's npm packages. Run `sharp init` first.".to_owned());
     }
-    let taking = |range: &str| -> Result<Packages, String> {
-        let mut listed = listed(workspace)?;
-        listed.dependencies.retain(|one| one.name != name || one.feature.as_deref() != feature);
-        listed.dependencies.push(PackageDependency {
-            name: name.to_owned(),
+    let mut packages = listed(workspace)?;
+    let mut added: Vec<(String, String)> = Vec::new();
+    let mut left: Vec<NpmAsked> = asked.iter().rev().cloned().collect();
+    while let Some((name, range)) = left.pop() {
+        if added.iter().any(|(held, _)| *held == name) {
+            continue;
+        }
+        let manifest = latest(&name).map_err(|error| error.to_string())?;
+        let manifest = manifest.ok_or_else(|| format!("npm has no package named {name}."))?;
+        let range = range.unwrap_or_else(|| major_caret(manifest["version"].as_str().unwrap_or_default()));
+        packages.dependencies.retain(|one| one.name != name || one.feature.as_deref() != feature);
+        packages.dependencies.push(PackageDependency {
+            name: name.clone(),
             feature: feature.map(str::to_owned),
             platform: None,
-            from: Origin::Npm(range.to_owned()),
+            from: Origin::Npm(range.clone()),
         });
-
-        Ok(listed)
-    };
-    let asked = range.unwrap_or("latest");
-    let mut restored_as_asked =
-        restored(workspace, &taking(asked)?, Mode::Update, Update::Nothing, false, this_platform())?;
-    let installed = installed_npm(workspace, name)?;
-    let range = match range {
-        Some(range) => range.to_owned(),
-        None => {
-            let range = major_caret(&installed);
-            restored_as_asked =
-                restored(workspace, &taking(&range)?, Mode::Update, Update::Nothing, false, this_platform())?;
-
-            range
+        added.push((name.clone(), range));
+        for other in drawn_with(&name, &manifest)? {
+            if !packages.dependencies.iter().any(|one| one.name == other) {
+                left.push((other, None));
+            }
         }
-    };
+    }
+    let restored = restored(workspace, &packages, Mode::Update, Update::Nothing, false, this_platform())?;
     let file = edit(workspace, &table_path(feature, None), |table| {
-        let mut entry = toml_edit::InlineTable::new();
-        entry.insert("npm", range.as_str().into());
-        table.insert(name, toml_edit::value(entry));
+        for (name, range) in &added {
+            let mut entry = toml_edit::InlineTable::new();
+            entry.insert("npm", range.as_str().into());
+            table.insert(name, toml_edit::value(entry));
+        }
     })?;
-    println!("Added {name} {range} to {file}.");
-    report(&restored_as_asked);
+    for (name, range) in &added {
+        println!("Added {name} {range} to {file}.");
+    }
+    report(&restored);
 
     Ok(())
 }
 
-/// The version of the npm package `name` that the project in `workspace` holds.
-fn installed_npm(workspace: &Path, name: &str) -> Result<String, String> {
-    let manifest = workspace.join(FOLDER).join("node_modules").join(name).join("package.json");
-    let text = std::fs::read(&manifest).map_err(|error| format!("sharp can't read {name}'s package.json: {error}."))?;
-    let manifest: Value =
-        serde_json::from_slice(&text).map_err(|error| format!("Failed to parse {name}'s package.json: {error}"))?;
+/// The packages that draw the components of `name`, whose `package.json` is `manifest`: one that puts its framework's
+/// components in a page, and the plugin of Vite that reads the framework's files. Astro's integrations name both for
+/// each framework they have.
+fn drawn_with(name: &str, manifest: &Value) -> Result<Vec<String>, String> {
+    let of = |manifest: &Value, key: &str| -> Vec<String> {
+        manifest[key].as_object().into_iter().flatten().map(|(name, _)| name.clone()).collect()
+    };
+    let optional = |peer: &str| manifest["peerDependenciesMeta"][peer]["optional"] == true;
+    let read = |name: &str| latest(name).map_err(|error| error.to_string());
+    let mut found = Vec::new();
+    for framework in of(manifest, "peerDependencies") {
+        if framework.starts_with('@') || framework.ends_with("-dom") || framework == "vite" || optional(&framework) {
+            continue;
+        }
+        let renderer = format!("@astrojs/{framework}-renderer");
+        let (Some(draws), Some(integration)) = (read(&renderer)?, read(&format!("@astrojs/{framework}"))?) else {
+            continue;
+        };
+        if renderer != name {
+            found.push(renderer);
+        }
+        for part in of(&integration, "dependencies") {
+            let plugs = read(&part)?.is_some_and(|part| of(&part, "peerDependencies").iter().any(|peer| peer == "vite"));
+            if plugs {
+                if !of(&draws, "dependencies").contains(&part) && part != name {
+                    found.push(part);
+                }
+                break;
+            }
+        }
+    }
 
-    Ok(manifest.get("version").and_then(Value::as_str).unwrap_or_default().to_owned())
+    Ok(found)
 }
 
 /// The range that takes `version` and each later one of its major, as npm numbers them: `^9` of `9.4.1`.
@@ -790,6 +821,17 @@ fn restored(
         .restore(mode, &Store::new(cache.join("files")).logged_in(logins.clone()), || open(channels, &cache, &logins))
         .map(Report::One)
         .map_err(|error| error.to_string())
+}
+
+/// The names of the npm packages the project in `workspace` lists.
+///
+/// # Errors
+///
+/// When its `sharp.toml` can't be read.
+pub fn npm_names(workspace: &Path) -> Result<Vec<String>, String> {
+    let npm = |one: PackageDependency| matches!(one.from, Origin::Npm(_)).then_some(one.name);
+
+    Ok(listed(workspace)?.dependencies.into_iter().filter_map(npm).collect())
 }
 
 /// What the project in `workspace` takes from npm, or none where it has no list of its packages.

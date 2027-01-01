@@ -28,6 +28,8 @@ pub enum Given {
     Value,
     /// A function of so many parameters, and whether it waits.
     Function(usize, bool),
+    /// A member of the view's that the component shows and writes.
+    Bound,
     /// Markup.
     Html,
 }
@@ -176,6 +178,7 @@ pub fn class_of(name: &str, given: &[(String, Given)]) -> String {
             Given::Flag => "b".to_owned(),
             Given::Value => "v".to_owned(),
             Given::Function(count, waits) => format!("{}{count}", if *waits { "a" } else { "f" }),
+            Given::Bound => "m".to_owned(),
             Given::Html => "h".to_owned(),
         };
         written.push_str(&format!("{name}:{kind};"));

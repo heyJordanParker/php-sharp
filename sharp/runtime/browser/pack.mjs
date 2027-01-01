@@ -127,7 +127,7 @@ const declare = async () => {
     allowArbitraryExtensions: true, allowJs: true, jsx: ts.JsxEmit.ReactJSX, lib: ['lib.esnext.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'],
     module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, noEmit: true, resolveJsonModule: true, allowImportingTsExtensions: true,
     skipLibCheck: true, strict: true, target: ts.ScriptTarget.ESNext, types: [], baseUrl: input.project,
-    paths: { '@/*': ['./app/*'], '*': ['./vendor/.npm/node_modules/*', './vendor/.npm/node_modules/@types/*'] },
+    paths: { '@/*': ['./app/*'] },
   }
   const made = (asked) => {
     const host = ts.createCompilerHost(options)
@@ -239,17 +239,16 @@ const declare = async () => {
     const wrongs = source ? program.getSemanticDiagnostics(source) : []
     own.forEach((tag, at) => {
       const { short } = tag.from
-      let props = () => undefined, openings
+      let props = () => undefined, names
       if (source) {
         const statement = source.statements.find((one) => one.declarationList?.declarations[0].name.text === `t${at}`)
         const element = statement.declarationList.declarations[0].initializer
         const opening = element.openingElement ?? element
-        openings = opening
         const attributes = opening.attributes
         const whole = checker.getContextualType(attributes)
         const members = whole ? (whole.isUnion() ? whole.types : [whole]) : []
         const any = !whole || members.some((one) => one.flags & ts.TypeFlags.Any)
-        const names = [...new Set(members.flatMap((one) => checker.getPropertiesOfType(one).map(({ name }) => name)))]
+        names = [...new Set(members.flatMap((one) => checker.getPropertiesOfType(one).map(({ name }) => name)))]
         props = (name) => {
           const property = attributes.properties.find((one) => one.name?.getText() === name)
           if (name !== 'children' && !any && !names.includes(name) && !members.some((one) => checker.getIndexTypeOfType(one, ts.IndexKind.String)) && !name.startsWith('data-')) {
@@ -286,7 +285,7 @@ const declare = async () => {
       const types = []
       const fresh = () => { types.push(letters(count)); return letters(count++) }
       const taken = [], lines = [], boxes = []
-      const cells = tag.given.length + 1
+      let cells = tag.given.length + 1
       tag.given.forEach(([name, kind, value], index) => {
         const cell = index + 1, local = identifier(name), type = props(name)
         if (kind === 'html') {
@@ -296,6 +295,15 @@ const declare = async () => {
           return
         }
         const found = type && kinds(type)
+        if (kind === 'bound') {
+          const own = `on${name[0].toUpperCase()}${name.slice(1)}Change`
+          const change = !names?.length || names.includes(own) ? own : ['onChange', 'onInput'].find((one) => names.includes(one)) ?? own
+          const one = scalar(found ?? { names: new Set() }) === 'bool' ? 'bool' : fresh()
+          taken.push(`${one} ${local}`, `Function<void(${one})> ${local}Set`)
+          lines.push(`        Packages.give(block, ${cell}, 0, "${name}", ${local});`,
+            `        Packages.hear(block, ${cells++}, 0, "${change}", () => { ${local}Set(Packages.changed<${one}>()); });`)
+          return
+        }
         if (kind === 'function' || kind === 'waits') {
           const made = functionOf(type, local, value, kind === 'waits', fresh)
           taken.push(`${made.type} ${local}`)
@@ -389,6 +397,7 @@ const declare = async () => {
   }
 
   return {
+    read: input.read,
     files: outputs,
     errors,
     components: Object.fromEntries(sound.map((tag) => [keyOf(tag), { module: tag.from.module, exported: tag.exported, by: tag.framework }])),

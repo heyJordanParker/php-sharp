@@ -4,7 +4,7 @@
 const NULL = 0, FALSE = 1, TRUE = 2, NUMBER = 3, TEXT = 4, LIST = 5, OBJECT = 6, HELD = 7, DAY = 8, MOMENT = 9, THROWN = 10
 // What `reach` does with a value, as JsValue.sharp numbers them.
 const GET = 0, CALL = 1, MAKE = 2, SET = 3, PACKAGE = 4, WHOLE = 5, AS_DAY = 6, KEEP = 7, GLOBAL = 8, SETTLE = 9,
-  SETTLED = 10, FUNCTION = 11, TELL = 12, ARGUMENT = 13, ANSWER = 14
+  SETTLED = 10, FUNCTION = 11, TELL = 12, ARGUMENT = 13, ANSWER = 14, CHANGED = 15
 
 export const packages = (app) => (page) => {
   const { nodes, text, view, hold, write } = page
@@ -144,6 +144,10 @@ export const packages = (app) => (page) => {
       }
       case TELL: try { return JSON.stringify(target) ?? typeof target } catch { return typeof target }
       case ARGUMENT: return call?.given[given[0]]
+      case CHANGED: {
+        const [value] = call.given, field = value?.target
+        return field && typeof value === 'object' ? field.type === 'checkbox' ? field.checked : field.value : value
+      }
       case ANSWER: call.gives = given[0]; call.void = false; return
       default: return given[0]
     }

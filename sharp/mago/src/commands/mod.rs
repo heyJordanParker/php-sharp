@@ -44,6 +44,7 @@ pub mod restore;
 pub mod run;
 #[cfg(feature = "native")]
 pub mod script;
+mod shadcn;
 pub mod sharp;
 pub mod show;
 pub mod stdin_input;

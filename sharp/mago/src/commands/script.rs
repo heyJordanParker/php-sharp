@@ -18,6 +18,8 @@ use mago_database::script::Scripts;
 use mago_packages::npm::FOLDER;
 use serde_json::Value;
 use serde_json::json;
+use sha2::Digest;
+use sha2::Sha256;
 
 use super::packages::npm_of;
 
@@ -73,6 +75,7 @@ pub fn declare(workspace: &Path, database: &mut Database<'_>, scripts: &Scripts)
                         Given::Value => json!([name, "value"]),
                         Given::Function(count, false) => json!([name, "function", count]),
                         Given::Function(count, true) => json!([name, "waits", count]),
+                        Given::Bound => json!([name, "bound"]),
                         Given::Html => json!([name, "html"]),
                     })
                     .collect();
@@ -90,8 +93,21 @@ pub fn declare(workspace: &Path, database: &mut Database<'_>, scripts: &Scripts)
     }
     let sources: Vec<Value> =
         scripts.sources().map(|(name, source)| json!([String::from_utf8_lossy(name), source])).collect();
-    let input = json!({ "sources": sources, "tags": tags, "called": called });
-    let found = ask(workspace, "declare", input)?;
+    let mut input = json!({ "sources": sources, "tags": tags, "called": called });
+    // The types are read again only where what they are read from changed.
+    let mut read = Sha256::new();
+    read.update(PACK.as_bytes());
+    read.update(input.to_string().as_bytes());
+    for path in scripts.sources().map(|(_, source)| source).chain(["sharp.lock"]) {
+        read.update(std::fs::read(workspace.join(path)).unwrap_or_default());
+    }
+    input["read"] = json!(read.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    let kept = workspace.join(FOLDER).join(WORK).join("declare.answer.json");
+    let kept = std::fs::read(kept).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+    let found = match kept.filter(|kept| kept["read"] == input["read"]) {
+        Some(kept) => kept,
+        None => ask(workspace, "declare", input)?,
+    };
     let errors: Vec<String> =
         found["errors"].as_array().into_iter().flatten().map(|error| told(database, error)).collect();
     if !errors.is_empty() {

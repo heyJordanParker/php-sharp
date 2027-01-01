@@ -36,6 +36,9 @@ public static class Packages
         return given.isNull ? null : given.to<T>();
     }
 
+    // What a component that shows a value changed it to: the value itself, or what the field of the event holds.
+    public static T changed<T>() => new JsValue(JsValue.reach(null, "", [], 15)).to<T>();
+
     // What the function that runs now gives JavaScript.
     public static void answer<T>([Encoded] T value)
     {

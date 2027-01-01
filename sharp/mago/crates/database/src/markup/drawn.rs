@@ -862,6 +862,11 @@ impl Emitter<'_> {
             if matches!(&*name, "@key" | "slot") {
                 continue;
             }
+            if let (Some(bound), Value::Expression(_)) = (name.strip_prefix("@bind"), &attribute.value) {
+                let name = bound.strip_prefix(':').unwrap_or("value").to_owned();
+                given.push((name, Given::Bound, Value_::Attribute(attribute)));
+                continue;
+            }
             if let Some(event) = name.strip_prefix('@') {
                 self.error(
                     attribute.name.0,
@@ -904,7 +909,7 @@ impl Emitter<'_> {
         self.branch(at, outer, cell, node, 0);
         let block = self.builders;
         self.scaffold(at, &format!("        {class}.draw(sharpB{block}"));
-        for (_, _, value) in given {
+        for (_, kind, value) in given {
             self.scaffold(at, ", ");
             match value {
                 Value_::Attribute(attribute) => match attribute.value {
@@ -913,7 +918,14 @@ impl Emitter<'_> {
                         let text = escape(&self.source[start..end]);
                         self.scaffold(start, &format!("\"{text}\""));
                     }
-                    Value::Expression((start, end)) => self.copy(start, end),
+                    Value::Expression((start, end)) => {
+                        self.copy(start, end);
+                        if kind == Given::Bound {
+                            self.scaffold(end, ", given => { ");
+                            self.copy(start, end);
+                            self.scaffold(end, " = given; }");
+                        }
+                    }
                 },
                 Value_::Markup(nodes) => {
                     self.builders += 1;

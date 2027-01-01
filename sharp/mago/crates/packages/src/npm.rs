@@ -8,12 +8,14 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
+use serde_json::Value;
 use sha2::Digest;
 use sha2::Sha256;
 
 use crate::install::extract;
 use crate::login::Logins;
 use crate::restore::RestoreError;
+use crate::source::SourceError;
 use crate::source::download;
 
 /// Where a project's npm packages are installed, from its own folder.
@@ -54,6 +56,30 @@ impl BunRelease {
         let url = format!("https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-{platform}.zip");
 
         Some(Self { url, sha256: sha256.to_owned() })
+    }
+}
+
+/// The `package.json` of the newest version of the package `name`, or none where npm has no such package.
+///
+/// # Errors
+///
+/// When npm can't be reached.
+pub fn latest(name: &str) -> Result<Option<Value>, RestoreError> {
+    let url = format!("https://registry.npmjs.org/{}/latest", name.replace('/', "%2F"));
+
+    Ok(read_json(&url)?.filter(|manifest| manifest["version"].is_string()))
+}
+
+/// The JSON at `url`, or none where the server has none there.
+///
+/// # Errors
+///
+/// When the server can't be reached.
+pub fn read_json(url: &str) -> Result<Option<Value>, RestoreError> {
+    match download(url, &Logins::none()) {
+        Ok(text) => Ok(serde_json::from_slice(&text).ok()),
+        Err(SourceError::Status { status: 404, .. }) => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
