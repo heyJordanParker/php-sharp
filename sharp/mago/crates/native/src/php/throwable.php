@@ -74,6 +74,20 @@ class Exception implements Throwable
         return __sharpTraceText($this->trace);
     }
 
+    public function __toString(): string
+    {
+        $text = '';
+        for ($exception = $this; $exception !== null; $exception = $exception->getPrevious()) {
+            $message = $exception->getMessage();
+            $current = get_class($exception) . ($message === '' ? '' : ': ' . $message) . ' in '
+                . $exception->getFile() . ':' . $exception->getLine() . "\nStack trace:\n"
+                . $exception->getTraceAsString();
+            $text = $text === '' ? $current : $current . "\n\nNext " . $text;
+        }
+
+        return $text;
+    }
+
     public function __sharpSite(string $file, int $line): void
     {
         $this->file = $file;
@@ -187,6 +201,20 @@ class Error implements Throwable
     public function getTraceAsString(): string
     {
         return __sharpTraceText($this->trace);
+    }
+
+    public function __toString(): string
+    {
+        $text = '';
+        for ($exception = $this; $exception !== null; $exception = $exception->getPrevious()) {
+            $message = $exception->getMessage();
+            $current = get_class($exception) . ($message === '' ? '' : ': ' . $message) . ' in '
+                . $exception->getFile() . ':' . $exception->getLine() . "\nStack trace:\n"
+                . $exception->getTraceAsString();
+            $text = $text === '' ? $current : $current . "\n\nNext " . $text;
+        }
+
+        return $text;
     }
 
     public function __sharpSite(string $file, int $line): void
