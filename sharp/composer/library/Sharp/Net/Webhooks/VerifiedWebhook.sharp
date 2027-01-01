@@ -1,0 +1,12 @@
+namespace Sharp.Net.Webhooks;
+
+import Sharp.Time.Instant;
+
+public struct VerifiedWebhook
+{
+    internal VerifiedWebhook(
+        public string id { get; },
+        public Instant timestamp { get; },
+        public Bytes payload { get; },
+    ) {}
+}

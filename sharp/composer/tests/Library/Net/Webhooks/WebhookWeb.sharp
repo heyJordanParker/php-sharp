@@ -1,0 +1,35 @@
+namespace Sharp.Tests.Net.Webhooks;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.Routes;
+import Sharp.Net.Webhooks.VerifiedWebhook;
+import Sharp.Net.Webhooks.WebhookError;
+import Sharp.Net.Webhooks.Webhooks;
+import Sharp.Net.Webhooks.WebhookSecret;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+// The front of an app that another app sends webhooks to.
+public class WebhookWeb
+{
+    public WebhookWeb(
+        private Clock clock,
+    ) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context).fallback((HttpContext c) => this.receive(c));
+    }
+
+    private HttpResponse receive(HttpContext context)
+    {
+        const secret = WebhookSecret.parse("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").unwrap();
+        const body = context.request.body ?? "".toBytes();
+
+        return match (Webhooks.verify(secret, context.request.headers, body, Duration.ofMinutes(5), this.clock)) {
+            Result.Ok(VerifiedWebhook webhook) => HttpResponse.text(`${webhook.id}: ${webhook.payload.toText()}`),
+            Result.Err(WebhookError error) => HttpResponse.text(error.message, 400),
+        };
+    }
+}

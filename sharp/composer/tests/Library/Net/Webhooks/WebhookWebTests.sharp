@@ -1,0 +1,66 @@
+namespace Sharp.Tests.Net.Webhooks;
+
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.Webhooks.WebhookHeaders;
+import Sharp.Net.Webhooks.Webhooks;
+import Sharp.Net.Webhooks.WebhookSecret;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeClock;
+import Sharp.Testing.Test;
+import Sharp.Testing.TestServer;
+import Sharp.Time.Clock;
+import Sharp.Time.Instant;
+
+module : Sharp.Tests.Net.Webhooks
+{
+    singleton Clock = new FakeClock(new Instant(1_800_000_000));
+}
+
+public final class WebhookWebTests
+{
+    private const string SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+    private const string PAYLOAD = "{\"type\":\"contact.created\",\"name\":\"Zoë\"}";
+
+    [Test]
+    public void anAppTakesTheWebhookAnotherAppSignedAtMostFiveMinutesAway()
+    {
+        const taken = `200 msg_1: ${WebhookWebTests.PAYLOAD}`;
+
+        Expect.that(WebhookWebTests.answerTo(1_800_000_000) == taken);
+        Expect.that(WebhookWebTests.answerTo(1_799_999_700) == taken);
+        Expect.that(WebhookWebTests.answerTo(1_800_000_300) == taken);
+        Expect.that(
+            WebhookWebTests.answerTo(1_799_999_699) == "400 the webhook was sent longer ago than the tolerance",
+        );
+        Expect.that(
+            WebhookWebTests.answerTo(1_800_000_301)
+            == "400 the webhook was sent further in the future than the tolerance",
+        );
+    }
+
+    [Test]
+    public void anAppRefusesAChangedWebhookAndOneOfAnotherSecret()
+    {
+        const mismatch = "400 no `v1` signature of the webhook matches its content";
+        const signed = WebhookWebTests.signed(WebhookWebTests.SECRET, 1_800_000_000);
+        const other = WebhookWebTests.signed("whsec_C2FVsBQIhrscChlQIMV+b5sSYspob7oD", 1_800_000_000);
+
+        Expect.that(WebhookWebTests.answer(signed, WebhookWebTests.PAYLOAD + " ") == mismatch);
+        Expect.that(WebhookWebTests.answer(other, WebhookWebTests.PAYLOAD) == mismatch);
+    }
+
+    private static WebhookHeaders signed(string secret, int seconds) =>
+        Webhooks.sign(WebhookSecret.parse(secret).unwrap(), "msg_1", new Instant(seconds), WebhookWebTests.PAYLOAD);
+
+    private static string answerTo(int seconds) =>
+        WebhookWebTests.answer(WebhookWebTests.signed(WebhookWebTests.SECRET, seconds), WebhookWebTests.PAYLOAD);
+
+    private static string answer(WebhookHeaders signed, string payload)
+    {
+        const request = new HttpRequest(HttpMethod.Post, "/webhooks", signed.toMap(), payload.toBytes());
+        const response = new TestServer<WebhookWeb>().send(request);
+
+        return `${response.status} ${response.body.toText()}`;
+    }
+}
