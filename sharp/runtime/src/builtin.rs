@@ -1017,7 +1017,7 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_repeat(text: Taken, times: i64) -> Text {
-        Text::new(string::str_repeat(&text, times).unwrap_or_default())
+        text.repeated(usize::try_from(times).unwrap_or_default())
     }
 
     #[unsafe(no_mangle)]
@@ -1304,6 +1304,9 @@ mod text {
         if search.first().is_none_or(|first| string::lacks(*first, &subject)) {
             return Text::clone(&subject);
         }
+        if let (&[from], &[to]) = (&**search, &**replace) {
+            return subject.with_each(from, to).knowing_all(&[&search, &replace, &subject]);
+        }
         let mut near = [0; NEAR];
         let mut count = 0;
         let mut places = string::places(&search, &subject);
@@ -1317,7 +1320,8 @@ mod text {
         if let Some(next) = places.next().filter(|_| count == NEAR) {
             let first = near.into_iter().chain([next]);
 
-            return replaced_at(&subject, first.chain(places), search.len(), &replace);
+            return replaced_at(&subject, first.chain(places), search.len(), &replace)
+                .knowing_all(&[&search, &replace, &subject]);
         }
         let length = subject.len() - count * search.len() + count * replace.len();
         let write = |start: *mut u8| {
@@ -1337,7 +1341,7 @@ mod text {
         };
 
         // SAFETY: the pieces between the places and what stands at each fill the text.
-        unsafe { Text::written(length, write) }
+        unsafe { Text::written(length, write) }.knowing_all(&[&search, &replace, &subject])
     }
 
     /// The text with the replacement for the `length` bytes at each of many places.

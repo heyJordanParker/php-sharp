@@ -612,6 +612,51 @@ impl Text {
         }
     }
 
+    /// The text as many times after itself.
+    ///
+    /// # Panics
+    ///
+    /// Panics where that is longer than memory can be.
+    #[must_use]
+    pub fn repeated(&self, times: usize) -> Self {
+        let length = self.len().saturating_mul(times);
+        let text = match **self {
+            _ if length == 0 => return Self::of(&[]),
+            // A processor waits to read a word that was written in parts, so a short one is made whole.
+            [byte] if length <= 16 => {
+                let word = u64::from(byte) * 0x0101_0101_0101_0101;
+                let last = |length: usize| word >> (8 * (8 - length));
+                // SAFETY: the bytes after the text's own are zeros.
+                unsafe {
+                    if length <= 8 {
+                        Self::of_word(last(length), length)
+                    } else {
+                        Self::of_words(length, [word, last(length - 8).to_le()])
+                    }
+                }
+            }
+            // SAFETY: this writes each of the bytes.
+            [byte] => unsafe { Self::written(length, |to| to.write_bytes(byte, length)) },
+            _ => Self::new(self.repeat(times)),
+        };
+
+        text.knowing(self.bytes().known())
+    }
+
+    /// The text with the one byte at each place of the other.
+    pub(crate) fn with_each(&self, from: u8, to: u8) -> Self {
+        let write = |start: *mut u8| {
+            // SAFETY: the text that is made has as many bytes.
+            let room = unsafe { std::slice::from_raw_parts_mut(start.cast::<MaybeUninit<u8>>(), self.len()) };
+            for (place, &byte) in room.iter_mut().zip(&**self) {
+                place.write(if byte == from { to } else { byte });
+            }
+        };
+
+        // SAFETY: this writes each of the bytes.
+        unsafe { Self::written(self.len(), write) }
+    }
+
     /// A text of `length` bytes, which `write` writes.
     ///
     /// # Safety
@@ -923,6 +968,13 @@ impl Text {
         self.bytes().keep(known & UTF8_ASCII);
 
         self
+    }
+
+    /// The text, which is made of whole ones of these, once it holds what is known of all of them.
+    pub(crate) fn knowing_all(self, parts: &[&Self]) -> Self {
+        let known = parts.iter().fold(UTF8_ASCII, |known, part| known & part.bytes().known());
+
+        self.knowing(known)
     }
 
     /// The text whose bytes these are.
