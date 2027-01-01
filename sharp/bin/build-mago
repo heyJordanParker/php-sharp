@@ -82,6 +82,9 @@ target="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/m
 # The native compiler's crates take a package of their own, and one build folder takes one package: a package installed
 # over another replaces units that crates built there can then no longer load (#1986).
 [[ $features != *native* ]] || target+=-native
+# The sharp that links the rules builds beside the one that compiles them. In one folder, each would build sharp again
+# after the other, on every run of `--rules`.
+[[ -z ${SHARP_RULES_OBJECT:-} ]] || target+=-rules
 # The native libraries build in the folder sharp/bin/native-program builds them in, all three beside each other.
 [[ $mode != native-libraries ]] || target="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/native-library"
 if [[ $mode == rules ]]; then
