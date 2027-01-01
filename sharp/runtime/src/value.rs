@@ -2778,7 +2778,7 @@ impl<T: Element> List<T> {
             && let Some((object, start)) = Self::room_beside(length)
         {
             // SAFETY: there is a place for each element, and none has a holder to count.
-            unsafe { start.as_ptr().copy_from_nonoverlapping(elements.as_ptr(), length) };
+            unsafe { copy_elements(elements, start) };
             let header = Header { holders: Cell::new(1), table: TableCell::new(Object::<Elements<T>>::BESIDE) };
             // SAFETY: the memory is the object's, and nothing else names it.
             unsafe { object.write(Object { header, body: Elements { start, length, capacity: 0 } }) };
@@ -2803,7 +2803,7 @@ impl<T: Element> List<T> {
         let start = unsafe { last.0.body::<Elements<T>>() }.start;
         if !std::mem::needs_drop::<T>() {
             // SAFETY: the list has an element at each place, and nothing else holds it, so `elements` are others.
-            unsafe { start.as_ptr().copy_from_nonoverlapping(elements.as_ptr(), elements.len()) };
+            unsafe { copy_elements(elements, start) };
 
             return Self(last.0.clone(), PhantomData);
         }
@@ -2976,6 +2976,38 @@ impl<T: Element> List<T> {
         elements.length -= 1;
 
         removed
+    }
+}
+
+/// Copies the elements to where `to` starts. Up to some hundred bytes go as two or four pieces of one size, from the
+/// start and from the end, which may share bytes, so no call has to find out how many there are.
+///
+/// # Safety
+///
+/// `to` is other memory with room for the elements, and none of them has a holder to count.
+#[inline]
+unsafe fn copy_elements<T>(elements: &[T], to: NonNull<T>) {
+    type Piece<const SIZE: usize> = [MaybeUninit<u8>; SIZE];
+
+    let (from, to, size) = (elements.as_ptr().cast::<u8>(), to.as_ptr().cast::<u8>(), size_of_val(elements));
+    /// Copies the pieces that start at these places.
+    macro_rules! pieces {
+        ($size:literal: $($at:expr),*) => {{
+            // SAFETY: each piece lies within the elements, and within the room for them.
+            let pieces = [$(unsafe { from.add($at).cast::<Piece<$size>>().read_unaligned() }),*];
+            for (at, piece) in [$($at),*].into_iter().zip(pieces) {
+                // SAFETY: as above.
+                unsafe { to.add(at).cast::<Piece<$size>>().write_unaligned(piece) };
+            }
+        }};
+    }
+    match size {
+        8..=16 => pieces!(8: 0, size - 8),
+        17..=32 => pieces!(16: 0, size - 16),
+        33..=64 => pieces!(32: 0, size - 32),
+        65..=128 => pieces!(32: 0, 32, size - 64, size - 32),
+        // SAFETY: the caller's contract above.
+        _ => unsafe { to.copy_from_nonoverlapping(from, size) },
     }
 }
 
@@ -5508,6 +5540,17 @@ mod tests {
     use super::digits;
     use super::sharp_text_join;
     use super::sharp_text_join_longer;
+
+    #[test]
+    fn copies_a_list_of_any_length() {
+        for count in 0..80 {
+            let words: Vec<i64> = (0..count).map(|word| word * 0x0101_0101_0101_0101).collect();
+            let bytes: Vec<bool> = words.iter().map(|word| word % 3 == 0).collect();
+
+            assert_eq!(*super::List::copy_of(&words), *words);
+            assert_eq!(*super::List::copy_of(&bytes), *bytes);
+        }
+    }
 
     #[test]
     fn a_number_of_few_digits_is_written_as_rust_writes_it() {
