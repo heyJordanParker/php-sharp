@@ -1127,6 +1127,33 @@ pub fn is_trait(name: &[u8]) -> bool {
     declares(name, Declares::Trait)
 }
 
+/// The names of the classes and enums, as their declarations write them.
+#[must_use]
+pub fn declared_classes() -> Vec<Vec<u8>> {
+    declared(Declares::Class)
+}
+
+#[must_use]
+pub fn declared_interfaces() -> Vec<Vec<u8>> {
+    declared(Declares::Interface)
+}
+
+#[must_use]
+pub fn declared_traits() -> Vec<Vec<u8>> {
+    declared(Declares::Trait)
+}
+
+fn declared(wanted: Declares) -> Vec<Vec<u8>> {
+    let names = known();
+    let held = names.classes.values().filter(|held| held.declares == wanted && !held.name.is_empty());
+    // A PHP# class is kept under its dotted name, and PHP writes it with `\\`.
+    let written = |name: &[u8]| name.iter().map(|&byte| if byte == b'.' { b'\\' } else { byte }).collect();
+    let mut declared: Vec<Vec<u8>> = held.map(|held| written(&held.name)).collect();
+    declared.sort_unstable();
+
+    declared
+}
+
 fn declares(name: &[u8], wanted: Declares) -> bool {
     let names = known();
 

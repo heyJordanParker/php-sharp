@@ -1641,6 +1641,10 @@ pub fn row(name: &[u8]) -> Option<u32> {
 
 /// Runs the function of a number [`row`] gave, for compiled code that names it, with no lookup by name.
 ///
+/// # Panics
+///
+/// Panics where a function of ext/intl is called, ICU is not linked, and no program is there to take the `Error`.
+///
 /// # Safety
 ///
 /// `arguments` points at `count` values, one holder of each, which this takes.

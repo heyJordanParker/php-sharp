@@ -4537,7 +4537,12 @@ fn answering(
     let mut body = std::mem::take(&mut start.body);
     body.extend(dispatch.map(|(dispatch, gives)| routed(held, dispatch, gives)));
     let failed = mir::Expression::Runtime("sharp_response_failed", Type::Bool, vec![mir::Expression::Local(thrown)]);
-    let catch = mir::Catch { types: Vec::new(), local: Some(thrown), body: vec![mir::Statement::Evaluate(failed)] };
+    let catch = mir::Catch {
+        types: Vec::new(),
+        plain: Vec::new(),
+        local: Some(thrown),
+        body: vec![mir::Statement::Evaluate(failed)],
+    };
     start.body = vec![
         mir::Statement::Set(held, context),
         mir::Statement::Try { body, catches: vec![catch], finally: Vec::new() },

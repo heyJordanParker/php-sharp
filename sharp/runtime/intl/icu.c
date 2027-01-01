@@ -14,6 +14,9 @@
 #include <unicode/utext.h>
 #include <unicode/utypes.h>
 
+/* intl/message.cc's, whose address alone the table takes. */
+void sharp_icu_format(void);
+
 #ifdef SHARP_ICU_DATA
 /* A program that links musl whole has ICU's data from the file Alpine's ICU reads at run time, and no start file that
  * defines what C++ registers its destructors with. */
@@ -82,6 +85,7 @@ static const struct {
 	void (*format_calendar)(void);
 	void (*set_format_calendar)(void);
 	void (*canonicalize)(void);
+	void (*format_message)(void);
 } table = {
 #define FUNCTION(name) ((void (*)(void))(name))
 	FUNCTION(u_strFromUTF8),
@@ -140,6 +144,7 @@ static const struct {
 	FUNCTION(udat_getCalendar),
 	FUNCTION(udat_setCalendar),
 	FUNCTION(uloc_canonicalize),
+	FUNCTION(sharp_icu_format),
 };
 
 const void *sharp_icu(void)

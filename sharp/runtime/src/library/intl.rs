@@ -8,17 +8,21 @@ use super::Refusal;
 use super::array_of;
 use super::at;
 use super::bytes;
+use super::float;
 use super::given;
 use super::int;
 use super::writers::Writer;
 use super::written;
 use crate::classes::locale::default_locale;
+use crate::compiled::key_value;
+use crate::date::default_zone;
 use crate::grapheme;
 use crate::grapheme::Counted;
 use crate::grapheme::Search;
 use crate::icu;
 use crate::icu::Form;
 use crate::icu::Icu;
+use crate::icu::Value;
 use crate::idn;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -103,7 +107,8 @@ pub(super) const INTL: &[(&str, Function)] = &[
             answered("grapheme_levenshtein", distance.map(Mixed::Int), Mixed::Bool(false))
         },
     ),
-    ("locale_lookup(array $languageTag, path $locale, bool $canonicalize=, ?path $defaultLocale=)", locale_lookup),
+    ("locale_lookup(array $languageTag, path $locale, bool $canonicalize=, ?string $defaultLocale=)", locale_lookup),
+    ("msgfmt_format_message(string $locale, string $pattern, array $values)", msgfmt_format_message),
     ("normalizer_normalize(string $string, int $form=)", |a| {
         let (icu, form) = asked(a, "normalizer_normalize")?;
         let text = bytes(at(a, 0));
@@ -332,6 +337,44 @@ fn domain(a: &mut [Mixed], function: &str, ascii: bool) -> Given {
     Ok(if converted.errors == 0 { written(converted.result) } else { Mixed::Bool(false) })
 }
 
+/// `msgfmt_format_message`, ICU's MessageFormat of the pattern over the values, each by its key.
+fn msgfmt_format_message(a: &[Mixed]) -> Given {
+    const FUNCTION: &str = "msgfmt_format_message";
+    let icu = here(FUNCTION)?;
+    icu::set_error(icu::ZERO_ERROR, None);
+    let mut locale = bytes(at(a, 0));
+    if locale.is_empty() {
+        locale = default_locale();
+    }
+    let pattern = bytes(at(a, 1));
+    let mut values = Vec::new();
+    for (key, value) in array_of(at(a, 2))?.entries() {
+        let name = bytes(&key_value(&key));
+        let value: &Mixed = &value;
+        if matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_)) {
+            failed(icu::ILLEGAL_ARGUMENT_ERROR, FUNCTION, "No strategy to convert the value");
+
+            return Ok(Mixed::Bool(false));
+        }
+        let (whole, number, text) = (int(value), float(value), bytes(value));
+        values.push(Value { name, whole, number, text });
+    }
+    let not_utf8 = |text: &[u8]| std::str::from_utf8(text).is_err();
+    if not_utf8(&pattern) || values.iter().any(|value| not_utf8(&value.name) || not_utf8(&value.text)) {
+        failed(icu::INVALID_CHAR_FOUND, FUNCTION, "Invalid UTF-8 data in argument key or value");
+
+        return Ok(Mixed::Bool(false));
+    }
+    match icu.format(&locale, &default_zone(), &pattern, &values) {
+        Ok(message) => Ok(written(message)),
+        Err(status) => {
+            failed(status, FUNCTION, "Formatting message failed");
+
+            Ok(Mixed::Bool(false))
+        }
+    }
+}
+
 /// The longest locale ext/intl takes, `INTL_MAX_LOCALE_LEN`.
 const LONGEST_LOCALE: usize = 156;
 
@@ -353,7 +396,7 @@ fn locale_lookup(a: &[Mixed]) -> Given {
         return illegal(&format!("Locale string too long, should be no longer than {LONGEST_LOCALE} characters"));
     }
     let tags = array_of(at(a, 0))?;
-    if tags.len() == 0 {
+    if tags.is_empty() {
         return Ok(written(fallback.unwrap_or_default()));
     }
     // Each tag as it is matched, lowercased with `_` for `-`, beside the tag as it was given.
@@ -423,7 +466,7 @@ fn canonicalized(icu: &Icu, locale: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let locale = CString::new(locale).ok()?;
-    let mut out = vec![0_u8; 512];
+    let mut out = vec![0u8; 512];
     loop {
         let mut status = icu::ZERO_ERROR;
         // SAFETY: ICU reads the NUL-terminated locale, and writes at most the capacity into `out`.

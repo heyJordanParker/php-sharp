@@ -454,6 +454,11 @@ memory_reset_peak_usage 0 0
 posix_isatty 0 0
 inet_pton 0 0
 inet_ntop 0 0
+get_declared_classes 0 0
+get_declared_interfaces 0 0
+get_declared_traits 0 0
+http_response_code 0 0
+fastcgi_finish_request 0 0
 filter_var 0 0
 filter_var_array 0 0
 filter_list 0 0
@@ -491,6 +496,8 @@ curl_version 0 0
 curl_escape 0 0
 curl_unescape 0 0
 openssl_x509_parse 0 0
+gzcompress 0 0
+gzuncompress 0 0
 current 0 0
 key 0 0
 array_first 0 0
@@ -631,3 +638,24 @@ preg_match_all 4 0
 preg_replace 16 0
 preg_replace_callback 16 0 caller
 preg_replace_callback_array 8 0 caller
+grapheme_strpos 0 0
+grapheme_stripos 0 0
+grapheme_strrpos 0 0
+grapheme_strripos 0 0
+grapheme_strstr 0 0
+grapheme_stristr 0 0
+grapheme_strlen 0 0
+grapheme_substr 0 0
+grapheme_str_split 0 0
+grapheme_levenshtein 0 0
+locale_lookup 0 0
+msgfmt_format_message 0 0
+normalizer_normalize 0 0
+normalizer_is_normalized 0 0
+intl_get_error_code 0 0
+intl_get_error_message 0 0
+intl_is_failure 0 0
+intl_error_name 0 0
+grapheme_extract 16 0
+idn_to_ascii 8 0
+idn_to_utf8 8 0

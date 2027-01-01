@@ -1,5 +1,6 @@
 //! The rows of the functions that ask about the program, its classes and the system it runs on.
 
+use std::cell::Cell;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -23,6 +24,7 @@ use crate::clock;
 use crate::compiled::key_value;
 use crate::constants;
 use crate::constants::Constant;
+use crate::ending;
 use crate::handlers;
 use crate::ini;
 use crate::mbstring;
@@ -165,7 +167,47 @@ pub(super) const PROGRAM: &[(&str, Function)] = &[
         Ok(or_false(address.map(written)))
     }),
     ("inet_ntop(string $ip)", |a| Ok(or_false(network::inet_ntop(&bytes(at(a, 0))).map(written)))),
+    ("get_declared_classes()", |_| Ok(listed(names::declared_classes()))),
+    ("get_declared_interfaces()", |_| Ok(listed(names::declared_interfaces()))),
+    ("get_declared_traits()", |_| Ok(listed(names::declared_traits()))),
+    ("http_response_code(int $response_code=)", |a| {
+        of_a_console("http_response_code")?;
+        let code = a.first().map_or(0, int);
+        let before = if code == 0 { RESPONSE_CODE.get() } else { RESPONSE_CODE.replace(code) };
+
+        Ok(match before {
+            0 => Mixed::Bool(code != 0),
+            before => Mixed::Int(before),
+        })
+    }),
+    ("fastcgi_finish_request()", |_| {
+        of_a_console("fastcgi_finish_request")?;
+
+        Ok(Mixed::Bool(false))
+    }),
 ];
+
+thread_local! {
+    /// The code `http_response_code` was given in a program that answers no request, or 0.
+    static RESPONSE_CODE: Cell<i64> = const { Cell::new(0) };
+}
+
+/// A server's program answers each request through its `HttpResponseWriter`, which these would pass by.
+fn of_a_console(function: &str) -> Result<(), Refusal> {
+    if ending::serving() {
+        let why = format!("{function}() is not answered in a server's program yet");
+
+        return Err((b"Error", why));
+    }
+
+    Ok(())
+}
+
+fn listed(names: Vec<Vec<u8>>) -> Mixed {
+    let names: Vec<Mixed> = names.into_iter().map(written).collect();
+
+    Mixed::Array(Array::list(names))
+}
 
 /// PHP's `microtime`: the seconds since 1970 as a float, or as their fraction and then their whole.
 fn microtime(as_float: bool) -> Mixed {

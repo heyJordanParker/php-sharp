@@ -70,7 +70,10 @@ pub(super) fn is_library(name: &[u8]) -> bool {
 pub(crate) fn row_number(name: &[u8], arguments: usize) -> Option<(i64, u32)> {
     // A compiled class does not list its methods, and `get_class()` alone asks which class it stands in.
     let unanswered = name == b"get_class_methods" || (name == b"get_class" && arguments == 0);
-    let (place, (written, _), _) = row(name).filter(|(.., reads_caller)| !reads_caller && !unanswered)?;
+    // A loader given as a lambda, as `spl_autoload_register` is, names no class by the one that calls.
+    let answered = |reads_caller: bool| !reads_caller || name == b"spl_autoload_register";
+    let found = row(name).filter(|(.., reads_caller)| answered(*reads_caller) && !unanswered);
+    let (place, (written, _), _) = found?;
     let written = if arguments > written.trailing_zeros() as usize { written } else { 0 };
 
     // A row's number is twice its place, and one more for what it wrote.

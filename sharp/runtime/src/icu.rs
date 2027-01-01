@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::ffi::CStr;
+use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_void;
 
@@ -10,6 +11,8 @@ pub type Status = i32;
 
 pub const ZERO_ERROR: Status = 0;
 pub const BUFFER_OVERFLOW_ERROR: Status = 15;
+pub const ILLEGAL_ARGUMENT_ERROR: Status = 1;
+pub const INVALID_CHAR_FOUND: Status = 10;
 
 /// ICU's functions, in the order intl/icu.c lists them.
 #[repr(C)]
@@ -47,6 +50,101 @@ pub struct Icu {
     pub(crate) close_idna: unsafe extern "C" fn(*mut c_void),
     pub(crate) dates: crate::icu_dates::Dates,
     pub(crate) canonicalize: unsafe extern "C" fn(*const c_char, *mut c_char, i32, *mut Status) -> i32,
+    format_message: Formatter,
+}
+
+/// intl/message.cc's `sharp_icu_format`: the locale, the time zone, the pattern, the arguments and the buffer.
+type Formatter = unsafe extern "C" fn(
+    *const c_char,
+    *const c_char,
+    *const u8,
+    i32,
+    *const Argument,
+    i32,
+    *mut u8,
+    i32,
+    *mut Status,
+) -> i32;
+
+/// One value of a message's pattern under its name, as each type the pattern can ask for.
+pub(crate) struct Value {
+    pub(crate) name: Vec<u8>,
+    pub(crate) whole: i64,
+    pub(crate) number: f64,
+    pub(crate) text: Vec<u8>,
+}
+
+/// A [`Value`] as intl/message.cc's `Argument` reads it.
+#[repr(C)]
+struct Argument {
+    name: *const u8,
+    name_length: i32,
+    whole: i64,
+    number: f64,
+    text: *const u8,
+    text_length: i32,
+}
+
+impl Icu {
+    /// ICU's MessageFormat of `pattern` in `locale`, whose dates are of `zone`.
+    ///
+    /// # Errors
+    ///
+    /// ICU's status of why it did not.
+    pub(crate) fn format(
+        &self,
+        locale: &[u8],
+        zone: &[u8],
+        pattern: &[u8],
+        values: &[Value],
+    ) -> Result<Vec<u8>, Status> {
+        let named = |text: &[u8]| CString::new(text).map_err(|_| ILLEGAL_ARGUMENT_ERROR);
+        let length = |held: usize| i32::try_from(held).map_err(|_| ILLEGAL_ARGUMENT_ERROR);
+        let (locale, zone) = (named(locale)?, named(zone)?);
+        let mut given = Vec::with_capacity(values.len());
+        for value in values {
+            given.push(Argument {
+                name: value.name.as_ptr(),
+                name_length: length(value.name.len())?,
+                whole: value.whole,
+                number: value.number,
+                text: value.text.as_ptr(),
+                text_length: length(value.text.len())?,
+            });
+        }
+        let (pattern_length, count) = (length(pattern.len())?, length(given.len())?);
+        let mut out = vec![0u8; pattern.len() + 128];
+        loop {
+            let mut status = ZERO_ERROR;
+            let capacity = length(out.len())?;
+            // SAFETY: the locale and the zone end in NUL, the pattern and each argument hold their lengths, and ICU
+            // writes at most the capacity into `out`.
+            let written = unsafe {
+                (self.format_message)(
+                    locale.as_ptr(),
+                    zone.as_ptr(),
+                    pattern.as_ptr(),
+                    pattern_length,
+                    given.as_ptr(),
+                    count,
+                    out.as_mut_ptr(),
+                    capacity,
+                    &raw mut status,
+                )
+            };
+            let written = usize::try_from(written).map_err(|_| status)?;
+            if status == BUFFER_OVERFLOW_ERROR {
+                out.resize(written + 1, 0);
+                continue;
+            }
+            if status > 0 {
+                return Err(status);
+            }
+            out.truncate(written);
+
+            return Ok(out);
+        }
+    }
 }
 
 /// `usearch_open`: the pattern, the text, the locale and the breaks a match stands between.

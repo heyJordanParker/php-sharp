@@ -142,13 +142,15 @@ fn icu() {
     println!("cargo::rerun-if-changed=src/engine/parts.c");
     cc::Build::new().file("src/engine/parts.c").compile("sharp_parts");
     println!("cargo::rerun-if-changed=intl/icu.c");
+    println!("cargo::rerun-if-changed=intl/message.cc");
     println!("cargo::rustc-check-cfg=cfg(sharp_icu)");
     cc::Build::new().file("src/engine/icu_none.c").compile("sharp_icu_none");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
         return;
     }
     let mut shim = cc::Build::new();
-    shim.file("intl/icu.c").cargo_metadata(false).warnings(false);
+    shim.files(["intl/icu.c", "intl/message.cc"]).cargo_metadata(false).warnings(false);
+    shim.flag("-fno-exceptions").flag("-fno-rtti");
     let Ok(out) = std::env::var("OUT_DIR") else {
         return;
     };
