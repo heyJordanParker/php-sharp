@@ -1,0 +1,31 @@
+namespace Sharp;
+
+extern global.array_values uses none;
+
+public class Matching
+{
+    public int negated() {
+        const record = global.array_values([1.5]);
+        if (record is not [int start, int end]) { // expect: redundant-condition
+            return 1;
+        }
+
+        return start + end;
+    }
+
+    public int listed(List<float> record) {
+        if (record is [int start, int end]) { // expect: impossible-condition, impossible-type-comparison
+            return start + end;
+        }
+
+        return 2;
+    }
+
+    public int result(string returned) {
+        if (returned is Result<Any?, Error> outcome) { // expect: impossible-condition, impossible-type-comparison
+            return 1;
+        }
+
+        return 2;
+    }
+}

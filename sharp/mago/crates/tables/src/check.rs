@@ -1127,7 +1127,13 @@ impl Checker<'_> {
 
                 taken.iter().all(|&held| self.fits(held, one))
             }
-            (Shape::Function, Shape::Function) => taken.len() <= asked.len(),
+            // A function that takes a type parameter takes no scalar, which is not one of it.
+            (Shape::Function, Shape::Function) => {
+                taken.len() <= asked.len()
+                    && taken.iter().zip(asked.iter()).skip(1).all(|(&taken, &asked)| {
+                        !(matches!(asked, BOOL | INT | FLOAT | TEXT) && self.types.shape(taken) == Shape::Parameter)
+                    })
+            }
             // A collection named alone takes one of any elements.
             (Shape::List, Shape::List) | (Shape::Map, Shape::Map) | (Shape::Set, Shape::Set) if asked.is_empty() => {
                 true
@@ -2816,6 +2822,11 @@ impl Checker<'_> {
             self.found("invalid-operand", at);
         }
         match self.constant(at) {
+            None if self.never_listed(at) == Some(true) => self.found("redundant-condition", at),
+            None if self.never_listed(at) == Some(false) => {
+                self.found("impossible-type-comparison", at);
+                self.found("impossible-condition", at);
+            }
             None if self.never == Some(at) => self.found("impossible-condition", at),
             Some(true) if looped => {}
             Some(always) => {
@@ -4659,7 +4670,15 @@ impl Checker<'_> {
 
     /// Whether no value of `of` is a `wanted` scalar: each value of `of` is another scalar or a collection.
     fn never_both(&self, of: TypeId, wanted: TypeId) -> bool {
-        if !matches!(wanted, BOOL | INT | FLOAT | TEXT) {
+        // No scalar and no collection is an object of a PHP# class, except those two the engine makes of a string.
+        let object = self.types.shape(wanted) == Shape::Class && {
+            let class = self.types.all[wanted as usize].key;
+
+            matches!(self.declarations.classes[class as usize].kind, NodeKind::Class | NodeKind::Enum)
+                && self.sharp(class)
+                && !self.is_named(wanted, &[b"Sharp\\Bytes", b"Sharp\\Class"])
+        };
+        if !object && !matches!(wanted, BOOL | INT | FLOAT | TEXT) {
             return false;
         }
         let never = |one: TypeId| match self.types.shape(one) {
@@ -4671,6 +4690,52 @@ impl Checker<'_> {
             Shape::Union => self.types.all[of as usize].arguments.iter().all(|&one| never(one)),
             _ => never(of),
         }
+    }
+
+    /// Whether the `is` at `at` tests a list no element of which the list pattern's types match, and whether it asks
+    /// for the opposite.
+    fn never_listed(&mut self, at: At) -> Option<bool> {
+        let parts = self.parts(at);
+        if self.kind(at) != NodeKind::Is || parts.len() != 2 {
+            return None;
+        }
+        let mut pattern = parts[1];
+        let mut negated = false;
+        while matches!(self.kind(pattern), NodeKind::Pattern | NodeKind::NotPattern) {
+            negated ^= self.kind(pattern) == NodeKind::NotPattern;
+            pattern = *self.parts(pattern).first()?;
+        }
+        if self.kind(pattern) != NodeKind::ListPattern {
+            return None;
+        }
+        let mut wanted = Vec::new();
+        for mut element in self.parts(pattern) {
+            while self.kind(element) == NodeKind::Pattern {
+                element = *self.parts(element).first()?;
+            }
+            if self.kind(element) == NodeKind::TypePattern
+                && let Some(hint) = self.child(element, NodeKind::Hint)
+                && self.case(hint).is_none()
+            {
+                wanted.push(self.hint(hint, self.class, self.member));
+            }
+        }
+        let of = self.type_at(parts[0]);
+        let lists = match self.types.shape(of) {
+            Shape::Union => self.types.all[of as usize].arguments.to_vec(),
+            _ => vec![of],
+        };
+        let never = !wanted.is_empty()
+            && lists.into_iter().all(|list| match self.types.shape(list) {
+                Shape::List => {
+                    let element = self.types.argument(list, 0);
+
+                    element == NEVER || wanted.iter().any(|&wanted| self.never_both(element, wanted))
+                }
+                _ => false,
+            });
+
+        never.then_some(negated)
     }
 
     fn told(&mut self, wanted: TypeId) -> bool {
