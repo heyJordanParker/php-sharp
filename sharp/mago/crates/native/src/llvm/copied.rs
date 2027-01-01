@@ -3,8 +3,8 @@
 //! `let next = board; next[at] = player;` in a loop makes a copy of `board` in every turn, and lets go of the one of the
 //! turn before. Where no other code holds that one, the elements go into it, and no memory is asked for or given back.
 //! The runtime looks whether it can, so nothing rests on it here. The write that follows makes a copy in any case,
-//! because `board` goes on to the next turn, and so does a write of `board` later in the turn. The parts a loop cuts a text into go the same way, and a text that is empty
-//! again before a loop adds to it keeps its room.
+//! because `board` goes on to the next turn, and so does a write of `board` later in the turn. The parts a loop cuts a
+//! text into go the same way, and a text or a list that is empty again before a loop adds to it keeps its room.
 
 use mago_hash::HashSet;
 
@@ -18,6 +18,7 @@ use super::fused::in_blocks;
 use crate::mir::Element;
 use crate::mir::Expression;
 use crate::mir::Local;
+use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
@@ -79,6 +80,7 @@ fn in_statements(statements: &mut [Statement], kinds: &[Type], written: Option<&
                 cut_again(body);
                 if written.is_none() {
                     empty_again(body);
+                    clear_again(body, kinds);
                 }
                 in_statements(body, kinds, written.or(own.as_ref()));
             }
@@ -143,6 +145,58 @@ fn cut_again(body: &mut [Statement]) {
         && !goes
     {
         *last = Expression::Local(*part);
+    }
+}
+
+/// Has each list that the body adds to and makes empty keep its room, unless it hands the list on.
+fn clear_again(body: &mut Vec<Statement>, kinds: &[Type]) {
+    let (mut grows, mut goes) = (HashSet::default(), HashSet::default());
+    let mut hands = |value: &Expression| {
+        if let Expression::Local(local) = without_site(value) {
+            goes.insert(*local);
+        }
+    };
+    each_in(body, &mut |node| match node {
+        Node::Statement(Statement::Append(place, value)) => {
+            hands(value);
+            if let Place::Local(list) = place {
+                grows.insert(*list);
+            }
+        }
+        Node::Statement(Statement::Set(_, value)) => hands(value),
+        Node::Expression(Expression::Assign(_, value)) => hands(value),
+        Node::Expression(
+            Expression::Put(_, _, Some(value), _)
+            | Expression::SetField(.., value)
+            | Expression::SetElement(_, _, value),
+        ) => hands(value),
+        Node::Expression(Expression::List(_, values) | Expression::New(_, _, values)) => {
+            values.iter().for_each(&mut hands)
+        }
+        Node::Expression(Expression::Initialize(_, _, values)) => values.iter().for_each(|(_, value)| hands(value)),
+        _ => {}
+    });
+    grows.retain(|list| !goes.contains(list));
+    in_blocks(body, &mut |statements| {
+        for statement in statements {
+            if let Statement::Evaluate(value) = statement
+                && let Expression::Assign(list, empty) = without_site(value)
+                && matches!(without_site(empty), Expression::List(_, values) if values.is_empty())
+                && grows.contains(list)
+                && let Some(symbol) = clears(kinds[list.0])
+            {
+                *value = Expression::Mutate(symbol, Box::new(Place::Local(*list)), Vec::new(), None);
+            }
+        }
+    });
+}
+
+fn clears(list: Type) -> Option<&'static str> {
+    match list {
+        Type::List(Element::Word) => Some("sharp_list_clear_words"),
+        Type::List(Element::Byte) => Some("sharp_list_clear_bytes"),
+        Type::List(Element::Counted) => Some("sharp_list_clear_references"),
+        _ => None,
     }
 }
 

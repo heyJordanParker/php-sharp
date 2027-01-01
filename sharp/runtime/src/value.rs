@@ -2541,6 +2541,15 @@ impl<T, const LISTED: bool> Elements<T, LISTED> {
         self.set_room(0, more);
     }
 
+    /// Lets go of every element, and keeps their room. A `__destruct` that one runs finds none of them left.
+    fn clear(&mut self) {
+        let held = std::ptr::slice_from_raw_parts_mut(self.start.as_ptr(), self.length);
+        self.length = 0;
+        self.move_back();
+        // SAFETY: the elements were the list's, which names none of them any more, and their room stays as it is.
+        unsafe { std::ptr::drop_in_place(held) };
+    }
+
     /// Forgets every element, so a drop frees their room with no step an element. The caller knows none has one to drop.
     pub(crate) fn forget(&mut self) {
         self.length = 0;
@@ -2921,6 +2930,18 @@ impl<T: Element> List<T> {
         T: Clone,
     {
         self.own().change(change)
+    }
+
+    /// Lets go of every element. A list with other holders becomes a new one, and they keep the elements.
+    pub fn clear(&mut self)
+    where
+        T: Clone,
+    {
+        if self.holders() > 1 {
+            *self = Self::new(Vec::new());
+        } else {
+            self.own().clear();
+        }
     }
 
     /// Puts `element` at `index`, before the one there. A list with other holders becomes a copy first.

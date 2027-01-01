@@ -2157,7 +2157,7 @@ macro_rules! list_changes {
     ($($element:ty: $clear:ident $remove_at:ident $insert:ident $extend:ident,)*) => { $(
         #[unsafe(no_mangle)]
         pub extern "C" fn $clear(list: &mut List<$element>) {
-            list.change(Vec::clear);
+            list.clear();
         }
 
         #[unsafe(no_mangle)]

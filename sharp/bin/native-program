@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10997,6 +10997,105 @@ diff - bothends.out <<'OUTPUT'
 met
 OUTPUT
 echo "a sort keeps every value and the order of equal ones"
+}
+
+# A list that a loop makes empty again keeps its room, and what holds the one before keeps its elements.
+emptied_lists() {
+cd "$project"
+"$sharp" new console emptiedlists-app
+cd emptiedlists-app
+cat > app/Box.sharp <<'SHARP'
+namespace App;
+
+internal class Box
+{
+    internal List<int> last { get; set; } = [];
+
+    internal Box() {}
+
+    internal int kept(List<int> values)
+    {
+        this.last = values;
+
+        return values.count();
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string shown(List<int> values) => `[${values.map((value) => `${value}`).join(",")}]`;
+
+    private static string runs(List<int> values, Box box, int most)
+    {
+        List<int> run = [];
+        List<string> names = [];
+        List<List<int>> all = [];
+        let told = "";
+        for (const value of values) {
+            if (run.count() == most) {
+                told += Commands.shown(run) + names.join("") + "-".repeat(most);
+                if (most == 2) {
+                    box.kept(run);
+                }
+                run = [];
+                names = [];
+            }
+            run.add(value);
+            names.add(`<${value}>`);
+            List<int> two = [];
+            two.add(value);
+            two.add(value + 1);
+            all.add(two);
+            two = [];
+            two.add(-1);
+            told += `${two.count()}`;
+        }
+
+        return `${told} ${Commands.shown(run)} ${Commands.shown(box.last)} ${all.map((two) => Commands.shown(two)).join("")}`;
+    }
+
+    public ExitCode main()
+    {
+        const box = new Box();
+        for (const most of [1, 2, 3, 6]) {
+            this.console.writeLine(Commands.runs([5, 6, 7, 8, 9, 10, 11], box, most));
+        }
+        for (const times of [0, 1, 7, 9, 255, 256, 300]) {
+            this.console.writeLine(`${"é".repeat(times).length()} ${"=".repeat(times).length()} ${"ab".repeat(times).length()}`);
+        }
+        this.console.writeLine("=".repeat(9) + "é".repeat(3) + "漢".repeat(7));
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/emptiedlists" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/emptiedlists" > emptiedlists.out
+diff - emptiedlists.out <<'OUTPUT'
+1[5]<5>-1[6]<6>-1[7]<7>-1[8]<8>-1[9]<9>-1[10]<10>-1 [11] [] [5,6][6,7][7,8][8,9][9,10][10,11][11,12]
+11[5,6]<5><6>--11[7,8]<7><8>--11[9,10]<9><10>--1 [11] [9,10] [5,6][6,7][7,8][8,9][9,10][10,11][11,12]
+111[5,6,7]<5><6><7>---111[8,9,10]<8><9><10>---1 [11] [9,10] [5,6][6,7][7,8][8,9][9,10][10,11][11,12]
+111111[5,6,7,8,9,10]<5><6><7><8><9><10>------1 [11] [9,10] [5,6][6,7][7,8][8,9][9,10][10,11][11,12]
+0 0 0
+1 1 2
+7 7 14
+9 9 18
+255 255 510
+256 256 512
+300 300 600
+=========ééé漢漢漢漢漢漢漢
+OUTPUT
+echo "The native program's lists made empty again ran as expected."
 }
 
 # A loop that counts adds to a list made with room for its turns with no test, and an object that may throw instead is no object.
