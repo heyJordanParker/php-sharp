@@ -7,9 +7,10 @@ set -euo pipefail
 # first rebases the branch and runs sharp/bin/check pre-land on that commit, on the test host, and the orchestrator
 # accepts the Proof. Nothing in this call waits for a run: the commit that master takes holds the tree that was checked,
 # and master's own run of sharp.yml checks each push after it. A red master is taken back with git revert before any
-# other work, and the next sharp/bin/submit names the run and its failed jobs. It refuses a branch that conflicts with
-# master's tip, or whose tree is not the one master's tip would hold with it, before it pushes, and leaves the branch
-# as the builder had it.
+# other work, and the next sharp/bin/submit names the run and its failed jobs. A branch master moved past since the
+# check lands as it is when master's newer commits and the branch changed no file in common, so a thread is checked
+# once, whatever others land meanwhile. It refuses a branch that conflicts with master's tip, or changes a file those
+# newer commits changed, before it pushes, and leaves the branch as the builder had it.
 if (($# != 2)); then
   echo "usage: sharp/bin/submit <thread id> <title>" >&2
   exit 2
@@ -39,9 +40,12 @@ if ! merged=$(git merge-tree --write-tree --name-only --no-messages origin/maste
   echo "$rebase" >&2
   exit 1
 fi
-# The commit master takes holds the tree its tip gets with the branch, and that must be the tree pre-land checked.
-if [[ $(head -n 1 <<< "$merged") != "$(git rev-parse 'HEAD^{tree}')" ]]; then
-  echo "$(git rev-parse --short HEAD) was checked without master's newer commits, so master would hold a tree that no check saw. Rebase it, and run sharp/bin/check pre-land on the new commit:" >&2
+# The check saw each of the branch's files as the branch holds it, which a file master also changed since then is not.
+forked=$(git merge-base origin/master HEAD)
+both=$(comm -12 <(git diff --name-only --no-renames "$forked" HEAD | LC_ALL=C sort) \
+  <(git diff --name-only --no-renames "$forked" origin/master | LC_ALL=C sort) | paste -sd ' ' -)
+if [[ -n $both ]]; then
+  echo "$(git rev-parse --short HEAD) was checked without what master's newer commits did to $both. Rebase it, and run sharp/bin/check pre-land on the new commit:" >&2
   echo "$rebase" >&2
   exit 1
 fi
@@ -69,19 +73,6 @@ while IFS=$'\t' read -r run workflow event sha url; do
   echo "With no thread the first line finds, file it with the second:"
   sharp/bin/board-lines urgent "$url" "master's $workflow run fails" "a newer $workflow run on master passes." <<< "$problem"
 done <<< "$failed"
-# Spec guard refuses a push that changes sharp/bin/spec beside anything else that runs, while the PHP# run beside it goes
-# on, so the submit runs that comparison with origin/master's sharp/bin/spec, as completes.yml runs it.
-if git cat-file -e origin/master:sharp/bin/spec 2> /dev/null; then
-  # From a file outside the checkout, since the script looks beside itself for sharp/bin/record.
-  guard=$(mktemp -d)
-  git show origin/master:sharp/bin/spec > "$guard/spec"
-  if ! php "$guard/spec" --base origin/master >&2; then
-    rm -rf "$guard"
-    echo "Spec guard would fail master's run, so nothing is pushed." >&2
-    exit 1
-  fi
-  rm -rf "$guard"
-fi
 # BUILD_LINUX's step that verifies the generated files, and SHARP_CHECKS' format and workspace-hack checks, fail master's
 # run minutes after its jobs started. sharp/bin/check pre-land runs those checks on the test host, and writes its note on
 # the commit each of them passed on, which the builder fetches into the thread's own ref.
@@ -94,30 +85,6 @@ done
 if [[ -n $missing ]]; then
   echo "$(git rev-parse --short "$checked") has no passed pre-land check for$missing. Run sharp/bin/check pre-land on that commit, on the test host, and" >&2
   echo "fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/$thread" >&2
-  exit 1
-fi
-# sharp.yml's CHANGES builds the images ghcr.io lacks and stops at 2 minutes, where the build takes about 17, so a commit
-# whose images are unpublished can't pass. base-images.yml publishes them from a branch of their own.
-absent=
-for tag in $(sharp/docker/publish --names); do
-  image=heyjordanparker/${tag%:*}
-  token=$(sharp/bin/network curl -fsS "https://ghcr.io/token?scope=repository:$image:pull" | jq -r .token)
-  code=$(sharp/bin/network curl -sS -o /dev/null -w '%{http_code}' --head -H "Authorization: Bearer $token" \
-    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json' \
-    "https://ghcr.io/v2/$image/manifests/${tag#*:}")
-  case $code in
-    200) ;;
-    404) absent+=" $tag" ;;
-    *)
-      echo "ghcr.io answered $code for image ghcr.io/$image:${tag#*:}." >&2
-      exit 1
-      ;;
-  esac
-done
-if [[ -n $absent ]]; then
-  commit=$(git rev-parse --short=12 HEAD)
-  echo "ghcr.io lacks$absent, which master's run needs. Publish them, and submit again once that run of Base images passed:" >&2
-  echo "git push origin HEAD:refs/heads/image/$commit && gh workflow run base-images.yml --ref image/$commit" >&2
   exit 1
 fi
 # A branch switched or a file changed while the submit ran would push something else than it checked, so it stops.
@@ -151,9 +118,46 @@ git switch --quiet --detach origin/master
 git merge --squash --quiet "$checked"
 git commit --quiet -F - <<< "$message"
 submitted=$(git rev-parse HEAD)
+# The checks below read the commit master takes, whose tree holds master's newer files too.
+# Spec guard refuses a push that changes sharp/bin/spec beside anything else that runs, while the PHP# run beside it goes
+# on, so the submit runs that comparison with origin/master's sharp/bin/spec, as completes.yml runs it.
+if git cat-file -e origin/master:sharp/bin/spec 2> /dev/null; then
+  # From a file outside the checkout, since the script looks beside itself for sharp/bin/record.
+  guard=$(mktemp -d)
+  git show origin/master:sharp/bin/spec > "$guard/spec"
+  if ! php "$guard/spec" --base origin/master >&2; then
+    rm -rf "$guard"
+    echo "Spec guard would fail master's run, so nothing is pushed." >&2
+    exit 1
+  fi
+  rm -rf "$guard"
+fi
+# sharp.yml's CHANGES builds the images ghcr.io lacks and stops at 2 minutes, where the build takes about 17, so a commit
+# whose images are unpublished can't pass. base-images.yml publishes them from a branch of their own.
+absent=
+for tag in $(sharp/docker/publish --names); do
+  image=heyjordanparker/${tag%:*}
+  token=$(sharp/bin/network curl -fsS "https://ghcr.io/token?scope=repository:$image:pull" | jq -r .token)
+  code=$(sharp/bin/network curl -sS -o /dev/null -w '%{http_code}' --head -H "Authorization: Bearer $token" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json' \
+    "https://ghcr.io/v2/$image/manifests/${tag#*:}")
+  case $code in
+    200) ;;
+    404) absent+=" $tag" ;;
+    *)
+      echo "ghcr.io answered $code for image ghcr.io/$image:${tag#*:}." >&2
+      exit 1
+      ;;
+  esac
+done
+if [[ -n $absent ]]; then
+  commit=$(git rev-parse --short=12 HEAD)
+  echo "ghcr.io lacks$absent, which master's run needs. Publish them, and submit again once that run of Base images passed:" >&2
+  echo "git push origin $commit:refs/heads/image/$commit && gh workflow run base-images.yml --ref image/$commit" >&2
+  exit 1
+fi
 if ! sharp/bin/network git push --quiet origin "$submitted:refs/heads/master"; then
-  echo "master moved or refused the push, so $(git rev-parse --short "$submitted") is not on it. Rebase the branch, and run sharp/bin/check pre-land on the new commit:" >&2
-  echo "$rebase" >&2
+  echo "master moved or refused the push, so $(git rev-parse --short "$submitted") is not on it. Run sharp/bin/submit again, which names the rebase if master changed a file of this branch." >&2
   exit 1
 fi
 git update-ref -d "refs/notes/$thread"

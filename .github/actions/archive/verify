@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# .github/actions/archive/verify <archive> <version>: what a user does with the archive a release publishes for this
+# machine. It unpacks into an empty folder, whose sharp prints the release's version, makes a new web project, restores
+# and tests it, runs it, and requests /, which must answer 200.
+if (($# != 2)); then
+  echo "usage: .github/actions/archive/verify <archive> <version>" >&2
+  exit 2
+fi
+archive=$1 version=$2
+
+work="$(mktemp -d)"
+tar -xzf "$archive" -C "$work"
+installed=("$work"/*/bin/sharp)
+sharp=${installed[0]}
+printed="$("$sharp" --version)"
+if [[ $printed != "sharp $version" ]]; then
+  echo "::error::The archive's sharp prints '$printed', not 'sharp $version'."
+  exit 1
+fi
+
+cd "$work"
+"$sharp" --no-version-check new web shop
+cd shop
+"$sharp" --no-version-check restore
+"$sharp" --no-version-check test
+
+# The server is a child of sharp run, so the whole group ends with it.
+set -m
+"$sharp" --no-version-check run --urls http://127.0.0.1:18391 > "$work/serve.log" 2>&1 &
+server=$!
+set +m
+trap 'kill -- "-$server" 2> /dev/null || true' EXIT
+for ((second = 1; ; second++)); do
+  if response="$(curl --silent --show-error --fail http://localhost:18391/ 2>&1)"; then
+    echo "The new web project answered / with 200."
+    break
+  fi
+  if ! kill -0 "$server" 2> /dev/null || ((second == 120)); then
+    cat "$work/serve.log"
+    echo "::error::The new web project served no page in 120 seconds, or stopped. Its log is above, and the last request printed: $response"
+    exit 1
+  fi
+  sleep 1
+done

@@ -2,7 +2,7 @@ name: PHP#
 on:
   # A builder's sharp/bin/submit moves master to one commit of its thread, after the builder ran sharp/bin/check pre-land
   # on that tree, as Google submits a checked change to its trunk. master's own run checks every push with every check,
-  # the Mac's among them, and sharp/bin/release releases only a commit whose run passed.
+  # the Mac's among them, and release.yml releases only a commit whose run passed.
   push:
     branches:
       - master
@@ -960,9 +960,13 @@ jobs:
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+        # The suite runs four test programs at once on this one server: one run of the library's tests holds up to 24
+        # connections and four held 80, beside the 24 the language tests' busy server takes in each mode, and the
+        # default of 100 refused a test with "too many clients already" on run 53081921829.
         env:
           POSTGRES_PASSWORD: sharp
           POSTGRES_DB: sharp
+          POSTGRES_INITDB_ARGS: --set max_connections=500
         ports:
           - 5432:5432
         options: >-
