@@ -207,7 +207,8 @@ fn global(name: &[u8]) -> Mixed {
     })
 }
 
-fn set_global(name: &[u8], value: Mixed) {
+/// Gives the global of the name the value, as its script's first statement would.
+pub fn set_global(name: &[u8], value: Mixed) {
     if let Some(held) = superglobal(name) {
         return held.set(value);
     }
