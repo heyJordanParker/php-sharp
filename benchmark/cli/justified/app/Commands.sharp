@@ -1,0 +1,59 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const words = ["the", "quick", "brown", "fox", "jumps", "over", "a", "lazy", "dog", "while", "seven", "sphinxes", "judge"];
+        List<string> text = [];
+        let x = 41;
+        for (let i = 0; i < 4000; i++) {
+            x = x * 48271 % 2147483647;
+            text.add(words[x % 13]);
+        }
+        let sum = 0;
+        let last = "";
+        for (let width = 30; width < 50; width++) {
+            List<string> line = [];
+            let length = 0;
+            let count = 0;
+            for (const word of text) {
+                if (length + line.count() + word.length() > width) {
+                    last = Commands.filled(line, width - length);
+                    sum += last.length();
+                    count++;
+                    line = [];
+                    length = 0;
+                }
+                line.add(word);
+                length += word.length();
+            }
+            sum += count;
+        }
+        this.console.writeLine(`${sum} ${last}`);
+
+        return ExitCode.success;
+    }
+
+    private static string filled(List<string> line, int spaces)
+    {
+        if (line.count() == 1) {
+            return line[0].padEnd(line[0].length() + spaces, " ");
+        }
+        const gaps = line.count() - 1;
+        let text = line[0];
+        for (let i = 1; i < line.count(); i++) {
+            text += " ".repeat(spaces / gaps + (i <= spaces % gaps ? 1 : 0));
+            text += line[i];
+        }
+
+        return text;
+    }
+}

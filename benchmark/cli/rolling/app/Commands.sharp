@@ -1,0 +1,50 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<float> values = [];
+        let x = 61;
+        for (let i = 0; i < 20000; i++) {
+            x = x * 48271 % 2147483647;
+            values.add((x % 10000) / 100.0);
+        }
+        let told = 0.0;
+        for (const width of [5, 20, 50]) {
+            let sum = 0.0;
+            let squares = 0.0;
+            List<float> means = [];
+            for (let i = 0; i < values.count(); i++) {
+                sum += values[i];
+                squares += values[i] * values[i];
+                if (i >= width) {
+                    sum -= values[i - width];
+                    squares -= values[i - width] * values[i - width];
+                }
+                if (i >= width - 1) {
+                    const mean = sum / width;
+                    means.add(mean);
+                    told += (squares / width - mean * mean) * 0.001;
+                }
+            }
+            let high = means[0];
+            let low = means[0];
+            for (const mean of means) {
+                high = mean > high ? mean : high;
+                low = mean < low ? mean : low;
+            }
+            told += high - low;
+        }
+        this.console.writeLine(`${(int) (told * 1000.0)}`);
+
+        return ExitCode.success;
+    }
+}

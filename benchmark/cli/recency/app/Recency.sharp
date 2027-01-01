@@ -1,0 +1,69 @@
+namespace App;
+
+internal class Recency
+{
+    private Map<int, Entry> entries = [:];
+    private Entry? first = null;
+    private Entry? last = null;
+
+    internal Recency(
+        private int room,
+    ) {}
+
+    private void take(Entry entry)
+    {
+        const newer = entry.newer;
+        const older = entry.older;
+        if (newer == null) {
+            this.first = older;
+        } else {
+            newer.older = older;
+        }
+        if (older == null) {
+            this.last = newer;
+        } else {
+            older.newer = newer;
+        }
+    }
+
+    private void put(Entry entry)
+    {
+        const first = this.first;
+        entry.newer = null;
+        entry.older = first;
+        if (first == null) {
+            this.last = entry;
+        } else {
+            first.newer = entry;
+        }
+        this.first = entry;
+    }
+
+    internal int? read(int key)
+    {
+        const entry = this.entries[key] ?? null;
+        if (entry == null) {
+            return null;
+        }
+        this.take(entry);
+        this.put(entry);
+
+        return entry.value;
+    }
+
+    internal void write(int key, int value)
+    {
+        const last = this.last;
+        if (this.entries.count() == this.room && last != null) {
+            this.take(last);
+            this.entries.remove(last.key);
+        }
+        const entry = new Entry(key, value);
+        this.entries[key] = entry;
+        this.put(entry);
+    }
+
+    internal int count() => this.entries.count();
+
+    internal int newest() => this.first?.key ?? -1;
+}

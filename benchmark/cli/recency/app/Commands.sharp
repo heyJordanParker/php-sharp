@@ -1,0 +1,31 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const held = new Recency(64);
+        let x = 19;
+        let found = 0;
+        for (let i = 0; i < 150000; i++) {
+            x = x * 48271 % 2147483647;
+            const key = x % 7 < 5 ? x / 7 % 50 : x / 7 % 500;
+            const value = held.read(key);
+            if (value == null) {
+                held.write(key, x % 1000);
+            } else {
+                found = (found + value) % 1000003;
+            }
+        }
+        this.console.writeLine(`${found} ${held.count()} ${held.newest()}`);
+
+        return ExitCode.success;
+    }
+}

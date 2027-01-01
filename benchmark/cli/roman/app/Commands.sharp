@@ -1,0 +1,70 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string written(int number)
+    {
+        const values = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+        const signs = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"];
+        let text = "";
+        let left = number;
+        for (let i = 0; i < values.count(); i++) {
+            while (left >= values[i]) {
+                text += signs[i];
+                left -= values[i];
+            }
+        }
+
+        return text;
+    }
+
+    private static int valueOf(string sign, List<string> letters) => match (letters.indexOf(sign) ?? 6) {
+        0 => 1,
+        1 => 5,
+        2 => 10,
+        3 => 50,
+        4 => 100,
+        5 => 500,
+        default => 1000,
+    };
+
+    private static int read(string text)
+    {
+        let sum = 0;
+        let before = 0;
+        const letters = ["I", "V", "X", "L", "C", "D", "M"];
+        for (const sign of text.characters()) {
+            const value = Commands.valueOf(sign, letters);
+            sum += value;
+            if (value > before && before > 0) {
+                sum -= 2 * before;
+            }
+            before = value;
+        }
+
+        return sum;
+    }
+
+    public ExitCode main()
+    {
+        let length = 0;
+        let wrong = 0;
+        for (let turn = 0; turn < 12; turn++) {
+            for (let number = 1; number < 4000; number++) {
+                const text = Commands.written(number);
+                length += text.length();
+                wrong += Commands.read(text) == number ? 0 : 1;
+            }
+        }
+        this.console.writeLine(`${length} ${wrong} ${Commands.written(3888)}`);
+
+        return ExitCode.success;
+    }
+}

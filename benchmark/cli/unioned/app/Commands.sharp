@@ -1,0 +1,49 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        let x = 97;
+        let sum = 0;
+        for (let turn = 0; turn < 60; turn++) {
+            Set<int> one = [];
+            Set<int> two = [];
+            for (let i = 0; i < 500; i++) {
+                x = x * 48271 % 2147483647;
+                one.add(x % 900);
+                two.add(x / 900 % 900);
+            }
+            Set<int> both = [];
+            for (const value of one) {
+                if (two.contains(value)) {
+                    both.add(value);
+                }
+            }
+            Set<int> either = [];
+            for (const value of one) {
+                either.add(value);
+            }
+            for (const value of two) {
+                either.add(value);
+            }
+            let only = 0;
+            for (const value of either) {
+                if (!both.contains(value)) {
+                    only += value;
+                }
+            }
+            sum = (sum * 31 + both.count() * 1000 + either.count() + only) % 1000003;
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

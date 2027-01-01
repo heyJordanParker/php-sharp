@@ -1,0 +1,61 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const size = 40;
+        let x = 23;
+        let told = 0.0;
+        for (let turn = 0; turn < 12; turn++) {
+            List<List<float>> rows = [];
+            for (let i = 0; i < size; i++) {
+                List<float> row = [];
+                for (let j = 0; j <= size; j++) {
+                    x = x * 48271 % 2147483647;
+                    row.add((x % 200) / 10.0 - 9.0);
+                }
+                rows.add(row);
+            }
+            for (let at = 0; at < size; at++) {
+                let best = at;
+                for (let i = at + 1; i < size; i++) {
+                    if (rows[i][at] * rows[i][at] > rows[best][at] * rows[best][at]) {
+                        best = i;
+                    }
+                }
+                const held = rows[at];
+                rows[at] = rows[best];
+                rows[best] = held;
+                for (let i = at + 1; i < size; i++) {
+                    const by = rows[i][at] / rows[at][at];
+                    for (let j = at; j <= size; j++) {
+                        rows[i][j] = rows[i][j] - by * rows[at][j];
+                    }
+                }
+            }
+            List<float> found = [];
+            for (let i = 0; i < size; i++) {
+                found.add(0.0);
+            }
+            for (let i = size - 1; i >= 0; i--) {
+                let sum = rows[i][size];
+                for (let j = i + 1; j < size; j++) {
+                    sum -= rows[i][j] * found[j];
+                }
+                found[i] = sum / rows[i][i];
+            }
+            told += found[0] + found[size - 1];
+        }
+        this.console.writeLine(`${(int) (told * 1000.0)}`);
+
+        return ExitCode.success;
+    }
+}

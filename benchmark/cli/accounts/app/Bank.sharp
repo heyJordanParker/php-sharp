@@ -1,0 +1,62 @@
+namespace App;
+
+import Sharp.ArgumentException;
+
+internal class Bank
+{
+    private Map<string, int> accounts = [:];
+
+    internal Bank() {}
+
+    internal void open(string name, int amount)
+    {
+        this.accounts[name] = amount;
+    }
+
+    private int held(string name)
+    {
+        const held = this.accounts[name] ?? null;
+        if (held == null) {
+            throw new ArgumentException(`no account ${name}`);
+        }
+
+        return held;
+    }
+
+    internal void move(string from, string to, int amount)
+    {
+        const held = this.held(from);
+        if (held < amount) {
+            throw new ArgumentException(`${from} holds ${held}, and ${amount} was asked for`);
+        }
+        const other = this.held(to);
+        if (from != to) {
+            this.accounts[from] = held - amount;
+            this.accounts[to] = other + amount;
+        }
+    }
+
+    internal int total()
+    {
+        let sum = 0;
+        for (const [name, amount] of this.accounts) {
+            sum += amount;
+        }
+
+        return sum;
+    }
+
+    internal string richest()
+    {
+        let most = -1;
+        let found = "";
+        for (const [name, amount] of this.accounts) {
+            if (amount > most) {
+                most = amount;
+                found = name;
+            }
+        }
+
+        return found;
+    }
+}

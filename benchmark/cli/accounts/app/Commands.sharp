@@ -1,0 +1,33 @@
+namespace App;
+
+import Sharp.ArgumentException;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const bank = new Bank();
+        for (let i = 0; i < 100; i++) {
+            bank.open(`acc-${i}`, i * 100);
+        }
+        let x = 7;
+        let refused = 0;
+        for (let i = 0; i < 60000; i++) {
+            x = x * 48271 % 2147483647;
+            try {
+                bank.move(`acc-${x % 103}`, `acc-${x / 103 % 100}`, x % 900);
+            } catch (ArgumentException failure) {
+                refused += failure.getMessage().length() % 7;
+            }
+        }
+        this.console.writeLine(`${refused} ${bank.total()} ${bank.richest()}`);
+
+        return ExitCode.success;
+    }
+}

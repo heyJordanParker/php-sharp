@@ -1,0 +1,12 @@
+namespace App;
+
+internal class Entry
+{
+    internal Entry? newer { get; set; } = null;
+    internal Entry? older { get; set; } = null;
+
+    internal Entry(
+        internal int key { get; },
+        internal int value { get; },
+    ) {}
+}

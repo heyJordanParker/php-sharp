@@ -1,0 +1,64 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const size = 24;
+        const signs = ".XO".characters();
+        const ways = [[0, 1], [1, 0], [1, 1], [1, -1]];
+        List<List<string>> board = [];
+        for (let row = 0; row < size; row++) {
+            List<string> cells = [];
+            for (let column = 0; column < size; column++) {
+                cells.add(signs[0]);
+            }
+            board.add(cells);
+        }
+        let x = 29;
+        let moves = 0;
+        let won = 0;
+        for (let turn = 0; turn < 20000; turn++) {
+            x = x * 48271 % 2147483647;
+            const row = x % size;
+            const column = x / size % size;
+            const sign = signs[turn % 2 + 1];
+            if (board[row][column] == signs[0]) {
+                board[row][column] = sign;
+                moves++;
+                let longest = 0;
+                for (const line of ways) {
+                    const down = line[0];
+                    const right = line[1];
+                    let length = 1;
+                    for (const way of [1, -1]) {
+                        let r = row + down * way;
+                        let c = column + right * way;
+                        while (r >= 0 && r < size && c >= 0 && c < size && board[r][c] == sign) {
+                            length++;
+                            r += down * way;
+                            c += right * way;
+                        }
+                    }
+                    longest = length > longest ? length : longest;
+                }
+                if (longest >= 5) {
+                    won++;
+                    board[row][column] = signs[0];
+                }
+            } else if (x % 3 == 0) {
+                board[row][column] = signs[0];
+            }
+        }
+        this.console.writeLine(`${moves} ${won} ${board[7].join("")}`);
+
+        return ExitCode.success;
+    }
+}
