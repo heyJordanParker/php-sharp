@@ -142,6 +142,7 @@ mod entity;
 mod facts;
 mod fresh;
 mod generics;
+mod http;
 mod inheritance;
 mod invokers;
 mod keys;

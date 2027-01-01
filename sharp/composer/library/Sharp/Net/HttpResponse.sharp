@@ -1,17 +1,58 @@
 namespace Sharp.Net;
 
 import Sharp.Encoding.Json;
+import Sharp.Internal.ParsesTypeArgument;
 import Sharp.Text.Component;
 
 public struct HttpResponse
 {
+    private HttpExchange? exchange { get; init; } = null;
+
     public HttpResponse(
         public int status { get; },
-        public Map<string, List<string>> headers { get; },
+        public Map<string, List<string>> headers {
+            get;
+            internal init;
+        },
         public Bytes body { get; },
+        internal Iterable<Bytes>? chunks { get; } = null,
     ) {}
 
+    // The answer of an exchange whose head has come, and whose body its stream reads.
+    internal static HttpResponse streamed(int status, Map<string, List<string>> headers, HttpExchange exchange) =>
+        new HttpResponse(status, headers, Bytes.held(""), exchange.chunks()) with { exchange: exchange };
+
     public bool successful => this.status >= 200 && this.status < 300;
+
+    public Bytes bytes()
+    {
+        const chunks = this.chunks;
+        if (chunks == null) {
+            return this.body;
+        }
+        List<string> parts = [];
+        for (const chunk of chunks) {
+            parts.add(chunk.data);
+        }
+
+        return Bytes.held(parts.join(""));
+    }
+
+    public string readText() => this.bytes().toText();
+
+    [ParsesTypeArgument]
+    public Result<T, ParseError> readJson<T>() => Json.parse<T>(this.readText());
+
+    public HttpStream stream()
+    {
+        const chunks = this.chunks;
+        if (chunks != null) {
+            return new HttpStream(chunks, this.exchange);
+        }
+        const List<Bytes> whole = this.body.length() == 0 ? [] : [this.body];
+
+        return new HttpStream(whole, null);
+    }
 
     public static HttpResponse json<T>(T value, int status = 200) =>
         new HttpResponse(status, ["content-type" : ["application/json"]], Json.encode(value).toBytes());

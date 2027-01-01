@@ -12,13 +12,9 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 bytes = "1"
 deunicode = "=1.6.2"
-http-body-util = "0.1"
-hyper = { version = "1", default-features = false, features = ["client", "http1", "http2"] }
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "native-tokio", "ring", "tls12"] }
 # A database host name is ASCII: idna_adapter 1.0.0 turns off internationalized domain names, which url reaches
 # through idna, and with them the ICU4X Unicode tables.
 idna_adapter = "=1.0.0"
-hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "http1", "http2", "tokio"] }
 libc = "0.2"
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust"] }
 regex = "1"
@@ -29,9 +25,9 @@ rustls-native-certs = "0.8"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
-tower-service = "0.3"
-url = "2"
 mago-objects = { path = "../../sharp/mago/crates/objects" }
+# The HTTP client, which a native program links from sharp-runtime.
+sharp-http = { path = "../../sharp/runtime/http" }
 
 # tokio-postgres 0.7.19 with one change: `Client::query_raw` asks for each result as text, as libpq does, so PostgreSQL
 # writes every value itself. The crate always asks for binary, which takes a decoder for each type.

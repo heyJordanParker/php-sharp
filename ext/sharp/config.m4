@@ -5,7 +5,7 @@ PHP_SUBST([RUSTUP])
 PHP_NEW_EXTENSION([sharp], [sharp.c sharp_table.c sharp_async.c sharp_pool.c], [no],, [-Werror=switch -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1])
 PHP_ADD_MAKEFILE_FRAGMENT
 
-dnl The HTTP client of src/http.rs trusts the certificates the platform's store holds, which macOS keeps behind Security.
+dnl The HTTP client, sharp/runtime/http, trusts the certificates the platform's store holds, which macOS keeps behind Security.
 AS_CASE([$host_alias], [*darwin*], [PHP_ADD_FRAMEWORK([Security]) PHP_ADD_FRAMEWORK([CoreFoundation])])
 
 dnl The Rust library links into libphp and each SAPI binary after ext/sharp's objects, as DTrace's objects do in

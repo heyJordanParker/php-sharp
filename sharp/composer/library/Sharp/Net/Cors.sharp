@@ -42,6 +42,6 @@ public static class Cors
         varies.add("Origin");
         marked[vary] = varies;
 
-        return new HttpResponse(response.status, marked, response.body);
+        return response with { headers: marked };
     }
 }

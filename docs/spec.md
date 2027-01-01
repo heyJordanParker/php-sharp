@@ -7385,9 +7385,9 @@ Import a standard library class from its domain under `Sharp`, as `import Sharp.
 - `Sharp.Time` holds `Clock`, `Instant`, `Duration`, `Date`, `DateTime`, `TimeZone`, `Weekday` and `Month`.
 - `Sharp.IO` holds `Files`, `Path`, `Console` and `ZipArchive`.
 - `Sharp.System` holds `Process`, `ProcessResult`, `ChildProcess`, `PosixSignal` and `Environment`.
-- `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage`, `MailAddress` and `SignedLinks`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
+- `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpStream`, `HttpMethod`, `MultipartPart`, `ProxyOptions`, `TlsOptions`, `CancellationToken`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage`, `MailAddress` and `SignedLinks`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
 - `Sharp.Net.Webhooks` holds `Webhooks`, `WebhookSecret`, `WebhookHeaders`, `VerifiedWebhook` and `WebhookError`.
-- `Http.send` takes an `HttpRequest`, whose last three arguments are optional. `connectTo`, an `IpAddress`, is where it connects in place of looking up the URL's host: TLS still checks the certificate against the URL's host, `Host` still names it, and the request opens a connection of its own. `connectTimeout` limits the connection alone, the name lookup, TCP and TLS, each redirect's from the start again, and counts a limit under 1 ms as 1 ms. A request on a kept connection connects to nothing, so the limit doesn't apply. `timeout` still limits the whole call. With `allowAutoRedirect`, `send` follows 300, 301, 302, 303, 307 and 308 with a `location`, which may be relative, up to 50 times, then returns the last answer. 300, 301 and 302 turn a POST into a GET, and 303 turns every method but HEAD into one, each with no body and no `Content-` header. 307 and 308 send the same method and body again. `Authorization` is dropped at the first redirect, and a redirect from https to http is returned, not followed. Without it, a 3xx is returned. `connectTo` with `allowAutoRedirect` throws `ArgumentException`, since it would follow a redirect to an address nobody checked.
+- `Http.send` takes an `HttpRequest`, whose last three arguments are optional, and whose builders section 29 names. `connectTo`, an `IpAddress`, is where it connects in place of looking up the URL's host: TLS still checks the certificate against the URL's host, `Host` still names it, and the request opens a connection of its own. `connectTimeout` limits the connection alone, the name lookup, TCP and TLS, each redirect's from the start again, and counts a limit under 1 ms as 1 ms. A request on a kept connection connects to nothing, so the limit doesn't apply. `timeout` still limits the whole call. With `allowAutoRedirect`, `send` follows 300, 301, 302, 303, 307 and 308 with a `location`, which may be relative, up to 50 times, then returns the last answer. 300, 301 and 302 turn a POST into a GET, and 303 turns every method but HEAD into one, each with no body and no `Content-` header. 307 and 308 send the same method and body again. `Authorization` is dropped at the first redirect, and a redirect from https to http is returned, not followed. Without it, a 3xx is returned. `connectTo` with `allowAutoRedirect` throws `ArgumentException`, since it would follow a redirect to an address nobody checked.
 - `Sharp.Collections` holds `SortedMap`, `SortedSet` and `PriorityQueue`.
 - `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page`, `Cache`, `Locks` and `LockTakenError`, the providers of `Locks`, `SystemLocks` and `RedisLocks`, the providers of `Cache`, `SystemCache` and `RedisCache`, the `RedisConnection` the Redis providers take, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
 - `Sharp.Logging` holds `Logger`, `LogLevel` and `SystemLogger`, which writes one JSON line to standard error for each record at or above the level `LOG_LEVEL` names, `Information` when it is not set.
@@ -11084,6 +11084,81 @@ sharp migrations add AddEmail
 
 A `withPosts` method that reads `await this.data.users.filter(user => user.email.endsWith(domain)).sortedByDescending(user => user.createdAt).include(user => user.posts).take(20).toList()` runs one statement: the users' filter, order and `LIMIT 20` run in a subquery, `posts` is joined to it on `posts.author_id = users.id`, and the rows fold into 20 users in order.
 
+### Requests to other servers
+
+Build a request with `HttpRequest.post(url)` and its `with` methods, and send it with `Http.send`.
+
+<!-- example guide-http-request -->
+```csharp
+import Sharp.Net.Http;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.MultipartPart;
+import Sharp.Time.Duration;
+
+public class Documents
+{
+    public Documents(private Http http) { }
+
+    public async int upload(Bytes pdf)
+    {
+        const response = await this.http.send(
+            HttpRequest.post("https://api.example.com/upload")
+                .withMultipart([MultipartPart.file("doc", "a.pdf", pdf, "application/pdf")])
+                .withTimeout(Duration.ofSeconds(10)),
+        );
+
+        return response.status;
+    }
+}
+```
+
+`HttpRequest.get`, `post`, `put`, `patch`, `delete` and `head` each take the URL and start a request, and `Http.post(url, body, contentType)` sends one with a body at once. Each `with` method returns a changed copy:
+
+- `withQuery(values)` adds the values to the URL's query, before its fragment. `withHeader(name, value)` takes the place of the header of that name, written in any case.
+- `withJson(value)`, `withForm(fields)`, `withBytes(body, contentType)`, `withMultipart(parts)` and `withStream(chunks, contentType)` each write the body and its `Content-Type`, in place of the body before it. A part is `MultipartPart.text(name, value)` or `MultipartPart.file(name, fileName, content, contentType)`. The boundary of the parts comes from what they hold, so none holds it, and the same parts make the same body.
+- `withTimeout(total, read)` limits the whole call, its redirects and its body included, and how long the server may send nothing once it has the request. `withConnectTimeout(limit)` limits each connection. A limit left out stays as it was.
+- `withRedirects(limit)` follows up to `limit` redirects, 50 unless it is given, as `allowAutoRedirect` does.
+- `withProxy(new ProxyOptions(url, user, password))` sends the request through the HTTP proxy at `url`, and an `https` one through a tunnel the proxy opens, which the proxy can't read. With `connectTo` it throws `ArgumentException`, since the proxy looks up the host itself.
+- `withTls(new TlsOptions(roots, certificate, privateKey))` trusts the certificates of `roots` beside the system's, and shows `certificate` to a server that asks, each written in PEM. A connection opened with one request's options serves only requests with the same ones.
+- `withCancellation(token)` ends the request when another call runs `token.cancel()`, and its `send` throws an `IOException`. A request whose token is cancelled already isn't sent.
+
+**A body is sent as it is made with `withStream`,** from an `Iterable<Bytes>` whose next chunk is asked for once the connection has room for it, so a large file is never whole in memory. A redirect that asks for such a body again, 307 or 308, is returned. An error in the code that makes the chunks breaks the request off, so no server takes part of a body for all of it.
+
+**`send` gives a response once its whole body is there,** and `bytes()`, `readText()` and `readJson<T>()` read it. With `withResponseStream()` it gives the response at its headers, and `stream()` gives the body as it arrives. The `HttpStream` it gives is an `Iterable<Bytes>` and `Disposable` (section 2), so a `using` local closes the connection when its block ends, also when the body isn't read to its end. The limits of `withTimeout` still hold while it is read, and one that passes throws an `IOException` in the loop that reads. `body` is empty in such a response, and `bytes()` reads its stream to the end.
+
+<!-- example http-streams -->
+```csharp
+import Sharp.Net.Http;
+import Sharp.Net.HttpRequest;
+import Sharp.Time.Duration;
+
+public class Exports
+{
+    public Exports(private Http http) { }
+
+    public async int size(string url)
+    {
+        const request = HttpRequest.get(url).withTimeout(read: Duration.ofSeconds(30)).withResponseStream();
+        const response = await this.http.send(request);
+        using body = response.stream();
+        int size = 0;
+        for (const chunk of body) {
+            size += chunk.length();          // the server may still be sending the rest
+        }
+
+        return size;
+    }
+
+    public async void unowned(string url)
+    {
+        const response = await this.http.send(HttpRequest.get(url).withResponseStream());
+        const body = response.stream();     // compile error: `response.stream()` makes a `Disposable`, and only its owner may hold it: a `using` local, a `return`, a field of a `Disposable` class, or a module binding.
+    }
+}
+```
+
+A test gives `FakeHttp` its responses in call order. It reads a streamed body to its end and keeps the request in `sent` with that `body`, and fails a cancelled request as `SystemHttp` does. `new HttpResponse(status, headers, body, chunks)` is a response that streams `chunks`, each as it was given.
+
 ### Network addresses and DNS
 
 Call `Dns.addresses(host)` to get a host's addresses.
@@ -12688,7 +12763,7 @@ public class ShopMailer : Mailer
 - **An `Async<T>` runs once.** It is a compile error to await it twice where the compiler sees both awaits, and a `InvalidOperationException` at run time where it doesn't, as when an `Async` is passed to a method that awaits it after the first await ran it.
 - **An `Async<T>` that nothing awaits, passes on or returns never runs,** so it is a compile error, as is a value of the type `Async<T>` where its `T` is needed: it stands for a missing `await`.
 - **`--fix` writes the missing `await` and the missing `async`,** up a call chain, so a method that gives an `Async<T>` to its caller gets its caller declared `async` in the same run.
-- **`Http.get` and `Http.send` are `async`,** keeping their names, parameters and results. `SystemHttp` sends through the engine's HTTP client, and `FakeHttp` answers at once.
+- **`Http.get`, `Http.post` and `Http.send` are `async`,** keeping their names, parameters and results. `SystemHttp` sends through the engine's HTTP client, and `FakeHttp` answers at once.
 - **`Clock.sleep` is `async`, and `Clock.timeout(limit, call)` gives `Result<T, TimedOut>`.** The call stops at its next `await` once `limit` passes, its `finally` blocks and `dispose()` run, an `await` in them runs to its end, and `timeout` returns `Err(TimedOut)` after that. A call that ends by the limit gives `Ok`. `SystemClock` waits on the engine's timer, and `FakeClock` waits for nothing: a `sleep` that passes the limit of a `timeout` moves the clock to the limit and stops the call there.
 - **An `await` is refused where a caller can't wait,** each with the text that says what to write instead: in a constructor ("`Order`'s constructor awaits `this.db.query`. A constructor can't wait: load the value in an `async static Order load(…)` and pass it to the constructor."), and in a property's `get` or `set` ("`Order.total` awaits in its `get`. A property can't wait: make it the async method `total()`.").
 

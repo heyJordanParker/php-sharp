@@ -1,0 +1,16 @@
+namespace Sharp.Net;
+
+import Sharp.Security.Secret;
+
+public struct TlsOptions
+{
+    public TlsOptions(
+        public string? roots { get; } = null,
+        public string? certificate { get; } = null,
+        public Secret<string>? privateKey { get; } = null,
+    ) {
+        if ((certificate == null) != (privateKey == null)) {
+            throw new ArgumentException("TlsOptions: `certificate` and `privateKey` are given together");
+        }
+    }
+}

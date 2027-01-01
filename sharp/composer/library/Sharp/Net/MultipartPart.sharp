@@ -1,0 +1,48 @@
+namespace Sharp.Net;
+
+public struct MultipartPart
+{
+    private MultipartPart(
+        public string name { get; },
+        public Bytes content { get; },
+        public string? fileName { get; },
+        public string? contentType { get; },
+    ) {
+        if (contentType is string type && (type.contains("\r") || type.contains("\n"))) {
+            throw new ArgumentException(`MultipartPart: the content type of "${name}" holds a line break`);
+        }
+    }
+
+    public static MultipartPart text(string name, string value) => new MultipartPart(name, value.toBytes(), null, null);
+
+    public static MultipartPart file(
+        string name,
+        string fileName,
+        Bytes content,
+        string contentType = "application/octet-stream",
+    ) => new MultipartPart(name, content, fileName, contentType);
+
+    // The body of the parts, and the boundary between them, which comes from what they hold, so none holds it and a
+    // test reads the same body each time.
+    internal static [string, string] encoded(List<MultipartPart> parts)
+    {
+        const sections = parts.map(part => part.section());
+        const digests = sections.map(section => global.hash("sha256", section)).join("");
+        const boundary = global.substr(global.hash("sha256", digests), 0, 40);
+        const opened = `--${boundary}\r\n`;
+
+        return [sections.map(section => opened + section + "\r\n").join("") + `--${boundary}--\r\n`, boundary];
+    }
+
+    private string section()
+    {
+        const file = this.fileName is string name ? `; filename="${MultipartPart.quoted(name)}"` : "";
+        const type = this.contentType is string given ? `\r\nContent-Type: ${given}` : "";
+
+        return `Content-Disposition: form-data; name="${MultipartPart.quoted(this.name)}"${file}${type}\r\n\r\n`
+        + this.content.data;
+    }
+
+    // A name as a browser writes it, so none ends its quotes or its line.
+    private static string quoted(string name) => name.replace("\r", "%0D").replace("\n", "%0A").replace("\"", "%22");
+}

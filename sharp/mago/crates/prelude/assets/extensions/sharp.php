@@ -1517,6 +1517,17 @@ function scopeValue(string $key): mixed {}
 function request(string $request): string {}
 
 /**
+ * Makes one step of an exchange with another server and gives its answer, while the calling thread waits, as a loop
+ * that reads a response's stream does. The HTTP client's source, in sharp/runtime/http, lists the steps.
+ */
+function http(string $step): string {}
+
+/**
+ * A value that makes the step `$step` once nothing holds it, as the end of the exchange its holder began.
+ */
+function httpClosing(string $step): mixed {}
+
+/**
  * Sets where the engine's I/O thread exports the log records `exportLog` hands it over OTLP: the endpoint, the headers
  * as `name: value` lines, and the service's name. `SystemLogger` calls it when OpenTelemetry's environment turns export
  * on, and a later call with the same values changes nothing.

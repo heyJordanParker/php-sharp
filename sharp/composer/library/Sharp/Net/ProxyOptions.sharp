@@ -1,0 +1,29 @@
+namespace Sharp.Net;
+
+import Sharp.Security.Secret;
+
+public struct ProxyOptions
+{
+    public ProxyOptions(
+        public string url { get; },
+        public string? user { get; } = null,
+        public Secret<string>? password { get; } = null,
+    ) {
+        if (Url.parse(url).ok()?.scheme != "http") {
+            throw new ArgumentException(
+                `ProxyOptions: "${url}" is not the URL of an HTTP proxy, such as "http://proxy.example.com:3128"`,
+            );
+        }
+    }
+
+    internal string? authorization {
+        get {
+            if (this.user is not string user) {
+                return null;
+            }
+            const password = this.password is Secret<string> secret ? secret.value : "";
+
+            return "Basic " + global.base64_encode(`${user}:${password}`);
+        }
+    }
+}

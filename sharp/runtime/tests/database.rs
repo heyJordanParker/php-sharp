@@ -20,7 +20,7 @@ use sharp_runtime::database::sharp_database_opened;
 use sharp_runtime::database::sharp_database_over;
 use sharp_runtime::database::sharp_database_query;
 use sharp_runtime::database::sharp_database_text;
-use sharp_runtime::database::waited;
+use sharp_runtime::pending::waited;
 use sharp_runtime::functions::sharp_serialize;
 use sharp_runtime::value::List;
 use sharp_runtime::value::Text;

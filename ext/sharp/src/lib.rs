@@ -1,7 +1,6 @@
 mod driver;
 mod files;
 mod generation;
-mod http;
 mod io;
 mod mail;
 mod mysql;

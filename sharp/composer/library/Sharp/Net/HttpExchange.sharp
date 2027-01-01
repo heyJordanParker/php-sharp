@@ -1,0 +1,66 @@
+namespace Sharp.Net;
+
+import Sharp.Internal;
+
+extern Internal.http uses none;
+extern Internal.httpClosing uses none;
+
+// A request in flight that code writes, reads or cancels a step at a time. The client's connection is let go of with
+// this object, so no way out of the code that holds it leaves one open.
+internal class HttpExchange
+{
+    internal string number { get; }
+
+    // Ends the exchange once nothing holds it.
+    private Any? closing;
+
+    internal HttpExchange(
+        private string url,
+        string call,
+        private CancellationToken? cancellation,
+    ) {
+        const number = HttpExchange.given(Internal.http("begin\n" + call), url);
+        this.number = number;
+        this.closing = Internal.httpClosing(`close\n${number}`);
+        cancellation?.begin(number);
+    }
+
+    internal Iterable<Bytes> chunks()
+    {
+        while (true) {
+            const chunk = HttpExchange.given(Internal.http(`read\n${this.number}`), this.url);
+            if (chunk == "") {
+                this.end();
+
+                return;
+            }
+            yield Bytes.held(chunk);
+        }
+    }
+
+    internal void close()
+    {
+        if (this.closing != null) {
+            this.closing = null;
+            this.end();
+        }
+    }
+
+    internal void end()
+    {
+        this.cancellation?.end(this.number);
+    }
+
+    // What the HTTP client's answer holds, or the failure it names.
+    internal static string given(string answer, string url)
+    {
+        const given = global.substr(answer, 1);
+        if (global.str_starts_with(answer, "+")) {
+            return given;
+        }
+
+        throw new IOException(
+            global.str_starts_with(given, "Http.send: ") ? given : `Http.send: ${url} failed: ${given}`,
+        );
+    }
+}

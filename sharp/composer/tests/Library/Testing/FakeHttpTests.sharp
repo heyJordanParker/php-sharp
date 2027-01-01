@@ -1,0 +1,107 @@
+namespace Sharp.Tests.Testing;
+
+import Sharp.Net.CancellationToken;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeHttp;
+import Sharp.Testing.Test;
+
+public final class FakeHttpTests
+{
+    private const string URL = "https://api.example.com/orders";
+
+    [Test]
+    public async void aFakeHttpGivesItsResponsesInCallOrderAndKeepsEachRequest()
+    {
+        const http = new FakeHttp([HttpResponse.text("first"), HttpResponse.statusCode(404), HttpResponse.json(7)]);
+
+        const first = await http.get(FakeHttpTests.URL);
+        const second = await http.post(FakeHttpTests.URL, "tea".toBytes(), "text/plain");
+        const third = await http.send(HttpRequest.delete(FakeHttpTests.URL).withHeader("X-Token", "abc"));
+
+        Expect.that([first.readText(), `${second.status}`] == ["first", "404"]);
+        Expect.that(third.readJson<int>().unwrap() == 7);
+        Expect.that(http.sent.map(request => request.method.value).join(" ") == "GET POST DELETE");
+        Expect.that(http.sent[1].body?.toText() == "tea" && http.sent[1].headers["content-type"] == "text/plain");
+        Expect.that(http.sent[2].headers["x-token"] == "abc");
+    }
+
+    [Test]
+    public async void aFakeHttpRefusesACallWithNoResponseLeft()
+    {
+        const http = new FakeHttp([]);
+        try {
+            await http.get(FakeHttpTests.URL);
+            Expect.that(false);
+        } catch (InvalidOperationException error) {
+            Expect.that(error.getMessage() == `FakeHttp.send: no response is left for GET ${FakeHttpTests.URL}`);
+        }
+        Expect.that(http.sent.isEmpty());
+    }
+
+    [Test]
+    public async void aFakeHttpReadsAStreamedBodyToItsEnd()
+    {
+        const http = new FakeHttp([HttpResponse.statusCode(201)]);
+
+        await http.send(HttpRequest.post(FakeHttpTests.URL).withStream(FakeHttpTests.rows(), "text/csv"));
+
+        const sent = http.sent[0];
+        Expect.that(sent.body?.toText() == "id\n7\n");
+        Expect.that(sent.headers["content-type"] == "text/csv");
+    }
+
+    [Test]
+    public async void aFakeHttpStreamsAnAnswerInTheChunksItWasGiven()
+    {
+        const chunks = ["data: a\n\n".toBytes(), "data: b\n\n".toBytes()];
+        const http =
+            new FakeHttp([
+                new HttpResponse(200, [:], "".toBytes(), chunks),
+                new HttpResponse(200, [:], "".toBytes(), chunks),
+                HttpResponse.text("whole"),
+                HttpResponse.statusCode(204),
+            ]);
+        const request = HttpRequest.get(FakeHttpTests.URL).withResponseStream();
+
+        Expect.that(FakeHttpTests.read(await http.send(request)) == ["data: a\n\n", "data: b\n\n"]);
+        Expect.that((await http.send(request)).bytes() == "data: a\n\ndata: b\n\n".toBytes());
+        // An answer with a whole body streams it as one chunk, and one with none as none.
+        Expect.that(FakeHttpTests.read(await http.send(request)) == ["whole"]);
+        Expect.that(FakeHttpTests.read(await http.send(request)).isEmpty());
+    }
+
+    [Test]
+    public async void aCancelledRequestFailsAsItDoesInProduction()
+    {
+        const token = new CancellationToken();
+        const http = new FakeHttp([HttpResponse.text("first"), HttpResponse.text("second")]);
+        const request = HttpRequest.get(FakeHttpTests.URL).withCancellation(token);
+
+        await http.send(request);
+        token.cancel();
+        Expect.that(token.isCancelled);
+        try {
+            await http.send(request);
+            Expect.that(false);
+        } catch (IOException error) {
+            const message = `Http.send: ${FakeHttpTests.URL} failed: the request was cancelled`;
+            Expect.that(error.getMessage() == message);
+        }
+        Expect.that(http.sent.count() == 1);
+    }
+
+    private static List<string> read(HttpResponse response)
+    {
+        using body = response.stream();
+
+        return body.map(chunk => chunk.toText()).toList();
+    }
+
+    private static Iterable<Bytes> rows()
+    {
+        yield "id\n".toBytes();
+        yield "7\n".toBytes();
+    }
+}

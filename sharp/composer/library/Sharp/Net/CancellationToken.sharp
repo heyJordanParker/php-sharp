@@ -1,0 +1,38 @@
+namespace Sharp.Net;
+
+import Sharp.Internal;
+
+public synchronized class CancellationToken
+{
+    public bool isCancelled {
+        get;
+        private set;
+    } = false;
+
+    private List<string> exchanges = [];
+
+    public void cancel()
+    {
+        this.isCancelled = true;
+        const running = this.exchanges;
+        this.exchanges = [];
+        for (const exchange of running) {
+            Internal.http(`close\n${exchange}`);
+        }
+    }
+
+    internal void begin(string exchange)
+    {
+        // Another thread may have cancelled it since `send` looked.
+        if (this.isCancelled) {
+            Internal.http(`close\n${exchange}`);
+        } else {
+            this.exchanges.add(exchange);
+        }
+    }
+
+    internal void end(string exchange)
+    {
+        this.exchanges.remove(exchange);
+    }
+}

@@ -1,5 +1,6 @@
 namespace Sharp.Testing;
 
+import Sharp.Net.CancellationToken;
 import Sharp.Net.Http;
 import Sharp.Net.HttpMethod;
 import Sharp.Net.HttpRequest;
@@ -23,14 +24,28 @@ public class FakeHttp : Http
 
     public override async HttpResponse send(HttpRequest request)
     {
+        if (request.cancellation is CancellationToken token && token.isCancelled) {
+            throw new IOException(`Http.send: ${request.url} failed: the request was cancelled`);
+        }
         const answered = this.sent.count();
         if (answered >= this.responses.count()) {
             throw new InvalidOperationException(
                 `FakeHttp.send: no response is left for ${request.method.value} ${request.url}`,
             );
         }
-        this.sent.add(request);
+        this.sent.add(FakeHttp.received(request));
 
         return this.responses[answered];
+    }
+
+    // The request as a server has it, with a streamed body read to its end, which runs the code that makes it.
+    private static HttpRequest received(HttpRequest request)
+    {
+        if (request.stream is not Iterable<Bytes> chunks) {
+            return request;
+        }
+        const body = Bytes.held(chunks.map(chunk => chunk.data).toList().join(""));
+
+        return request.withBytes(body, request.headers["content-type"] ?? "");
     }
 }

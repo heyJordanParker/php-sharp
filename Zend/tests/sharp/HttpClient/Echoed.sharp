@@ -1,0 +1,16 @@
+namespace App;
+
+// What the server says it was asked.
+internal struct Echoed
+{
+    internal Echoed(
+        private string method { get; },
+        internal string target { get; },
+        private Map<string, string> headers { get; },
+        internal string body { get; },
+    ) {}
+
+    internal string header(string name) => this.headers.get(name) ?? "-";
+
+    internal string line => `${this.method} ${this.target} ${this.header("content-type")} ${this.body}`;
+}

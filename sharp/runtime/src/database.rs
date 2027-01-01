@@ -1,8 +1,7 @@
 //! PostgreSQL on the thread that asks.
 //!
-//! A call starts on the thread's event loop, and the code that started it asks `sharp_database_over` between pauses.
-//! A console program has no loop of its own, so [`wait`] runs one while every paused call waits. A server's request
-//! waits on its worker's loop with [`waited`].
+//! A call starts on the thread's event loop, as `pending` runs it, and the code that started it asks
+//! `sharp_database_over` between pauses.
 
 #![expect(clippy::big_endian_bytes, reason = "the counts and places of an answer are big-endian")]
 
@@ -17,12 +16,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
-use std::time::Duration;
 
 use bytes::BytesMut;
-use tokio::runtime::Handle;
-use tokio::runtime::Runtime;
-use tokio::sync::Notify;
 use tokio_postgres::AsyncMessage;
 use tokio_postgres::Client;
 use tokio_postgres::NoTls;
@@ -37,6 +32,7 @@ use tokio_postgres::types::to_sql_checked;
 
 use crate::compiled::Words;
 use crate::mixed::Mixed;
+use crate::pending;
 use crate::value::Held;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -70,23 +66,14 @@ struct Calls {
     last: i64,
     connections: HashMap<i64, Arc<Connection>>,
     answers: HashMap<i64, Result<Answer, Failure>>,
-    running: usize,
-}
-
-/// The calls of one thread, which the tasks that run them write their answers to.
-#[derive(Default)]
-struct Here {
-    calls: Mutex<Calls>,
-    ended: Notify,
 }
 
 thread_local! {
-    static HERE: Arc<Here> = Arc::default();
-    /// The loop of a program whose thread has none, as a console program's.
-    static OWN: RefCell<Option<Runtime>> = const { RefCell::new(None) };
+    /// The calls of one thread, which the tasks that run them write their answers to.
+    static HERE: Arc<Mutex<Calls>> = Arc::default();
 }
 
-fn here() -> Arc<Here> {
+fn here() -> Arc<Mutex<Calls>> {
     HERE.with(Arc::clone)
 }
 
@@ -94,72 +81,21 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The loop the thread runs in, or else its own.
-fn event_loop() -> Handle {
-    Handle::try_current().unwrap_or_else(|_| {
-        OWN.with_borrow_mut(|own| {
-            own.get_or_insert_with(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
-                let Ok(runtime) = runtime else {
-                    crate::console::end("error: the database driver cannot start its event loop");
-                };
-
-                runtime
-            })
-            .handle()
-            .clone()
-        })
-    })
-}
-
 /// Starts `work`, and gives the number its answer is kept under.
 fn start(work: impl Future<Output = Result<Answer, Failure>> + Send + 'static) -> i64 {
     let here = here();
     let number = {
-        let mut calls = lock(&here.calls);
+        let mut calls = lock(&here);
         calls.last += 1;
-        calls.running += 1;
 
         calls.last
     };
-    event_loop().spawn(async move {
+    pending::start(async move {
         let answer = work.await;
-        let mut calls = lock(&here.calls);
-        calls.running -= 1;
-        calls.answers.insert(number, answer);
-        drop(calls);
-        here.ended.notify_waiters();
+        lock(&here).answers.insert(number, answer);
     });
 
     number
-}
-
-/// Waits until a call of this thread ends or `longest` passes.
-pub async fn waited(longest: Option<Duration>) {
-    let here = here();
-    // Made before the loop runs a call again, so no end goes unheard.
-    let ended = here.ended.notified();
-    let running = lock(&here.calls).running > 0;
-    match (running, longest) {
-        (true, Some(longest)) => drop(tokio::time::timeout(longest, ended).await),
-        (true, None) => ended.await,
-        (false, Some(longest)) => tokio::time::sleep(longest).await,
-        (false, None) => tokio::task::yield_now().await,
-    }
-}
-
-/// Runs the thread's own loop until a call ends or `longest` passes. Gives false, having waited for nothing, when no
-/// call runs.
-pub(crate) fn wait(longest: Option<Duration>) -> bool {
-    if lock(&here().calls).running == 0 {
-        return false;
-    }
-    OWN.with_borrow(|own| {
-        let Some(own) = own else { return false };
-        own.block_on(waited(longest));
-
-        true
-    })
 }
 
 impl From<tokio_postgres::Error> for Failure {
@@ -186,8 +122,8 @@ fn refused(message: &str) -> Failure {
     Failure { state: "HY000".to_owned(), code: 0, message: message.to_owned() }
 }
 
-fn connection(here: &Here, number: i64) -> Result<Arc<Connection>, Failure> {
-    lock(&here.calls).connections.get(&number).cloned().ok_or_else(|| refused("the connection is closed"))
+fn connection(here: &Mutex<Calls>, number: i64) -> Result<Arc<Connection>, Failure> {
+    lock(here).connections.get(&number).cloned().ok_or_else(|| refused("the connection is closed"))
 }
 
 fn text(value: &Text) -> String {
@@ -269,7 +205,7 @@ pub extern "C" fn sharp_database_open(
             }
         });
         client.batch_execute(SESSION).await?;
-        let mut calls = lock(&here.calls);
+        let mut calls = lock(&here);
         calls.last += 1;
         let number = calls.last;
         calls.connections.insert(number, Arc::new(Connection { client, kept: Mutex::default() }));
@@ -467,13 +403,13 @@ pub extern "C" fn sharp_database_batch(number: i64, sql: ManuallyDrop<Text>) -> 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_close(number: i64) {
-    lock(&here().calls).connections.remove(&number);
+    lock(&here()).connections.remove(&number);
 }
 
 /// Whether the call has ended.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_over(call: i64) -> bool {
-    lock(&here().calls).answers.contains_key(&call)
+    lock(&here()).answers.contains_key(&call)
 }
 
 /// The SQLSTATE, the driver's code and the message of an ended call that failed, which is then forgotten, and nothing of
@@ -481,7 +417,7 @@ pub extern "C" fn sharp_database_over(call: i64) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_failure(call: i64) -> List<Held> {
     let here = here();
-    let mut calls = lock(&here.calls);
+    let mut calls = lock(&here);
     if !matches!(calls.answers.get(&call), Some(Err(_))) {
         return List::new(Vec::new());
     }
@@ -500,7 +436,7 @@ fn list(values: impl IntoIterator<Item = Mixed>) -> List<Held> {
 }
 
 fn taken(call: i64) -> Option<Answer> {
-    lock(&here().calls).answers.remove(&call).and_then(Result::ok)
+    lock(&here()).answers.remove(&call).and_then(Result::ok)
 }
 
 fn rows_of(call: i64) -> Vec<Row> {

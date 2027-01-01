@@ -515,7 +515,7 @@ jobs:
       contents: write
     steps:
       # As BUILD_LINUX's checkout explains, for the engine alone. The engine's sharp crate, in ext/sharp, builds Mago's
-      # objects crate, which reads and writes the generations of a .sharp folder.
+      # objects crate, which reads and writes the generations of a .sharp folder, and the HTTP client of sharp/runtime.
       - name: git checkout
         id: checkout
         timeout-minutes: 1 # its longest: 20 s
@@ -536,6 +536,7 @@ jobs:
             /sharp/engine-deps/sqlite-autoconf-3540100.tar.gz
             /sharp/mago/Cargo.toml
             /sharp/mago/crates/objects/
+            /sharp/runtime/http/
             /buildconf
             /configure.ac
             /win32/build/config.w32.h.in

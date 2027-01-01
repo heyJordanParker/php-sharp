@@ -1,37 +1,184 @@
 namespace Sharp.Net;
 
+import Sharp.Encoding.Json;
 import Sharp.Time.Duration;
 
 public struct HttpRequest
 {
-    public HttpHeaders headers { get; }
+    public HttpHeaders headers {
+        get;
+        private init;
+    }
 
     public lazy RequestCookies cookies => HttpRequest.parsed(this.headers);
 
     internal lazy Url? address => Url.parse(this.url).ok();
 
+    public Duration? readTimeout {
+        get;
+        private init;
+    } = null;
+
+    public int maxAutomaticRedirections {
+        get;
+        private init;
+    } = 50;
+
+    public Iterable<Bytes>? stream {
+        get;
+        private init;
+    } = null;
+
+    public ProxyOptions? proxy {
+        get;
+        private init;
+    } = null;
+
+    public TlsOptions? tls {
+        get;
+        private init;
+    } = null;
+
+    public CancellationToken? cancellation {
+        get;
+        private init;
+    } = null;
+
+    public bool streamsResponse {
+        get;
+        private init;
+    } = false;
+
     public HttpRequest(
         public HttpMethod method { get; },
-        public string url { get; },
+        public string url {
+            get;
+            private init;
+        },
         Map<string, string> headers = [:],
-        public Bytes? body { get; } = null,
-        public Duration? timeout { get; } = null,
+        public Bytes? body {
+            get;
+            private init;
+        } = null,
+        public Duration? timeout {
+            get;
+            private init;
+        } = null,
         public Map<int|string, Any?> form { get; } = [:],
         public List<FormFile> files { get; } = [],
         public string remoteAddress { get; } = "",
         public string host { get; } = "",
         public IpAddress? connectTo { get; } = null,
-        public Duration? connectTimeout { get; } = null,
-        public bool allowAutoRedirect { get; } = false,
+        public Duration? connectTimeout {
+            get;
+            private init;
+        } = null,
+        public bool allowAutoRedirect {
+            get;
+            private init;
+        } = false,
     ) {
         if (connectTo != null && allowAutoRedirect) {
-            throw new ArgumentException(
-                "HttpRequest: `connectTo` with `allowAutoRedirect` would follow a redirect to an address nobody checked. "
-                + "Read the answer's `location`, check its address, and send a new request.",
-            );
+            throw HttpRequest.uncheckedRedirect();
         }
         this.headers = new HttpHeaders(headers);
     }
+
+    public static HttpRequest get(string url) => new HttpRequest(HttpMethod.Get, url);
+
+    public static HttpRequest post(string url) => new HttpRequest(HttpMethod.Post, url);
+
+    public static HttpRequest put(string url) => new HttpRequest(HttpMethod.Put, url);
+
+    public static HttpRequest patch(string url) => new HttpRequest(HttpMethod.Patch, url);
+
+    public static HttpRequest delete(string url) => new HttpRequest(HttpMethod.Delete, url);
+
+    public static HttpRequest head(string url) => new HttpRequest(HttpMethod.Head, url);
+
+    public HttpRequest withQuery(Map<string, Any?> values)
+    {
+        const added = Url.buildQuery(values);
+        if (added == "") {
+            return this;
+        }
+        const end = this.url.indexOf("#") ?? this.url.length();
+        const address = this.url.substring(0, end);
+        const joint = !address.contains("?") ? "?" : address.endsWith("?") || address.endsWith("&") ? "" : "&";
+
+        return this with { url: address + joint + added + this.url.substring(end) };
+    }
+
+    public HttpRequest withHeader(string name, string value)
+    {
+        Map<string, string> headers = [:];
+        for (const [held, kept] of this.headers) {
+            headers[held] = kept;
+        }
+        headers[global.strtolower(name)] = value;
+
+        return this with { headers: new HttpHeaders(headers) };
+    }
+
+    public HttpRequest withBytes(Bytes body, string contentType = "application/octet-stream") =>
+        this.withHeader("content-type", contentType) with { body: body, stream: null };
+
+    public HttpRequest withJson<T>(T value) =>
+        this.withBytes(Json.encode(value, escapeHtml: false).toBytes(), "application/json");
+
+    public HttpRequest withForm(Map<string, Any?> fields) =>
+        this.withBytes(Url.buildQuery(fields).toBytes(), "application/x-www-form-urlencoded");
+
+    public HttpRequest withMultipart(List<MultipartPart> parts)
+    {
+        const [body, boundary] = MultipartPart.encoded(parts);
+
+        return this.withBytes(Bytes.held(body), `multipart/form-data; boundary=${boundary}`);
+    }
+
+    public HttpRequest withStream(Iterable<Bytes> body, string contentType = "application/octet-stream") =>
+        this.withHeader("content-type", contentType) with { body: null, stream: body };
+
+    public HttpRequest withConnectTimeout(Duration limit) => this with { connectTimeout: limit };
+
+    public HttpRequest withTimeout(Duration? total = null, Duration? read = null) =>
+        this with { timeout: total ?? this.timeout, readTimeout: read ?? this.readTimeout };
+
+    public HttpRequest withRedirects(int limit = 50)
+    {
+        if (limit < 0) {
+            throw new ArgumentException(`HttpRequest.withRedirects: the limit is ${limit}, and it must be 0 or more`);
+        }
+        if (this.connectTo != null && limit > 0) {
+            throw HttpRequest.uncheckedRedirect();
+        }
+
+        return this with { allowAutoRedirect: limit > 0, maxAutomaticRedirections: limit };
+    }
+
+    public HttpRequest withProxy(ProxyOptions proxy)
+    {
+        if (this.connectTo != null) {
+            throw new ArgumentException(
+                "HttpRequest: `connectTo` with a proxy would reach an address nobody checked, since the proxy looks up "
+                + "the host itself.",
+            );
+        }
+
+        return this with { proxy: proxy };
+    }
+
+    public HttpRequest withTls(TlsOptions tls) => this with { tls: tls };
+
+    public HttpRequest withCancellation(CancellationToken token) => this with { cancellation: token };
+
+    public HttpRequest withResponseStream() => this with { streamsResponse: true };
+
+    private static ArgumentException uncheckedRedirect() =>
+        new ArgumentException(
+            "HttpRequest: `connectTo` with `allowAutoRedirect` would follow a redirect to an address nobody checked. "
+            + "Read the answer's `location`, check its address, and send a new request.",
+        );
 
     private static RequestCookies parsed(HttpHeaders headers)
     {

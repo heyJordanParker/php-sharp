@@ -62,7 +62,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept http_calls)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -17449,6 +17449,79 @@ if [[ $output != *"<h1>shop</h1>"* || $after != *"<h1>shop two</h1>"* ]]; then
   exit 1
 fi
 echo "sharp watch served the page again after a save."
+}
+
+http_calls() {
+# An app's calls to another server, which the engine runs as the program of a test in Zend/tests/sharp: each kind of body,
+# a body and an answer that stream, redirects, a proxy, TLS, each limit and a cancelled call.
+local calls="$root/Zend/tests/sharp/HttpClient"
+cd "$project"
+"$sharp" new console http-app
+cd http-app
+cp "$calls/Echoed.sharp" app/Echoed.sharp
+cp "$calls/Calls.sharp" app/Commands.sharp
+"$sharp" debug native "$project/calling" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+
+# A web program's requests wait for another server on their worker's loop, and share the connections that are kept.
+cd "$project"
+"$sharp" new web http-web-app
+cd http-web-app
+rm -r app/Home tests
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.Http;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpRequest;
+import Sharp.System.Environment;
+
+public class Web
+{
+    public Web(private Http http, private Environment environment) {}
+
+    public async void main(HttpContext context)
+    {
+        const url = `http://127.0.0.1:${this.environment.variable("PLAIN_PORT") ?? ""}/echo`;
+        const chunks = ["for ".toBytes(), context.request.url.toBytes()];
+        const answer = await this.http.send(HttpRequest.post(url).withStream(chunks).withResponseStream());
+        using body = answer.stream();
+        for (const chunk of body) {
+            context.response.write(chunk.toText());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/relaying" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+
+mkfifo ports address
+"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" "$calls/server.inc" "$root/sapi/http/tests/fixtures" > ports &
+local server=$! PLAIN_PORT SECURE_PORT SILENT_PORT ROOTS
+read -r -t 30 PLAIN_PORT SECURE_PORT SILENT_PORT < ports
+ROOTS="$(<"$root/sapi/http/tests/fixtures/site.pem")"
+export PLAIN_PORT SECURE_PORT SILENT_PORT ROOTS
+"$project/relaying" --listen 127.0.0.1:0 > address &
+local relay=$! address request status=0
+read -r -t 30 _ _ _ address < address
+timeout 60 "$project/calling" > calling.out 2>&1 || status=$?
+local curls=()
+for ((request = 0; request < 64; request++)); do
+  "$root/sharp/bin/network" curl --silent --show-error --max-time 20 "${address%/}/$request" > "relayed-$request" &
+  curls+=("$!")
+done
+for request in "${curls[@]}"; do
+  wait "$request" || status=$?
+done
+# Both end before anything is checked, so a failure leaves neither running.
+kill "$relay" "$server"
+wait "$relay" "$server" || true
+diff calling.out "$calls/expected.txt"
+for ((request = 0; request < 64; request++)); do
+  if ((status != 0)) || [[ $(<"relayed-$request") != *"\"body\":\"for "*"/$request\"}" ]]; then
+    echo "The native web program relayed, with status $status: $(<"relayed-$request")" >&2
+    exit 1
+  fi
+done
+echo "The native programs called another server as the engine does, and relayed 64 of its answers at once."
 }
 
 # An example that yields calls the interpreter's generator, so the spec links the interpreter with the runtime, which

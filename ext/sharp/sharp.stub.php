@@ -312,6 +312,10 @@ function scopeValue(string $key): mixed {}
 
 function request(string $request): string {}
 
+function http(string $step): string {}
+
+function httpClosing(string $step): mixed {}
+
 function configureLogExport(string $endpoint, string $headers, string $serviceName): void {}
 
 function exportLog(string $record): void {}

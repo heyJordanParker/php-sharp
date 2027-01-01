@@ -12,6 +12,11 @@ ZEND_FUNCTION(Sharp_Internal_expire);
 ZEND_FUNCTION(Sharp_Internal_scoped);
 ZEND_FUNCTION(Sharp_Internal_scopeValue);
 ZEND_FUNCTION(Sharp_Internal_request);
+ZEND_FUNCTION(Sharp_Internal_http);
+ZEND_FUNCTION(Sharp_Internal_httpClosing);
+
+/* Names the values `httpClosing` gives to the engine, once as it starts. */
+void sharp_async_startup(int module_number);
 
 /* Runs the generator `async`, a handler's call, until it returns, and gives what it returns in `return_value`. An
  * exception it throws stays the exception of the engine. */

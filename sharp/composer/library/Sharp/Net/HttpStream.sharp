@@ -1,0 +1,19 @@
+namespace Sharp.Net;
+
+public class HttpStream : Iterable<Bytes>, Disposable
+{
+    internal HttpStream(
+        private Iterable<Bytes> chunks,
+        private HttpExchange? exchange,
+    ) {}
+
+    public Iterable<Bytes> elements() => this.chunks;
+
+    public void dispose()
+    {
+        if (this.exchange is HttpExchange exchange) {
+            exchange.close();
+            this.exchange = null;
+        }
+    }
+}

@@ -1,0 +1,205 @@
+namespace Sharp.Tests.Net;
+
+import Sharp.Net.CancellationToken;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.IpAddress;
+import Sharp.Net.MultipartPart;
+import Sharp.Net.ProxyOptions;
+import Sharp.Net.TlsOptions;
+import Sharp.Security.Secret;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Time.Duration;
+
+public final class HttpRequestTests
+{
+    private const string URL = "https://api.example.com/orders";
+
+    [Test]
+    public void eachVerbStartsARequestOfItsMethod()
+    {
+        const url = HttpRequestTests.URL;
+        const started =
+            [
+                HttpRequest.get(url),
+                HttpRequest.post(url),
+                HttpRequest.put(url),
+                HttpRequest.patch(url),
+                HttpRequest.delete(url),
+                HttpRequest.head(url),
+            ];
+
+        Expect.that(started.map(request => request.method.value).join(" ") == "GET POST PUT PATCH DELETE HEAD");
+        Expect.that(started.all(request => request.url == url && request.body == null));
+    }
+
+    [Test]
+    public void aQueryJoinsTheUrlsOwnBeforeItsFragment()
+    {
+        const asked = (string url) => HttpRequest.get(url).withQuery(["page": 2, "name": "Ada & Bob"]).url;
+
+        Expect.that(asked("https://a.example") == "https://a.example?page=2&name=Ada+%26+Bob");
+        Expect.that(asked("https://a.example/?id=7#top") == "https://a.example/?id=7&page=2&name=Ada+%26+Bob#top");
+        Expect.that(asked("https://a.example/?") == "https://a.example/?page=2&name=Ada+%26+Bob");
+        Expect.that(HttpRequest.get("https://a.example").withQuery([:]).url == "https://a.example");
+    }
+
+    [Test]
+    public void aHeaderTakesThePlaceOfTheOneOfItsNameAndKeepsTheRest()
+    {
+        const first = new HttpRequest(HttpMethod.Get, HttpRequestTests.URL, ["X-Token": "a", "Accept": "text/plain"]);
+        const second = first.withHeader("x-TOKEN", "b");
+
+        Expect.that(second.headers["X-Token"] == "b" && second.headers["accept"] == "text/plain");
+        Expect.that(first.headers["x-token"] == "a");
+        const refused =
+            Expect.throws<ArgumentException>(() => {
+                first.withHeader("X-Token", "a\nX-Admin: yes");
+            });
+        Expect.that(refused.getMessage() == "HttpRequest: the value of the header \"x-token\" holds a line break");
+    }
+
+    [Test]
+    public void aBodyIsWrittenWithTheContentTypeOfItsKind()
+    {
+        const request = HttpRequest.post(HttpRequestTests.URL);
+
+        const json = request.withJson(["sku": "tea", "path": "a/b", "note": "<b>"]);
+        Expect.that(HttpRequestTests.sent(json) == `application/json {"sku":"tea","path":"a/b","note":"<b>"}`);
+        const form = request.withForm(["name": "Ada & Bob", "age": 36]);
+        Expect.that(HttpRequestTests.sent(form) == "application/x-www-form-urlencoded name=Ada+%26+Bob&age=36");
+        const bytes = request.withBytes("tea".toBytes());
+        Expect.that(HttpRequestTests.sent(bytes) == "application/octet-stream tea");
+        // The last body is the one that is sent, and a type written after it stays.
+        const typed = json.withForm(["a": "b"]).withHeader("Content-Type", "text/plain");
+        Expect.that(HttpRequestTests.sent(typed) == "text/plain a=b");
+    }
+
+    [Test]
+    public void aStreamTakesThePlaceOfABodyAndABodyOfAStream()
+    {
+        const streamed =
+            HttpRequest
+                .post(HttpRequestTests.URL)
+                .withBytes("tea".toBytes())
+                .withStream(["a".toBytes(), "b".toBytes()], "text/csv");
+
+        Expect.that(streamed.body == null && streamed.headers["content-type"] == "text/csv");
+        const streams = streamed.stream != null;
+        const stillStreams = streamed.withJson(1).stream != null;
+        Expect.that(streams && !stillStreams);
+    }
+
+    [Test]
+    public void aMultipartBodyHoldsEachPartBetweenItsBoundary()
+    {
+        const parts =
+            [
+                MultipartPart.text("title", "Tea"),
+                MultipartPart.file("doc", "a.pdf", "%PDF".toBytes(), "application/pdf"),
+            ];
+        const request = HttpRequest.post(HttpRequestTests.URL).withMultipart(parts);
+        const type = request.headers["content-type"] ?? "";
+        const boundary = type.split("=")[1];
+
+        Expect.that(type.startsWith("multipart/form-data; boundary="));
+        Expect.that(
+            request.body?.toText()
+            == `--${boundary}\r\nContent-Disposition: form-data; name="title"\r\n\r\nTea\r\n`
+                + `--${boundary}\r\nContent-Disposition: form-data; name="doc"; filename="a.pdf"\r\n`
+                + `Content-Type: application/pdf\r\n\r\n%PDF\r\n--${boundary}--\r\n`,
+        );
+        // The same parts make the same body, and other parts another boundary.
+        Expect.that(HttpRequest.post(HttpRequestTests.URL).withMultipart(parts).body == request.body);
+        const other = HttpRequest.post(HttpRequestTests.URL).withMultipart([MultipartPart.text("title", "Pie")]);
+        Expect.that(other.headers["content-type"] != type);
+    }
+
+    [Test]
+    public void aPartsNamesEndNoQuoteAndNoLine()
+    {
+        const request =
+            HttpRequest.post(HttpRequestTests.URL).withMultipart([MultipartPart.file(
+                "a\"b",
+                "c\r\nX-Admin: yes",
+                "".toBytes(),
+            )]);
+
+        Expect.that((request.body?.toText() ?? "").contains(`name="a%22b"; filename="c%0D%0AX-Admin: yes"\r\n`));
+        const refused =
+            Expect.throws<ArgumentException>(() => {
+                MultipartPart.file("doc", "a.pdf", "".toBytes(), "text/plain\r\nX-Admin: yes");
+            });
+        Expect.that(refused.getMessage() == "MultipartPart: the content type of \"doc\" holds a line break");
+    }
+
+    [Test]
+    public void aRequestKeepsItsLimitsItsRouteAndItsToken()
+    {
+        const token = new CancellationToken();
+        const request =
+            HttpRequest
+                .get(HttpRequestTests.URL)
+                .withConnectTimeout(Duration.ofSeconds(1))
+                .withTimeout(Duration.ofSeconds(10))
+                .withTimeout(read: Duration.ofSeconds(3))
+                .withRedirects(5)
+                .withProxy(new ProxyOptions("http://proxy.example.com:3128"))
+                .withTls(new TlsOptions("roots"))
+                .withCancellation(token)
+                .withResponseStream();
+
+        Expect.that(request.connectTimeout == Duration.ofSeconds(1));
+        Expect.that(request.timeout == Duration.ofSeconds(10) && request.readTimeout == Duration.ofSeconds(3));
+        Expect.that(request.allowAutoRedirect && request.maxAutomaticRedirections == 5);
+        Expect.that(!request.withRedirects(0).allowAutoRedirect);
+        Expect.that(request.proxy?.url == "http://proxy.example.com:3128" && request.tls?.roots == "roots");
+        Expect.that(request.cancellation === token && request.streamsResponse);
+    }
+
+    [Test]
+    public void aRequestToACheckedAddressGoesNowhereElse()
+    {
+        const address = IpAddress.parse("192.0.2.1").unwrap();
+        const checked = new HttpRequest(HttpMethod.Get, HttpRequestTests.URL, connectTo: address);
+
+        const redirected =
+            Expect.throws<ArgumentException>(() => {
+                checked.withRedirects();
+            });
+        Expect.that(redirected.getMessage().startsWith("HttpRequest: `connectTo` with `allowAutoRedirect` would"));
+        const proxied =
+            Expect.throws<ArgumentException>(() => {
+                checked.withProxy(new ProxyOptions("http://a.example"));
+            });
+        Expect.that(proxied.getMessage().startsWith("HttpRequest: `connectTo` with a proxy would reach an address"));
+        Expect.that(!checked.withRedirects(0).allowAutoRedirect);
+    }
+
+    [Test]
+    public void optionsThatCannotHoldAreRefused()
+    {
+        for (const url of ["proxy:3128", "https://proxy.example.com", "socks5://proxy.example.com"]) {
+            const refused =
+                Expect.throws<ArgumentException>(() => {
+                    new ProxyOptions(url);
+                });
+            Expect.that(refused.getMessage().startsWith(`ProxyOptions: "${url}" is not the URL of an HTTP proxy`));
+        }
+        const alone =
+            Expect.throws<ArgumentException>(() => {
+                new TlsOptions(certificate: "certificate");
+            });
+        Expect.that(alone.getMessage() == "TlsOptions: `certificate` and `privateKey` are given together");
+        Expect.throws<ArgumentException>(() => {
+            new TlsOptions(privateKey: new Secret<string>("key"));
+        });
+        Expect.throws<ArgumentException>(() => {
+            HttpRequest.get(HttpRequestTests.URL).withRedirects(-1);
+        });
+    }
+
+    private static string sent(HttpRequest request) =>
+        `${request.headers["content-type"] ?? "none"} ${request.body?.toText() ?? "none"}`;
+}

@@ -1,0 +1,29 @@
+post: POST /echo text/plain tea
+json: PUT /echo?kept=1&page=2&name=Ada+L application/json {"sku":"tea","path":"a/b"} abc
+form: name=Ada+%26+Bob&age=36
+multipart: --B|Content-Disposition: form-data; name="title"||a "quoted" title|--B|Content-Disposition: form-data; name="doc"; filename="a%22.pdf"|Content-Type: application/pdf||%PDF|--B--|
+upload: POST /echo text/plain one two three chunked -
+head: 200 text/event-stream
+chunk: data: first
+chunk: data: second
+opened: data: first
+disposed: left
+unread: 200
+let go: left
+returned: 302
+found: GET /echo - -
+kept: POST /echo text/plain paid
+limit 0: 307
+proxy: http://shop.example/tea Basic YWRhOnNlY3JldA==
+untrusted: refused
+trusted: /echo
+no PEM: Http.send: https://secure/echo failed: TlsOptions: `roots` holds no certificate in PEM
+timeout: Http.send: http://plain/half failed: Operation timed out after 100 milliseconds
+read: Http.send: http://plain/half failed: the server sent nothing within 100 milliseconds
+connect: Http.send: https://silent failed: no connection within 100 milliseconds
+stream: Http.send: http://plain/half failed: the server sent nothing within 100 milliseconds
+stopped: left
+cancelled: Http.send: http://plain/hang failed: the request was cancelled, left
+again: Http.send: http://plain/hang failed: the request was cancelled
+reads: data: first
+stream cancelled: Http.send: http://plain/stream failed: the request was cancelled

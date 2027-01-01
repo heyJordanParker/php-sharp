@@ -24,18 +24,20 @@ use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
 
+use bytes::Bytes;
+use sharp_http::Call;
+use sharp_http::HttpClient;
 use tokio::runtime::Builder;
 use tokio::runtime::Handle;
 use tokio::task::AbortHandle;
 
-use super::http;
 use super::native::sharp_native_str;
 
 struct Runtime {
     handle: Handle,
     /// Made by the first `http` call, since its native roots load the system's frameworks, which a child that
     /// `pcntl_fork` made of a process with threads can't load on macOS.
-    client: std::sync::OnceLock<Result<http::HttpClient, String>>,
+    client: std::sync::OnceLock<Result<Arc<HttpClient>, String>>,
     /// What ends the I/O thread's run, and the thread to wait for, which gives the runtime back, all taken by `stop`
     /// and by `pause`.
     stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -160,6 +162,13 @@ extern "C" fn resume_after_fork() {
 }
 
 impl Runtime {
+    fn client(&self) -> Result<&Arc<HttpClient>, String> {
+        self.client
+            .get_or_init(|| HttpClient::new().map(Arc::new))
+            .as_ref()
+            .map_err(String::clone)
+    }
+
     /// Ends the I/O thread's run and waits for the thread, which gives the runtime back, or none when no thread runs.
     fn end_run(&self) -> Option<tokio::runtime::Runtime> {
         let stop = self
@@ -313,25 +322,17 @@ impl Exchange {
 }
 
 /// Runs the call `payload` holds in the driver it names.
-async fn run(
-    client: &std::sync::OnceLock<Result<http::HttpClient, String>>,
-    payload: Vec<u8>,
-) -> Result<Vec<u8>, String> {
+async fn run(runtime: &Runtime, payload: Vec<u8>) -> Result<Vec<u8>, String> {
     let Some(end) = payload.iter().position(|byte| *byte == b'\n') else {
         return Err("the call names no driver".to_owned());
     };
+    if &payload[..end] == b"http" {
+        let request = Bytes::from(payload).slice(end + 1..);
+
+        return Ok(runtime.client()?.run(request).await);
+    }
     let (driver, rest) = (&payload[..end], &payload[end + 1..]);
     match driver {
-        b"http" => {
-            http::run(
-                client
-                    .get_or_init(http::client)
-                    .as_ref()
-                    .map_err(String::clone)?,
-                rest,
-            )
-            .await
-        }
         b"sleep" => sleep(rest).await,
         b"signal" => signal(rest).await,
         b"files" => super::files::run(rest).await,
@@ -449,7 +450,7 @@ pub unsafe extern "C" fn sharp_io_start(
         let owner = std::thread::current().id();
         let call = runtime
             .handle
-            .spawn(crate::servers::OWNER.scope(owner, run(&runtime.client, payload)));
+            .spawn(crate::servers::OWNER.scope(owner, run(runtime, payload)));
         let abort = call.abort_handle();
         runtime.handle.spawn(async move {
             let answer = match call.await {
@@ -541,6 +542,16 @@ pub unsafe extern "C" fn sharp_io_finish(
 pub unsafe extern "C" fn sharp_io_cancel(exchange: *const Exchange) {
     let exchange = unsafe { Arc::from_raw(exchange) };
     exchange.close();
+}
+
+/// Runs the call `payload` holds, whose answer nothing reads.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_io_detach(payload: sharp_native_str) {
+    if let Some(runtime) = own_runtime() {
+        runtime
+            .handle
+            .spawn(run(runtime, unsafe { payload.bytes() }.to_vec()));
+    }
 }
 
 fn lock_logs(runtime: &Runtime) -> std::sync::MutexGuard<'_, Logs> {
@@ -699,33 +710,50 @@ async fn export_batch(
     if records.is_empty() {
         return;
     }
-    let body = export_request(&export.service, &records);
+    let body = Bytes::from(export_request(&export.service, &records));
     let mut wait = Duration::from_secs(1);
     let failure = loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        let client = match runtime.client.get_or_init(http::client) {
+        let client = match runtime.client() {
             Ok(client) => client,
-            Err(error) => break ExportFailure::Error(error.clone()),
+            Err(error) => break ExportFailure::Error(error),
         };
-        let mut payload = format!(
-            "POST\n{}\n{}\n\n\n\nContent-Type: application/x-protobuf\n{}\n",
-            export.endpoint,
-            left.as_millis().max(1),
-            export.headers
-        )
-        .into_bytes();
-        payload.extend_from_slice(&body);
-        let answer = match http::run(client, &payload).await {
+        let mut headers = vec![(
+            "Content-Type".to_owned(),
+            "application/x-protobuf".to_owned(),
+        )];
+        headers.extend(
+            export
+                .headers
+                .lines()
+                .filter_map(|line| line.split_once(": "))
+                .map(|(name, value)| (name.to_owned(), value.to_owned())),
+        );
+        let call = Call {
+            method: "POST".to_owned(),
+            url: export.endpoint.clone(),
+            headers,
+            body: body.clone(),
+            timeout: Some(left.max(Duration::from_millis(1))),
+            ..Call::default()
+        };
+        let answer = match client.send(call).await {
             Ok(answer) => answer,
             Err(error) => break ExportFailure::Error(error),
         };
-        let (status, retry_after) = answered(&answer);
+        let status = answer.status;
         if (200..300).contains(&status) {
             return;
         }
         if ![429, 502, 503, 504].contains(&status) {
             break ExportFailure::Status(status);
         }
+        // The wait its `Retry-After` names in seconds, if any.
+        let retry_after = answer
+            .headers
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok()?.trim().parse().ok())
+            .map(Duration::from_secs);
         let pause = retry_after.unwrap_or(wait);
         wait *= 2;
         if Instant::now() + pause >= deadline {
@@ -742,27 +770,6 @@ async fn export_batch(
         "OTLP log export failed",
         &format!("{{\"records\":{},\"status\":{status}}}", records.len()),
     );
-}
-
-/// The status of the `http` driver's answer, and the wait its `Retry-After` header names in seconds, if any.
-fn answered(answer: &[u8]) -> (u16, Option<Duration>) {
-    let head = answer
-        .windows(2)
-        .position(|pair| pair == b"\n\n")
-        .map_or(answer, |end| &answer[..end]);
-    let head = String::from_utf8_lossy(head);
-    let mut lines = head.lines();
-    let status = lines
-        .next()
-        .and_then(|line| line.trim().parse().ok())
-        .unwrap_or(0);
-    let retry_after = lines
-        .filter_map(|line| line.split_once(": "))
-        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
-        .and_then(|(_, value)| value.trim().parse().ok())
-        .map(Duration::from_secs);
-
-    (status, retry_after)
 }
 
 /// OTLP's `ExportLogsServiceRequest` of `records`, each an encoded `LogRecord`, under one `ResourceLogs` whose resource

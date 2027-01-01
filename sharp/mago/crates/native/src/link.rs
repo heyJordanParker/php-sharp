@@ -116,6 +116,10 @@ pub fn link(
                 ])
                 .chain(["-o".to_owned(), text(executable), text(object), text(archive)])
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
+                // Where TLS finds the system's authorities, which only a program that calls another server loads.
+                .chain(
+                    ["-framework", "Security", "-framework", "CoreFoundation", "-dead_strip_dylibs"].map(str::to_owned),
+                )
                 .collect()
         }
         // The program names its own functions in a trace, so the executable needs no names beside its code.

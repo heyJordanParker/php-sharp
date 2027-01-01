@@ -1,6 +1,7 @@
 namespace Sharp.Net;
 
 import Sharp.Internal;
+import Sharp.Security.Secret;
 import Sharp.Time.Duration;
 
 extern Internal.suspend uses any;
@@ -14,62 +15,120 @@ public effect class SystemHttp : Http
 
     public override async HttpResponse send(HttpRequest request)
     {
-        if (!Url.isValid(request.url)) {
-            throw new ArgumentException(`Http.send: "${request.url}" is not a valid URL`);
+        const url = request.url;
+        if (!Url.isValid(url)) {
+            throw new ArgumentException(`Http.send: "${url}" is not a valid URL`);
         }
-        int milliseconds = 0;
-        if (request.timeout is Duration timeout) {
-            milliseconds = timeout.nanoseconds / 1_000_000;
+        if (request.cancellation is CancellationToken token && token.isCancelled) {
+            throw new IOException(`Http.send: ${url} failed: the request was cancelled`);
         }
-        string address = "";
-        if (request.connectTo is IpAddress connectTo) {
-            address = connectTo.toString();
-        }
-        string connect = "";
-        if (request.connectTimeout is Duration limit) {
-            const whole = limit.nanoseconds / 1_000_000;
-            connect = `${whole < 1 ? 1 : whole}`;
-        }
-        const redirects = request.allowAutoRedirect ? "follow" : "";
-        string payload =
-            `http\n${request.method.value}\n${request.url}\n${milliseconds}\n${address}\n${connect}\n${redirects}\n`;
-        for (const [name, value] of request.headers) {
-            payload = payload + `${name}: ${value}\n`;
-        }
-        payload = payload + "\n";
-        if (request.method != HttpMethod.Head && request.body is Bytes body) {
-            payload = payload + body.data;
+        const call = SystemHttp.call(request);
+        if (request.stream == null && !request.streamsResponse && request.cancellation == null) {
+            const step = "send\n" + call;
+            const [status, headers, body] = SystemHttp.answered(Internal.suspend(`http\n${step}`), url);
+
+            return new HttpResponse(status, headers, Bytes.held(body));
         }
 
-        const answer = Internal.suspend(payload);
-        const boundary = global.strpos(answer, "\n\n");
-        if (boundary is not int end) {
-            throw new IOException(`Http.send: ${request.url} gave no status`);
-        }
-        const head = global.explode("\n", global.substr(answer, 0, end));
+        const exchange = new HttpExchange(url, call, request.cancellation);
+        bool streams = false;
+        try {
+            if (request.stream is Iterable<Bytes> chunks) {
+                for (const chunk of chunks) {
+                    const write = `write\n${exchange.number}\n` + chunk.data;
+                    // The server has answered, or the connection failed, and the answer says which.
+                    if (HttpExchange.given(Internal.suspend(`http\n${write}`), url) == "end") {
+                        break;
+                    }
+                }
+            }
+            const answer = `answer\n${exchange.number}`;
+            const [status, headers, body] = SystemHttp.answered(Internal.suspend(`http\n${answer}`), url);
+            streams = request.streamsResponse;
 
-        return new HttpResponse(
-            global.intval(head[0]),
-            SystemHttp.headers(global.implode("\r\n", global.array_slice(head, 1))),
-            Bytes.held(global.substr(answer, end + 2)),
-        );
+            return streams
+                ? HttpResponse.streamed(status, headers, exchange)
+                : new HttpResponse(status, headers, Bytes.held(body));
+        } finally {
+            // A token still ends an answer that is read after this returns.
+            if (!streams) {
+                exchange.end();
+            }
+        }
     }
 
-    private static Map<string, List<string>> headers(string text)
+    // The request as the HTTP client reads it: each setting as its name and its value, an empty name, then the body.
+    private static string call(HttpRequest request)
     {
-        List<[string, string]> fields = [];
-        for (const line of global.explode("\r\n", text)) {
+        List<string> fields =
+            [
+                "method",
+                request.method.value,
+                "url",
+                request.url,
+                ...SystemHttp.limit("timeout", request.timeout),
+                ...SystemHttp.limit("read", request.readTimeout),
+            ];
+        if (request.connectTimeout is Duration limit) {
+            const whole = limit.nanoseconds / 1_000_000;
+            fields = [...fields, "connect", `${whole < 1 ? 1 : whole}`];
+        }
+        if (request.connectTo is IpAddress address) {
+            fields = [...fields, "address", address.toString()];
+        }
+        if (request.allowAutoRedirect) {
+            fields = [...fields, "redirects", `${request.maxAutomaticRedirections}`];
+        }
+        if (request.proxy is ProxyOptions proxy) {
+            fields = [...fields, "proxy", proxy.url];
+            if (proxy.authorization is string authorization) {
+                fields = [...fields, "proxy-authorization", authorization];
+            }
+        }
+        if (request.tls is TlsOptions tls) {
+            fields = [...fields, "roots", tls.roots ?? "", "certificate", tls.certificate ?? ""];
+            if (tls.privateKey is Secret<string> key) {
+                fields = [...fields, "key", key.value];
+            }
+        }
+        if (request.stream != null) {
+            fields = [...fields, "uploads", ""];
+        }
+        if (request.streamsResponse) {
+            fields = [...fields, "streams", ""];
+        }
+        for (const [name, value] of request.headers) {
+            fields = [...fields, "header", `${name}: ${value}`];
+        }
+        const written = fields.map(field => `${global.strlen(field)}:${field}`).join("") + "0:";
+
+        return request.method != HttpMethod.Head && request.body is Bytes body ? written + body.data : written;
+    }
+
+    // A limit of no time is none, and one of part of a millisecond is the whole of it.
+    private static List<string> limit(string name, Duration? limit) =>
+        limit is Duration given && given.nanoseconds > 0 ? [name, `${(given.nanoseconds + 999_999) / 1_000_000}`] : [];
+
+    // The status, the headers and the body an answer holds.
+    private static [int, Map<string, List<string>>, string] answered(string answer, string url)
+    {
+        const given = HttpExchange.given(answer, url);
+        const boundary = global.strpos(given, "\n\n");
+        if (boundary is not int end) {
+            throw new IOException(`Http.send: ${url} gave no status`);
+        }
+        int status = 0;
+        Map<string, List<string>> headers = [:];
+        for (const line of global.substr(given, 0, end).split("\n")) {
             const parts = line.split(":", 2);
             if (parts.count() == 2) {
                 const name = global.strtolower(global.trim(parts[0]));
-                fields.add([name, global.trim(parts[1])]);
+                headers[name] = [...(headers.get(name) ?? []), global.trim(parts[1])];
+            } else {
+                status = global.intval(line);
             }
         }
-        Map<string, List<string>> headers = [:];
-        for (const [name, named] of fields.groupBy(field => field[0])) {
-            headers[name] = named.map(field => field[1]);
-        }
 
-        return headers;
+        return [status, headers, global.substr(given, end + 2)];
     }
 }

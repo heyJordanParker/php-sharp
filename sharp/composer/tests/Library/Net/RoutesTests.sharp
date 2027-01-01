@@ -50,6 +50,15 @@ public final class RoutesTests
     }
 
     [Test]
+    public void aRouteAnswersWithEachChunkOfAStreamedResponse()
+    {
+        const response = new TestServer<Web>().get("/streamed/a/b");
+
+        Expect.that(response.body.toText() == "of a/b");
+        Expect.that(response.headers.get("x-from") == ["there"]);
+    }
+
+    [Test]
     public void mapAnswersEachOfItsMethodsAndNoOther()
     {
         const server = new TestServer<Web>();

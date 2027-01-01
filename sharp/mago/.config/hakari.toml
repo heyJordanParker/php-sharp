@@ -26,7 +26,8 @@ platforms = [
 # exact-versions = true
 
 # The engine's own crate, `sharp` in ext/sharp, reads the compiled files' store through mago-objects, so the crate depends
-# on nothing the workspace-hack unifies, and PHP's build vendors only what it needs. sharp-server is a member only as
-# sharp-web's path dependency, and sapi/http builds it too, which would then lock and vendor the workspace-hack.
+# on nothing the workspace-hack unifies, and PHP's build vendors only what it needs. sharp-http, which it links too, is
+# left out for the same reason. sharp-server is a member only as sharp-web's path dependency, and sapi/http builds it too,
+# which would then lock and vendor the workspace-hack.
 [final-excludes]
-workspace-members = ["mago-objects", "sharp-server"]
+workspace-members = ["mago-objects", "sharp-http", "sharp-server"]

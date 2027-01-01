@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: e241d2d062a5d664c3fde20d3df249411b1ab8a8 */
+ * Stub hash: db5fe01ad3917913c3ded89fa722e9a59f5840cc */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -458,6 +458,14 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_request, 0, 1, IS
 	ZEND_ARG_TYPE_INFO(0, request, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_http, 0, 1, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, step, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_httpClosing, 0, 1, IS_MIXED, 0)
+	ZEND_ARG_TYPE_INFO(0, step, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_configureLogExport, 0, 3, IS_VOID, 0)
 	ZEND_ARG_TYPE_INFO(0, endpoint, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, headers, IS_STRING, 0)
@@ -867,6 +875,8 @@ ZEND_FUNCTION(Sharp_Internal_expire);
 ZEND_FUNCTION(Sharp_Internal_scoped);
 ZEND_FUNCTION(Sharp_Internal_scopeValue);
 ZEND_FUNCTION(Sharp_Internal_request);
+ZEND_FUNCTION(Sharp_Internal_http);
+ZEND_FUNCTION(Sharp_Internal_httpClosing);
 ZEND_FUNCTION(Sharp_Internal_configureLogExport);
 ZEND_FUNCTION(Sharp_Internal_exportLog);
 ZEND_FUNCTION(Sharp_Internal_building);
@@ -1046,6 +1056,8 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "scoped"), zif_Sharp_Internal_scoped, arginfo_Sharp_Internal_scoped, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "scopeValue"), zif_Sharp_Internal_scopeValue, arginfo_Sharp_Internal_scopeValue, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "request"), zif_Sharp_Internal_request, arginfo_Sharp_Internal_request, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "http"), zif_Sharp_Internal_http, arginfo_Sharp_Internal_http, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "httpClosing"), zif_Sharp_Internal_httpClosing, arginfo_Sharp_Internal_httpClosing, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "configureLogExport"), zif_Sharp_Internal_configureLogExport, arginfo_Sharp_Internal_configureLogExport, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "exportLog"), zif_Sharp_Internal_exportLog, arginfo_Sharp_Internal_exportLog, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "building"), zif_Sharp_Internal_building, arginfo_Sharp_Internal_building, 0, NULL, NULL)

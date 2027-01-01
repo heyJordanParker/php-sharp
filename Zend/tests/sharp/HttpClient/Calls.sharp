@@ -1,0 +1,220 @@
+namespace App;
+
+import Sharp.Async;
+import Sharp.IO.Console;
+import Sharp.Net.CancellationToken;
+import Sharp.Net.Http;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.MultipartPart;
+import Sharp.Net.ProxyOptions;
+import Sharp.Net.TlsOptions;
+import Sharp.Security.Secret;
+import Sharp.System.Environment;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+// Calls server.inc with each thing an app can ask of `Http`, and writes what came of it.
+public class Commands
+{
+    public Commands(
+        private Console console,
+        private Http http,
+        private Clock clock,
+        private Environment environment,
+    ) {}
+
+    private string plain() => `http://127.0.0.1:${this.environment.require("PLAIN_PORT")}`;
+
+    private string secure() => `https://localhost:${this.environment.require("SECURE_PORT")}`;
+
+    private string silent() => `https://127.0.0.1:${this.environment.require("SILENT_PORT")}`;
+
+    public async void main()
+    {
+        await this.bodies();
+        await this.streams();
+        await this.redirects();
+        await this.routes();
+        await this.limits();
+        await this.cancels();
+    }
+
+    private async void bodies()
+    {
+        const posted = await this.http.post(`${this.plain()}/echo`, "tea".toBytes(), "text/plain");
+        this.write("post", posted.readJson<Echoed>().unwrap().line);
+        const request =
+            HttpRequest.put(`${this.plain()}/echo?kept=1#part`).withQuery(["page": 2, "name": "Ada L"]).withHeader(
+                "X-Token",
+                "abc",
+            );
+        const order = await this.asked(request.withJson(["sku": "tea", "path": "a/b"]));
+        this.write("json", `${order.line} ${order.header("x-token")}`);
+        this.write("form", (await this.asked(request.withForm(["name": "Ada & Bob", "age": 36]))).body);
+        const uploaded =
+            await this.asked(HttpRequest.post(`${this.plain()}/echo`).withMultipart([
+                MultipartPart.text("title", "a \"quoted\" title"),
+                MultipartPart.file("doc", "a\".pdf", "%PDF".toBytes(), "application/pdf"),
+            ]));
+        const boundary = uploaded.header("content-type").split("boundary=")[1];
+        this.write("multipart", uploaded.body.replace(boundary, "B").replace("\r\n", "|"));
+    }
+
+    private async void streams()
+    {
+        const upload = HttpRequest.post(`${this.plain()}/echo`).withStream(Commands.parts(), "text/plain");
+        const sent = await this.asked(upload);
+        this.write("upload", `${sent.line} ${sent.header("transfer-encoding")} ${sent.header("content-length")}`);
+
+        // The server sends the second part only once the first was read here.
+        const answer = await this.http.send(HttpRequest.get(`${this.plain()}/stream`).withResponseStream());
+        this.write("head", `${answer.status} ${Commands.header(answer, "content-type")}`);
+        {
+            using body = answer.stream();
+            bool asked = false;
+            for (const chunk of body) {
+                this.write("chunk", chunk.toText());
+                if (!asked) {
+                    asked = true;
+                    await this.http.get(`${this.plain()}/go`);
+                }
+            }
+        }
+
+        // A stream that is let go of before its end closes its connection, as one nobody took does.
+        {
+            const open = await this.http.send(HttpRequest.get(`${this.plain()}/stream`).withResponseStream());
+            using body = open.stream();
+            for (const chunk of body) {
+                this.write("opened", chunk.toText());
+                break;
+            }
+        }
+        this.write("disposed", (await this.http.get(`${this.plain()}/left`)).body.toText());
+        this.write("unread", `${await this.unread()}`);
+        this.write("let go", (await this.http.get(`${this.plain()}/left`)).body.toText());
+    }
+
+    private async int unread() =>
+        (await this.http.send(HttpRequest.get(`${this.plain()}/stream`).withResponseStream())).status;
+
+    private async void redirects()
+    {
+        const found =
+            HttpRequest
+                .post(`${this.plain()}/found`)
+                .withHeader("Authorization", "secret")
+                .withBytes("paid".toBytes(), "text/plain");
+        this.write("returned", `${(await this.http.send(found)).status}`);
+        const followed = await this.asked(found.withRedirects());
+        this.write("found", `${followed.line}${followed.header("authorization")}`);
+        const kept = HttpRequest.post(`${this.plain()}/kept`).withBytes("paid".toBytes(), "text/plain");
+        this.write("kept", (await this.asked(kept.withRedirects(1))).line);
+        this.write("limit 0", `${(await this.http.send(kept.withRedirects(0))).status}`);
+    }
+
+    private async void routes()
+    {
+        const proxy = new ProxyOptions(this.plain(), "ada", new Secret<string>("secret"));
+        const proxied = await this.asked(HttpRequest.get("http://shop.example/tea").withProxy(proxy));
+        this.write("proxy", `${proxied.target} ${proxied.header("proxy-authorization")}`);
+        const secure = HttpRequest.get(`${this.secure()}/echo`);
+        this.write("untrusted", (await this.failure(secure)).contains("certificate") ? "refused" : "taken");
+        this.write(
+            "trusted",
+            (await this.asked(secure.withTls(new TlsOptions(this.environment.require("ROOTS"))))).target,
+        );
+        this.write("no PEM", await this.failure(secure.withTls(new TlsOptions("tea"))));
+    }
+
+    private async void limits()
+    {
+        const short = Duration.ofMilliseconds(100);
+        const half = HttpRequest.get(`${this.plain()}/half`);
+        this.write("timeout", await this.failure(half.withTimeout(short)));
+        this.write("read", await this.failure(half.withTimeout(Duration.ofMinutes(2), read: short)));
+        this.write("connect", await this.failure(HttpRequest.get(this.silent()).withConnectTimeout(short)));
+        const stalled = await this.http.send(half.withTimeout(read: short).withResponseStream());
+        try {
+            stalled.bytes();
+        } catch (IOException error) {
+            this.write("stream", this.named(error.getMessage()));
+        }
+        // The code that waits is stopped, and its call with it.
+        for (int i = 0; i < 3; i++) {
+            await this.http.get(`${this.plain()}/left`);
+        }
+        const stopped = await this.clock.timeout(short, this.http.get(`${this.plain()}/hang`));
+        this.write(
+            "stopped",
+            stopped.ok() == null ? (await this.http.get(`${this.plain()}/left`)).body.toText() : "no",
+        );
+    }
+
+    private async void cancels()
+    {
+        await this.http.get(`${this.plain()}/arrived`);
+        const token = new CancellationToken();
+        const hanging = HttpRequest.get(`${this.plain()}/hang`).withCancellation(token);
+        const ended = await Async.parallel(this.failure(hanging), this.cancel(token));
+        this.write("cancelled", ended.join(", "));
+        this.write("again", await this.failure(hanging));
+
+        const reading = new CancellationToken();
+        const open =
+            await this.http.send(
+                HttpRequest.get(`${this.plain()}/stream`).withCancellation(reading).withResponseStream(),
+            );
+        try {
+            using body = open.stream();
+            for (const chunk of body) {
+                this.write("reads", chunk.toText());
+                reading.cancel();
+            }
+        } catch (IOException error) {
+            this.write("stream cancelled", this.named(error.getMessage()));
+        }
+    }
+
+    // Cancels once the server has the request.
+    private async string cancel(CancellationToken token)
+    {
+        await this.http.get(`${this.plain()}/arrived`);
+        token.cancel();
+
+        return (await this.http.get(`${this.plain()}/left`)).body.toText();
+    }
+
+    private static Iterable<Bytes> parts()
+    {
+        for (const part of ["one ", "two ", "three"]) {
+            yield part.toBytes();
+        }
+    }
+
+    private static string header(HttpResponse response, string name) => response.headers.get(name)?.join("") ?? "-";
+
+    private async Echoed asked(HttpRequest request) => (await this.http.send(request)).readJson<Echoed>().unwrap();
+
+    private async string failure(HttpRequest request)
+    {
+        try {
+            return `answered ${(await this.http.send(request)).status}`;
+        } catch (IOException error) {
+            return this.named(error.getMessage());
+        }
+    }
+
+    // The message without the ports of this run.
+    private string named(string message) =>
+        message
+            .replace(this.plain(), "http://plain")
+            .replace(this.secure(), "https://secure")
+            .replace(this.silent(), "https://silent");
+
+    private void write(string name, string said)
+    {
+        this.console.writeLine(`${name}: ${said}`);
+    }
+}

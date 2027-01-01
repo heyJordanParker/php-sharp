@@ -51,6 +51,7 @@ roxmltree = "0.21"
 serde = { workspace = true }
 serde-saphyr = { workspace = true }
 sha2 = { workspace = true }
+sharp-http = { path = "http" }
 sharp-yaml = { workspace = true }
 toml = { workspace = true }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }

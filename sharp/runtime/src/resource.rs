@@ -1,5 +1,6 @@
 //! PHP's resources. One holds a stream or a process until it is closed, and keeps its number after.
 
+use std::any::Any;
 use std::cell::Cell;
 use std::cell::RefCell;
 
@@ -30,6 +31,8 @@ enum Holding {
     /// The program, and the pipes `proc_close` closes before it waits.
     Process(Process, Vec<Resource>),
     Context(Context),
+    /// What the library's own code keeps for as long as a value holds it, which no program sees.
+    Kept(Box<dyn Any + Send>),
 }
 
 impl Body for Held {}
@@ -50,6 +53,22 @@ impl Resource {
     #[must_use]
     pub fn context(context: Context) -> Self {
         Self::holding(Holding::Context(context))
+    }
+
+    /// The value that keeps `kept`, with no number of a program's resources.
+    pub(crate) fn keeping(kept: Box<dyn Any + Send>) -> Self {
+        Self(Reference::new(Held { id: 0, holding: RefCell::new(Some(Holding::Kept(kept))) }))
+    }
+
+    /// Runs `used` on what the value keeps, and gives `None` where it keeps no `T`.
+    pub(crate) fn with_kept<T, R>(&self, used: impl FnOnce(&T) -> R) -> Option<R>
+    where
+        T: 'static,
+    {
+        match self.held().holding.borrow().as_ref() {
+            Some(Holding::Kept(kept)) => kept.downcast_ref().map(used),
+            _ => None,
+        }
     }
 
     /// Runs `used` on the context, and gives `None` where it holds none.
@@ -118,7 +137,7 @@ impl Resource {
             Some(Holding::Stream(_)) => "stream",
             Some(Holding::Process(..)) => "process",
             Some(Holding::Context(_)) => "stream-context",
-            None => "Unknown",
+            Some(Holding::Kept(_)) | None => "Unknown",
         }
     }
 

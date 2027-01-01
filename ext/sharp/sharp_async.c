@@ -85,6 +85,7 @@ typedef struct { const char *ptr; size_t len; } sharp_io_str;
 extern void *sharp_io_start(sharp_io_str payload, int *read_end);
 extern sharp_io_str sharp_io_finish(void *exchange, bool *ok);
 extern void sharp_io_cancel(void *exchange);
+extern void sharp_io_detach(sharp_io_str payload);
 extern void sharp_native_str_free(sharp_io_str string);
 extern bool sharp_io_configure_log_export(sharp_io_str endpoint, sharp_io_str headers, sharp_io_str service);
 extern void sharp_io_export_log(sharp_io_str record);
@@ -1191,24 +1192,18 @@ ZEND_API void sharp_async_plain_call(zval *async)
 	sharp_plain_result(async);
 }
 
-/* `Sharp\Internal\request(string $request): string`: a call a synchronous library member makes on the I/O thread,
- * as the Redis stores make each command. The request's thread sleeps until the I/O thread answers, as it does while a
- * driver serves an `await`, and the answer is returned, or thrown as a RuntimeException of its message. A `timeout`
- * never cuts the call: a deadline that passes while it runs stops its caller at the caller's next `await`. */
-ZEND_FUNCTION(Sharp_Internal_request)
+/* A call a synchronous library member makes on the I/O thread. The request's thread sleeps until the I/O thread
+ * answers, as it does while a driver serves an `await`, and the answer is returned, or thrown as a RuntimeException of
+ * its message. A `timeout` never cuts the call: a deadline that passes while it runs stops its caller at the caller's
+ * next `await`. */
+static void sharp_io_request(zend_string *request, zval *return_value)
 {
-	zend_string *request;
-
-	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_STR(request)
-	ZEND_PARSE_PARAMETERS_END();
-
 	int read_end = -1;
 	sharp_io_str payload = { ZSTR_VAL(request), ZSTR_LEN(request) };
 	void *exchange = sharp_io_start(payload, &read_end);
 	if (exchange == NULL) {
 		sharp_throw_io("%s", "The I/O thread could not take the request.");
-		RETURN_THROWS();
+		return;
 	}
 	struct pollfd watched = { .fd = read_end, .events = POLLIN, .revents = 0 };
 	for (;;) {
@@ -1219,7 +1214,7 @@ ZEND_FUNCTION(Sharp_Internal_request)
 		if (zend_atomic_bool_load_ex(&EG(timed_out))) {
 			sharp_io_cancel(exchange);
 			zend_timeout();
-			RETURN_THROWS();
+			return;
 		}
 	}
 	sharp_deadlines_pend(sharp_running.deadlines);
@@ -1230,9 +1225,68 @@ ZEND_FUNCTION(Sharp_Internal_request)
 	if (!ok) {
 		sharp_throw_io("%s", ZSTR_VAL(text));
 		zend_string_release(text);
-		RETURN_THROWS();
+		return;
 	}
 	RETURN_STR(text);
+}
+
+/* `Sharp\Internal\request(string $request): string`: what the Redis stores make each command with. */
+ZEND_FUNCTION(Sharp_Internal_request)
+{
+	zend_string *request;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(request)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_io_request(request, return_value);
+}
+
+static zend_string *sharp_http_step(const zend_string *step)
+{
+	return zend_string_concat2(ZEND_STRL("http\n"), ZSTR_VAL(step), ZSTR_LEN(step));
+}
+
+/* `Sharp\Internal\http(string $step): string`: a step of an exchange with another server, which a response's stream
+ * makes as a loop reads it. */
+ZEND_FUNCTION(Sharp_Internal_http)
+{
+	zend_string *step;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(step)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zend_string *request = sharp_http_step(step);
+	sharp_io_request(request, return_value);
+	zend_string_release(request);
+}
+
+static int sharp_http_closing;
+
+static void sharp_http_closing_end(zend_resource *closing)
+{
+	zend_string *request = closing->ptr;
+	sharp_io_detach((sharp_io_str) { ZSTR_VAL(request), ZSTR_LEN(request) });
+	zend_string_release(request);
+}
+
+/* `Sharp\Internal\httpClosing(string $step): mixed`: a value that makes `$step` once nothing holds it, so an exchange
+ * ends with the code that holds its value, however that code ends. */
+ZEND_FUNCTION(Sharp_Internal_httpClosing)
+{
+	zend_string *step;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(step)
+	ZEND_PARSE_PARAMETERS_END();
+
+	RETURN_RES(zend_register_resource(sharp_http_step(step), sharp_http_closing));
+}
+
+void sharp_async_startup(int module_number)
+{
+	sharp_http_closing = zend_register_list_destructors_ex(sharp_http_closing_end, NULL, "http exchange", module_number);
 }
 
 /* `Sharp\Internal\configureLogExport(string $endpoint, string $headers, string $serviceName): void`: where the I/O

@@ -4,5 +4,8 @@ public effect abstract class Http
 {
     public abstract async HttpResponse get(string url);
 
+    public async HttpResponse post(string url, Bytes body, string contentType = "application/octet-stream") =>
+        await this.send(HttpRequest.post(url).withBytes(body, contentType));
+
     public abstract async HttpResponse send(HttpRequest request);
 }

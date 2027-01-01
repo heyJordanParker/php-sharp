@@ -36,6 +36,7 @@
 - A PHP# developer can send a request to another server.
 - A PHP# developer can send a request to the exact address the app checked.
 - A PHP# developer can limit how long a request takes to connect.
+- A PHP# developer can send JSON, form, multipart, and streaming HTTP requests with read/total timeouts, proxy/TLS options, cancellation, and FakeHttp testing.
 - A PHP# developer can choose whether a request follows redirects.
 - A PHP# developer can send an email.
 - A PHP# developer can look up a name in DNS.

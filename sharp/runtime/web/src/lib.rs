@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use mago_native as _;
 use sharp_runtime::ending::{ENDED, exiting, serve, set_ended, set_exiting, sharp_request_ended};
 use sharp_runtime::value::Reference;
-use sharp_runtime::{compiled, console, database, handlers, heap, owners, statics, throw, waits};
+use sharp_runtime::{compiled, console, handlers, heap, owners, pending, statics, throw, waits};
 use sharp_server::{App, Request, Serving, Settings};
 
 mod request;
@@ -115,8 +115,8 @@ impl Kept {
     }
 }
 
-/// Waits for a database call or `longest`, while this thread answers other requests. A request past `request-timeout`
-/// ends here.
+/// Waits for the work of a paused call or `longest`, while this thread answers other requests. A request past
+/// `request-timeout` ends here.
 fn pause(longest: Option<Duration>) {
     let left = DEADLINE.get().map(|deadline| deadline.saturating_duration_since(Instant::now()));
     let longest = match (longest, left) {
@@ -124,7 +124,7 @@ fn pause(longest: Option<Duration>) {
         (longest, left) => longest.or(left),
     };
     let (kept, deadline) = (Kept::take(), DEADLINE.get());
-    sharp_server::wait(database::waited(longest));
+    sharp_server::wait(pending::waited(longest));
     kept.put_back();
     DEADLINE.set(deadline);
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {

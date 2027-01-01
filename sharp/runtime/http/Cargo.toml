@@ -1,0 +1,39 @@
+[package]
+name = "sharp-http"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The HTTP client behind Sharp.Net's Http, which PHP#'s engine and its native programs both link."
+workspace = "../../mago"
+
+# Every integration test is a module of tests/main.rs, so the crate links one test binary.
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "sharp-http"
+path = "tests/main.rs"
+
+[dependencies]
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["client", "http1", "http2"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "ring", "tls12"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "http1", "http2", "tokio"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+# io-util writes the request that opens a proxy's tunnel, and reads its answer.
+tokio = { version = "1", default-features = false, features = ["io-util", "net", "rt", "sync", "time"] }
+tower-service = "0.3"
+url = "2"
+
+[dev-dependencies]
+h2 = "0.4"
+http = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

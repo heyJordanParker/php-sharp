@@ -47,7 +47,7 @@ pub extern "C" fn sharp_wait_over(time: i64) -> bool {
     over
 }
 
-/// Sleeps until the soonest time a paused call asked for, or runs the database calls until one ends before it.
+/// Sleeps until the soonest time a paused call asked for, or runs the work the calls wait for until some ends before it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_wait() {
     let longest =
@@ -55,7 +55,7 @@ pub extern "C" fn sharp_wait() {
     if let Some(pause) = PAUSE.get() {
         return pause(longest);
     }
-    if !crate::database::wait(longest)
+    if !crate::pending::wait(longest)
         && let Some(longest) = longest
     {
         std::thread::sleep(longest);

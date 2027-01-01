@@ -68,10 +68,14 @@ impl Front<'_, '_> {
             (b"parallelMap", [items, transform]) => self.on_every_core(body, expression, items, transform, false)?,
             (b"parallelFilter", [items, predicate]) => self.on_every_core(body, expression, items, predicate, true)?,
             _ => {
-                return match self.request_native(body, expression, name, &taken)? {
-                    Some(call) => Ok(Some(call)),
-                    None => self.database_native(body, expression, name, &taken),
-                };
+                if let Some(call) = self.request_native(body, expression, name, &taken)? {
+                    return Ok(Some(call));
+                }
+                if let Some(call) = self.http_native(body, name, &taken)? {
+                    return Ok(Some(call));
+                }
+
+                return self.database_native(body, expression, name, &taken);
             }
         }))
     }
@@ -163,8 +167,8 @@ impl Front<'_, '_> {
         Ok(mir::Expression::Call(whole, vec![items, function]))
     }
 
-    /// A request to sleep, `sleep\n{milliseconds}`, to wait for a signal, `signal\n{number}\nwait`, to run a
-    /// program, or to use the disk, the requests a native program makes.
+    /// A request to sleep, `sleep\n{milliseconds}`, to wait for a signal, `signal\n{number}\nwait`, to call another
+    /// server, `http\n{step}`, to run a program, or to use the disk, the requests a native program makes.
     fn slept(
         &self,
         body: &mut Body<'_>,
@@ -215,6 +219,11 @@ impl Front<'_, '_> {
                         return Ok(mir::Expression::Around(before, answer, Vec::new()));
                     }
                 }
+                [StringPart::Literal(kind), step] if kind.value == Some(b"http\n".as_slice()) => {
+                    if let Some(step) = value(step) {
+                        return self.http_step(body, step);
+                    }
+                }
                 _ => {}
             }
         }
@@ -256,7 +265,7 @@ impl Front<'_, '_> {
             return Ok(mir::Expression::Around(before, Box::new(answer), Vec::new()));
         }
 
-        self.refuse(expression, "A wait for other than a time, a signal, a process or the disk")
+        self.refuse(expression, "A wait for other than a time, a signal, a server, a process or the disk")
     }
 
     /// The kind of what each `Async` of the type gives.

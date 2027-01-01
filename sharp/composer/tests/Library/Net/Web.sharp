@@ -29,6 +29,13 @@ public class Web
                 HttpContext c,
                 TagRoute route,
             ) => HttpResponse.text(`tag ${route.slug}`))
+            .get(
+                new RoutePath<DocsRoute>("/streamed/{**path}"),
+                (HttpContext c, DocsRoute route) => new HttpResponse(200, ["x-from" : ["there"]], "".toBytes(), [
+                    "of ".toBytes(),
+                    route.path.toBytes(),
+                ]),
+            )
             .map([HttpMethod.Get, HttpMethod.Head], new RoutePath<PingRoute>("/ping"), (
                 HttpContext c,
                 PingRoute route,

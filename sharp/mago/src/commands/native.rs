@@ -724,6 +724,7 @@ impl Named {
         let narrowed = Node::Program(program).filter_map(|node| match node {
             Node::TypePattern(pattern) if !members => match &pattern.hint {
                 Hint::Identifier(name) => Some(names.get(name).to_ascii_lowercase()),
+                Hint::Generic(generic) => names.resolve(&generic.name).map(<[u8]>::to_ascii_lowercase),
                 _ => None,
             },
             _ => None,

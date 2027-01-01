@@ -23841,6 +23841,7 @@ ZEND_FUNCTION(Sharp_Internal_silencedWarning)
 
 static PHP_MINIT_FUNCTION(sharp)
 {
+	sharp_async_startup(module_number);
 	sharp_pool_startup();
 	sharp_previous_interrupt = zend_interrupt_function;
 	zend_interrupt_function = sharp_activity_interrupt;

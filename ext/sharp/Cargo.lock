@@ -638,7 +638,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustls",
- "rustls-native-certs",
  "tokio",
  "tokio-rustls",
  "tower-service",
@@ -1351,10 +1350,6 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "deunicode",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
  "idna_adapter",
  "libc",
  "mago-objects",
@@ -1364,9 +1359,24 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-native-certs",
+ "sharp-http",
  "tokio",
  "tokio-postgres",
  "tokio-rustls",
+]
+
+[[package]]
+name = "sharp-http"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rustls",
+ "rustls-native-certs",
+ "tokio",
  "tower-service",
  "url",
 ]

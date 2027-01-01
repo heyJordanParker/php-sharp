@@ -201,7 +201,13 @@ public final class Routes
                 context.response.header(name, value);
             }
         }
-        if (response.body.length() > 0) {
+        if (response.chunks != null) {
+            using body = response.stream();
+            for (const chunk of body) {
+                context.response.write(chunk.data);
+                context.response.flush();
+            }
+        } else if (response.body.length() > 0) {
             context.response.write(response.body.data);
         }
     }
