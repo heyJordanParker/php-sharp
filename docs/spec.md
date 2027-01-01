@@ -11158,6 +11158,45 @@ public ExampleRun(private Echo echo) { }
 await this.echo.back("one line");   // "one line"
 -->
 
+**`Files.readLines(path)` gives a file's lines without their line endings,** and `null` for a file that does not exist:
+
+<!-- example files-read-lines -->
+```csharp
+// app/Notes.sharp
+namespace App;
+
+import Sharp.IO.Files;
+
+public class Notes
+{
+    public Notes(private Files files) { }
+
+    public async string? joined(string path)
+    {
+        await this.files.write(path, "one\ntwo\nthree");
+        const lines = await this.files.readLines(path);
+        await this.files.delete(path);
+
+        return lines?.join("|");   // compiles: Notes holds a Files, so it has the effect Files
+    }
+}
+```
+
+<!-- example files-read-lines -->
+```csharp
+// app/Module.sharp
+namespace App;
+
+module
+{
+    transient Notes = Notes;   // the standard library's module gives it the app's Files
+}
+```
+<!-- run files-read-lines
+public ExampleRun(private Notes notes) { }
+await this.notes.joined("/tmp/spec-read-lines.txt");   // "one|two|three"
+-->
+
 ### Zip archives
 
 Open a ZIP archive with `ZipArchive.open(path)`, and make one with `ZipArchive.create(path)`.
