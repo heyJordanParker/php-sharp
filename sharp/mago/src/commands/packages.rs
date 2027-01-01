@@ -703,7 +703,7 @@ fn restored(
     let autoload = autoload(&manifest);
     let cache = cache()?;
     let request = request(name, packages, platform(&cache)?)?;
-    let sources = sources(packages);
+    let sources = packages.dependencies.iter().filter_map(source).collect();
     let channels = channels(packages, DateTime::<Utc>::from(SystemTime::now()))?;
     let logins = logins(name);
     let project = Project {
@@ -722,24 +722,6 @@ fn restored(
         .map_err(|error| error.to_string())
 }
 
-/// What the project takes from git, folders and archives, where an override stands in place of what is listed.
-fn sources(packages: &Packages) -> Vec<Source> {
-    let listed = packages.dependencies.iter().filter_map(source).filter(|source| !overridden(packages, &source.name));
-
-    packages.overrides.iter().filter_map(override_source).chain(listed).collect()
-}
-
-/// Whether `[dependency-overrides]` takes the package `name` from a source.
-fn overridden(packages: &Packages, name: &str) -> bool {
-    packages.overrides.iter().any(|(other, from)| other == name && !matches!(from, Origin::Channel { .. }))
-}
-
-fn override_source((name, from): &(String, Origin)) -> Option<Source> {
-    let dependency = PackageDependency { name: name.clone(), feature: None, platform: None, from: from.clone() };
-
-    Some(Source { overrides: true, ..source(&dependency)? })
-}
-
 /// The source of a package the project takes from git, a folder or an archive.
 fn source(dependency: &PackageDependency) -> Option<Source> {
     let (address, folder) = match &dependency.from {
@@ -748,9 +730,7 @@ fn source(dependency: &PackageDependency) -> Option<Source> {
         Origin::Folder { path, editable } => (path.clone(), Some(*editable)),
     };
 
-    let platform = dependency.platform.clone();
-
-    Some(Source { name: dependency.name.clone(), address, folder, platform, overrides: false })
+    Some(Source { name: dependency.name.clone(), address, folder, platform: dependency.platform.clone() })
 }
 
 /// What a member takes from git, folders and archives, its neighbors' own among them.
@@ -769,10 +749,6 @@ impl Taken {
     fn by(found: &Workspace, index: usize, own: &Packages) -> Result<Self, String> {
         let mut taken = Self { chain: vec![index], ..Self::default() };
         if let Some(member) = found.members.get(index) {
-            // The root's overrides first, whose paths start at the root, so no listed source stands beside one.
-            for source in own.overrides.iter().filter_map(override_source) {
-                taken.take(found, &member.folder, &found.root, source)?;
-            }
             taken.read(found, &member.folder, &member.folder, own)?;
         }
 
@@ -787,54 +763,44 @@ impl Taken {
             if nested && dependency.feature.is_some() {
                 continue;
             }
-            if let Some(source) = source(dependency).filter(|source| !overridden(packages, &source.name)) {
-                self.take(found, app, from, source)?;
+            let Some(mut source) = source(dependency) else {
+                continue;
+            };
+            let at = source.folder.map(|_| normalized(&from.join(&source.address)));
+            let neighbor = at.as_ref().and_then(|at| found.members.iter().position(|member| member.folder == *at));
+            if let Some(at) = &at
+                && nested
+            {
+                source.address = relative(app, at);
             }
-        }
+            if let Some(neighbor) = neighbor {
+                if let Some(start) = self.chain.iter().position(|step| *step == neighbor) {
+                    let circle: Vec<&str> = self
+                        .chain
+                        .iter()
+                        .skip(start)
+                        .chain([&neighbor])
+                        .filter_map(|step| found.members.get(*step).map(|member| member.path.as_str()))
+                        .collect();
 
-        Ok(())
-    }
-
-    /// Adds `source`, listed by the project in `from`, for the member in `app`, and what it uses when it is a member.
-    fn take(&mut self, found: &Workspace, app: &Path, from: &Path, mut source: Source) -> Result<(), String> {
-        let at = source.folder.map(|_| normalized(&from.join(&source.address)));
-        let neighbor = at.as_ref().and_then(|at| found.members.iter().position(|member| member.folder == *at));
-        if let Some(at) = &at
-            && from != app
-        {
-            source.address = relative(app, at);
-        }
-        if let Some(neighbor) = neighbor {
-            if let Some(start) = self.chain.iter().position(|step| *step == neighbor) {
-                // An override of a member stands for the member's own use of itself.
-                if source.overrides && start + 1 == self.chain.len() {
-                    return Ok(());
+                    return Err(format!("members use each other in a circle: {}.", circle.join(", ")));
                 }
-                let circle: Vec<&str> = self
-                    .chain
-                    .iter()
-                    .skip(start)
-                    .chain([&neighbor])
-                    .filter_map(|step| found.members.get(*step).map(|member| member.path.as_str()))
-                    .collect();
-
-                return Err(format!("members use each other in a circle: {}.", circle.join(", ")));
+                self.neighbors.push(source.name.clone());
             }
-            self.neighbors.push(source.name.clone());
+            if !self.sources.iter().any(|other| other.name == source.name) {
+                self.sources.push(source);
+            }
+            let Some((neighbor, member)) = neighbor.and_then(|at| Some((at, found.members.get(at)?))) else {
+                continue;
+            };
+            if !self.used.contains(&neighbor) {
+                self.used.push(neighbor);
+            }
+            self.chain.push(neighbor);
+            let own = member_packages(found, member)?;
+            self.read(found, app, &member.folder, &own)?;
+            self.chain.pop();
         }
-        if !self.sources.iter().any(|other| other.name == source.name) {
-            self.sources.push(source);
-        }
-        let Some((neighbor, member)) = neighbor.and_then(|at| Some((at, found.members.get(at)?))) else {
-            return Ok(());
-        };
-        if !self.used.contains(&neighbor) {
-            self.used.push(neighbor);
-        }
-        self.chain.push(neighbor);
-        let own = member_packages(found, member)?;
-        self.read(found, app, &member.folder, &own)?;
-        self.chain.pop();
 
         Ok(())
     }
@@ -944,15 +910,7 @@ fn request(project: &str, packages: &Packages, platform: Vec<(String, Version)>)
         project: project.to_owned(),
         requires,
         constraints: packages.constraints.clone(),
-        // A source's one release stands whatever range is asked.
-        overrides: packages
-            .overrides
-            .iter()
-            .map(|(name, from)| match from {
-                Origin::Channel { range, .. } => (name.clone(), range.clone()),
-                _ => (name.clone(), "*".to_owned()),
-            })
-            .collect(),
+        overrides: packages.overrides.clone(),
         platform,
         ignored_advisories: packages.ignored_advisories.clone(),
         prerelease: match packages.prerelease_mode.as_deref() {

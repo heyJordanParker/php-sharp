@@ -27,57 +27,6 @@ pub fn project_folder(named: Option<&Path>) -> PathBuf {
     mago_database::workspace::project_above(&current).unwrap_or(current)
 }
 
-/// The project of the workspace `command` names with `-p`.
-pub fn project_named(command: &SharpCommand) -> Option<&str> {
-    match command {
-        SharpCommand::Build(build) => build.project.as_deref(),
-        SharpCommand::Format(format) => format.project.as_deref(),
-        SharpCommand::Test(test) => test.project.as_deref(),
-        SharpCommand::Task(task) => task.project.as_deref(),
-        _ => None,
-    }
-}
-
-/// The folder of the project `name` of the workspace `folder` is in, named by its `[workspace] name` or by the part of
-/// it after `/`.
-///
-/// # Errors
-///
-/// When `folder` is in no workspace, none of its projects has the name, two have it, or the workspace can't be read.
-pub fn folder_of(folder: &Path, name: &str) -> Result<PathBuf, String> {
-    let (Some(Scope::Root(found)) | Some(Scope::Member(found, _))) = mago_database::workspace::find(folder)? else {
-        return Err("`-p` names a project of a workspace, and this folder is in none.".to_owned());
-    };
-    let named: Vec<(&str, &Path)> = found
-        .members
-        .iter()
-        .filter_map(|member| {
-            let full = member.settings.table.get("workspace")?.get("name")?.as_str()?;
-
-            Some((full, member.folder.as_path()))
-        })
-        .collect();
-    let whole: Vec<_> = named.iter().filter(|(full, _)| *full == name).collect();
-    let taken = if whole.is_empty() {
-        named.iter().filter(|(full, _)| full.rsplit('/').next() == Some(name)).collect()
-    } else {
-        whole
-    };
-    match taken.as_slice() {
-        [(_, folder)] => Ok(folder.to_path_buf()),
-        [] => {
-            let all = named.iter().map(|(full, _)| *full).collect::<Vec<_>>().join(", ");
-
-            Err(format!("the workspace has no project `{name}`. It has: {all}."))
-        }
-        several => {
-            let all = several.iter().map(|(full, _)| *full).collect::<Vec<_>>().join(", ");
-
-            Err(format!("`{name}` names more than one project: {all}."))
-        }
-    }
-}
-
 /// The files and folders `command` names on the command line and finds in the project's folder.
 ///
 /// A command that opens its paths from the current folder, as `debug outline` does, isn't listed, so it prints each as

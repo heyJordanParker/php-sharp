@@ -25,10 +25,6 @@ use crate::error::Error;
 #[derive(Parser, Debug)]
 #[command(name = "build", about = "Check and compile the project")]
 pub struct BuildCommand {
-    /// The project of the workspace to build, by its name.
-    #[arg(long, short = 'p', value_name = "PROJECT", conflicts_with = "path")]
-    pub project: Option<String>,
-
     /// Check these files or folders, even outside the project's sources, and compile nothing.
     #[arg(conflicts_with_all = ["staged", "stdin_input", "watch"])]
     pub path: Vec<PathBuf>,
@@ -64,7 +60,6 @@ pub struct BuildCommand {
 impl Default for BuildCommand {
     fn default() -> Self {
         Self {
-            project: None,
             path: Vec::new(),
             staged: false,
             stdin_input: None,
@@ -94,7 +89,7 @@ impl BuildCommand {
         });
         let name = "sharp build";
         let step = activity::Step { name: name.to_owned(), cores: activity::CORES, counted, limit: None, ended: false };
-        if let Some(table) = activity::table(name, &[step], None) {
+        if let Some(table) = activity::table(name, &[step]) {
             eprint!("{table}");
         }
 

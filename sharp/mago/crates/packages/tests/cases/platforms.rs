@@ -48,7 +48,6 @@ fn source(name: &str, table: Option<&str>) -> Source {
         address: format!("../{name}"),
         folder: Some(false),
         platform: table.map(str::to_owned),
-        overrides: false,
     }
 }
 
