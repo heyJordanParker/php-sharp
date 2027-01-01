@@ -20,7 +20,7 @@ pub struct Measured {
 /// Returns LLVM's message when it has no machine for this target.
 pub fn measured() -> Result<Vec<Measured>, String> {
     let context = Context::create();
-    let (_, machine) = super::machine()?;
+    let (_, machine) = super::machine(false)?;
     let target = machine.get_target_data();
     let exception = context.struct_type(&exception(&context), false);
     let objects: [(&'static str, BasicTypeEnum<'_>); 11] = [

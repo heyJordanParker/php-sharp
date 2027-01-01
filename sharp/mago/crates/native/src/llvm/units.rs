@@ -58,6 +58,7 @@ struct Starting<'scope, 'env> {
     scope: &'scope Scope<'scope, 'env>,
     /// The archive of the runtime the program links, which each unit takes the code of what it calls from.
     runtime: &'env Path,
+    library: bool,
     running: Vec<ScopedJoinHandle<'scope, Result<Written, String>>>,
     failed: Option<String>,
 }
@@ -68,16 +69,16 @@ unsafe extern "C" fn start(user: *mut c_void, index: usize, bytes: *const c_char
     // SAFETY: the split gives the bitcode's own bytes, as many as `length`.
     let bitcode = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) }.to_vec();
     let thread = std::thread::Builder::new().name(format!("native-unit-{index}"));
-    let runtime = starting.runtime;
-    match thread.spawn_scoped(starting.scope, move || compile(&bitcode, runtime)) {
+    let (runtime, library) = (starting.runtime, starting.library);
+    match thread.spawn_scoped(starting.scope, move || compile(&bitcode, runtime, library)) {
         Ok(handle) => starting.running.push(handle),
         Err(error) => starting.failed = Some(error.to_string()),
     }
 }
 
 /// Optimizes the unit, and writes its object.
-fn compile(bitcode: &[u8], runtime: &Path) -> Result<Written, String> {
-    let (_, machine) = machine()?;
+fn compile(bitcode: &[u8], runtime: &Path, library: bool) -> Result<Written, String> {
+    let (_, machine) = machine(library)?;
     let context = Context::create();
     let buffer = MemoryBuffer::create_from_memory_range(bitcode, "unit");
     let module = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|message| message.to_string())?;
@@ -106,11 +107,12 @@ pub(super) fn write(
     listed: &HashMap<String, trace::Listed>,
     runtime: &Path,
     object: &Path,
+    library: bool,
 ) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from).min(64);
     let outside = CString::new(TABLE).map_err(|error| error.to_string())?;
     let mut written = std::thread::scope(|scope| -> Result<Vec<Written>, String> {
-        let mut starting = Starting { scope, runtime, running: Vec::new(), failed: None };
+        let mut starting = Starting { scope, runtime, library, running: Vec::new(), failed: None };
         // SAFETY: the module is whole and nothing else reads it while it splits.
         let units = unsafe {
             sharp_split(module.as_mut_ptr(), cores, LEAST, outside.as_ptr(), start, (&raw mut starting).cast())
@@ -130,7 +132,7 @@ pub(super) fn write(
             .collect()
     })?;
 
-    let (triple, machine) = machine()?;
+    let (triple, machine) = machine(library)?;
     let context = Context::create();
     let table = context.create_module("trace");
     table.set_triple(&triple);

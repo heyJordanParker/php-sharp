@@ -179,7 +179,31 @@ const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a nega
 ///
 /// Returns LLVM's message when it refuses the module or can't write the file.
 pub fn write_object(program: &Program, runtime: &Path, object: &Path) -> Result<bool, String> {
-    write(program, None, runtime, object)
+    write(program, Output::Program, runtime, object)
+}
+
+/// The one function a library's archive exports.
+pub const LIBRARY_ENTRY: &str = "sharp_rules";
+
+/// Writes `program` to `object` as a library, which has no `main`: [`LIBRARY_ENTRY`] runs the program's `main` in the
+/// process that links it, and gives its exit code.
+///
+/// # Errors
+///
+/// As [`write_object`].
+pub fn write_library_object(program: &Program, runtime: &Path, object: &Path) -> Result<(), String> {
+    write(program, Output::Library, runtime, object).map(|_| ())
+}
+
+/// What an archive holds beside the program's functions.
+#[derive(Clone, Copy)]
+enum Output<'settings> {
+    /// The `main` of an executable.
+    Program,
+    /// The `main` of a web server, with its `server.json`.
+    Web(&'settings [u8]),
+    /// [`LIBRARY_ENTRY`].
+    Library,
 }
 
 /// Writes the object of a web program, which serves with `settings`, the bytes of its `server.json`.
@@ -188,14 +212,15 @@ pub fn write_object(program: &Program, runtime: &Path, object: &Path) -> Result<
 ///
 /// As [`write_object`].
 pub fn write_web_object(program: &Program, settings: &[u8], runtime: &Path, object: &Path) -> Result<bool, String> {
-    write(program, Some(settings), runtime, object)
+    write(program, Output::Web(settings), runtime, object)
 }
 
 /// The machine the executable runs on, and its target triple.
 /// Sets LLVM's own options once, before any code is written.
 static OPTIONS: std::sync::Once = std::sync::Once::new();
 
-fn machine() -> Result<(TargetTriple, TargetMachine), String> {
+/// `library` says the code goes into a program that may stand at any address, so it names no address as a number.
+fn machine(library: bool) -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     OPTIONS.call_once(|| {
         let options = [c"sharp", c"-enable-tail-merge=false", c"-enable-misched=false", c"-enable-post-misched=false"]
@@ -216,7 +241,7 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     // The runtime is built for this one, and LLVM takes no function in that is for a processor that does more.
     let processor = if cfg!(target_arch = "x86_64") { "x86-64" } else { "generic" };
     // A Linux executable stands at a fixed address, so its code names an address as a number.
-    let relocations = if cfg!(target_os = "macos") { RelocMode::PIC } else { RelocMode::Static };
+    let relocations = if library || cfg!(target_os = "macos") { RelocMode::PIC } else { RelocMode::Static };
     let machine = target
         .create_target_machine(&triple, processor, "", level, relocations, CodeModel::Default)
         .ok_or_else(|| format!("LLVM has no target machine for {triple}."))?;
@@ -281,8 +306,9 @@ fn shows_fields(program: &Program) -> bool {
     shows
 }
 
-fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Path) -> Result<bool, String> {
-    let (triple, machine) = machine()?;
+fn write(program: &Program, output: Output<'_>, runtime: &Path, object: &Path) -> Result<bool, String> {
+    let library = matches!(output, Output::Library);
+    let (triple, machine) = machine(library)?;
     let context = Context::create();
     let module = context.create_module("program");
     module.set_triple(&triple);
@@ -316,7 +342,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
     compact::hold(&mut program);
     let ranges = Ranges::of(&mut program);
     let presence = Presence::of(&program);
-    let traces = emit(&context, &module, &program, (&ranges, &presence), settings).map_err(|failure| failure.0)?;
+    let traces = emit(&context, &module, &program, (&ranges, &presence), output).map_err(|failure| failure.0)?;
     let destructs = program.classes.iter().any(|class| class.destructs);
     memory::leave_alone(&context, &module, destructs).map_err(|failure| failure.0)?;
 
@@ -327,7 +353,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
 
     let ending = traces.is_none();
     let listed = traces.map(trace::Traces::into_listed).unwrap_or_default();
-    units::write(module, &listed, runtime, object)?;
+    units::write(module, &listed, runtime, object, library)?;
 
     Ok(ending)
 }
@@ -528,7 +554,7 @@ fn emit<'context>(
     module: &Module<'context>,
     program: &Program,
     (ranges, presence): (&Ranges, &Presence),
-    settings: Option<&[u8]>,
+    output: Output<'_>,
 ) -> Result<Option<trace::Traces<'context>>, Failure> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
@@ -599,7 +625,8 @@ fn emit<'context>(
     let wrappers = declared::wrappers(program);
     let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
     let destructs = program.classes.iter().any(|class| class.destructs);
-    let counting = Counting::new(context, module, &runtime, program.acyclic, destructs, (false, settings.is_some()))?;
+    let served = matches!(output, Output::Web(_));
+    let counting = Counting::new(context, module, &runtime, program.acyclic, destructs, (false, served))?;
     // The counts of the copy that `parallel()` runs.
     let atomic = Counting::new(context, module, &runtime, program.acyclic, destructs, (true, true))?;
     let mut classes = program
@@ -644,7 +671,7 @@ fn emit<'context>(
         layout.table = module.add_global(pointer, None, "table").as_pointer_value();
         described.push([drop_entry, layout.visit, numbered, json, pointer.const_null(), value]);
         layout.late.clone_from(&class.late);
-        layout.shared = settings.is_some() && class.shared;
+        layout.shared = served && class.shared;
         // A case's object lives as long as the program, so its count starts where no release can end it.
         for values in &class.cases {
             let count = context.i64_type().const_int(layouts::HELD_FOR_GOOD, false);
@@ -748,7 +775,7 @@ fn emit<'context>(
         measured: measured::Measured::default(),
         framed: false,
         name: &[],
-        served: settings.is_some(),
+        served,
         lets_go: &lets_go,
         body: None,
         closing: false,
@@ -1120,7 +1147,7 @@ fn emit<'context>(
     // A paused body holds its locals, which can lead back to it.
     let pauses = program.functions.iter().any(|function| function.asynchronous || function.yields.is_some());
     let collects = !program.acyclic || pauses;
-    if let Some(settings) = settings {
+    if let Output::Web(settings) = output {
         let ends = closes.then_some((runtime.paused_end, runtime.pending_take));
 
         let thread = program.worker.as_ref().map(|worker| (functions[worker.start.0], functions[worker.stop.0]));
@@ -1132,12 +1159,20 @@ fn emit<'context>(
 
     let status = context.i32_type();
     let pointer = context.ptr_type(AddressSpace::default());
-    let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
+    let library = matches!(output, Output::Library);
+    let main = if library {
+        module.add_function(LIBRARY_ENTRY, status.fn_type(&[], false), None)
+    } else {
+        module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None)
+    };
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(main, "entry"));
     let plain = by_name::leave_out(context, module, program, names_declared.is_some())?;
-    keep_arguments(context, module, &builder, main)?;
-    if !plain {
+    // The process that links a library keeps its own arguments, and ends in its own way.
+    if !library {
+        keep_arguments(context, module, &builder, main)?;
+    }
+    if !plain && !library {
         trace::hand(context, module, &builder, main)?;
     }
     if let Some(declare) = names_declared {
@@ -1178,7 +1213,9 @@ fn emit<'context>(
         builder.build_unreachable()?;
         builder.position_at_end(fine);
     }
-    builder.build_call(runtime.shutdown, &[], "")?;
+    if !library {
+        builder.build_call(runtime.shutdown, &[], "")?;
+    }
     let code = match code {
         Some(code) => builder.build_int_truncate(code, status, "status")?,
         None => status.const_zero(),
@@ -1187,7 +1224,7 @@ fn emit<'context>(
 
     traces.finish();
 
-    Ok((!plain).then_some(traces))
+    Ok((!plain && !library).then_some(traces))
 }
 
 /// Has the program's objects that only hold each other be freed.
