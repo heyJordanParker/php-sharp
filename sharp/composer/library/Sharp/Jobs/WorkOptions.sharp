@@ -1,6 +1,0 @@
-namespace Sharp.Jobs;
-
-public struct WorkOptions
-{
-    public WorkOptions() {}
-}
