@@ -1,5 +1,5 @@
 --TEST--
-saveChanges, executeUpsert, executeUpdate and toList store and read an internal entity, its private key and the internal classes it holds, and the compile reports none of its columns as unused, on each database
+insert, upsert, update and toList store and read an internal entity, its private key and the internal classes it holds, and the compile reports none of its columns as unused, on each database
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -41,20 +41,6 @@ $root = container_project('internal-entities', [
             private late int id { get; set; }
         }
         SHARP,
-    'app/ShopData.sharp' => <<<'SHARP'
-        namespace App;
-
-        import Sharp.Data.Database;
-        import Sharp.Data.DbContext;
-        import Sharp.Data.DbSet;
-
-        internal class ShopData : DbContext
-        {
-            public ShopData(Database database) : super(database) {}
-
-            public DbSet<Visit> visits => this.set<Visit>();
-        }
-        SHARP,
     'app/Counter.sharp' => <<<'SHARP'
         namespace App;
 
@@ -66,27 +52,22 @@ $root = container_project('internal-entities', [
 
             public async string visit(string home, string cart)
             {
-                const data = new ShopData(this.database);
-                data.visits.add(new Visit(page: "home", count: 1, stamp: new Stamp(by: "ada")));
-                await data.saveChanges();
-                const added = await data.visits.executeUpsert(
+                await this.database.insert(new Visit(page: "home", count: 1, stamp: new Stamp(by: "ada"))).execute();
+                const added = await this.database.upsert(
                     [
                         new Visit(page: "home", count: 2, stamp: new Stamp(by: "bo")),
                         new Visit(page: "cart", count: 5, stamp: new Stamp(by: "cy")),
                     ],
                     key => key.match(old => old.page, added => added.page),
-                    upsert => upsert.whenMatched(change => change.set(
-                        row => row.count,
-                        (old, added) => old.count + added.count,
-                    )),
-                );
-                const changed = await data.visits.filter(row => row.page == cart)
-                    .executeUpdate(row => row.set(visit => visit.count, visit => visit.count + 10));
-                const fresh = new ShopData(this.database);
-                const first = await fresh.visits.filter(row => row.page == home).first();
+                ).whenMatched(change => change.set(row => row.count, (old, added) => old.count + added.count)).execute();
+                const changed = await this.database.update<Visit>()
+                    .set(visit => visit.count, visit => visit.count + 10)
+                    .filter(row => row.page == cart)
+                    .execute();
+                const first = await this.database.from<Visit>().filter(row => row.page == home).first();
                 first.count += 100;
-                await fresh.saveChanges();
-                const rows = (await new ShopData(this.database).visits.sortedBy(row => row.page).toList())
+                await this.database.updateRow(first).execute();
+                const rows = (await this.database.from<Visit>().sortedBy(row => row.page).toList())
                     .map(row => `${row.page} ${row.count} ${row.stamp.by}`)
                     .join(", ");
 

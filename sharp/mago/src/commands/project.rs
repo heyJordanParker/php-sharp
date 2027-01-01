@@ -160,18 +160,21 @@ pub struct AddMigrationCommand {
     pub name: String,
 }
 
-/// The class `sharp migrations add` compiles into the app for the one run when the app declares a `DbContext`, in the
+/// The class `sharp migrations add` compiles into the app for the one run when the app has a model, in the
 /// compiled folder, which every project's `.gitignore` lists.
 const MIGRATIONS_ADD_FILE: &str = ".sharp/migrations-add/SharpMigrationsAdd.sharp";
 
 impl AddMigrationCommand {
-    /// Whether the project at `workspace` declares a `DbContext`, whose entities the migration is scaffolded from.
+    /// Whether the project at `workspace` has a model the migration is scaffolded from: a `[Table]` class, or the
+    /// snapshot of the tables it had.
     #[must_use]
     pub fn scaffolds_from_a_model(&self, workspace: &Path) -> bool {
-        is_migration_name(&self.name) && !declared_contexts(workspace).is_empty()
+        is_migration_name(&self.name)
+            && (!declared_tables(workspace).is_empty()
+                || workspace.join("app/Migrations/ModelSnapshot.sharp").is_file())
     }
 
-    /// Builds the project, then scaffolds the migration from the entities its contexts declare: a migration whose `up`
+    /// Builds the project, then scaffolds the migration from its `[Table]` classes: a migration whose `up`
     /// makes what changed since `app/Migrations/ModelSnapshot.sharp`, and the snapshot of the model it leaves, as
     /// `dotnet ef migrations add` does. It prints a line and writes nothing when the model has not changed.
     pub fn execute_from_the_model(
@@ -185,7 +188,7 @@ impl AddMigrationCommand {
         let source = scaffold_source(
             &self.name,
             &stamp_after_newest(&root.join("app/Migrations"), seconds),
-            &declared_contexts(&root),
+            &declared_tables(&root),
             root.join("app/Migrations/ModelSnapshot.sharp").is_file(),
         );
 
@@ -229,10 +232,12 @@ impl AddMigrationCommand {
     }
 }
 
-/// The program that scaffolds the migration `name` stamped `stamp` from the `contexts`, each a class name with its
+/// The program that scaffolds the migration `name` stamped `stamp` from the `tables`, each a class name with its
 /// namespace, with the snapshot's `build` when the app has one.
-fn scaffold_source(name: &str, stamp: &str, contexts: &[String], has_snapshot: bool) -> String {
-    let mut imports: Vec<String> = contexts.to_vec();
+fn scaffold_source(name: &str, stamp: &str, tables: &[String], has_snapshot: bool) -> String {
+    // Each table is imported under a name of its own, since two namespaces may each have a class of one name.
+    let mut imports: Vec<String> =
+        tables.iter().enumerate().map(|(position, table)| format!("{table} as Table{position}")).collect();
     imports.extend(
         [
             "Sharp.Data.MigrationBuilder",
@@ -249,8 +254,7 @@ fn scaffold_source(name: &str, stamp: &str, contexts: &[String], has_snapshot: b
     imports.sort();
     imports.dedup();
     let imports: String = imports.iter().map(|import| format!("import {import};\n")).collect();
-    let types: Vec<String> =
-        contexts.iter().map(|context| format!("typeof({})", context.rsplit('.').next().unwrap_or(context))).collect();
+    let types: Vec<String> = (0..tables.len()).map(|position| format!("typeof(Table{position})")).collect();
     let snapshot =
         if has_snapshot { ", snapshot: (MigrationBuilder schema) => new ModelSnapshot().build(schema)" } else { "" };
 
@@ -260,14 +264,14 @@ fn scaffold_source(name: &str, stamp: &str, contexts: &[String], has_snapshot: b
     )
 }
 
-/// The classes of the project's `app/` folder that extend `DbContext`, each as its namespace and name, as
-/// `App.Data.AppData`, in the order of their files.
-fn declared_contexts(workspace: &Path) -> Vec<String> {
+/// The classes of the project's `app/` folder that `[Table]` marks, each as its namespace and name, as
+/// `App.Data.Word`, in the order of their files.
+fn declared_tables(workspace: &Path) -> Vec<String> {
     let mut files = Vec::new();
     collect_sharp_files(&workspace.join("app"), &mut files);
     files.sort();
 
-    files.iter().filter_map(|file| std::fs::read_to_string(file).ok()).flat_map(|text| contexts_of(&text)).collect()
+    files.iter().filter_map(|file| std::fs::read_to_string(file).ok()).flat_map(|text| tables_of(&text)).collect()
 }
 
 fn collect_sharp_files(folder: &Path, files: &mut Vec<PathBuf>) {
@@ -284,31 +288,25 @@ fn collect_sharp_files(folder: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// The classes of one file's text whose header names `DbContext` as their parent.
-fn contexts_of(text: &str) -> Vec<String> {
+/// The classes of one file's text that `[Table]` marks.
+fn tables_of(text: &str) -> Vec<String> {
     let namespace = text
         .lines()
         .find_map(|line| line.trim().strip_prefix("namespace "))
         .map_or("", |rest| rest.trim_end_matches(';').trim());
     let mut found = Vec::new();
-    for line in text.lines() {
-        let words: Vec<&str> = line.split(|character: char| character.is_whitespace() || character == '{').collect();
+    let mut marked = false;
+    for line in text.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
+        marked |= line.starts_with("[Table(") || line.contains(", Table(");
+        let words: Vec<&str> =
+            line.split(|character: char| character.is_whitespace() || "{:<(".contains(character)).collect();
         let Some(position) = words.iter().position(|word| *word == "class") else {
             continue;
         };
-        let Some(name) = words.get(position + 1).filter(|name| !name.is_empty()) else {
-            continue;
-        };
-        let rest = &words[position + 2..];
-        let parent = rest
-            .iter()
-            .position(|word| *word == ":" || *word == "extends")
-            .and_then(|colon| rest.get(colon + 1))
-            .or_else(|| rest.iter().find(|word| word.starts_with(':')));
-        let named = parent.map(|parent| parent.trim_start_matches(':').rsplit(['.', '\\']).next().unwrap_or_default());
-        if named == Some("DbContext") {
+        if let Some(name) = words.get(position + 1).filter(|name| marked && !name.is_empty()) {
             found.push(if namespace.is_empty() { (*name).to_owned() } else { format!("{namespace}.{name}") });
         }
+        marked = false;
     }
 
     found

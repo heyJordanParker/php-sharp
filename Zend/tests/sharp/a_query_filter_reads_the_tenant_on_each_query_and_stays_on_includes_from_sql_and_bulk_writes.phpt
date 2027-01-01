@@ -1,5 +1,5 @@
 --TEST--
-A query filter the context declares reads the tenant again on each query, of each context, and stays on the set, an include, a lambda that reads the relation, count, any, fromSql, executeUpdate and executeDelete, until ignoreQueryFilters names it, on each database
+A query filter a model declares reads the tenant again on each query, of each database, and stays on the table, an include, a lambda that reads the relation, count, any, fromSql, an update and a delete, until ignoreQueryFilters names it, on each database
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -10,17 +10,16 @@ require __DIR__ . '/Container.inc';
 require __DIR__ . '/shop_project.inc';
 
 $files = [
-    'app/Data/OwnData.sharp' => <<<'SHARP'
+    'app/Data/OwnModel.sharp' => <<<'SHARP'
         namespace App.Data;
 
-        import Sharp.Data.Database;
         import Sharp.Data.ModelBuilder;
 
-        public class OwnData : ShopData
+        public class OwnModel : ShopModel
         {
-            public OwnData(Database database, Tenant tenant) : super(database, tenant) {}
+            public OwnModel(Tenant tenant) : super(tenant) {}
 
-            protected override void onModelCreating(ModelBuilder model)
+            public override void onModelCreating(ModelBuilder model)
             {
                 const own = this.tenant.id;
                 model.entity<Order>().hasQueryFilter(ShopFilter.Tenant, order => order.tenantId == own);
@@ -32,60 +31,63 @@ $files = [
 $root = container_project('query-filter', $files + shop_files(<<<'SHARP'
     namespace App.Data;
 
+    import Sharp.Data.Database;
+
     public class Queries
     {
-        public Queries(private ShopData data) {}
+        public Queries(private Database database) {}
 
         public async List<string> notes() =>
-            (await this.data.orders.sortedBy(order => order.id).toList()).map(order => order.note ?? "");
+            (await this.database.from<Order>().sortedBy(order => order.id).toList()).map(order => order.note ?? "");
 
-        public async int count() => await this.data.orders.count();
+        public async int count() => await this.database.from<Order>().count();
 
-        public async bool anyNoted(string note) => await this.data.orders.filter(order => order.note == note).any();
+        public async bool anyNoted(string note) => await this.database.from<Order>().filter(order => order.note == note).any();
 
         public async List<string> linesOfNoted(string note) =>
-            (await this.data.lines.filter(line => line.order.note == note).toList()).map(line => line.title ?? "");
+            (await this.database.from<OrderLine>().filter(line => line.order.note == note).toList()).map(line => line.title ?? "");
 
         public async List<string> written() =>
-            (await this.data.orders
+            (await this.database.from<Order>()
                 .fromSql("SELECT * FROM orders WHERE customer_id > ?", [0])
                 .sortedByDescending(order => order.id)
                 .toList())
                 .map(order => order.note ?? "");
 
         public async List<string> everyTenant() =>
-            (await this.data.orders.ignoreQueryFilters([ShopFilter.Tenant]).sortedBy(order => order.id).toList())
+            (await this.database.from<Order>().ignoreQueryFilters([ShopFilter.Tenant]).sortedBy(order => order.id).toList())
                 .map(order => order.note ?? "");
 
         public async int rename(string note) =>
-            await this.data.orders.executeUpdate(row => row.set(order => order.note, order => note));
+            await this.database.update<Order>().set(order => order.note, order => note).execute();
 
-        public async int clear() => await this.data.orders.executeDelete();
+        public async int clear() => await this.database.delete<Order>().execute();
     }
     SHARP));
 
 use Sharp\Testing\BlockOn;
 
+$path = sys_get_temp_dir() . '/sharp-query-filter-' . getmypid() . '.sqlite';
 $reports = [];
-foreach (query_connections() as $driver => $connect) {
+$shop = new App\Data\Tenant();
+$connections = query_connections(new App\Data\ShopModel($shop));
+$connections['sqlite'] = fn () => new Sharp\Data\SystemSqliteDatabase($path, model: new App\Data\ShopModel($shop));
+foreach ($connections as $driver => $connect) {
     $database = $connect();
     shop_tables($database, $driver);
-    $tenant = new App\Data\Tenant();
-    $data = new App\Data\ShopData($database, $tenant);
-    $customer = new App\Data\Customer('Anna', 'anna@x.com');
-    $data->customers->add($customer);
+    $shop->id = 1;
+    $rows = new App\Data\Rows($database);
+    $customer = BlockOn::run($rows->customer(new App\Data\Customer('Anna', 'anna@x.com')));
     foreach ([[1, 'one'], [2, 'two'], [1, 'three']] as [$owner, $note]) {
         $order = new App\Data\Order($owner, [], new App\Data\OrderDetails(), $note);
         $order->customer = $customer;
-        $data->orders->add($order);
+        $order = BlockOn::run($rows->order($order));
         $line = new App\Data\OrderLine(true, "line of $note");
         $line->order = $order;
-        $data->lines->add($line);
+        BlockOn::run($rows->line($line));
     }
-    BlockOn::run($data->saveChanges());
 
-    $shop = new App\Data\Tenant();
-    $queries = new App\Data\Queries(new App\Data\ShopData($database, $shop));
+    $queries = new App\Data\Queries($database);
     $lines = [];
     foreach ([1, 2] as $id) {
         $shop->id = $id;
@@ -97,18 +99,19 @@ foreach (query_connections() as $driver => $connect) {
     foreach ([2, 1] as $id) {
         $other = new App\Data\Tenant();
         $other->id = $id;
-        foreach ([App\Data\ShopData::class, App\Data\OwnData::class] as $class) {
-            $context = new $class($database, $other);
-            $seen = implode(',', BlockOn::run((new App\Data\Queries($context))->notes()));
-            $held = WeakReference::create($context);
-            unset($context);
+        foreach ([App\Data\ShopModel::class, App\Data\OwnModel::class] as $class) {
+            $model = new $class($other);
+            $reading = query_connections($model);
+            $reading['sqlite'] = fn () => new Sharp\Data\SystemSqliteDatabase($path, model: $model);
+            $read = $reading[$driver]();
+            $seen = implode(',', BlockOn::run((new App\Data\Queries($read))->notes()));
+            $held = WeakReference::create($read);
+            unset($read, $reading);
             $lines[] = 'another ' . substr(strrchr($class, '\\'), 1) . " of tenant $id: $seen, freed " . var_export($held->get() === null, true);
         }
     }
     $lines[] = 'ignored: ' . implode(',', BlockOn::run($queries->everyTenant()));
     $renamed = BlockOn::run($queries->rename('mine'));
-    // A context that already tracks a row keeps the values it read, so a new one reads what the bulk write left.
-    $queries = new App\Data\Queries(new App\Data\ShopData($database, $shop));
     $lines[] = "renamed $renamed: " . implode(',', BlockOn::run($queries->everyTenant()));
     $lines[] = 'deleted ' . BlockOn::run($queries->clear()) . ': ' . implode(',', BlockOn::run($queries->everyTenant()));
     $reports[$driver] = $lines;
@@ -121,15 +124,16 @@ foreach ($reports as $driver => $lines) {
         echo "$driver differs:\n", implode("\n", $lines), "\n";
     }
 }
+@unlink($path);
 remove_project($root);
 ?>
 --EXPECT--
 tenant 1: one,three, count 2, any two false, fromSql three,one, lines of two []
 tenant 2: two, count 1, any two true, fromSql two, lines of two [line of two]
-another ShopData of tenant 2: two, freed true
-another OwnData of tenant 2: two, freed true
-another ShopData of tenant 1: one,three, freed true
-another OwnData of tenant 1: one,three, freed true
+another ShopModel of tenant 2: two, freed true
+another OwnModel of tenant 2: two, freed true
+another ShopModel of tenant 1: one,three, freed true
+another OwnModel of tenant 1: one,three, freed true
 ignored: one,two,three
 renamed 1: one,mine,three
 deleted 1: one,three

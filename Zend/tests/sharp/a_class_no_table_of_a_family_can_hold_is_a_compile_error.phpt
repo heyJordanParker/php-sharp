@@ -54,14 +54,12 @@ try {
             namespace App.Data;
 
             import Sharp.Data.Database;
-            import Sharp.Data.DbContext;
-            import Sharp.Data.DbSet;
 
-            public class Platforms : DbContext
+            public class Platforms
             {
-                public Platforms(Database database) : super(database) {}
+                public Platforms(private Database database) {}
 
-                public DbSet<Integration> integrations => this.set<Integration>();
+                public async int integrations() => await this.database.from<Integration>().count();
             }
             SHARP,
     ]);
