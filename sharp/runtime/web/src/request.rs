@@ -41,11 +41,13 @@ pub(crate) struct Head {
     status: i64,
     /// Each header as `name: value` and a line break.
     headers: Vec<u8>,
+    /// Whether one of them is a `content-type`.
+    is_typed: bool,
 }
 
 impl Head {
     const fn new() -> Self {
-        Self { status: 200, headers: Vec::new() }
+        Self { status: 200, headers: Vec::new(), is_typed: false }
     }
 
     pub(crate) fn status(&self) -> i32 {
@@ -54,7 +56,7 @@ impl Head {
 
     /// The header lines, with the content type a response has when its code names none.
     pub(crate) fn lines(mut self) -> Vec<u8> {
-        if !self.headers.split(|&byte| byte == b'\n').any(|line| names(line, b"content-type")) {
+        if !self.is_typed {
             self.headers.extend_from_slice(HTML);
         }
 
@@ -246,7 +248,8 @@ pub unsafe extern "C" fn sharp_response_header(
     value: std::mem::ManuallyDrop<Text>,
 ) -> bool {
     HEAD.with_borrow_mut(|head| {
-        if !head.headers.is_empty() && name.eq_ignore_ascii_case(b"content-type") {
+        let is_type = name.eq_ignore_ascii_case(b"content-type");
+        if is_type && std::mem::replace(&mut head.is_typed, true) {
             let mut kept = Vec::new();
             for line in head.headers.split_inclusive(|&byte| byte == b'\n') {
                 if !names(line, b"content-type") {
@@ -299,7 +302,7 @@ pub extern "C" fn sharp_response_finish() -> bool {
 
 fn send(send: impl FnOnce(i32, &[u8], &[u8]) -> bool) {
     let (status, headers) = HEAD.with_borrow(|head| {
-        let copy = Head { status: head.status, headers: head.headers.clone() };
+        let copy = Head { headers: head.headers.clone(), ..*head };
 
         (copy.status(), copy.lines())
     });

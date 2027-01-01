@@ -31,6 +31,7 @@
 //! accepts no new connection, closes each connection that waits for a request, lets each request in flight finish
 //! within `[server] shutdown-timeout`, 30 s by default, then exits 0, or 1 when one was cut.
 
+mod clock;
 mod replace;
 mod slice;
 
@@ -909,8 +910,8 @@ thread_local! {
     /// The worker's field array, cleared and refilled for each request it runs.
     static FIELDS: RefCell<Vec<Field>> = const { RefCell::new(Vec::new()) };
     static WRITING: RefCell<Writing> = const { RefCell::new(Writing::new(false, false, true)) };
-    /// The second the worker last wrote a `date` header in, and its text.
-    static DATE: RefCell<(u64, [u8; 29])> = const { RefCell::new((0, [b' '; 29])) };
+    /// The start of the head the worker last wrote.
+    static BEGUN: RefCell<Begun> = const { RefCell::new(Begun::new()) };
     /// The worker as the heartbeat times it, when the settings give a `request-timeout`.
     static WORKER: RefCell<Option<Arc<Worker>>> = const { RefCell::new(None) };
 }
@@ -973,17 +974,68 @@ fn http_date(since_1970: u64) -> String {
     )
 }
 
-/// Writes the `date` header's value for the current second.
-fn date(out: &mut Vec<u8>) {
-    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-    DATE.with(|cell| {
-        let mut cell = cell.borrow_mut();
-        if cell.0 != now {
-            cell.1.copy_from_slice(&http_date(now).as_bytes()[..29]);
-            cell.0 = now;
+/// The start of a response's head: its status line, the header lines the app gave and its `date`. Most responses of an
+/// app start as the one before, so a worker keeps what it last wrote.
+struct Begun {
+    status: u16,
+    old: bool,
+    second: u64,
+    /// The header lines as the app gave them.
+    headers: Vec<u8>,
+    lines: Vec<u8>,
+    /// Whether the app ends the connection.
+    closes: bool,
+}
+
+impl Begun {
+    const fn new() -> Self {
+        Self { status: 0, old: false, second: 0, headers: Vec::new(), lines: Vec::new(), closes: false }
+    }
+
+    /// Writes the start of this response, unless it starts as the last one did.
+    fn with(&mut self, status: StatusCode, old: bool, headers: &[u8]) -> &Self {
+        let second = clock::seconds();
+        let same = self.second == second && self.status == status.as_u16() && self.old == old;
+        if !same || self.headers != headers {
+            (self.status, self.old, self.second) = (status.as_u16(), old, second);
+            self.headers.clear();
+            self.headers.extend_from_slice(headers);
+            self.write(status);
         }
-        out.extend_from_slice(&cell.1);
-    });
+
+        self
+    }
+
+    fn write(&mut self, status: StatusCode) {
+        let Self { headers, lines: out, .. } = self;
+        out.clear();
+        self.closes = false;
+        out.extend_from_slice(if self.old { b"HTTP/1.0 " } else { b"HTTP/1.1 " });
+        out.extend_from_slice(status.as_str().as_bytes());
+        out.push(b' ');
+        out.extend_from_slice(status.canonical_reason().unwrap_or("").as_bytes());
+        out.extend_from_slice(b"\r\n");
+        let mut dated = false;
+        for (name, value) in fields(headers) {
+            if name.eq_ignore_ascii_case(b"content-length") || name.eq_ignore_ascii_case(b"transfer-encoding") {
+                continue;
+            }
+            if name.eq_ignore_ascii_case(b"connection") {
+                self.closes |= has_token(value, b"close");
+                continue;
+            }
+            dated |= name.eq_ignore_ascii_case(b"date");
+            out.extend(name.iter().map(u8::to_ascii_lowercase));
+            out.extend_from_slice(b": ");
+            out.extend_from_slice(value);
+            out.extend_from_slice(b"\r\n");
+        }
+        if !dated {
+            out.extend_from_slice(b"date: ");
+            out.extend_from_slice(http_date(self.second).as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+    }
 }
 
 /// How a response's head frames its body.
@@ -1029,33 +1081,11 @@ fn fields(headers: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
 /// and an app's `connection: close` ends the connection after the response.
 fn head(writing: &mut Writing, status: StatusCode, headers: &[u8], framing: Framing) {
     let out = &mut writing.out;
-    out.extend_from_slice(if writing.old { b"HTTP/1.0 " } else { b"HTTP/1.1 " });
-    out.extend_from_slice(status.as_str().as_bytes());
-    out.push(b' ');
-    out.extend_from_slice(status.canonical_reason().unwrap_or("").as_bytes());
-    out.extend_from_slice(b"\r\n");
-    let mut dated = false;
-    for (name, value) in fields(headers) {
-        if name.eq_ignore_ascii_case(b"content-length") || name.eq_ignore_ascii_case(b"transfer-encoding") {
-            continue;
-        }
-        if name.eq_ignore_ascii_case(b"connection") {
-            if has_token(value, b"close") {
-                writing.keep_alive = false;
-            }
-            continue;
-        }
-        dated |= name.eq_ignore_ascii_case(b"date");
-        out.extend(name.iter().map(u8::to_ascii_lowercase));
-        out.extend_from_slice(b": ");
-        out.extend_from_slice(value);
-        out.extend_from_slice(b"\r\n");
-    }
-    if !dated {
-        out.extend_from_slice(b"date: ");
-        date(out);
-        out.extend_from_slice(b"\r\n");
-    }
+    BEGUN.with_borrow_mut(|begun| {
+        let begun = begun.with(status, writing.old, headers);
+        out.extend_from_slice(&begun.lines);
+        writing.keep_alive &= !begun.closes;
+    });
     match framing {
         Framing::Length(length) => {
             out.extend_from_slice(b"content-length: ");
@@ -1257,9 +1287,7 @@ fn http2_head(status: StatusCode, headers: &[u8], length: Option<usize>) -> http
         }
     }
     if !sent.contains_key(http::header::DATE) {
-        let mut now = Vec::with_capacity(29);
-        date(&mut now);
-        if let Ok(now) = http::HeaderValue::from_bytes(&now) {
+        if let Ok(now) = http::HeaderValue::from_str(&http_date(clock::seconds())) {
             sent.insert(http::header::DATE, now);
         }
     }
@@ -2114,7 +2142,7 @@ async fn connection(
     let mut waits = false;
     loop {
         if buffer.is_empty() {
-            let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
+            let idle = tokio::time::Instant::from_std(clock::now()) + settings().keep_alive_timeout;
             if STOPPING.load(Ordering::SeqCst) || (answered && generation.closing()) {
                 return Ok(());
             }
