@@ -1,6 +1,6 @@
 //! `sharp show <name>`: what a declaration is, by its name, and every use of it.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
@@ -19,6 +19,7 @@ use mago_database::file::FileType;
 use mago_hash::HashSet;
 use mago_server::Server;
 use mago_span::Span;
+use mago_syntax::dialect::Dialect;
 use mago_word::Word;
 use rayon::prelude::*;
 
@@ -111,6 +112,7 @@ impl ShowCommand {
             (shown, built_in_class(&server, name), end)
         } else {
             let mut found = named(&server, name);
+            without_stubs(&server, &mut found);
 
             match found.len() {
                 1 => {
@@ -118,7 +120,9 @@ impl ShowCommand {
                     let mut shown = declared(&server, &declaration)?;
                     let after_signature = shown.len();
                     if matches!(declaration.what, What::Class(_)) {
-                        shown.push_str(&member_list(&server, &declaration)?);
+                        for (_, signature) in member_list(&server, &declaration)? {
+                            let _ = writeln!(shown, "    {signature}");
+                        }
                     }
 
                     (shown, Some(declaration), after_signature)
@@ -130,7 +134,7 @@ impl ShowCommand {
                         return Ok(ExitCode::SUCCESS);
                     }
 
-                    let near = nearest(declarations(&server, |_, _| true).map(|declaration| declaration.name), name);
+                    let near = near(&server, name);
                     let near = if near.is_empty() {
                         String::new()
                     } else {
@@ -439,6 +443,32 @@ pub(crate) fn listed(names: &[String]) -> String {
     }
 }
 
+/// Whether `span` is of a stub, which says what PHP or an extension of it declares.
+fn is_stub(server: &Server, span: Span) -> bool {
+    server
+        .database()
+        .get(&span.file_id)
+        .is_ok_and(|file| !matches!(file.file_type, FileType::Host | FileType::Vendored) && Dialect::of(&file).is_php())
+}
+
+/// Removes what PHP's stubs declare when PHP# code has the name too, as `Sharp.Text.Regex` beside the `Regex` of an
+/// extension.
+pub(crate) fn without_stubs(server: &Server, found: &mut Vec<Declaration>) {
+    if found.iter().any(|declaration| !is_stub(server, declaration.span)) {
+        found.retain(|declaration| !is_stub(server, declaration.span));
+    }
+}
+
+/// The declarations whose names are nearest `name`, those of PHP's stubs only when no other is near.
+pub(crate) fn near(server: &Server, name: &str) -> Vec<String> {
+    let names = |stub: bool| {
+        declarations(server, move |_, span| is_stub(server, span) == stub).map(|declaration| declaration.name)
+    };
+    let near = nearest(names(false), name);
+
+    if near.is_empty() { nearest(names(true), name) } else { near }
+}
+
 /// The three names whose ending is nearest `name`, among those near enough to be a slip of it. An ending has as many
 /// parts as `name`, so `Ordre.total` is near `App.Shop.Order.total`, and no other `total`.
 pub(crate) fn nearest(names: impl Iterator<Item = String>, name: &str) -> Vec<String> {
@@ -519,23 +549,30 @@ fn classes<'s>(server: &'s Server, keep: impl Keep + 's) -> impl Iterator<Item =
     })
 }
 
+/// Each namespace `name` is the full name of or an ending of, with its classes and functions in order of their names.
+pub(crate) fn namespaces(server: &Server, name: &str) -> BTreeMap<String, Vec<Declaration>> {
+    let held = classes(server, |_, _| true).chain(
+        functions(server, |_, _| true)
+            .filter(|declaration| matches!(declaration.what, What::Callee(FunctionLikeIdentifier::Function(_)))),
+    );
+    let mut namespaces: BTreeMap<String, Vec<Declaration>> = BTreeMap::new();
+    for declaration in held {
+        let outer = declaration.name.rsplit_once('.').map_or("", |(outer, _)| outer);
+        if ends_in(outer, name) {
+            namespaces.entry(outer.to_owned()).or_default().push(declaration);
+        }
+    }
+    for inside in namespaces.values_mut() {
+        inside.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    namespaces
+}
+
 /// The classes and functions of the namespace `name` ends, each with its place, or none when no namespace ends so.
 fn namespace(server: &Server, name: &str) -> Result<Option<String>, Error> {
-    let held: Vec<Declaration> = classes(server, |_, _| true)
-        .chain(
-            functions(server, |_, _| true)
-                .filter(|declaration| matches!(declaration.what, What::Callee(FunctionLikeIdentifier::Function(_)))),
-        )
-        .collect();
-    let outer = |full: &str| full.rsplit_once('.').map_or(String::new(), |(outer, _)| outer.to_owned());
-    let namespaces: BTreeSet<String> =
-        held.iter().map(|declaration| outer(&declaration.name)).filter(|full| ends_in(full, name)).collect();
-
     let mut shown = String::new();
-    for full in namespaces {
-        let mut inside: Vec<&Declaration> =
-            held.iter().filter(|declaration| outer(&declaration.name) == full).collect();
-        inside.sort_by(|a, b| a.name.cmp(&b.name));
+    for (full, inside) in namespaces(server, name) {
         let _ = writeln!(shown, "namespace {full}");
         for declaration in inside {
             let file = file_of(server, declaration.span)?;
@@ -547,8 +584,8 @@ fn namespace(server: &Server, name: &str) -> Result<Option<String>, Error> {
     Ok((!shown.is_empty()).then_some(shown))
 }
 
-/// The signature of each member the class `class` declares, in the order it writes them.
-fn member_list(server: &Server, class: &Declaration) -> Result<String, Error> {
+/// Each member the class `class` declares, in the order it writes them, with its signature.
+pub(crate) fn member_list(server: &Server, class: &Declaration) -> Result<Vec<(Declaration, String)>, Error> {
     let (file_id, start, end) = (class.span.file_id, class.span.start.offset, class.span.end.offset);
     let inside =
         move |_: &[u8], span: Span| span.file_id == file_id && start <= span.start.offset && span.end.offset <= end;
@@ -557,12 +594,15 @@ fn member_list(server: &Server, class: &Declaration) -> Result<String, Error> {
 
     let file = file_of(server, class.span)?;
     let contents = String::from_utf8_lossy(file.sharp_source());
-    let mut shown = String::new();
-    for member in held {
-        let _ = writeln!(shown, "    {}", written(server, &contents, &member));
-    }
 
-    Ok(shown)
+    Ok(held
+        .into_iter()
+        .map(|member| {
+            let signature = written(server, &contents, &member);
+
+            (member, signature)
+        })
+        .collect())
 }
 
 /// Every property, constant and enum case, under the class that declares it.

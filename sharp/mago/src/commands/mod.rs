@@ -31,6 +31,7 @@ pub mod lint;
 pub mod list;
 pub mod list_files;
 pub mod machine;
+mod map;
 pub mod members;
 pub mod r#move;
 #[cfg(feature = "native")]

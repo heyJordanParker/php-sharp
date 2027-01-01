@@ -1,5 +1,6 @@
 //! `sharp read <target>...`: whole files, or their paths, of classes by their names or of paths.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -9,17 +10,23 @@ use clap::ColorChoice;
 use clap::Parser;
 use rayon::prelude::*;
 
+use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_database::DatabaseReader;
 use mago_hash::HashSet;
 use mago_server::Server;
+use mago_word::Word;
+use mago_word::word;
 
 use crate::commands::show::Declaration;
 use crate::commands::show::What;
 use crate::commands::show::analyzed;
 use crate::commands::show::declarations;
+use crate::commands::show::dotted;
 use crate::commands::show::listed;
 use crate::commands::show::named;
-use crate::commands::show::nearest;
+use crate::commands::show::namespaces;
+use crate::commands::show::near;
+use crate::commands::show::without_stubs;
 use crate::config::Configuration;
 use crate::error::Error;
 
@@ -29,10 +36,11 @@ use crate::error::Error;
     name = "read",
     about = "Print whole files, of classes by their names or of paths.",
     long_about = "Print each target's whole file, with its line numbers, once.\n\n\
-                  A target is a path, or a name as `sharp show` takes it, as `Order` or `App.Shop.Order`."
+                  A target is a path, or a name as `sharp show` takes it, as `Order` or `App.Shop.Order`, or a \
+                  namespace, which is each of its files."
 )]
 pub struct ReadCommand {
-    /// Class names and file paths.
+    /// Class names, namespaces and file paths.
     #[arg(required = true, value_name = "TARGET")]
     pub targets: Vec<String>,
 
@@ -60,10 +68,12 @@ impl ReadCommand {
             if let Some(path) = path {
                 files.push(path);
             } else if let Some(server) = &server {
-                match declaration(server, target) {
-                    Ok(declaration) => {
-                        let file = server.database().get(&declaration.span.file_id)?;
-                        files.push(root.join(String::from_utf8_lossy(&file.name).as_ref()));
+                match targets(server, target) {
+                    Ok(found) => {
+                        for declaration in found {
+                            let file = server.database().get(&declaration.span.file_id)?;
+                            files.push(root.join(String::from_utf8_lossy(&file.name).as_ref()));
+                        }
                     }
                     Err(refused) => {
                         eprintln!("error: {refused}");
@@ -96,9 +106,10 @@ fn path_of(root: &Path, target: &str) -> Option<PathBuf> {
     Some(root.join(target)).filter(|path| path.is_file())
 }
 
-/// The one declaration `name` ends, a class before any member of the name.
+/// The one declaration `name` ends, a class before any member of the name, or the member a class inherits by it.
 pub(crate) fn declaration(server: &Server, name: &str) -> Result<Declaration, String> {
     let mut found = named(server, name);
+    without_stubs(server, &mut found);
     if found.iter().any(|declaration| matches!(declaration.what, What::Class(_))) {
         found.retain(|declaration| matches!(declaration.what, What::Class(_)));
     }
@@ -107,13 +118,102 @@ pub(crate) fn declaration(server: &Server, name: &str) -> Result<Declaration, St
 
         return Err(format!("{} declarations end in `{name}`: {}.", names.len(), listed(&names)));
     }
+    if let Some(found) = found.pop() {
+        return Ok(found);
+    }
 
-    found.pop().ok_or_else(|| {
-        let near = nearest(declarations(server, |_, _| true).map(|declaration| declaration.name), name);
-        let near = if near.is_empty() { String::new() } else { format!(" The nearest names are {}.", listed(&near)) };
+    if let Some((owner, member)) = name.rsplit_once('.')
+        && let Some(class) = class_named(server, owner)
+    {
+        return inherited(server, class, member).ok_or_else(|| {
+            let mut members = members_of(class);
+            members.extend(class.declaring_method_ids.values().filter_map(|method| {
+                let owner = server.codebase().get_class_like(method.get_class_name())?;
+                let method = server.codebase().get_method_by_id(method)?;
+                let name = dotted(method.original_name.as_bytes());
 
-        format!("nothing is named `{name}`, and no file is at that path.{near}")
-    })
+                // What PHP# adds to a class, as its `parse`, stands where the class does.
+                (method.span != owner.span && name != "__construct").then_some(name)
+            }));
+            let class = dotted(class.original_name.as_bytes());
+            if members.is_empty() {
+                return format!("`{class}` has no `{member}`, and no other member.");
+            }
+
+            format!("`{class}` has no `{member}`. Its members are {}.", listed(&Vec::from_iter(members)))
+        });
+    }
+
+    let near = near(server, name);
+    let near = if near.is_empty() { String::new() } else { format!(" The nearest names are {}.", listed(&near)) };
+
+    Err(format!("nothing is named `{name}`, and no file is at that path.{near}"))
+}
+
+/// The one class `name` ends.
+pub(crate) fn class_named<'s>(server: &'s Server, name: &str) -> Option<&'s ClassLikeMetadata> {
+    let mut found = named(server, name);
+    without_stubs(server, &mut found);
+    let classes: Vec<Word> = found
+        .into_iter()
+        .filter_map(|declaration| match declaration.what {
+            What::Class(class) => Some(class),
+            _ => None,
+        })
+        .collect();
+    let [class] = classes.as_slice() else {
+        return None;
+    };
+
+    server.codebase().get_class_like(*class)
+}
+
+/// The names of the properties, constants and cases of `class`.
+fn members_of(class: &ClassLikeMetadata) -> BTreeSet<String> {
+    class
+        .declaring_property_ids
+        .keys()
+        .chain(class.constants.keys())
+        .chain(class.enum_cases.keys())
+        .map(|name| dotted(name.as_bytes()).trim_start_matches('$').to_owned())
+        .collect()
+}
+
+/// The declaration in a parent of the member `member` that `class` inherits.
+fn inherited(server: &Server, class: &ClassLikeMetadata, member: &str) -> Option<Declaration> {
+    let codebase = server.codebase();
+    let span = codebase
+        .get_declaring_method_class(class.name, word(member))
+        .and_then(|owner| codebase.get_method(owner, word(member)))
+        .map(|method| method.span)
+        .or_else(|| {
+            let property = codebase.get_declaring_property(class.name, word(format!("${member}")))?;
+
+            property.span.or(property.name_span)
+        })
+        .or_else(|| class.constants.get(&word(member)).map(|constant| constant.span))?;
+    let short = member.to_owned();
+
+    declarations(server, move |_, declared| declared == span)
+        .find(|declaration| declaration.name.rsplit('.').next().is_some_and(|name| name.eq_ignore_ascii_case(&short)))
+}
+
+/// The one namespace `name` ends, with its classes and functions, when nothing else has the name.
+pub(crate) fn namespace_named(server: &Server, name: &str) -> Option<(String, Vec<Declaration>)> {
+    if !named(server, name).is_empty() {
+        return None;
+    }
+    let mut found = namespaces(server, name);
+
+    if found.len() == 1 { found.pop_first() } else { None }
+}
+
+/// What `name` names: each class and function of a namespace, or else one declaration.
+pub(crate) fn targets(server: &Server, name: &str) -> Result<Vec<Declaration>, String> {
+    match namespace_named(server, name) {
+        Some((_, held)) => Ok(held),
+        None => declaration(server, name).map(|declaration| vec![declaration]),
+    }
 }
 
 /// Each of `files`, once, with its name from `root`.

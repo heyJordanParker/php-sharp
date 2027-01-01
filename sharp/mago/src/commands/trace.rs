@@ -17,9 +17,11 @@ use mago_codex::metadata::module::ModuleKind;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileId;
+use mago_database::file::FileType;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_server::Server;
+use mago_syntax::dialect::Dialect;
 use mago_syntax::lexer::Lexer;
 use mago_syntax::settings::LexerSettings;
 use mago_syntax::token::TokenKind;
@@ -27,10 +29,13 @@ use mago_syntax_core::input::Input;
 use mago_word::Word;
 use mago_word::word;
 
+use crate::commands::graph::bindings;
 use crate::commands::graph::bound;
 use crate::commands::graph::heard_by;
 use crate::commands::graph::is_own;
-use crate::commands::read::declaration;
+use crate::commands::graph::is_test;
+use crate::commands::read::class_named;
+use crate::commands::read::targets;
 use crate::commands::show::Declaration;
 use crate::commands::show::What;
 use crate::commands::show::analyzed;
@@ -50,7 +55,9 @@ use crate::error::Error;
     about = "Print the source of everything a method runs.",
     long_about = "Print the source of everything of the project a method runs, each method once, under its class, \
                   with the fields and constants they read.\n\n\
-                  A symbol is a name as `sharp show` takes it, as `Checkout.pay`, or a class, which is all its methods."
+                  A symbol is a name as `sharp show` takes it, as `Checkout.pay`, or a class, which is all its \
+                  methods, or a namespace, which is all its classes. Where several classes could run, the one a symbol \
+                  names does."
 )]
 pub struct TraceCommand {
     /// The methods' names.
@@ -71,8 +78,11 @@ impl TraceCommand {
         let mut trace = Trace::new(&server);
         let mut entries = Vec::new();
         for symbol in &self.symbols {
-            match declaration(&server, symbol) {
-                Ok(declaration) => entries.push(declaration),
+            match targets(&server, symbol) {
+                Ok(found) => {
+                    trace.chosen.extend(chosen(&server, symbol));
+                    entries.extend(found);
+                }
                 Err(refused) => {
                     eprintln!("error: {refused}");
                     exit = ExitCode::FAILURE;
@@ -80,9 +90,22 @@ impl TraceCommand {
             }
         }
         for declaration in entries {
-            let callers = callers(&server, &declaration);
+            let file = file_of(&server, declaration.span)?;
+            let own = file.file_type == FileType::Host;
+            let function = matches!(declaration.what, What::Callee(FunctionLikeIdentifier::Function(_)));
+            if function || !own && !Dialect::of(&file).is_sharp() {
+                eprintln!("error: `{}` is PHP's own or plain PHP, and has no PHP# code to trace.", declaration.name);
+                exit = ExitCode::FAILURE;
+
+                continue;
+            }
+            trace.package = !own;
+            let (callers, tests) = callers(&server, &declaration);
             if !callers.is_empty() {
                 println!("{} is called by {callers}", declaration.name);
+            }
+            if !tests.is_empty() {
+                println!("{} is tested by {tests}", declaration.name);
             }
             trace.namespace = namespace_of(&server, declaration.what).unwrap_or_default();
             match declaration.what {
@@ -101,19 +124,34 @@ impl TraceCommand {
     }
 }
 
-/// The methods outside `tests/` that call `declaration`, under their classes, as `Checkout.pay, refund; Commands.main`.
-fn callers(server: &Server, declaration: &Declaration) -> String {
+/// The class `symbol` names, or the one whose member it names.
+fn chosen(server: &Server, symbol: &str) -> Option<Word> {
+    let owner = || class_named(server, symbol.rsplit_once('.')?.0);
+
+    class_named(server, symbol).or_else(owner).map(|class| class.name)
+}
+
+/// The methods outside `tests/` that call `declaration`, under their classes, as `Checkout.pay, refund; Commands.main`,
+/// and the classes in `tests/` that do.
+fn callers(server: &Server, declaration: &Declaration) -> (String, String) {
+    let mut tests = BTreeSet::new();
     let mut callers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for used in uses(server, declaration).uses {
-        if !used.call || used.path.split('/').any(|part| part == "tests") {
+        // A method's other uses read it as a value, as a route does its handler.
+        if !used.call && !matches!(declaration.what, What::Callee(_)) {
             continue;
         }
         let within = used.within.split(" through ").next().unwrap_or_default();
         let (class, member) = within.rsplit_once('.').unwrap_or((used.path.as_str(), within));
+        if is_test(&used.path) {
+            tests.insert(class.to_owned());
+
+            continue;
+        }
         callers.entry(class.to_owned()).or_default().insert(member.to_owned());
     }
 
-    callers
+    let callers = callers
         .into_iter()
         .map(|(class, members)| {
             let members: Vec<String> = members.into_iter().filter(|member| !member.is_empty()).collect();
@@ -121,7 +159,9 @@ fn callers(server: &Server, declaration: &Declaration) -> String {
             if members.is_empty() { class } else { format!("{class}.{}", members.join(", ")) }
         })
         .collect::<Vec<_>>()
-        .join("; ")
+        .join("; ");
+
+    (callers, Vec::from_iter(tests).join(", "))
 }
 
 /// The namespace of the class that declares `what`.
@@ -150,6 +190,8 @@ struct Trace<'s> {
     /// The namespace of the symbol followed now, whose code is printed. What it runs in others is named by its
     /// signature.
     namespace: String,
+    /// Whether that symbol is a package's or the standard library's, whose code is printed for it alone.
+    package: bool,
     /// The signatures of what they run in others, by class and place.
     outside: BTreeMap<String, (Word, BTreeMap<u32, String>)>,
     /// Each class with a printed member, in the order it was reached.
@@ -165,6 +207,10 @@ struct Trace<'s> {
     /// The classes each file names, with where it names them, and whether `new` stands before the name.
     named: HashMap<FileId, Vec<(u32, Word, bool)>>,
     heard: Vec<(String, Word, String)>,
+    /// The classes the symbols name, which run where several could.
+    chosen: HashSet<Word>,
+    /// Each place whose code isn't followed, with why.
+    stopped: BTreeSet<(String, u32, String)>,
 }
 
 impl<'s> Trace<'s> {
@@ -172,6 +218,7 @@ impl<'s> Trace<'s> {
         Self {
             server,
             namespace: String::new(),
+            package: false,
             outside: BTreeMap::new(),
             classes: Vec::new(),
             members: HashMap::default(),
@@ -181,6 +228,8 @@ impl<'s> Trace<'s> {
             seen: HashSet::default(),
             named: HashMap::default(),
             heard: heard_by(server),
+            chosen: HashSet::default(),
+            stopped: BTreeSet::new(),
         }
     }
 
@@ -189,7 +238,10 @@ impl<'s> Trace<'s> {
         let short = dotted(class.original_name.as_bytes());
         let short = short.strip_prefix("Sharp.").unwrap_or(&short);
 
-        (is_own(self.server, class) && built_in(short).is_none()).then_some(class)
+        let read = is_own(self.server, class)
+            || self.package && file_of(self.server, class.span).is_ok_and(|file| Dialect::of(&file).is_sharp());
+
+        (read && built_in(short).is_none()).then_some(class)
     }
 
     fn method(&self, class: Word, method: Word) -> Option<&'s FunctionLikeMetadata> {
@@ -231,7 +283,7 @@ impl<'s> Trace<'s> {
             return;
         };
         let (_, signatures) = self.outside.entry(place).or_insert_with(|| (class.name, BTreeMap::new()));
-        signatures.insert(start, signature(&source[from..end as usize]).replace("( ", "(").replace(", )", ")"));
+        signatures.insert(start, on_one_line(&signature(&source[from..end as usize])));
     }
 
     /// Prints the line that declares `class`, over its members.
@@ -295,22 +347,40 @@ impl<'s> Trace<'s> {
             return;
         }
         let (givers, run) = self.givers(class, method);
-        let abstracted = metadata.method_metadata.as_ref().is_some_and(|method| !method.has_body);
         if !givers.is_empty() {
             let names = givers.iter().map(|giver| name(*giver)).collect();
             self.given.insert((file, start), names);
         }
         self.print(class, start, end);
         self.next.push_back(Piece { file, start, end });
-        if abstracted {
-            for giver in run {
-                self.reach(giver, method);
-            }
+        if let Ok(written) = self.server.database().get(&file)
+            && !Dialect::of(&written).is_sharp()
+        {
+            self.stop(file, start, format!("{} is plain PHP", dotted(metadata.original_name.as_bytes())));
+        }
+        if self.package && self.server.call_targets(file).next().is_none() {
+            let name = dotted(metadata.original_name.as_bytes());
+            self.stop(
+                file,
+                start,
+                format!("`{name}` is a package's, whose calls the build doesn't read, so name what it calls too"),
+            );
+        }
+        for giver in run {
+            self.reach(giver, method);
         }
     }
 
-    /// The classes under `class` that write `method`, and those of them that run where it is called: the ones a module
-    /// of the app binds, or else the only one.
+    /// Notes that what stands at `at` of `file` isn't followed, and why.
+    fn stop(&mut self, file: FileId, at: u32, why: String) {
+        if let Ok(file) = self.server.database().get(&file) {
+            self.stopped.insert((String::from_utf8_lossy(&file.name).into_owned(), line_of(&file, at) + 1, why));
+        }
+    }
+
+    /// The classes under `class` that write `method`, and those of them that run where it is called: the ones of the
+    /// classes the symbols name, or else of those a module of the app binds, or else the only one that gives an
+    /// abstract method its code.
     fn givers(&self, class: Word, method: Word) -> (Vec<Word>, Vec<Word>) {
         if method.as_bytes().eq_ignore_ascii_case(b"__construct") {
             return (Vec::new(), Vec::new());
@@ -325,9 +395,32 @@ impl<'s> Trace<'s> {
             .filter(|class| self.method(*class, method).is_some())
             .collect();
         givers.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-        let bound = bound(self.server, class, |kind| kind != ModuleKind::Test);
-        let mut run: Vec<Word> = givers.iter().copied().filter(|class| bound.contains(class)).collect();
-        if run.is_empty() && givers.len() == 1 {
+        let codebase = self.server.codebase();
+        let given = |classes: Vec<Word>| {
+            let mut given: Vec<Word> = classes
+                .into_iter()
+                .filter_map(|under| codebase.get_declaring_method_class(under, method))
+                .filter(|under| givers.contains(under))
+                .collect();
+            given.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+            given.dedup();
+
+            given
+        };
+        let under = |name: &Word| {
+            codebase.get_class_like(*name).is_some_and(|named| {
+                named.all_parent_classes.contains(&class) || named.all_parent_interfaces.contains(&class)
+            })
+        };
+        let mut run = given(self.chosen.iter().copied().filter(under).collect());
+        if run.is_empty() {
+            run = given(bound(self.server, class, |kind| kind != ModuleKind::Test));
+        }
+        let has_body = self
+            .method(class, method)
+            .and_then(|method| method.method_metadata.as_ref())
+            .is_none_or(|method| method.has_body);
+        if run.is_empty() && !has_body && givers.len() == 1 {
             run.clone_from(&givers);
         }
 
@@ -381,13 +474,44 @@ impl<'s> Trace<'s> {
                 .flat_map(|((start, _), targets)| targets.iter().map(move |target| (start, *target)))
                 .collect();
             targets.sort_by_key(|(start, _)| *start);
-            for (_, target) in targets {
+            let written = server.database().get(&piece.file).ok();
+            let source = written.as_ref().map_or(&[] as &[u8], |file| file.sharp_source());
+            for (start, target) in targets {
+                let at = start as usize;
                 match target {
-                    CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, method), .. } => {
+                    CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, method), .. }
+                    | CallTarget::MagicMethod { callee: FunctionLikeIdentifier::Method(class, method), .. } => {
                         self.reach(class, method);
                     }
-                    CallTarget::Member { class, member } | CallTarget::Property { class, property: member } => {
-                        self.member(class, member);
+                    CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Function(name), .. } => {
+                        if let Some(function) = server.codebase().get_function(name)
+                            && server.database().get(&function.span.file_id).is_ok_and(|file| {
+                                file.file_type == FileType::Host && !file.name.starts_with(b"vendor/")
+                            })
+                        {
+                            self.stop(piece.file, start, format!("{} is plain PHP", dotted(name.as_bytes())));
+                        }
+                    }
+                    // A method read as a value, as a route's handler, runs where the value is called.
+                    CallTarget::Member { class, member }
+                        if server.codebase().get_method(class, member).is_some() && !is_named_only(&source[..at]) =>
+                    {
+                        if let Some(owner) = server.codebase().get_class_like(class) {
+                            self.reach(owner.name, owner.method_key(member));
+                        }
+                    }
+                    CallTarget::Member { class, member } => self.member(class, member),
+                    CallTarget::Property { class, property } => {
+                        self.member(class, property);
+                        let name = dotted(property.as_bytes());
+                        let name = name.trim_start_matches('$');
+                        self.stop(piece.file, start, format!("the function `{name}` holds"));
+                    }
+                    CallTarget::Unknown { member }
+                        if source[at..].strip_prefix(member.as_bytes()).is_some_and(|rest| rest.starts_with(b"(")) =>
+                    {
+                        let name = dotted(member.as_bytes());
+                        self.stop(piece.file, start, format!("`{name}`, on a value of no known type"));
                     }
                     _ => {}
                 }
@@ -471,6 +595,14 @@ impl<'s> Trace<'s> {
             }
             let held = held_lines(&file, source.as_bytes());
             let _ = writeln!(shown, "\n=== {}\n{head}", String::from_utf8_lossy(&file.name));
+            for binding in bindings(self.server, class.name, |kind| kind != ModuleKind::Test) {
+                let module = file_of(self.server, binding.span)?;
+                let (start, end) = (binding.span.start.offset, binding.span.end.offset);
+                let written = String::from_utf8_lossy(&module.sharp_source()[start as usize..end as usize]);
+                let written = written.split_whitespace().collect::<Vec<_>>().join(" ");
+                let name = String::from_utf8_lossy(&module.name);
+                let _ = writeln!(shown, " bound at {name}:{}: {written}", line_of(&module, start) + 1);
+            }
             let mut until = 0;
             for (start, end) in members {
                 // A member inside the one before it is printed with it.
@@ -527,9 +659,27 @@ impl<'s> Trace<'s> {
         if !outside.is_empty() {
             let _ = write!(shown, "\n=== Outside\n{outside}");
         }
+        if !self.stopped.is_empty() {
+            let _ = writeln!(shown, "\n=== Not followed");
+            for (name, line, why) in &self.stopped {
+                let _ = writeln!(shown, "{name}:{line} {why}");
+            }
+        }
 
         Ok(shown)
     }
+}
+
+/// `signature` without what a parameter list of several lines leaves in it, as `( int a, )`.
+pub(crate) fn on_one_line(signature: &str) -> String {
+    signature.replace("( ", "(").replace(", )", ")")
+}
+
+/// Whether `nameof(` stands before the name `before` ends at, which reads the name and runs nothing.
+fn is_named_only(before: &[u8]) -> bool {
+    let name = before.iter().rposition(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'.'));
+
+    name.is_some_and(|at| before[..=at].ends_with(b"nameof("))
 }
 
 /// Where each line of `source` starts that stands inside a string, whose whitespace is its value.

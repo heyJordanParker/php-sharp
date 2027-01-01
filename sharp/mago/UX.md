@@ -208,11 +208,17 @@ Sees: "Downstream:" names each class with its file, as `Payments (app/Shop/Payme
 Sees: "Related tests:" names the test files that use the declaration, or an event or a listener under "Events:". "Nearest test:" names the one test file in the folder nearest to the declaration's, with its test modules and the signature of its first `[Test]` method under it.
 Goes to: the shell.
 
+## See what a project holds
+Sees: `sharp graph` prints each namespace with its folder and the namespaces it uses, as "App.Shop app/Shop -> App.Mail", and under it the names of its classes, and exits 0.
+Sees: `sharp graph App.Shop` prints "# Graph: App.Shop", "Incoming:" and "Downstream:" with namespaces, then each class of it under `=== app/Shop/Checkout.sharp`, with the signature and line of each member that isn't `private`.
+Goes to: the shell.
 
 ## Read everything a method runs
 Sees: `sharp trace Checkout.pay` prints each method of the namespace that runs when it is called, once, under `=== app/Shop/Checkout.sharp` and its class, with the fields and constants they read, and exits 0. A line number stands before each member, a level of indentation is one space, and no blank line stands inside a member.
 Sees: " -> StripePayments" under a method names the classes that write their own, and "=== Outside" names what runs in other namespaces by its signature, and each other class the code names by its file.
-Sees: `sharp trace Checkout.pay Mailer.send` prints what each runs in its own namespace.
+Sees: "bound at app/Module.sharp:8: singleton Payments = StripePayments;" under a class names its binding, and "=== Not followed" names each call the code doesn't decide.
+Sees: `sharp trace Checkout.pay Mailer.send` prints what each runs in its own namespace, and `sharp trace App.Shop` the code of each class of a namespace.
+Sees: `sharp trace CashGateway.refund` finds the method the class inherits. A member the class doesn't have prints the names of those it has, and exits 1.
 Goes to: the shell.
 
 ## Draw a machine

@@ -17,6 +17,7 @@ use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::metadata::module::BindingMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
 use mago_codex::metadata::module::ModuleKind;
 use mago_database::DatabaseReader;
@@ -28,7 +29,9 @@ use mago_span::Span;
 use mago_word::Word;
 use mago_word::word;
 
+use crate::commands::map;
 use crate::commands::read::declaration;
+use crate::commands::read::namespace_named;
 use crate::commands::read::whole;
 use crate::commands::show::analyzed;
 use crate::commands::show::dotted;
@@ -45,11 +48,13 @@ use crate::error::Error;
     long_about = "Show what uses a declaration, the classes it reaches, the listeners of the events it reaches, the \
                   tests that use it or those events, the test in the folder nearest to its own with that \
                   test's modules and first `[Test]` signature, and its whole file.\n\n\
-                  A symbol is a name as `sharp show` takes it, as `Checkout` or `App.Shop.Checkout.pay`."
+                  A symbol is a name as `sharp show` takes it, as `Checkout` or `App.Shop.Checkout.pay`. A namespace \
+                  shows the namespaces that use it and that it uses, and the signatures of its classes. With no symbol, \
+                  show each namespace of the project, with the classes it holds and the namespaces it uses."
 )]
 pub struct GraphCommand {
-    /// The declarations' names.
-    #[arg(required = true, value_name = "SYMBOL")]
+    /// The declarations' or namespaces' names. Without one, the project's namespaces are shown.
+    #[arg(value_name = "SYMBOL")]
     pub symbols: Vec<String>,
 
     /// How many steps to follow from the declaration's file.
@@ -77,7 +82,15 @@ impl GraphCommand {
 
         let mut exit = ExitCode::SUCCESS;
         let mut entries: Vec<PathBuf> = Vec::new();
+        if self.symbols.is_empty() {
+            print!("{}", map::project(&server)?);
+        }
         for symbol in &self.symbols {
+            if let Some((name, held)) = namespace_named(&server, symbol) {
+                print!("{}", map::namespace(&server, &name, &held)?);
+
+                continue;
+            }
             let declaration = match declaration(&server, symbol) {
                 Ok(declaration) => declaration,
                 Err(refused) => {
@@ -128,12 +141,12 @@ impl GraphCommand {
     }
 }
 
-fn is_test(path: &str) -> bool {
+pub(crate) fn is_test(path: &str) -> bool {
     path.split('/').any(|part| part == "tests")
 }
 
 /// `label: a, b` on a line of its own, or nothing when there is nothing to name.
-fn line(label: &str, held: impl Iterator<Item = String>, between: &str) -> String {
+pub(crate) fn line(label: &str, held: impl Iterator<Item = String>, between: &str) -> String {
     let held: Vec<String> = held.collect();
     if held.is_empty() {
         return String::new();
@@ -218,7 +231,7 @@ pub(crate) fn is_own(server: &Server, class: &ClassLikeMetadata) -> bool {
 }
 
 /// The classes `file` names or calls a method of.
-fn names(server: &Server, file: FileId) -> Vec<Word> {
+pub(crate) fn names(server: &Server, file: FileId) -> Vec<Word> {
     let mut names: Vec<Word> = server.resolved_names(file).iter().map(|name| word(name.as_slice())).collect();
     for (_, targets) in server.call_targets(file) {
         names.extend(targets.iter().filter_map(|target| match target {
@@ -230,18 +243,30 @@ fn names(server: &Server, file: FileId) -> Vec<Word> {
     names
 }
 
+/// The bindings of the service `service` in the modules `read`.
+pub(crate) fn bindings<'s>(
+    server: &'s Server,
+    service: Word,
+    read: impl Fn(ModuleKind) -> bool + 's,
+) -> impl Iterator<Item = &'s BindingMetadata> + 's {
+    let codebase = server.codebase();
+
+    codebase.modules.iter().filter(move |module| read(module.kind)).flat_map(|module| &module.bindings).filter(
+        move |binding| {
+            binding
+                .service
+                .type_union
+                .get_single_named_object()
+                .and_then(|serves| codebase.get_class_like(serves.name))
+                .is_some_and(|class| class.name == service)
+        },
+    )
+}
+
 /// The classes the modules `read` build the service `service` from.
 pub(crate) fn bound(server: &Server, service: Word, read: impl Fn(ModuleKind) -> bool) -> Vec<Word> {
-    let codebase = server.codebase();
-    let named = |name: Word| codebase.get_class_like(name).map(|class| class.name);
     let mut bound = Vec::new();
-    for binding in codebase.modules.iter().filter(|module| read(module.kind)).flat_map(|module| &module.bindings) {
-        let Some(serves) = binding.service.type_union.get_single_named_object() else {
-            continue;
-        };
-        if named(serves.name) != Some(service) {
-            continue;
-        }
+    for binding in bindings(server, service, read) {
         match &binding.value {
             BindingValueMetadata::Class(class, _) => bound.push(*class),
             BindingValueMetadata::Classes(classes) => bound.extend(classes.iter().map(|(class, _)| *class)),

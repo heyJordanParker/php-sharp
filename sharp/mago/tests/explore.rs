@@ -410,6 +410,7 @@ public class Checkout
 
 === app/Shop/Payments.sharp
 public interface Payments
+ bound at app/Module.sharp:8: singleton Payments = StripePayments;
 5 void charge(int amount);
  -> StripePayments
 
@@ -505,6 +506,13 @@ public class PaperPayments : Payments
     let shown = stdout(&sharp(project.path(), &["trace", "Payments.charge"]));
 
     assert!(shown.starts_with("App.Shop.Payments.charge is called by Checkout.pay\n"), "{shown}");
+    let tested = stdout(&sharp(project.path(), &["trace", "Checkout.pay"]));
+    assert!(
+        tested.starts_with(
+            "App.Shop.Checkout.pay is called by Commands.main\nApp.Shop.Checkout.pay is tested by CheckoutTests\n"
+        ),
+        "{tested}"
+    );
     assert!(shown.contains("5 void charge(int amount);\n -> PaperPayments, StripePayments\n"), "{shown}");
     assert!(shown.contains("=== app/Shop/StripePayments.sharp\n"), "{shown}");
     assert!(!shown.contains("=== app/Shop/PaperPayments.sharp\n"), "{shown}");
@@ -585,5 +593,210 @@ App.Shop.Cart app/Shop/Cart.sharp
 "
         ),
         "{shown}"
+    );
+}
+
+#[test]
+fn a_namespace_names_each_of_its_classes_and_a_graph_of_no_symbol_every_namespace() {
+    let project = shop();
+    compile(project.path());
+
+    let map = stdout(&sharp(project.path(), &["graph"]));
+    let graph = stdout(&sharp(project.path(), &["graph", "App.Shop"]));
+    let paths = stdout(&sharp(project.path(), &["read", "--paths", "App.Shop"]));
+    let trace = stdout(&sharp(project.path(), &["trace", "App.Shop"]));
+
+    assert_eq!(
+        map,
+        "App app -> App.Shop
+ Commands, Module
+App.Shop app/Shop
+ Checkout, OrderPaid, Payments, Receipts, StripePayments
+"
+    );
+    assert_eq!(
+        graph,
+        "# Graph: App.Shop
+Incoming: <- App
+
+=== app/Shop/Checkout.sharp
+public class Checkout
+5 public Checkout(private Payments payments)
+7 public async void pay()
+
+=== app/Shop/OrderPaid.sharp
+internal event OrderPaid(int orderId)
+
+=== app/Shop/Payments.sharp
+public interface Payments
+5 void charge(int amount)
+
+=== app/Shop/Receipts.sharp
+internal class Receipts
+
+=== app/Shop/StripePayments.sharp
+public class StripePayments : Payments
+5 public void charge(int amount)
+"
+    );
+    assert_eq!(
+        paths,
+        "app/Shop/Checkout.sharp
+app/Shop/OrderPaid.sharp
+app/Shop/Payments.sharp
+app/Shop/Receipts.sharp
+app/Shop/StripePayments.sharp
+"
+    );
+    assert!(trace.contains("7 public async void pay()\n{\n"), "{trace}");
+    assert!(trace.contains("5 private void send(OrderPaid paid) on OrderPaid {}\n"), "{trace}");
+}
+
+/// The shop with a parent of two classes that each give it a method.
+fn shop_with_gateways() -> tempfile::TempDir {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Gateway.sharp",
+        "namespace App.Shop;
+
+public abstract class Gateway
+{
+    public void refund()
+    {
+        this.reach();
+    }
+
+    protected abstract void reach();
+}
+",
+    );
+    for name in ["Card", "Cash"] {
+        write(
+            project.path(),
+            &format!("app/Shop/{name}Gateway.sharp"),
+            &format!(
+                "namespace App.Shop;
+
+public class {name}Gateway : Gateway
+{{
+    protected override void reach() {{}}
+}}
+"
+            ),
+        );
+    }
+    compile(project.path());
+
+    project
+}
+
+#[test]
+fn trace_takes_a_method_through_the_class_that_inherits_it_and_runs_that_classs_own() {
+    let project = shop_with_gateways();
+
+    let shown = stdout(&sharp(project.path(), &["trace", "CashGateway.refund"]));
+
+    assert!(shown.contains("5 public void refund()\n"), "{shown}");
+    assert!(shown.contains(" -> CardGateway, CashGateway\n"), "{shown}");
+    assert!(shown.contains("=== app/Shop/CashGateway.sharp\n"), "{shown}");
+    assert!(!shown.contains("=== app/Shop/CardGateway.sharp\n"), "{shown}");
+}
+
+#[test]
+fn a_member_a_class_does_not_have_is_answered_with_the_ones_it_has() {
+    let project = shop_with_gateways();
+
+    let output = sharp(project.path(), &["trace", "CashGateway.cancel"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("`App.Shop.CashGateway` has no `cancel`. Its members are reach and refund.\n"),
+        "{}",
+        printed(&output)
+    );
+}
+
+#[test]
+fn trace_follows_a_method_read_as_a_value_and_names_what_it_does_not_follow() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Steps.sharp",
+        "namespace App.Shop;
+
+public class Steps
+{
+    private Function<void()> last;
+
+    public Steps()
+    {
+        this.last = this.close;
+    }
+
+    public void run()
+    {
+        const first = this.open;
+        first();
+        this.last();
+    }
+
+    private void open() {}
+
+    private void close() {}
+
+    public string name() => nameof(this.skipped);
+
+    private void skipped() {}
+}
+",
+    );
+    compile(project.path());
+
+    let run = stdout(&sharp(project.path(), &["trace", "Steps.run"]));
+    let name = stdout(&sharp(project.path(), &["trace", "Steps.name"]));
+
+    assert!(run.contains("19 private void open() {}\n"), "{run}");
+    assert!(run.ends_with("\n=== Not followed\napp/Shop/Steps.sharp:16 the function `last` holds\n"), "{run}");
+    assert!(!name.contains("private void skipped"), "{name}");
+}
+
+#[test]
+fn a_name_php_sharp_code_has_is_no_class_of_a_php_extension() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/ObjectId.sharp",
+        "namespace App.Shop;\n\npublic class ObjectId\n{\n    public void fit() {}\n}\n",
+    );
+    compile(project.path());
+
+    let output = sharp(project.path(), &["trace", "ObjectId.fit", "ObjectIdd.fit"]);
+    let shown = sharp(project.path(), &["show", "ObjectId"]);
+
+    assert!(stdout(&output).contains("5 public void fit() {}\n"), "{}", printed(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("The nearest names are App.Shop.ObjectId.fit.\n"),
+        "{}",
+        printed(&output)
+    );
+    assert!(shown.status.success(), "{}", printed(&shown));
+}
+
+#[test]
+fn trace_of_the_standard_library_prints_its_code_and_of_a_php_function_fails() {
+    let project = shop();
+    compile(project.path());
+
+    let library = sharp(project.path(), &["trace", "Jobs.enqueue"]);
+    let function = sharp(project.path(), &["trace", "preg_match"]);
+
+    assert!(stdout(&library).contains(" public async JobId enqueue("), "{}", printed(&library));
+    assert_eq!(function.status.code(), Some(1), "{}", printed(&function));
+    assert!(
+        String::from_utf8_lossy(&function.stderr).contains("has no PHP# code to trace.\n"),
+        "{}",
+        printed(&function)
     );
 }
