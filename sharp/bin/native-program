@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters both_ends roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10263,6 +10263,111 @@ diff - comparedletters.out <<'OUTPUT'
 3 2 0
 OUTPUT
 echo "The native program's letters beside texts ran as expected."
+}
+
+late_fields() {
+cd "$project"
+"$sharp" new console latefields-app
+cd latefields-app
+cat > app/Node.sharp <<'SHARP'
+namespace App;
+
+internal class Node
+{
+    internal Node? left { get; set; } = null;
+    internal Node? right { get; set; } = null;
+
+    internal Node(
+        internal int key { get; },
+    ) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int keyOf(Node? node) => node == null ? 0 : node.key;
+
+    /// Writes the field in code the condition guards, or before it.
+    private static int turned(Node node, int lean, bool early)
+    {
+        const left = node.left;
+        const right = node.right;
+        if (early) {
+            node.left = null;
+        }
+        if (lean > 1 && left != null) {
+            node.left = left.right;
+            left.right = node;
+
+            return left.key * 100 + Commands.keyOf(node.left);
+        }
+        if (lean < -1 && right != null) {
+            node.right = new Node(70);
+
+            return right.key * 100 + Commands.keyOf(node.right);
+        } else {
+            return Commands.keyOf(left) * 10 + Commands.keyOf(right);
+        }
+    }
+
+    private static int inTurns(Node node)
+    {
+        let sum = 0;
+        let before = 0;
+        for (let i = 0; i < 4; i++) {
+            const held = node.left;
+            if (i % 2 == 1 && held != null) {
+                node.left = held.left;
+                sum = sum * 10 + held.key;
+            }
+            before = before * 10 + Commands.keyOf(held);
+        }
+
+        return sum * 10000 + before;
+    }
+
+    private static Node made()
+    {
+        const node = new Node(1);
+        node.left = new Node(2);
+        node.right = new Node(3);
+        const left = node.left;
+        if (left != null) {
+            left.left = new Node(4);
+            left.right = new Node(5);
+        }
+
+        return node;
+    }
+
+    public ExitCode main()
+    {
+        for (const early of [false, true]) {
+            for (const lean of [2, 0, -2]) {
+                this.console.write(`${Commands.turned(Commands.made(), lean, early)} `);
+            }
+        }
+        this.console.writeLine(`${Commands.inTurns(Commands.made())}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/latefields" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/latefields" > latefields.out
+diff - latefields.out <<'OUTPUT'
+205 23 370 205 23 370 242244
+OUTPUT
+echo "The native program's fields read late ran as expected."
 }
 
 both_ends() {

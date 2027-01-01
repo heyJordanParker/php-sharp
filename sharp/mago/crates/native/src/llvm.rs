@@ -99,6 +99,7 @@ mod laid;
 mod lanes;
 mod last;
 mod lasting;
+mod late;
 mod layouts;
 mod lengths;
 mod lettered;
@@ -571,6 +572,7 @@ fn emit<'context>(
         lanes::with_lanes,
         scattered::with_scattered,
         flattened::with_flattened,
+        late::with_late,
         lasting::with_lasting,
         rows::with_rows,
         turns::with_turns,
