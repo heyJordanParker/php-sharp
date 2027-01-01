@@ -564,6 +564,7 @@ fn emit<'context>(
         "sharp_offset_count_mode",
         "sharp_call_value",
         "sharp_call_spread",
+        "sharp_new_spread",
         "sharp_spread",
         "sharp_method_target",
         "sharp_property",
@@ -4075,6 +4076,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_json_decode_as"
                         | "sharp_spread"
                         | "sharp_call_spread"
+                        | "sharp_new_spread"
                         | "sharp_method_target"
                         | "sharp_debug_backtrace"
                         | "sharp_arguments_at"

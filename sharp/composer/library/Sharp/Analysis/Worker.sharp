@@ -499,7 +499,7 @@ public synchronized class Worker
                 HostClient.progress(`the worker reducer of extension \`${extension.identifier}\``);
                 try {
                     payloads[extensionIndex] = extension.workerReducer?.collect() ?? "";
-                } catch (Exception exception) {
+                } catch (Throwable exception) {
                     throw new ProtocolViolationException(
                         `Worker reducer for extension \`${extension.identifier}\` failed to collect: ${exception.getMessage()}`,
                         exception,
@@ -523,7 +523,7 @@ public synchronized class Worker
                 });
             try {
                 extension.workerReducer?.reduce(context);
-            } catch (Exception exception) {
+            } catch (Throwable exception) {
                 throw new ProtocolViolationException(
                     `Worker reducer for extension \`${extension.identifier}\` failed to reduce: ${exception.getMessage()}`,
                     exception,
@@ -587,7 +587,7 @@ public synchronized class Worker
                     ruleTimes?.start();
                     registeredRule.rule.lint(context);
                     ruleTimes?.stop(registeredRule.rule, "lint", null);
-                } catch (Exception exception) {
+                } catch (Throwable exception) {
                     throw new ProtocolViolationException(
                         `Linter rule \`${registeredRule.definition.code}\` failed: ${exception.getMessage()}`,
                         exception,
@@ -668,7 +668,7 @@ public synchronized class Worker
                         new PropertyTypeProviderContext(this.phpVersion, codebase, request.access, types),
                     );
                     ruleTimes?.stop(provider, "propertyType", null);
-                } catch (Exception exception) {
+                } catch (Throwable exception) {
                     throw Worker.failed("Property type provider", registered.plugin, exception);
                 }
                 if (type != null) {
@@ -701,7 +701,7 @@ public synchronized class Worker
                     ruleTimes?.start();
                     forwarded = provider.forwardedCall(context);
                     ruleTimes?.stop(provider, "forwardedCall", null);
-                } catch (Exception exception) {
+                } catch (Throwable exception) {
                     throw Worker.failed("Call forwarding provider", registered.plugin, exception);
                 }
                 if (forwarded != null) {
@@ -738,7 +738,7 @@ public synchronized class Worker
                         ),
                     );
                     ruleTimes?.stop(provider, "isPropertyInitialized", null);
-                } catch (Exception exception) {
+                } catch (Throwable exception) {
                     throw Worker.failed("Property initialization provider", registered.plugin, exception);
                 }
                 if (initialized) {
@@ -771,7 +771,7 @@ public synchronized class Worker
                             initializers.add(initializer);
                         }
                     }
-                } catch (Exception exception) {
+                } catch (Throwable exception) {
                     throw Worker.failed("Class initializer provider", registered.plugin, exception);
                 }
             }
@@ -811,7 +811,7 @@ public synchronized class Worker
                         ruleTimes?.start();
                         decision = hook.filterIssue(context);
                         ruleTimes?.stop(hook, "filterIssue", null);
-                    } catch (Exception exception) {
+                    } catch (Throwable exception) {
                         throw Worker.failed("Analyzer issue-filter hook", registered.plugin, exception);
                     }
                     if (decision == IssueFilterDecision.Remove) {
@@ -850,7 +850,7 @@ public synchronized class Worker
                             context,
                         );
                     ruleTimes?.stop(callback, "assertions", null);
-                } catch (Exception exception) {
+                } catch (Throwable exception) {
                     throw Worker.failed("Analyzer assertion provider", registered.plugin, exception);
                 }
                 if (assertions != null && !assertions.isEmpty()) {
@@ -874,7 +874,7 @@ public synchronized class Worker
                     ruleTimes?.start();
                     signature = provider.callableSignature(context);
                     ruleTimes?.stop(provider, "callableSignature", null);
-                } catch (Exception exception) {
+                } catch (Throwable exception) {
                     throw Worker.failed("Analyzer provider", registered.plugin, exception);
                 }
                 if (signature != null) {
@@ -897,7 +897,7 @@ public synchronized class Worker
                         context,
                     );
                 ruleTimes?.stop(callback, "returnType", null);
-            } catch (Exception exception) {
+            } catch (Throwable exception) {
                 throw Worker.failed("Analyzer provider", registered.plugin, exception);
             }
             if (type != null) {
@@ -922,7 +922,7 @@ public synchronized class Worker
             `A callback registered by \`${registered.plugin}\` is not the hook it was registered as.`,
         );
 
-    private ProtocolViolationException hookFailed(string plugin, string? file, Exception exception)
+    private ProtocolViolationException hookFailed(string plugin, string? file, Throwable exception)
     {
         const hook = this.runningHook is Object running ? ` \`${global.get_class(running)}\`` : "";
         const on = file == null ? "" : ` on ${file}`;
@@ -933,7 +933,7 @@ public synchronized class Worker
         );
     }
 
-    private static ProtocolViolationException failed(string what, string plugin, Exception exception) =>
+    private static ProtocolViolationException failed(string what, string plugin, Throwable exception) =>
         new ProtocolViolationException(`${what} in \`${plugin}\` failed: ${exception.getMessage()}`, exception);
 
     private List<Any?> handleAnalyzerInitialization(ValueReader reader)
@@ -953,7 +953,7 @@ public synchronized class Worker
                 for (const hook of registered.initializationHooks) {
                     hook.initialize(context);
                 }
-            } catch (Exception exception) {
+            } catch (Throwable exception) {
                 throw new ProtocolViolationException(
                     `Analyzer plugin \`${identifier}\` failed to initialize: ${exception.getMessage()}`,
                     exception,
@@ -986,7 +986,7 @@ public synchronized class Worker
                 );
             try {
                 hook.scan(context);
-            } catch (Exception exception) {
+            } catch (Throwable exception) {
                 throw Worker.failed("Codebase-scan hook", registered.plugin, exception);
             }
         }
@@ -1105,7 +1105,7 @@ public synchronized class Worker
                             this.runNodeAnalysisHooks(registered, context, targets, ruleTimes);
                         }
                     }
-                } catch (Exception exception) {
+                } catch (Throwable exception) {
                     throw this.hookFailed(identifier, file, exception);
                 }
             }

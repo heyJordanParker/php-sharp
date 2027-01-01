@@ -655,11 +655,21 @@ impl Tables {
         let arguments = &signature.arguments;
         let mut taken = Vec::new();
         for (at, kind) in signature.parameters.iter().enumerate() {
+            // A variadic parameter gathers what the call gives from its place on, and none as an empty `List`.
+            let gathers = method.variadic && at + 1 == signature.parameters.len();
             let default = match at.checked_sub(first) {
+                _ if gathers => match kind {
+                    Type::List(element) => Some(mir::Expression::List(*element, Vec::new())),
+                    _ => return None,
+                },
                 Some(place) => Some(signature.optional.get(place)?.value(*kind, &self.classes)?),
                 None => None,
             };
-            let name = format!("$arg{at}").into_bytes();
+            let spread = if gathers { "..." } else { "" };
+            // Plain PHP names an argument by the parameter's own name.
+            let written_as = method.named.get(at).filter(|_| method.named.len() == signature.parameters.len());
+            let written_as = written_as.map_or_else(|| format!("$arg{at}").into_bytes(), Clone::clone);
+            let name = [spread.as_bytes(), written_as.as_slice()].concat();
             let written = method.parameters.get(at)?.with(arguments)?;
             let shown = type_text(&self.templates, &self.interfaces, &written).unwrap_or_default();
             let lossy = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
@@ -713,7 +723,7 @@ impl Tables {
     }
 
     /// The classes of the program an object of the type may be of, or none for a type that is no class.
-    fn accepted_by(&self, written: &Concrete) -> Option<Vec<mir::ClassId>> {
+    pub(super) fn accepted_by(&self, written: &Concrete) -> Option<Vec<mir::ClassId>> {
         match written {
             Concrete::Object(wanted) => Some(self.accepted(wanted)),
             // The classes that are each of the types: every one the first accepts that the others accept too.

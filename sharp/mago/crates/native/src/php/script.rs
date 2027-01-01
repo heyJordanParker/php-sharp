@@ -53,6 +53,7 @@ use super::find;
 use super::full_name;
 use super::included::declare_assigned;
 use super::lambda;
+use super::parameters::names_one;
 use super::reference::declare_shared;
 use super::reference::declare_shared_at_top;
 use super::scope::STATIC_PROPERTY;
@@ -733,9 +734,7 @@ impl<'program> Front<'program> {
         new: &Instantiation<'_>,
     ) -> Result<Option<(mir::Expression, mir::Type)>, Unsupported> {
         if let Some(word) = self.scope_word(new.class) {
-            let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
-            let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
-            let (made, _) = self.named_call(body, "sharp_new", &[word], &arguments)?;
+            let made = self.new_by_name(body, new, word)?;
 
             return Ok(Some((self.sited(new, made), mir::Type::Mixed)));
         }
@@ -790,12 +789,32 @@ impl<'program> Front<'program> {
             return Ok(None);
         };
         let class = full_name(unit, class);
-        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
-        let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
-
-        let (made, _) = self.named_call(body, "sharp_new", &[class], &arguments)?;
+        let made = self.new_by_name(body, new, class)?;
 
         Ok(Some((self.sited(new, made), mir::Type::Mixed)))
+    }
+
+    /// The `new` of the class the program finds by its name, whose arguments the runtime orders where the call names or
+    /// spreads one.
+    fn new_by_name(
+        &mut self,
+        body: &mut Body,
+        new: &Instantiation<'_>,
+        class: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
+        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+        let spreads = |argument: &Argument<'_>| matches!(argument, Argument::Positional(one) if one.ellipsis.is_some());
+        if names_one(written) || written.iter().any(spreads) {
+            let name = super::boxed(mir::Type::Text, mir::Expression::Text(class.to_vec()));
+            let spread = super::boxed(mir::Type::Array, self.spread_arguments(body, written)?);
+            (self.runs_text, self.raises) = (true, true);
+
+            return Ok(mir::Expression::Runtime("sharp_new_spread", mir::Type::Mixed, vec![name, spread]));
+        }
+        let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
+        let (made, _) = self.named_call(body, "sharp_new", &[class], &arguments)?;
+
+        Ok(made)
     }
 
     /// What a script's `new` made, with the file and line of the `new` where it is an exception.

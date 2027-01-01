@@ -5619,6 +5619,7 @@ final class Probe implements Plugin, BeforeAnalysisHook
 
     public function register(PluginRegistry $registry): void
     {
+        echo "registered\n";
         $registry->registerBeforeAnalysisHook($this);
     }
 
@@ -5629,7 +5630,10 @@ echo (new Probe())->definition->name, "\n";
 echo get_class(new Probe()), "\n";
 var_dump((new Probe()) instanceof Plugin);
 
-new Worker(new Extension('app/probe', 'Probe', '1', analyzerPlugins: [new Probe()]))->run();
+// The library's constructors take a list of objects, a named argument and any number of extensions.
+$extension = new Extension('app/probe', 'Probe', '1', analyzerPlugins: [new Probe()]);
+echo $extension->identifier, "\n";
+new Worker($extension)->run();
 PHP
 "$sharp" debug native "$project/host" --host app/Checks/host.php --runtime "$SHARP_EVAL_ARCHIVE" \
     --system "$SHARP_SYSTEM_LIBRARIES"
@@ -5640,6 +5644,8 @@ diff <(printf '%s\n' "$output") - <<'OUTPUT'
 Probe
 Probe
 bool(true)
+app/probe
+registered
 OUTPUT
 diff "$project/sent" <(printf '22\na:1:{i:0;s:5:"ready";}')
 echo "The native program compiled an extension host, which ran its worker and was ready for requests."

@@ -576,6 +576,7 @@ impl Writer<'_> {
                 | "sharp_unsilence"
                 | "sharp_call_value"
                 | "sharp_call_spread"
+                | "sharp_new_spread"
                 | "sharp_property_share"
                 | "sharp_spread"
                 | "sharp_new_of"
@@ -1696,6 +1697,9 @@ impl Writer<'_> {
             Expression::Runtime("sharp_call_spread", _, passed) => {
                 let (from, given) = passed.split_last().ok_or("A call of no value")?;
                 self.call_named(std::iter::once(from), By::Spread, given, to)?;
+            }
+            Expression::Runtime("sharp_new_spread", _, passed) => {
+                self.call_named(std::iter::empty(), By::NewSpread, passed, to)?;
             }
             Expression::Runtime("sharp_shared_new", _, passed) => {
                 let from = self.shared_part(passed.first())?;

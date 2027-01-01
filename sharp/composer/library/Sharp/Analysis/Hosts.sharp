@@ -60,7 +60,7 @@ public static class Hosts
     {
         try {
             return [true, Hosts.workers[host].handleRequest(payload)];
-        } catch (Exception exception) {
+        } catch (Throwable exception) {
             return [false, exception.getMessage()];
         }
     }

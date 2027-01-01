@@ -882,6 +882,8 @@ enum Instruction {
 enum By {
     /// A call of a value with the arguments of an array.
     Spread,
+    /// A `new` of the class with the arguments of an array.
+    NewSpread,
     /// The function of a row of the library.
     Row,
     /// The same, for one that reads which class calls it.
@@ -2041,6 +2043,12 @@ fn turns<const WINDOW: usize>(
                             unsafe { answered.take() }
                         }
                         (By::Callable, _) => called!(callable::made(given, b"")),
+                        (By::NewSpread, _) => match given.as_slice() {
+                            [Mixed::String(class), Mixed::Array(arguments)] => {
+                                names::invoke_new_spread(class, arguments)
+                            }
+                            _ => return Err(Fault::Form),
+                        },
                         (By::Spread, [from, ..]) => match given.as_slice() {
                             [callee, Mixed::Array(arguments)] => names::call_spread(callee, arguments, from),
                             _ => return Err(Fault::Form),

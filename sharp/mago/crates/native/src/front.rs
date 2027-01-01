@@ -1026,6 +1026,9 @@ struct DeclaredMethod {
     /// Each type parameter's bound, as [`Declared::bounds`] holds a class's.
     bounds: Vec<Option<Written>>,
     parameters: Vec<Written>,
+    /// Each parameter's name, as `$name`, which plain PHP may name an argument by. Empty where the program's source
+    /// writes none.
+    named: Vec<Vec<u8>>,
     returns: Option<Written>,
     is_static: bool,
     /// Whether it is `virtual`, `abstract` or `override`.
@@ -5263,6 +5266,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         type_parameters: Vec::new(),
                         bounds: Vec::new(),
                         parameters: Vec::new(),
+                        named: Vec::new(),
                         returns: Some(self.written(hint, &type_parameters)?),
                         is_static: false,
                         is_virtual: false,
@@ -5431,6 +5435,7 @@ impl<'program, 'check> Front<'program, 'check> {
             type_parameters: Vec::new(),
             bounds: Vec::new(),
             parameters: Vec::new(),
+            named: Vec::new(),
             returns: Some(self.written(hint, scope)?),
             is_static: modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
             computed: true,
@@ -5474,6 +5479,7 @@ impl<'program, 'check> Front<'program, 'check> {
             type_parameters,
             bounds: self.bounds_of(method.type_parameters, &scope),
             parameters,
+            named: method.parameter_list.parameters.iter().map(|parameter| parameter.variable.name.to_vec()).collect(),
             returns,
             is_static: is_static(method),
             computed: false,
@@ -5514,6 +5520,7 @@ impl<'program, 'check> Front<'program, 'check> {
             type_parameters: Vec::new(),
             bounds: self.bounds_of(None, scope),
             parameters,
+            named: constructor.parameter_list.parameters.iter().map(|held| held.variable.name.to_vec()).collect(),
             returns: Some(Written::Class(self.key(class), own)),
             is_static: true,
             computed: false,
@@ -5616,6 +5623,7 @@ impl<'program, 'check> Front<'program, 'check> {
             type_parameters: Vec::new(),
             bounds: Vec::new(),
             parameters,
+            named: Vec::new(),
             returns,
             is_static: false,
             is_virtual,
@@ -5701,6 +5709,7 @@ impl<'program, 'check> Front<'program, 'check> {
             bounds: Vec::new(),
             name: name.to_vec(),
             parameters,
+            named: Vec::new(),
             returns: Some(self.written(&operator.return_type_hint.hint, scope)?),
             is_static: true,
             computed: false,
@@ -6553,6 +6562,7 @@ impl<'program, 'check> Front<'program, 'check> {
             bounds: Vec::new(),
             name: CONSTRUCTOR.to_vec(),
             parameters: Vec::new(),
+            named: Vec::new(),
             returns: None,
             is_static: false,
             is_virtual: false,
@@ -6577,6 +6587,7 @@ impl<'program, 'check> Front<'program, 'check> {
             let written = self.parameter(parameter, &type_parameters)?;
             fields.push((variable_name(parameter.variable.name), written.clone()));
             constructor.parameters.push(written);
+            constructor.named.push(parameter.variable.name.to_vec());
             constructs = true;
         }
         for member in class.members {
@@ -6720,6 +6731,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         }
                         constructor.variadic = parameter.ellipsis.is_some();
                         constructor.parameters.push(written);
+                        constructor.named.push(parameter.variable.name.to_vec());
                     }
                 }
                 ClassLikeMember::Extension(extension) => {
@@ -7129,6 +7141,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         type_parameters: Vec::new(),
                         bounds: Vec::new(),
                         parameters,
+                        named: Vec::new(),
                         returns: None,
                         is_static: false,
                         is_virtual: false,
@@ -15999,6 +16012,7 @@ fn declared_accessor(name: Vec<u8>, kind: Written, is_static: bool) -> DeclaredM
         type_parameters: Vec::new(),
         bounds: Vec::new(),
         parameters: vec![kind],
+        named: Vec::new(),
         returns: None,
         is_static,
         is_virtual: false,
