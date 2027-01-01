@@ -3408,10 +3408,10 @@ impl IncrementalAnalysisService {
             Reach::reaching_files(&self.codebase, &self.native_symbol_references, |file_id| ids.contains(&file_id));
         let (errors, _) = self.errors(|issues| issues);
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
-        let elsewhere = self.said_to_other_files()?;
+        let read = self.read_of_other_files(&library)?;
         let key = |compiled: &CompiledFiles, file: &File| {
-            let mut bytes = elsewhere.as_bytes().to_vec();
-            bytes.extend(compiled.files.get(file.name.as_ref())?.file.key);
+            let mut bytes = compiled.files.get(file.name.as_ref())?.file.key.to_vec();
+            bytes.extend(read.get(&file.id).into_iter().flatten());
 
             ObjectId::of_blob(&bytes).as_bytes().first_chunk::<16>().copied()
         };
@@ -3453,29 +3453,84 @@ impl IncrementalAnalysisService {
         Ok(translations.collect())
     }
 
-    /// A name of all a file's analysis reads of other files: their declarations, the effects of their bodies, and what
-    /// their bodies say to a caller, a return type or an assertion taken from a body. A file's translation can read any
-    /// of them, and no narrower record of which it read is kept.
-    fn said_to_other_files(&self) -> Result<ObjectId, OrchestratorError> {
-        let declarations = self.declarations_name();
-        let mut said = Vec::new();
-        for (key, method) in self.codebase.function_likes.iter() {
-            let returned = method.return_from_body.as_ref().and(method.return_type_metadata.as_ref());
-            let asserted = (&method.assertions, &method.if_true_assertions, &method.if_false_assertions);
-            if returned.is_none() && asserted.0.is_empty() && asserted.1.is_empty() && asserted.2.is_empty() {
-                continue;
-            }
+    /// What each of `files` reads of other files, by its references: for each symbol it names, the declarations of the
+    /// files that declare it, and what its body says to a caller, a return type or an assertion taken from the body. A
+    /// file that names none is not held.
+    fn read_of_other_files(&self, files: &[&Arc<File>]) -> Result<HashMap<FileId, Vec<u8>>, OrchestratorError> {
+        let named: HashMap<Word, FileId> = files.iter().map(|file| (word(&file.name), file.id)).collect();
+        let taken: HashSet<FileId> = named.values().copied().collect();
+        let declared_in = |(class, member): SymbolIdentifier| {
+            if class.is_empty() {
+                let constant = || Some(self.codebase.get_constant(member)?.span.file_id);
 
-            let entry = bincode::serde::encode_to_vec((key, returned, asserted), bincode::config::standard());
-            said.push(entry.map_err(|error| {
+                self.codebase.get_function(member).map(|function| function.span.file_id).or_else(constant)
+            } else {
+                self.codebase.get_class_like(class).map(|class| class.span.file_id)
+            }
+        };
+        let mut targets: HashMap<FileId, HashSet<SymbolIdentifier>> = HashMap::default();
+        self.native_symbol_references.for_each_reference(|origin, target, _| {
+            let file = match origin {
+                ReferenceOrigin::Symbol(source) => declared_in(source),
+                ReferenceOrigin::File(name) => named.get(&name).copied(),
+            };
+            if let Some(file) = file.filter(|file| taken.contains(file)) {
+                targets.entry(file).or_default().insert(target);
+            }
+        });
+
+        let mut facts: HashMap<SymbolIdentifier, Vec<u8>> = HashMap::default();
+        let mut read = HashMap::default();
+        for (file, targets) in targets {
+            let mut said = Vec::with_capacity(targets.len());
+            for target in targets {
+                let fact = match facts.entry(target) {
+                    Entry::Occupied(held) => held.into_mut(),
+                    Entry::Vacant(empty) => empty.insert(self.said_of(target, declared_in(target))?),
+                };
+                said.push(fact.clone());
+            }
+            said.sort_unstable();
+            read.insert(file, ObjectId::of_blob(&said.concat()).as_bytes().to_vec());
+        }
+
+        Ok(read)
+    }
+
+    /// What `symbol`, declared in the file `declared`, says to a file that names it.
+    fn said_of(&self, symbol: SymbolIdentifier, declared: Option<FileId>) -> Result<Vec<u8>, OrchestratorError> {
+        let (class, member) = symbol;
+        let mut said = [class.as_bytes(), b"::", member.as_bytes()].concat();
+        let mut files: Vec<FileId> = declared.into_iter().collect();
+        if let Some(class) = self.codebase.get_class_like(class).filter(|_| !class.is_empty()) {
+            let parents = class.all_parent_classes.iter().chain(class.all_parent_interfaces.iter());
+            files.extend(
+                parents
+                    .chain(class.used_traits.iter())
+                    .filter_map(|parent| Some(self.codebase.get_class_like(*parent)?.span.file_id)),
+            );
+        }
+        files.sort_unstable();
+        for file in files {
+            if let Some(signature) = self.codebase.file_signatures.get(&file) {
+                said.extend(unit::declarations_hash(signature));
+            }
+        }
+        let function = if class.is_empty() {
+            self.codebase.get_function(member)
+        } else {
+            self.codebase.get_declaring_method(class, member)
+        };
+        if let Some(function) = function {
+            let returned = function.return_from_body.as_ref().and(function.return_type_metadata.as_ref());
+            let asserted = (&function.assertions, &function.if_true_assertions, &function.if_false_assertions);
+            let entry = bincode::serde::encode_to_vec((returned, asserted), bincode::config::standard());
+            said.extend(entry.map_err(|error| {
                 OrchestratorError::General(format!("What a library method says does not encode: {error}."))
             })?);
         }
-        said.sort_unstable();
-        said.push(declarations.as_bytes().to_vec());
-        said.push(self.effects_name(declarations).as_bytes().to_vec());
 
-        Ok(ObjectId::of_blob(&said.concat()))
+        Ok(said)
     }
 
     /// The translations of the standard library's codex, which a project's laws take the library's declarations from,
