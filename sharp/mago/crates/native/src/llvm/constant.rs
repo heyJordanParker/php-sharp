@@ -1,8 +1,11 @@
 //! A `List`, `Map` or `Set` that the source writes whole, such as `["red": 1, "green": 2]`.
 //!
-//! Each run of the code gives an equal one, and a program tells two equal ones apart by nothing. So the first run makes
-//! it, and each later one takes that. It is never freed, and code that changes it changes a copy, as it does where
-//! another holder reads it.
+//! Each run of the code gives an equal one, and a program tells two equal ones apart by nothing. So a list stands in the
+//! executable, and the first run makes a table, which each later one takes. Neither is ever freed, and code that changes
+//! it changes a copy, as it does where another holder reads it.
+//!
+//! Each holder writes the count of a list, which threads would wait for each other to do. So where several run the code,
+//! each makes a list of its own.
 
 use inkwell::AddressSpace;
 use inkwell::module::Linkage;
@@ -13,6 +16,7 @@ use super::Failure;
 use super::Writer;
 use super::layouts;
 use super::lists;
+use super::small;
 use crate::mir::Element;
 use crate::mir::Expression;
 
@@ -35,11 +39,18 @@ pub(super) fn is_empty_list(expression: &Expression) -> bool {
     matches!(expression, Expression::List(_, values) if values.is_empty())
 }
 
+fn bare(mut value: &Expression) -> &Expression {
+    while let Expression::At(_, inner) | Expression::Small(_, inner) = value {
+        value = inner;
+    }
+
+    value
+}
+
 fn is_written(value: &Expression) -> bool {
-    match value {
-        Expression::At(_, value) => is_written(value),
+    match bare(value) {
         Expression::Int(_) | Expression::Float(_) | Expression::Bool(_) | Expression::Text(_) => true,
-        _ => false,
+        value => is_constant(value),
     }
 }
 
@@ -50,6 +61,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             && values.is_empty()
         {
             return Ok(self.empty_list(*element).into());
+        }
+        if let Expression::List(element, values) = expression
+            && !self.shared
+            && !self.served
+            && let Some(list) = self.fixed_list(*element, values)?
+        {
+            return Ok(list.into());
         }
         let pointer = self.context.ptr_type(AddressSpace::default());
         let kept = self.module.add_global(pointer, None, "constant");
@@ -79,6 +97,81 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         constant.add_incoming(&[(&before, read), (&new, written)]);
 
         Ok(constant.as_basic_value())
+    }
+
+    /// The list of the values as a part of the executable, or none where its elements are no plain numbers or references.
+    fn fixed_list(
+        &mut self,
+        element: Element,
+        values: &'body [Expression],
+    ) -> Result<Option<PointerValue<'context>>, Failure> {
+        let count = u32::try_from(values.len()).map_err(|_| Failure::new("a list has too many elements"))?;
+        let kind = match element {
+            Element::Word => self.context.i64_type(),
+            Element::Byte => self.context.i8_type(),
+            Element::Small(width) => small(self.context, width),
+            Element::Counted => return self.fixed_references(values),
+            Element::Mixed | Element::Maybe | Element::Flat(_) => return Ok(None),
+        };
+        let mut numbers = Vec::with_capacity(values.len());
+        for value in values {
+            let number = match bare(value) {
+                Expression::Int(value) => value.cast_unsigned(),
+                Expression::Float(value) => value.to_bits(),
+                Expression::Bool(value) => u64::from(*value),
+                _ => return Ok(None),
+            };
+            numbers.push(kind.const_int(number, true));
+        }
+
+        Ok(Some(self.fixed(kind.const_array(&numbers).into(), count)))
+    }
+
+    /// [`Self::fixed_list`] of texts or of such lists.
+    fn fixed_references(&mut self, values: &'body [Expression]) -> Result<Option<PointerValue<'context>>, Failure> {
+        let mut held = Vec::with_capacity(values.len());
+        for value in values {
+            held.push(match bare(value) {
+                Expression::Text(text) => self.literal(text),
+                Expression::List(element, values) if values.is_empty() => self.empty_list(*element),
+                Expression::List(element, values) => match self.fixed_list(*element, values)? {
+                    Some(list) => list,
+                    None => return Ok(None),
+                },
+                _ => return Ok(None),
+            });
+        }
+        let count = u32::try_from(values.len()).map_err(|_| Failure::new("a list has too many elements"))?;
+        let held = self.context.ptr_type(AddressSpace::default()).const_array(&held);
+
+        Ok(Some(self.fixed(held.into(), count)))
+    }
+
+    /// The list that holds the array of `count` elements.
+    fn fixed(&self, elements: BasicValueEnum<'context>, count: u32) -> PointerValue<'context> {
+        let (integer, half) = (self.context.i64_type(), self.context.i32_type());
+        let array = self.module.add_global(elements.get_type(), None, "elements");
+        array.set_initializer(&elements);
+        array.set_linkage(Linkage::Private);
+        array.set_constant(true);
+        array.set_alignment(8);
+        let object = self.context.const_struct(
+            &[
+                integer.const_int(layouts::HELD_FOR_GOOD, false).into(),
+                self.literal.into(),
+                array.as_pointer_value().into(),
+                integer.const_int(count.into(), false).into(),
+                half.const_int(count.into(), false).into(),
+                half.const_zero().into(),
+            ],
+            false,
+        );
+        // Each holder writes the count, so the object is no constant.
+        let global = self.module.add_global(object.get_type(), None, "constant");
+        global.set_initializer(&object);
+        global.set_linkage(Linkage::Private);
+
+        global.as_pointer_value()
     }
 
     /// The one list of no elements that the program holds of the kind.

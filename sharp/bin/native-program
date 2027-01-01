@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts initialized_structs divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts initialized_structs lists_written_whole divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -8423,6 +8423,97 @@ echo "Divisions whose checks are asked at once fail where they always did"
 }
 
 
+lists_written_whole() {
+# Lists that the source writes with their elements, which are lists too, and code that changes what it was given
+cd "$project"
+"$sharp" new console lists-written-whole-app
+cd lists-written-whole-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<List<int>> steps()
+    {
+        return [[0, 1], [1, 0], [0, -1], [-1, 0], []];
+    }
+
+    private static string shown(List<List<int>> rows)
+    {
+        return rows.map(row => row.map(value => `${value}`).join(",")).join(" ");
+    }
+
+    private static List<string> names(int of)
+    {
+        const all = [["one", "two"], ["three"], ["four", "five", "six"]];
+
+        return all[of];
+    }
+
+    private static int sum(List<List<List<int>>> blocks)
+    {
+        let sum = 0;
+        for (const block of blocks) {
+            for (const row of block) {
+                for (const value of row) {
+                    sum += value;
+                }
+            }
+        }
+
+        return sum;
+    }
+
+    public ExitCode main()
+    {
+        for (let round = 0; round < 3; round++) {
+            let steps = Commands.steps();
+            steps[0][1] = 9 + round;
+            steps[4].add(round);
+            steps.add([7]);
+            this.console.writeLine(`${Commands.shown(steps)} | ${Commands.shown(Commands.steps())}`);
+            let names = Commands.names(round);
+            names.add("more");
+            names[0] = "changed";
+            this.console.writeLine(`${names.join(" ")} ${Commands.names(round).join(" ")}`);
+        }
+        this.console.writeLine(`${Commands.sum([[[1, 2], [3]], [[4, 5, 6]], [], [[]]])}`);
+        const floats = [[0.5, 1.5], [2.5, -0.0]];
+        const flags = [[true, false], [false]];
+        let total = 0.0;
+        for (const row of floats) {
+            total += row.sumOf(value => value);
+        }
+        this.console.writeLine(`${total} ${flags[0][0]} ${flags[1][0]} ${floats[1][1]} ${floats == [[0.5, 1.5], [2.5, 0.0]]}`);
+        const large = [[3000000000, 1], [-3000000000, 70000], [255, 256]];
+        this.console.writeLine(`${large[0][0] + large[1][0]} ${large[1][1]} ${large[2][1]} ${large.sumOf(row => row[0])}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/lists-written-whole" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/lists-written-whole" > lists-written-whole.out
+diff - lists-written-whole.out <<'OUTPUT'
+0,9 1,0 0,-1 -1,0 0 7 | 0,1 1,0 0,-1 -1,0 
+changed two more one two
+0,10 1,0 0,-1 -1,0 1 7 | 0,1 1,0 0,-1 -1,0 
+changed more three
+0,11 1,0 0,-1 -1,0 2 7 | 0,1 1,0 0,-1 -1,0 
+changed five six more four five six
+21
+4.5 true false -0 true
+0 70000 256 255
+OUTPUT
+echo "A change of a list the source writes stays in its copy"
+}
 
 
 initialized_structs() {
