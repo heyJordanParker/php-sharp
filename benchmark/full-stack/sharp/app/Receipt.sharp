@@ -1,0 +1,6 @@
+namespace App;
+
+internal struct Receipt
+{
+    internal Receipt(internal int id { get; }, internal int total { get; }) {}
+}

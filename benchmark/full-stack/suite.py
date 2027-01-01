@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Loads the full-stack suite's app in PHP#, Rust and Go the same way on one machine, and prints what each page costs.
+
+Usage: suite.py <folder> postgres|sqlite [--pages a,b] [--apps sharp,rust,go] [--rounds 3] [--seconds 1]
+                [--connections 64] [--workers 4]
+
+<folder> holds the apps, as build.sh makes them: `sharp-postgres` and `sharp-sqlite`, `rust`, `go` and the database
+`suite.db`. SUITE_POSTGRES names a PostgreSQL server that holds the suite's tables, `postgres://suite:suite@127.0.0.1:54329/suite`
+unless it is set. WRK is the command that runs wrk.
+
+The app runs on the processors from 0, as many as `--workers`, PostgreSQL wherever its server was started, and wrk on
+the last 4 cores. In each round the apps take turns on each page, so what else the machine runs falls on all of them.
+A page is warmed for a tenth of a round first. It prints, of each page and app, the medians over the rounds of the
+requests a second, the 99th percentile of their latency, and the processor time of the app for each request, then the
+most memory its processes held, as the sum of their resident sets with what they share counted once. Any answer that is
+no 2xx, and any socket error, counts as an error and ends the run with exit code 1.
+"""
+
+import argparse
+import os
+import re
+import shlex
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+PAGES = {
+    "plaintext": "/plaintext",
+    "json": "/json",
+    "db": "/db",
+    "queries": "/queries/20",
+    "product": "/products/",
+    "order": "/orders/",
+    "add": "/orders",
+    "fortunes": "/fortunes",
+    "catalog": "/catalog/",
+}
+# How many rows the last part of the path picks from.
+ROWS = {"product": 1000, "order": 10000, "catalog": 20}
+SCRIPT = """
+local rows = %(rows)d
+local count = 0
+%(post)s
+request = function()
+    if rows > 0 then
+        count = (count * 7919 + 104729) %% 1000003
+        return wrk.format(nil, wrk.path .. (1 + count %% rows))
+    end
+    return wrk.format(nil, wrk.path)
+end
+done = function(summary, latency, requests)
+    io.write(string.format("RESULT %%d %%d %%d %%d\\n", summary.requests, summary.duration, latency:percentile(99),
+        summary.errors.connect + summary.errors.read + summary.errors.write + summary.errors.status + summary.errors.timeout))
+end
+"""
+POST = """wrk.method = "POST"
+wrk.headers["Content-Type"] = "application/json"
+wrk.body = '{"customerId":7,"lines":[{"productId":3,"quantity":2},{"productId":9,"quantity":1},{"productId":500,"quantity":4}]}'"""
+
+
+def family(process):
+    """The process and every one below it."""
+    found = [process]
+    for each in found:
+        try:
+            for task in os.listdir(f"/proc/{each}/task"):
+                with open(f"/proc/{each}/task/{task}/children") as children:
+                    found.extend(int(child) for child in children.read().split())
+        except OSError:
+            pass
+    return found
+
+
+def ticks(process):
+    total = 0
+    for each in family(process):
+        with open(f"/proc/{each}/stat") as stat:
+            fields = stat.read().rsplit(")", 1)[1].split()
+            total += int(fields[11]) + int(fields[12])
+    return total
+
+
+def memory(process):
+    """The kB the processes hold, a page they share counted once."""
+    total = 0
+    for each in family(process):
+        with open(f"/proc/{each}/smaps_rollup") as rollup:
+            total += int(re.search(r"^Pss:\s+(\d+)", rollup.read(), re.M)[1])
+    return total
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder")
+    parser.add_argument("database", choices=["postgres", "sqlite"])
+    parser.add_argument("--pages", default=",".join(PAGES))
+    parser.add_argument("--apps", default="sharp,rust,go")
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--seconds", type=float, default=1)
+    parser.add_argument("--connections", type=int, default=64)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--pool", type=int, default=32)
+    asked = parser.parse_args()
+    folder = os.path.abspath(asked.folder)
+    kind = asked.database
+    pages, names = asked.pages.split(","), asked.apps.split(",")
+    url = os.environ.get("SUITE_POSTGRES", "postgres://suite:suite@127.0.0.1:54329/suite")
+    source = url if kind == "postgres" else f"{folder}/suite.db"
+    wrk = shlex.split(os.environ.get("WRK", "wrk"))
+    cores = os.cpu_count() // 2
+    near = f"0-{asked.workers - 1}"
+    far = f"{cores - 4}-{cores - 1}"
+    scripts = tempfile.mkdtemp(prefix="suite-", dir=os.environ.get("SUITE_SCRIPTS"))
+    failed = False
+    running = {}
+    clock = os.sysconf("SC_CLK_TCK")
+    try:
+        for page in pages:
+            with open(f"{scripts}/{page}.lua", "w") as script:
+                script.write(SCRIPT % {"rows": ROWS.get(page, 0), "post": POST if page == "add" else ""})
+        os.chmod(scripts, 0o755)
+        for number, name in enumerate(names):
+            port = str(8600 + number)
+            command = {
+                "sharp": [f"{folder}/sharp-{kind}", "--listen", f"127.0.0.1:{port}"],
+                "rust": [f"{folder}/rust", kind, source, port, str(asked.pool)],
+                "go": [f"{folder}/go", kind, source, port, str(asked.pool)],
+            }[name.split("-")[0]]
+            if "-" in name:
+                command[0] = f"{folder}/{name}"
+            # Started on its processors, so a runtime makes a thread for each of them and no more.
+            running[name] = (subprocess.Popen(["taskset", "-c", near, *command], stdout=subprocess.DEVNULL), port)
+            while running[name][0].poll() is None:
+                try:
+                    socket.create_connection(("127.0.0.1", int(port)), 1).close()
+                    break
+                except OSError:
+                    continue
+
+        def load(name, page, seconds):
+            path = f"http://127.0.0.1:{running[name][1]}{PAGES[page]}"
+            command = ["taskset", "-c", far, *wrk, "-t4", f"-c{asked.connections}", f"-d{seconds}s", "-s", f"{scripts}/{page}.lua", path]
+            written = subprocess.run(command, capture_output=True, text=True)
+            found = re.search(r"RESULT (\d+) (\d+) (\d+) (\d+)", written.stdout)
+            if not found:
+                sys.exit(f"wrk failed on {name} {page}: {written.stdout}{written.stderr}")
+            return [int(part) for part in found.groups()]
+
+        idle = {name: memory(process.pid) for name, (process, _) in running.items()}
+        print(f"{kind}, {asked.workers} processors for the app, {asked.connections} connections\n")
+        print(f"{'page':10} {'app':12} {'req/s':>9} {'p99 ms':>8} {'cpu us':>8} {'MB':>7} {'errors':>7}")
+        won = {}
+        for page in pages:
+            seen = {name: [] for name in names}
+            for turn in range(asked.rounds):
+                for name in names[turn % len(names):] + names[: turn % len(names)]:
+                    process = running[name][0].pid
+                    if turn == 0:
+                        load(name, page, 1)
+                    before = ticks(process)
+                    requests, duration, tail, errors = load(name, page, int(asked.seconds))
+                    used = (ticks(process) - before) / clock * 1e6 / max(requests, 1)
+                    seen[name].append((requests / duration * 1e6, tail / 1000, used, memory(process) / 1024, errors))
+            for name in names:
+                rate, tail, used, held, _ = (statistics.median(column) for column in zip(*seen[name]))
+                errors = sum(each[4] for each in seen[name])
+                failed |= errors > 0
+                won[page, name] = (rate, tail, used, held)
+                print(f"{page:10} {name:12} {rate:9.0f} {tail:8.3f} {used:8.2f} {held:7.1f} {errors:7}", flush=True)
+        print("\nmemory before the first request, MB: " + ", ".join(f"{name} {held / 1024:.1f}" for name, held in idle.items()))
+        if "sharp" in names:
+            print("\nPHP# beside each, above 1 is better for req/s and below 1 for the others")
+            for other in names:
+                if other == "sharp":
+                    continue
+                for page in pages:
+                    ours, theirs = won[page, "sharp"], won[page, other]
+                    print(f"{page:10} {other:6} " + " ".join(
+                        f"{label} {ours[at] / theirs[at]:5.2f}{' ' if (ours[at] >= theirs[at]) == (at == 0) else '!'}"
+                        for at, label in enumerate(("req/s", "p99", "cpu", "memory"))))
+    finally:
+        for process, _ in running.values():
+            for each in reversed(family(process.pid)):
+                try:
+                    os.kill(each, signal.SIGTERM)
+                except OSError:
+                    pass
+            process.wait()
+        for page in pages:
+            os.unlink(f"{scripts}/{page}.lua")
+        os.rmdir(scripts)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,7 @@
+<!doctype html>
+<html><head><title>@this.title</title></head><body><h1>@this.title</h1><ul>@for (const product of this.products) {<li class=@(product.stock > 0 ? "here" : "gone")><a href=@(new Url("https", "shop.example", path: `/products/${product.id}`))>@product.name</a><p>@product.description</p><b>@product.cents cents</b></li>}</ul></body></html>
+
+@code {
+    [Parameter] public string title { get; init; }
+    [Parameter] public List<Product> products { get; init; }
+}

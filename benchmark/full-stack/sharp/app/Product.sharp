@@ -1,0 +1,15 @@
+namespace App;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("products")]
+internal class Product
+{
+    [Key]
+    internal late int id { get; private set; }
+    internal string name { get; set; } = "";
+    internal string description { get; set; } = "";
+    internal int cents { get; set; } = 0;
+    internal int stock { get; set; } = 0;
+}

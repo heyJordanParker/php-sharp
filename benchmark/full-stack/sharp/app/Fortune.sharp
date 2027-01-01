@@ -1,0 +1,12 @@
+namespace App;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("fortune")]
+internal class Fortune
+{
+    [Key]
+    internal late int id { get; set; }
+    internal string message { get; set; } = "";
+}

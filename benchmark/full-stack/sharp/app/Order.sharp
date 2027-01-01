@@ -1,0 +1,16 @@
+namespace App;
+
+import Sharp.Data.Column;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("orders")]
+internal class Order
+{
+    [Key]
+    internal late int id { get; private set; }
+
+    [Column("customer_id")]
+    internal int customerId { get; set; } = 0;
+    internal string status { get; set; } = "open";
+}

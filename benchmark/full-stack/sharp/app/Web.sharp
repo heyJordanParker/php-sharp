@@ -1,0 +1,23 @@
+namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public Web(private Pages pages) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .get(Paths.plaintext, this.pages.plaintext)
+            .get(Paths.json, this.pages.json)
+            .get(Paths.db, this.pages.db)
+            .get(Paths.queries, this.pages.queries)
+            .get(Paths.product, this.pages.product)
+            .get(Paths.order, this.pages.order)
+            .post(Paths.orders, this.pages.add)
+            .get(Paths.fortunes, this.pages.fortunes)
+            .get(Paths.catalog, this.pages.catalog);
+    }
+}

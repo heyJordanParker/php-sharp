@@ -1,0 +1,118 @@
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.IsolationLevel;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Random;
+
+/// The pages of the full-stack suite, as an app writes them. benchmark/full-stack/rust and benchmark/full-stack/go hold
+/// the same ones.
+internal class Pages
+{
+    internal Pages(private Shop shop, private Database database, private Random random) {}
+
+    internal HttpResponse plaintext(HttpContext context, Nothing route) => HttpResponse.text("Hello, World!");
+
+    internal HttpResponse json(HttpContext context, Nothing route) => HttpResponse.json(new Message("Hello, World!"));
+
+    internal async HttpResponse db(HttpContext context, Nothing route) => HttpResponse.json(await this.world());
+
+    internal async HttpResponse queries(HttpContext context, ById route)
+    {
+        List<WorldView> worlds = [];
+        for (int turn = 0; turn < route.id; turn++) {
+            worlds.add(await this.world());
+        }
+
+        return HttpResponse.json(worlds);
+    }
+
+    private async WorldView world()
+    {
+        const id = this.random.nextInt(1, 10_001);
+        const world = await this.shop.worlds.filter(world => world.id == id).first();
+
+        return new WorldView(world.id, world.randomNumber);
+    }
+
+    internal async HttpResponse product(HttpContext context, ById route)
+    {
+        const product = await this.shop.products.filter(product => product.id == route.id).firstOrNull();
+
+        return product == null ? HttpResponse.statusCode(404) : HttpResponse.json(product);
+    }
+
+    internal async HttpResponse order(HttpContext context, ById route)
+    {
+        const found = await this.database.query(
+            "SELECT c.name AS customer, o.status, p.name AS product, l.quantity, l.cents FROM orders o "
+                + "JOIN customers c ON c.id = o.customer_id JOIN order_lines l ON l.order_id = o.id "
+                + "JOIN products p ON p.id = l.product_id WHERE o.id = ? ORDER BY l.id",
+            [route.id],
+        );
+        const rows = found.map(row => OrderRow.parse(row).unwrap());
+        if (rows.isEmpty()) {
+            return HttpResponse.statusCode(404);
+        }
+
+        return HttpResponse.json(
+            new OrderView(
+                route.id,
+                rows[0].customer,
+                rows[0].status,
+                rows.map(row => new LineView(row.product, row.quantity, row.cents)),
+                rows.sumOf(row => row.quantity * row.cents),
+            ),
+        );
+    }
+
+    internal async HttpResponse add(HttpContext context, NewOrder placed)
+    {
+        const receipt = await this.database.transaction(
+            () => this.placed(placed),
+            isolation: IsolationLevel.ReadCommitted,
+        );
+
+        return HttpResponse.json(receipt, 201);
+    }
+
+    private async Receipt placed(NewOrder placed)
+    {
+        const order = new Order { customerId: placed.customerId };
+        this.shop.orders.add(order);
+        await this.shop.saveChanges();
+        int total = 0;
+        for (const line of placed.lines) {
+            const product = await this.shop.products.filter(product => product.id == line.productId).first();
+            this.shop.lines.add(
+                new OrderLine {
+                    orderId: order.id,
+                    productId: line.productId,
+                    quantity: line.quantity,
+                    cents: product.cents,
+                },
+            );
+            total += line.quantity * product.cents;
+        }
+        await this.shop.saveChanges();
+
+        return new Receipt(order.id, total);
+    }
+
+    internal async HttpResponse fortunes(HttpContext context, Nothing route)
+    {
+        List<Fortune> fortunes = await this.shop.fortunes.toList();
+        fortunes.add(new Fortune { id: 0, message: "Additional fortune added at request time." });
+
+        return HttpResponse.html(new Fortunes(fortunes: fortunes.sortedBy(fortune => fortune.message)));
+    }
+
+    internal async HttpResponse catalog(HttpContext context, ById route)
+    {
+        const products =
+            await this.shop.products.sortedBy(product => product.id).skip((route.id - 1) * 50).take(50).toList();
+
+        return HttpResponse.html(new Catalog(title: "Catalog", products: products));
+    }
+}

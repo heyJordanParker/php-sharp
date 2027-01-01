@@ -1,0 +1,2 @@
+<!doctype html>
+<html><head><title>{{.Title}}</title></head><body><h1>{{.Title}}</h1><ul>{{range .Products}}<li class="{{if gt .Stock 0}}here{{else}}gone{{end}}"><a href="https://shop.example/products/{{.ID}}">{{.Name}}</a><p>{{.Description}}</p><b>{{.Cents}} cents</b></li>{{end}}</ul></body></html>

@@ -1,0 +1,12 @@
+namespace App;
+
+internal struct OrderRow
+{
+    internal OrderRow(
+        internal string customer { get; },
+        internal string status { get; },
+        internal string product { get; },
+        internal int quantity { get; },
+        internal int cents { get; },
+    ) {}
+}

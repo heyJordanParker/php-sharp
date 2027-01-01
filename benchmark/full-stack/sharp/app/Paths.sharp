@@ -1,0 +1,16 @@
+namespace App;
+
+import Sharp.Net.RoutePath;
+
+internal static class Paths
+{
+    internal static RoutePath<Nothing> plaintext { get; } = new RoutePath<Nothing>("/plaintext");
+    internal static RoutePath<Nothing> json { get; } = new RoutePath<Nothing>("/json");
+    internal static RoutePath<Nothing> db { get; } = new RoutePath<Nothing>("/db");
+    internal static RoutePath<ById> queries { get; } = new RoutePath<ById>("/queries/{id}");
+    internal static RoutePath<ById> product { get; } = new RoutePath<ById>("/products/{id}");
+    internal static RoutePath<ById> order { get; } = new RoutePath<ById>("/orders/{id}");
+    internal static RoutePath<NewOrder> orders { get; } = new RoutePath<NewOrder>("/orders");
+    internal static RoutePath<Nothing> fortunes { get; } = new RoutePath<Nothing>("/fortunes");
+    internal static RoutePath<ById> catalog { get; } = new RoutePath<ById>("/catalog/{id}");
+}

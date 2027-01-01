@@ -1,0 +1,6 @@
+namespace App;
+
+internal struct LineView
+{
+    internal LineView(internal string product { get; }, internal int quantity { get; }, internal int cents { get; }) {}
+}

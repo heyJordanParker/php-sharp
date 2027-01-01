@@ -1,0 +1,6 @@
+namespace App;
+
+internal struct Message
+{
+    internal Message(internal string message { get; }) {}
+}

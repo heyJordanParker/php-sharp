@@ -1,0 +1,11 @@
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemPostgresDatabase;
+
+module
+{
+    scoped Database = new SystemPostgresDatabase("host=127.0.0.1;port=54329;dbname=suite", "suite", "suite");
+    scoped Shop = Shop;
+    scoped Pages = Pages;
+}

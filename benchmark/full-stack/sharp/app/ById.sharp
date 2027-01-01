@@ -1,0 +1,6 @@
+namespace App;
+
+internal struct ById
+{
+    internal ById(internal int id { get; }) {}
+}

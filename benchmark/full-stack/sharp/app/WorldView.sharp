@@ -1,0 +1,6 @@
+namespace App;
+
+internal struct WorldView
+{
+    internal WorldView(internal int id { get; }, internal int randomNumber { get; }) {}
+}

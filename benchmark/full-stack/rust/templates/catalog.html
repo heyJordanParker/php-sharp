@@ -1,0 +1,2 @@
+<!doctype html>
+<html><head><title>{{ title }}</title></head><body><h1>{{ title }}</h1><ul>{% for product in products %}<li class="{% if product.stock > 0 %}here{% else %}gone{% endif %}"><a href="https://shop.example/products/{{ product.id }}">{{ product.name }}</a><p>{{ product.description }}</p><b>{{ product.cents }} cents</b></li>{% endfor %}</ul></body></html>

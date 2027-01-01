@@ -1,0 +1,16 @@
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+
+internal class Shop : DbContext
+{
+    internal Shop(Database database) : super(database) {}
+
+    internal DbSet<World> worlds => this.set<World>();
+    internal DbSet<Fortune> fortunes => this.set<Fortune>();
+    internal DbSet<Product> products => this.set<Product>();
+    internal DbSet<Order> orders => this.set<Order>();
+    internal DbSet<OrderLine> lines => this.set<OrderLine>();
+}
