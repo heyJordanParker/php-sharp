@@ -14,6 +14,7 @@ use self::elements::element;
 use crate::script::Tag;
 
 pub use drawn::Side;
+pub use drawn::is_drawn;
 pub use drawn::lower_drawn;
 pub use drawn::runs_in_browser;
 pub use drawn::script_tags;
@@ -778,6 +779,8 @@ struct Emitter<'source> {
     /// The members of the view's `@code`.
     code: Range,
     tags: Vec<Tag>,
+    /// The side the view is drawn on, or none for a view that is drawn as no page is.
+    side: Option<Side>,
 }
 
 const IMPORTS: &str = "import Sharp.Net.Url;\nimport Sharp.Text.Component;\nimport Sharp.Text.Html;\nimport Sharp.Text.Markup;\nimport Sharp.Text.View;\n";
@@ -802,6 +805,7 @@ impl<'source> Emitter<'source> {
             scripts: Vec::new(),
             code: (0, 0),
             tags: Vec::new(),
+            side: None,
         }
     }
 

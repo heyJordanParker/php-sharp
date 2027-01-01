@@ -394,6 +394,14 @@ impl File {
         file
     }
 
+    /// The full name of the class a `.sharphtml` file declares, as PHP# writes it.
+    #[must_use]
+    pub fn markup_name(&self) -> String {
+        let (class_name, namespace) = self.markup_class();
+
+        namespace.map_or_else(|| class_name.clone(), |namespace| format!("{namespace}.{class_name}"))
+    }
+
     /// The name of the class a `.sharphtml` file declares, and its namespace.
     fn markup_class(&self) -> (String, Option<&str>) {
         let name = self.name.rsplit(|byte| *byte == b'/').next().unwrap_or_default();

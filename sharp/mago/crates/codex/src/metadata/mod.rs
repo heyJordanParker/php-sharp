@@ -3114,6 +3114,7 @@ impl CodebaseMetadata {
         self.written_class_likes.extend(other.class_likes.keys().copied());
         self.written_function_likes.extend(other.function_likes.keys().copied());
         self.file_names.extend(other.file_names.iter().map(|(file, name)| (*file, *name)));
+        self.standard_library_files.extend(&other.standard_library_files);
         let class_likes_changed = !other.class_likes.is_empty();
         for (k, v) in &other.class_likes {
             match self.class_likes.entry(*k) {
@@ -4169,6 +4170,10 @@ fn should_replace_metadata(
     let new_is_library = standard_library_files.contains(&new_span.file_id);
     if new_is_library != standard_library_files.contains(&existing_span.file_id) {
         return new_is_library;
+    }
+    // A native program compiles its own version of some files of the library, which it scans after the library's codex.
+    if new_is_library && new_span.file_id == existing_span.file_id {
+        return true;
     }
 
     if new_flags.is_module() && !existing_flags.is_sharp() {

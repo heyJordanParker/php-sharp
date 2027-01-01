@@ -338,6 +338,7 @@ export async function start(source, root = document, more = {}) {
       : root.appendChild(document.createTextNode(''))
     if (root !== document && end.previousSibling) end.sent = root.firstChild
     nodes[0] = end
+    if (!given && !more.page) return
     now = { event: { page: more.page ?? given?.dataset.page, given: given?.textContent }, node: {} }
     page.main()
     now = undefined
@@ -422,8 +423,7 @@ const take = (parent, next) => {
 }
 
 // Shows another page of the app in the place of this one.
-const show = (html) => {
-  const next = new DOMParser().parseFromString(html, 'text/html')
+const show = (next) => {
   const root = document.documentElement
   for (const node of [...document.childNodes]) if (node.nodeType === 8) node.remove()
   let before = true
@@ -439,8 +439,11 @@ const show = (html) => {
 
 // Starts the page the server sent. A link to another page of the app opens it in this document, and the app's own
 // state stays.
-export async function open(source, more) {
-  const app = await start(source, document, more)
+export async function open(more) {
+  const files = (page) => page.querySelector('script[data-program]')
+  const { program } = files(document).dataset, page = () => document.getElementById('sharp-page')
+  let app
+  const started = () => app ??= start(program, document, more)
   const seen = new Map()
   const load = (url) => {
     let found = seen.get(url)
@@ -459,14 +462,16 @@ export async function open(source, more) {
     const mine = ++turn
     const answer = await load(url.href.split('#')[0]).catch(() => ({}))
     if (mine !== turn) return
-    if (!answer.html) return location.assign(url)
+    const next = answer.html && new DOMParser().parseFromString(answer.html, 'text/html')
+    // A page of another build runs another program.
+    if (!next || files(next)?.dataset.program !== program) return location.assign(url)
     seen.clear()
     if (push) {
       history.replaceState({ top: scrollY }, '')
       history.pushState({ top: 0 }, '', answer.url + url.hash)
     }
-    show(answer.html)
-    if (document.getElementById('sharp-page')) app.begin()
+    show(next)
+    if (page()) await (app ? app.then(({ begin }) => begin()) : started())
     const target = url.hash && document.getElementById(decodeURIComponent(url.hash.slice(1)))
     if (target) target.scrollIntoView()
     else scrollTo(0, top)
@@ -495,5 +500,7 @@ export async function open(source, more) {
   addEventListener('popstate', (event) => {
     if (location.pathname + location.search !== here) visit(new URL(location), false, event.state?.top ?? 0)
   })
-  return app
+  // A page with no code of its own gets the program once it has nothing else to do, so the next page has it.
+  if (page()) await started()
+  else (globalThis.requestIdleCallback ?? setTimeout)(started)
 }

@@ -2,6 +2,7 @@
 //! feature holds it.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
@@ -31,6 +32,7 @@ use mago_native::link::Library;
 use mago_native::link::System;
 use mago_reporting::IssueCollection;
 use mago_sharp_bridge::CheckedProgram;
+use mago_sharp_bridge::unit;
 use mago_syntax::cst::BindingValue;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
@@ -124,7 +126,9 @@ impl NativeCommand {
         };
         // A page's program holds the files its view reaches, and any other all of the app's.
         let mut reached = None;
+        let mut pages = BTreeMap::new();
         if self.pages {
+            pages = server.database().page_views_of_each();
             match compile_pages(server.database_mut(), &scripts) {
                 Ok(files) => reached = Some(files),
                 Err(message) => return Ok(refuse(&message)),
@@ -314,7 +318,11 @@ impl NativeCommand {
                 .and_then(|runtime| {
                     mago_native::llvm::write_browser_program(&program, &runtime, &self.system, &self.executable)
                 })
-                .and_then(|()| pack(&workspace, &self.executable, found.as_ref()));
+                .and_then(|()| {
+                    std::fs::read(&self.executable)
+                        .map_err(|error| format!("{} could not be read: {error}.", self.executable.display()))
+                })
+                .and_then(|program| pack(&workspace, &workspace.join(PAGE_FILES), &program, found.as_ref(), &pages));
             server.leak();
 
             return Ok(written.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS));
@@ -347,6 +355,25 @@ fn bin_platform() -> &'static str {
     }
 }
 
+/// The folder of the files the project's pages load, which the web serves.
+const PAGE_FILES: &str = "public/_app";
+
+/// Whether the project at `root` is a web app with a page that runs in the browser.
+pub(crate) fn has_pages(root: &Path) -> bool {
+    let app = root.join("app");
+
+    app.join("Web.sharp").is_file()
+        && walkdir::WalkDir::new(app).into_iter().flatten().any(|entry| {
+            entry.path().extension().is_some_and(|extension| extension == "sharphtml")
+                && std::fs::read(entry.path()).is_ok_and(|source| runs_in_browser(&source))
+        })
+}
+
+/// Whether the project at `root` is built into an executable of its own: a console app, or a web app with pages.
+pub(crate) fn is_native_project(root: &Path) -> bool {
+    is_console_project(root) || has_pages(root)
+}
+
 /// Whether the project at `root` is a console app: it has `app/Commands.sharp` and no `app/Web.sharp`.
 pub(crate) fn is_console_project(root: &Path) -> bool {
     root.join("app/Commands.sharp").is_file() && !root.join("app/Web.sharp").is_file()
@@ -363,8 +390,8 @@ pub(crate) fn project_executable(root: &Path) -> PathBuf {
     root.join("bin").join(bin_platform()).join(name)
 }
 
-/// Compiles the console project at `root` from `server`, the analysis the build that just ran holds, into its one
-/// executable, and says where it is and how big.
+/// Compiles the project at `root` from `server`, the analysis the build that just ran holds, into its one executable,
+/// and says where it is and how big. The pages of a web app are compiled beside it, for the browser.
 pub(crate) fn write_project_executable(
     install: &Install,
     root: &Path,
@@ -374,9 +401,22 @@ pub(crate) fn write_project_executable(
 ) -> Result<ExitCode, Error> {
     let executable = project_executable(root);
     let publishing = configuration.publishing;
-    let code = compile_into(install, root, &executable, "app/Commands.sharp", server, configuration, color_choice)?;
-    if code != ExitCode::SUCCESS {
-        return Ok(code);
+    let (code, pages) = if has_pages(root) {
+        std::thread::scope(|threads| {
+            let pages = threads.spawn(|| compile_the_pages(install, root, configuration.clone(), color_choice));
+            let code = compile_into(install, root, &executable, None, server, configuration.clone(), color_choice);
+
+            (code, pages.join().unwrap_or(Ok(ExitCode::FAILURE)))
+        })
+    } else {
+        let file = Some("app/Commands.sharp");
+
+        (compile_into(install, root, &executable, file, server, configuration, color_choice), Ok(ExitCode::SUCCESS))
+    };
+    for code in [code?, pages?] {
+        if code != ExitCode::SUCCESS {
+            return Ok(code);
+        }
     }
     // The object the linker read is no part of what the project ships.
     std::fs::remove_file(executable.with_extension("o")).ok();
@@ -428,38 +468,68 @@ fn link_published(root: &Path, executable: &Path) -> Result<PathBuf, String> {
     Ok(link)
 }
 
-/// Compiles the program `file` of the project at `root` into `executable`, linking the install's runtime.
+/// Compiles the pages of the project at `root` for the browser, and writes the files they load.
+fn compile_the_pages(
+    install: &Install,
+    root: &Path,
+    configuration: Configuration,
+    color_choice: ColorChoice,
+) -> Result<ExitCode, Error> {
+    let (runtime, system) = install.browser();
+    let program = root.join(unit::COMPILED_FOLDER).join("native").join("pages.wasm");
+    if let Some(missing) = missing(&[&runtime, &system], &program) {
+        return Ok(missing);
+    }
+    let compile = NativeCommand {
+        executable: program,
+        runtime,
+        system,
+        records: None,
+        program: None,
+        tests: false,
+        host: None,
+        pages: true,
+    };
+
+    compile.execute(configuration, color_choice)
+}
+
+/// What `sharp` exits with when a file of `held` is missing or the folder of `written` can't be made, or none.
+fn missing(held: &[&Path], written: &Path) -> Option<ExitCode> {
+    if let Some(held) = held.iter().find(|held| !held.exists()) {
+        eprintln!("error: {} is missing, so this install can't build a program.", held.display());
+
+        return Some(ExitCode::FAILURE);
+    }
+    let folder = written.parent()?;
+    let error = std::fs::create_dir_all(folder).err()?;
+    eprintln!("error: {} could not be written: {error}.", folder.display());
+
+    Some(ExitCode::FAILURE)
+}
+
+/// Compiles the program `file` of the project at `root` into `executable`, linking the install's runtime, or its web
+/// app when `file` is none.
 pub(crate) fn compile_into(
     install: &Install,
     root: &Path,
     executable: &Path,
-    file: &str,
+    file: Option<&str>,
     server: Option<Server>,
     configuration: Configuration,
     color_choice: ColorChoice,
 ) -> Result<ExitCode, Error> {
-    let (runtime, system) = install.native();
-    for held in [&runtime, &system] {
-        if !held.exists() {
-            eprintln!("error: {} is missing, so this install can't build a program.", held.display());
-
-            return Ok(ExitCode::FAILURE);
-        }
+    let (runtime, system) = install.native(file.is_none());
+    if let Some(missing) = missing(&[&runtime, &system], executable) {
+        return Ok(missing);
     }
-    if let Some(folder) = executable.parent()
-        && let Err(error) = std::fs::create_dir_all(folder)
-    {
-        eprintln!("error: {} could not be written: {error}.", folder.display());
-
-        return Ok(ExitCode::FAILURE);
-    }
-    let program = Path::new(file).strip_prefix(root).unwrap_or(Path::new(file));
+    let program = file.map(Path::new).map(|file| file.strip_prefix(root).unwrap_or(file));
     let compile = NativeCommand {
         executable: executable.to_path_buf(),
         runtime,
         system,
         records: None,
-        program: Some(program.to_string_lossy().into_owned()),
+        program: program.map(|program| program.to_string_lossy().into_owned()),
         tests: false,
         host: None,
         pages: false,

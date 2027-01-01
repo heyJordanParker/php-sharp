@@ -41,7 +41,8 @@ pub fn write(workspace: &Path, names: Vec<String>) -> Result<Vec<NpmAsked>, Stri
         let item = item(&name)?;
         needs.extend(texts(&item["dependencies"]));
         for file in item["files"].as_array().into_iter().flatten() {
-            let (path, text) = (file["path"].as_str().unwrap_or_default(), file["content"].as_str().unwrap_or_default());
+            let (path, text) =
+                (file["path"].as_str().unwrap_or_default(), file["content"].as_str().unwrap_or_default());
             let Some((folder, name)) = place(path) else { continue };
             left.extend(used(text));
             let path = format!("app/Components/{folder}/{name}");
@@ -115,7 +116,8 @@ fn themed(style: &str, index: &Value) -> Result<String, String> {
     let colors = colors.ok_or_else(|| "shadcn's registry has no colors.".to_owned())?;
     let mut text = style.to_owned();
     if !style.contains("@import \"tailwindcss\"") {
-        text = format!("@import \"tailwindcss\";\n{text}");
+        // Only the app's own files hold the names of its styles, and a build writes others beside them.
+        text = format!("@import \"tailwindcss\" source(\".\");\n{text}");
     }
     let mut rest = String::new();
     for (rule, held) in index["css"].as_object().into_iter().flatten() {

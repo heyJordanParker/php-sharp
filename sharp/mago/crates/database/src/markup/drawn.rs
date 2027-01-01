@@ -39,6 +39,9 @@ const ALONE: &[u8] = b"<!--\x010-->";
 const BESIDE: &[u8] = b"<!--\x011-->";
 const PLACE: &[u8] = b"<!--\x012-->";
 
+/// The comment the server writes the tags of the page's files for, where its head ends.
+const FILES: &[u8] = b"<!--\x013-->";
+
 const BOX: &[u8] = b"<sharp-box>";
 const BOX_END: &[u8] = b"</sharp-box>";
 
@@ -206,6 +209,7 @@ pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, sid
     let mut parser = Parser { source, position: 0, block_depth: 0, problems: Vec::new() };
     let nodes = parser.nodes(&mut Vec::new());
     let mut emitter = Emitter::new(source);
+    emitter.side = Some(side);
     emitter.script_imports(&nodes, scripts);
     emitter.drawn_file(class_name, namespace.unwrap_or_default(), &nodes, &parser.problems, side);
 
@@ -216,6 +220,13 @@ pub fn lower_drawn(source: &[u8], class_name: &str, namespace: Option<&str>, sid
 #[must_use]
 pub fn runs_in_browser(source: &[u8]) -> bool {
     source.trim_ascii_start().starts_with(b"@rendermode")
+}
+
+/// Whether the view is drawn as a page is: it runs in the browser, or writes the head of a page, which names the files
+/// each page of the app loads.
+#[must_use]
+pub fn is_drawn(source: &[u8]) -> bool {
+    runs_in_browser(source) || source.windows(b"</head>".len()).any(|word| word == b"</head>")
 }
 
 /// The short name of each component the view shows.
@@ -552,6 +563,9 @@ impl Emitter<'_> {
             block.html.extend_from_slice(format!("</{name}>").as_bytes());
         } else if !element_is_void(&name) {
             self.collect(&spaced(self.source, &element.children, name.as_bytes()), block, true, false);
+            if name == "head" && self.side == Some(Side::Server) {
+                block.html.extend_from_slice(FILES);
+            }
             block.html.extend_from_slice(format!("</{name}>").as_bytes());
         }
         if boxed {

@@ -19,6 +19,8 @@ use mago_linter::settings::RulesSettings;
 use mago_linter::settings::Settings;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::OrchestratorConfiguration;
+#[cfg(feature = "native")]
+use mago_orchestrator::Prepare;
 use mago_reporting::ColorChoice as ReportingColorChoice;
 
 use crate::config::Configuration;
@@ -152,7 +154,16 @@ pub(crate) fn create_orchestrator<'a>(
         glob,
     };
 
-    Orchestrator::new(orchestrator_config)
+    #[allow(unused_mut, reason = "only a build with the native compiler draws pages")]
+    let mut orchestrator = Orchestrator::new(orchestrator_config);
+    #[cfg(feature = "native")]
+    {
+        let workspace = configuration.source.workspace.clone();
+        orchestrator
+            .set_prepare(Prepare(Box::new(move |database| crate::commands::script::prepare(&workspace, database))));
+    }
+
+    orchestrator
 }
 
 /// Leaves PHP# files out of a tool that reads only PHP, so a scan never reads them: the extension filter leaves out

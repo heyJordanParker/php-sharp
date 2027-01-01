@@ -45,14 +45,29 @@ impl Install {
         Ok(install)
     }
 
-    /// The static library a native program links, and the folder of the system's libraries and start files it links with,
+    /// The static library a native program links, sharp/runtime/web's for the server of a `web` app, and the folder of the system's libraries and start files it links with,
     /// which the install holds in `libexec/sharp/native`.
     #[cfg(feature = "native")]
     #[must_use]
-    pub fn native(&self) -> (PathBuf, PathBuf) {
-        let folder = self.php_http.parent().map_or_else(PathBuf::new, |libexec| libexec.join("native"));
+    pub fn native(&self, web: bool) -> (PathBuf, PathBuf) {
+        let folder = self.native_folder();
 
-        (folder.join("libmago_native.a"), folder.join("system"))
+        (folder.join(if web { "libsharp_web.a" } else { "libmago_native.a" }), folder.join("system"))
+    }
+
+    /// The bitcode of sharp/runtime/browser, which the program of a web app's pages holds, and the archive of its
+    /// compiler's own functions.
+    #[cfg(feature = "native")]
+    #[must_use]
+    pub fn browser(&self) -> (PathBuf, PathBuf) {
+        let folder = self.native_folder().join("browser");
+
+        (folder.join("sharp_browser.bc"), folder.join("libcompiler_builtins.rlib"))
+    }
+
+    #[cfg(feature = "native")]
+    fn native_folder(&self) -> PathBuf {
+        self.php_http.parent().map_or_else(PathBuf::new, |libexec| libexec.join("native"))
     }
 
     /// The command that runs a program file on the install's engine host, which the caller gives the file and its arguments.

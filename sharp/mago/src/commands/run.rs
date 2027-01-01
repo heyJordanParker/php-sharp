@@ -30,6 +30,9 @@ const NOTHING_TO_RUN: &str = "error: this project has no app/Web.sharp or app/Co
 /// What a project starts: its web front controller under `php-http`, or a program under the engine.
 enum Program {
     Web,
+    /// The web app's own executable, which a web app with pages is built into.
+    #[cfg(feature = "native")]
+    Server(PathBuf),
     /// A script file of the project that the install's engine runs as PHP's script.
     Script(String),
     File {
@@ -61,6 +64,8 @@ impl App {
     ) -> Result<Self, String> {
         let program = match arguments.split_first() {
             Some((file, rest)) => Program::File { file: file.clone(), arguments: rest.to_vec() },
+            #[cfg(feature = "native")]
+            None if native::has_pages(root) => Program::Server(native::project_executable(root)),
             None if root.join("app/Web.sharp").is_file() => Program::Web,
             None if root.join("app/Commands.sharp").is_file() => {
                 Program::File { file: "app/Commands.sharp".to_owned(), arguments: Vec::new() }
@@ -103,6 +108,14 @@ impl App {
             Program::Web => {
                 let mut command = Command::new(&self.install.php_http);
                 command.arg(self.root.join("app/Web.sharp"));
+                if let Some(listen) = &self.listen {
+                    command.args(["--listen", listen]);
+                }
+                command
+            }
+            #[cfg(feature = "native")]
+            Program::Server(executable) => {
+                let mut command = Command::new(executable);
                 if let Some(listen) = &self.listen {
                     command.args(["--listen", listen]);
                 }
@@ -340,8 +353,15 @@ fn native_run(
             return Ok(outcome.exit_code);
         }
         let server = outcome.carries.server.take().map(|kept| kept.0);
-        let code =
-            native::compile_into(&app.install, &app.root, &executable, file, server, configuration, color_choice)?;
+        let code = native::compile_into(
+            &app.install,
+            &app.root,
+            &executable,
+            Some(file),
+            server,
+            configuration,
+            color_choice,
+        )?;
         if code != ExitCode::SUCCESS {
             return Ok(code);
         }

@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
+use std::sync::OnceLock;
 
 use crate::html;
 use crate::names::Words;
@@ -49,6 +50,16 @@ enum Mark {
     Alone,
     Beside,
     Place,
+    /// Where the head of a page ends, which is no node of the block's.
+    Files,
+}
+
+/// What the build wrote for a page's head: the tags of the files each page loads. An app that runs with no build of
+/// its pages has none.
+fn files() -> &'static str {
+    static FILES: OnceLock<String> = OnceLock::new();
+
+    FILES.get_or_init(|| std::fs::read_to_string("public/_app/.head").unwrap_or_default())
 }
 
 impl Block {
@@ -65,6 +76,7 @@ impl Block {
             let mark = match left[found + 1] {
                 b'0' => Mark::Alone,
                 b'1' => Mark::Beside,
+                b'3' => Mark::Files,
                 _ => Mark::Place,
             };
             self.at += found + b"\x010-->".len();
@@ -85,6 +97,10 @@ impl Drawing {
         while block.node <= node {
             let (html, mark) = block.next();
             self.page.extend_from_slice(html);
+            if let Some(Mark::Files) = mark {
+                self.page.extend_from_slice(files().as_bytes());
+                continue;
+            }
             block.node += 1;
             if block.node > node || mark.is_none() {
                 return mark;
@@ -104,8 +120,11 @@ impl Drawing {
     fn close(&mut self) {
         let Some(mut block) = self.blocks.pop() else { return };
         while !block.html.is_null() && block.at < block.length {
-            let (html, _) = block.next();
+            let (html, mark) = block.next();
             self.page.extend_from_slice(html);
+            if let Some(Mark::Files) = mark {
+                self.page.extend_from_slice(files().as_bytes());
+            }
         }
     }
 
@@ -351,12 +370,22 @@ pub extern "C" fn sharp_page_starts(
 ) -> Text {
     let body = memchr::memmem::rfind(&markup, b"</body>").unwrap_or(markup.len());
     let (before, after) = markup.split_at(body);
+    // The page's program is the one file its own script starts to load, so the page names it.
+    let program = files().split_once("data-program=\"").and_then(|(_, rest)| rest.split_once('"'));
+    let program = program.map_or("", |(program, _)| program);
+    static LOADS: OnceLock<String> = OnceLock::new();
+    let loads = LOADS.get_or_init(|| std::fs::read_to_string("public/_app/.loads").unwrap_or_default());
+    let loads = loads.lines().filter_map(|line| line.split_once(' ')).find(|(page, _)| page.as_bytes() == &**name);
     let script = [
-        b"<script type=\"application/json\" id=\"sharp-page\" data-page=\"".as_slice(),
+        b"<link rel=\"preload\" as=\"fetch\" crossorigin href=\"".as_slice(),
+        program.as_bytes(),
+        b"\">",
+        loads.map_or("", |(_, tags)| tags).as_bytes(),
+        b"<script type=\"application/json\" id=\"sharp-page\" data-page=\"",
         &name,
         b"\">",
         &given,
-        b"</script><script type=\"module\" src=\"/_app/app.js\"></script>",
+        b"</script>",
     ]
     .concat();
 

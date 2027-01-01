@@ -59,7 +59,7 @@ pub struct BuildCommand {
     #[arg(skip)]
     pub keeps_server: bool,
 
-    /// Writes the project's one executable under `bin/` when the project is a console app.
+    /// Writes the project's one executable under `bin/` when the project is a console app or a web app with pages.
     #[arg(skip = true)]
     pub writes_executable: bool,
 }
@@ -94,7 +94,7 @@ impl BuildCommand {
         #[cfg(feature = "native")]
         let writes = self.writes_executable
             && whole_project
-            && crate::commands::native::is_console_project(&configuration.source.workspace);
+            && crate::commands::native::is_native_project(&configuration.source.workspace);
         #[cfg(not(feature = "native"))]
         let writes = false;
         let analyze = AnalyzeCommand {
@@ -175,7 +175,7 @@ pub(crate) fn without_watch() -> Vec<OsString> {
     std::env::args_os().skip(1).filter(|argument| argument != "--watch").collect()
 }
 
-/// Compiles the console project into its one executable, from the analysis this build holds.
+/// Compiles the project into its one executable, from the analysis this build holds.
 #[cfg(feature = "native")]
 fn write_executable(
     server: Option<mago_server::Server>,

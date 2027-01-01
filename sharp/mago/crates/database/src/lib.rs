@@ -63,6 +63,7 @@
 //! [`ReadDatabase`] can be freely shared across threads for concurrent read access.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -309,16 +310,39 @@ impl<'config> Database<'config> {
         id
     }
 
-    /// The project's views that run in the browser, and every view one of those shows, which a page's drawing reaches.
+    /// The project's views that run in the browser, every view one of those shows, and each that writes the head of a
+    /// page.
     #[must_use]
     pub fn page_views(&self) -> Vec<Arc<File>> {
+        self.shown_from(markup::is_drawn)
+    }
+
+    /// The files of the views each page that runs in the browser shows, its own among them, by the page's name.
+    #[must_use]
+    pub fn page_views_of_each(&self) -> BTreeMap<String, Vec<String>> {
+        let text = |file: &File| String::from_utf8_lossy(&file.name).into_owned();
+        let pages = self.files.values().filter(|file| {
+            !file.is_standard_library && markup::is_markup_name(&file.name) && markup::runs_in_browser(file.contents())
+        });
+
+        pages
+            .map(|page| {
+                let shown = self.shown_from(|source| std::ptr::eq(source, page.contents()));
+
+                (page.markup_name(), shown.iter().map(|view| text(view)).collect())
+            })
+            .collect()
+    }
+
+    /// The project's views `starts` holds the source of, and every view one of those shows.
+    fn shown_from(&self, starts: impl Fn(&[u8]) -> bool) -> Vec<Arc<File>> {
         let views: Vec<&Arc<File>> = self
             .files
             .values()
             .filter(|file| !file.is_standard_library && markup::is_markup_name(&file.name))
             .collect();
         let mut reached: Vec<Arc<File>> =
-            views.iter().filter(|view| markup::runs_in_browser(view.contents())).map(|view| Arc::clone(view)).collect();
+            views.iter().filter(|view| starts(view.contents())).map(|view| Arc::clone(view)).collect();
         let mut next = 0;
         while let Some(view) = reached.get(next) {
             next += 1;
@@ -376,12 +400,8 @@ impl<'config> Database<'config> {
         } else {
             // other Arc clones exist (e.g., from a ReadDatabase snapshot).
             // Create a new File with updated contents and replace the Arc.
-            let old = &**arc;
-            let mut file = File::new(old.name.clone(), old.file_type, old.path.clone(), new_contents);
-            file.is_standard_library = old.is_standard_library;
-            file.folder_namespace.clone_from(&old.folder_namespace);
-            file.is_application = old.is_application;
-            file.dev_packages = Arc::clone(&old.dev_packages);
+            let mut file = File::clone(arc);
+            file.replace_contents(new_contents);
             *arc = Arc::new(file);
         }
 

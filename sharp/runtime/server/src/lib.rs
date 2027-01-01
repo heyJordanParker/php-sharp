@@ -1649,9 +1649,48 @@ fn content_type(file: &Path) -> Option<&'static str> {
     })
 }
 
+/// The folder under `public/` whose files the build names after what they hold, each beside itself compressed.
+const PAGE_FILES: &str = "_app";
+
+/// Each encoding a page's file is compressed in beside itself, the smallest first, and what its name ends in.
+const ENCODED: [(&str, &str); 2] = [("br", ".br"), ("gzip", ".gz")];
+
+/// Whether `accepted`, an `accept-encoding` field, names `encoding` and doesn't refuse it.
+fn accepts(accepted: &str, encoding: &str) -> bool {
+    accepted.split(',').any(|one| {
+        let (name, quality) = one.split_once(';').unwrap_or((one, ""));
+        let refused = quality.trim().strip_prefix("q=").is_some_and(|quality| quality.parse() == Ok(0.0));
+
+        name.trim().eq_ignore_ascii_case(encoding) && !refused
+    })
+}
+
 /// A file's header lines, its type and modified time, and its bytes. None when the file can't be read, which the front
-/// controller then answers.
-fn file_parts(file: &Path, content_type: &str) -> Option<(String, Vec<u8>)> {
+/// controller then answers. A file of the pages' is kept for good, since another build gives it another name, and is
+/// sent compressed where `accepted` names an encoding it stands in.
+fn file_parts(file: &Path, content_type: &str, accepted: &[u8]) -> Option<(String, Vec<u8>)> {
+    let of_a_page = FOLDER.get().is_some_and(|folder| file.parent() == Some(&folder.join(PAGE_FILES)));
+    if of_a_page {
+        let accepted = std::str::from_utf8(accepted).unwrap_or_default();
+        let encoded =
+            ENCODED.iter().filter(|(encoding, _)| accepts(accepted, encoding)).find_map(|(encoding, ending)| {
+                let mut named = file.as_os_str().to_owned();
+                named.push(ending);
+
+                Some((encoding, std::fs::read(named).ok()?))
+            });
+        let (encoding, bytes) = match encoded {
+            Some((encoding, bytes)) => (format!("\ncontent-encoding: {encoding}"), bytes),
+            None => (String::new(), std::fs::read(file).ok()?),
+        };
+
+        return Some((
+            format!(
+                "content-type: {content_type}\ncache-control: public, max-age=31536000, immutable\nvary: accept-encoding{encoding}"
+            ),
+            bytes,
+        ));
+    }
     let mut handle = std::fs::File::open(file).ok()?;
     let modified = handle.metadata().and_then(|metadata| metadata.modified()).ok()?;
     let mut bytes = Vec::new();
@@ -1662,8 +1701,8 @@ fn file_parts(file: &Path, content_type: &str) -> Option<(String, Vec<u8>)> {
 
 /// A file's HTTP/1.1 response: 200 with its type, length and modified time, and its bytes unless `request` is a HEAD.
 /// None when the file can't be read, which the front controller then answers.
-fn file_response(file: &Path, content_type: &str, request: &Head, head_only: bool) -> Option<Vec<u8>> {
-    let (headers, bytes) = file_parts(file, content_type)?;
+fn file_response(file: &Path, content_type: &str, request: &Head, accepted: &[u8], head_only: bool) -> Option<Vec<u8>> {
+    let (headers, bytes) = file_parts(file, content_type, accepted)?;
     let mut writing = Writing::new(request.old, head_only, request.keep_alive);
     head(&mut writing, StatusCode::OK, headers.as_bytes(), Framing::Length(bytes.len()));
     if !head_only {
@@ -2112,8 +2151,13 @@ async fn connection(
         }
         let file =
             if method == b"GET" || method == b"HEAD" { file_of(origin(&buffer[head.target.clone()])) } else { None };
-        let response =
-            file.and_then(|(file, content_type)| file_response(&file, content_type, &head, method == b"HEAD"));
+        let response = file.and_then(|(file, content_type)| {
+            let accepted =
+                head.fields.iter().find(|(name, _)| buffer[name.clone()].eq_ignore_ascii_case(b"accept-encoding"));
+            let accepted = accepted.map_or(&b""[..], |(_, value)| &buffer[value.clone()]);
+
+            file_response(&file, content_type, &head, accepted, method == b"HEAD")
+        });
         let keep_alive = match response {
             Some(response) => {
                 write_all(&transport, &response).await?;
@@ -2431,7 +2475,8 @@ async fn http2_stream(
     let authority = parts.uri.authority().map(|authority| authority.as_str().as_bytes());
     let head_only = method == b"HEAD";
     let file = if method == b"GET" || head_only { file_of(origin(target)) } else { None };
-    if let Some((headers, contents)) = file.and_then(|(file, content_type)| file_parts(&file, content_type)) {
+    let accepted = parts.headers.get("accept-encoding").map_or(&b""[..], http::HeaderValue::as_bytes);
+    if let Some((headers, contents)) = file.and_then(|(file, content_type)| file_parts(&file, content_type, accepted)) {
         let head = http2_head(StatusCode::OK, headers.as_bytes(), Some(contents.len()));
         if let (Ok(mut stream), false) = (response.send_response(head, head_only), head_only) {
             let _ = stream.send_data(Bytes::from(contents), true);

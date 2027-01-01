@@ -400,7 +400,10 @@ const declare = async () => {
     read: input.read,
     files: outputs,
     errors,
-    components: Object.fromEntries(sound.map((tag) => [keyOf(tag), { module: tag.from.module, exported: tag.exported, by: tag.framework }])),
+    components: Object.fromEntries(sound.map((tag) => [keyOf(tag), {
+      module: tag.from.module, exported: tag.exported, by: tag.framework,
+      views: [...new Set(sound.filter((one) => keyOf(one) === keyOf(tag)).map(({ file }) => file))].sort(),
+    }])),
     modules: Object.fromEntries([...asks.values()].map(({ from, members }) => [from.module, [...members.keys()]])),
   }
 }
@@ -408,17 +411,27 @@ const declare = async () => {
 // The page's files, from what `declare` found.
 const bundle = async () => {
   const { build } = await import('vite')
-  const { components, modules } = input.found
+  const { components = {}, modules = {} } = input.found
   const text = JSON.stringify
   const used = [...new Set(Object.values(components).map(({ by }) => by))]
   const ids = new Map()
   const virtual = (name, code) => { ids.set(`\0sharp:${name}`, code); return `sharp:${name}` }
-  const lazy = Object.entries(components).map(([key, { module, exported, by }], at) =>
-    `  ${text(key)}: { by: ${text(by)}, load: () => import(${text(virtual(`component-${at}`, `export { ${exported} as component } from ${text(module)}`))}).then((made) => made.component) },`)
+  // The components the same views show are one file, so a page loads few of them.
+  const groups = new Map()
+  const lazy = Object.entries(components).map(([key, { module, exported, by, views }], at) => {
+    const shown = views.join()
+    const group = groups.get(shown) ?? { name: `shown-${groups.size}`, views, by: new Set(), lines: [] }
+    groups.set(shown, group)
+    group.by.add(by)
+    group.lines.push(`export { ${exported} as c${at} } from ${text(module)};`)
+    return `  ${text(key)}: { by: ${text(by)}, load: () => import(${text(`sharp:${group.name}`)}).then((made) => made.c${at}) },`
+  })
+  for (const { name, lines } of groups.values()) virtual(name, lines.join('\n'))
+  const byOf = (name) => `by-${name.replaceAll('/', '_')}`
   const draws = used.map((name) => {
     const { client, jsx } = frameworks.get(name)
     const code = `import draw from ${text(client)};\n${jsx ? `import * as made from ${text(jsx)};\n` : ''}export default { draw, jsx: ${jsx ? 'made.jsx' : 'undefined'} };`
-    return `  ${text(name)}: () => import(${text(virtual(`by-${name.replaceAll('/', '_')}`, code))}).then((made) => made.default),`
+    return `  ${text(name)}: () => import(${text(virtual(byOf(name), code))}).then((made) => made.default),`
   })
   const imports = Object.entries(modules).map(([module, members], at) =>
     `import { ${members.map((name) => `${name} as m${at}_${name}`).join(', ')} } from ${text(module)};`)
@@ -427,19 +440,19 @@ const bundle = async () => {
   const any = lazy.length || held.length
   virtual('app', `${existsSync(style) ? `import ${text(style)};\n` : ''}import { open } from ${text(join(input.runtime, 'page.js'))};
 ${any ? `import { packages } from ${text(join(input.runtime, 'packages.js'))};\n` : ''}${imports.join('\n')}
-open(${text(input.program)}${any ? `, { packages: packages({
+open(${any ? `{ packages: packages({
   components: {\n${lazy.join('\n')}\n  },
   frameworks: {\n${draws.join('\n')}\n  },
   modules: {\n${held.join('\n')}\n  },
 }) }` : ''})`)
 
-  const made = []
+  const added = []
   for (const name of plugins) {
     const held = await import(name)
     const framework = [...frameworks.keys()].find((one) => one in held)
     // A package that only helps plugins asks for Vite too.
     const plugin = held.default ?? held[framework]
-    if (typeof plugin === 'function') made.push(plugin())
+    if (typeof plugin === 'function') added.push(plugin())
   }
   const renderers = [...frameworks.values()].map(({ renderer }) => `/node_modules/${renderer}/`)
   const sharp = {
@@ -456,23 +469,42 @@ open(${text(input.program)}${any ? `, { packages: packages({
       if (renderers.some((one) => id.includes(one)) && code.includes('startTransition')) return { code: code.replaceAll(/\bstartTransition\(/g, '((run) => run())('), map: null }
     },
   }
-  await build({
+  const built = await build({
     configFile: false,
     root: input.project,
     logLevel: 'warn',
     publicDir: false,
-    plugins: [sharp, made],
+    plugins: [sharp, added],
     resolve: { alias: { '@': join(input.project, 'app') }, dedupe: used },
     define: { 'process.env.NODE_ENV': '"production"' },
     build: {
       target: 'esnext', outDir: input.out, emptyOutDir: false, modulePreload: { polyfill: false }, assetsInlineLimit: 0, reportCompressedSize: false, cssCodeSplit: false,
       rolldownOptions: {
         input: { app: 'sharp:app' },
-        output: { entryFileNames: '[name].js', chunkFileNames: 'part-[hash].js', assetFileNames: ({ names }) => names?.[0]?.endsWith('.css') ? 'app.css' : '[name]-[hash][extname]' },
+        output: { entryFileNames: '[name]-[hash].js', chunkFileNames: 'part-[hash].js', assetFileNames: ({ names }) => names?.[0]?.endsWith('.css') ? 'app-[hash].css' : '[name]-[hash][extname]' },
       },
     },
   })
-  return {}
+  // What each page shows is known before its program runs, so the page names the files of it.
+  const chunks = new Map(built.output.filter(({ type }) => type === 'chunk').map((chunk) => [chunk.fileName, chunk]))
+  const made = (name) => [...chunks.values()].find(({ facadeModuleId }) => facadeModuleId === `\0sharp:${name}`)
+  const entry = made('app')
+  const loads = Object.entries(input.pages ?? {}).map(([page, views]) => {
+    const files = new Set(), held = new Set([entry?.fileName])
+    const add = (file) => {
+      if (!chunks.has(file) || held.has(file)) return
+      held.add(file)
+      files.add(file)
+      chunks.get(file).imports.forEach(add)
+    }
+    entry?.imports.forEach(add)
+    for (const group of groups.values()) {
+      if (!group.views.some((view) => views.includes(view))) continue
+      for (const name of [group.name, ...[...group.by].map(byOf)]) add(made(name)?.fileName)
+    }
+    return [page, [...files]]
+  })
+  return { files: built.output.map(({ fileName }) => fileName), loads: Object.fromEntries(loads) }
 }
 
 try {

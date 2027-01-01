@@ -83,6 +83,17 @@ pub mod error;
 pub mod progress;
 pub mod service;
 
+/// Changes the files of a project as they are loaded, as a page's views are drawn for the server, or says why it can't.
+pub struct Prepare(pub Box<PrepareFiles>);
+
+type PrepareFiles = dyn Fn(&mut Database<'_>) -> Result<(), String> + Send + Sync;
+
+impl std::fmt::Debug for Prepare {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Prepare")
+    }
+}
+
 /// The main orchestrator for running operations on PHP code.
 ///
 /// The [`Orchestrator`] is the central coordinator that provides factory methods for creating
@@ -108,6 +119,8 @@ pub struct Orchestrator<'cfg> {
     context_paths: Vec<String>,
     /// The autoload maps [`Self::autoload_vendor`] read, which serve an analysis the vendor folder's plain PHP files.
     autoloader: Option<Arc<Autoloader>>,
+    /// What changes the project's files as each load ends.
+    prepare: Option<Prepare>,
 }
 
 /// The paths the listing leaves out of the compiled folder of `root`: the whole folder, or, when a `paths` entry names a
@@ -362,7 +375,7 @@ impl<'cfg> Orchestrator<'cfg> {
     /// * `config` - The configuration specifying PHP version, paths, tool settings, etc.
     #[must_use]
     pub fn new(config: OrchestratorConfiguration<'cfg>) -> Self {
-        Self { config, plugin_registry: OnceLock::new(), context_paths: Vec::new(), autoloader: None }
+        Self { config, plugin_registry: OnceLock::new(), context_paths: Vec::new(), autoloader: None, prepare: None }
     }
 
     /// Reads Composer's autoload maps of the vendor folder when an `includes` entry names it, so the database of
@@ -576,6 +589,11 @@ impl<'cfg> Orchestrator<'cfg> {
         Ok(result)
     }
 
+    /// Has `prepare` change the project's files as each load ends.
+    pub fn set_prepare(&mut self, prepare: Prepare) {
+        self.prepare = Some(prepare);
+    }
+
     /// Adds to `database` the in-memory source stubs the extension hosts give once they initialize, as
     /// [`Self::load_database`] adds them to the files it loads. It adds none while no analyzer plugin registry exists,
     /// as before [`Self::set_external_analyzer_handle`].
@@ -584,6 +602,9 @@ impl<'cfg> Orchestrator<'cfg> {
     ///
     /// Returns [`OrchestratorError`] when a host fails to initialize or gives invalid initialization data.
     pub fn add_external_initialization_files(&self, database: &mut Database<'_>) -> Result<(), OrchestratorError> {
+        if let Some(prepare) = &self.prepare {
+            (prepare.0)(database).map_err(OrchestratorError::General)?;
+        }
         if let Some(registry) = self.plugin_registry.get() {
             let files = registry.external_initialization_files().map_err(OrchestratorError::from)?;
             database.reserve(files.len());
