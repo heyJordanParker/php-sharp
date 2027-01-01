@@ -55,7 +55,7 @@ impl<'program> Front<'program, '_> {
 
     /// The classes of plain PHP that the program makes, and the methods of each it calls, which a method named
     /// `new` stands for where it only makes one. The build compiles these, and none sharp/runtime writes.
-    fn plain_called(&self, class: &[u8], method: &[u8]) {
+    pub(super) fn plain_called(&self, class: &[u8], method: &[u8]) {
         if !is_written_by_the_runtime(class) {
             self.plain.borrow_mut().insert((class.to_vec(), method.to_vec()));
         }

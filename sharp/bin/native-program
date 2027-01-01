@@ -10689,6 +10689,7 @@ import Sharp.Interop.PhpGlobals;
 import Sharp.Interop.Superglobal;
 
 extern Ticket uses none;
+extern Broken uses none;
 
 public class Commands
 {
@@ -10724,6 +10725,26 @@ public class Commands
         } catch (IOException failure) {
             this.console.writeLine(failure.getMessage());
         }
+        this.caught("");
+        try {
+            this.caught("throws.php");
+        } catch (Throwable failure) {
+            this.console.writeLine(`passed on ${failure.getMessage()}`);
+        }
+    }
+
+    // A `catch` of a class of plain PHP takes it and each class below it, and no other.
+    private void caught(string file)
+    {
+        try {
+            if (file.isEmpty()) {
+                Broken.crack();
+            } else {
+                this.globals.include(file);
+            }
+        } catch (Broken failure) {
+            this.console.writeLine(`caught ${failure.getMessage()}`);
+        }
     }
 
     private void show(Any? value)
@@ -10744,6 +10765,21 @@ $answer = "$greeting back";
 PHP
 printf '<?php\n\necho "included\\n";\n' > says.php
 printf '<?php\n\nthrow new RuntimeException("thrown by the file");\n' > throws.php
+cat > app/Broken.php <<'PHP'
+<?php
+
+namespace App;
+
+class Broken extends \RuntimeException
+{
+    public static function crack(): void
+    {
+        throw new Cracked("cracked");
+    }
+}
+
+class Cracked extends Broken {}
+PHP
 cat > new.php <<'PHP'
 <?php
 
@@ -10800,6 +10836,8 @@ true
 PhpGlobals.write: $_GET holds string, not an array
 thrown by the file
 PhpGlobals.include: "none.php" cannot be read
+caught cracked
+passed on thrown by the file
 OUTPUT
 echo "The native program included plain PHP files."
 }

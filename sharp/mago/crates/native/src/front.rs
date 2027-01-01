@@ -4416,7 +4416,7 @@ fn test_run(container: &mut Container<'_>, tested: &[TestMethod]) -> Result<mir:
         tested.push(told("sharp_test_passed", vec![at(run)]));
         let ran = mir::Statement::Try {
             body: tested,
-            catches: vec![mir::Catch { types: Vec::new(), local: Some(thrown), body: vec![failed] }],
+            catches: vec![mir::Catch { types: Vec::new(), plain: Vec::new(), local: Some(thrown), body: vec![failed] }],
             finally: Vec::new(),
         };
         let condition = mir::Expression::Runtime("sharp_test_runs", Type::Bool, vec![at(run)]);
@@ -8184,6 +8184,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 mir::Expression::ExceptionMessage(caught()),
             ]);
             let kept = mir::Catch {
+                plain: Vec::new(),
                 types: Vec::new(),
                 local: Some(thrown),
                 body: vec![write(FAILURE, failure), mir::Statement::Throw(mir::Expression::Local(thrown))],
@@ -10972,13 +10973,14 @@ impl<'program, 'check> Front<'program, 'check> {
         let tried = self.statements(body, attempt.block.statements.as_slice())?;
         let mut catches = Vec::new();
         for clause in attempt.catch_clauses.iter() {
-            let types = self.caught(body.tables, &clause.hint)?;
+            let mut plain = Vec::new();
+            let types = self.caught(body.tables, &clause.hint, &mut plain)?;
             body.scopes.push(HashMap::default());
             let local =
                 clause.variable.as_ref().map(|variable| body.declare(&variable_name(variable.name), Type::Object));
             let taken = self.statements(body, clause.block.statements.as_slice())?;
             body.scopes.pop();
-            catches.push(mir::Catch { types, local, body: taken });
+            catches.push(mir::Catch { types, plain, local, body: taken });
         }
         let finally = match &attempt.finally_clause {
             Some(clause) => self.statements(body, clause.block.statements.as_slice())?,
@@ -10988,12 +10990,14 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok(mir::Statement::Try { body: tried, catches, finally })
     }
 
-    /// The tags of the exception types a `catch` of `hint` takes, or none of them when it takes every one.
-    fn caught(&self, tables: &Tables, hint: &Hint<'_>) -> Result<Vec<u64>, Unsupported> {
+    /// The tags of the exception types a `catch` of `hint` takes, or none of them when it takes every one. `plain`
+    /// gets each class of plain PHP it names.
+    fn caught(&self, tables: &Tables, hint: &Hint<'_>, plain: &mut Vec<Vec<u8>>) -> Result<Vec<u64>, Unsupported> {
         match hint {
-            Hint::Parenthesized(parenthesized) => self.caught(tables, parenthesized.hint),
+            Hint::Parenthesized(parenthesized) => self.caught(tables, parenthesized.hint, plain),
             Hint::Union(union) => {
-                let (mut left, right) = (self.caught(tables, union.left)?, self.caught(tables, union.right)?);
+                let mut left = self.caught(tables, union.left, plain)?;
+                let right = self.caught(tables, union.right, plain)?;
                 if left.is_empty() || right.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -11011,20 +11015,32 @@ impl<'program, 'check> Front<'program, 'check> {
                 {
                     return Ok(vec![mir::Exception::tag_of(info.id)]);
                 }
-                let Some(kind) = exception_of(&class) else {
-                    return self.refuse(hint, "A `catch` of a class that is no exception of `Sharp` or of the program");
+                let mut kinds = match exception_of(&class) {
+                    Some(kind) => vec![kind],
+                    // A class of plain PHP takes each exception of `Sharp` that extends it, and the plain ones.
+                    None if !tables.templates.contains_key(&class) && !class.starts_with(b"sharp\\") => {
+                        let below = mir::Exception::ALL.into_iter().filter(|kind| extends_plain(*kind, &class));
+                        let below = below.collect();
+                        self.plain_called(&class, b"");
+                        plain.push(class.clone());
+                        below
+                    }
+                    None => {
+                        let construct = "A `catch` of a class that is no exception of `Sharp` or of the program";
+                        return self.refuse(hint, construct);
+                    }
                 };
+                let kind = exception_of(&class);
                 // `ArgumentOutOfRangeException` extends `ArgumentException`.
-                let mut kinds = vec![kind];
-                if kind == mir::Exception::Argument {
+                if kind == Some(mir::Exception::Argument) {
                     kinds.push(mir::Exception::ArgumentOutOfRange);
                 }
                 // `DeadlockError` extends `InvalidOperationException`.
-                if kind == mir::Exception::InvalidOperation {
+                if kind == Some(mir::Exception::InvalidOperation) {
                     kinds.push(mir::Exception::Deadlock);
                 }
                 // PHP's `ArgumentCountError` extends `TypeError`.
-                if kind == mir::Exception::Type {
+                if kind == Some(mir::Exception::Type) {
                     kinds.push(mir::Exception::ArgumentCount);
                 }
                 let own = tables.classes.iter().filter_map(|(instance, info)| {
@@ -11034,6 +11050,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 let mut tags: Vec<u64> = own.collect();
                 tags.sort_unstable();
                 tags.extend(kinds.into_iter().map(mir::Exception::tag));
+                // No tags would take every exception, so a class of plain PHP alone takes one no object has until
+                // the program holds its plain PHP.
+                if tags.is_empty() {
+                    tags.push(u64::MAX);
+                }
 
                 Ok(tags)
             }
@@ -12282,7 +12303,12 @@ impl<'program, 'check> Front<'program, 'check> {
         {
             return Ok(None);
         }
-        let tags = self.caught(tables, hint)?;
+        let mut plain = Vec::new();
+        let tags = self.caught(tables, hint, &mut plain)?;
+        // A class of plain PHP has no tags yet, so the object is asked.
+        if !plain.is_empty() {
+            return Ok(None);
+        }
         let held = body.temporary(Type::Object);
         let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
         let read = Box::new(mir::Expression::Local(held));
@@ -13606,6 +13632,15 @@ impl<'program, 'check> Front<'program, 'check> {
         {
             return Ok(value);
         }
+        // `Engine.ask` is answered by PHP#'s engine, and a compiled program runs in none.
+        if name.value == b"ask"
+            && let Some(Expression::ConstantAccess(held)) = object
+            && self.checked.names().resolve(&held.name).is_some_and(|name| name.eq_ignore_ascii_case(b"Mago\\Engine"))
+        {
+            self.plain_called(b"runtimeexception", b"");
+
+            return Ok(mir::Expression::Runtime("sharp_engine_ask", Type::Mixed, Vec::new()));
+        }
         if name.value == b"cases"
             && let Some(object) = object
             && let Some(found) = self.listed_cases(body, object)
@@ -14561,7 +14596,12 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         if matches!(name.value, b"getMessage" | b"getPrevious" | b"getFile" | b"getLine")
             && let Some(object) = object
-            && self.class_of(body, object).is_some_and(|instance| Self::is_exception(tables, &instance))
+            && self.class_of(body, object).is_some_and(|instance| {
+                // A `catch` of an exception class of plain PHP holds one too.
+                Self::is_exception(tables, &instance)
+                    || (!tables.templates.contains_key(&instance.class)
+                        && self.codebase.is_instance_of(word(&instance.class), word("throwable")))
+            })
         {
             let exception = match receiver {
                 Some(receiver) => receiver,
@@ -16374,6 +16414,23 @@ fn exception_of(class: &[u8]) -> Option<mir::Exception> {
         |kind: &mir::Exception| *kind != mir::Exception::Error && kind.name().as_bytes().eq_ignore_ascii_case(name);
 
     mir::Exception::ALL.into_iter().find(named)
+}
+
+/// Whether the exception of `Sharp` extends the class of plain PHP with the lowercase name.
+fn extends_plain(kind: mir::Exception, class: &[u8]) -> bool {
+    let parents: &[&[u8]] = match kind {
+        mir::Exception::Argument | mir::Exception::ArgumentOutOfRange => &[b"valueerror", b"error"],
+        mir::Exception::InvalidOperation | mir::Exception::Deadlock => &[b"logicexception", b"exception"],
+        mir::Exception::Format => &[b"unexpectedvalueexception", b"runtimeexception", b"exception"],
+        mir::Exception::DivideByZero => &[b"divisionbyzeroerror", b"arithmeticerror", b"error"],
+        mir::Exception::Overflow => &[b"arithmeticerror", b"error"],
+        mir::Exception::Io | mir::Exception::Database => &[b"runtimeexception", b"exception"],
+        mir::Exception::Base => &[b"exception"],
+        mir::Exception::Error => &[b"error"],
+        mir::Exception::Type | mir::Exception::ArgumentCount => &[b"error"],
+    };
+
+    parents.contains(&class)
 }
 
 fn interfaces_of<'program>(statements: &'program [Statement<'program>]) -> Vec<&'program Interface<'program>> {
