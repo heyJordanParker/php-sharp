@@ -1,0 +1,137 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Async;
+import Sharp.Encoding.Json;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.TenantResolver;
+import Sharp.Net.Tenants;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Testing.TestServer;
+import Sharp.Time.Clock;
+import Sharp.Time.SystemClock;
+
+module : Sharp.Tests.Net.Tenancy
+{
+    singleton Clock = SystemClock;
+}
+
+public final class ResolverTests
+{
+    public ResolverTests(
+        private TenantResolver<Shop> resolver,
+        private Clock clock,
+    ) {}
+
+    [Test]
+    public void eachResolverServesTheShopItsPartOfTheRequestNames()
+    {
+        Expect.that(this.answer("/host", "acme.test") == "200 acme acme 1");
+        Expect.that(this.answer("/host", "ACME.test.:8080") == "200 acme acme 1");
+        Expect.that(this.answer("/subdomain", "globex.shops.example") == "200 globex globex 1");
+        Expect.that(this.answer("/subdomain", "Globex.Shops.Example:443") == "200 globex globex 1");
+        Expect.that(this.answer("/header", "", ["x-shop": "acme"]) == "200 acme acme 1");
+        Expect.that(this.answer("/shops/globex/receipt", "") == "200 globex globex 1");
+        Expect.that(this.answer("/any", "globex.shops.example", ["X-Shop": "acme"]) == "200 acme acme 1");
+        Expect.that(this.answer("/any", "globex.shops.example") == "200 globex globex 1");
+    }
+
+    [Test]
+    public void aRequestThatNamesNoServedShopIsRefused()
+    {
+        for (const host of ["", "other.test", "[::1]:80"]) {
+            Expect.that(this.status("/host", host) == 404);
+        }
+        for (const host of [
+            "",
+            "shops.example",
+            ".shops.example",
+            "other.shops.example",
+            "a.acme.shops.example",
+            "acme.shops.example.evil.test",
+            "acmeshops.example",
+        ]) {
+            Expect.that(this.status("/subdomain", host) == 404);
+        }
+        Expect.that(this.status("/header", "") == 400);
+        Expect.that(this.status("/header", "", ["x-shop": "other"]) == 400);
+        Expect.that(this.status("/any", "") == 404);
+        Expect.that(this.status("/shops/other/receipt", "") == 404);
+        Expect.that(this.status("/shops", "") == 404);
+    }
+
+    [Test]
+    public void aRefusalIsProblemDetails()
+    {
+        const answered = this.send("/header", "", [:]);
+
+        Expect.that(answered.headers.get("content-type") == ["application/problem+json"]);
+        Expect.that(
+            answered.body.toText() == Json.encode([
+                "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+                "title": "Bad Request",
+                "status": 400,
+                "detail": "The request names no tenant.",
+            ], escapeHtml: false),
+        );
+    }
+
+    [Test]
+    public void aRequestWithNoResolverRunsForTheShopOfItsHost()
+    {
+        const server = new TestServer<HostWeb>();
+        List<string> answered = [];
+        for (const host of ["acme.test", "globex.test", "other.test"]) {
+            answered.add(server.send(new HttpRequest(HttpMethod.Get, "http://localhost/", host: host)).body.toText());
+        }
+
+        Expect.that(answered == ["acme", "globex", "none"]);
+    }
+
+    [Test]
+    public async void requestsOfTwoShopsAtOnceEachKeepTheirOwnShop()
+    {
+        const visits = new Visits(this.resolver, this.clock, 8);
+
+        const seen =
+            await Async.parallel(
+                visits.visit("/", "acme.test"),
+                visits.visit("/", "globex.test"),
+                visits.visit("/", "acme.shops.example"),
+                visits.visit("/", "globex.shops.example"),
+                visits.visit("/", "", ["x-shop": "acme"]),
+                visits.visit("/", "", ["x-shop": "globex"]),
+                visits.visit("/shops/acme/receipt", ""),
+                visits.visit("/shops/globex/receipt", ""),
+            );
+
+        Expect.that(
+            seen == [
+                "acme acme",
+                "globex globex",
+                "acme acme",
+                "globex globex",
+                "acme acme",
+                "globex globex",
+                "acme acme",
+                "globex globex",
+            ],
+        );
+        Expect.that(Tenants.current<Shop>() == null);
+    }
+
+    private string answer(string path, string host, Map<string, string> headers = [:])
+    {
+        const answered = this.send(path, host, headers);
+
+        return `${answered.status} ${answered.body.toText()}`;
+    }
+
+    private int status(string path, string host, Map<string, string> headers = [:]) =>
+        this.send(path, host, headers).status;
+
+    private HttpResponse send(string path, string host, Map<string, string> headers) =>
+        new TestServer<ShopWeb>().send(new HttpRequest(HttpMethod.Get, `http://localhost${path}`, headers, host: host));
+}

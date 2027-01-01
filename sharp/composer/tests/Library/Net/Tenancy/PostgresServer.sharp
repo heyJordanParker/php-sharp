@@ -1,0 +1,17 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Tests.Data.Servers;
+
+// The PostgreSQL server the environment names as `connection|user|password`, or none.
+public class PostgresServer
+{
+    public PostgresServer(
+        private string? named,
+    ) {}
+
+    public string part(int index) => Servers.part(this.named, index);
+
+    // The schema `Servers.isolate` makes for `name`, where there is a server.
+    public List<string> schemas(string name) =>
+        this.named == null ? [] : [`sharp_library_${global.getmypid()}_${name}`];
+}

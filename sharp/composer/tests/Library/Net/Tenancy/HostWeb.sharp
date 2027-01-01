@@ -1,0 +1,13 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.Tenants;
+
+// Uses no resolver: the server holds the shop that the store finds for the request's host.
+public class HostWeb
+{
+    public void main(HttpContext context)
+    {
+        context.response.write(Tenants.current<Shop>()?.tenantId ?? "none");
+    }
+}

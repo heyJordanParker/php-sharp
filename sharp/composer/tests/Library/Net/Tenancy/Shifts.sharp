@@ -1,0 +1,11 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Net.Tenants;
+
+// Listens as a service of no shop.
+public class Shifts
+{
+    public static List<string> ended { get; set; } = [];
+
+    public void end(ShiftEnded e) on ShiftEnded => Shifts.ended.add(Tenants.current<Shop>()?.tenantId ?? "none");
+}

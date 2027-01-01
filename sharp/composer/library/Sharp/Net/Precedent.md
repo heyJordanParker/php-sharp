@@ -2,3 +2,4 @@
 
 - MCP tools: the official C# MCP SDK, `McpServerTool`.
 - Requests to other servers: .NET's `HttpClient` on `SocketsHttpHandler`.
+- Tenants: Finbuckle.MultiTenant, its strategies, its store and its scoped tenant.

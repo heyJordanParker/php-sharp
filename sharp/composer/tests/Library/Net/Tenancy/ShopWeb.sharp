@@ -1,0 +1,43 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Net.HeaderTenantResolver;
+import Sharp.Net.HostTenantResolver;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.PathPrefixTenantResolver;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+import Sharp.Net.SubdomainTenantResolver;
+import Sharp.Net.TenantResolver;
+
+// Each group answers with the shop its own resolver finds, as a listener built inside the group writes it.
+public class ShopWeb
+{
+    public ShopWeb(
+        private HostTenantResolver<Shop> host,
+        private SubdomainTenantResolver<Shop> subdomain,
+        private HeaderTenantResolver<Shop> header,
+        private PathPrefixTenantResolver<Shop> path,
+        private TenantResolver<Shop> any,
+    ) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .group("/host", this.host.required, (Routes routes) => this.receipt(routes, "/host"))
+            .group("/subdomain", this.subdomain.required, (Routes routes) => this.receipt(routes, "/subdomain"))
+            .group("/header", this.header.required, (Routes routes) => this.receipt(routes, "/header"))
+            .group("/any", this.any.required, (Routes routes) => this.receipt(routes, "/any"))
+            .group("/shops", this.path.required, (Routes routes) => this.receipt(routes, "/shops/{shop}/receipt"));
+    }
+
+    private void receipt(Routes routes, string path) => routes.get(new RoutePath<ShopRoute>(path), this.answer);
+
+    private async HttpResponse answer(HttpContext context, ShopRoute route)
+    {
+        Receipts.written = [];
+        await emit new OrderPlaced(1);
+
+        return HttpResponse.text(Receipts.written.join(", "));
+    }
+}

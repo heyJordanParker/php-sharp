@@ -1,0 +1,26 @@
+namespace Sharp.Net;
+
+/// Resolves the tenant by the segment of the request's path after `prefix`, as `acme` in `/acme/orders`.
+public final class PathPrefixTenantResolver<TTenant : Object> : TenantResolver<TTenant>
+{
+    private string start;
+
+    public PathPrefixTenantResolver(
+        private TenantStore<TTenant> tenants,
+        string prefix = "",
+        OnMissingTenant onMissing = OnMissingTenant.NotFound,
+    ) : super(onMissing) {
+        this.start = prefix.removeSuffix("/") + "/";
+    }
+
+    public override async TTenant? resolve(HttpContext context)
+    {
+        const path = context.request.address?.path ?? "";
+        if (!path.startsWith(this.start)) {
+            return null;
+        }
+        const id = Url.decode(path.removePrefix(this.start).split("/")[0]);
+
+        return id == "" ? null : await this.tenants.find(id);
+    }
+}

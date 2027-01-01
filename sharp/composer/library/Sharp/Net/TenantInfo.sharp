@@ -1,0 +1,8 @@
+namespace Sharp.Net;
+
+/// A tenant that other processes, keys and databases name by its id.
+public interface TenantInfo
+{
+    /// The text that the app's `TenantStore.find` gives this tenant for.
+    string tenantId { get; }
+}

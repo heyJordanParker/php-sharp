@@ -1,0 +1,6 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Jobs.UniqueFor;
+
+[UniqueFor(seconds: 3600)]
+public event StockCounted(string day);

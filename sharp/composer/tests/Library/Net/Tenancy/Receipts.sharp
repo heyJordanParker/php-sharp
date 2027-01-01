@@ -1,0 +1,24 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Jobs.Jobs;
+import Sharp.Net.Tenants;
+
+// Listens as a shop's own service, which the container builds for the shop its scope serves.
+public class Receipts
+{
+    public static List<string> written { get; set; } = [];
+
+    public Receipts(
+        private Shop shop,
+    ) {}
+
+    public void write(OrderPlaced e) on OrderPlaced
+    {
+        Receipts.written.add(`${this.shop.tenantId} ${Tenants.require<Shop>().tenantId} ${e.orderId}`);
+    }
+
+    public void count(StockCounted e) on StockCounted
+    {
+        Receipts.written.add(`${this.shop.tenantId} ${e.day}`);
+    }
+}

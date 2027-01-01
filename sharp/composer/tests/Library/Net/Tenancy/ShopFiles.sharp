@@ -1,0 +1,11 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+// Where each shop's SQLite file stands.
+public class ShopFiles
+{
+    public ShopFiles(
+        private string start,
+    ) {}
+
+    public string of(string id) => `${this.start}_${id}.sqlite`;
+}

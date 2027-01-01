@@ -1,0 +1,73 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Async;
+import Sharp.Data.Database;
+import Sharp.Data.SystemPostgresDatabase;
+import Sharp.Net.TenantDatabasePool;
+import Sharp.Net.Tenants;
+import Sharp.System.Environment;
+import Sharp.System.SystemEnvironment;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Tests.Data.Servers;
+
+module : Sharp.Tests.Net.Tenancy
+{
+    singleton Environment = SystemEnvironment;
+    singleton PostgresServer(Environment environment) = new PostgresServer(environment.variable("SHARP_TEST_POSTGRES"));
+    transient SystemPostgresDatabase(PostgresServer server) = new SystemPostgresDatabase(
+        server.part(0),
+        server.part(1),
+        server.part(2),
+    );
+    singleton TenantDatabasePool<Shop>(PostgresServer server) = new TenantDatabasePool<Shop>(
+        (Shop shop) => new SystemPostgresDatabase(server.part(0), server.part(1), server.part(2)),
+        "app.tenant_id",
+    );
+}
+
+// Each runs where the environment names a PostgreSQL server.
+public final class RowLevelSecurityTests
+{
+    public RowLevelSecurityTests(
+        private PostgresServer server,
+        private SystemPostgresDatabase owner,
+        private TenantDatabasePool<Shop> pool,
+    ) {}
+
+    [Test]
+    public async void eachShopReadsItsOwnRowsOfOneTable()
+    {
+        for (const schema of this.server.schemas("tenants")) {
+            const role = `${schema}_app`;
+            await Servers.isolate(this.owner, "tenants");
+            await this.owner.execute("CREATE TABLE orders (shop text NOT NULL, number int NOT NULL)");
+            await this.owner.execute("ALTER TABLE orders ENABLE ROW LEVEL SECURITY");
+            await this.owner.execute("CREATE POLICY own ON orders USING (shop = current_setting('app.tenant_id'))");
+            await this.owner.execute(`CREATE ROLE ${role}`);
+            await this.owner.execute(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);
+            await this.owner.execute(`GRANT ALL ON orders TO ${role}`);
+            try {
+                const seen = await Async.parallel(this.order(schema, "acme", 1), this.order(schema, "globex", 2));
+                const later = await this.order(schema, "acme", 3);
+
+                Expect.that(seen == [[1], [2]]);
+                Expect.that(later == [1, 3]);
+                Expect.that(await this.owner.scalar("SELECT count(*) FROM orders") == 3);
+            } finally {
+                await this.owner.execute(`DROP SCHEMA ${schema} CASCADE`);
+                await this.owner.execute(`DROP ROLE ${role}`);
+            }
+        }
+    }
+
+    // Adds an order as the app's role, whom the policy holds, and gives the orders the shop then sees.
+    private async List<Any?> order(string schema, string shop, int number) =>
+        await Tenants.runAs(new Shop(shop), () => this.pool.transaction(async (Database database) => {
+            await database.execute(`SET LOCAL search_path TO ${schema}`);
+            await database.execute(`SET LOCAL ROLE ${schema}_app`);
+            await database.execute("INSERT INTO orders VALUES (?, ?)", [shop, number]);
+
+            return (await database.query("SELECT number FROM orders ORDER BY number")).map(row => row.get("number"));
+        }));
+}

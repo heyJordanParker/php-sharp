@@ -22,7 +22,7 @@
 - A PHP# developer can sign a link, so it can't be changed and ends in time.
 - A PHP# developer can trust that another site can't post a form in a visitor's name.
 - A PHP# developer can limit how often a client calls an address.
-- A PHP# developer can serve several tenants from one app.
+- A PHP# developer can serve several tenants from one app with host/subdomain/header/path resolution, automatic job propagation, per-tenant database/storage isolation, and `Tenants.runAs`.
 
 ## Agents
 - A PHP# developer can let an agent call a method as an MCP tool.

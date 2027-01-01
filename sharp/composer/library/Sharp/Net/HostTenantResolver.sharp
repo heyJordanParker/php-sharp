@@ -1,0 +1,17 @@
+namespace Sharp.Net;
+
+/// Resolves the tenant by the request's whole host, as `acme.com`.
+public final class HostTenantResolver<TTenant : Object> : TenantResolver<TTenant>
+{
+    public HostTenantResolver(
+        private TenantStore<TTenant> tenants,
+        OnMissingTenant onMissing = OnMissingTenant.NotFound,
+    ) : super(onMissing) {}
+
+    public override async TTenant? resolve(HttpContext context)
+    {
+        const host = TenantResolver<TTenant>.host(context);
+
+        return host == "" ? null : await this.tenants.find(host);
+    }
+}

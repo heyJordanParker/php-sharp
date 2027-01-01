@@ -1,0 +1,18 @@
+namespace Sharp.Net;
+
+/// Resolves the tenant by what the request's header `name` holds.
+public final class HeaderTenantResolver<TTenant : Object> : TenantResolver<TTenant>
+{
+    public HeaderTenantResolver(
+        private TenantStore<TTenant> tenants,
+        private string name,
+        OnMissingTenant onMissing = OnMissingTenant.NotFound,
+    ) : super(onMissing) {}
+
+    public override async TTenant? resolve(HttpContext context)
+    {
+        const id = context.request.headers[this.name] ?? "";
+
+        return id == "" ? null : await this.tenants.find(id);
+    }
+}

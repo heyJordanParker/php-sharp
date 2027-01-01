@@ -1,0 +1,10 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Net.TenantInfo;
+
+public class Shop : TenantInfo
+{
+    public Shop(
+        public string tenantId { get; },
+    ) {}
+}

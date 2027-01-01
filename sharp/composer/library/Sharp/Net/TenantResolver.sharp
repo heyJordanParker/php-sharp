@@ -1,0 +1,57 @@
+namespace Sharp.Net;
+
+import Sharp.Async;
+import Sharp.Encoding.Json;
+import Sharp.Internal.AcceptsAnyEffect;
+
+public abstract class TenantResolver<TTenant : Object>
+{
+    protected TenantResolver(
+        private OnMissingTenant onMissing = OnMissingTenant.NotFound,
+    ) {}
+
+    /// The tenant the request names, or null when it names none that the app serves.
+    [AcceptsAnyEffect]
+    public abstract async TTenant? resolve(HttpContext context) uses TenantStore;
+
+    /// A route group's filter, which runs `next` for the request's tenant.
+    public async HttpResponse required(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
+    {
+        const tenant = await this.resolve(context);
+        if (tenant == null) {
+            return this.missing();
+        }
+
+        return await Tenants.run<TTenant, HttpResponse>(tenant, () => next(context));
+    }
+
+    private HttpResponse missing()
+    {
+        const isUnknown = this.onMissing == OnMissingTenant.NotFound;
+        Map<string, Any?> details =
+            [
+                "type": isUnknown
+                    ? "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+                    : "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+                "title": isUnknown ? "Not Found" : "Bad Request",
+                "status": this.onMissing.value,
+                "detail": "The request names no tenant.",
+            ];
+
+        return new HttpResponse(
+            this.onMissing.value,
+            ["content-type" : ["application/problem+json"]],
+            Json.encode(details, escapeHtml: false).toBytes(),
+        );
+    }
+
+    /// The host the request names, in lowercase, without its port and the dot that may end a full name.
+    protected static string host(HttpContext context)
+    {
+        const host = context.request.host.lowercase();
+        const port = host.lastIndexOf(":");
+
+        // The colons inside an IPv6 address's brackets start no port.
+        return (port is int at && !host.substring(at).contains("]") ? host.substring(0, at) : host).removeSuffix(".");
+    }
+}

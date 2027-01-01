@@ -29407,18 +29407,20 @@ fn an_unawaited_call_of_an_async_auth_member_is_refused() {
     );
 }
 
-/// `Tenants.run<T>` fills the row of `T` a `TenantStore<T>` binding makes, so a call whose `T` no store serves is
-/// refused and names the binding.
+/// `Tenants.run<T>` fills the row of `T` a `TenantStore<T>` binding makes, and `Tenants.current<T>` reads it, so a call
+/// whose `T` no store serves is refused and names the binding.
 #[test]
-fn tenants_run_of_a_type_no_store_serves_is_refused() {
+fn a_tenants_call_of_a_type_no_store_serves_is_refused() {
     let job = (
         "src/Shop/Job.sharp",
-        "namespace Shop;\n\nimport Sharp.Net.Tenants;\n\ninternal class Job\n{\n    public async int run(Tenant tenant) => await Tenants.run(tenant, async () => 1);\n}\n",
+        "namespace Shop;\n\nimport Sharp.Net.Tenants;\n\ninternal class Job\n{\n    public async int run(Tenant tenant) => await Tenants.run(tenant, async () => 1);\n\n    public async int runAs(Tenant tenant) => await Tenants.runAs(tenant, async () => 1);\n\n    public Tenant? current() => Tenants.current<Tenant>();\n\n    public Tenant require() => Tenants.require<Tenant>();\n}\n",
     );
 
     assert_eq!(
         messages(job, &[SHOP_TENANT]),
-        ["No module binds `TenantStore<Tenant>`, so no tenant row of `Tenant` exists for `Tenants.run`."]
+        ["run", "runAs", "current", "require"].map(|method| format!(
+            "No module binds `TenantStore<Tenant>`, so no tenant row of `Tenant` exists for `Tenants.{method}`."
+        ))
     );
 }
 

@@ -1,0 +1,169 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Async;
+import Sharp.Data.Cache;
+import Sharp.Data.Database;
+import Sharp.Data.SystemCache;
+import Sharp.Data.SystemSqliteDatabase;
+import Sharp.Net.TenantDatabasePool;
+import Sharp.Net.TenantKeyPrefix;
+import Sharp.Net.Tenants;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeDatabase;
+import Sharp.Testing.FakePostgresDatabase;
+import Sharp.Testing.Test;
+
+module : Sharp.Tests.Net.Tenancy
+{
+    singleton Cache = new SystemCache(":memory:");
+    singleton ShopFiles = new ShopFiles(`${global.sys_get_temp_dir()}/sharp_tenants_${global.getmypid()}`);
+    singleton TenantDatabasePool<Shop>(ShopFiles files) = new TenantDatabasePool<
+        Shop
+    >((Shop shop) => new SystemSqliteDatabase(files.of(shop.tenantId)));
+}
+
+public final class TenantDataTests
+{
+    public TenantDataTests(
+        private Cache cache,
+        private ShopFiles files,
+        private TenantDatabasePool<Shop> pool,
+    ) {}
+
+    [Test]
+    public async void eachShopReadsItsOwnDatabaseWhileTheOtherReadsIts()
+    {
+        try {
+            await Async.parallel(this.sell("acme", 3), this.sell("globex", 5));
+
+            const counted = await Async.parallel(this.sold("acme"), this.sold("globex"));
+
+            Expect.that(counted == ["acme acme acme", "globex globex globex globex globex"]);
+        } finally {
+            for (const id of ["acme", "globex"]) {
+                global.unlink(this.files.of(id));
+            }
+        }
+    }
+
+    [Test]
+    public async void aPoolOutsideEveryShopOpensNothing()
+    {
+        List<string> opened = [];
+        const pool =
+            new TenantDatabasePool<Shop>((Shop shop) => {
+                opened.add(shop.tenantId);
+
+                return new FakeDatabase();
+            });
+        string refused = "";
+
+        try {
+            await pool.use((Database database) => database.scalar("SELECT 1"));
+        } catch (InvalidOperationException thrown) {
+            refused = thrown.getMessage();
+        }
+
+        Expect.that(refused.startsWith("Tenants.require: no Sharp.Tests.Net.Tenancy.Shop is active."));
+        Expect.that(opened == []);
+    }
+
+    [Test]
+    public async void aSettingHoldsTheShopForItsTransactionAlone()
+    {
+        const database = new FakePostgresDatabase([[["set_config": "acme"]], [["n": 7]]]);
+        const pool = new TenantDatabasePool<Shop>((Shop shop) => database, "app.tenant_id");
+
+        const read = await Tenants.runAs(new Shop("acme"), () => pool.transaction(
+                (Database shared) => shared.scalar("SELECT n FROM orders"),
+            ));
+
+        Expect.that(read == 7);
+        Expect.that(
+            database.ran == [
+                ["BEGIN"],
+                ["SELECT set_config(?, ?, true)", "app.tenant_id", "acme"],
+                ["SELECT n FROM orders"],
+                ["COMMIT"],
+            ],
+        );
+    }
+
+    [Test]
+    public async void aSettingIsRefusedWhereItWouldHoldNoShop()
+    {
+        const postgres = new TenantDatabasePool<Shop>((Shop shop) => new FakePostgresDatabase(), "app.tenant_id");
+        const other = new TenantDatabasePool<Shop>((Shop shop) => new FakeDatabase(), "app.tenant_id");
+        List<string> refused = [];
+
+        await Tenants.runAs(new Shop("acme"), async () => {
+            try {
+                await postgres.use((Database database) => database.scalar("SELECT 1"));
+            } catch (InvalidOperationException thrown) {
+                refused.add(thrown.getMessage());
+            }
+            try {
+                await other.transaction((Database database) => database.scalar("SELECT 1"));
+            } catch (InvalidOperationException thrown) {
+                refused.add(thrown.getMessage());
+            }
+        });
+
+        Expect.that(
+            refused == [
+                "TenantDatabasePool.use: `app.tenant_id` holds the tenant only inside a transaction. Call `transaction`.",
+                "TenantDatabasePool.transaction: `app.tenant_id` needs PostgreSQL, whose row-level security reads it",
+            ],
+        );
+    }
+
+    [Test]
+    public async void oneNameIsAKeyOfItsOwnForEachShop()
+    {
+        const acme = new TenantKeyPrefix(new Shop("acme"));
+        const globex = new TenantKeyPrefix(new Shop("globex"));
+        await this.cache.set(acme.key("cart"), "one".toBytes());
+        await this.cache.set(globex.key("cart"), "two".toBytes());
+
+        Expect.that(acme.key("cart") == "tenants/acme/cart");
+        Expect.that((await this.cache.get(acme.key("cart")))?.toText() == "one");
+        Expect.that((await this.cache.get(globex.key("cart")))?.toText() == "two");
+        Expect.that(new TenantKeyPrefix(new Shop("a/b")).key("c") != new TenantKeyPrefix(new Shop("a")).key("b/c"));
+    }
+
+    [Test]
+    public void aKeyThatLeavesItsShopIsRefused()
+    {
+        const acme = new TenantKeyPrefix(new Shop("acme"));
+
+        for (const name of ["../globex/cart", "a/../../globex", "..", "a\\..\\..\\globex"]) {
+            Expect.throws<ArgumentException>(() => {
+                acme.key(name);
+            });
+        }
+        for (const id of ["", ".", ".."]) {
+            Expect.throws<ArgumentException>(() => {
+                new TenantKeyPrefix(new Shop(id));
+            });
+        }
+        Expect.that(acme.key("a..b/c.txt") == "tenants/acme/a..b/c.txt");
+    }
+
+    private async void sell(string id, int count)
+    {
+        await Tenants.runAs(new Shop(id), async () => {
+            await this.pool.use((Database database) => database.execute("CREATE TABLE orders (shop TEXT)"));
+            for (let order = 0; order < count; order++) {
+                await this.pool.transaction((Database database) => database.execute("INSERT INTO orders VALUES (?)", [
+                    Tenants.require<Shop>().tenantId,
+                ]));
+            }
+        });
+    }
+
+    private async string sold(string id) => await Tenants.runAs(new Shop(id), async () => {
+            const rows = await this.pool.use((Database database) => database.query("SELECT shop FROM orders"));
+
+            return rows.map(row => row.get("shop") as string ?? "").join(" ");
+        });
+}

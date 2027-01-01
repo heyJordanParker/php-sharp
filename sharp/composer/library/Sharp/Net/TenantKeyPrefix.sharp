@@ -1,0 +1,28 @@
+namespace Sharp.Net;
+
+/// The start of every key one tenant keeps in a cache or a storage that tenants share.
+public final class TenantKeyPrefix
+{
+    public string value { get; }
+
+    public TenantKeyPrefix(TenantInfo tenant)
+    {
+        const id = tenant.tenantId;
+        if (id == "" || id == "." || id == "..") {
+            throw new ArgumentException(`TenantKeyPrefix: "${id}" is no id a key can start with`);
+        }
+        this.value = `tenants/${Url.encode(id)}/`;
+    }
+
+    /// `name` as the tenant's own key. A name that leaves the tenant's folder is refused.
+    public string key(string name)
+    {
+        for (const part of name.replace("\\", "/").split("/")) {
+            if (part == "." || part == "..") {
+                throw new ArgumentException(`TenantKeyPrefix.key: "${name}" leaves the keys of its tenant`);
+            }
+        }
+
+        return this.value + name;
+    }
+}

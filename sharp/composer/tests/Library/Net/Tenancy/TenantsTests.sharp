@@ -1,0 +1,44 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Async;
+import Sharp.Net.Tenants;
+import Sharp.Scope;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class TenantsTests
+{
+    [Test]
+    public async void aBodyReadsTheTenantItRunsForAndNoneAfterIt()
+    {
+        const during = await Tenants.runAs(new Shop("acme"), async () => Tenants.require<Shop>().tenantId);
+
+        Expect.that(during == "acme");
+        Expect.that(Tenants.current<Shop>() == null);
+    }
+
+    [Test]
+    public async void aTenantInsideAnotherEndsWithItsOwnBody()
+    {
+        List<string> seen = [];
+
+        await Tenants.run(new Shop("acme"), async () => {
+            seen.add(Tenants.require<Shop>().tenantId);
+            await Tenants.run(new Shop("globex"), async () => seen.add(Tenants.require<Shop>().tenantId));
+            await Scope.run(async () => seen.add(Tenants.require<Shop>().tenantId));
+        });
+
+        Expect.that(seen == ["acme", "globex", "acme"]);
+    }
+
+    [Test]
+    public void requireOutsideEveryTenantSaysWhatToCall()
+    {
+        const thrown = Expect.throws<InvalidOperationException>(() => Tenants.require<Shop>());
+
+        Expect.that(
+            thrown.getMessage()
+            == "Tenants.require: no Sharp.Tests.Net.Tenancy.Shop is active. Call it inside `Tenants.run`, or in a request a tenant serves.",
+        );
+    }
+}

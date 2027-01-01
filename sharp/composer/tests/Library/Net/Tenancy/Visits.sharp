@@ -1,0 +1,48 @@
+namespace Sharp.Tests.Net.Tenancy;
+
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.HttpResponseWriter;
+import Sharp.Net.TenantResolver;
+import Sharp.Net.Tenants;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeHttpResponseFeature;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+// Requests that all stand inside their handlers at one moment.
+public class Visits
+{
+    private static int arrived { get; set; } = 0;
+
+    public Visits(
+        private TenantResolver<Shop> resolver,
+        private Clock clock,
+        private int expected,
+    ) {
+        Visits.arrived = 0;
+    }
+
+    // The shop a request's handler sees before and after every request arrived.
+    public async string visit(string path, string host, Map<string, string> headers = [:])
+    {
+        const request = new HttpRequest(HttpMethod.Get, `http://localhost${path}`, headers, host: host);
+        const context = new HttpContext(request, new HttpResponseWriter(new FakeHttpResponseFeature()));
+
+        return (await this.resolver.required(context, this.handle)).body.toText();
+    }
+
+    private async HttpResponse handle(HttpContext context)
+    {
+        const before = Tenants.require<Shop>().tenantId;
+        Visits.arrived += 1;
+        for (let waits = 0; Visits.arrived < this.expected && waits < 5000; waits++) {
+            await this.clock.sleep(Duration.ofMilliseconds(1));
+        }
+        Expect.that(Visits.arrived == this.expected);
+
+        return HttpResponse.text(`${before} ${Tenants.require<Shop>().tenantId}`);
+    }
+}
