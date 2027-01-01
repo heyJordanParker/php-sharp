@@ -1,0 +1,22 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.IO.Files;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+        private Files files,
+    ) {}
+
+    public async void main()
+    {
+        const lines = await this.files.readLines("rules-input.txt") ?? [];
+        for (let number = 0; number < lines.count(); number++) {
+            if (lines[number].endsWith(" ")) {
+                this.console.writeLine(`rules-input.txt:${number + 1} trailing-space`);
+            }
+        }
+    }
+}

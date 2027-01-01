@@ -78,6 +78,10 @@ pub struct NativeCommand {
     #[arg(long, value_name = "FILE", conflicts_with_all = ["program", "tests"])]
     pub host: Option<String>,
 
+    /// Writes the program as a library to link into another program, in place of an executable.
+    #[arg(long, conflicts_with_all = ["tests", "host", "answers_php"])]
+    pub library: bool,
+
     /// Makes the program answer to the name `php` as PHP's command line does, which needs the interpreter's library as
     /// `--runtime`.
     #[arg(long)]
@@ -315,6 +319,12 @@ impl NativeCommand {
         } else {
             System::Musl { libraries: self.system }
         };
+        if self.library {
+            let written = mago_native::llvm::write_library_object(&program, &self.runtime, &self.executable);
+            server.leak();
+
+            return Ok(written.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS));
+        }
         let object = self.executable.with_extension("o");
         let written = if mago_native::web::serves(&program) {
             mago_native::llvm::write_web_object(
@@ -494,6 +504,7 @@ pub(crate) fn compile_into(
         program: Some(program.to_string_lossy().into_owned()),
         tests: false,
         host: None,
+        library: false,
         answers_php: true,
     };
 

@@ -74,8 +74,20 @@ fn extension_symbols() {
     std::fs::write(out, generated).unwrap();
 }
 
+/// Links the object of the rules that are PHP#, which `sharp/bin/build-mago --rules` compiles, where it names one.
+fn rules() {
+    println!("cargo:rustc-check-cfg=cfg(sharp_rules)");
+    println!("cargo:rerun-if-env-changed=SHARP_RULES_OBJECT");
+    if let Ok(object) = std::env::var("SHARP_RULES_OBJECT") {
+        println!("cargo:rerun-if-changed={object}");
+        println!("cargo:rustc-link-arg={object}");
+        println!("cargo:rustc-cfg=sharp_rules");
+    }
+}
+
 pub fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    rules();
     extension_symbols();
 
     // The release's version, which release.yml sets, or else the root package's 0.0.0, as rustc takes CFG_RELEASE.
