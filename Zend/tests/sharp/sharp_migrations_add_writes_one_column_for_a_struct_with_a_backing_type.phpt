@@ -21,7 +21,7 @@ $scaffold = fn (string $class, string $snapshot, string $import = ''): string =>
 
         public async ExitCode add(string name) =>
             await new MigrationsScaffolder(this.files, this.console)
-                .add(name, "20261225000000", [typeof(Sites)]$snapshot);
+                .add(name, "20261225000000", [typeof(Domain), typeof(Page)]$snapshot);
     }
     SHARP;
 $root = container_project('backed-migration', [
@@ -74,21 +74,6 @@ $root = container_project('backed-migration', [
 
             [ForeignKey(nameof(Page.domainId))]
             public late Domain domain { get; set; }
-        }
-        SHARP,
-    'app/Data/Sites.sharp' => <<<'SHARP'
-        namespace App.Data;
-
-        import Sharp.Data.Database;
-        import Sharp.Data.DbContext;
-        import Sharp.Data.DbSet;
-
-        public class Sites : DbContext
-        {
-            public Sites(Database database) : super(database) {}
-
-            public DbSet<Domain> domains => this.set<Domain>();
-            public DbSet<Page> pages => this.set<Page>();
         }
         SHARP,
     'app/Data/Queries.sharp' => $scaffold('Queries', ''),

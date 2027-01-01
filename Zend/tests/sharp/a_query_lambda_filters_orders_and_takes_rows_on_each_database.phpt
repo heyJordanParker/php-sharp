@@ -1,5 +1,5 @@
 --TEST--
-A DbSet filters with a lambda that ends with a captured domain, orders by an Instant column, and takes, skips, counts and pages its rows, on each database
+A query filters with a lambda that ends with a captured domain, orders by an Instant column, and takes, skips, counts and pages its rows, on each database
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -12,41 +12,42 @@ require __DIR__ . '/query_project.inc';
 $root = container_project('query-lambda', query_files(<<<'SHARP'
     namespace App.Data;
 
+    import Sharp.Data.Database;
     import Sharp.Data.Page;
     import Sharp.Time.Instant;
 
     public class Queries
     {
-        public Queries(private AppData data) {}
+        public Queries(private Database database) {}
 
         public async List<User> newestAt(string domain) =>
-            await this.data.users.filter(user => user.email.endsWith(domain)).sortedByDescending(user => user.createdAt).take(2).toList();
+            await this.database.from<User>().filter(user => user.email.endsWith(domain)).sortedByDescending(user => user.createdAt).take(2).toList();
 
         public async List<User> since(Instant at) =>
-            await this.data.users.filter(user => user.createdAt > at).sortedBy(user => user.createdAt).toList();
+            await this.database.from<User>().filter(user => user.createdAt > at).sortedBy(user => user.createdAt).toList();
 
         public async List<User> skipping(int count) =>
-            await this.data.users.sortedBy(user => user.id).skip(count).toList();
+            await this.database.from<User>().sortedBy(user => user.id).skip(count).toList();
 
-        public async int count(string domain) => await this.data.users.filter(user => user.email.endsWith(domain)).count();
+        public async int count(string domain) => await this.database.from<User>().filter(user => user.email.endsWith(domain)).count();
 
-        public async User first(string domain) => await this.data.users.filter(user => user.email.endsWith(domain)).first();
+        public async User first(string domain) => await this.database.from<User>().filter(user => user.email.endsWith(domain)).first();
 
         public async User? firstOrNull(string domain) =>
-            await this.data.users.filter(user => user.email.endsWith(domain)).firstOrNull();
+            await this.database.from<User>().filter(user => user.email.endsWith(domain)).firstOrNull();
 
-        public async Page<User> page(int index, int size) => await this.data.users.sortedBy(user => user.createdAt).page(index, size);
+        public async Page<User> page(int index, int size) => await this.database.from<User>().sortedBy(user => user.createdAt).page(index, size);
 
-        public async List<User> takingTwice() => await this.data.users.sortedBy(user => user.id).take(1).take(4).toList();
+        public async List<User> takingTwice() => await this.database.from<User>().sortedBy(user => user.id).take(1).take(4).toList();
 
-        public async List<User> skippingTwice() => await this.data.users.sortedBy(user => user.id).skip(1).skip(2).toList();
+        public async List<User> skippingTwice() => await this.database.from<User>().sortedBy(user => user.id).skip(1).skip(2).toList();
 
-        public async List<User> skippingTaken() => await this.data.users.sortedBy(user => user.id).take(4).skip(2).toList();
+        public async List<User> skippingTaken() => await this.database.from<User>().sortedBy(user => user.id).take(4).skip(2).toList();
 
-        public async int countingPast() => await this.data.users.take(2).skip(3).count();
+        public async int countingPast() => await this.database.from<User>().take(2).skip(3).count();
 
         public async List<User> sortedTwice() =>
-            await this.data.users.sortedByDescending(user => user.createdAt).sortedBy(user => user.id).toList();
+            await this.database.from<User>().sortedByDescending(user => user.createdAt).sortedBy(user => user.id).toList();
     }
     SHARP));
 
@@ -60,13 +61,12 @@ $reports = [];
 foreach (query_connections() as $driver => $connect) {
     $database = $connect();
     query_tables($database, $driver);
-    $data = new App\Data\AppData($database);
+    $rows = new App\Data\Rows($database);
     foreach ([['a@x.com', 1000], ['b@y.com', 2000], ['c@x.com', 3000], ['d@x.com', 4000], ['e@y.com', 5000]] as [$email, $seconds]) {
-        $data->users->add(new App\Data\User($email, new Instant(1790000000 + $seconds, 0)));
+        BlockOn::run($rows->user(new App\Data\User($email, new Instant(1790000000 + $seconds, 0))));
     }
-    BlockOn::run($data->saveChanges());
 
-    $queries = new App\Data\Queries(new App\Data\AppData($database));
+    $queries = new App\Data\Queries($database);
     $lines = [];
     $lines[] = 'newest two at x.com: ' . $emails(BlockOn::run($queries->newestAt('@x.com')));
     $lines[] = 'after 2000s: ' . $emails(BlockOn::run($queries->since(new Instant(1790000000 + 2000, 0))));

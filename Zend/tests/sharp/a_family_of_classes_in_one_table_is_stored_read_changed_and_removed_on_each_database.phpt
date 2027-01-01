@@ -45,28 +45,14 @@ $root = container_project('table-family', [
             public int sent { get; set; } = 0;
         }
         SHARP,
-    'app/Data/Platforms.sharp' => <<<'SHARP'
-        namespace App.Data;
-
-        import Sharp.Data.Database;
-        import Sharp.Data.DbContext;
-        import Sharp.Data.DbSet;
-
-        public class Platforms : DbContext
-        {
-            public Platforms(Database database) : super(database) {}
-
-            public DbSet<Integration> integrations => this.set<Integration>();
-            public DbSet<StripeIntegration> stripes => this.set<StripeIntegration>();
-            public DbSet<MailgunIntegration> mailguns => this.set<MailgunIntegration>();
-        }
-        SHARP,
     'app/Data/Queries.sharp' => <<<'SHARP'
         namespace App.Data;
 
+        import Sharp.Data.Database;
+
         public class Queries
         {
-            public Queries(private Platforms data) {}
+            public Queries(private Database database) {}
 
             public async void add()
             {
@@ -76,41 +62,39 @@ $root = container_project('table-family', [
                 const mailgun = new MailgunIntegration();
                 mailgun.name = "mail";
                 mailgun.domain = "x.com";
-                this.data.integrations.add(stripe);
-                this.data.mailguns.add(mailgun);
-                await this.data.saveChanges();
+                await this.database.insert<Integration>(stripe).execute();
+                await this.database.insert(mailgun).execute();
             }
 
             public async List<string> all() =>
-                (await this.data.integrations.sortedBy(row => row.id).toList()).map(row => this.describe(row));
+                (await this.database.from<Integration>().sortedBy(row => row.id).toList()).map(row => this.describe(row));
 
             public async List<string> stripeOnly(string account) =>
-                (await this.data.stripes.filter(row => row.account == account).toList()).map(row => this.describe(row));
+                (await this.database.from<StripeIntegration>().filter(row => row.account == account).toList()).map(row => this.describe(row));
 
             public async List<string> kept() =>
-                (await this.data.integrations.filter(row => row is MailgunIntegration).toList())
+                (await this.database.from<Integration>().filter(row => row is MailgunIntegration).toList())
                     .map(row => this.describe(row));
 
             public async List<string> sentFrom(string domain) =>
-                (await this.data.integrations
+                (await this.database.from<Integration>()
                     .filter(row => row is MailgunIntegration mailgun && mailgun.domain == domain)
                     .toList())
                     .map(row => this.describe(row));
 
-            public async int counted() => await this.data.mailguns.count();
+            public async int counted() => await this.database.from<MailgunIntegration>().count();
 
             public async void change()
             {
-                const mailgun = await this.data.mailguns.first();
+                const mailgun = await this.database.from<MailgunIntegration>().first();
                 mailgun.sent = 3;
                 mailgun.name = "letters";
-                await this.data.saveChanges();
+                await this.database.updateRow(mailgun).execute();
             }
 
             public async void drop()
             {
-                this.data.integrations.remove(await this.data.stripes.first());
-                await this.data.saveChanges();
+                await this.database.deleteRow(await this.database.from<StripeIntegration>().first()).execute();
             }
 
             private string describe(Integration row)
@@ -141,7 +125,7 @@ foreach (query_connections() as $driver => $connect) {
     $text = $driver === 'mysql' ? 'VARCHAR(200)' : 'TEXT';
     BlockOn::run($database->execute('DROP TABLE IF EXISTS integrations'));
     BlockOn::run($database->execute("CREATE TABLE integrations (id $key, type $text NOT NULL, name $text NOT NULL, account $text, domain $text, sent INTEGER)"));
-    $queries = fn () => new App\Data\Queries(new App\Data\Platforms($database));
+    $queries = fn () => new App\Data\Queries($database);
     BlockOn::run($queries()->add());
     $lines = ['all: ' . implode(', ', BlockOn::run($queries()->all()))];
     $lines[] = 'stripes: ' . implode(', ', BlockOn::run($queries()->stripeOnly('acct_1')));
