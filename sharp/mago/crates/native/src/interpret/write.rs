@@ -1262,7 +1262,7 @@ impl Writer<'_> {
 
     /// The `Fatal error` PHP ends the run with where a statement compiles to nothing.
     fn fatal(&self, why: &str, (file, line): Site) -> String {
-        let file = self.texts.get(file as usize).map_or(&[][..], |file| &file[..]);
+        let file = self.texts.get(file as usize).map_or(&[][..], |file| &**file);
 
         format!("Fatal error: {why} in {} on line {line}", String::from_utf8_lossy(file))
     }
