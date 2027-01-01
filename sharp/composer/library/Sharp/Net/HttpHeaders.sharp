@@ -4,6 +4,7 @@ import Sharp.Internal;
 
 extern Internal.headers uses none;
 extern Internal.header uses none;
+extern Internal.requestHeaders uses none;
 extern Internal.headerEntries uses none;
 
 public class HttpHeaders : Iterable<[string, string]>
@@ -13,6 +14,12 @@ public class HttpHeaders : Iterable<[string, string]>
     public HttpHeaders(Map<string, string> values)
     {
         this.table = Internal.headers(values);
+    }
+
+    /// Takes the headers of the request that came in, as the server of a native program keeps them.
+    internal void receive()
+    {
+        this.table = Internal.requestHeaders();
     }
 
     public string? this[string name]

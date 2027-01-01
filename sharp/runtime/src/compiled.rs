@@ -1050,17 +1050,44 @@ pub extern "C" fn sharp_headers(values: ManuallyDrop<Keyed>) -> Words {
     Words { word, tag }
 }
 
-/// The table [`sharp_headers`] made.
-///
-/// # Safety
-///
-/// `table` points at the two words of an `Any`.
-unsafe fn headers(table: *const Slot) -> Option<Keyed> {
-    // SAFETY: the caller's contract above.
-    match Mixed::of_slot(unsafe { &*table }) {
-        Mixed::Map(table) => Some(table),
-        _ => None,
+/// What an `HttpHeaders` holds.
+enum Headers {
+    /// The table [`sharp_headers`] made.
+    Table(Keyed),
+    /// Those of a request that came in, each a line of its name in lower case, a colon and its value.
+    Lines(Text),
+    None,
+}
+
+impl Headers {
+    /// # Safety
+    ///
+    /// `held` points at the two words of an `Any`.
+    unsafe fn of(held: *const Slot) -> Self {
+        // SAFETY: the caller's contract above.
+        match Mixed::of_slot(unsafe { &*held }) {
+            Mixed::Map(table) => Self::Table(table),
+            Mixed::String(lines) => Self::Lines(lines),
+            _ => Self::None,
+        }
     }
+
+    fn all(&self) -> Vec<(Text, Text)> {
+        match self {
+            Self::Table(table) => table.strings().collect(),
+            Self::Lines(lines) => lines_of(lines).map(|(name, value)| (Text::of(name), Text::of(value))).collect(),
+            Self::None => Vec::new(),
+        }
+    }
+}
+
+/// The name and the value of each line.
+fn lines_of(lines: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    lines.split(|&byte| byte == b'\n').filter_map(|line| {
+        let end = line.iter().position(|&byte| byte == b':')?;
+
+        Some((&line[..end], &line[end + 1..]))
+    })
 }
 
 /// The value of the header `name`, written in any case, or null.
@@ -1071,7 +1098,15 @@ unsafe fn headers(table: *const Slot) -> Option<Keyed> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_header(table: *const Slot, name: ManuallyDrop<Text>) -> Option<Text> {
     // SAFETY: the caller's contract above.
-    unsafe { headers(table) }?.string(&Key::Text(name.in_case(false)))
+    match unsafe { Headers::of(table) } {
+        Headers::Table(table) => table.string(&Key::Text(name.in_case(false))),
+        Headers::Lines(lines) => {
+            let found = lines_of(&lines).find(|(held, _)| held.eq_ignore_ascii_case(&name));
+
+            found.map(|(_, value)| Text::of(value))
+        }
+        Headers::None => None,
+    }
 }
 
 /// The name of each header of the table, in its order.
@@ -1082,9 +1117,9 @@ pub unsafe extern "C" fn sharp_header(table: *const Slot, name: ManuallyDrop<Tex
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_header_names(table: *const Slot) -> List<Text> {
     // SAFETY: the caller's contract above.
-    let table = unsafe { headers(table) };
+    let headers = unsafe { Headers::of(table) };
 
-    List::new(table.iter().flat_map(Keyed::strings).map(|(name, _)| name).collect())
+    List::new(headers.all().into_iter().map(|(name, _)| name).collect())
 }
 
 /// The value of each header of the table, in its order.
@@ -1095,9 +1130,9 @@ pub unsafe extern "C" fn sharp_header_names(table: *const Slot) -> List<Text> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_header_values(table: *const Slot) -> List<Text> {
     // SAFETY: the caller's contract above.
-    let table = unsafe { headers(table) };
+    let headers = unsafe { Headers::of(table) };
 
-    List::new(table.iter().flat_map(Keyed::strings).map(|(_, value)| value).collect())
+    List::new(headers.all().into_iter().map(|(_, value)| value).collect())
 }
 
 /// The hash of a struct that declares none, which takes one part more of its value.

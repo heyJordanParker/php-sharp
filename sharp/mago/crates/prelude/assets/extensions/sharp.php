@@ -1193,11 +1193,11 @@ function requestMethod(): string {}
 function requestUrl(): string {}
 
 /**
- * Each header of the request by its name in lower case.
+ * The headers of the request, each by its name in lower case, as `header` and `headerEntries` read them.
  *
- * @return \Sharp\Map<string, string>
+ * @return array<string, string>
  */
-function requestHeaders(): \Sharp\Map {}
+function requestHeaders(): array {}
 
 function requestBody(): string {}
 

@@ -134,9 +134,7 @@ public final class Routes
         }
         const values = path.values(this);
         if (values is null) {
-            if (this.refused != (this.elsewhere ? 405 : 404)) {
-                this.refuse();
-            }
+            this.refuse();
 
             return this;
         }
@@ -165,6 +163,23 @@ public final class Routes
         }
 
         return this;
+    }
+
+    /// Whether the request is not one of a route whose paths start with `start`, or are `start` alone.
+    internal bool passes(string start, bool isWhole)
+    {
+        // A group's route first has its path checked.
+        if (this.prefix != "") {
+            return false;
+        }
+        if (!this.answered) {
+            if (isWhole ? this.requestPath == start : this.requestPath.startsWith(start)) {
+                return false;
+            }
+            this.refuse();
+        }
+
+        return true;
     }
 
     private void refuse()

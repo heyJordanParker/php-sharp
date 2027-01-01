@@ -163,6 +163,7 @@ pub use plain::stub_name;
 pub use plain::{PlainChild, PlainInterface, PlainMade, PlainMember};
 mod reflect;
 mod request;
+mod routes;
 mod tasks;
 mod type_of;
 mod typed;
@@ -13654,6 +13655,18 @@ impl<'program, 'check> Front<'program, 'check> {
 
     /// [`Front::call`], once what it reads more than once is held.
     fn called(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        receiver: Option<mir::Expression>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let made = self.called_always(body, expression, receiver)?;
+
+        Ok(self.unless_passed(body, expression, made))
+    }
+
+    /// [`Front::called`], for a call that nothing lets the program pass.
+    fn called_always(
         &self,
         body: &mut Body<'_>,
         expression: &Expression<'_>,

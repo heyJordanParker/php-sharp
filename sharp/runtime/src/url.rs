@@ -1,6 +1,7 @@
 //! ext/standard/url.c's `parse_url` and encoders, http.c's `http_build_query`, and `parse_str`.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 
 use memchr::memchr;
 
@@ -197,23 +198,53 @@ fn part(text: &[u8]) -> Option<Cow<'_, [u8]>> {
 /// port takes with its colon, 12 the end of the path and 12 that of the query.
 #[must_use]
 pub fn places(url: &[u8]) -> Option<i64> {
+    if url.len() >= 1 << 12 {
+        return None;
+    }
+    let (authority, origin) = known_origin(url).or_else(|| {
+        let found = origin(url)?;
+        ORIGIN.with_borrow_mut(|(known, places)| {
+            known.clear();
+            known.extend_from_slice(&url[..found.0]);
+            *places = found.1;
+        });
+
+        Some(found)
+    })?;
+    let path = find(url, authority, QUERY | FRAGMENT)?;
+    let query = find(url, path, FRAGMENT)?;
+    find(url, query, 0)?;
+
+    Some(origin | ((path as i64) << 37) | ((query as i64) << 49))
+}
+
+thread_local! {
+    /// The start of the last URL up to its path, with what [`origin`] gave of it. Those a server reads start alike.
+    static ORIGIN: RefCell<(Vec<u8>, i64)> = const { RefCell::new((Vec::new(), 0)) };
+}
+
+/// What [`origin`] gives of a URL that starts as the last one.
+fn known_origin(url: &[u8]) -> Option<(usize, i64)> {
+    ORIGIN.with_borrow(|(known, places)| {
+        let goes_on = url.strip_prefix(known.as_slice()).filter(|_| !known.is_empty())?;
+        let is_whole = goes_on.first().is_none_or(|byte| PARTS[*byte as usize] & (PATH | QUERY | FRAGMENT) != 0);
+
+        is_whole.then_some((known.len(), *places))
+    })
+}
+
+/// Where the URL's path starts, and what [`places`] says of all before it.
+fn origin(url: &[u8]) -> Option<(usize, i64)> {
     let scheme = if url.starts_with(b"https://") { 5 } else { 4 };
-    if url.len() >= 1 << 12 || scheme == 4 && !url.starts_with(b"http://") {
+    if scheme == 4 && !url.starts_with(b"http://") {
         return None;
     }
     let start = scheme + 3;
-    // Each byte is looked at once, and the first of those that end a part ends it.
-    let find = |from: usize, ends: fn(u8) -> bool| {
-        let end = url[from..].iter().position(|&byte| ends(byte) || !byte.is_ascii_graphic());
-        let end = end.map_or(url.len(), |at| from + at);
-
-        url.get(end).is_none_or(|&byte| ends(byte)).then_some(end)
-    };
-    let host = find(start, |byte| matches!(byte, b':' | b'/' | b'?' | b'#'))?;
+    let host = find(url, start, PORT | PATH | QUERY | FRAGMENT)?;
     let mut authority = host;
     let mut port = 0;
     if url.get(host) == Some(&b':') {
-        authority = find(host, |byte| matches!(byte, b'/' | b'?' | b'#'))?;
+        authority = find(url, host, PATH | QUERY | FRAGMENT)?;
         let digits = &url[host + 1..authority];
         if !(1..6).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_digit) {
             return None;
@@ -224,13 +255,43 @@ pub fn places(url: &[u8]) -> Option<i64> {
     if !crate::filter::hostname(&url[start..host]) {
         return None;
     }
-    let path = find(authority, |byte| matches!(byte, b'?' | b'#'))?;
-    let query = find(path, |byte| byte == b'#')?;
-    find(query, |_| false)?;
 
-    let ends = [(host, 5), (authority - host, 34), (path, 37), (query, 49)];
+    Some((authority, scheme as i64 | ((host as i64) << 5) | (port << 17) | (((authority - host) as i64) << 34)))
+}
 
-    Some(ends.into_iter().fold(scheme as i64 | (port << 17), |places, (end, at)| places | ((end as i64) << at)))
+/// What a byte starts in a URL.
+const PORT: u8 = 1;
+const PATH: u8 = 1 << 1;
+const QUERY: u8 = 1 << 2;
+const FRAGMENT: u8 = 1 << 3;
+/// A byte no URL holds.
+const NEVER: u8 = 1 << 4;
+
+static PARTS: [u8; 256] = {
+    let mut parts = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        parts[byte] = match byte as u8 {
+            b':' => PORT,
+            b'/' => PATH,
+            b'?' => QUERY,
+            b'#' => FRAGMENT,
+            byte if byte.is_ascii_graphic() => 0,
+            _ => NEVER,
+        };
+        byte += 1;
+    }
+
+    parts
+};
+
+/// Where the part that starts at `from` ends: at a byte that starts one of `ends`, or with the URL. None where it
+/// holds a byte no URL does.
+fn find(url: &[u8], from: usize, ends: u8) -> Option<usize> {
+    let part = |&byte: &u8| PARTS[byte as usize];
+    let Some(at) = url[from..].iter().position(|byte| part(byte) & (ends | NEVER) != 0) else { return Some(url.len()) };
+
+    (part(&url[from + at]) & ends != 0).then_some(from + at)
 }
 
 /// The port C's `strtol` reads at the start of `text`, when it reads one.

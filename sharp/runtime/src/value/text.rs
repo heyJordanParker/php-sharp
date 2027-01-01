@@ -553,6 +553,21 @@ impl Text {
         }
     }
 
+    /// The text of the parts one after another.
+    #[must_use]
+    pub fn of_parts(parts: &[&[u8]]) -> Self {
+        // SAFETY: the parts fill the room, which is as long as they are together and apart from them.
+        unsafe {
+            Self::written(parts.iter().map(|part| part.len()).sum(), |room| {
+                let mut at = room;
+                for part in parts {
+                    std::ptr::copy_nonoverlapping(part.as_ptr(), at, part.len());
+                    at = at.add(part.len());
+                }
+            })
+        }
+    }
+
     /// The text of the first `length` bytes of the word, from its lowest on.
     ///
     /// # Safety

@@ -4,7 +4,6 @@ import Sharp.Internal;
 
 extern Internal.requestMethod uses any;
 extern Internal.requestUrl uses any;
-extern Internal.requestHeaders uses any;
 extern Internal.requestBody uses any;
 extern Internal.requestRemoteAddress uses any;
 extern Internal.requestHost uses any;
@@ -64,13 +63,14 @@ public effect class SystemHttpResponseFeature : HttpResponseFeature
             new HttpRequest(
                 HttpMethod.from(Internal.requestMethod()),
                 Internal.requestUrl(),
-                headers: Internal.requestHeaders(),
                 body: body == "" ? null : body.toBytes(),
                 form: Internal.requestForm(),
                 files: files,
                 remoteAddress: Internal.requestRemoteAddress(),
                 host: Internal.requestHost(),
             );
+
+        request.headers.receive();
 
         return new HttpContext(request, new HttpResponseWriter(feature));
     }

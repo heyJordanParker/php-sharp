@@ -9,6 +9,9 @@ public final class RoutePath<TRoute : Object> : Endpoint
     /// Whether no segment fills a field, so the path is `pattern` itself.
     private bool isText;
 
+    /// What the path of each request the route takes starts with.
+    private string start;
+
     public RoutePath(
         public string pattern { get; },
     ) {
@@ -52,6 +55,8 @@ public final class RoutePath<TRoute : Object> : Endpoint
         }
         this.segments = segments;
         this.isText = !segments.any(segment => segment.name is not null);
+        // The last segment may be left out with its slash.
+        this.start = this.isText ? pattern : global.rtrim(pattern.split("{")[0], "/");
     }
 
     public string path(TRoute? route = null)
@@ -109,6 +114,9 @@ public final class RoutePath<TRoute : Object> : Endpoint
 
     private static Any? read(Object route, Field field) =>
         Internal.readProperty(route, field.declaringClass, field.name);
+
+    /// Whether the request is sure to be another route's, which then takes nothing of this one.
+    internal bool passedBy(Routes request) => request.passes(this.start, this.isText);
 
     /// What the request's path fills the fields with, or null where the route takes another path.
     internal Map<int|string, Any?>? values(Routes request)

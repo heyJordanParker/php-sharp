@@ -209,7 +209,7 @@ impl<'program> Front<'program, '_> {
         expression: &Expression<'program>,
     ) -> Result<mir::Expression, Unsupported> {
         // The table of `HttpHeaders` is the runtime's own value of any type, which the engine declares an array.
-        if self.calls_native(expression, b"headers") {
+        if self.calls_native(expression, b"headers") || self.calls_native(expression, b"requestHeaders") {
             return self.expression(body, expression);
         }
         let kind = self.type_of(body, expression)?;

@@ -143,8 +143,9 @@ impl Header {
     pub(crate) fn buffer(&self, place: Option<usize>) {
         let held = place.map_or(0, |place| ((place as i64) << PLACE) | BUFFERED);
         let with = |word: i64| word & !(HOLDER - 1) | word & (COLORS | APP) | held;
-        if parallel::threaded() {
-            // Other threads may count its holders now, so the rest of the word alone changes.
+        if parallel::running() {
+            // Other threads may count its holders now, so the rest of the word alone changes. Outside a run, an object
+            // the collector holds is this thread's alone, as app state is none of its roots.
             let _ = self.holders.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |word| Some(with(word)));
             return;
         }

@@ -2,19 +2,18 @@
 //!
 //! Each call here runs while [`crate::Program`] answers the request, which outlives them all.
 
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::ptr::NonNull;
+use std::thread::LocalKey;
 use std::time::Instant;
 use std::time::SystemTime;
 
 use sharp_runtime::console;
 use sharp_runtime::mixed::Mixed;
+use sharp_runtime::names::Words;
 use sharp_runtime::routing;
 use sharp_runtime::upload;
-use sharp_runtime::value::Key;
-use sharp_runtime::value::Keyed;
 use sharp_runtime::value::Text;
 use sharp_server::Request;
 
@@ -22,6 +21,9 @@ thread_local! {
     static REQUEST: Cell<Option<NonNull<Request<'static>>>> = const { Cell::new(None) };
     static STARTED: Cell<Started> = const { Cell::new(Started::Never) };
     static HEAD: RefCell<Head> = const { RefCell::new(Head::new()) };
+    static METHOD: Cell<Option<Text>> = const { Cell::new(None) };
+    static ADDRESS: Cell<Option<Text>> = const { Cell::new(None) };
+    static HOST: Cell<Option<Text>> = const { Cell::new(None) };
 }
 
 /// When a request came in: by the clock its deadline is read on, until the program asks for the time of day.
@@ -135,63 +137,85 @@ pub(crate) fn started() -> SystemTime {
     on
 }
 
-fn text(bytes: impl FnOnce(&Request<'_>) -> Vec<u8>) -> Text {
-    Text::new(read(bytes))
+fn text(bytes: impl for<'request> FnOnce(&'request Request<'_>) -> &'request [u8]) -> Text {
+    read(|request| Some(Text::of(bytes(request)))).unwrap_or_else(|| Text::of(b""))
+}
+
+/// As [`text`], for what most requests of a thread have in common. It keeps the last one, and gives that again.
+fn common(
+    last: &'static LocalKey<Cell<Option<Text>>>,
+    bytes: impl for<'request> FnOnce(&'request Request<'_>) -> &'request [u8],
+) -> Text {
+    last.with(|last| {
+        let found = read(|request| {
+            let bytes = bytes(request);
+
+            last.take().filter(|last| **last == *bytes).or_else(|| Some(Text::of(bytes)))
+        });
+        last.set(found.clone());
+
+        found.unwrap_or_else(|| Text::of(b""))
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_method() -> Text {
-    text(|request| request.method.to_bytes().to_vec())
+    common(&METHOD, |request| request.method.to_bytes())
 }
 
 /// `<scheme>://<host><path and query>`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_url() -> Text {
-    text(|request| [request.scheme.to_bytes(), b"://", request.host, request.uri].concat())
+    read(|request| Some(Text::of_parts(&[request.scheme.to_bytes(), b"://", request.host, request.uri])))
+        .unwrap_or_else(|| Text::of(b""))
 }
 
-/// Each header by its name in lower case, which comes once: the fields of one name are joined by ", ", and the Cookie
-/// fields by "; " (RFC 9113 section 8.2.3).
+/// Each header as a line of its name in lower case, a colon and its value, as `HttpHeaders` reads them. A name comes
+/// once: the fields of one name are joined by ", ", and the Cookie fields by "; " (RFC 9113 section 8.2.3).
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_request_headers() -> Keyed {
-    let mut headers = Keyed::new(true);
-    read(|request| {
-        headers.reserve(request.fields.len());
+pub extern "C" fn sharp_request_headers() -> Words {
+    let lines = read(|request| {
+        let length = request.fields.iter().map(|field| field.name.bytes().len() + field.value.bytes().len() + 2).sum();
+        let mut lines = Vec::with_capacity(length);
         for (index, field) in request.fields.iter().enumerate() {
             let name = field.name.bytes();
             let same = |other: &&sharp_server::Field| other.name.bytes().eq_ignore_ascii_case(name);
             if request.fields[..index].iter().any(|other| same(&other)) {
                 continue;
             }
-            let mut value = Cow::Borrowed(field.value.bytes());
+            let start = lines.len();
+            lines.extend_from_slice(name);
+            lines[start..].make_ascii_lowercase();
+            lines.push(b':');
+            lines.extend_from_slice(field.value.bytes());
             let between: &[u8] = if name.eq_ignore_ascii_case(b"cookie") { b"; " } else { b", " };
             for other in request.fields[index + 1..].iter().filter(same) {
-                let value = value.to_mut();
-                value.extend_from_slice(between);
-                value.extend_from_slice(other.value.bytes());
+                lines.extend_from_slice(between);
+                lines.extend_from_slice(other.value.bytes());
             }
-            let name = Text::new(name.to_ascii_lowercase());
-            headers.put(Key::Text(name), Mixed::String(Text::new(value.into_owned())).into_slot());
+            lines.push(b'\n');
         }
+
+        lines
     });
 
-    headers
+    Words::new(Mixed::String(Text::new(lines)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_body() -> Text {
-    text(|request| request.body.to_vec())
+    text(|request| request.body)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_remote_address() -> Text {
-    text(|request| request.remote_addr.to_bytes().to_vec())
+    common(&ADDRESS, |request| request.remote_addr.to_bytes())
 }
 
 /// The host the client named without its port: an IPv6 literal keeps its brackets.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_host() -> Text {
-    text(|request| {
+    common(&HOST, |request| {
         let host = request.host;
         let end = if host.first() == Some(&b'[') {
             host.iter().position(|&byte| byte == b']').map(|at| at + 1)
@@ -199,7 +223,7 @@ pub extern "C" fn sharp_request_host() -> Text {
             host.iter().position(|&byte| byte == b':')
         };
 
-        host[..end.unwrap_or(host.len())].to_vec()
+        &host[..end.unwrap_or(host.len())]
     })
 }
 
