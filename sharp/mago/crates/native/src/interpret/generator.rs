@@ -378,7 +378,12 @@ impl Generator {
             }
             b"throw" => {
                 if !names::is_a(&argument, b"Throwable") {
-                    return Err(refused(b"Error", "Cannot throw objects that do not implement Throwable"));
+                    let given = names::type_name(&argument);
+                    let why = format!(
+                        "Generator::throw(): Argument #1 ($exception) must be of type Throwable, {given} given"
+                    );
+
+                    return Err(refused(b"TypeError", &why));
                 }
                 self.advance(Mixed::Null, Some(argument))?;
                 self.current.clone()

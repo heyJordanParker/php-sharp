@@ -37,7 +37,8 @@ pub(super) fn operate(operator: Binary, one: &Mixed, two: &Mixed) -> Result<Mixe
             Binary::ShiftLeft => "<<",
             _ => ">>",
         };
-        let why = format!("Unsupported operand types: {} {sign} {}", names::type_name(one), names::type_name(two));
+        let why =
+            format!("Unsupported operand types: {} {sign} {}", names::operand_name(one), names::operand_name(two));
 
         return Err(raised(b"TypeError", &why));
     }

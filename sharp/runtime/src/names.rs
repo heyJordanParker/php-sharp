@@ -2061,6 +2061,15 @@ pub unsafe extern "C" fn sharp_clone_object(value: *const Words, from: Text) -> 
 /// The name under which a compiled class registers how its objects are copied.
 const COPIES: &[u8] = b"\x03copy";
 
+/// The value's type as an operator's error names it, which says `bool` for either bool.
+#[must_use]
+pub fn operand_name(value: &Mixed) -> String {
+    match value {
+        Mixed::Bool(_) => "bool".to_owned(),
+        _ => type_name(value),
+    }
+}
+
 /// What PHP's messages call the type of the value.
 /// A value's type as PHP's messages name it.
 #[must_use]
@@ -2074,16 +2083,7 @@ pub fn type_name(value: &Mixed) -> String {
         Mixed::String(_) => "string",
         Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => "array",
         Mixed::Resource(_) => "resource",
-        Mixed::Object(object) => {
-            let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-            let key = match object.declared() {
-                Some(declared) => names.interpreted.get(declared as usize),
-                None => names.tables.get(&table(object.object())),
-            };
-            let name = key.and_then(|key| names.classes.get(key));
-
-            return name.map_or_else(|| "object".to_owned(), |class| String::from_utf8_lossy(&class.name).into_owned());
-        }
+        Mixed::Object(_) => return String::from_utf8_lossy(&class_of(value, b"object")).into_owned(),
     }
     .to_owned()
 }
