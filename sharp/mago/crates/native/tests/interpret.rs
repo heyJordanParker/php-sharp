@@ -4459,7 +4459,7 @@ class Made
 
     public static function start(int $n): int
     {
-        $refused = self::said('goto nowhere;');
+        $refused = self::said('$a = ;');
         $stopped = self::said('$a = [1]; $b = $a + 1;');
         $twice = self::said('function declaring() { class Twice {} } declaring(); declaring();');
         $all = $refused . ' ' . $stopped . ' ' . $twice;
