@@ -62,6 +62,7 @@ use mago_database::script::is_of_a_package;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_orchestrator::Orchestrator;
+use mago_orchestrator::OrchestratorError;
 use mago_orchestrator::service::incremental_analysis::Scans;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
@@ -249,6 +250,13 @@ impl AnalyzeCommand {
         let stdin_override =
             stdin_input::resolve_stdin_override(self.stdin_input, &self.path, &configuration.source.workspace)?;
         match self.analyze(configuration.clone(), color_choice, stdin_override.clone(), None) {
+            Err(Error::Orchestrator(OrchestratorError::Refused(refused))) => {
+                let workspace = &configuration.source.workspace;
+                let editor = configuration.editor_url.clone();
+                let processor = self.reporting.get_processor(color_choice, editor, Level::Error, workspace);
+
+                Ok(processor.report(refused.database, refused.issues)?.into())
+            }
             // A check of named files, staged files or standard input goes on without a host that failed, as the
             // compile of the whole project does.
             Err(failure) if !self.reporting.fix => {

@@ -18,7 +18,7 @@ const manifest = (name) => {
 }
 const compared = (name) => name.replaceAll(/[-_]/g, '').replaceAll('/', '.').toLowerCase()
 const errors = []
-const wrong = (file, at, message) => errors.push({ file, at, message })
+const wrong = (file, at, message, name) => errors.push({ file, at, message, name })
 
 // Which packages draw a framework's components, and which are plugins of Vite.
 const listed = Object.keys(read(join(here, 'package.json')).dependencies ?? {})
@@ -287,7 +287,7 @@ const declare = async () => {
         props = (name) => {
           const property = attributes.properties.find((one) => one.name?.getText() === name)
           if (name !== 'children' && !any && !names.includes(name) && !members.some((one) => checker.getIndexTypeOfType(one, ts.IndexKind.String)) && !name.startsWith('data-')) {
-            wrong(tag.file, tag.at, `\`${short}\` has no \`${name}\`.${closest(name, names)}`)
+            wrong(tag.file, tag.at, `\`${short}\` has no \`${name}\`.${closest(name, names)}`, name)
             return
           }
           const value = property?.initializer?.expression
@@ -305,7 +305,7 @@ const declare = async () => {
           if (text) {
             const fits = [...new Set(members.map((one) => checker.getPropertyOfType(one, name)).filter(Boolean).flatMap((one) => flat(checker.getTypeOfSymbolAtLocation(one, source))))]
             const texts = fits.filter((one) => one.isStringLiteral()).map((one) => `"${one.value}"`)
-            if (fits.length) wrong(tag.file, tag.at, `\`${name}\` of \`${short}\` takes ${texts.length && !fits.some((one) => one.flags & ts.TypeFlags.String) ? or([...new Set(texts)]) : `a \`${or([...kinds(checker.getUnionType?.(fits) ?? fits[0]).names])}\``}.`)
+            if (fits.length) wrong(tag.file, tag.at, `\`${name}\` of \`${short}\` takes ${texts.length && !fits.some((one) => one.flags & ts.TypeFlags.String) ? or([...new Set(texts)]) : `a \`${or([...kinds(checker.getUnionType?.(fits) ?? fits[0]).names])}\``}.`, name)
           } else if (!property && [2741, 2739, 2740, 2322, 2769].includes(code)) {
             const told = ts.flattenDiagnosticMessageText(messageText, '\n')
             const missing = /Property '([^']+)' is missing/.exec(told)?.[1]

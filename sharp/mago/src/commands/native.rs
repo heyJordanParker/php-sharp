@@ -123,7 +123,7 @@ impl NativeCommand {
         };
         let found = match declare(&workspace, server.database_mut(), &scripts) {
             Ok(found) => found,
-            Err(message) => return Ok(refuse(&message)),
+            Err(error) => return Ok(refuse(&error.to_string())),
         };
         // A page's program holds the files its view reaches, and any other all of the app's.
         let mut reached = None;

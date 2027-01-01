@@ -77,6 +77,7 @@ use crate::service::lint::LintService;
 
 pub use config::OrchestratorConfiguration;
 pub use error::OrchestratorError;
+pub use error::Refused;
 
 pub mod config;
 pub mod error;
@@ -86,7 +87,7 @@ pub mod service;
 /// Changes the files of a project as they are loaded, as a page's views are drawn for the server, or says why it can't.
 pub struct Prepare(pub Box<PrepareFiles>);
 
-type PrepareFiles = dyn Fn(&mut Database<'_>) -> Result<(), String> + Send + Sync;
+type PrepareFiles = dyn Fn(&mut Database<'_>) -> Result<(), OrchestratorError> + Send + Sync;
 
 impl std::fmt::Debug for Prepare {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -603,7 +604,7 @@ impl<'cfg> Orchestrator<'cfg> {
     /// Returns [`OrchestratorError`] when a host fails to initialize or gives invalid initialization data.
     pub fn add_external_initialization_files(&self, database: &mut Database<'_>) -> Result<(), OrchestratorError> {
         if let Some(prepare) = &self.prepare {
-            (prepare.0)(database).map_err(OrchestratorError::General)?;
+            (prepare.0)(database)?;
         }
         if let Some(registry) = self.plugin_registry.get() {
             let files = registry.external_initialization_files().map_err(OrchestratorError::from)?;

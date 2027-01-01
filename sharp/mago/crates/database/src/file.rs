@@ -376,6 +376,15 @@ impl File {
         self.lowered_as(lower_drawn(self.contents(), &class_name, namespace, side, scripts))
     }
 
+    /// The file as its author wrote it, whose offsets are those of its contents.
+    #[must_use]
+    pub fn as_written(&self) -> Self {
+        let mut file = self.clone();
+        file.lowered = OnceLock::from(None);
+
+        file
+    }
+
     /// The class whose methods a page calls as it is on `side`, or none for any other file.
     #[must_use]
     pub fn called(&self, side: Side) -> Option<Self> {

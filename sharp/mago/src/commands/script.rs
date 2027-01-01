@@ -21,7 +21,14 @@ use mago_database::script::ENDINGS;
 use mago_database::script::Given;
 use mago_database::script::Scripts;
 use mago_native::llvm::Pages;
+use mago_orchestrator::OrchestratorError;
+use mago_orchestrator::Refused;
 use mago_packages::npm::FOLDER;
+use mago_reporting::Annotation;
+use mago_reporting::Issue;
+use mago_reporting::IssueCollection;
+use mago_span::Position;
+use mago_span::Span;
 use serde_json::Value;
 use serde_json::json;
 use sha2::Digest;
@@ -72,14 +79,14 @@ pub fn scripts(workspace: &Path) -> Result<Scripts, String> {
 }
 
 /// Makes each view a page shows the one the server draws, with the classes of what the app uses of JavaScript.
-pub fn prepare(workspace: &Path, database: &mut Database<'_>) -> Result<(), String> {
+pub fn prepare(workspace: &Path, database: &mut Database<'_>) -> Result<(), OrchestratorError> {
     if !database
         .files()
         .any(|file| !file.is_standard_library && is_markup_name(&file.name) && is_drawn(file.contents()))
     {
         return Ok(());
     }
-    let scripts = scripts(workspace)?;
+    let scripts = scripts(workspace).map_err(OrchestratorError::General)?;
     declare(workspace, database, &scripts)?;
     database.draw_pages(Side::Server, &scripts);
 
@@ -88,7 +95,11 @@ pub fn prepare(workspace: &Path, database: &mut Database<'_>) -> Result<(), Stri
 
 /// Adds the class of each use the app makes of JavaScript to `database`, and gives what [`pack`] packs for them, or none
 /// where it uses nothing.
-pub fn declare(workspace: &Path, database: &mut Database<'_>, scripts: &Scripts) -> Result<Option<Value>, String> {
+pub fn declare(
+    workspace: &Path,
+    database: &mut Database<'_>,
+    scripts: &Scripts,
+) -> Result<Option<Value>, OrchestratorError> {
     if scripts.is_empty() {
         return Ok(None);
     }
@@ -141,12 +152,12 @@ pub fn declare(workspace: &Path, database: &mut Database<'_>, scripts: &Scripts)
     let kept = std::fs::read(kept).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
     let found = match kept.filter(|kept| kept["read"] == input["read"]) {
         Some(kept) => kept,
-        None => ask(workspace, "declare", input)?,
+        None => ask(workspace, "declare", input).map_err(OrchestratorError::General)?,
     };
-    let errors: Vec<String> =
-        found["errors"].as_array().into_iter().flatten().map(|error| told(database, error)).collect();
-    if !errors.is_empty() {
-        return Err(errors.join("\n"));
+    let issues: IssueCollection =
+        found["errors"].as_array().into_iter().flatten().map(|error| mistake(database, error)).collect();
+    if !issues.is_empty() {
+        return Err(OrchestratorError::Refused(Box::new(Refused { database: database.read_only(), issues })));
     }
     let files: BTreeMap<String, String> = serde_json::from_value(found["files"].clone()).unwrap_or_default();
     for (name, text) in files {
@@ -157,13 +168,24 @@ pub fn declare(workspace: &Path, database: &mut Database<'_>, scripts: &Scripts)
     Ok(Some(found))
 }
 
-/// What is wrong with a use, with its place.
-fn told(database: &Database<'_>, error: &Value) -> String {
+/// What is wrong with a use of JavaScript, at the name that says it.
+fn mistake(database: &mut Database<'_>, error: &Value) -> Issue {
     let (name, at) = (error["file"].as_str().unwrap_or_default(), error["at"].as_u64().unwrap_or_default() as u32);
-    let message = error["message"].as_str().unwrap_or_default();
-    let line = database.files().find(|file| file.name.as_ref() == name.as_bytes()).map(|file| file.line_number(at) + 1);
+    let issue = Issue::error(error["message"].as_str().unwrap_or_default()).with_code("package-use");
+    let Ok(file) = database.get_by_name(name.as_bytes()) else { return issue };
+    let file = file.as_written();
+    let source = file.contents();
+    // A tag's place is its `<`, and what is wrong in it may be one of its attributes.
+    let mut start = at as usize + usize::from(source.get(at as usize) == Some(&b'<'));
+    if let Some(named) = error["name"].as_str() {
+        start += source[start..].windows(named.len()).position(|word| word == named.as_bytes()).unwrap_or_default();
+    }
+    let written = source[start..].iter().take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+    let end = start + written.count().max(1);
+    let span = Span::new(file.id, Position::new(start as u32), Position::new(end as u32));
+    database.add(file);
 
-    format!("{name}:{}: {message}", line.unwrap_or(1))
+    issue.with_annotation(Annotation::primary(span).with_message("Written here."))
 }
 
 /// How a module names what it imports of packages.js: each name after its length.

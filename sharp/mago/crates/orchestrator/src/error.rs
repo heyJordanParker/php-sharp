@@ -3,8 +3,10 @@
 use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::plugin::PluginError;
+use mago_database::ReadDatabase;
 use mago_database::error::DatabaseError;
 use mago_linter::external::ExternalLintError;
+use mago_reporting::IssueCollection;
 
 /// Errors that can occur during orchestration operations.
 #[derive(Debug)]
@@ -26,6 +28,15 @@ pub enum OrchestratorError {
     },
     /// A general error with a message.
     General(String),
+    /// Mistakes in the project's files that stop a load of them.
+    Refused(Box<Refused>),
+}
+
+/// The mistakes that stopped a load, with the files they stand in.
+#[derive(Debug)]
+pub struct Refused {
+    pub database: ReadDatabase,
+    pub issues: IssueCollection,
 }
 
 impl std::fmt::Display for OrchestratorError {
@@ -39,6 +50,11 @@ impl std::fmt::Display for OrchestratorError {
                 write!(f, "`mago {tool}` does not support PHP# files yet: {file}")
             }
             Self::General(message) => write!(f, "{message}"),
+            Self::Refused(refused) => {
+                let messages: Vec<&str> = refused.issues.iter().map(|issue| issue.message.as_str()).collect();
+
+                write!(f, "{}", messages.join("\n"))
+            }
         }
     }
 }
@@ -51,7 +67,7 @@ impl std::error::Error for OrchestratorError {
             Self::Lint(error) => Some(error),
             Self::CacheLockPoisoned => None,
             Self::SharpNotSupported { .. } => None,
-            Self::General(_) => None,
+            Self::General(_) | Self::Refused(_) => None,
         }
     }
 }
