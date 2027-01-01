@@ -10307,6 +10307,26 @@ public class Commands
         return numbers;
     }
 
+    private static string byRow(List<List<int>> rows, int count)
+    {
+        let text = "";
+        for (let y = 0; y < count; y++) {
+            List<int> row = [7];
+            try {
+                List<int> made = [];
+                for (let x = 0; x < rows[y].count(); x++) {
+                    made.add(rows[y][x] * 2);
+                }
+                row = made;
+            } catch (ArgumentOutOfRangeException) {
+                text += "no row ";
+            }
+            text += `${Commands.shown(row)};`;
+        }
+
+        return text;
+    }
+
     private static string chosen(int count)
     {
         List<int> some = [];
@@ -10356,6 +10376,7 @@ public class Commands
 
     public ExitCode main()
     {
+        this.console.writeLine(Commands.byRow([[1, 2, 3], [], [4]], 4));
         this.console.writeLine(`${Commands.shown(Commands.filled(5, 7))}|${Commands.shown(Commands.filled(0, 7))}|${Commands.filled(5000, 2).fold(0, (sum, one) => sum + one)}`);
         this.console.writeLine(Commands.chosen(11));
         this.console.writeLine(Commands.chosen(3));
@@ -10368,6 +10389,7 @@ SHARP
 "$sharp" debug native "$project/roomyloops" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/roomyloops" > roomyloops.out
 diff - roomyloops.out <<'OUTPUT'
+2,4,6;;8;no row 7;
 7,7,7,7,7||10000
 71,20,28,37,45 -11,-10,-10,-9,-8,-7,-7,-6,-5,-4 11:11 10:11 8:31 7:51 5:71
 2,11 -2,-1,-1,0 2:2 1:2

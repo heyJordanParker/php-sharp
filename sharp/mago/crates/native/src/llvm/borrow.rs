@@ -473,6 +473,11 @@ pub(super) fn is_quiet(expression: &Expression) -> bool {
 /// As [`is_quiet`], where the functions that `quiet` names run no code but theirs and let no object go.
 fn is_quiet_where(expression: &Expression, quiet: &dyn Fn(FunctionId) -> bool) -> bool {
     let all = |values: &[&Expression]| values.iter().all(|value| is_quiet_where(value, quiet));
+    // The list that a list of lists holds is only read for what is asked of it.
+    let is_row = |value: &Expression| match without_site(value) {
+        Expression::Index(rows, index, Type::List(_)) => all(&[rows, index]),
+        value => all(&[value]),
+    };
     match expression {
         Expression::Int(_)
         | Expression::Float(_)
@@ -483,7 +488,6 @@ fn is_quiet_where(expression: &Expression, quiet: &dyn Fn(FunctionId) -> bool) -
         Expression::Unary(_, value)
         | Expression::At(_, value)
         | Expression::Field(value, ..)
-        | Expression::Count(value)
         | Expression::Size(value)
         | Expression::TextLength(value)
         | Expression::Number(value, _)
@@ -492,9 +496,10 @@ fn is_quiet_where(expression: &Expression, quiet: &dyn Fn(FunctionId) -> bool) -
         | Expression::Unwrap(value)
         | Expression::IntToFloat(value)
         | Expression::FloatToInt(value) => all(&[value]),
+        Expression::Count(list) => is_row(list),
         Expression::Numbers(_, values) => all(&values.iter().collect::<Vec<_>>()),
         Expression::Binary(_, kind, one, two) => !kind.is_counted() && all(&[one, two]),
-        Expression::Index(one, two, kind) => !kind.is_counted() && all(&[one, two]),
+        Expression::Index(list, index, kind) => !kind.is_counted() && is_row(list) && all(&[index]),
         Expression::And(one, two) | Expression::Or(one, two) | Expression::Within(one, two) => all(&[one, two]),
         Expression::Conditional(one, two, three) => all(&[one, two, three]),
         Expression::Call(function, given) => quiet(*function) && all(&given.iter().collect::<Vec<_>>()),
