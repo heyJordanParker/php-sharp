@@ -24,6 +24,7 @@ use crate::value::Slot;
 use crate::value::Text;
 use crate::value::give_up;
 use crate::var;
+use crate::words::Size;
 
 pub const HEX_TAG: u32 = 1;
 pub const HEX_AMP: u32 = 2;
@@ -322,7 +323,7 @@ pub(crate) struct Described {
     /// The family's key and the variant's name, both empty for a class that is no variant.
     tag_key: Words,
     tag: Words,
-    count: usize,
+    count: Size,
     fields: *const DescribedField,
     /// The `jsonSerialize` of a class that implements `JsonSerializable`, or none.
     writes: Option<Read>,
@@ -335,7 +336,7 @@ pub(crate) struct Described {
 struct DescribedField {
     key: Words,
     shape: Words,
-    offset: usize,
+    offset: Size,
     omits_null: u64,
     /// The function that gives the field's value, or none for one the object holds at `offset`.
     read: Option<Read>,
@@ -380,13 +381,13 @@ unsafe impl Sync for Described {}
 #[repr(C)]
 struct Words {
     at: *const u8,
-    length: usize,
+    length: Size,
 }
 
 impl Words {
     fn get(&self) -> &'static [u8] {
         // SAFETY: compiled code writes each with the count of the bytes it points at, which are constants.
-        unsafe { std::slice::from_raw_parts(self.at, self.length) }
+        unsafe { std::slice::from_raw_parts(self.at, self.length.get()) }
     }
 }
 
@@ -405,7 +406,7 @@ fn field_of(object: &Reference, field: &DescribedField) -> Result<Mixed, JsonErr
         return run(read, object);
     }
     // SAFETY: the offset is of a slot the object has.
-    let at = unsafe { object.object().cast::<u8>().add(field.offset) };
+    let at = unsafe { object.object().cast::<u8>().add(field.offset.get()) };
 
     // SAFETY: the slot holds a value of the field's shape.
     Ok(unsafe { boxed(at, field.shape.get()) })
@@ -495,7 +496,7 @@ impl Encoder {
     fn stored_object(&mut self, object: &Reference) -> Result<Mixed, JsonError> {
         let Some(class) = object.described() else { return Err(JsonError::UnsupportedType) };
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
-        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
+        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count.get()) };
         if let Some(writes) = class.writes {
             let given = run(writes, object)?;
             // An object that gives itself writes its own fields.
@@ -589,7 +590,7 @@ impl Encoder {
             class
         };
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
-        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
+        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count.get()) };
         if let Some(writes) = class.writes {
             let given = run(writes, object)?;
             // An object that gives itself writes its own fields.

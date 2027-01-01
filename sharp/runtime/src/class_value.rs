@@ -8,6 +8,7 @@ use crate::mixed::Mixed;
 use crate::value::List;
 use crate::value::Slot;
 use crate::value::Text;
+use crate::words::Size;
 
 /// The flag of a record whose class declares a type parameter.
 const GENERIC: u64 = 16;
@@ -22,10 +23,10 @@ pub struct Facts {
     family: Option<ManuallyDrop<Text>>,
     tag: Option<ManuallyDrop<Text>>,
     interfaces: *const ManuallyDrop<Text>,
-    count: usize,
+    count: Size,
     /// Each variant of a family, in the order of their names.
     variants: *const Variant,
-    variant_count: usize,
+    variant_count: Size,
     /// The class value of each variant, or none for a class that is no family.
     list: Option<ManuallyDrop<List<Text>>>,
 }
@@ -43,11 +44,11 @@ struct Variant {
 pub struct Records {
     holders: i64,
     table: usize,
-    count: usize,
+    count: Size,
     all: *const Facts,
     /// `mask` and one more slots, each empty as 0 or the place of a record and one more, as the compiler writes them.
     slots: *const u32,
-    mask: usize,
+    mask: Size,
 }
 
 /// The record of the class value, or for a generic type it has none of, the record of its definition.
@@ -59,17 +60,19 @@ unsafe fn find<'records>(records: *const Records, value: &[u8]) -> Option<&'reco
     // SAFETY: the table holds `count` records, which live as long as the program.
     let table = unsafe { &*records };
     // SAFETY: as above.
-    let all = unsafe { std::slice::from_raw_parts(table.all, table.count) };
+    let all = unsafe { std::slice::from_raw_parts(table.all, table.count.get()) };
     // SAFETY: the table holds `mask` and one more slots, which live as long as the program.
-    let slots = unsafe { std::slice::from_raw_parts(table.slots, table.mask + 1) };
+    let mask = table.mask.get();
+    // SAFETY: as above.
+    let slots = unsafe { std::slice::from_raw_parts(table.slots, mask + 1) };
     let of = |value: &[u8]| {
-        let mut slot = hash(value) as usize & table.mask;
+        let mut slot = hash(value) as usize & mask;
         loop {
             let facts = all.get((*slots.get(slot)? as usize).checked_sub(1)?)?;
             if facts.value[..] == *value {
                 return Some(facts);
             }
-            slot = (slot + 1) & table.mask;
+            slot = (slot + 1) & mask;
         }
     };
 
@@ -98,7 +101,7 @@ unsafe fn variants<'records>(records: *const Records, value: &[u8]) -> &'records
 
     found.map_or(&[], |facts| {
         // SAFETY: a record holds `variant_count` variants.
-        unsafe { std::slice::from_raw_parts(facts.variants, facts.variant_count) }
+        unsafe { std::slice::from_raw_parts(facts.variants, facts.variant_count.get()) }
     })
 }
 
@@ -201,7 +204,7 @@ pub unsafe extern "C" fn sharp_class_interfaces(records: *const Records, value: 
     let found = unsafe { find(records, &value) };
     let interfaces = found.map_or(&[][..], |facts| {
         // SAFETY: a record holds `count` interfaces.
-        unsafe { std::slice::from_raw_parts(facts.interfaces, facts.count) }
+        unsafe { std::slice::from_raw_parts(facts.interfaces, facts.count.get()) }
     });
 
     List::new(interfaces.iter().map(|interface| Text::clone(interface)).collect())
@@ -461,7 +464,8 @@ pub extern "C" fn sharp_class_written(value: ManuallyDrop<Text>) -> Text {
 
 /// The name of the tuple's element at `index`, or none for one written without a name.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_class_tuple_name(value: ManuallyDrop<Text>, index: usize) -> Option<Text> {
+pub extern "C" fn sharp_class_tuple_name(value: ManuallyDrop<Text>, index: Size) -> Option<Text> {
+    let index = index.get();
     let elements = tuple(without_null(&value));
     let name = elements.get(index).and_then(|(_, name)| *name);
 

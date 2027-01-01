@@ -36,18 +36,22 @@ harness = false
 budget = []
 
 [dependencies]
-argon2 = { workspace = true }
 base64-simd = "0.8"
+foldhash = { workspace = true }
+hashbrown = { workspace = true }
+itoa = { workspace = true }
+memchr = { workspace = true }
+zmij = { workspace = true }
+
+# A program in the browser has no files, no network, no processes and no threads, so nothing that needs one.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+argon2 = { workspace = true }
 bytes = "1"
 chacha20 = { workspace = true }
 crc-fast = "1"
-foldhash = { workspace = true }
 futures-core = "0.3"
-hashbrown = { workspace = true }
-itoa = { workspace = true }
 libc = { workspace = true }
 md-5 = { workspace = true }
-memchr = { workspace = true }
 mimalloc = { workspace = true }
 rand = { workspace = true }
 ring = { workspace = true }
@@ -60,7 +64,6 @@ toml = { workspace = true }
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 unicode-normalization = { workspace = true }
-zmij = { workspace = true }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
 workspace-hack = { version = "0.1", path = "../mago/crates/workspace-hack" }
 

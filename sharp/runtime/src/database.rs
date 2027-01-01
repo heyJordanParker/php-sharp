@@ -43,6 +43,7 @@ use crate::value::Keyed;
 use crate::value::List;
 use crate::value::Slot;
 use crate::value::Text;
+use crate::words::Size;
 
 /// How many prepared statements a connection keeps.
 const KEPT: usize = 100;
@@ -453,7 +454,7 @@ fn list(values: impl IntoIterator<Item = Mixed>) -> List<Held> {
     let slots: Vec<_> = values.into_iter().map(Mixed::into_slot).collect();
 
     // SAFETY: each slot is a value of any type the list alone holds.
-    unsafe { crate::value::sharp_list_mixed(slots.as_ptr(), slots.len()) }
+    unsafe { crate::value::sharp_list_mixed(slots.as_ptr(), Size::of(slots.len())) }
 }
 
 fn taken(call: i64) -> Option<Answer> {

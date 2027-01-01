@@ -16,11 +16,11 @@ use std::ptr::NonNull;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use std::time::Instant;
 
 use hashbrown::HashMap;
 use hashbrown::HashSet;
 
+use crate::clock::hrtime;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::parallel;
@@ -70,7 +70,7 @@ thread_local! {
     static PAUSES: Cell<u64> = const { Cell::new(0) };
     /// What a `finally` threw as a body was closed, until the program's next statement throws it on.
     static PENDING: Cell<Option<Reference>> = const { Cell::new(None) };
-    static STARTED: Instant = Instant::now();
+    static STARTED: i64 = hrtime();
     static STATUS_KEYS: [Text; 12] = [
         "running",
         "protected",
@@ -128,13 +128,18 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
     }
 }
 
+/// How long ago the time `started` was.
+fn since(started: i64) -> Duration {
+    Duration::from_nanos(hrtime().saturating_sub(started).unsigned_abs())
+}
+
 /// PHP's `gc_collect_cycles`: how many objects it freed.
 pub fn gc_collect_cycles() -> i64 {
     if COLLECTING.get() || parallel::running() || ROOTS.with_borrow(HashSet::is_empty) {
         return 0;
     }
     COLLECTING.set(true);
-    let started = Instant::now();
+    let started = hrtime();
     // What has code to run first is kept for another pass, so passes go on until one frees.
     let freed = loop {
         // SAFETY: each root is live, since an object that dies is forgotten.
@@ -143,7 +148,7 @@ pub fn gc_collect_cycles() -> i64 {
         }
     };
     COLLECTING.set(false);
-    SPENT.set(SPENT.get() + started.elapsed());
+    SPENT.set(SPENT.get() + since(started));
     RUNS.set(RUNS.get() + 1);
     COLLECTED.set(COLLECTED.get() + freed);
 
@@ -179,7 +184,7 @@ pub fn gc_status() -> Array {
         Mixed::Int(THRESHOLD.get() as i64),
         Mixed::Int(16 * 1024),
         Mixed::Int(ROOTS.with_borrow(HashSet::len) as i64),
-        seconds(STARTED.with(Instant::elapsed)),
+        seconds(STARTED.with(|started| since(*started))),
         seconds(SPENT.get()),
         seconds(Duration::ZERO),
         seconds(Duration::ZERO),

@@ -681,8 +681,7 @@ pub fn strncmp(first: &[u8], second: &[u8], length: i64) -> Result<i64, ValueErr
     if std::ptr::eq(first, second) {
         return Ok(0);
     }
-    // SAFETY: the call reads no more bytes of either text than the shorter one has.
-    let order = unsafe { libc::memcmp(first.as_ptr().cast(), second.as_ptr().cast(), first.len().min(second.len())) };
+    let order = memory_order(first, second);
 
     Ok(match order {
         0 => first.len().cmp(&second.len()) as i64,
@@ -1020,14 +1019,17 @@ fn mask(characters: &[u8], warn: &mut Warn<'_>) -> [bool; 256] {
 /// PHP's `crc32`.
 #[must_use]
 pub fn crc32(text: &[u8]) -> i64 {
-    if text.len() < CRC_FOLDED {
-        return i64::from(crc32_of_short(text));
+    #[cfg(not(target_arch = "wasm32"))]
+    if text.len() >= CRC_FOLDED {
+        // The answer is in the low 32 bits.
+        return i64::from(crc_fast::checksum(crc_fast::CrcAlgorithm::Crc32IsoHdlc, text) as u32);
     }
-    // The answer is in the low 32 bits.
-    i64::from(crc_fast::checksum(crc_fast::CrcAlgorithm::Crc32IsoHdlc, text) as u32)
+
+    i64::from(crc32_of_short(text))
 }
 
 /// From this length, folding with carry-less multiplication is faster than tables.
+#[cfg(not(target_arch = "wasm32"))]
 const CRC_FOLDED: usize = 64;
 
 /// What each byte adds to a CRC-32 from each place of a group of 8.
@@ -1285,11 +1287,25 @@ fn allowed_tag(tag: &[u8], allow: &[u8]) -> bool {
     memchr::memmem::find(allow, &name).is_some()
 }
 
+/// What the C library's `memcmp` answers of the bytes both texts have.
+#[cfg(not(target_arch = "wasm32"))]
+fn memory_order(first: &[u8], second: &[u8]) -> i32 {
+    // SAFETY: the call reads no more bytes of either text than the shorter one has.
+    unsafe { libc::memcmp(first.as_ptr().cast(), second.as_ptr().cast(), first.len().min(second.len())) }
+}
+
+/// The browser has no C library, so its answer is musl's: how far the first two bytes that differ are apart.
+#[cfg(target_arch = "wasm32")]
+fn memory_order(first: &[u8], second: &[u8]) -> i32 {
+    let apart = first.iter().zip(second).find(|(one, two)| one != two);
+
+    apart.map_or(0, |(one, two)| i32::from(*one) - i32::from(*two))
+}
+
 /// PHP's `strcmp`: what the C library's `memcmp` answers, or else -1, 0 or 1 as the first is shorter, as long or longer.
 #[must_use]
 pub fn strcmp(first: &[u8], second: &[u8]) -> i64 {
-    // SAFETY: the call reads no more bytes of either text than the shorter one has.
-    let order = unsafe { libc::memcmp(first.as_ptr().cast(), second.as_ptr().cast(), first.len().min(second.len())) };
+    let order = memory_order(first, second);
     match order {
         0 => first.len().cmp(&second.len()) as i64,
         order => i64::from(order),

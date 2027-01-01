@@ -6,6 +6,7 @@ use std::io::StdoutLock;
 use std::io::Write;
 
 use crate::Warn;
+use crate::words::Size;
 
 /// Writes `length` bytes at `text` to standard output. A closed standard output ends the process with the exit code of
 /// an uncaught exception.
@@ -14,7 +15,8 @@ use crate::Warn;
 ///
 /// `text` points at `length` bytes that stay unchanged during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_console_write(text: *const u8, length: usize) {
+pub unsafe extern "C" fn sharp_console_write(text: *const u8, length: Size) {
+    let length = length.get();
     // SAFETY: the caller's contract above.
     let text = unsafe { std::slice::from_raw_parts(text, length) };
     log(|output| output.write_all(text));

@@ -692,7 +692,7 @@ fn holds(word: u64, tag: u64, tables: &[*const c_void]) -> bool {
     // A value tagged an object holds one.
     tag == crate::mixed::OBJECT && {
         // SAFETY: an object starts with its holders and then its table.
-        let slot = unsafe { (word as usize as *const *const c_void).add(1) };
+        let slot = unsafe { (word as usize as *const *const c_void).byte_add(size_of::<i64>()) };
         // SAFETY: the slot is inside the object.
         tables.contains(&unsafe { slot.read() })
     }

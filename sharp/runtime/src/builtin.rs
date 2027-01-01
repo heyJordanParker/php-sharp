@@ -5,20 +5,25 @@ use std::cmp::Ordering;
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::mem::ManuallyDrop;
+#[cfg(not(target_arch = "wasm32"))]
 use std::os::unix::ffi::OsStringExt;
 use std::sync::OnceLock;
 
 use crate::base64;
 use crate::bcmath;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::file;
 use crate::math;
 use crate::mixed::Mixed;
 use crate::number;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::process;
 use crate::string;
 use crate::url;
 use crate::value::Held;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::value::Key;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::value::Keyed;
 use crate::value::List;
 use crate::value::Reference;
@@ -256,26 +261,37 @@ pub(crate) mod text {
     use crate::Scalar;
     use crate::Warn;
     use crate::base64;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::csv;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::file;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::filter;
     use crate::format;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::hash;
     use crate::html;
     use crate::json;
     use crate::json::JsonError;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::library;
     use crate::mbstring;
     use crate::mixed::Mixed;
     use crate::names::Words;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::network;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::normalizer;
     use crate::number;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::pack;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::pcre;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::secret;
     use crate::secret::Refusal;
     use crate::string;
+    #[cfg(not(target_arch = "wasm32"))]
     use crate::value::Key;
     use crate::value::Keyed;
     use crate::value::List;
@@ -331,12 +347,14 @@ pub(crate) mod text {
     }
 
     /// `Internal.hashValue`: the Argon2id hash of a `Hashed` value's stored text.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_hash_value(stored: Taken) -> Text {
         Text::new(hash::password_hash(&stored).into_bytes())
     }
 
     /// `Internal.verifyHash`: whether `hashed` is the hash of the stored text `stored`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_verify_hash(hashed: Taken, stored: Taken) -> bool {
         hash::password_verify(&stored, &hashed)
@@ -424,6 +442,7 @@ pub(crate) mod text {
     }
 
     /// PHP's `mb_convert_encoding` of a `string`, or null where PHP gives `false`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_convert_encoding(text: Taken, to: Taken, from: Taken) -> Option<Text> {
         let input = Mixed::String(Text::clone(&text));
@@ -447,6 +466,7 @@ pub(crate) mod text {
     }
 
     /// PHP's `json_decode` of `json`, its objects read as arrays where `arrays` says so.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_json_decode_as(json: Taken, arrays: bool) -> Words {
         Words::new(library::json_decoded((*json).clone(), arrays))
@@ -493,6 +513,7 @@ pub(crate) mod text {
 
     /// The value a `Secret`'s stored text holds in the field `field`, or null where no key decrypts it, which
     /// [`sharp_json_failed`] then says.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_secret_open(stored: Taken, field: Taken) -> Words {
         let opened = secret::decrypt(&stored, &field).map_err(JsonError::Secret);
@@ -503,6 +524,7 @@ pub(crate) mod text {
     }
 
     /// Whether the thread's last `sharp_secret_open` failed because no key decrypts the text for the field.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_secret_unreadable() -> bool {
         !matches!(
@@ -532,21 +554,25 @@ pub(crate) mod text {
 
     // What `Sharp.Time.TimeZone` asks PHP's `DateTimeZone`. A `TimeZone` holds only names that say a zone.
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_zone_names(old_names: bool) -> List<Text> {
         texts(crate::date::timezone_identifiers_list(old_names).iter().map(|name| name.as_bytes()))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_zone_offset(name: Taken, timestamp: i64) -> i64 {
         crate::date::zone_of(&name, timestamp).map_or(0, |zone| zone.offset)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_zone_changes(name: Taken) -> bool {
         crate::date::zone_of(&name, 0).is_some_and(|zone| zone.changes)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_zone_has_rules(name: Taken) -> bool {
         crate::date::zone_of(&name, 0).is_some_and(|zone| zone.rules)
@@ -730,6 +756,7 @@ pub(crate) mod text {
     }
 
     /// The normalized text, or null where PHP gives `false`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_normalizer_normalize(text: Taken, form: i64) -> Option<Text> {
         let normalized = normalizer::normalizer_normalize(&text, form).ok().flatten();
@@ -759,12 +786,14 @@ pub(crate) mod text {
     }
 
     /// PHP's `parse_url`: the array of the URL's parts, or `false` for one it can't read.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_parse_url(url: Taken) -> Words {
         Words::new(library::parsed_url(&url))
     }
 
     /// PHP's `filter_var` with `FILTER_VALIDATE_IP`, `_EMAIL` or `_URL`: the text, or null where it gives `false`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_filter_var(text: Taken, filter: i64) -> Option<Text> {
         let valid = match filter {
@@ -782,6 +811,7 @@ pub(crate) mod text {
     /// # Safety
     ///
     /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn sharp_filter_value(value: *const Slot, filter: i64, flags: i64) -> Words {
         // SAFETY: the caller's contract above.
@@ -825,6 +855,7 @@ pub(crate) mod text {
     }
 
     /// PHP's `pathinfo` with `PATHINFO_EXTENSION` or `PATHINFO_FILENAME`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_path_part(path: Taken, part: i64) -> Text {
         let found = if part == 4 { file::pathinfo_extension(&path) } else { file::pathinfo_filename(&path) };
@@ -865,6 +896,7 @@ pub(crate) mod text {
     }
 
     /// PHP's `pack` of values that are no array and no object.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_pack(format: Taken, values: ManuallyDrop<List<Slot>>) -> Text {
         let values: Vec<Mixed> = values.iter().map(Mixed::of_slot).collect();
@@ -878,6 +910,7 @@ pub(crate) mod text {
         List::new(data.iter().map(|&byte| i64::from(byte)).collect())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_pack_ints(format: Taken, values: ManuallyDrop<List<i64>>) -> Text {
         let values: Vec<Scalar<'_>> = values.iter().map(|&value| Scalar::Int(value)).collect();
@@ -899,12 +932,14 @@ pub(crate) mod text {
     }
 
     /// The bytes of the address, or null where PHP gives `false`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_inet_pton(address: Taken) -> Option<Text> {
         network::inet_pton(&address).ok().flatten().map(Text::new)
     }
 
     /// The address as text, or null where PHP gives `false`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_inet_ntop(address: Taken) -> Option<Text> {
         network::inet_ntop(&address).map(Text::new)
@@ -946,6 +981,7 @@ pub(crate) mod text {
     }
 
     /// Whether the text matches: 1 or 0, or -1 where PHP gives `false`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_match(pattern: Taken, subject: Taken) -> i64 {
         let found = quietly(|warn| pcre::preg_match(&pattern, &subject, warn).map(|found| found.is_some()));
@@ -960,6 +996,7 @@ pub(crate) mod text {
     }
 
     /// A match as PHP's `$matches` holds it: each group under its name and its number, then the last `(*MARK)` passed.
+    #[cfg(not(target_arch = "wasm32"))]
     fn matched(found: &pcre::Matches<'_>) -> Keyed {
         let text = |bytes: &[u8]| Mixed::String(Text::new(bytes.to_vec())).into_slot();
         let mut groups = Keyed::new(true);
@@ -982,6 +1019,7 @@ pub(crate) mod text {
     }
 
     /// `preg_match` with its `$matches`, which `sharp_preg_matched` gives: 1 or 0, or -1 where PHP gives `false`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_match_groups(pattern: Taken, subject: Taken) -> i64 {
         let found = quietly(|warn| pcre::preg_match(&pattern, &subject, warn));
@@ -998,6 +1036,7 @@ pub(crate) mod text {
 
     /// `preg_match_all` with `PREG_SET_ORDER`, whose `$matches` `sharp_preg_sets` gives: how many, or -1 where PHP
     /// gives `false`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_match_sets(pattern: Taken, subject: Taken) -> i64 {
         let found = quietly(|warn| pcre::preg_match_all(&pattern, &subject, warn));
@@ -1013,6 +1052,7 @@ pub(crate) mod text {
     }
 
     /// The parts, or null where PHP gives `false`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_split(pattern: Taken, subject: Taken) -> Option<List<Text>> {
         let parts = quietly(|warn| pcre::preg_split(&pattern, &subject, warn));
@@ -1026,6 +1066,7 @@ pub(crate) mod text {
     }
 
     /// The text with each match replaced, or null where PHP gives `null`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_replace_texts(pattern: Taken, replacement: Taken, subject: Taken) -> Option<Text> {
         quietly(|warn| pcre::preg_replace(&pattern, &replacement, &subject, -1, warn))
@@ -1034,6 +1075,7 @@ pub(crate) mod text {
     }
 
     /// The texts the pattern matches, or null where PHP gives `false`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_grep_texts(pattern: Taken, texts: ManuallyDrop<List<Text>>) -> Option<List<Text>> {
         let subjects: Vec<&[u8]> = texts.iter().map(|text| &**text).collect();
@@ -1042,17 +1084,20 @@ pub(crate) mod text {
         kept.map(|(kept, _)| self::texts(kept))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_quote_texts(text: Taken, delimiter: Taken) -> Text {
         Text::new(pcre::preg_quote(&text, Some(&delimiter)))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_last_error_msg_texts() -> Text {
         Text::new(pcre::preg_last_error_msg(pcre::preg_last_error()).as_bytes().to_vec())
     }
 
     /// The text with each match replaced, or null where PHP gives `null`.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_replace_counted(
         pattern: Taken,
@@ -1072,6 +1117,7 @@ pub(crate) mod text {
     }
 
     /// A record's fields. The caller has checked that it is one, so no field is null.
+    #[cfg(not(target_arch = "wasm32"))]
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_getcsv(text: Taken, delimiter: Taken, enclosure: Taken, escape: Taken) -> List<Text> {
         let first = |text: &[u8]| text.first().copied();
@@ -1113,18 +1159,21 @@ pub extern "C" fn sharp_command_line() -> List<Text> {
 }
 
 /// Whether `SHARP_ENV` picks the environment modules of the name.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_is_environment(name: ManuallyDrop<Text>) -> bool {
     process::getenv(b"SHARP_ENV").is_some_and(|environment| environment.as_slice() == &**name)
 }
 
 /// PHP's `getenv` of one name, or null where it gives `false`.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_getenv(name: ManuallyDrop<Text>) -> Option<Text> {
     process::getenv(&name).map(Text::new)
 }
 
 /// PHP's `getenv` of no name: each variable by its name.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_environment() -> Keyed {
     let mut variables = Keyed::new(true);
@@ -1137,6 +1186,7 @@ pub extern "C" fn sharp_environment() -> Keyed {
 }
 
 /// The entries of a folder by their names, each true for a folder that is not a link, or null where it can't be read.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_directory_entries(directory: ManuallyDrop<Text>) -> Option<Keyed> {
     let found = file::directory_entries(&directory)?;
@@ -1149,30 +1199,35 @@ pub extern "C" fn sharp_directory_entries(directory: ManuallyDrop<Text>) -> Opti
 }
 
 /// PHP's `putenv` of `NAME=value`, whose name the caller checks.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_putenv(assignment: ManuallyDrop<Text>) -> bool {
     process::putenv(&assignment).unwrap_or(false)
 }
 
 /// PHP's `getcwd`, or null where it gives `false`.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_current_directory() -> Option<Text> {
     file::getcwd().map(Text::new)
 }
 
 /// PHP's `chdir`.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_chdir(path: ManuallyDrop<Text>) -> bool {
     file::chdir(&path)
 }
 
 /// PHP's `gethostname`, or null where it gives `false`.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_gethostname() -> Option<Text> {
     process::gethostname().map(Text::new)
 }
 
 /// `Internal.processorCount`: the processors online, and 1 where the system cannot say.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_processor_count() -> i64 {
     // SAFETY: the call reads only the name it is given.
@@ -1188,6 +1243,7 @@ thread_local! {
 
 /// `Internal.resolve`: each address the system resolver gives for the host, as text and once, in the order it gives
 /// them. A host it can't find gives none, and `sharp_resolve_failed` says why.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_resolve(host: ManuallyDrop<Text>) -> List<Text> {
     RESOLVE_FAILURE.with_borrow_mut(|failure| *failure = None);

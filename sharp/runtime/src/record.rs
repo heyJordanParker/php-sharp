@@ -12,6 +12,7 @@ use crate::value::List;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
+use crate::words::Size;
 
 /// Writes the value of an example's line to standard output, as a record.
 ///
@@ -22,7 +23,8 @@ use crate::value::Text;
 ///
 /// `value` points at a value of the `shape` as compiled code holds it, and `shape` at `length` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_record(line: i64, value: *const u8, shape: *const u8, length: usize) {
+pub unsafe extern "C" fn sharp_record(line: i64, value: *const u8, shape: *const u8, length: Size) {
+    let length = length.get();
     // SAFETY: the caller's contract above.
     let shape = unsafe { std::slice::from_raw_parts(shape, length) };
     let mut payload = Vec::new();

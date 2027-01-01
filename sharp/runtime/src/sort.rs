@@ -195,6 +195,7 @@ fn bytes(one: &[u8], two: &[u8], ignore_case: bool) -> Ordering {
 }
 
 /// The C library's `strcoll`, which reads each text to its first NUL.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn locale(one: &[u8], two: &[u8]) -> Ordering {
     let ended = |text: &[u8]| {
         let mut ended: Vec<u8> = text.iter().copied().take_while(|&byte| byte != 0).collect();
@@ -206,6 +207,14 @@ pub(crate) fn locale(one: &[u8], two: &[u8]) -> Ordering {
     let order = unsafe { libc::strcoll(one.as_ptr().cast(), two.as_ptr().cast()) };
 
     order.cmp(&0)
+}
+
+/// As `strcoll` under `C.UTF-8`, the one locale there is in the browser.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn locale(one: &[u8], two: &[u8]) -> Ordering {
+    let ended = |text: &[u8]| text.iter().copied().take_while(|&byte| byte != 0).collect::<Vec<u8>>();
+
+    ended(one).cmp(&ended(two))
 }
 
 /// `strnatcmp_ex`: runs of digits compare by the numbers they are.

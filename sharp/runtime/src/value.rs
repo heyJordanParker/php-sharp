@@ -37,6 +37,7 @@ use crate::mixed::Mixed;
 use crate::mixed::counted_slot;
 use crate::parallel;
 use crate::shared::SHARED;
+use crate::words::Size;
 
 /// The count from which an object is never freed: compiled code starts each such object at `1 << 62`.
 const LASTING: i64 = 1 << 61;
@@ -654,8 +655,8 @@ pub struct Text(Reference);
 /// What a `string` object holds. Compiled code writes a literal as one that no holder ever frees.
 #[repr(C)]
 struct Bytes {
+    length: Size,
     start: NonNull<u8>,
-    length: usize,
     /// The text whose buffer this one views, and none for a text that owns its buffer.
     of: Option<Text>,
     /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it. Two of its bits
@@ -670,8 +671,8 @@ pub const STRING: Layout = Layout {
     offsets: &[
         offset_of!(Object<Bytes>, header.holders),
         offset_of!(Object<Bytes>, header.table),
-        offset_of!(Object<Bytes>, body.start),
         offset_of!(Object<Bytes>, body.length),
+        offset_of!(Object<Bytes>, body.start),
         offset_of!(Object<Bytes>, body.of),
         offset_of!(Object<Bytes>, body.hash),
     ],
@@ -681,7 +682,7 @@ pub const STRING: Layout = Layout {
 impl Drop for Bytes {
     fn drop(&mut self) {
         if self.of.is_none() {
-            let buffer = NonNull::slice_from_raw_parts(self.start, self.length);
+            let buffer = NonNull::slice_from_raw_parts(self.start, self.length.get());
             // SAFETY: `Text::new` leaked this box, and each view of it holds this object, so none is left.
             drop(unsafe { Box::from_raw(buffer.as_ptr()) });
         }
@@ -710,7 +711,7 @@ impl Bytes {
 
     unsafe extern "C" fn free_copied(object: NonNull<Header>) {
         // SAFETY: only `Text::copied` gives an object this table, and its last holder is gone.
-        let length = unsafe { object.cast::<Object<Self>>().as_ref() }.body.length;
+        let length = unsafe { object.cast::<Object<Self>>().as_ref() }.body.length.get();
         // SAFETY: `Text::copied` allocated it so, and nothing in it drops.
         unsafe { std::alloc::dealloc(object.as_ptr().cast(), Self::with_bytes(length)) };
     }
@@ -734,7 +735,7 @@ impl Text {
         // SAFETY: as above, and nothing else has the new allocation.
         unsafe { start.copy_from_nonoverlapping(NonNull::from(bytes).cast(), bytes.len()) };
         let header = Header { holders: AtomicI64::new(1), table: Cell::new(Bytes::COPIED) };
-        let body = Bytes { start, length: bytes.len(), of: None, hash: AtomicU64::new(0) };
+        let body = Bytes { start, length: Size::of(bytes.len()), of: None, hash: AtomicU64::new(0) };
         // SAFETY: as above.
         unsafe { object.write(Object { header, body }) };
 
@@ -744,7 +745,7 @@ impl Text {
     #[must_use]
     pub fn new(bytes: Vec<u8>) -> Self {
         let buffer = Box::leak(bytes.into_boxed_slice());
-        let length = buffer.len();
+        let length = Size::of(buffer.len());
 
         Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None, hash: AtomicU64::new(0) }))
     }
@@ -774,7 +775,7 @@ impl Text {
 
         let start = NonNull::from(part).cast();
 
-        Self(Reference::new(Bytes { start, length: part.len(), of: Some(of), hash: AtomicU64::new(0) }))
+        Self(Reference::new(Bytes { start, length: Size::of(part.len()), of: Some(of), hash: AtomicU64::new(0) }))
     }
 
     /// The hash of the bytes as a key, worked out once for each text.
@@ -809,7 +810,7 @@ impl Deref for Text {
     fn deref(&self) -> &[u8] {
         let bytes = self.bytes();
         // SAFETY: `start` points at `length` bytes of the buffer the object, or the one it views, keeps unchanged.
-        unsafe { std::slice::from_raw_parts(bytes.start.as_ptr(), bytes.length) }
+        unsafe { std::slice::from_raw_parts(bytes.start.as_ptr(), bytes.length.get()) }
     }
 }
 
@@ -819,7 +820,8 @@ impl Deref for Text {
 ///
 /// `parts` points at `count` texts, which stay unchanged during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_text_join(parts: *const Text, count: usize) -> Text {
+pub unsafe extern "C" fn sharp_text_join(parts: *const Text, count: Size) -> Text {
+    let count = count.get();
     // SAFETY: the caller's contract above.
     let parts = unsafe { std::slice::from_raw_parts(parts, count) };
     let mut joined = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
@@ -855,9 +857,9 @@ pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDr
 #[derive(Debug)]
 #[repr(C)]
 pub(crate) struct Elements<T> {
+    length: Size,
     start: NonNull<T>,
-    length: usize,
-    capacity: usize,
+    capacity: Size,
 }
 
 pub const LIST: Layout = Layout {
@@ -865,8 +867,8 @@ pub const LIST: Layout = Layout {
     offsets: &[
         offset_of!(Object<Elements<u64>>, header.holders),
         offset_of!(Object<Elements<u64>>, header.table),
-        offset_of!(Object<Elements<u64>>, body.start),
         offset_of!(Object<Elements<u64>>, body.length),
+        offset_of!(Object<Elements<u64>>, body.start),
     ],
     size: None,
 };
@@ -877,19 +879,19 @@ impl<T> Elements<T> {
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(elements.as_mut_ptr()) };
 
-        Self { start, length: elements.len(), capacity: elements.capacity() }
+        Self { start, length: Size::of(elements.len()), capacity: Size::of(elements.capacity()) }
     }
 
     /// The elements there is room for.
     pub(crate) fn capacity(&self) -> usize {
-        self.capacity
+        self.capacity.get()
     }
 
     /// Changes the elements as a `Vec`'s.
     pub(crate) fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R {
         // SAFETY: the parts are a `Vec`'s, which go back into `self` once it has changed. `change` unwinds only out of a
         // process that ends, as no runtime function returns from a panic.
-        let mut held = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) };
+        let mut held = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length.get(), self.capacity.get()) };
         let given = change(&mut held);
         std::mem::forget(std::mem::replace(self, Self::new(held)));
 
@@ -899,14 +901,15 @@ impl<T> Elements<T> {
     /// Adds `element` at the end.
     #[inline]
     pub(crate) fn push(&mut self, element: T) {
-        if self.length == self.capacity {
+        let length = self.length.get();
+        if length == self.capacity.get() {
             self.grow();
         }
         // SAFETY: there is room for one more past the `length` elements.
-        let end = unsafe { self.start.add(self.length) };
+        let end = unsafe { self.start.add(length) };
         // SAFETY: the place is in the room, and holds no element.
         unsafe { end.write(element) };
-        self.length += 1;
+        self.length = Size::of(length + 1);
     }
 
     /// Makes room for more elements, out of the way of the writes that have it.
@@ -918,7 +921,7 @@ impl<T> Elements<T> {
 
     /// Forgets every element, so a drop frees their room with no step an element. The caller knows none has one to drop.
     pub(crate) fn forget(&mut self) {
-        self.length = 0;
+        self.length = Size::of(0);
     }
 }
 
@@ -928,7 +931,7 @@ impl<T> Deref for Elements<T> {
     #[inline]
     fn deref(&self) -> &[T] {
         // SAFETY: `start` points at `length` elements.
-        unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.length) }
+        unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.length.get()) }
     }
 }
 
@@ -936,7 +939,7 @@ impl<T> DerefMut for Elements<T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut [T] {
         // SAFETY: as above, and `self` is held alone.
-        unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.length) }
+        unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.length.get()) }
     }
 }
 
@@ -961,14 +964,13 @@ where
     }
     // SAFETY: only a list of `T` has this visit in its table.
     let elements = unsafe { &object.cast::<Object<Elements<T>>>().as_ref().body };
-    let start = elements.start.as_ptr().cast::<*mut Header>();
-    let words = if any { 2 } else { 1 };
-    for index in 0..elements.length {
-        // SAFETY: a `Reference` is one pointer, a `Held` two words, and the list holds `length` of them.
-        let slot = unsafe { start.add(index * words) };
+    let start = elements.start.as_ptr();
+    for index in 0..elements.length.get() {
+        // SAFETY: the list holds `length` elements, each of which starts with a pointer.
+        let slot = unsafe { start.add(index) }.cast::<*mut Header>();
         // Past the tag of a `string`, the first word of a value of any type is a counted object.
         // SAFETY: as above.
-        let tag = unsafe { slot.add(1) }.cast::<u64>();
+        let tag = unsafe { slot.byte_add(size_of::<u64>()) }.cast::<u64>();
         // SAFETY: the tag is the second word of the value.
         if any && unsafe { tag.read() } <= COUNTED_TAG {
             continue;
@@ -981,7 +983,7 @@ where
 impl<T> Drop for Elements<T> {
     fn drop(&mut self) {
         // SAFETY: the parts are those `new` took from a `Vec`, or that a push left in one.
-        drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) });
+        drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length.get(), self.capacity.get()) });
     }
 }
 
@@ -1072,7 +1074,8 @@ impl<T: 'static> Deref for List<T> {
 ///
 /// `values` points at `count` values.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_list_words(values: *const i64, count: usize) -> List<i64> {
+pub unsafe extern "C" fn sharp_list_words(values: *const i64, count: Size) -> List<i64> {
+    let count = count.get();
     // SAFETY: the caller's contract above.
     List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
 }
@@ -1083,7 +1086,8 @@ pub unsafe extern "C" fn sharp_list_words(values: *const i64, count: usize) -> L
 ///
 /// `values` points at `count` values.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_list_bytes(values: *const bool, count: usize) -> List<bool> {
+pub unsafe extern "C" fn sharp_list_bytes(values: *const bool, count: Size) -> List<bool> {
+    let count = count.get();
     // SAFETY: the caller's contract above.
     List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
 }
@@ -1094,7 +1098,8 @@ pub unsafe extern "C" fn sharp_list_bytes(values: *const bool, count: usize) -> 
 ///
 /// `values` points at `count` references, which the caller gives up.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: usize) -> List<Reference> {
+pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: Size) -> List<Reference> {
+    let count = count.get();
     // SAFETY: the caller's contract above.
     let values = unsafe { std::slice::from_raw_parts(values.cast::<ManuallyDrop<Reference>>(), count) };
     // SAFETY: the caller gives each reference up, so the list alone drops it.
@@ -1141,7 +1146,8 @@ impl Drop for Held {
 ///
 /// `values` points at `count` values, which the caller gives up.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_list_mixed(values: *const Slot, count: usize) -> List<Held> {
+pub unsafe extern "C" fn sharp_list_mixed(values: *const Slot, count: Size) -> List<Held> {
+    let count = count.get();
     // SAFETY: the caller's contract above.
     let values = unsafe { std::slice::from_raw_parts(values, count) };
 
@@ -1177,7 +1183,8 @@ pub unsafe extern "C" fn sharp_list_add_mixed(list: &mut List<Held>, value: *con
 ///
 /// `value` points at a value the caller gives up.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_list_set_mixed(list: &mut List<Held>, index: usize, value: *const Slot) {
+pub unsafe extern "C" fn sharp_list_set_mixed(list: &mut List<Held>, index: Size, value: *const Slot) {
+    let index = index.get();
     // SAFETY: the caller's contract above.
     list.set(index, Held(unsafe { value.read() }));
 }
@@ -1190,7 +1197,8 @@ pub extern "C" fn sharp_list_extend_mixed(list: &mut List<Held>, more: ManuallyD
 
 /// Takes the value at an index the list the slot holds has out of it.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize) -> bool {
+pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: Size) -> bool {
+    let index = index.get();
     list.change(|values| values.remove(index));
 
     true
@@ -1198,7 +1206,8 @@ pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize
 
 /// Puts a null at an index the list the slot holds has, or just past its last.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_insert_null_mixed(list: &mut List<Held>, index: usize) -> bool {
+pub extern "C" fn sharp_list_insert_null_mixed(list: &mut List<Held>, index: Size) -> bool {
+    let index = index.get();
     list.change(|values| values.insert(index, Held([0, 0])));
 
     true
@@ -1256,18 +1265,21 @@ pub extern "C" fn sharp_list_add_reference(list: &mut List<Reference>, value: Re
 
 /// Replaces the `int`, or the bits of a `float`, at an index the list the slot holds has.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_set_word(list: &mut List<i64>, index: usize, value: i64) {
+pub extern "C" fn sharp_list_set_word(list: &mut List<i64>, index: Size, value: i64) {
+    let index = index.get();
     list.set(index, value);
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_set_byte(list: &mut List<bool>, index: usize, value: bool) {
+pub extern "C" fn sharp_list_set_byte(list: &mut List<bool>, index: Size, value: bool) {
+    let index = index.get();
     list.set(index, value);
 }
 
 /// Replaces an object at an index the list the slot holds has, which becomes the holder of the new one.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_list_set_reference(list: &mut List<Reference>, index: usize, value: Reference) {
+pub extern "C" fn sharp_list_set_reference(list: &mut List<Reference>, index: Size, value: Reference) {
+    let index = index.get();
     list.set(index, value);
 }
 
@@ -1498,7 +1510,7 @@ const LEAST: usize = 8;
 #[repr(C)]
 struct Entries {
     /// How many entries there are, which compiled code reads.
-    length: usize,
+    length: Size,
     listed: Elements<Entry>,
     /// The place in `listed` of the first entry of each chain, a power of two of them, and none until the first
     /// entry.
@@ -1528,7 +1540,7 @@ pub const KEYED: Layout = Layout {
 /// `hash_64` does it.
 #[inline]
 fn chain_of(hash: u64, chains: usize) -> usize {
-    hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr(chains.leading_zeros() + 1) as usize
+    hash.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_shr((chains as u64).leading_zeros() + 1) as usize
 }
 
 impl Entries {
@@ -1586,7 +1598,7 @@ impl Entries {
         let place = self.listed.len();
         self.listed.push(Entry::new(hash, key, value, self.heads[chain]));
         self.heads[chain] = place as u32;
-        self.length += 1;
+        self.length = Size::of(self.length.get() + 1);
 
         true
     }
@@ -1595,7 +1607,8 @@ impl Entries {
     /// `zend_hash_do_resize` does.
     #[cold]
     fn make_room(&mut self) {
-        if self.listed.len() > self.length + (self.length >> 5) {
+        let length = self.length.get();
+        if self.listed.len() > length + (length >> 5) {
             let passed = self.listed.iter().take(self.cursor);
             self.cursor = passed.filter(|entry| !entry.is_gone()).count();
             self.listed.change(|listed| listed.retain(|entry| !entry.is_gone()));
@@ -1643,7 +1656,7 @@ impl Entries {
     fn drop_at(&mut self, place: usize) {
         if !self.listed[place].is_gone() {
             let entry = std::mem::replace(&mut self.listed[place], Entry::gone());
-            self.length -= 1;
+            self.length = Size::of(self.length.get() - 1);
             if counts(self.counted, self.mixed, entry.value) {
                 release(entry.value);
             }
@@ -1759,10 +1772,46 @@ pub const HANDLES: Layout = Layout {
     size: Some(size_of::<Handles>()),
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     safe fn sharp_handles_here() -> *mut Handles;
     safe fn sharp_handles_grow_list(list: *mut Handles);
 }
+
+/// What `handles.c` has for the threads of a process, for the one thread of a page.
+#[cfg(target_arch = "wasm32")]
+mod page_handles {
+    use super::Handles;
+
+    #[unsafe(export_name = "sharp_handles")]
+    static mut HANDLES: Handles = Handles { count: 0, room: 0, back: std::ptr::null_mut() };
+
+    pub(super) fn sharp_handles_here() -> *mut Handles {
+        &raw mut HANDLES
+    }
+
+    pub(super) fn sharp_handles_grow_list(list: *mut Handles) {
+        // SAFETY: the one list is read and written by the page's one thread.
+        let list = unsafe { &mut *list };
+        let room = if list.room == 0 { 64 } else { list.room * 2 };
+        let mut back = Vec::with_capacity(room as usize);
+        if !list.back.is_null() {
+            // SAFETY: `back` has room for `room` numbers, and holds `count` of them, in memory a `Vec` took.
+            back.append(&mut unsafe { Vec::from_raw_parts(list.back, list.count as usize, list.room as usize) });
+        }
+        list.back = std::mem::ManuallyDrop::new(back).as_mut_ptr();
+        list.room = room;
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn sharp_handles_grow() {
+        sharp_handles_grow_list(sharp_handles_here());
+    }
+}
+#[cfg(target_arch = "wasm32")]
+use page_handles::sharp_handles_grow_list;
+#[cfg(target_arch = "wasm32")]
+use page_handles::sharp_handles_here;
 
 /// This thread's own list of object numbers.
 pub(crate) fn handles_here() -> *mut c_void {
@@ -2169,7 +2218,7 @@ impl Keyed {
     #[must_use]
     pub fn new(counted: bool) -> Self {
         Self(Reference::new(Entries {
-            length: 0,
+            length: Size::of(0),
             listed: Elements::new(Vec::new()),
             heads: Vec::new(),
             counted,
@@ -2191,7 +2240,7 @@ impl Keyed {
     /// How many entries there are.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.entries().length
+        self.entries().length.get()
     }
 
     #[must_use]
@@ -2345,7 +2394,7 @@ impl Keyed {
             table.listed.push(Entry::new(hash, key, value, table.heads[chain]));
             table.heads[chain] = place;
         }
-        table.length = table.listed.len();
+        table.length = Size::of(table.listed.len());
         if table.mixed && cyclic {
             self.0.colour_as(&ENTRIES);
         }
@@ -2471,10 +2520,11 @@ pub extern "C" fn sharp_set_key(set: ManuallyDrop<Keyed>) -> Text {
 pub unsafe extern "C" fn sharp_table_new(
     keys: *const i64,
     values: *const Slot,
-    count: usize,
+    count: Size,
     kind: u8,
     values_are: u8,
 ) -> Keyed {
+    let count = count.get();
     // 0 for values with no holder to count, 1 for counted ones, 2 for values of any type.
     let mut table = if values_are == 2 { Keyed::of_mixed() } else { Keyed::new(values_are == 1) };
     for index in 0..count {
@@ -2500,9 +2550,10 @@ pub unsafe extern "C" fn sharp_table_new(
 pub unsafe extern "C" fn sharp_table_new_any_keyed(
     keys: *const Slot,
     values: *const Slot,
-    count: usize,
+    count: Size,
     values_are: u8,
 ) -> Keyed {
+    let count = count.get();
     let mut table = if values_are == 2 { Keyed::of_mixed() } else { Keyed::new(values_are == 1) };
     for index in 0..count {
         // SAFETY: the caller's contract above.
@@ -2633,7 +2684,8 @@ pub extern "C" fn sharp_map_equals(one: ManuallyDrop<Keyed>, two: ManuallyDrop<K
 
 /// The `List` of the values, in the order their keys were added, each of `size` bytes: 1 for a `bool`, else 8.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) -> Reference {
+pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: Size) -> Reference {
+    let size = size.get();
     let values = table.iter().map(|(_, value)| *value);
     if table.entries().mixed {
         return List::new(values.map(Held::taking).collect::<Vec<_>>()).0;

@@ -17,6 +17,7 @@ use crate::value::Slot;
 use crate::value::Text;
 use crate::value::give_up;
 use crate::value::no_object_key;
+use crate::words::Size;
 
 /// The bytes of a `string` a problem quotes.
 const QUOTED: usize = 40;
@@ -33,10 +34,11 @@ const QUOTED: usize = 40;
 pub unsafe extern "C" fn sharp_parse(
     value: *const Slot,
     shape: *const u8,
-    length: usize,
+    length: Size,
     problems: &mut Option<Keyed>,
     out: *mut Slot,
 ) -> bool {
+    let length = length.get();
     // SAFETY: the caller's contract above.
     let shape = unsafe { std::slice::from_raw_parts(shape, length) };
     // SAFETY: the caller's contract above.
@@ -333,7 +335,7 @@ fn list_of(read: Vec<Option<Slot>>, element: &[u8]) -> Option<Slot> {
         [b'a'] => {
             let values: Vec<Slot> = slots.collect();
             // SAFETY: each slot is a value of any type the list alone holds.
-            pointer(unsafe { crate::value::sharp_list_mixed(values.as_ptr(), values.len()) })
+            pointer(unsafe { crate::value::sharp_list_mixed(values.as_ptr(), Size::of(values.len())) })
         }
         // SAFETY: each slot holds the pointer of a counted value the list alone holds.
         _ => pointer(List::new(slots.map(|[word, _]| unsafe { reference(word) }).collect::<Vec<Reference>>())),
@@ -526,7 +528,7 @@ pub unsafe extern "C" fn sharp_parse_sealed(value: *const Slot, name: ManuallyDr
 pub unsafe extern "C" fn sharp_parse_entries(value: *const Slot) -> List<Reference> {
     let slots: Vec<Slot> = entries(value).unwrap_or_default().into_iter().map(|(_, each)| each.into_slot()).collect();
     // SAFETY: each slot is a value of any type the list alone holds.
-    let list = unsafe { crate::value::sharp_list_mixed(slots.as_ptr(), slots.len()) };
+    let list = unsafe { crate::value::sharp_list_mixed(slots.as_ptr(), Size::of(slots.len())) };
     // SAFETY: a `List` is one pointer, whatever it holds.
     unsafe { std::mem::transmute(list) }
 }

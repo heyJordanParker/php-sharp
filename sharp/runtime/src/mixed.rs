@@ -71,22 +71,22 @@ const SHARED: u64 = COUNTED_TAG + 6;
 /// The pointer a counted value is, as the word a slot holds, which takes its holder.
 fn word<T>(value: T) -> u64 {
     const {
-        assert!(size_of::<T>() == size_of::<u64>(), "a slot holds one word");
+        assert!(size_of::<T>() == size_of::<usize>(), "a slot's word holds one pointer");
     }
     let value = ManuallyDrop::new(value);
 
     // SAFETY: each counted value is one pointer.
-    unsafe { std::mem::transmute_copy::<T, u64>(&value) }
+    unsafe { std::mem::transmute_copy::<T, usize>(&value) as u64 }
 }
 
 /// The pointer a counted value is, which no holder is taken for.
 fn address<T>(value: &T) -> u64 {
     const {
-        assert!(size_of::<T>() == size_of::<u64>(), "a slot holds one word");
+        assert!(size_of::<T>() == size_of::<usize>(), "a slot's word holds one pointer");
     }
 
     // SAFETY: each counted value is one pointer.
-    unsafe { std::mem::transmute_copy::<T, u64>(value) }
+    unsafe { std::mem::transmute_copy::<T, usize>(value) as u64 }
 }
 
 /// Another holder of the counted value a slot's word is.

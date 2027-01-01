@@ -1123,7 +1123,7 @@ pub fn range(start: &Mixed, end: &Mixed, step: Option<&Mixed>, warn: &mut Warn<'
     }
     let step = step.int.cast_signed();
     let step = if from > to { step.wrapping_neg() } else { step };
-    let elements = (0..=size).map(|at| Mixed::Int(from.wrapping_add(step.wrapping_mul(at.cast_signed()))));
+    let elements = (0..=size).map(|at| Mixed::Int(from.wrapping_add(step.wrapping_mul(at as i64))));
 
     Ok(Array::of_plain(elements.collect()))
 }

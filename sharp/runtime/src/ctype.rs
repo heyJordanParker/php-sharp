@@ -1,8 +1,5 @@
-//! ext/ctype, over C's byte classes under `C.UTF-8`, the `LC_CTYPE` PHP's engine sets as it starts. A C library can count bytes above
-//! 127 there: Apple's reads 0xC3 as a letter.
-
-use std::ffi::c_int;
-use std::sync::LazyLock;
+//! ext/ctype, over C's byte classes under `C.UTF-8`, the `LC_CTYPE` PHP's engine sets as it starts, where no byte above 127
+//! is of any.
 
 use crate::mixed::Mixed;
 
@@ -18,39 +15,36 @@ const PUNCT: u16 = 1 << 8;
 const PRINT: u16 = 1 << 9;
 const GRAPH: u16 = 1 << 10;
 
-type Test = unsafe extern "C" fn(c_int) -> c_int;
-
-static CLASSES: LazyLock<[u16; 256]> = LazyLock::new(|| {
-    const TESTS: [(Test, u16); 11] = [
-        (libc::isalpha, ALPHA),
-        (libc::isalnum, ALNUM),
-        (libc::iscntrl, CNTRL),
-        (libc::isspace, SPACE),
-        (libc::islower, LOWER),
-        (libc::isupper, UPPER),
-        (libc::isdigit, DIGIT),
-        (libc::isxdigit, XDIGIT),
-        (libc::ispunct, PUNCT),
-        (libc::isprint, PRINT),
-        (libc::isgraph, GRAPH),
-    ];
-    // SAFETY: both names end in NUL. The locale lives as long as the process.
-    let locale = unsafe { libc::newlocale(libc::LC_CTYPE_MASK, c"C.UTF-8".as_ptr(), std::ptr::null_mut()) };
-    // SAFETY: `uselocale` changes this thread's locale alone, and takes a null one as no change.
-    let before = unsafe { libc::uselocale(locale) };
-    let classes = std::array::from_fn(|byte| {
-        TESTS.iter().fold(0, |classes, &(test, class)| {
-            // SAFETY: each takes any value of a byte.
-            let is = unsafe { test(byte as c_int) };
-
-            if is == 0 { classes } else { classes | class }
-        })
-    });
-    // SAFETY: `before` is the locale the thread had.
-    unsafe { libc::uselocale(before) };
+/// The classes of each byte. C's `isspace` takes the vertical tab, which Rust's test leaves out.
+static CLASSES: [u16; 256] = {
+    let mut classes = [0; 256];
+    let mut byte = 0u8;
+    while byte < 128 {
+        let tests = [
+            (byte.is_ascii_alphabetic(), ALPHA),
+            (byte.is_ascii_alphanumeric(), ALNUM),
+            (byte.is_ascii_control(), CNTRL),
+            (byte.is_ascii_whitespace() || byte == 0x0B, SPACE),
+            (byte.is_ascii_lowercase(), LOWER),
+            (byte.is_ascii_uppercase(), UPPER),
+            (byte.is_ascii_digit(), DIGIT),
+            (byte.is_ascii_hexdigit(), XDIGIT),
+            (byte.is_ascii_punctuation(), PUNCT),
+            (byte.is_ascii_graphic() || byte == b' ', PRINT),
+            (byte.is_ascii_graphic(), GRAPH),
+        ];
+        let mut test = 0;
+        while test < tests.len() {
+            if tests[test].0 {
+                classes[byte as usize] |= tests[test].1;
+            }
+            test += 1;
+        }
+        byte += 1;
+    }
 
     classes
-});
+};
 
 fn is(byte: u8, class: u16) -> bool {
     CLASSES[usize::from(byte)] & class != 0

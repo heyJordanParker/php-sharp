@@ -58,72 +58,8 @@ use crate::value::Reference;
 use crate::value::Table;
 use crate::value::Text;
 use crate::value::no_object_key;
-
-/// A value of any type as a slot holds it, with its holder.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Words {
-    word: u64,
-    tag: u64,
-}
-
-impl Words {
-    #[must_use]
-    pub fn new(value: Mixed) -> Self {
-        let [word, tag] = value.into_slot();
-
-        Self { word, tag }
-    }
-
-    /// What the place of a property of any type holds until its first write: null, with a word no written null has.
-    pub(crate) fn unwritten() -> Self {
-        Self { word: 1, tag: Self::new(Mixed::Null).tag }
-    }
-
-    /// The words a place of a property holds, as they lie there.
-    pub(crate) fn from_slot([word, tag]: [u64; 2]) -> Self {
-        Self { word, tag }
-    }
-
-    pub(crate) fn into_slot(self) -> [u64; 2] {
-        [self.word, self.tag]
-    }
-
-    /// Whether these are not [`Words::unwritten`].
-    pub(crate) fn is_written(&self) -> bool {
-        self.word != 1 || self.tag != Self::unwritten().tag
-    }
-
-    /// The words of the object `header` starts.
-    pub(crate) fn object(header: *const c_void) -> Self {
-        Self { word: header as u64, tag: crate::mixed::OBJECT }
-    }
-
-    /// The value, held once more, whose holder stays theirs.
-    #[must_use]
-    pub fn value(&self) -> Mixed {
-        (*self.lent()).clone()
-    }
-
-    /// The value these words hold, whose holder stays theirs.
-    pub(crate) fn lent(&self) -> std::mem::ManuallyDrop<Mixed> {
-        crate::mixed::borrowed(&[self.word, self.tag])
-    }
-
-    /// The value, with the holder these words had.
-    ///
-    /// # Safety
-    ///
-    /// `Words::new` made these words, or compiled code that holds a value of any type the same way, and nothing took
-    /// their holder before.
-    #[must_use]
-    pub unsafe fn take(self) -> Mixed {
-        let slot = [self.word, self.tag];
-        let value = crate::mixed::borrowed(&slot);
-
-        std::mem::ManuallyDrop::into_inner(value)
-    }
-}
+pub use crate::words::Visibility;
+pub use crate::words::Words;
 
 /// Runs a declared function. It takes one holder of each argument, and gives one holder of its result. The first
 /// argument of an instance method is its object.
@@ -141,15 +77,6 @@ struct Callable {
 unsafe impl Send for Callable {}
 // SAFETY: as above.
 unsafe impl Sync for Callable {}
-
-/// Who may read a property.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Visibility {
-    Public,
-    Protected,
-    Private,
-}
 
 /// A property of a class the interpreter runs.
 pub struct Slot {

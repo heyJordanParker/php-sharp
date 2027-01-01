@@ -5,6 +5,7 @@ use std::mem::offset_of;
 use crate::layout::Layout;
 use crate::mixed::Mixed;
 use crate::value;
+use crate::words::Size;
 
 /// An exception object, as compiled code lays it out.
 #[repr(C)]
@@ -24,7 +25,7 @@ pub struct Exception {
 #[repr(C)]
 struct Text {
     bytes: *const u8,
-    length: usize,
+    length: Size,
 }
 
 pub const EXCEPTION: Layout = Layout {
@@ -55,7 +56,7 @@ impl Text {
     /// `bytes` points at `length` bytes that stay unchanged while the result is read.
     unsafe fn read(&self) -> std::borrow::Cow<'_, str> {
         // SAFETY: the caller's contract above.
-        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(self.bytes, self.length) })
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(self.bytes, self.length.get()) })
     }
 }
 
@@ -212,9 +213,9 @@ pub fn raise_ending() {
             table: std::ptr::null(),
             word: 0,
             kind: ENDING,
-            name: Text { bytes: b"Exit".as_ptr(), length: 4 },
+            name: Text { bytes: b"Exit".as_ptr(), length: Size::of(4) },
             message: value::Text::new(Vec::new()),
-            file: Text { bytes: b"".as_ptr(), length: 0 },
+            file: Text { bytes: b"".as_ptr(), length: Size::of(0) },
             line: 0,
             previous: std::ptr::null(),
         }));
@@ -251,6 +252,7 @@ pub(crate) fn end_on_a_throw() {
 /// # Safety
 ///
 /// `exception` points at an exception object whose name and file point at their bytes, and whose message is a `string`.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     crate::handlers::uncaught(|| {
@@ -283,6 +285,19 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     let report = unsafe { report(exception) };
     crate::handlers::sharp_shutdown();
     crate::console::end(&format!("error: {report}"));
+}
+
+/// Reports `exception` as the one that left the page's code, and ends the program.
+///
+/// # Safety
+///
+/// As natively.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
+    // SAFETY: the caller's contract above.
+    let report = unsafe { report(&*exception) };
+    crate::console::end(&report);
 }
 
 /// The class, message and place of `exception`, as the report of one no code catches gives them.
@@ -318,11 +333,12 @@ unsafe fn report(exception: &Exception) -> String {
 ///
 /// `exception` is an exception object, and `file` points at `length` bytes the program always holds.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_thrown_at(exception: *mut Exception, file: *const u8, length: usize, line: i64) {
+pub unsafe extern "C" fn sharp_thrown_at(exception: *mut Exception, file: *const u8, length: Size, line: i64) {
+    let length = length.get();
     // SAFETY: the caller's contract above.
     let exception = unsafe { &mut *exception };
     if exception.line == 0 {
-        exception.file = Text { bytes: file, length };
+        exception.file = Text { bytes: file, length: Size::of(length) };
         exception.line = line;
     }
 }

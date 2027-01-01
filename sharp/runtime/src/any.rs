@@ -12,6 +12,7 @@ use crate::value::Keyed;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
+use crate::words::Size;
 
 /// Writes the value of any type the value of the shape is, which takes no holder of it.
 ///
@@ -23,7 +24,8 @@ use crate::value::Text;
 /// `value` points at a value of the `shape` as compiled code holds it, `shape` at `length` bytes, and `out` at a slot
 /// that holds nothing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_box(value: *const u8, shape: *const u8, length: usize, out: *mut Slot) {
+pub unsafe extern "C" fn sharp_box(value: *const u8, shape: *const u8, length: Size, out: *mut Slot) {
+    let length = length.get();
     // SAFETY: the caller's contract above.
     let shape = unsafe { std::slice::from_raw_parts(shape, length) };
     // SAFETY: the caller's contract above.
