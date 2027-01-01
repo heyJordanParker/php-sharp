@@ -2,14 +2,10 @@
 
 ## Request
 > 2027-01-01: "I had like 20 php-http processes fucking up my mac's connectivity & performance & blocking my internet; what the fuck was that & why? they all used like 70% CPU each"
-- `php-http`: legacy 77 MB embedded-PHP host (`libexec/sharp/php-http`). Superseded by standalone native binaries; this design deletes `replace.rs` double-forking and fixes the `accept()` CPU spin.
-
 > 2027-01-01: "why the fuck do we have ANY http process that: 1. is called php-anything (our language is called php# & our stuff should be called sharp) 2. is THAT heavy?"
-- `php-anything`: supersedes `docs/decisions/101-php-http.md` with standalone native app binaries and single-process `sharp-server`.
-
 > 2027-01-01: "I want everything in php#, everything ABSURDLY fast, and everything clean & tracking from first precedent ... Also show me the before & after of the API"
-- `everything in php#`: `ChildProcess.sharp` removes `global.strpos`/`substr`/`rtrim`.
-- `first precedent`: Go standalone binaries + `net/http`; Rust `tokio::process` (`kill_on_drop`) + .NET `IDisposable`.
+- `php-http` / `php-anything`: supersedes `docs/decisions/101-php-http.md` with standalone native app binaries and single-process `sharp-server` (deleting `replace.rs` double-forking and fixing the `accept()` spin).
+- `everything in php#` / `first precedent`: pure PHP# `ChildProcess.sharp` (`Disposable`), Go `net/http` single-process server, Rust `tokio::process` (`kill_on_drop`), and OS tree-wide death-pipe (`SHARP_OWNER_FD`).
 
 ## Related requests
 > 2027-01-01: Retire `php-http` in `docs/designs/repo-organization/design.md`.
@@ -33,7 +29,7 @@ Everything in PHP#, absurdly fast, clean, and tracking from first precedent.
 Four choices combined: keeping `php-http` instead of standalone native binaries; embedding self-replace double-forking (`replace.rs`) in `sharp-server`; ignoring non-`WouldBlock` `accept()` errors; and treating child processes as unmanaged handles instead of `Disposable`, process-group-scoped, OS parent-bound resources.
 
 ## Solution
-Delete `replace.rs` so `sharp-server` runs single-process with `SIGTERM` drain, backing off on `EMFILE`/`ENFILE` and exiting on `EBADF`/`EINVAL`. Share one OS parent-bound process-group spawn primitive across `sharp/runtime` and `sharp/mago/crates/extension-api` (Linux `PR_SET_PDEATHSIG(SIGTERM)` + `getppid()`, macOS `kqueue(EVFILT_PROC, NOTE_EXIT)` / death pipe; opt-out via `detached: true`). Make `ChildProcess` implement `Disposable` (killing `-pid` and reaping on exit/throw), replace 1 ms polling with kernel waits, and rewrite `ChildProcess.sharp` in pure PHP#.
+Delete `replace.rs` so `sharp-server` runs single-process with `SIGTERM` drain, backing off on `EMFILE`/`ENFILE` and exiting on `EBADF`/`EINVAL`. Share one OS parent-bound process-group spawn primitive across `sharp/runtime` and `sharp/mago` (replacing `ForegroundProcess`): every non-detached spawn inherits a kernel death-pipe fd (`SHARP_OWNER_FD`, kept open across `setpgid(0, 0)` so nested groups like `sharp test` `PG1` -> `SystemProcess.start` `PG2` cannot escape) plus Linux `PR_SET_PDEATHSIG(SIGTERM)` + `getppid()`. On owner exit/`SIGKILL`, every descendant group receives `EOF` at 0% CPU and kills `-pgid` (`detached: true` opts out outside `sharp test`; never inside `sharp test`). Make `ChildProcess : Disposable` (killing `-pid` and reaping via `waitpid`), add `Drop` to `sharp/runtime/src/child.rs` `Process`, use kernel waits, and write `ChildProcess.sharp` in pure PHP#.
 
 ## Ways
 | Requirement / Capability | CURRENT | A: Rename + `--replaceable` | B: Single-process + OS parent-bound + Disposable |
@@ -178,4 +174,5 @@ Other projects: none.
 - `ChildProcess : Disposable`, `Process.start(..., bool detached = false)`, pure PHP# `ChildProcess.sharp`, and `sharp test` pass.
 
 ## Revisions
+- rev 2: Added tree-wide `SHARP_OWNER_FD` death-pipe (survives `setpgid`), non-escapable `sharp test`, replaced `ForegroundProcess`, and added `Process` `Drop` reaping.
 - rev 1: Initial design following approved shift-left proposal.
