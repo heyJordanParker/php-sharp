@@ -412,6 +412,8 @@ fn trace_prints_what_a_call_runs_through_the_bound_class_and_the_listeners_and_n
          10\t        await emit new OrderPaid(3);\n\
          11\t    }\n\
          12\t}\n\
+         === app/Shop/OrderPaid.sharp ===\n\
+         3\tinternal event OrderPaid(int orderId);\n\
          === app/Shop/Payments.sharp ===\n\
          3\tpublic interface Payments\n\
          4\t{\n\
@@ -425,8 +427,6 @@ fn trace_prints_what_a_call_runs_through_the_bound_class_and_the_listeners_and_n
          11\t    private void send(int cents) {}\n\
          \x20 not run: refund\n\
          12\t}\n\
-         === app/Shop/OrderPaid.sharp ===\n\
-         3\tinternal event OrderPaid(int orderId);\n\
          === app/Shop/Receipts.sharp ===\n\
          3\tinternal class Receipts\n\
          4\t{\n\
@@ -447,7 +447,8 @@ fn trace_names_what_runs_past_the_limit() {
     assert!(!shown.contains("=== app/Shop/StripePayments.sharp"), "{shown}");
     assert!(
         shown
-            .contains("Called too, and past the limit, so `sharp trace` prints them by name: Payments.charge (app/Shop/Payments.sharp:5)"),
+            .contains("Called too, and past the limit, so `sharp trace` prints them by name: OrderPaid (app/Shop/OrderPaid.sharp:3), \
+             Payments.charge (app/Shop/Payments.sharp:5)"),
         "{shown}"
     );
     assert!(!shown.contains("Complete:"), "{shown}");

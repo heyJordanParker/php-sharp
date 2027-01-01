@@ -603,7 +603,12 @@ impl<'s> Trace<'s> {
 
             return;
         }
-        self.reach(part);
+        // A class with no method is the shape of the data its maker writes, so it reads with its maker.
+        if self.methods(class).is_empty() {
+            self.reach_at(part, self.distance);
+        } else {
+            self.reach(part);
+        }
         let event = dotted(class.original_name.as_bytes());
         let heard: Vec<(Word, Word)> = self
             .heard_by
