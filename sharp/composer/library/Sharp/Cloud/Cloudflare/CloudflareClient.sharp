@@ -1,0 +1,197 @@
+namespace Sharp.Cloud.Cloudflare;
+
+import Sharp.Encoding.Json;
+import Sharp.Encoding.JsonValue;
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.Url;
+import Sharp.Security.Secret;
+
+/// Cloudflare's DNS records, Custom Hostnames, cache purge and Turnstile, each call one request of its v4 API.
+public class CloudflareClient
+{
+    private const string TURNSTILE = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+
+    private CloudflareApi api;
+
+    public CloudflareClient(
+        private Http http,
+        Secret<string> apiToken,
+        private Secret<string>? turnstileSecret = null,
+    ) {
+        this.api = new CloudflareApi(http, apiToken);
+    }
+
+    public async Result<List<DnsRecord>, CloudflareError> listRecords(
+        string zoneId,
+        string? name = null,
+        string? type = null,
+    ) {
+        Map<string, Any?> filters = ["per_page": 5_000_000];
+        if (name != null) {
+            filters["name"] = name;
+        }
+        if (type != null) {
+            filters["type"] = type;
+        }
+        const found =
+            try await this.api.call(HttpMethod.Get, `${CloudflareClient.records(zoneId)}?${Url.buildQuery(filters)}`);
+        if (found.value is not List<Any?> items) {
+            return Result.Err(CloudflareError.Unreadable("the list of DNS records is no list"));
+        }
+
+        return Result.Ok(items.map(item => CloudflareClient.record(item)));
+    }
+
+    public async Result<DnsRecord, CloudflareError> createRecord(
+        string zoneId,
+        string type,
+        string name,
+        string content,
+        int ttl = 1,
+        bool proxied = false,
+    ) {
+        const created = try await this.api.call(HttpMethod.Post, CloudflareClient.records(zoneId), [
+                "type": type,
+                "name": name,
+                "content": content,
+                "ttl": ttl,
+                "proxied": proxied,
+            ]);
+
+        return Result.Ok(CloudflareClient.record(created.value));
+    }
+
+    public async Result<DnsRecord, CloudflareError> updateRecord(
+        string zoneId,
+        string recordId,
+        string type,
+        string name,
+        string content,
+        int ttl = 1,
+        bool proxied = false,
+    ) {
+        const updated =
+            try await this.api.call(HttpMethod.Put, `${CloudflareClient.records(zoneId)}/${Url.encode(recordId)}`, [
+                "type": type,
+                "name": name,
+                "content": content,
+                "ttl": ttl,
+                "proxied": proxied,
+            ]);
+
+        return Result.Ok(CloudflareClient.record(updated.value));
+    }
+
+    public async Result<string, CloudflareError> deleteRecord(string zoneId, string recordId) =>
+        await this.identified(HttpMethod.Delete, `${CloudflareClient.records(zoneId)}/${Url.encode(recordId)}`);
+
+    /// `method` is how Cloudflare proves the hostname is the caller's: `http`, `txt` or `email`.
+    public async Result<CustomHostname, CloudflareError> createCustomHostname(
+        string zoneId,
+        string hostname,
+        string method = "http",
+    ) {
+        const created = try await this.api.call(HttpMethod.Post, CloudflareClient.hostnames(zoneId), [
+                "hostname": hostname,
+                "ssl": ["method": method, "type": "dv"],
+            ]);
+
+        return Result.Ok(CloudflareClient.customHostname(created.value));
+    }
+
+    public async Result<CustomHostname, CloudflareError> getCustomHostname(string zoneId, string hostnameId)
+    {
+        const found =
+            try await this.api.call(HttpMethod.Get, `${CloudflareClient.hostnames(zoneId)}/${Url.encode(hostnameId)}`);
+
+        return Result.Ok(CloudflareClient.customHostname(found.value));
+    }
+
+    public async Result<string, CloudflareError> deleteCustomHostname(string zoneId, string hostnameId) =>
+        await this.identified(HttpMethod.Delete, `${CloudflareClient.hostnames(zoneId)}/${Url.encode(hostnameId)}`);
+
+    public async Result<string, CloudflareError> purgeUrls(string zoneId, List<string> urls) =>
+        await this.purge(zoneId, ["files": urls]);
+
+    public async Result<string, CloudflareError> purgeTags(string zoneId, List<string> tags) =>
+        await this.purge(zoneId, ["tags": tags]);
+
+    public async Result<string, CloudflareError> purgeEverything(string zoneId) =>
+        await this.purge(zoneId, ["purge_everything": true]);
+
+    /// Asks Turnstile whether `token` is one its widget gave. A token it refuses is an `Ok` whose `success` is false.
+    public async Result<TurnstileResult, CloudflareError> verifyTurnstile(string token, string? remoteIp = null)
+    {
+        if (this.turnstileSecret is not Secret<string> secret) {
+            return Result.Err(CloudflareError.NoTurnstileSecret);
+        }
+        Map<string, string> fields = ["secret": secret.value, "response": token];
+        if (remoteIp != null) {
+            fields["remoteip"] = remoteIp;
+        }
+        const response =
+            await this.http.send(
+                new HttpRequest(
+                    HttpMethod.Post,
+                    CloudflareClient.TURNSTILE,
+                    ["content-type": "application/json"],
+                    Json.encode(fields).toBytes(),
+                ),
+            );
+        if (!response.successful || CloudflareApi.envelope(response) is not Map<string, Any?> body) {
+            return Result.Err(CloudflareApi.refusal(response));
+        }
+
+        return Result.Ok(
+            new TurnstileResult(
+                body.get("success") == true,
+                body.get("hostname") as string ?? "",
+                body.get("action") as string ?? "",
+                (body.get("error-codes") as List<Any?> ?? []).map(code => code as string ?? ""),
+            ),
+        );
+    }
+
+    private async Result<string, CloudflareError> purge(string zoneId, Map<string, Any?> what)
+    {
+        const purged = try await this.api.call(HttpMethod.Post, `/zones/${Url.encode(zoneId)}/purge_cache`, what);
+
+        return Result.Ok(CloudflareClient.text(purged.value, "id"));
+    }
+
+    private async Result<string, CloudflareError> identified(HttpMethod method, string path)
+    {
+        const answered = try await this.api.call(method, path);
+
+        return Result.Ok(CloudflareClient.text(answered.value, "id"));
+    }
+
+    private static string records(string zoneId) => `/zones/${Url.encode(zoneId)}/dns_records`;
+
+    private static string hostnames(string zoneId) => `/zones/${Url.encode(zoneId)}/custom_hostnames`;
+
+    private static DnsRecord record(Any? value) =>
+        new DnsRecord(
+            CloudflareClient.text(value, "id"),
+            CloudflareClient.text(value, "type"),
+            CloudflareClient.text(value, "name"),
+            CloudflareClient.text(value, "content"),
+            CloudflareClient.field(value, "ttl") as int ?? 1,
+            CloudflareClient.field(value, "proxied") == true,
+        );
+
+    private static CustomHostname customHostname(Any? value) =>
+        new CustomHostname(
+            CloudflareClient.text(value, "id"),
+            CloudflareClient.text(value, "hostname"),
+            CloudflareClient.text(value, "status"),
+            CloudflareClient.text(CloudflareClient.field(value, "ssl"), "status"),
+        );
+
+    private static string text(Any? value, string key) => CloudflareClient.field(value, key) as string ?? "";
+
+    private static Any? field(Any? value, string key) => value is Map<string, Any?> fields ? fields.get(key) : null;
+}

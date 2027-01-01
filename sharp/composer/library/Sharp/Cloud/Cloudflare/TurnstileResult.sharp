@@ -1,0 +1,11 @@
+namespace Sharp.Cloud.Cloudflare;
+
+public struct TurnstileResult
+{
+    public TurnstileResult(
+        public bool success { get; },
+        public string hostname { get; },
+        public string action { get; },
+        public List<string> errorCodes { get; },
+    ) {}
+}

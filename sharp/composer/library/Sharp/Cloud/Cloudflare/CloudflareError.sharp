@@ -1,0 +1,14 @@
+namespace Sharp.Cloud.Cloudflare;
+
+public enum CloudflareError : Error
+{
+    case Api(int status, string detail);
+    case Unreadable(string detail);
+    case NoTurnstileSecret;
+
+    public string message => match (this) {
+        CloudflareError.Api(int status, string detail) => `Cloudflare refused the request with ${status}: ${detail}`,
+        CloudflareError.Unreadable(string detail) => `Cloudflare's answer is not the one its API documents: ${detail}`,
+        CloudflareError.NoTurnstileSecret => "the client was built with no Turnstile secret, which `verifyTurnstile` needs",
+    };
+}

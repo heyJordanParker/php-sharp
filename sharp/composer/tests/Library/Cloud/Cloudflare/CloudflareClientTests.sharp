@@ -1,0 +1,253 @@
+namespace Sharp.Tests.Cloud.Cloudflare;
+
+import Sharp.Cloud.Cloudflare.CloudflareClient;
+import Sharp.Cloud.Cloudflare.CloudflareError;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpResponse;
+import Sharp.Security.Secret;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeHttp;
+import Sharp.Testing.Test;
+
+public final class CloudflareClientTests
+{
+    private const string API = "https://api.cloudflare.com/client/v4";
+
+    [Test]
+    public async void listRecordsFiltersAndReadsEachRecord()
+    {
+        const http =
+            CloudflareClientTests.answering([
+                ["id": "r1", "type": "A", "name": "a.example.com", "content": "192.0.2.1", "ttl": 300, "proxied": true],
+                ["id": "r2", "type": "A", "name": "b.example.com", "content": "192.0.2.2", "ttl": 1, "proxied": false],
+            ]);
+
+        const records = (await CloudflareClientTests.client(http).listRecords("z1", type: "A")).unwrap();
+
+        Expect.that(http.sent.count() == 1);
+        Expect.that(http.sent[0].method == HttpMethod.Get);
+        Expect.that(http.sent[0].url == CloudflareClientTests.API + "/zones/z1/dns_records?per_page=5000000&type=A");
+        Expect.that(http.sent[0].headers["authorization"] == "Bearer api-token");
+        Expect.that(records.count() == 2);
+        Expect.that(records[0].id == "r1" && records[0].content == "192.0.2.1" && records[0].ttl == 300);
+        Expect.that(records[0].proxied && !records[1].proxied);
+    }
+
+    [Test]
+    public async void createRecordPostsItsFieldsAndReadsTheRecord()
+    {
+        const http =
+            CloudflareClientTests.answering([
+                "id": "r1",
+                "type": "CNAME",
+                "name": "shop.example.com",
+                "content": "edge.example.net",
+                "ttl": 1,
+                "proxied": true,
+            ]);
+
+        const record =
+            (await CloudflareClientTests.client(http).createRecord(
+                "z1",
+                "CNAME",
+                "shop.example.com",
+                "edge.example.net",
+                proxied: true,
+            )).unwrap();
+
+        Expect.that(http.sent[0].method == HttpMethod.Post);
+        Expect.that(http.sent[0].url == CloudflareClientTests.API + "/zones/z1/dns_records");
+        Expect.that(http.sent[0].headers["content-type"] == "application/json");
+        Expect.that(
+            http.sent[0].body?.toText()
+            == "{\"type\":\"CNAME\",\"name\":\"shop.example.com\",\"content\":\"edge.example.net\",\"ttl\":1,\"proxied\":true}",
+        );
+        Expect.that(record.id == "r1" && record.proxied);
+    }
+
+    [Test]
+    public async void updateRecordPutsTheWholeRecordAndDeleteRecordGivesItsId()
+    {
+        const http =
+            new FakeHttp([
+                CloudflareClientTests.ok([
+                    "id": "r1",
+                    "type": "A",
+                    "name": "a.example.com",
+                    "content": "192.0.2.9",
+                    "ttl": 60,
+                ]),
+                CloudflareClientTests.ok(["id": "r1"]),
+            ]);
+        const client = CloudflareClientTests.client(http);
+
+        const updated = (await client.updateRecord("z1", "r1", "A", "a.example.com", "192.0.2.9", ttl: 60)).unwrap();
+        const deleted = (await client.deleteRecord("z1", "r1")).unwrap();
+
+        Expect.that(http.sent[0].method == HttpMethod.Put);
+        Expect.that(http.sent[0].url == CloudflareClientTests.API + "/zones/z1/dns_records/r1");
+        Expect.that(updated.content == "192.0.2.9" && updated.ttl == 60);
+        Expect.that(http.sent[1].method == HttpMethod.Delete);
+        Expect.that(http.sent[1].url == CloudflareClientTests.API + "/zones/z1/dns_records/r1");
+        Expect.that(http.sent[1].body == null);
+        Expect.that(deleted == "r1");
+    }
+
+    [Test]
+    public async void customHostnamesAreCreatedReadAndDeleted()
+    {
+        const pending =
+            [
+                "id": "h1",
+                "hostname": "shop.acme.com",
+                "status": "pending",
+                "ssl": ["status": "pending_validation", "method": "http"],
+            ];
+        const http =
+            new FakeHttp([
+                CloudflareClientTests.ok(pending),
+                CloudflareClientTests.ok(pending),
+                CloudflareClientTests.ok(["id": "h1"]),
+            ]);
+        const client = CloudflareClientTests.client(http);
+
+        const created = (await client.createCustomHostname("z1", "shop.acme.com")).unwrap();
+        const read = (await client.getCustomHostname("z1", "h1")).unwrap();
+        const deleted = (await client.deleteCustomHostname("z1", "h1")).unwrap();
+
+        Expect.that(http.sent[0].method == HttpMethod.Post);
+        Expect.that(http.sent[0].url == CloudflareClientTests.API + "/zones/z1/custom_hostnames");
+        Expect.that(
+            http.sent[0].body?.toText()
+            == "{\"hostname\":\"shop.acme.com\",\"ssl\":{\"method\":\"http\",\"type\":\"dv\"}}",
+        );
+        Expect.that(created.id == "h1" && created.hostname == "shop.acme.com");
+        Expect.that(created.status == "pending" && created.sslStatus == "pending_validation");
+        Expect.that(http.sent[1].method == HttpMethod.Get);
+        Expect.that(http.sent[1].url == CloudflareClientTests.API + "/zones/z1/custom_hostnames/h1");
+        Expect.that(read.sslStatus == "pending_validation");
+        Expect.that(http.sent[2].method == HttpMethod.Delete);
+        Expect.that(deleted == "h1");
+    }
+
+    [Test]
+    public async void purgeSendsUrlsTagsOrEverything()
+    {
+        const http =
+            new FakeHttp([
+                CloudflareClientTests.ok(["id": "p1"]),
+                CloudflareClientTests.ok(["id": "p2"]),
+                CloudflareClientTests.ok(["id": "p3"]),
+            ]);
+        const client = CloudflareClientTests.client(http);
+
+        const urls = (await client.purgeUrls("z1", ["https://acme.com/a", "https://acme.com/b"])).unwrap();
+        const tags = (await client.purgeTags("z1", ["shop"])).unwrap();
+        const everything = (await client.purgeEverything("z1")).unwrap();
+
+        Expect.that(http.sent[0].url == CloudflareClientTests.API + "/zones/z1/purge_cache");
+        Expect.that(http.sent[0].body?.toText() == "{\"files\":[\"https://acme.com/a\",\"https://acme.com/b\"]}");
+        Expect.that(http.sent[1].body?.toText() == "{\"tags\":[\"shop\"]}");
+        Expect.that(http.sent[2].body?.toText() == "{\"purge_everything\":true}");
+        Expect.that(urls == "p1" && tags == "p2" && everything == "p3");
+    }
+
+    [Test]
+    public async void verifyTurnstileSendsTheSecretAndTheTokenToTurnstile()
+    {
+        const http =
+            new FakeHttp([
+                CloudflareClientTests.json([
+                    "success": true,
+                    "challenge_ts": "2027-01-01T10:00:00Z",
+                    "hostname": "acme.com",
+                    "error-codes": [],
+                    "action": "login",
+                ]),
+            ]);
+
+        const verdict =
+            (await CloudflareClientTests.client(http).verifyTurnstile("visitor-token", "203.0.113.7")).unwrap();
+
+        Expect.that(http.sent[0].method == HttpMethod.Post);
+        Expect.that(http.sent[0].url == "https://challenges.cloudflare.com/turnstile/v0/siteverify");
+        Expect.that(http.sent[0].headers["authorization"] == null);
+        Expect.that(
+            http.sent[0].body?.toText()
+            == "{\"secret\":\"turnstile-secret\",\"response\":\"visitor-token\",\"remoteip\":\"203.0.113.7\"}",
+        );
+        Expect.that(verdict.success && verdict.hostname == "acme.com" && verdict.action == "login");
+        Expect.that(verdict.errorCodes.isEmpty());
+    }
+
+    [Test]
+    public async void aTokenTurnstileRefusesIsAnOkVerdictThatFailed()
+    {
+        const http =
+            new FakeHttp([
+                CloudflareClientTests.json(["success": false, "error-codes": ["invalid-input-response"]]),
+            ]);
+
+        const verdict = (await CloudflareClientTests.client(http).verifyTurnstile("forged")).unwrap();
+
+        Expect.that(http.sent[0].body?.toText() == "{\"secret\":\"turnstile-secret\",\"response\":\"forged\"}");
+        Expect.that(!verdict.success);
+        Expect.that(verdict.errorCodes == ["invalid-input-response"]);
+    }
+
+    [Test]
+    public async void verifyTurnstileWithNoSecretSendsNothing()
+    {
+        const http = new FakeHttp([]);
+        const client = new CloudflareClient(http, new Secret<string>("api-token"));
+
+        const answer = await client.verifyTurnstile("visitor-token");
+
+        Expect.that(answer.ok() == null);
+        Expect.that(http.sent.isEmpty());
+        Expect.that(answer is Result.Err(CloudflareError.NoTurnstileSecret));
+    }
+
+    [Test]
+    public async void cloudflareRefusingARequestIsAnErrorWithItsReasons()
+    {
+        const http =
+            new FakeHttp([
+                CloudflareClientTests.json([
+                    "success": false,
+                    "errors": [
+                        ["code": 10000, "message": "Authentication error"],
+                        ["code": 9109, "message": "Invalid zone"],
+                    ],
+                    "result": null,
+                ], 403),
+            ]);
+
+        const answer = await CloudflareClientTests.client(http).purgeEverything("z1");
+
+        Expect.that(answer.ok() == null);
+        Expect.that(answer is Result.Err(CloudflareError.Api(403, "10000: Authentication error; 9109: Invalid zone")));
+    }
+
+    [Test]
+    public async void anAnswerThatIsNoJsonIsAnErrorAndNotACrash()
+    {
+        const http = new FakeHttp([HttpResponse.text("<html>Bad gateway</html>", 502)]);
+
+        const answer = await CloudflareClientTests.client(http).listRecords("z1");
+
+        Expect.that(answer.ok() == null);
+        Expect.that(answer is Result.Err(CloudflareError.Unreadable("the answer with status 502 is no JSON object")));
+    }
+
+    private static CloudflareClient client(FakeHttp http) =>
+        new CloudflareClient(http, new Secret<string>("api-token"), new Secret<string>("turnstile-secret"));
+
+    private static FakeHttp answering(Any? result) => new FakeHttp([CloudflareClientTests.ok(result)]);
+
+    private static HttpResponse ok(Any? result) =>
+        CloudflareClientTests.json(["success": true, "errors": [], "messages": [], "result": result]);
+
+    private static HttpResponse json(Map<string, Any?> body, int status = 200) =>
+        HttpResponse.json<Map<string, Any?>>(body, status);
+}

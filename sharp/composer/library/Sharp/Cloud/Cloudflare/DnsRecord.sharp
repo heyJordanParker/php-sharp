@@ -1,0 +1,13 @@
+namespace Sharp.Cloud.Cloudflare;
+
+public struct DnsRecord
+{
+    public DnsRecord(
+        public string id { get; },
+        public string type { get; },
+        public string name { get; },
+        public string content { get; },
+        public int ttl { get; },
+        public bool proxied { get; },
+    ) {}
+}

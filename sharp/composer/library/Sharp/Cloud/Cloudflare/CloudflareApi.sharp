@@ -1,0 +1,88 @@
+namespace Sharp.Cloud.Cloudflare;
+
+import Sharp.Encoding.Json;
+import Sharp.Encoding.JsonValue;
+import Sharp.Net.Http;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Security.Secret;
+
+/// Sends each request to Cloudflare's v4 API with the token, and reads its answer's envelope.
+internal class CloudflareApi
+{
+    private const string BASE = "https://api.cloudflare.com/client/v4";
+
+    public CloudflareApi(
+        private Http http,
+        private Secret<string> token,
+    ) {}
+
+    public async HttpResponse send(
+        HttpMethod method,
+        string path,
+        Bytes? body = null,
+        string contentType = "application/json",
+    ) {
+        Map<string, string> headers = ["authorization": `Bearer ${this.token.value}`];
+        if (body != null) {
+            headers["content-type"] = contentType;
+        }
+
+        return await this.http.send(new HttpRequest(method, CloudflareApi.BASE + path, headers, body));
+    }
+
+    public async Result<JsonValue, CloudflareError> call(HttpMethod method, string path, Any? json = null)
+    {
+        return CloudflareApi.result(await this.send(method, path, json == null ? null : Json.encode(json).toBytes()));
+    }
+
+    /// The same call for a caller that throws: an effect's methods give no `Result`.
+    public async JsonValue expect(string caller, HttpMethod method, string path, Any? json = null)
+    {
+        const answer = await this.call(method, path, json);
+        if (answer is Result.Err(CloudflareError error)) {
+            throw new IOException(`${caller}: ${error.message}`);
+        }
+
+        return answer.unwrap();
+    }
+
+    public static Result<JsonValue, CloudflareError> result(HttpResponse response)
+    {
+        if (
+            response.successful
+            && CloudflareApi.envelope(response) is Map<string, Any?> body
+            && body.get("success") == true
+        ) {
+            return Result.Ok(new JsonValue(body.get("result")));
+        }
+
+        return Result.Err(CloudflareApi.refusal(response));
+    }
+
+    /// Why a response is no success: what Cloudflare wrote in `errors`, or that it wrote no envelope.
+    public static CloudflareError refusal(HttpResponse response)
+    {
+        if (CloudflareApi.envelope(response) is not Map<string, Any?> body) {
+            return CloudflareError.Unreadable(`the answer with status ${response.status} is no JSON object`);
+        }
+        List<string> details = [];
+        for (const error of body.get("errors") as List<Any?> ?? []) {
+            if (error is Map<string, Any?> fields) {
+                details.add(
+                    `${CloudflareApi.shown(fields.get("code"))}: ${CloudflareApi.shown(fields.get("message"))}`,
+                );
+            }
+        }
+        if (response.successful && details.isEmpty()) {
+            return CloudflareError.Unreadable(`the answer with status ${response.status} does not say success`);
+        }
+
+        return CloudflareError.Api(response.status, details.isEmpty() ? "no error is given" : details.join("; "));
+    }
+
+    private static string shown(Any? value) => value is string text ? text : value is int number ? `${number}` : "";
+
+    public static Any? envelope(HttpResponse response) => Json.parse<JsonValue>(response.body.toText()).ok()?.value;
+}
