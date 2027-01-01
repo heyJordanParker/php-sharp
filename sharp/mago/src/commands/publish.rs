@@ -103,14 +103,24 @@ impl PublishCommand {
 
             return Ok(outcome);
         }
-        let mut outcome = CompileCommand::default().execute(configuration, color_choice)?;
+        // The engine draws no page that runs in the browser, so such an app ships as its own program.
+        #[cfg(feature = "native")]
+        let program = crate::commands::native::has_pages(&workspace)
+            .then(|| crate::commands::native::project_executable(&workspace));
+        #[cfg(not(feature = "native"))]
+        let program: Option<PathBuf> = None;
+        let mut outcome = if program.is_some() {
+            BuildCommand { writes_executable: true, ..BuildCommand::default() }.execute(configuration, color_choice)?
+        } else {
+            CompileCommand::default().execute(configuration, color_choice)?
+        };
         if outcome.exit_code != std::process::ExitCode::SUCCESS {
             return Ok(outcome);
         }
-        let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace, error))?;
+        let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.clone(), error))?;
         let compiled_folder = root.join(unit::COMPILED_FOLDER);
         // A project with no PHP# file compiles nothing, so the compile writes no `.sharp` folder.
-        let compiled = compiled_folder.join(AUTOLOAD).is_file();
+        let compiled = program.is_none() && compiled_folder.join(AUTOLOAD).is_file();
         if !self.container {
             if compiled {
                 publish_folder(&compiled_folder)?;
@@ -138,6 +148,8 @@ impl PublishCommand {
             tags: self.tags,
             platforms: self.platforms,
             archive: self.archive,
+            program: program
+                .and_then(|program| Some(program.strip_prefix(&workspace).ok()?.to_string_lossy().into_owned())),
         };
         // Each image takes vendor/ without what only a feature lists, which the project gets back whether or not the
         // image was built.

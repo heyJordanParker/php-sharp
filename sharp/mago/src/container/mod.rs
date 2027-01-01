@@ -35,6 +35,8 @@ pub struct Options {
     pub tags: Vec<String>,
     pub platforms: Vec<String>,
     pub archive: Option<PathBuf>,
+    /// The app's own program, from its folder, where the build compiled one for this machine.
+    pub program: Option<String>,
 }
 
 /// The image's settings, from the command line, `sharp.toml` and their defaults.
@@ -51,6 +53,7 @@ struct Settings {
     labels: Vec<(String, String)>,
     listen: Option<String>,
     web: bool,
+    program: Option<String>,
 }
 
 impl Settings {
@@ -140,6 +143,7 @@ impl Settings {
             labels: pairs("labels")?,
             listen,
             web,
+            program: options.program.clone(),
         })
     }
 
@@ -147,6 +151,12 @@ impl Settings {
     /// the code `sharp publish` wrote where this `sharp` can write code for the platform, and compiles the app first
     /// everywhere else.
     fn command(&self, platform: &Platform) -> Vec<String> {
+        if let Some(program) = &self.program {
+            let port = self.ports.first().copied().unwrap_or(DEFAULT_PORT);
+            let listen = self.listen.clone().unwrap_or_else(|| format!("0.0.0.0:{port}"));
+
+            return vec![format!("/{}/{program}", image::APP_FOLDER), "--listen".to_owned(), listen];
+        }
         let mut command = vec!["sharp".to_owned(), "run".to_owned()];
         if platform.runs_compiled_code() {
             command.push("--no-build".to_owned());
@@ -178,6 +188,13 @@ pub fn publish(
     })?;
     let web = workspace.join("app/Web.sharp").is_file();
     let settings = Settings::of(&manifest, web, options, crate::consts::VERSION)?;
+    if settings.program.is_some()
+        && let Some(other) = settings.platforms.iter().find(|platform| !platform.runs_compiled_code())
+    {
+        return Err(format!(
+            "An app whose pages run in the browser is compiled for this machine alone. Publish it on {other} for {other}."
+        ));
+    }
     let engine = if settings.registry.is_none() && options.archive.is_none() {
         let engine = Engine::find().ok_or_else(|| {
             format!(
@@ -411,6 +428,15 @@ mod tests {
     }
 
     #[test]
+    fn a_container_runs_the_app_s_own_program_where_the_build_wrote_one() {
+        let options = Options { program: Some("bin/linux-64/shop".to_owned()), ..Options::default() };
+
+        let settings = Settings::of(&json!({"name": "a/shop"}), true, &options, "1").unwrap();
+
+        assert_eq!(settings.command(&Platform::this_machine()), ["/app/bin/linux-64/shop", "--listen", "0.0.0.0:8080"]);
+    }
+
+    #[test]
     fn the_command_line_wins_over_sharp_toml() {
         let container = json!({"registry": "ghcr.io/acme", "tags": ["1.0.0"], "user": 1000, "env": {"A": "b"}});
         let options = Options {
@@ -418,6 +444,7 @@ mod tests {
             tags: vec!["2.0.0".to_owned()],
             platforms: vec!["linux/amd64,linux/arm64".to_owned()],
             archive: None,
+            program: None,
         };
 
         let settings = Settings::of(&manifest(&container), false, &options, "1").unwrap();
