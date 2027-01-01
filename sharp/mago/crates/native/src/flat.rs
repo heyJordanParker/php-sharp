@@ -911,8 +911,10 @@ impl Flattens {
             Expression::Initialize(object, class, values) => {
                 let made = matches!(**object, Expression::Allocate(made) if made == *class);
                 let copied = matches!(**object, Expression::Copy(made, _) if made == *class);
+                // No code has the object that a constructor made before its fields are written.
+                let constructed = matches!(**object, Expression::New(made, ..) if made == *class);
                 let node = if made { Some(self.of_class(class.0)) } else { self.expression(object) };
-                if !made && !copied {
+                if !made && !copied && !constructed {
                     self.pin(node);
                 }
                 for (field, value) in values.iter_mut() {

@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts initialized_structs divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -8420,6 +8420,87 @@ Division by zero
 -0.6667 -0.3333 0.5
 OUTPUT
 echo "Divisions whose checks are asked at once fail where they always did"
+}
+
+
+
+
+initialized_structs() {
+# Structs whose fields an initializer writes, in lists and maps
+cd "$project"
+"$sharp" new console initialized-structs-app
+cd initialized-structs-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private int made = 0;
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int next()
+    {
+        this.made++;
+
+        return this.made;
+    }
+
+    public ExitCode main()
+    {
+        List<Spot> spots = [];
+        for (let i = 0; i < 5; i++) {
+            spots.add(new Spot { y: this.next(), x: this.next() * 10 });
+        }
+        spots.add(new Spot { x: 1, y: 2, name: "last" });
+        const moved = spots.map(spot => spot.moved(3));
+        for (const spot of moved.reversed()) {
+            this.console.writeLine(`${spot.x} ${spot.y} ${spot.name}`);
+        }
+        Map<string, Spot> byName = [:];
+        for (const spot of moved) {
+            byName[`${spot.name}${spot.x}`] = spot;
+        }
+        this.console.writeLine(`${byName.count()} ${byName.get(`last!${3 + this.made / 10}`)?.y ?? -1} ${byName.get(`none!${this.made * 10 + 3}`)?.y ?? -1}`);
+        this.console.writeLine(`${spots[0] == new Spot { x: 20, y: 1 }} ${spots[1] == spots[0]} ${moved.maxBy(spot => spot.x).y}`);
+        const sorted = moved.sortedBy(spot => -spot.x);
+        this.console.writeLine(sorted.map(spot => `${spot.x}`).join(" "));
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Spot.sharp <<'SHARP'
+namespace App;
+
+internal struct Spot
+{
+    internal int x { get; init; }
+    internal int y { get; init; }
+    internal string name { get; init; } = "none";
+
+    internal Spot moved(int by) => new Spot { x: this.x + by, y: this.y - by, name: this.name + "!" };
+}
+SHARP
+"$sharp" debug native "$project/initialized-structs" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/initialized-structs" > initialized-structs.out
+diff - initialized-structs.out <<'OUTPUT'
+4 -1 last!
+103 6 none!
+83 4 none!
+63 2 none!
+43 0 none!
+23 -2 none!
+6 -1 6
+true false 6
+103 83 63 43 23 4
+OUTPUT
+echo "Structs made with an initializer are values like others"
 }
 
 cut_texts() {
