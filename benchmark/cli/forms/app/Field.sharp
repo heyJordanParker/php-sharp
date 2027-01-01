@@ -1,9 +1,0 @@
-namespace App;
-
-internal enum Field : string
-{
-    case Name = "name";
-    case Age = "age";
-    case Seats = "seats";
-    case Note = "note";
-}
