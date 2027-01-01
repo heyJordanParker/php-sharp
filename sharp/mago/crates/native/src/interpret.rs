@@ -2622,6 +2622,13 @@ fn turns<const WINDOW: usize>(
                             }
                             value!(to) = ran!(generator::returned(&inner));
                         }
+                        // An `IteratorAggregate` hands over to the iterator it gives, which the register then holds.
+                        Mixed::Object(_) if first && is_aggregate(&value!(from)) => {
+                            let subject = value!(from).clone();
+                            let own = code.class.as_slice();
+                            value!(from) = called!(names::invoke_method(b"getIterator", vec![subject], own));
+                            next = next.wrapping_sub(1);
+                        }
                         Mixed::Object(object) => {
                             let inner = Mixed::Object(object.clone());
                             let own = code.class.as_slice();
