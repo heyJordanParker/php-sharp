@@ -7,6 +7,7 @@
 
 use std::fmt::Write;
 
+use mago_codex::is_sealed_class;
 use mago_span::HasSpan;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
@@ -752,7 +753,7 @@ impl Front<'_, '_> {
     ) -> Result<(), &'static str> {
         const UNREAD: &str = "A `parse` of this class";
 
-        if instance.class.starts_with(b"sharp\\security\\") {
+        if is_sealed_class(&instance.class) {
             return self.read_sealed(tables, errors, instance, from, written);
         }
         let variants = variants(tables, &instance.class);

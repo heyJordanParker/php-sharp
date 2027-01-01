@@ -7437,6 +7437,7 @@ Import a standard library class from its domain under `Sharp`, as `import Sharp.
 - `Sharp.Globalization` holds `Localizer`.
 - `Sharp.Encoding` holds `Json`, `Serialized`, `Base64`, `Hex` and `Compression`.
 - `Sharp.Security` holds `Hash`, `Hmac`, `Secret` and `Hashed`.
+- `Sharp.Security.Jwt` holds `Jwt`, `JwtHeader`, `JwtToken`, `JwtValidation`, `JwtAlgorithm`, `JwtError`, `SigningKey`, `VerifyingKey` and `Jwks`.
 - `Sharp.Interop` holds every API that names PHP, which a program imports only to work with plain PHP: `PhpGlobals` and `Superglobal`, the members of a plain PHP date and `toPhpDateTime()` in `PhpDates` and `PhpDateTimes`, and `PhpLiteral`.
 
 **`Sharp` itself is imported by default,** together with the standard library's extensions on `string`, `int`, `float`, `List`, `Map` and `Set`. A bare `Int` is `Sharp.Int`, a bare `Math` is `Sharp.Math`, a bare `Decimal` is `Sharp.Decimal`, a bare `Key` is the standard attribute, and `name.trim()` needs no import. `Sharp` holds the number types and their enums, and `Bytes` (section 18): `Int`, `Float`, `Math`, `Decimal`, `BigInteger`, `RoundingMode`, `ByteOrder` and `Bytes`. A class the file declares or imports, or a class in the file's own namespace, shadows the default one, `Error` included (section 31):
@@ -8241,6 +8242,26 @@ Json.parse<User>(stored).unwrap().password.verify("hunter2");                   
 new User("ada@example.com", new Hashed<string>("hunter2")).password.verify("hunter2");   // true
 new Hashed<int>(4821).verify(4821);                                                      // true
 ```
+
+### `Jwt`
+
+Verify a token with the key of the one algorithm you expect, and name its issuer and its audience.
+
+```text
+const verified = Jwt.verify(bearer, VerifyingKey.ed25519(publicKey), new JwtValidation(
+    issuer: "https://auth.example.com",
+    audience: "api",
+    leeway: Duration.ofSeconds(30),
+));
+```
+
+**`Jwt`, in `Sharp.Security.Jwt`, signs and verifies JSON Web Tokens, RFC 7519.** `Jwt.sign(claims, key, header)` gives the token, and `Jwt.verify(token, key, validation, clock)` gives a `Result<JwtToken, JwtError>`, whose `JwtToken` holds the `header` and the `claims`, a `Map<string, Any?>` that a struct's `parse` reads. The header and the clock may be left out: the time is then the system's. It is in the native build alone.
+
+- **A key is for one algorithm,** the `JwtAlgorithm` `HS256`, `HS384`, `HS512`, `RS256`, `ES256` or `EdDSA`. `SigningKey` and `VerifyingKey` each have `hs256`, `hs384` and `hs512`, which take the secret as `Bytes`, and `rs256`, `es256` and `ed25519`, which take a key as PEM text. A secret shorter than its hash, an RSA key under 2048 bits and text that is no key of the algorithm each throw `ArgumentException`.
+- **The token never picks the algorithm.** One whose `alg` is not its key's, `none` included, is a `JwtError.InvalidAlgorithm`, before any signature is checked. `JwtValidation.algorithms` narrows what a key from a key set may be.
+- **The claims are read once the signature holds.** `exp` is required unless `requiredClaims` says otherwise. A token is refused from the second its `exp` names and before the seconds its `nbf` and its `iat` name, each widened by `leeway`, 60 seconds by default. `issuer`, `subject` and `id` are what `iss`, `sub` and `jti` have to be, and `audience` is one of `aud`. A token with an `aud` is refused where no `audience` is given.
+- **`Jwt.sign` writes an `Instant` in `exp`, `nbf` or `iat` as its seconds.**
+- **`Jwks.fromJson(json)` reads a JSON Web Key Set, RFC 7517,** as a `Result<Jwks, JwtError>`, and `keyFor(kid)` gives the `VerifyingKey` of that id or a `JwtError.UnknownKey`. A key that verifies no signature of these algorithms is left out. `Jwt.header(token)` reads a token's header before any key verified it, whose `keyId` names the key to ask for.
 
 ### `literal-string`
 

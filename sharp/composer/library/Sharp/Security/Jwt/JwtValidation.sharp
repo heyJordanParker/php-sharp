@@ -1,0 +1,121 @@
+namespace Sharp.Security.Jwt;
+
+import Sharp.Time.Duration;
+import Sharp.Time.Instant;
+
+public struct JwtValidation
+{
+    public JwtValidation(
+        public string? issuer { get; } = null,
+        public string? audience { get; } = null,
+        public string? subject { get; } = null,
+        public string? id { get; } = null,
+        public Duration leeway { get; } = new Duration(60_000_000_000),
+        public List<string> requiredClaims { get; } = JwtValidation.ending(),
+        public List<JwtAlgorithm>? algorithms { get; } = null,
+    ) {
+        if (leeway.isNegative) {
+            throw new ArgumentException("`JwtValidation` takes a leeway of zero or more, and this one is negative.");
+        }
+    }
+
+    // A token with no end would be taken for ever, so each has one unless the validation says otherwise.
+    private static List<string> ending() => ["exp"];
+
+    internal bool accepts(JwtAlgorithm algorithm) => this.algorithms?.any(taken => taken == algorithm) ?? true;
+
+    internal JwtError? problem(Map<string, Any?> claims, Instant now)
+    {
+        for (const claim of this.requiredClaims) {
+            if (!claims.has(claim)) {
+                return JwtError.MissingRequiredClaim(claim);
+            }
+        }
+
+        return JwtValidation.misshapen(claims)
+        ?? this.untimely(claims, now)
+        ?? JwtValidation.other(claims, "iss", this.issuer, JwtError.InvalidIssuer)
+        ?? JwtValidation.other(claims, "sub", this.subject, JwtError.InvalidSubject)
+        ?? JwtValidation.other(claims, "jti", this.id, JwtError.InvalidId)
+        ?? this.elsewhere(claims);
+    }
+
+    private static JwtError? misshapen(Map<string, Any?> claims)
+    {
+        for (const claim of ["exp", "nbf", "iat"]) {
+            if (claims.has(claim) && claims.get(claim) is not int|float) {
+                return JwtError.InvalidClaimFormat(claim);
+            }
+        }
+        for (const claim of ["iss", "sub", "jti"]) {
+            if (claims.has(claim) && claims.get(claim) is not string) {
+                return JwtError.InvalidClaimFormat(claim);
+            }
+        }
+
+        return claims.has("aud") && JwtValidation.audiences(claims.get("aud")) == null
+            ? JwtError.InvalidClaimFormat("aud")
+            : null;
+    }
+
+    private JwtError? untimely(Map<string, Any?> claims, Instant now)
+    {
+        const earliest = now.minus(this.leeway);
+        const latest = now.plus(this.leeway);
+        if (claims.get("exp") is int|float expires && JwtValidation.hasCome(expires, earliest)) {
+            return JwtError.ExpiredSignature;
+        }
+        if (claims.get("nbf") is int|float starts && !JwtValidation.hasCome(starts, latest)) {
+            return JwtError.ImmatureSignature;
+        }
+        if (claims.get("iat") is int|float issued && !JwtValidation.hasCome(issued, latest)) {
+            return JwtError.IssuedInFuture;
+        }
+
+        return null;
+    }
+
+    private static bool hasCome(int|float date, Instant now) =>
+        date is int second ? now.epochSeconds >= second : now.epochSeconds + now.nanosecond / 1_000_000_000.0 >= date;
+
+    private static JwtError? other(Map<string, Any?> claims, string claim, string? expected, JwtError error)
+    {
+        if (expected == null) {
+            return null;
+        }
+        if (!claims.has(claim)) {
+            return JwtError.MissingRequiredClaim(claim);
+        }
+
+        return claims.get(claim) == expected ? null : error;
+    }
+
+    // A token that names its audience is for no one else, so it is refused where none is expected, RFC 7519.
+    private JwtError? elsewhere(Map<string, Any?> claims)
+    {
+        if (JwtValidation.audiences(claims.get("aud")) is not List<string> audiences) {
+            return this.audience == null ? null : JwtError.MissingRequiredClaim("aud");
+        }
+
+        return this.audience is string audience && audiences.contains(audience) ? null : JwtError.InvalidAudience;
+    }
+
+    private static List<string>? audiences(Any? claim)
+    {
+        if (claim is string audience) {
+            return [audience];
+        }
+        if (claim is not List<Any?> listed) {
+            return null;
+        }
+        List<string> audiences = [];
+        for (const one of listed) {
+            if (one is not string audience) {
+                return null;
+            }
+            audiences.add(audience);
+        }
+
+        return audiences;
+    }
+}

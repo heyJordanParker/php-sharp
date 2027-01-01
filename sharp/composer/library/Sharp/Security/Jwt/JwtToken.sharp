@@ -1,0 +1,9 @@
+namespace Sharp.Security.Jwt;
+
+public final class JwtToken
+{
+    internal JwtToken(
+        public JwtHeader header { get; },
+        public Map<string, Any?> claims { get; },
+    ) {}
+}

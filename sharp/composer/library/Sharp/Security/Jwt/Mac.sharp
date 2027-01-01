@@ -1,0 +1,28 @@
+namespace Sharp.Security.Jwt;
+
+// The HMAC of HS256, HS384 and HS512, RFC 7518, whose key is as long as its hash or longer.
+internal static class Mac
+{
+    internal static Bytes key(JwtAlgorithm algorithm, Bytes secret) =>
+        Mac.takes(algorithm, secret)
+            ? secret
+            : throw new ArgumentException(
+                `${algorithm.value} takes a secret of ${Mac.length(
+     algorithm,
+ )} bytes or more, and this one has ${secret.length()}.`,
+            );
+
+    internal static bool takes(JwtAlgorithm algorithm, Bytes secret) => secret.length() >= Mac.length(algorithm);
+
+    internal static Bytes of(JwtAlgorithm algorithm, Bytes key, string message) =>
+        Bytes.held(global.hash_hmac(`sha${Mac.length(algorithm) * 8}`, message, key.data, true));
+
+    private static int length(JwtAlgorithm algorithm) => match (algorithm) {
+            JwtAlgorithm.HS256 => 32,
+            JwtAlgorithm.HS384 => 48,
+            JwtAlgorithm.HS512 => 64,
+            JwtAlgorithm.RS256 or JwtAlgorithm.ES256 or JwtAlgorithm.EdDSA => throw new ArgumentException(
+                `${algorithm.value} signs with no shared secret.`,
+            ),
+        };
+}

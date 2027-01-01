@@ -5,6 +5,7 @@
 //! and names each problem with it, as [`super::parse`] does. So a type is read this way only where nothing of the
 //! program runs for it, because the second read would run it again.
 
+use mago_codex::is_sealed_class;
 use mago_word::word;
 
 use super::Body;
@@ -274,7 +275,7 @@ impl Front<'_, '_> {
     fn typed_object(&self, tables: &Tables, instance: &Instance, written: &mut Written) -> Option<()> {
         let template = tables.templates.get(&instance.class)?;
         let declares = template.methods.iter().any(|method| method.name == b"parse" && method.is_static);
-        if instance.class.starts_with(b"sharp\\security\\")
+        if is_sealed_class(&instance.class)
             || template.is_abstract
             || template.variant.is_some()
             || !variants(tables, &instance.class).is_empty()

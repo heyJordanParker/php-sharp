@@ -1,0 +1,56 @@
+namespace Sharp.Security.Jwt;
+
+public struct JwtHeader
+{
+    public JwtHeader(
+        public string? keyId { get; } = null,
+        public string? type { get; } = "JWT",
+        public string? contentType { get; } = null,
+        public JwtAlgorithm? algorithm { get; } = null,
+    ) {}
+
+    internal string encode(JwtAlgorithm algorithm)
+    {
+        Map<string, Any?> fields = [:];
+        if (this.type is string type) {
+            fields["typ"] = type;
+        }
+        fields["alg"] = algorithm.value;
+        if (this.contentType is string contentType) {
+            fields["cty"] = contentType;
+        }
+        if (this.keyId is string keyId) {
+            fields["kid"] = keyId;
+        }
+
+        return Compact.encode(fields);
+    }
+
+    internal static Result<JwtHeader, JwtError> decode(string part)
+    {
+        if (Compact.fields(part) is not Map<string, Any?> fields) {
+            return Result.Err(JwtError.InvalidToken("its header is no JSON object in base64url"));
+        }
+        for (const name of ["typ", "cty", "kid"]) {
+            if (fields.has(name) && fields.get(name) is not string) {
+                return Result.Err(JwtError.InvalidToken(`its header's \`${name}\` is no string`));
+            }
+        }
+        // RFC 7515 has each reader refuse a token that names an extension it does not know, and this one knows none.
+        if (fields.has("crit")) {
+            return Result.Err(JwtError.InvalidToken("its header names an extension in `crit`"));
+        }
+        if (fields.get("alg") is not string name || JwtAlgorithm.tryFrom(name) is not JwtAlgorithm algorithm) {
+            return Result.Err(JwtError.InvalidAlgorithm);
+        }
+
+        return Result.Ok(
+            new JwtHeader(
+                fields.get("kid") as string,
+                fields.get("typ") as string,
+                fields.get("cty") as string,
+                algorithm,
+            ),
+        );
+    }
+}
