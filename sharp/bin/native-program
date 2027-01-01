@@ -62,7 +62,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents images collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -4810,6 +4810,238 @@ card 4242
 card 4242
 OUTPUT
 echo "The native program's YAML and TOML ran as expected."
+}
+
+# `Image` decodes, changes and encodes each format, and refuses a file that states more pixels than asked for, in the
+# test program `sharp test` runs. The JPEG is a phone's: 24 by 16 pixels, taken sideways, with the camera's name.
+images() {
+cd "$project"
+"$sharp" new console images-app
+cd images-app
+cat > tests/ImageTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Encoding.Base64;
+import Sharp.Encoding.Hex;
+import Sharp.Media.Image;
+import Sharp.Media.ImageError;
+import Sharp.Media.ImageFormat;
+import Sharp.Media.ResizeFilter;
+import Sharp.Media.Rotation;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class ImageTests
+{
+    private const string PHONE = "/9j/4QA0RXhpZgAATU0AKgAAAAgAAgEPAAIAAAAGAAAAJgESAAMAAAABAAYAAAAAAABMdW1lbgD/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wgARCAAQABgDAREAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAABgUH/8QAGQEAAwADAAAAAAAAAAAAAAAAAwQGAgUI/9oADAMBAAIQAxAAAAHIsVr56lAeorabnFAeoQMVP//EABYQAAMAAAAAAAAAAAAAAAAAAAADBf/aAAgBAQABBQJM0TNEzRM0TNEzT//EABYRAAMAAAAAAAAAAAAAAAAAAAAEBf/aAAgBAwEBPwFSiKURSiKURSiKUT//xAAVEQEBAAAAAAAAAAAAAAAAAAACAP/aAAgBAgEBPwEuLi4uLi7/xAAVEAEBAAAAAAAAAAAAAAAAAAAAMv/aAAgBAQAGPwKUpSlL/8QAFRABAQAAAAAAAAAAAAAAAAAAADH/2gAIAQEAAT8hkTJEiRI//9oADAMBAAIAAwAAABAZ7n//xAAWEQADAAAAAAAAAAAAAAAAAAAAITH/2gAIAQMBAT8QmybJsmybJs//xAAUEQEAAAAAAAAAAAAAAAAAAAAg/9oACAECAQE/EEAB/8QAFxABAQEBAAAAAAAAAAAAAAAAAPFBof/aAAgBAQABPxCY5GJiYmJj/9k=";
+
+    [Test(arguments: ["png", "jpeg", "webp", "avif"])]
+    public void eachFormatGivesBackTheImageItWrote(string name)
+    {
+        const format = ImageFormat.from(name);
+        const image = this.painted(61, 47);
+        const read = Image.decode(image.encode(format, quality: 90), maxPixels: 61 * 47).unwrap();
+
+        Expect.that(read.width == 61);
+        Expect.that(read.height == 47);
+        Expect.that(read.blurhash(1, 1).length() == 6);
+    }
+
+    [Test]
+    public void aPngAndAWebPWithoutQualityLoseNothing()
+    {
+        const image = this.painted(61, 47);
+
+        Expect.that(Image.decode(image.encode(ImageFormat.Png), 61 * 47).unwrap() == image);
+        Expect.that(Image.decode(image.encode(ImageFormat.WebP), 61 * 47).unwrap() == image);
+    }
+
+    [Test]
+    public void anUploadBecomesAThumbnailAndItsPlaceholder()
+    {
+        const img = Image.decode(this.phone(), maxPixels: 25_000_000).unwrap();
+        const thumb = img.fit(8, 8).stripMetadata();
+        const webp = thumb.encode(ImageFormat.WebP, quality: 82);
+        const hash = thumb.blurhash(4, 3);
+        const read = Image.decode(webp, maxPixels: 64).unwrap();
+
+        Expect.that(read.width == 5);
+        Expect.that(read.height == 8);
+        Expect.that(hash.length() == 28);
+    }
+
+    [Test]
+    public void aPhotoTakenSidewaysIsUpright()
+    {
+        const photo = Image.decode(this.phone(), 24 * 16).unwrap();
+
+        Expect.that(photo.width == 16);
+        Expect.that(photo.height == 24);
+    }
+
+    [Test(arguments: ["png", "jpeg", "webp", "avif"])]
+    public void onlyStripMetadataTakesTheCamerasNameOut(string name)
+    {
+        const format = ImageFormat.from(name);
+        const photo = Image.decode(this.phone(), 24 * 16).unwrap();
+        const camera = Hex.encode("Lumen".toBytes());
+
+        Expect.that(Hex.encode(photo.encode(format, quality: 80)).contains(camera));
+        Expect.that(Hex.encode(photo.resize(8, 12).encode(format, quality: 80)).contains(camera));
+        Expect.that(!Hex.encode(photo.stripMetadata().encode(format, quality: 80)).contains(camera));
+    }
+
+    [Test]
+    public void aFileThatStatesMorePixelsIsRefused()
+    {
+        // The header alone of a PNG of 10,000 by 10,000 pixels.
+        const header = Hex.decode("89504e470d0a1a0a0000000d4948445200002710000027100802000000352cf570").unwrap();
+
+        Expect.that(
+            this.refusal(Image.decode(header, maxPixels: 1_000_000))
+                == "the image has more pixels than maxPixels allows",
+        );
+        Expect.that(this.exceeds(Image.decode(header, maxPixels: 1_000_000)));
+        Expect.that(!this.exceeds(Image.decode(header, maxPixels: 100_000_000)));
+        Expect.that(this.exceeds(Image.decode(this.phone(), maxPixels: 24 * 16 - 1)));
+    }
+
+    [Test]
+    public void bytesThatAreNoImageSayWhy()
+    {
+        Expect.that(
+            this.refusal(Image.decode("GIF89a".toBytes(), 100))
+                == "the bytes are no PNG, JPEG, WebP or AVIF image that can be read",
+        );
+        const cut = this.painted(61, 47).encode(ImageFormat.Png).slice(0, 60);
+        Expect.that(this.refusal(Image.decode(cut, 61 * 47)).startsWith("the image can't be read: "));
+    }
+
+    [Test]
+    public void resizeTakesTheSizeAndFitKeepsTheShape()
+    {
+        const image = this.painted(61, 47);
+        Expect.that(this.size(image.resize(20, 40)) == "20x40");
+        Expect.that(this.size(image.resize(20, 40, ResizeFilter.Nearest)) == "20x40");
+        Expect.that(image.resize(61, 47) == image);
+        Expect.that(this.size(image.fit(30, 30)) == "30x23");
+        Expect.that(this.size(image.fit(1000, 10)) == "13x10");
+        Expect.that(this.size(image.fit(1, 1)) == "1x1");
+        Expect.that(image.fit(61, 1000) == image);
+        Expect.that(image.fit(1000, 1000) == image);
+        Expect.that(image.fit(9223372036854775807, 9223372036854775807) == image);
+        const tall = this.painted(1, 300);
+        Expect.that(this.size(tall.fit(100, 100)) == "1x100");
+    }
+
+    [Test]
+    public void cropAndRotateMoveThePixels()
+    {
+        const image = this.painted(61, 47);
+        const left = image.crop(0, 0, 30, 47);
+
+        Expect.that(this.size(left) == "30x47");
+        Expect.that(image.rotate(Rotation.Deg90).crop(0, 0, 47, 30) == left.rotate(Rotation.Deg90));
+        Expect.that(this.size(image.rotate(Rotation.Deg90)) == "47x61");
+        Expect.that(image.rotate(Rotation.Deg90).rotate(Rotation.Deg90) == image.rotate(Rotation.Deg180));
+        Expect.that(image.rotate(Rotation.Deg180).rotate(Rotation.Deg90) == image.rotate(Rotation.Deg270));
+        Expect.that(image.rotate(Rotation.Deg270).rotate(Rotation.Deg90) == image);
+    }
+
+    [Test]
+    public void anImageNeverChanges()
+    {
+        const image = this.painted(61, 47);
+        const same = this.painted(61, 47);
+        image.resize(10, 10);
+        image.crop(1, 1, 5, 5);
+        image.rotate(Rotation.Deg90);
+        image.stripMetadata();
+
+        Expect.that(image == same);
+    }
+
+    [Test]
+    public void aBlurHashPaintsTheImageItWasTakenOf()
+    {
+        const painted = Image.fromBlurhash("LEHV6nWB2yk8pyo0adR*.7kCMdnj", 64, 48).unwrap();
+
+        Expect.that(this.size(painted) == "64x48");
+        Expect.that(painted.blurhash(4, 3).length() == 28);
+        Expect.that(
+            this.refusal(Image.fromBlurhash("LEHV6nWB2yk8", 4, 3)).startsWith("the image can't be read: "),
+        );
+    }
+
+    [Test]
+    public void anArgumentOutOfItsRangeThrows()
+    {
+        const image = this.painted(61, 47);
+        Expect.that(this.thrown(() => { image.resize(0, 5); }) == "Image.resize: width is 0, and it must be 1 or more");
+        Expect.that(this.thrown(() => { image.fit(5, -1); }) == "Image.fit: maxHeight is -1, and it must be 1 or more");
+        Expect.that(
+            this.thrown(() => { image.crop(60, 0, 2, 1); })
+                == "Image.crop: 2 pixels from 60 on are outside the image's width of 61",
+        );
+        Expect.that(
+            this.thrown(() => { image.crop(0, -1, 1, 1); })
+                == "Image.crop: 1 pixels from -1 on are outside the image's height of 47",
+        );
+        Expect.that(
+            this.thrown(() => { image.resize(9223372036854775807, 1); })
+                == "Image.resize: no image holds 9223372036854775807 by 1 pixels",
+        );
+        Expect.that(
+            this.thrown(() => { image.encode(ImageFormat.Jpeg, quality: 101); })
+                == "Image.encode: quality is 101, and it must be from 1 to 100",
+        );
+        Expect.that(
+            this.thrown(() => { image.resize(16384, 1).encode(ImageFormat.WebP); })
+                == "Image.encode: WebP holds at most 16383 pixels a side, and the image is 16384 by 1",
+        );
+        Expect.that(
+            this.thrown(() => { image.blurhash(10, 1); }) == "Image.blurhash: xComponents is 10, and it must be from 1 to 9",
+        );
+    }
+
+    private Image painted(int width, int height) =>
+        Image.fromBlurhash("LEHV6nWB2yk8pyo0adR*.7kCMdnj", width, height).unwrap();
+
+    private Bytes phone() => Base64.decode(ImageTests.PHONE).unwrap();
+
+    private string size(Image image) => `${image.width}x${image.height}`;
+
+    private string refusal(Result<Image, ImageError> read) => match (read) {
+            Result.Ok(Image image) => "none",
+            Result.Err(ImageError error) => error.message,
+        };
+
+    private bool exceeds(Result<Image, ImageError> read) => match (read) {
+            Result.Ok(Image image) => false,
+            Result.Err(ImageError error) => error == ImageError.ExceedsMaxPixels,
+        };
+
+    private string thrown(Function<void()> body)
+    {
+        try {
+            body();
+        } catch (ArgumentException refused) {
+            return refused.getMessage();
+        }
+
+        return "nothing";
+    }
+}
+SHARP
+"$sharp" debug native "$project/images" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+grep -o 'public void [a-zA-Z]*' tests/ImageTests.sharp | sed 's/public void \(.*\)/"Tests\\\\ImageTests::\1"/' | paste -sd, - \
+  | sed 's/.*/[&]/' > list.json
+SHARP_TEST_LIST=list.json "$project/images" run 0 1 > images.out
+if grep -v '"failure":null' images.out | grep '"failure"' || [[ $(grep -c '"failure":null' images.out) != 18 ]]; then
+  cat images.out >&2
+  exit 1
+fi
+echo "The native program's images ran as expected."
 }
 
 # A `Map` keyed by `int|string`, where `1` and `"1"` are two keys.

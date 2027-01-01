@@ -34,16 +34,24 @@ harness = false
 [dependencies]
 argon2 = { workspace = true }
 base64-simd = "0.8"
+blurhash = { version = "0.2.3", default-features = false }
 bytes = "1"
 chacha20 = { workspace = true }
 crc-fast = "1"
+fast_image_resize = "6.2"
 foldhash = { workspace = true }
 futures-core = "0.3"
 hashbrown = { workspace = true }
+# `image` reads AVIF through dav1d, a C library, so it takes this reader.
+heifer = { version = "1.12", default-features = false, features = ["avif", "image"] }
+# `image` writes no lossy WebP, and its WebP crate writes the last row and column of an odd size wrong.
+heifer-webp-enc = "1.0"
+image = { version = "0.25.10", default-features = false, features = ["avif", "jpeg", "png", "rayon", "webp"] }
 itoa = { workspace = true }
 libc = { workspace = true }
 md-5 = { workspace = true }
 memchr = { workspace = true }
+moxcms = "0.8.2"
 num-bigint = "0.4"
 rand = { workspace = true }
 ring = { workspace = true }

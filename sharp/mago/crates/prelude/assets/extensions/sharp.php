@@ -361,6 +361,61 @@ function tomlEncode(mixed $value): string {}
 function tomlPlaced(string $toml, \Sharp\Map $fields): \Sharp\Map {}
 
 /**
+ * The image the PNG, JPEG, WebP or AVIF file `$bytes` holds, as its raster, its EXIF and its ICC profile, or the name of
+ * a case of `ImageError` and its reason. A file that states more than `$maxPixels` pixels is refused before memory is
+ * taken for one. The standard library's `Image.decode` reads by it, and holds each raster as it is given.
+ *
+ * @return list<string>
+ */
+function imageDecode(string $bytes, int $maxPixels): array {}
+
+/**
+ * The image the BlurHash `$hash` paints, as `imageDecode` gives a file's. The standard library's `Image.fromBlurhash`
+ * reads by it.
+ *
+ * @return list<string>
+ */
+function imageFromBlurhash(string $hash, int $width, int $height): array {}
+
+/**
+ * How many pixels wide the raster is.
+ */
+function imageWidth(string $raster): int {}
+
+/**
+ * How many pixels high the raster is.
+ */
+function imageHeight(string $raster): int {}
+
+/**
+ * The raster scaled with the filter that the value of a `ResizeFilter` names, or null when no memory holds one as large.
+ */
+function imageResize(string $raster, int $width, int $height, string $filter): ?string {}
+
+/**
+ * The part of the raster from `$x` and `$y` on, which lies inside it.
+ */
+function imageCrop(string $raster, int $x, int $y, int $width, int $height): string {}
+
+/**
+ * The raster turned clockwise by 90, 180 or 270 degrees.
+ */
+function imageRotate(string $raster, int $degrees): string {}
+
+/**
+ * The file of the format that the value of an `ImageFormat` names, at a quality from 1 to 100 or 0 for the format's own,
+ * or an empty text and why the format can't hold the image. The standard library's `Image.encode` writes by it.
+ *
+ * @return list<string>
+ */
+function imageEncode(string $raster, string $exif, string $profile, string $format, int $quality): array {}
+
+/**
+ * The BlurHash of the raster, of 1 to 9 components each way, or null when it has more pixels than one counts.
+ */
+function imageBlurhash(string $raster, int $xComponents, int $yComponents): ?string {}
+
+/**
  * The first part of `$value` JSON can't hold, as its path from `$value` and what it holds, or null when JSON can hold
  * all of it: null, a bool, an int, a finite float, a string, or a List or Map of them, at every depth. The path writes
  * a list's position as `[1]` and a map's key as `["key"]`, and what it holds is `NAN`, `INF`, `-INF` or its type's name

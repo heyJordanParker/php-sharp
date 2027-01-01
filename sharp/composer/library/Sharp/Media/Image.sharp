@@ -1,0 +1,158 @@
+namespace Sharp.Media;
+
+import Sharp.Internal;
+
+extern Internal.imageDecode uses none;
+extern Internal.imageFromBlurhash uses none;
+extern Internal.imageWidth uses none;
+extern Internal.imageHeight uses none;
+extern Internal.imageResize uses none;
+extern Internal.imageCrop uses none;
+extern Internal.imageRotate uses none;
+extern Internal.imageEncode uses none;
+extern Internal.imageBlurhash uses none;
+
+public struct Image
+{
+    private Image(
+        private string raster { get; },
+        private string exif { get; },
+        private string profile { get; },
+    ) {}
+
+    public int width => Internal.imageWidth(this.raster);
+
+    public int height => Internal.imageHeight(this.raster);
+
+    public static Result<Image, ImageError> decode(Bytes bytes, int maxPixels) =>
+        Image.read(Internal.imageDecode(bytes.data, maxPixels));
+
+    public static Result<Image, ImageError> fromBlurhash(string hash, int width, int height)
+    {
+        Image.checkSize("fromBlurhash", width, height);
+
+        return Image.read(Internal.imageFromBlurhash(hash, width, height));
+    }
+
+    public Image resize(int width, int height, ResizeFilter? filter = null)
+    {
+        Image.checkSize("resize", width, height);
+        const resized = Internal.imageResize(this.raster, width, height, (filter ?? ResizeFilter.Lanczos3).value);
+
+        return resized == null
+            ? throw new ArgumentOutOfRangeException(
+                "width",
+                `Image.resize: no image holds ${width} by ${height} pixels`,
+            )
+            : new Image(resized, this.exif, this.profile);
+    }
+
+    public Image fit(int maxWidth, int maxHeight)
+    {
+        if (maxWidth < 1) {
+            throw new ArgumentOutOfRangeException(
+                "maxWidth",
+                `Image.fit: maxWidth is ${maxWidth}, and it must be 1 or more`,
+            );
+        }
+        if (maxHeight < 1) {
+            throw new ArgumentOutOfRangeException(
+                "maxHeight",
+                `Image.fit: maxHeight is ${maxHeight}, and it must be 1 or more`,
+            );
+        }
+        const width = this.width;
+        const height = this.height;
+        const widest = Math.min(maxWidth, width);
+        const highest = Math.min(maxHeight, height);
+        if (widest * height <= highest * width) {
+            return this.resize(widest, Image.scaled(height, widest, width));
+        }
+
+        return this.resize(Image.scaled(width, highest, height), highest);
+    }
+
+    public Image crop(int x, int y, int width, int height)
+    {
+        Image.checkSize("crop", width, height);
+        if (x < 0 || width > this.width - x) {
+            throw new ArgumentOutOfRangeException(
+                "x",
+                `Image.crop: ${width} pixels from ${x} on are outside the image's width of ${this.width}`,
+            );
+        }
+        if (y < 0 || height > this.height - y) {
+            throw new ArgumentOutOfRangeException(
+                "y",
+                `Image.crop: ${height} pixels from ${y} on are outside the image's height of ${this.height}`,
+            );
+        }
+
+        return new Image(Internal.imageCrop(this.raster, x, y, width, height), this.exif, this.profile);
+    }
+
+    public Image rotate(Rotation rotation) =>
+        new Image(Internal.imageRotate(this.raster, rotation.value), this.exif, this.profile);
+
+    public Image stripMetadata() => new Image(this.raster, "", this.profile);
+
+    public Bytes encode(ImageFormat format, int? quality = null)
+    {
+        if (quality != null && (quality < 1 || quality > 100)) {
+            throw new ArgumentOutOfRangeException(
+                "quality",
+                `Image.encode: quality is ${quality}, and it must be from 1 to 100`,
+            );
+        }
+        const encoded = Internal.imageEncode(this.raster, this.exif, this.profile, format.value, quality ?? 0);
+
+        return encoded.count() == 1
+            ? Bytes.held(encoded[0])
+            : throw new ArgumentException(`Image.encode: ${encoded[1]}`);
+    }
+
+    public string blurhash(int xComponents, int yComponents)
+    {
+        if (xComponents < 1 || xComponents > 9) {
+            throw new ArgumentOutOfRangeException(
+                "xComponents",
+                `Image.blurhash: xComponents is ${xComponents}, and it must be from 1 to 9`,
+            );
+        }
+        if (yComponents < 1 || yComponents > 9) {
+            throw new ArgumentOutOfRangeException(
+                "yComponents",
+                `Image.blurhash: yComponents is ${yComponents}, and it must be from 1 to 9`,
+            );
+        }
+
+        return Internal.imageBlurhash(this.raster, xComponents, yComponents) ?? throw new ArgumentException(
+            `Image.blurhash: a BlurHash is of at most 1073741823 pixels, and the image is ${this.width} by ${this.height}`,
+        );
+    }
+
+    private static Result<Image, ImageError> read(List<string> parts) =>
+        parts.count() == 3 ? Result.Ok(new Image(parts[0], parts[1], parts[2])) : Result.Err(match (parts[0]) {
+                "ExceedsMaxPixels" => ImageError.ExceedsMaxPixels,
+                "UnsupportedFormat" => ImageError.UnsupportedFormat,
+                default => ImageError.Malformed(parts[1]),
+            });
+
+    private static int scaled(int side, int part, int whole) => Math.max((side * part + whole / 2) / whole, 1);
+
+    private static void checkSize(string method, int width, int height)
+    {
+        if (width < 1) {
+            throw new ArgumentOutOfRangeException(
+                "width",
+                `Image.${method}: width is ${width}, and it must be 1 or more`,
+            );
+        }
+        if (height < 1) {
+            throw new ArgumentOutOfRangeException(
+                "height",
+                `Image.${method}: height is ${height}, and it must be 1 or more`,
+            );
+        }
+    }
+}

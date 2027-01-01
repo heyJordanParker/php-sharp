@@ -19,6 +19,7 @@ mod filter;
 mod format;
 mod hash;
 mod html;
+mod image;
 mod ini;
 mod ini_file;
 #[cfg(sharp_icu)]

@@ -110,6 +110,12 @@ The standard library covers what modern standard libraries cover (decision 96). 
 | Random numbers, bytes, a shuffle, a pick | `random.nextInt(min, max)`, `nextFloat()`, `nextBytes(length)`, `shuffle(items)`, `pick(items)` | `Random\Randomizer` |
 | A seeded generator | `new FakeRandom(seed)`, from `Sharp.Testing` | `Random\Engine\Mt19937` |
 
+## Images
+
+| Operation | PHP# | Runs on |
+| --- | --- | --- |
+| Decode, resize, crop, rotate, strip EXIF, encode, BlurHash | `Image.decode(bytes, maxPixels)`, `img.resize`, `fit`, `crop`, `rotate`, `stripMetadata`, `encode(format, quality)`, `blurhash`, `Image.fromBlurhash`, for PNG, JPEG, WebP and AVIF | image, fast_image_resize and blurhash, through `sharp/runtime`'s `image`, in the native build alone |
+
 ## Encoding and cryptography
 
 | Operation | PHP# | Runs on |

@@ -46,6 +46,7 @@ pub mod iconv;
 pub mod icu;
 mod icu_dates;
 pub mod idn;
+pub mod image;
 pub mod ini;
 pub mod ini_file;
 pub mod json;

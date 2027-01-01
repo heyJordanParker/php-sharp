@@ -7393,6 +7393,7 @@ Import a standard library class from its domain under `Sharp`, as `import Sharp.
 - `Sharp.Globalization` holds `Localizer`.
 - `Sharp.Encoding` holds `Json`, `Serialized`, `Base64`, `Hex` and `Compression`.
 - `Sharp.Security` holds `Hash`, `Hmac`, `Secret` and `Hashed`.
+- `Sharp.Media` holds `Image`, `ImageFormat`, `Rotation`, `ResizeFilter` and `ImageError`.
 - `Sharp.Interop` holds every API that names PHP, which a program imports only to work with plain PHP: `PhpGlobals` and `Superglobal`, the members of a plain PHP date and `toPhpDateTime()` in `PhpDates` and `PhpDateTimes`, and `PhpLiteral`.
 
 **`Sharp` itself is imported by default,** together with the standard library's extensions on `string`, `int`, `float`, `List`, `Map` and `Set`. A bare `Int` is `Sharp.Int`, a bare `Math` is `Sharp.Math`, a bare `Decimal` is `Sharp.Decimal`, a bare `Key` is the standard attribute, and `name.trim()` needs no import. `Sharp` holds the number types and their enums, and `Bytes` (section 18): `Int`, `Float`, `Math`, `Decimal`, `BigInteger`, `RoundingMode`, `ByteOrder` and `Bytes`. A class the file declares or imports, or a class in the file's own namespace, shadows the default one, `Error` included (section 31):
@@ -7900,6 +7901,18 @@ BigInteger.of(255).toString(16);                                       // "ff"
 (BigInteger.of(-7) / BigInteger.of(2)).toString();                     // "-3"
 Decimal.parse("1").unwrap() / Decimal.parse("3").unwrap();             // compile error: Decimal has no /, so call divide with a scale
 ```
+
+### Images
+
+**`Image` is a picture that never changes,** and `import Sharp.Media.Image;` names it. `Image.decode(bytes, maxPixels: 25_000_000)` reads a PNG, a JPEG, a WebP or an AVIF, and each change gives a new `Image`: `img.fit(800, 800).stripMetadata().encode(ImageFormat.WebP, quality: 82)`. Its methods are `uses none`, and it is in the native build alone.
+
+- `Image.decode` gives a `Result<Image, ImageError>`. It reads the size the file states before it takes memory for a pixel, and a picture of more pixels than `maxPixels` is `ImageError.ExceedsMaxPixels`. PHP# sets no limit of its own. Bytes of another format are `ImageError.UnsupportedFormat`, and a broken file is `ImageError.Malformed`, whose `reason` says what is wrong. An animated WebP gives its first picture.
+- A picture a camera took sideways is read upright, as its EXIF orientation says, so `width` and `height` are those a person sees.
+- `resize(width, height, filter)` scales to exactly that size, by `ResizeFilter.Lanczos3` when no filter is given. `fit(maxWidth, maxHeight)` scales down to the largest size inside both that keeps the picture's shape, and leaves a picture that fits as it is. `crop(x, y, width, height)` takes a part, and `rotate(Rotation.Deg90)` turns clockwise.
+- `stripMetadata()` leaves out the EXIF, such as where a photo was taken. It keeps the color profile, without which the colors would change.
+- `encode(format, quality)` writes the file as `Bytes`. `quality` is from 1 to 100. With none, a WebP loses nothing, a JPEG is written at 75 and an AVIF at 80. A PNG never loses anything, so its quality changes nothing. A JPEG holds no transparency, so it shows the picture over white. An AVIF is written in sRGB.
+- `blurhash(xComponents, yComponents)` gives the picture's BlurHash, a short text that paints a blurred placeholder, from 1 to 9 components each way. `Image.fromBlurhash(hash, width, height)` paints it, and a text that is no BlurHash is `ImageError.Malformed`.
+- A size below 1, a part outside the picture, a quality or a number of components outside its range throws `ArgumentOutOfRangeException`. `encode` throws `ArgumentException` for a picture its format can't hold, as a WebP of more than 16,383 pixels a side.
 
 ### Time values
 

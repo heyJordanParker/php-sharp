@@ -1,0 +1,13 @@
+namespace Sharp.Media;
+
+public enum ResizeFilter : string
+{
+    case Nearest = "nearest";
+    case Box = "box";
+    case Bilinear = "bilinear";
+    case Hamming = "hamming";
+    case CatmullRom = "catmullRom";
+    case Mitchell = "mitchell";
+    case Gaussian = "gaussian";
+    case Lanczos3 = "lanczos3";
+}

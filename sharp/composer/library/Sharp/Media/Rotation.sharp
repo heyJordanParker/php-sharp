@@ -1,0 +1,8 @@
+namespace Sharp.Media;
+
+public enum Rotation : int
+{
+    case Deg90 = 90;
+    case Deg180 = 180;
+    case Deg270 = 270;
+}

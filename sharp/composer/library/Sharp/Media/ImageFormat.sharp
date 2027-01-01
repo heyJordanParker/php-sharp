@@ -1,0 +1,9 @@
+namespace Sharp.Media;
+
+public enum ImageFormat : string
+{
+    case WebP = "webp";
+    case Jpeg = "jpeg";
+    case Png = "png";
+    case Avif = "avif";
+}

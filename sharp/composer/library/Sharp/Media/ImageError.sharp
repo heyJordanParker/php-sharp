@@ -1,0 +1,14 @@
+namespace Sharp.Media;
+
+public enum ImageError : Error
+{
+    case ExceedsMaxPixels;
+    case UnsupportedFormat;
+    case Malformed(string reason);
+
+    public string message => match (this) {
+        ImageError.ExceedsMaxPixels => "the image has more pixels than maxPixels allows",
+        ImageError.UnsupportedFormat => "the bytes are no PNG, JPEG, WebP or AVIF image that can be read",
+        ImageError.Malformed(string reason) => `the image can't be read: ${reason}`,
+    };
+}

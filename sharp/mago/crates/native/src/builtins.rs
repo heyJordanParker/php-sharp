@@ -324,6 +324,57 @@ pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
             returns: PROBLEMS,
             missing: false,
         }),
+        b"imageDecode" => Some(Builtin {
+            symbol: "sharp_image_decode",
+            parameters: &[Type::Text, Type::Int],
+            returns: Type::List(Element::Counted),
+            missing: false,
+        }),
+        b"imageFromBlurhash" => Some(Builtin {
+            symbol: "sharp_image_from_blurhash",
+            parameters: &[Type::Text, Type::Int, Type::Int],
+            returns: Type::List(Element::Counted),
+            missing: false,
+        }),
+        b"imageWidth" => {
+            Some(Builtin { symbol: "sharp_image_width", parameters: &[Type::Text], returns: Type::Int, missing: false })
+        }
+        b"imageHeight" => Some(Builtin {
+            symbol: "sharp_image_height",
+            parameters: &[Type::Text],
+            returns: Type::Int,
+            missing: false,
+        }),
+        b"imageResize" => Some(Builtin {
+            symbol: "sharp_image_resize",
+            parameters: &[Type::Text, Type::Int, Type::Int, Type::Text],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"imageCrop" => Some(Builtin {
+            symbol: "sharp_image_crop",
+            parameters: &[Type::Text, Type::Int, Type::Int, Type::Int, Type::Int],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"imageRotate" => Some(Builtin {
+            symbol: "sharp_image_rotate",
+            parameters: &[Type::Text, Type::Int],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"imageEncode" => Some(Builtin {
+            symbol: "sharp_image_encode",
+            parameters: &[Type::Text, Type::Text, Type::Text, Type::Text, Type::Int],
+            returns: Type::List(Element::Counted),
+            missing: false,
+        }),
+        b"imageBlurhash" => Some(Builtin {
+            symbol: "sharp_image_blurhash",
+            parameters: &[Type::Text, Type::Int, Type::Int],
+            returns: Type::Text,
+            missing: false,
+        }),
         b"compare" => Some(Builtin {
             symbol: "sharp_compare",
             parameters: &[Type::Mixed, Type::Mixed],
