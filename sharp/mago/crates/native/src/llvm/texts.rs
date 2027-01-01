@@ -2,6 +2,7 @@
 
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
+use inkwell::builder::Builder;
 use inkwell::module::Linkage;
 use inkwell::types::FunctionType;
 use inkwell::values::BasicMetadataValueEnum;
@@ -37,6 +38,9 @@ const JOINED: usize = 12;
 
 /// The most bytes that a text has in its own object where the runtime joins it, as sharp/runtime does.
 const WHOLE_MOST: u64 = 1000;
+
+/// The most bytes of a joined text whose words are put together in registers, which two of them hold.
+const WORDS: u64 = 16;
 
 /// The bits of the word of a `string` that a part takes beside its length.
 const KNOWN: u64 = layouts::TEXT_UTF8 | layouts::TEXT_ASCII;
@@ -176,6 +180,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let most = integer.const_int(WHOLE_MOST, false);
         let is_long = builder.build_int_compare(IntPredicate::UGT, length, most, "")?;
+        let (few, more) =
+            (self.context.append_basic_block(joiner, "few"), self.context.append_basic_block(joiner, "more"));
+        let after_one = builder.build_int_sub(length, integer.const_int(1, false), "")?;
+        let is_few = builder.build_int_compare(IntPredicate::ULT, after_one, integer.const_int(WORDS, false), "")?;
+        builder.build_conditional_branch(is_few, few, more)?;
+
+        builder.position_at_end(few);
+        builder.build_return(Some(&self.of_few(&builder, parts, &lengths, [length, known])?))?;
+
+        builder.position_at_end(more);
         builder.build_conditional_branch(is_long, long, short)?;
 
         builder.position_at_end(short);
@@ -209,6 +223,41 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         builder.build_return(Some(&text))?;
 
         Ok(joiner)
+    }
+
+    /// The text of the parts, which are [`WORDS`] bytes at most together and whose lengths these are. Its words are put
+    /// together in registers, since a processor waits to read a word it just wrote in parts, as the hash of a text reads
+    /// it.
+    fn of_few(
+        &self,
+        builder: &Builder<'context>,
+        parts: &[[IntValue<'context>; 2]],
+        lengths: &[IntValue<'context>],
+        [length, known]: [IntValue<'context>; 2],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (pointer, integer) = (self.context.ptr_type(AddressSpace::default()), self.context.i64_type());
+        let wide = self.context.i128_type();
+        let value = |call: CallSiteValue<'context>| {
+            call.try_as_basic_value().basic().ok_or(Failure::new("a runtime function gives no value"))
+        };
+        let bytes_of = self.runtime_function("sharp_text_bytes_of_part", wide.fn_type(&[integer.into(); 3], false));
+        let (mut bytes, mut before) = (wide.const_zero(), integer.const_zero());
+        for ([word, kind], length) in parts.iter().zip(lengths) {
+            let own = value(builder.build_call(bytes_of, &[(*word).into(), (*kind).into(), (*length).into()], "")?)?;
+            // Only a part of no bytes comes after all of them, and it goes anywhere.
+            let bits = builder.build_left_shift(before, integer.const_int(3, false), "")?;
+            let bits = builder.build_and(bits, integer.const_int(8 * WORDS - 1, false), "")?;
+            let bits = builder.build_int_z_extend(bits, wide, "")?;
+            let own = builder.build_left_shift(own.into_int_value(), bits, "")?;
+            bytes = builder.build_or(bytes, own, "")?;
+            before = builder.build_int_add(before, *length, "")?;
+        }
+        let low = builder.build_int_truncate(bytes, integer, "")?;
+        let high = builder.build_right_shift(bytes, wide.const_int(64, false), false, "")?;
+        let high = builder.build_int_truncate(high, integer, "")?;
+        let of_bytes = self.runtime_function("sharp_text_of_two_words", pointer.fn_type(&[integer.into(); 4], false));
+
+        value(builder.build_call(of_bytes, &[low.into(), high.into(), length.into(), known.into()], "")?)
     }
 
     /// The text of the local, which nothing reads after this, with the parts after it. It grows where it is, where it

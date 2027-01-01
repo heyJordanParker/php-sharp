@@ -1504,6 +1504,80 @@ pub unsafe extern "C" fn sharp_text_write_part(word: u64, kind: u64, length: usi
     unsafe { write_part([word, kind], length, to) };
 }
 
+/// The bytes of the part, 16 at most, from the lowest of the number on, with zeros after them. A text whose words are put
+/// together so is read again at once, where a processor waits for one it wrote in parts.
+///
+/// # Safety
+///
+/// `length` is what [`sharp_text_length_of_part`] gives, and the part's bytes are there to read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_bytes_of_part(word: u64, kind: u64, length: usize) -> u128 {
+    let value = word.cast_signed();
+    if kind < INT - PADDED {
+        // SAFETY: the caller's contract above.
+        let bytes = unsafe { std::slice::from_raw_parts(word as *const u8, length) };
+        if length <= 8 {
+            return u128::from(padded(bytes));
+        }
+        let [first, last] = [&bytes[..8], &bytes[length - 8..]].map(padded);
+
+        return u128::from(first) | (u128::from(last >> (8 * (16 - length))) << 64);
+    }
+    let number = value.unsigned_abs();
+    let signed = usize::from(value < 0);
+    if kind != INT && signed == 1 {
+        let mut room = [0; 16];
+        // SAFETY: there is room for 16 bytes, and the number takes `length` of them.
+        unsafe { write_padded(value, length, room.as_mut_ptr()) };
+
+        return u128::from_le_bytes(room);
+    }
+    let count = length - signed;
+    let digits = if number < EIGHT_DIGITS && count <= 8 {
+        u128::from(eight_digits(number) >> (64 - 8 * count as u32))
+    } else {
+        let [high, low] = [number / EIGHT_DIGITS, number % EIGHT_DIGITS].map(|half| u128::from(eight_digits(half)));
+
+        (high | (low << 64)) >> (128 - 8 * count as u32)
+    };
+
+    if signed == 1 { (digits << 8) | u128::from(b'-') } else { digits }
+}
+
+/// The first number of nine digits.
+const EIGHT_DIGITS: u64 = 100_000_000;
+
+/// The eight digits of a number below [`EIGHT_DIGITS`], with zeros before it, the first in the lowest byte.
+///
+/// Each step splits every part of the number into two of half as many digits, which stand beside each other, as Paul
+/// Khuong's `itoa` does.
+#[inline(always)]
+const fn eight_digits(number: u64) -> u64 {
+    let fours = (number / 10_000) | ((number % 10_000) << 32);
+    let hundreds = ((fours * 10_486) >> 20) & 0x0000_007f_0000_007f;
+    let twos = hundreds | ((fours - 100 * hundreds) << 16);
+    let tens = ((twos * 103) >> 10) & 0x000f_000f_000f_000f;
+    let ones = tens | ((twos - 10 * tens) << 8);
+
+    ones | 0x3030_3030_3030_3030
+}
+
+/// The `string` of `length` bytes, from 1 to 16, which `low` and `high` hold from the lowest on. `known` says what is
+/// known of them.
+///
+/// # Safety
+///
+/// The bytes after the `length` ones are zeros.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_of_two_words(low: u64, high: u64, length: usize, known: u64) -> Text {
+    // SAFETY: the caller's contract above.
+    let text = unsafe {
+        if length <= 8 { Text::of_word(low, length) } else { Text::of_words(length, [low.to_le(), high.to_le()]) }
+    };
+
+    text.knowing(known)
+}
+
 /// The `string` that holds each of `count` parts at `parts` one after another.
 ///
 /// # Safety

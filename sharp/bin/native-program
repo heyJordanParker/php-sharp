@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts what_main_holds_last collections_in_constants rows_of_a_table sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts texts_of_two_words what_main_holds_last collections_in_constants rows_of_a_table sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10110,6 +10110,541 @@ first closed
 second closed
 OUTPUT
 echo "The program ends with what main holds, and a paused body's finally still runs."
+}
+
+texts_of_two_words() {
+# A text of sixteen bytes at most is put together in registers, whatever its parts are.
+cd "$project"
+"$sharp" new console texts-of-two-words-app
+cd texts-of-two-words-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        Map<string, int> seen = [:];
+        List<string> starts = ["", "a", "é", "seven b", "eight by", "nine byte", "fifteen bytes a", "sixteen bytes ab"];
+        for (let number = 7; number < 10000000000000000; number = number * 10 + 7) {
+            for (const start of starts) {
+                for (const signed of [number, -number]) {
+                    const text = `${start}${signed}`;
+                    const other = `${signed}${start}`;
+                    seen[text] = (seen[text] ?? 0) + text.length();
+                    seen[other] = (seen[other] ?? 0) + other.length();
+                }
+            }
+        }
+        const few = seen[`a${starts.count() - 1}`] ?? 0;
+        for (const [text, length] of seen) {
+            this.console.writeLine(`${text} ${length}`);
+        }
+        this.console.writeLine(`${few} ${seen.count()}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/texts-of-two-words" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/texts-of-two-words" > texts-of-two-words.out
+diff - texts-of-two-words.out <<'OUTPUT'
+7 2
+-7 4
+a7 2
+7a 2
+a-7 3
+-7a 3
+é7 2
+7é 2
+é-7 3
+-7é 3
+seven b7 8
+7seven b 8
+seven b-7 9
+-7seven b 9
+eight by7 9
+7eight by 9
+eight by-7 10
+-7eight by 10
+nine byte7 10
+7nine byte 10
+nine byte-7 11
+-7nine byte 11
+fifteen bytes a7 16
+7fifteen bytes a 16
+fifteen bytes a-7 17
+-7fifteen bytes a 17
+sixteen bytes ab7 17
+7sixteen bytes ab 17
+sixteen bytes ab-7 18
+-7sixteen bytes ab 18
+77 4
+-77 6
+a77 3
+77a 3
+a-77 4
+-77a 4
+é77 3
+77é 3
+é-77 4
+-77é 4
+seven b77 9
+77seven b 9
+seven b-77 10
+-77seven b 10
+eight by77 10
+77eight by 10
+eight by-77 11
+-77eight by 11
+nine byte77 11
+77nine byte 11
+nine byte-77 12
+-77nine byte 12
+fifteen bytes a77 17
+77fifteen bytes a 17
+fifteen bytes a-77 18
+-77fifteen bytes a 18
+sixteen bytes ab77 18
+77sixteen bytes ab 18
+sixteen bytes ab-77 19
+-77sixteen bytes ab 19
+777 6
+-777 8
+a777 4
+777a 4
+a-777 5
+-777a 5
+é777 4
+777é 4
+é-777 5
+-777é 5
+seven b777 10
+777seven b 10
+seven b-777 11
+-777seven b 11
+eight by777 11
+777eight by 11
+eight by-777 12
+-777eight by 12
+nine byte777 12
+777nine byte 12
+nine byte-777 13
+-777nine byte 13
+fifteen bytes a777 18
+777fifteen bytes a 18
+fifteen bytes a-777 19
+-777fifteen bytes a 19
+sixteen bytes ab777 19
+777sixteen bytes ab 19
+sixteen bytes ab-777 20
+-777sixteen bytes ab 20
+7777 8
+-7777 10
+a7777 5
+7777a 5
+a-7777 6
+-7777a 6
+é7777 5
+7777é 5
+é-7777 6
+-7777é 6
+seven b7777 11
+7777seven b 11
+seven b-7777 12
+-7777seven b 12
+eight by7777 12
+7777eight by 12
+eight by-7777 13
+-7777eight by 13
+nine byte7777 13
+7777nine byte 13
+nine byte-7777 14
+-7777nine byte 14
+fifteen bytes a7777 19
+7777fifteen bytes a 19
+fifteen bytes a-7777 20
+-7777fifteen bytes a 20
+sixteen bytes ab7777 20
+7777sixteen bytes ab 20
+sixteen bytes ab-7777 21
+-7777sixteen bytes ab 21
+77777 10
+-77777 12
+a77777 6
+77777a 6
+a-77777 7
+-77777a 7
+é77777 6
+77777é 6
+é-77777 7
+-77777é 7
+seven b77777 12
+77777seven b 12
+seven b-77777 13
+-77777seven b 13
+eight by77777 13
+77777eight by 13
+eight by-77777 14
+-77777eight by 14
+nine byte77777 14
+77777nine byte 14
+nine byte-77777 15
+-77777nine byte 15
+fifteen bytes a77777 20
+77777fifteen bytes a 20
+fifteen bytes a-77777 21
+-77777fifteen bytes a 21
+sixteen bytes ab77777 21
+77777sixteen bytes ab 21
+sixteen bytes ab-77777 22
+-77777sixteen bytes ab 22
+777777 12
+-777777 14
+a777777 7
+777777a 7
+a-777777 8
+-777777a 8
+é777777 7
+777777é 7
+é-777777 8
+-777777é 8
+seven b777777 13
+777777seven b 13
+seven b-777777 14
+-777777seven b 14
+eight by777777 14
+777777eight by 14
+eight by-777777 15
+-777777eight by 15
+nine byte777777 15
+777777nine byte 15
+nine byte-777777 16
+-777777nine byte 16
+fifteen bytes a777777 21
+777777fifteen bytes a 21
+fifteen bytes a-777777 22
+-777777fifteen bytes a 22
+sixteen bytes ab777777 22
+777777sixteen bytes ab 22
+sixteen bytes ab-777777 23
+-777777sixteen bytes ab 23
+7777777 14
+-7777777 16
+a7777777 8
+7777777a 8
+a-7777777 9
+-7777777a 9
+é7777777 8
+7777777é 8
+é-7777777 9
+-7777777é 9
+seven b7777777 14
+7777777seven b 14
+seven b-7777777 15
+-7777777seven b 15
+eight by7777777 15
+7777777eight by 15
+eight by-7777777 16
+-7777777eight by 16
+nine byte7777777 16
+7777777nine byte 16
+nine byte-7777777 17
+-7777777nine byte 17
+fifteen bytes a7777777 22
+7777777fifteen bytes a 22
+fifteen bytes a-7777777 23
+-7777777fifteen bytes a 23
+sixteen bytes ab7777777 23
+7777777sixteen bytes ab 23
+sixteen bytes ab-7777777 24
+-7777777sixteen bytes ab 24
+77777777 16
+-77777777 18
+a77777777 9
+77777777a 9
+a-77777777 10
+-77777777a 10
+é77777777 9
+77777777é 9
+é-77777777 10
+-77777777é 10
+seven b77777777 15
+77777777seven b 15
+seven b-77777777 16
+-77777777seven b 16
+eight by77777777 16
+77777777eight by 16
+eight by-77777777 17
+-77777777eight by 17
+nine byte77777777 17
+77777777nine byte 17
+nine byte-77777777 18
+-77777777nine byte 18
+fifteen bytes a77777777 23
+77777777fifteen bytes a 23
+fifteen bytes a-77777777 24
+-77777777fifteen bytes a 24
+sixteen bytes ab77777777 24
+77777777sixteen bytes ab 24
+sixteen bytes ab-77777777 25
+-77777777sixteen bytes ab 25
+777777777 18
+-777777777 20
+a777777777 10
+777777777a 10
+a-777777777 11
+-777777777a 11
+é777777777 10
+777777777é 10
+é-777777777 11
+-777777777é 11
+seven b777777777 16
+777777777seven b 16
+seven b-777777777 17
+-777777777seven b 17
+eight by777777777 17
+777777777eight by 17
+eight by-777777777 18
+-777777777eight by 18
+nine byte777777777 18
+777777777nine byte 18
+nine byte-777777777 19
+-777777777nine byte 19
+fifteen bytes a777777777 24
+777777777fifteen bytes a 24
+fifteen bytes a-777777777 25
+-777777777fifteen bytes a 25
+sixteen bytes ab777777777 25
+777777777sixteen bytes ab 25
+sixteen bytes ab-777777777 26
+-777777777sixteen bytes ab 26
+7777777777 20
+-7777777777 22
+a7777777777 11
+7777777777a 11
+a-7777777777 12
+-7777777777a 12
+é7777777777 11
+7777777777é 11
+é-7777777777 12
+-7777777777é 12
+seven b7777777777 17
+7777777777seven b 17
+seven b-7777777777 18
+-7777777777seven b 18
+eight by7777777777 18
+7777777777eight by 18
+eight by-7777777777 19
+-7777777777eight by 19
+nine byte7777777777 19
+7777777777nine byte 19
+nine byte-7777777777 20
+-7777777777nine byte 20
+fifteen bytes a7777777777 25
+7777777777fifteen bytes a 25
+fifteen bytes a-7777777777 26
+-7777777777fifteen bytes a 26
+sixteen bytes ab7777777777 26
+7777777777sixteen bytes ab 26
+sixteen bytes ab-7777777777 27
+-7777777777sixteen bytes ab 27
+77777777777 22
+-77777777777 24
+a77777777777 12
+77777777777a 12
+a-77777777777 13
+-77777777777a 13
+é77777777777 12
+77777777777é 12
+é-77777777777 13
+-77777777777é 13
+seven b77777777777 18
+77777777777seven b 18
+seven b-77777777777 19
+-77777777777seven b 19
+eight by77777777777 19
+77777777777eight by 19
+eight by-77777777777 20
+-77777777777eight by 20
+nine byte77777777777 20
+77777777777nine byte 20
+nine byte-77777777777 21
+-77777777777nine byte 21
+fifteen bytes a77777777777 26
+77777777777fifteen bytes a 26
+fifteen bytes a-77777777777 27
+-77777777777fifteen bytes a 27
+sixteen bytes ab77777777777 27
+77777777777sixteen bytes ab 27
+sixteen bytes ab-77777777777 28
+-77777777777sixteen bytes ab 28
+777777777777 24
+-777777777777 26
+a777777777777 13
+777777777777a 13
+a-777777777777 14
+-777777777777a 14
+é777777777777 13
+777777777777é 13
+é-777777777777 14
+-777777777777é 14
+seven b777777777777 19
+777777777777seven b 19
+seven b-777777777777 20
+-777777777777seven b 20
+eight by777777777777 20
+777777777777eight by 20
+eight by-777777777777 21
+-777777777777eight by 21
+nine byte777777777777 21
+777777777777nine byte 21
+nine byte-777777777777 22
+-777777777777nine byte 22
+fifteen bytes a777777777777 27
+777777777777fifteen bytes a 27
+fifteen bytes a-777777777777 28
+-777777777777fifteen bytes a 28
+sixteen bytes ab777777777777 28
+777777777777sixteen bytes ab 28
+sixteen bytes ab-777777777777 29
+-777777777777sixteen bytes ab 29
+7777777777777 26
+-7777777777777 28
+a7777777777777 14
+7777777777777a 14
+a-7777777777777 15
+-7777777777777a 15
+é7777777777777 14
+7777777777777é 14
+é-7777777777777 15
+-7777777777777é 15
+seven b7777777777777 20
+7777777777777seven b 20
+seven b-7777777777777 21
+-7777777777777seven b 21
+eight by7777777777777 21
+7777777777777eight by 21
+eight by-7777777777777 22
+-7777777777777eight by 22
+nine byte7777777777777 22
+7777777777777nine byte 22
+nine byte-7777777777777 23
+-7777777777777nine byte 23
+fifteen bytes a7777777777777 28
+7777777777777fifteen bytes a 28
+fifteen bytes a-7777777777777 29
+-7777777777777fifteen bytes a 29
+sixteen bytes ab7777777777777 29
+7777777777777sixteen bytes ab 29
+sixteen bytes ab-7777777777777 30
+-7777777777777sixteen bytes ab 30
+77777777777777 28
+-77777777777777 30
+a77777777777777 15
+77777777777777a 15
+a-77777777777777 16
+-77777777777777a 16
+é77777777777777 15
+77777777777777é 15
+é-77777777777777 16
+-77777777777777é 16
+seven b77777777777777 21
+77777777777777seven b 21
+seven b-77777777777777 22
+-77777777777777seven b 22
+eight by77777777777777 22
+77777777777777eight by 22
+eight by-77777777777777 23
+-77777777777777eight by 23
+nine byte77777777777777 23
+77777777777777nine byte 23
+nine byte-77777777777777 24
+-77777777777777nine byte 24
+fifteen bytes a77777777777777 29
+77777777777777fifteen bytes a 29
+fifteen bytes a-77777777777777 30
+-77777777777777fifteen bytes a 30
+sixteen bytes ab77777777777777 30
+77777777777777sixteen bytes ab 30
+sixteen bytes ab-77777777777777 31
+-77777777777777sixteen bytes ab 31
+777777777777777 30
+-777777777777777 32
+a777777777777777 16
+777777777777777a 16
+a-777777777777777 17
+-777777777777777a 17
+é777777777777777 16
+777777777777777é 16
+é-777777777777777 17
+-777777777777777é 17
+seven b777777777777777 22
+777777777777777seven b 22
+seven b-777777777777777 23
+-777777777777777seven b 23
+eight by777777777777777 23
+777777777777777eight by 23
+eight by-777777777777777 24
+-777777777777777eight by 24
+nine byte777777777777777 24
+777777777777777nine byte 24
+nine byte-777777777777777 25
+-777777777777777nine byte 25
+fifteen bytes a777777777777777 30
+777777777777777fifteen bytes a 30
+fifteen bytes a-777777777777777 31
+-777777777777777fifteen bytes a 31
+sixteen bytes ab777777777777777 31
+777777777777777sixteen bytes ab 31
+sixteen bytes ab-777777777777777 32
+-777777777777777sixteen bytes ab 32
+7777777777777777 32
+-7777777777777777 34
+a7777777777777777 17
+7777777777777777a 17
+a-7777777777777777 18
+-7777777777777777a 18
+é7777777777777777 17
+7777777777777777é 17
+é-7777777777777777 18
+-7777777777777777é 18
+seven b7777777777777777 23
+7777777777777777seven b 23
+seven b-7777777777777777 24
+-7777777777777777seven b 24
+eight by7777777777777777 24
+7777777777777777eight by 24
+eight by-7777777777777777 25
+-7777777777777777eight by 25
+nine byte7777777777777777 25
+7777777777777777nine byte 25
+nine byte-7777777777777777 26
+-7777777777777777nine byte 26
+fifteen bytes a7777777777777777 31
+7777777777777777fifteen bytes a 31
+fifteen bytes a-7777777777777777 32
+-7777777777777777fifteen bytes a 32
+sixteen bytes ab7777777777777777 32
+7777777777777777sixteen bytes ab 32
+sixteen bytes ab-7777777777777777 33
+-7777777777777777sixteen bytes ab 33
+2 480
+OUTPUT
+echo "A short text of parts holds each of their bytes."
 }
 
 cut_texts() {
