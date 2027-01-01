@@ -1,9 +1,0 @@
-namespace App;
-
-internal struct Cell
-{
-    public Cell(
-        internal int x { get; },
-        internal int y { get; },
-    ) {}
-}

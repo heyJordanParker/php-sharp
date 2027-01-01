@@ -1,8 +1,0 @@
-namespace App;
-
-internal struct OrderRoute
-{
-    public OrderRoute(
-        public int id { get; },
-    ) {}
-}
