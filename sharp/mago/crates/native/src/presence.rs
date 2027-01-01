@@ -310,6 +310,10 @@ impl Presence {
                     self.write_local(called.0, Local(index), null);
                 }
             }
+            Node::Expression(Expression::Ranked(called, _, _, by)) => {
+                let null = self.is_null(at, by, kinds);
+                self.write_local(called.0, Local(0), null);
+            }
             Node::Expression(Expression::Parallel(called, ..)) => {
                 for index in 0..self.locals[called.0].len() {
                     self.write_local(called.0, Local(index), true);
@@ -373,6 +377,7 @@ impl Presence {
             | Expression::List(..)
             | Expression::ListJoin(..)
             | Expression::Sorted(..)
+            | Expression::Ranked(..)
             | Expression::Table { .. }
             | Expression::EntryKey(..)
             | Expression::Keys(..)

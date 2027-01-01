@@ -154,7 +154,7 @@ impl Slots {
                     self.arguments(*constructor, arguments, 1, of);
                 }
                 Expression::Parallel(function, ..) => self.any_from(*function, 0),
-                Expression::Sorted(function, _, _, by) => {
+                Expression::Sorted(function, _, _, by) | Expression::Ranked(function, _, _, by) => {
                     self.any_from(*function, 1);
                     self.arguments(*function, std::slice::from_ref(&**by), 0, of);
                 }

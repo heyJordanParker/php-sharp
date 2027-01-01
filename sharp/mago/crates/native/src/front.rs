@@ -3515,7 +3515,7 @@ impl Tables {
                 pick(same, int(0), Box::new(pick(left, int(1), int(-1))))
             }
             Concrete::Tuple(elements) => {
-                mir::Expression::Call(self.tuple_order(elements, operator)?, vec![left, right])
+                mir::Expression::Call(self.tuple_order(elements, 0, operator)?, vec![left, right])
             }
             Concrete::Object(instance) => mir::Expression::Call(operator(instance)?, vec![left, right]),
             Concrete::Nullable(held) => {
@@ -3534,10 +3534,11 @@ impl Tables {
         })
     }
 
-    /// The function that orders two tuples of the elements.
+    /// The function that orders two tuples of the elements by those from the place `first` on.
     fn tuple_order(
         &self,
         elements: &[Concrete],
+        first: usize,
         operator: &dyn Fn(&Instance) -> Option<mir::FunctionId>,
     ) -> Option<mir::FunctionId> {
         let kinds: Vec<Type> = elements.iter().map(Concrete::kind).collect();
@@ -3547,7 +3548,7 @@ impl Tables {
         let field =
             |local, index| mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(local))), class, index);
         let mut body = Vec::new();
-        for (index, element) in elements.iter().enumerate() {
+        for (index, element) in elements.iter().enumerate().skip(first) {
             let compared = self.order(element, field(0, index), field(1, index), operator)?;
             body.push(mir::Statement::Set(order, compared));
             let zero = Box::new(mir::Expression::Int(0));
@@ -12122,8 +12123,8 @@ impl<'program, 'check> Front<'program, 'check> {
                     | mir::Binary::LessOrEqual
                     | mir::Binary::Greater
                     | mir::Binary::GreaterOrEqual
-            ),
                     | mir::Binary::Compare
+            ),
             Type::Bool | Type::Object | Type::Struct(_) => {
                 matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual)
             }
@@ -13935,6 +13936,23 @@ impl<'program, 'check> Front<'program, 'check> {
                     self.method_of(body.tables, instance, COMPARISON, Vec::new()).map(|signature| signature.id)
                 };
                 let [left, right] = [0, 1].map(|local| mir::Expression::Local(mir::Local(local)));
+                if let Some(Concrete::Tuple(elements)) = key.as_ref().filter(|_| name.starts_with(b"sortedBy"))
+                    && let ranks = ordering::ranks_of(elements)
+                    && ranks > 0
+                {
+                    let held = tuple_type(elements.iter().map(Concrete::kind).collect());
+                    let kind = function_type((vec![element], Some(held)));
+                    // The number of a text says only how it starts.
+                    let exact = ranks - usize::from(elements[ranks - 1].kind() == Type::Text);
+                    if let Some(order) = body.tables.tuple_order(elements, exact, &operator) {
+                        values.push(self.expression_as(body, argument, Some(kind))?);
+                        let order = (exact < elements.len()).then_some(order);
+                        let descending = name == b"sortedByDescending";
+                        let sort = body.tables.sort_by_ranks(element, kind, (elements, ranks, order), descending);
+
+                        return Ok(mir::Expression::Call(sort, values));
+                    }
+                }
                 let ordering = key.as_ref().and_then(|key| {
                     let held = key.kind();
                     let compared = body.tables.order(key, left, right, &operator)?;

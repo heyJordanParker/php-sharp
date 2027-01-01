@@ -46,13 +46,14 @@ const COUNTED: u32 = 3;
 const COUNTED_IN_A_TABLE: u32 = 1;
 
 /// The runtime's functions on a `List` of references that it has for one of fields too.
-const LISTS: [(&str, &str); 11] = [
+const LISTS: [(&str, &str); 12] = [
     ("sharp_list_reversed_references", "sharp_list_reversed_fields"),
     ("sharp_list_slice_references", "sharp_list_slice_fields"),
     ("sharp_list_sorted_references_by_ints", "sharp_list_sorted_fields_by_ints"),
     ("sharp_list_sorted_references_by_floats", "sharp_list_sorted_fields_by_floats"),
     ("sharp_list_sorted_references_by_texts", "sharp_list_sorted_fields_by_texts"),
     ("sharp_list_sorted_references_by_nullables", "sharp_list_sorted_fields_by_nullables"),
+    ("sharp_list_placed_references", "sharp_list_placed_fields"),
     ("sharp_list_extend_references", "sharp_list_extend_fields"),
     ("sharp_list_clear_references", "sharp_list_clear_fields"),
     ("sharp_list_remove_at_references", "sharp_list_remove_at_fields"),
@@ -1368,6 +1369,14 @@ impl Flattens {
                 self.write(element, kind);
 
                 list
+            }
+            Expression::Ranked(order, _, list, by) => {
+                let order = order.0;
+                self.expression(list);
+                let by = self.expression(by);
+                self.moves(by, self.locals[order][0]);
+
+                None
             }
             Expression::Parallel(called, ..) => {
                 let called = *called;

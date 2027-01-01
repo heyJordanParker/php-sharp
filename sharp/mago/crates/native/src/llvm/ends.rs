@@ -51,7 +51,10 @@ pub(super) fn taken(program: &Program) -> Taken {
     }
     for function in &program.functions {
         each_in(&function.body, &mut |node| {
-            if let Node::Expression(Expression::Sorted(called, ..) | Expression::Parallel(called, ..)) = node {
+            if let Node::Expression(
+                Expression::Sorted(called, ..) | Expression::Ranked(called, ..) | Expression::Parallel(called, ..),
+            ) = node
+            {
                 known[called.0] = false;
             }
         });
@@ -75,7 +78,11 @@ pub(super) fn taken(program: &Program) -> Taken {
         let (mut changed, mut copied, mut written) = (Vec::new(), Vec::new(), Vec::new());
         each_in(&function.body, &mut |node| {
             match node {
-                Node::Expression(Expression::SetField(.., value) | Expression::Sorted(_, _, value, _)) => keep(value),
+                Node::Expression(
+                    Expression::SetField(.., value)
+                    | Expression::Sorted(_, _, value, _)
+                    | Expression::Ranked(_, _, value, _),
+                ) => keep(value),
                 Node::Expression(Expression::Initialize(_, _, values)) => {
                     for (_, value) in values {
                         keep(value);

@@ -90,6 +90,7 @@ impl Kinds {
             Expression::Text(_) | Expression::Join(_) | Expression::IntToText(_) => Type::Text,
             Expression::List(element, _) | Expression::ListJoin(element, ..) => Type::List(*element),
             Expression::Keys(..) | Expression::Values(..) | Expression::Sorted(..) => Type::List(Element::Counted),
+            Expression::Ranked(..) => Type::List(Element::Word),
             Expression::New(..)
             | Expression::Allocate(_)
             | Expression::Initialize(..)

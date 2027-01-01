@@ -1,4 +1,4 @@
-//! [`Expression::Sorted`]: the runtime's sort, asking a function of the program for the order.
+//! [`Expression::Sorted`] and [`Expression::Ranked`]: the runtime's sort, asking a function of the program for the order.
 
 use inkwell::AddressSpace;
 use inkwell::module::Linkage;
@@ -13,10 +13,12 @@ use crate::mir::FunctionId;
 use crate::mir::Type;
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
-    /// The list with its values of the type in the order `order` gives. The runtime takes that as a function of its own
-    /// convention, which keeps the first thing the order throws and says 0 for it.
+    /// What the runtime's `sort` gives for the list, by what `order` gives for two values of the type. The runtime takes
+    /// that as a function of its own convention, which keeps the first thing the order throws and says 0 for it. A width
+    /// says how many numbers the list holds for each value.
     pub(super) fn sorted(
         &mut self,
+        (sort, width): (&str, Option<usize>),
         order: FunctionId,
         element: Type,
         list: &'body Expression,
@@ -76,14 +78,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_return(Some(&integer.const_zero()))?;
         self.builder.position_at_end(after);
 
-        let kind = super::lists::name_of(element.element());
-        let name = format!("sharp_list_sorted_with_{kind}");
-        let sort = self
-            .module
-            .get_function(&name)
-            .unwrap_or_else(|| self.module.add_function(&name, pointer.fn_type(&[pointer.into(); 3], false), None));
         let asks = asks.as_global_value().as_pointer_value();
-        let sorted = self.called(sort, &[list.into(), context.into(), asks.into()])?;
+        let (mut takes, mut passed) = (vec![pointer.into(); 3], vec![list.into(), context.into(), asks.into()]);
+        if let Some(width) = width {
+            takes.push(integer.into());
+            passed.push(integer.const_int(width as u64, false).into());
+        }
+        let sort = self.runtime_function(sort, pointer.fn_type(&takes, false));
+        let sorted = self.called(sort, &passed)?;
         self.keep(sorted);
         let exception = self.builder.build_load(pointer, thrown, "")?.into_pointer_value();
         self.rethrow(exception)?;

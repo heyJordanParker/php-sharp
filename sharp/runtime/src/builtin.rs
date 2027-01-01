@@ -1948,6 +1948,24 @@ list_sorted! {
         sharp_list_sorted_fields_by_nullables FieldList;
 }
 
+/// The functions that give a `List` with its values in the order of the places beside them, where each stood.
+macro_rules! list_placed {
+    ($($symbol:ident $list:ty;)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(values: $list, places: List<i64>) -> $list {
+            values.ordered(places.iter().map(|&place| place as usize).collect())
+        }
+    )* };
+}
+
+list_placed! {
+    sharp_list_placed_words List<i64>;
+    sharp_list_placed_bytes List<bool>;
+    sharp_list_placed_references List<Reference>;
+    sharp_list_placed_mixed List<Held>;
+    sharp_list_placed_fields FieldList;
+}
+
 /// The `int`s, or the bits of the `float`s, in the order of the `int`s beside them, which move together.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_sorted_words_by_ints(values: List<i64>, keys: List<i64>, descending: bool) -> List<i64> {
@@ -2385,6 +2403,24 @@ pub extern "C" fn sharp_int_padded(value: i64, width: i64) -> Text {
     push_int(&mut written, value);
 
     Text::of(&written)
+}
+
+/// A number that is lower for the text that sorts first, or the same for two that start with the same eight bytes.
+#[unsafe(no_mangle)]
+#[expect(clippy::big_endian_bytes, reason = "the first byte decides before those after it")]
+pub extern "C" fn sharp_text_rank(text: ManuallyDrop<Text>) -> i64 {
+    let mut first = [0; 8];
+    for (to, from) in first.iter_mut().zip(text.iter()) {
+        *to = *from;
+    }
+
+    (u64::from_be_bytes(first) ^ (1 << 63)).cast_signed()
+}
+
+/// A number that is lower for the `float` that sorts first.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_float_rank(float: f64) -> i64 {
+    (float.rank() ^ (1 << 63)).cast_signed()
 }
 
 /// `Digits.at`: the number that `count` digits from `start` write, or null where there are not as many.

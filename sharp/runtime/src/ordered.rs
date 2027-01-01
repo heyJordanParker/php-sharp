@@ -11,6 +11,7 @@ use std::ffi::c_void;
 use std::hint::select_unpredictable;
 use std::mem::ManuallyDrop;
 use std::mem::MaybeUninit;
+use std::ops::Range;
 use std::ptr;
 
 use crate::value::FieldList;
@@ -468,7 +469,55 @@ sorted_with! {
     sharp_list_sorted_with_mixed Held;
 }
 
-/// As the ones above, for a list of the fields of objects.
+/// The places of the values that `numbers` holds `width` `int`s for, each after the other's, in the order of these.
+/// `order` says it for the places of two with the same.
+///
+/// # Safety
+///
+/// `order` takes `context` and two places, and unwinds from none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_ranked(
+    numbers: List<i64>,
+    context: *mut c_void,
+    order: Order,
+    width: usize,
+) -> List<i64> {
+    let rank = |place: u64, column: usize| numbers[place as usize * width + column].rank();
+    let mut ranks = by_rank(numbers.len() / width, |place| (rank(place as u64, 0), place as u64));
+    settle(&mut ranks, &mut Vec::new(), &rank, 1..width, &|one, other| {
+        // SAFETY: the caller's contract above.
+        unsafe { order(context, ptr::from_ref(one).cast(), ptr::from_ref(other).cast()) > 0 }
+    });
+
+    List::new(ranks.into_iter().map(|(_, place)| place.cast_signed()).collect())
+}
+
+/// Sorts the entries of each one rank by the ranks in the first of the columns, then by those in the rest, and at last by
+/// `after` for two of their places.
+fn settle(
+    entries: &mut [(u64, u64)],
+    spare: &mut Vec<(u64, u64)>,
+    rank: &impl Fn(u64, usize) -> u64,
+    columns: Range<usize>,
+    after: &impl Fn(&u64, &u64) -> bool,
+) {
+    for equal in entries.chunk_by_mut(|one, other| one.0 == other.0).filter(|equal| equal.len() > 1) {
+        if columns.is_empty() {
+            merge_sort(equal, |one, other| after(&one.1, &other.1));
+            continue;
+        }
+        let first = rank(equal[0].1, columns.start);
+        let mut differ = 0;
+        for entry in &mut *equal {
+            entry.0 = rank(entry.1, columns.start);
+            differ |= entry.0 ^ first;
+        }
+        sort_close(equal, spare, differ);
+        settle(equal, spare, rank, columns.start + 1..columns.end, after);
+    }
+}
+
+/// As [`sharp_list_sorted_with_words`], for a list of the fields of objects.
 ///
 /// # Safety
 ///

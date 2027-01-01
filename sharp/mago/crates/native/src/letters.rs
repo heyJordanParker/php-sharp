@@ -107,6 +107,7 @@ fn named(program: &Program) -> Vec<bool> {
         each_in(&function.body, &mut |node| match node {
             Node::Expression(
                 Expression::Sorted(called, ..)
+                | Expression::Ranked(called, ..)
                 | Expression::Parallel(called, ..)
                 | Expression::New(_, called, _)
                 | Expression::Value(_, called, _),

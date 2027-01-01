@@ -3932,7 +3932,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let stacks = self.lender.as_ref().is_some_and(|lender| lender.stacks(expression));
                 self.list(*element, values, stacks)?
             }
-            Expression::Sorted(order, element, list, by) => self.sorted(*order, *element, list, by)?,
+            Expression::Sorted(order, element, list, by) => {
+                let sort = format!("sharp_list_sorted_with_{}", lists::name_of(element.element()));
+                self.sorted((&sort, None), *order, *element, list, by)?
+            }
+            Expression::Ranked(order, width, list, by) => {
+                self.sorted(("sharp_list_ranked", Some(*width)), *order, Type::Int, list, by)?
+            }
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
             Expression::Within(index, start, count) => self.place_within(index, start, count)?,

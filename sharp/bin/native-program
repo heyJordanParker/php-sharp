@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts sorts_by_several_keys json_of_collections products_by_small_factors formatted_numbers rows_in_loops initialized_json texts_asked_in_place initialized_structs choices_that_fail lists_written_whole code_points divides_at_once whole_cases small_fields list_chunks null_places float_widths enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -9494,6 +9494,286 @@ OUTPUT
 echo "Json.encode writes each collection as it writes a value of any type."
 }
 
+sorts_by_several_keys() {
+# A sort by several keys gives each a number first, and its order is the one that a slow sort by the same order gives.
+cd "$project"
+"$sharp" new console sorts-by-several-keys-app
+cd sorts-by-several-keys-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<Player> players(int count)
+    {
+        List<Player> players = [];
+        let x = 11;
+        for (let i = 0; i < count; i++) {
+            x = x * 48271 % 2147483647;
+            const weight = x % 7 == 0 ? 0.0 : x % 11 == 0 ? -0.0 : (float) (x % 40 - 20) / 4.0;
+            players.add(new Player(
+                `player ${x % 90}`,
+                x % 5 == 0 ? "" : `team ${x % 4}`,
+                x % 13 == 0 ? Int.MIN : x % 50,
+                weight,
+                x % 3 == 0,
+                x % 6 == 0 ? null : x % 8,
+            ));
+        }
+
+        return players;
+    }
+
+    /// The list in the order the slow way, which keeps values that the order holds for equal in their places.
+    private List<Player> slow(List<Player> players, Function<int(Player, Player)> order)
+    {
+        List<Player> sorted = [];
+        for (const player of players) {
+            let at = sorted.count();
+            while (at > 0 && order(sorted[at - 1], player) > 0) {
+                at--;
+            }
+            sorted.insert(at, player);
+        }
+
+        return sorted;
+    }
+
+    private void same(string name, List<Player> one, List<Player> other)
+    {
+        let same = one.count() == other.count();
+        for (let i = 0; i < one.count(); i++) {
+            same = same && one[i].name == other[i].name && one[i].points == other[i].points
+                && one[i].team == other[i].team && one[i].rank == other[i].rank && one[i].weight == other[i].weight;
+        }
+        this.console.writeLine(`${name} ${one.count()} ${same}`);
+    }
+
+    public ExitCode main()
+    {
+        for (const count of [0, 1, 2, 9, 300, 3000]) {
+            const players = this.players(count);
+            this.same(
+                "points down, name",
+                players.sortedWith((a, b) => {
+                    if (a.points != b.points) {
+                        return b.points <=> a.points;
+                    }
+
+                    return a.name.compareTo(b.name);
+                }),
+                this.slow(players, (a, b) => a.points != b.points ? b.points <=> a.points : a.name <=> b.name),
+            );
+            this.same(
+                "team, weight, points",
+                players.sortedWith((a, b) => {
+                    const teams = a.team <=> b.team;
+                    if (teams != 0) {
+                        return teams;
+                    }
+                    const weights = a.weight <=> b.weight;
+                    if (weights != 0) {
+                        return weights;
+                    }
+
+                    return a.points <=> b.points;
+                }),
+                this.slow(
+                    players,
+                    (a, b) => a.team != b.team
+                        ? a.team <=> b.team
+                        : a.weight != b.weight ? a.weight <=> b.weight : a.points <=> b.points,
+                ),
+            );
+            this.same(
+                "weight, rank down",
+                players.sortedWith((a, b) => {
+                    if (a.weight != b.weight) {
+                        return a.weight <=> b.weight;
+                    }
+                    if (b.points != a.points) {
+                        return b.points <=> a.points;
+                    }
+
+                    return (b.rank ?? -1) <=> (a.rank ?? -1);
+                }),
+                this.slow(
+                    players,
+                    (a, b) => a.weight != b.weight
+                        ? a.weight <=> b.weight
+                        : a.points != b.points ? b.points <=> a.points : (b.rank ?? -1) <=> (a.rank ?? -1),
+                ),
+            );
+            this.same(
+                "by [weight, name]",
+                players.sortedBy(player => [player.weight, player.name]),
+                this.slow(players, (a, b) => a.weight != b.weight ? a.weight <=> b.weight : a.name <=> b.name),
+            );
+            this.same(
+                "by [in, points] down",
+                players.sortedByDescending(player => [player.isIn ? 1 : 0, player.points]),
+                this.slow(
+                    players,
+                    (a, b) => a.isIn != b.isIn ? (a.isIn ? -1 : 1) : b.points <=> a.points,
+                ),
+            );
+            this.same(
+                "by [team, rank, name] down",
+                players.sortedByDescending(player => [player.team, player.rank ?? 3, player.name]),
+                this.slow(
+                    players,
+                    (a, b) => a.team != b.team
+                        ? b.team <=> a.team
+                        : (a.rank ?? 3) != (b.rank ?? 3) ? (b.rank ?? 3) <=> (a.rank ?? 3) : b.name <=> a.name,
+                ),
+            );
+            this.same(
+                "by [rank, points]",
+                players.sortedBy(player => [player.points, player.rank]),
+                this.slow(
+                    players,
+                    (a, b) => a.points != b.points ? a.points <=> b.points : (a.rank ?? -1) <=> (b.rank ?? -1),
+                ),
+            );
+            const spots = players.map(player => new Spot(player.points, player.name, player.weight));
+            const byBoth = spots.sortedBy(spot => [-spot.y, spot.name]);
+            const byName = spots.sortedWith((a, b) => {
+                if (a.name != b.name) {
+                    return a.name <=> b.name;
+                }
+
+                return a.x <=> b.x;
+            });
+            let sum = 0;
+            for (let i = 1; i < count; i++) {
+                const one = byBoth[i - 1];
+                const other = byBoth[i];
+                sum += one.y < other.y || one.y == other.y && (one.name <=> other.name) > 0 ? 1 : 0;
+                const left = byName[i - 1];
+                const right = byName[i];
+                sum += left.name == right.name ? (left.x > right.x ? 1 : 0) : (left.name <=> right.name) > 0 ? 1 : 0;
+            }
+            this.console.writeLine(`spots ${byBoth.count()} ${byName.count()} ${sum}`);
+        }
+        const numbers = [5, 3, 9, 3, 7, 1];
+        this.console.writeLine(numbers.sortedBy(number => [number % 3, -number]).map(n => `${n}`).join(" "));
+        const words = ["pear", "fig", "apple", "figs", "", "pea"];
+        this.console.writeLine(words.sortedBy(word => [word.length(), word]).join(","));
+        this.console.writeLine(words.sortedByDescending(word => [word, word.length()]).join(","));
+        this.console.writeLine(
+            words
+                .sortedWith((a, b) => {
+                    if (a.length() != b.length()) {
+                        return a.length() <=> b.length();
+                    }
+
+                    return b <=> a;
+                })
+                .join(","),
+        );
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+cat > app/Player.sharp <<'SHARP'
+namespace App;
+
+internal final class Player
+{
+    internal Player(
+        internal string name { get; },
+        internal string team { get; },
+        internal int points { get; },
+        internal float weight { get; },
+        internal bool isIn { get; },
+        internal int? rank { get; },
+    ) {}
+}
+SHARP
+cat > app/Spot.sharp <<'SHARP'
+namespace App;
+
+internal struct Spot
+{
+    internal Spot(
+        internal int x { get; },
+        internal string name { get; },
+        internal float y { get; },
+    ) {}
+}
+SHARP
+"$sharp" debug native "$project/sorts-by-several-keys" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/sorts-by-several-keys" > sorts-by-several-keys.out
+diff - sorts-by-several-keys.out <<'OUTPUT'
+points down, name 0 true
+team, weight, points 0 true
+weight, rank down 0 true
+by [weight, name] 0 true
+by [in, points] down 0 true
+by [team, rank, name] down 0 true
+by [rank, points] 0 true
+spots 0 0 0
+points down, name 1 true
+team, weight, points 1 true
+weight, rank down 1 true
+by [weight, name] 1 true
+by [in, points] down 1 true
+by [team, rank, name] down 1 true
+by [rank, points] 1 true
+spots 1 1 0
+points down, name 2 true
+team, weight, points 2 true
+weight, rank down 2 true
+by [weight, name] 2 true
+by [in, points] down 2 true
+by [team, rank, name] down 2 true
+by [rank, points] 2 true
+spots 2 2 0
+points down, name 9 true
+team, weight, points 9 true
+weight, rank down 9 true
+by [weight, name] 9 true
+by [in, points] down 9 true
+by [team, rank, name] down 9 true
+by [rank, points] 9 true
+spots 9 9 0
+points down, name 300 true
+team, weight, points 300 true
+weight, rank down 300 true
+by [weight, name] 300 true
+by [in, points] down 300 true
+by [team, rank, name] down 300 true
+by [rank, points] 300 true
+spots 300 300 0
+points down, name 3000 true
+team, weight, points 3000 true
+weight, rank down 3000 true
+by [weight, name] 3000 true
+by [in, points] down 3000 true
+by [team, rank, name] down 3000 true
+by [rank, points] 3000 true
+spots 3000 3000 0
+9 3 3 7 1 5
+,fig,pea,figs,pear,apple
+pear,pea,figs,fig,apple,
+,pea,fig,pear,figs,apple
+OUTPUT
+echo "A sort by several keys orders as a slow one does, and keeps equal values in their places."
+}
 
 
 cut_texts() {

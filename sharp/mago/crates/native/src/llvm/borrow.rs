@@ -529,7 +529,8 @@ pub(super) fn written(program: &Program, constructors: &BTreeSet<usize>, direct:
                 Node::Expression(
                     Expression::Call(function, _)
                     | Expression::Parallel(function, ..)
-                    | Expression::Sorted(function, ..),
+                    | Expression::Sorted(function, ..)
+                    | Expression::Ranked(function, ..),
                 ) => {
                     called.insert(function.0);
                     None

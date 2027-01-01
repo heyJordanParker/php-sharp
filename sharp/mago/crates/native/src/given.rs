@@ -144,7 +144,7 @@ impl Gives {
                     *expression = Expression::Call(function, std::mem::take(values));
                 }
             }
-            Expression::Sorted(function, _, _, by) => {
+            Expression::Sorted(function, _, _, by) | Expression::Ranked(function, _, _, by) => {
                 let given = |at: usize| (at == 0).then(|| self.lambda(by, of, known)).flatten();
                 let lambdas = self.given(function.0, &given);
                 *function = self.copy(function.0, lambdas, of);
@@ -324,7 +324,11 @@ fn calls(classes: &[Class], functions: &[Function], names: &[HashMap<Local, From
                             }
                         }
                     }
-                    Expression::Sorted(to, _, _, by) if calls[to.0].contains(&From::Parameter(0)) => add(by),
+                    Expression::Sorted(to, _, _, by) | Expression::Ranked(to, _, _, by)
+                        if calls[to.0].contains(&From::Parameter(0)) =>
+                    {
+                        add(by);
+                    }
                     Expression::Initialize(_, class, values) => {
                         let Some(to) = function_of(&classes[class.0]) else {
                             return;

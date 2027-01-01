@@ -95,7 +95,8 @@ impl Kills {
                 Expression::Call(function, _)
                 | Expression::New(_, function, _)
                 | Expression::Value(_, function, _)
-                | Expression::Sorted(function, ..),
+                | Expression::Sorted(function, ..)
+                | Expression::Ranked(function, ..),
             ) => found.extend(self.written[function.0].iter().copied()),
             Node::Expression(Expression::Invoke(slot, ..)) if let Some(called) = self.called.get(*slot) => {
                 found.extend(called.iter().copied());

@@ -130,7 +130,8 @@ impl Live {
                 match expression {
                     Expression::Call(function, _)
                     | Expression::Parallel(function, ..)
-                    | Expression::Sorted(function, ..) => called.push(*function),
+                    | Expression::Sorted(function, ..)
+                    | Expression::Ranked(function, ..) => called.push(*function),
                     Expression::New(class, constructor, _) => {
                         made.push(*class);
                         called.push(*constructor);
