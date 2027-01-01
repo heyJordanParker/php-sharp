@@ -30,9 +30,13 @@
 - A PHP# developer can remove and update a package.
 - A PHP# developer can list the packages, the outdated ones and the vulnerable ones.
 - A PHP# developer can see why a package is installed.
-- A PHP# developer can use a JavaScript or TypeScript package from npm in a page. (not built)
-- A PHP# developer can show a React, Svelte or Vue component from npm in a page. (not built)
-- A PHP# developer can show a component of their own React, Svelte or Vue folder in a page. (not built)
+- A PHP# developer can add and remove a package from npm.
+- A PHP# developer can use a JavaScript or TypeScript package from npm in a page.
+- A PHP# developer can show a React, Svelte or Vue component from npm in a page.
+- A PHP# developer can show a component of their own React, Svelte or Vue folder in a page.
+- A PHP# developer can write shadcn's components into an app as views of PHP#.
+- A PHP# developer can write an icon of Lucide into an app.
+- A PHP# developer can be sure that the server runs no JavaScript.
 - A PHP# developer can keep a registry's login outside the project.
 - A PHP# developer can keep several projects in one repository under one sharp.lock.
 - A PHP# developer can build, test, format and restore all of them at once.
@@ -52,6 +56,8 @@
 - A PHP# developer can see the smallest value tried that breaks a law. (not built)
 - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
 - A PHP# developer can compile a project.
+- A PHP# developer can write a page that runs in the browser as WebAssembly.
+- A PHP# developer can have Tailwind build an app's stylesheet.
 - A PHP# developer can have a project checked and compiled again after each save.
 - A PHP# developer can format a project.
 - A PHP# developer can apply a project's fixes.

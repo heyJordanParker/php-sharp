@@ -35,6 +35,22 @@ Goes to: each project's own .sharp/.
 Sees: `sharp add package psr/log` prints "Added psr/log ^3.0 to sharp.toml." and "Installed 1 package.", and exits 0. A package no registry has prints `packagist.org has no package "nope/nope".`, and exits 1. A project with packages in composer.json prints Composer's progress.
 Goes to: the project with the package in sharp.toml and sharp.lock.
 
+## Add a package from npm
+Sees: `sharp add npm:react-day-picker` prints "Added react-day-picker ^9.13 to sharp.toml.", then "Added @astrojs/react ^7.1 to sharp.toml, which draws its components." when nothing in the app draws them yet, and exits 0. A package npm doesn't have prints `npm has no package "nope-nope".`, and exits 1. With no `bun` on the PATH it prints where to get it, and exits 1.
+Goes to: the project with the package in sharp.toml and bun.lock.
+
+## Remove a package from npm
+Sees: `sharp remove npm:zod` prints "Removed zod from sharp.toml.", and exits 0.
+Goes to: the project without the package.
+
+## Add a component
+Sees: `sharp add component dialog` prints "Added button to app/Components: Button.", such a line for each component the dialog shows and for the dialog, then "Added app/Web.css." with the line that links it when the app had no stylesheet, and exits 0. A file that is there already stays, and a line names it. With no name, or one it doesn't have, it prints the names it has, and exits 1.
+Goes to: the project with the component's files.
+
+## Add an icon
+Sees: `sharp add icon trash-2` prints "Added app/Components/Icons/Trash2.sharphtml.", and exits 0. A name Lucide doesn't have prints an error with the address of its list, and exits 1.
+Goes to: the project with the icon's file.
+
 ## Remove a package
 Sees: `sharp remove package psr/log` prints "Removed psr/log from sharp.toml." and "Installed 0 packages.", and exits 0.
 Goes to: the project without the package.
@@ -62,6 +78,14 @@ Goes to: the shell.
 ## Build a project
 Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", and exits 0. Each mistake it knows of prints the file, the line of code with a mark under each wrong part, and what to write, and exits 1. It prints no warning of its own. A call that doesn't show a method's `when` prints the call and what is still to show, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
 Goes to: the compiled project in .sharp/.
+
+### An app with pages that run in the browser
+Sees: the same lines, then "Compiled the pages for the browser: 155 KB." and "Built bin/linux-64/desk, 34.1 MB.", and exits 0.
+Goes to: the program in bin/, which serves the pages.
+
+### Code of the server that calls a package from npm
+Sees: the line of code, and "The server runs `OrderDesk.add`, which calls `DateFns.addBusinessDays` of a package from npm.". Exits 1.
+Goes to: stays.
 
 ### A check that runs code of the app
 Sees: the build stops at the line, and says what to write in its place. Exits 1.

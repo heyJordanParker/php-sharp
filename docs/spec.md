@@ -12556,16 +12556,249 @@ Write `@if`, `@for` and `@match` around markup.
 <ul><li>one</ul>   @* compile error: `<li>` is not closed: write `</li>` before `</ul>`. *@
 ```
 
-- **An `@on…` attribute is a compile error,** since the browser would run it and PHP# does not compile for the browser yet: `an event handler runs in the browser, which PHP# does not compile for yet (#2472)`.
+- **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`. `Routes.page` maps an address to a page, as below.
+- **An attribute that is null is left out,** so `aria-invalid=@(this.wrong ? "true" : null)` is there only while something is wrong.
+- **`@attributes` on an element hands on what a tag of the component gives** and the component has no parameter for, as `<Button id="add" @onclick=@this.add>` gives `<button class="wide" @attributes>` its `id` and its click. A component with no `@attributes` refuses such an attribute.
+- **Every error points at the line and the column of the `.sharphtml` file.**
 
-<!-- example view-refused -->
+### Pages that run in the browser
+
+Write `@rendermode InteractiveWebAssembly` as a page's first line to run it in the browser too.
+
+The server draws every page, so each one shows before any program loads. A page with that line then goes on in the browser, where PHP# runs as WebAssembly. An event runs a method of the page, the page is drawn again, and only what changed in it is written. A link to another such page shows it with no reload, and a link to a page without the line loads it from the server.
+
+<!-- example page-orders
+namespace App.Orders;
+
+import Sharp.Net.RoutePath;
+
+internal struct Order
+{
+    public Order(
+        internal int id { get; },
+        internal string customer { get; },
+        internal bool paid { get; init; },
+    ) {}
+}
+
+internal struct OrderSearch
+{
+    public OrderSearch(internal string text { get; } = "") {}
+}
+
+public struct OrderRoute
+{
+    public OrderRoute(public int id { get; }) {}
+}
+
+public struct OrdersRoute {}
+
+public static class OrderPaths
+{
+    public static RoutePath<OrdersRoute> orders { get; } = new RoutePath<OrdersRoute>("/");
+    public static RoutePath<OrderSearch> search { get; } = new RoutePath<OrderSearch>("/desk/orders");
+    public static RoutePath<OrderRoute> pay { get; } = new RoutePath<OrderRoute>("/desk/orders/{id}/pay");
+}
+
+public class OrderDesk
+{
+    private List<Order> orders = [new Order(1, "Ada", false)];
+
+    public async List<Order> search(OrderSearch search) =>
+        this.orders.filter(order => order.customer.startsWith(search.text));
+
+    public async void pay(OrderRoute route)
+    {
+        this.orders = this.orders.map(order => order.id == route.id ? order with { paid: true } : order);
+    }
+}
+-->
 ```sharphtml
-@* app/Web/Button.sharphtml *@
-<button @onclick=@this.more>x</button>   @* compile error: an event handler runs in the browser, which PHP# does not compile for yet (#2472) *@
+@* app/Orders/OrdersPage.sharphtml *@
+@rendermode InteractiveWebAssembly
+<!doctype html>
+<html lang="en">
+<head><title>Orders</title></head>
+<body>
+  <input aria-label="Search" @bind=@this.text>
+  @await (let orders = this.desk.search(new OrderSearch(this.text))) {
+    <table>
+    @for (const order of orders) {
+      <tr @key=@order.id>
+        <td>@order.customer</td>
+        <td>
+        @if (order.paid) {
+          Paid
+        } else {
+          <button @onclick=@(async () => {
+            orders = orders.map(each => each.id == order.id ? each with { paid: true } : each);
+            await this.desk.pay(new OrderRoute(order.id));
+          })>Mark as paid</button>
+        }
+        </td>
+      </tr>
+    }
+    </table>
+  } loading {
+    <p>Loading</p>
+  } catch {
+    <p>The orders did not load.</p>
+  }
+</body>
+</html>
+
+@code {
+    [Parameter] internal OrderDesk desk { get; init; }
+
+    private string text = "";
+}
 ```
 
-- **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
-- **Every error points at the line and the column of the `.sharphtml` file.**
+`Routes` maps the page, and each method of a service that the page calls:
+
+<!-- example page-orders -->
+```csharp
+// app/Web.sharp
+namespace App;
+
+import App.Orders.OrderDesk;
+import App.Orders.OrderPaths;
+import App.Orders.OrdersPage;
+import App.Orders.OrdersRoute;
+import Sharp.Net.HttpContext;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public Web(private OrderDesk desk) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .page(OrderPaths.orders, (OrdersRoute route) => new OrdersPage(desk: this.desk))
+            .query(OrderPaths.search, this.desk.search)
+            .command(OrderPaths.pay, this.desk.pay);
+    }
+}
+```
+
+<!-- example page-orders -->
+```csharp
+// app/Module.sharp
+namespace App;
+
+import App.Orders.OrderDesk;
+
+module
+{
+    scoped OrderDesk = OrderDesk;
+}
+```
+
+- **`@on` and an event's name runs a function,** as `@onclick=@this.add` does. The function takes nothing or the event, and it can be `async`. Every event of the HTML standard has one. An event in a view that no page in the browser shows is a compile error.
+- **`@bind` ties a field to a property,** a `string`, an `int`, a `bool` or an enum whose cases have values. A check box gives the `bool`, and a radio button or a `select` the value that is picked.
+- **`@await (const x = call) { } loading { } catch { }` shows what a call gives.** The server waits for it and sends the page whole. In the browser the call runs again when what it takes changes, and the old rows stay until the new ones come. With `let`, the page can change the value before the server answers.
+- **A call of a method that `Routes` maps becomes a request in the browser.** `query` maps one that reads, and `command` one that changes something. After a command, every `@await` on the page reads again. Any other class the page uses runs in the browser itself, and a scoped one is kept until the tab closes.
+- **`@key` says which row is which** when a list changes its order, so a field in a row keeps its text and its cursor.
+- **`@attach` runs a function with the element** once it is on the page, as `@attach=@((Element dialog) => { dialog.showModal(); })` opens a dialog.
+
+<!-- example view-unheard-event
+namespace App.Web;
+
+import Sharp.Text.Html;
+
+public static class Toolbar
+{
+    public static Html shown() => new Button().render();
+}
+-->
+```sharphtml
+@* app/Web/Button.sharphtml *@
+<button @onclick=@this.more>x</button>   @* compile error: No page that runs in the browser shows this view, so its `@onclick` is never heard: start the page that shows it with `@rendermode InteractiveWebAssembly`. *@
+
+@code {
+    private int count = 0;
+
+    private void more()
+    {
+        this.count++;
+    }
+}
+```
+
+### Forms
+
+Write `<form @onsubmit=@this.add>` to get what a form holds as an object.
+
+The method's parameter is a struct whose fields have the names of the form's inputs. An input with no field for it is a compile error, and so is a field with no input. When somebody sends the form, each input is read into the type of its field. One that doesn't fit shows its error and the method isn't called: a struct such as `CustomerName : string` refuses a value in its constructor, and its message is what the form shows, in the element with `data-field-error` after the input.
+
+<!-- example page-form
+namespace App.Orders;
+
+internal struct NewOrder
+{
+    public NewOrder(
+        internal string customer { get; },
+        internal int amount { get; },
+    ) {}
+}
+-->
+```sharphtml
+@* app/Orders/NewOrderPage.sharphtml *@
+@rendermode InteractiveWebAssembly
+<form @onsubmit=@this.add>
+  <label for="customer">Customer</label>
+  <input id="customer" name="customer">
+  <p data-field-error></p>
+  <label for="amount">Amount</label>
+  <input id="amount" name="amount" type="number">
+  <p data-field-error></p>
+  <button>Add</button>
+</form>
+<p>@this.added</p>
+
+@code {
+    private string added = "";
+
+    private void add(NewOrder order)   // NewOrder has `customer` and `amount`.
+    {
+        this.added = `${order.customer} owes ${order.amount}.`;
+    }
+}
+```
+
+### Packages from npm
+
+Add a package from npm with `sharp add npm:react-day-picker`, and call it as PHP#'s own code.
+
+`sharp` reads the package's TypeScript types and writes a PHP# class for each part, so a wrong argument is a compile error. Functions are called by the package's name, and a component is a tag.
+
+<!-- example page-packages: ignore it needs packages from npm, which the checker installs none of -->
+```sharphtml
+@* app/Orders/DeliveryPage.sharphtml *@
+@rendermode InteractiveWebAssembly
+@import DateFns;
+@import ReactDayPicker.DayPicker;
+@import Sharp.Time.Date;
+<DayPicker mode="single" selected=@this.day onSelect=@((Date? day) => { this.day = day; }) />
+@if (this.day is Date day) {
+  <p>It arrives by @DateFns.addBusinessDays(day, 5).toString().</p>
+}
+
+@code {
+    private Date? day = null;
+}
+```
+
+- **Components of React, Svelte and Vue work,** and markup of PHP# goes between their tags. An event is a parameter, by the component's own name for it, as `onSelect`.
+- **Components of your own stay in a folder,** which `frontend = { path = "frontend" }` under `[dependencies]` names. `frontend/WeekChart.tsx` is `Frontend.WeekChart`.
+- **No JavaScript runs on the server.** A component shows once the browser has the page. A page that calls a package as it is first drawn is drawn by the browser alone. Code of the server that calls one is a compile error.
+
+### Components to start from
+
+Write shadcn's dialog into `app/Components` with `sharp add component dialog`, as views of PHP# that are yours to change.
+
+It adds the components that one shows too, and `app/Web.css` with the theme when the app has no stylesheet. Tailwind builds that file, and a page links it as `/_sharp/app.css`. `sharp add component` lists the names, and `sharp add icon trash-2` adds an icon of Lucide.
 
 ## 34. `async`
 
