@@ -282,12 +282,15 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     let command_start = trace_enabled.then(Instant::now);
     let environment = configuration.environment.clone();
     let result = match command {
-        SharpCommand::Build(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
+        SharpCommand::Build(cmd) => cmd.execute_and_say_how_long(configuration, arguments.colors),
         SharpCommand::Format(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Publish(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Convert(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Move(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Show(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Read(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Search(cmd) => cmd.execute(configuration),
+        SharpCommand::Graph(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Rename(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Test(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Run(cmd) => cmd.execute(configuration, arguments.colors),
@@ -301,6 +304,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         }
         SharpCommand::Debug(DebugCommand { command }) => match command {
             DebugSubcommand::Cst(cmd) => cmd.execute(configuration, arguments.colors),
+            DebugSubcommand::LibraryTests(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Machine(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Effects(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Extension(cmd) => cmd.execute(configuration),

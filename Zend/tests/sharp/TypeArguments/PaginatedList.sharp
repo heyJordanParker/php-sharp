@@ -18,7 +18,7 @@ public class PaginatedList<TItem : DatabaseEntity>
 
     public Pair<TItem, List<TItem>?> paired(TItem item) => new Pair<TItem, List<TItem>?>(item, null);
 
-    public Box<T> boxed<T>(T item) => new Box<T>();
+    public Box<T> boxed<T>(T item) => new Picker().pick<T>(item);
 
     public Function<PaginatedList<TItem>()> emptied() => () => new PaginatedList<TItem>([]);
 

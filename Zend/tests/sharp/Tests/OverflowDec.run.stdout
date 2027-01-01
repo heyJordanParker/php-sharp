@@ -5,6 +5,6 @@ Sharp.OverflowException: Integer overflow in Overflow.sharp on line 94
 int(-9223372036854775807)
 Sharp.OverflowException: Integer overflow in Overflow.sharp on line 101
 int(-9223372036854775808)
-Sharp.OverflowException: Integer overflow in Overflow.sharp on line 142
+Sharp.OverflowException: Integer overflow in Overflow.sharp on line 139
 int(-9223372036854775807)
-Sharp.OverflowException: Integer overflow in Overflow.sharp on line 187
+Sharp.OverflowException: Integer overflow in Overflow.sharp on line 184

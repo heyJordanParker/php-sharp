@@ -1344,11 +1344,10 @@ impl CodebaseMetadata {
         self.symbols.contains_namespace(name.to_ascii_lowercase())
     }
 
-    /// The import at `span`, then the shortest chain of imports that leads from the namespace it imports back to its
-    /// file's namespace, spec section 23, or `None` when no chain leads back.
-    #[must_use]
-    pub fn import_cycle(&self, span: Span) -> Option<&[NamespaceImportMetadata]> {
-        self.import_cycles.get(&span).map(Vec::as_slice)
+    /// Each import that closes a cycle, spec section 23: the import, then the shortest chain of imports that leads from
+    /// the namespace it imports back to its file's namespace.
+    pub fn import_cycles(&self) -> impl Iterator<Item = &[NamespaceImportMetadata]> {
+        self.import_cycles.values().map(Vec::as_slice)
     }
 
     /// Whether another class-like of the project or its vendors has the short name of the class-like `name`, compared
@@ -2126,6 +2125,20 @@ impl CodebaseMetadata {
             ConstantExpression::MemberRead(class, member, span) => {
                 self.member_value(*class, *member, *span)?.get_literal_string_value()
             }
+            _ => None,
+        }
+    }
+
+    /// The class that the attribute's argument at `position`, or the one `name` names, names with `typeof`.
+    #[must_use]
+    pub fn attribute_class(
+        &self,
+        attribute: &AttributeMetadata,
+        position: usize,
+        name: &[u8],
+    ) -> Option<&ClassLikeMetadata> {
+        match attribute.argument(position, name)? {
+            ConstantExpression::ClassName(class) => self.get_class_like(*class),
             _ => None,
         }
     }

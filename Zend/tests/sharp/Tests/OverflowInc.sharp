@@ -19,10 +19,10 @@ public class OverflowInc
         this.attempt(() => `int(${Overflow.postInc(Int.MAX)})`);
         this.attempt(() => `int(${Overflow.postIncValue(Int.MAX - 1)})`);
         this.attempt(() => `int(${Overflow.postIncValue(Int.MAX)})`);
-        this.attempt(() => `int(${Overflow.selfAddOne(Int.MAX - 1)})`);
-        this.attempt(() => `int(${Overflow.selfAddOne(Int.MAX)})`);
-        this.attempt(() => `int(${Overflow.oneAddSelf(Int.MAX - 1)})`);
-        this.attempt(() => `int(${Overflow.oneAddSelf(Int.MAX)})`);
+        this.attempt(() => `int(${Overflow.addOne(Int.MAX - 1, false)})`);
+        this.attempt(() => `int(${Overflow.addOne(Int.MAX, false)})`);
+        this.attempt(() => `int(${Overflow.addOne(Int.MAX - 1, true)})`);
+        this.attempt(() => `int(${Overflow.addOne(Int.MAX, true)})`);
         this.attempt(() => `int(${Overflow.addAssignOne(Int.MAX - 1)})`);
         this.attempt(() => `int(${Overflow.addAssignOne(Int.MAX)})`);
         this.attempt(() => `int(${Overflow.constInc()})`);

@@ -125,6 +125,13 @@ extern "C" fn http_rate_limit_reset(key: *const u8, key_length: usize) {
     sharp_server::rate_limit_reset(unsafe { passed(key, key_length) });
 }
 
+/// http_sapi.c's `Sharp\Internal\recordSteps`.
+#[unsafe(no_mangle)]
+extern "C" fn http_record_steps(steps: *const u8, length: usize) {
+    // SAFETY: http_sapi.c passes the steps' bytes with their length, for the call alone.
+    sharp_server::record_steps(unsafe { passed(steps, length) });
+}
+
 /// PHP's engine as the app the server serves.
 struct Engine;
 

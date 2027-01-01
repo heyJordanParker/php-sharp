@@ -97,7 +97,7 @@ jobs:
               sharp/docker/tools
             echo "TOOLS=oci-layout://$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
           fi
-      # The image ships the engine BUILD_MAGO_ENGINE built for this platform, in the build's context: its tar holds the
+      # The image ships the engine BUILD_ENGINE built for this platform, in the build's context: its tar holds the
       # install folder, which the Dockerfile's php-build stage copies into /usr/local, and the image compiles no PHP.
       - name: Download the engine the image ships
         env:
@@ -123,10 +123,12 @@ jobs:
         run: |
           sharp/bin/download-artifact "php-http-linux-$(uname -m)" "$RUNNER_TEMP/php-http"
           install -D -m 755 "$RUNNER_TEMP/php-http/php-http" "sharp/build/linux-$(uname -m)-engine/install/libexec/sharp/php-http"
-      # The Dockerfile's base stage, the one layer of every Debian package the images run with, has no input but the
-      # Dockerfile's text and the platform, so it is the image pushed under a hash of those two. A hash with no image
-      # yet builds and pushes it here, with the extensions build's arguments, and each job after it takes the image from
-      # the registry, where the stage's apt run took 42 to 45 s in each job of run 48457378525 (#1801).
+      # The Dockerfile's runtime-base stage, the one layer of every Debian package the images run with, which no compiler or
+      # kernel header is in, has two inputs beside the Dockerfile's text and the platform: the Debian archive's InRelease
+      # files for trixie and trixie-security, which list each package version apt-get upgrade installs from it, so the
+      # next Debian security release gives the stage a new image. It is the image pushed under a hash of those. A hash with
+      # no image yet builds and pushes it here, with the extensions build's arguments, and each job after it takes the
+      # image from the registry, where the stage's apt run took 42 to 45 s in each job of run 48457378525 (#1801).
       # The engine's version, main/php_version.h's PHP_VERSION, which each build passes to the Dockerfile's PHP_VERSION.
       - name: Read the engine's version
         run: |
@@ -136,13 +138,14 @@ jobs:
             exit 1
           fi
           echo "PHP_VERSION=$version" >> "$GITHUB_ENV"
-      - name: Take or build the base image
+      - name: Take or build the runtime-base image
         run: |
-          fingerprint=$( {
-            git hash-object sharp/docker/runtime/runtime.Dockerfile
-            echo "$PHP_VERSION"
-            echo "$PLATFORM"
-          } | git hash-object --stdin)
+          # The two files apt reads, as the image's /etc/apt/sources.list.d/debian.sources names them.
+          sharp/bin/network curl --fail --silent --show-error --location --output "$RUNNER_TEMP/trixie-InRelease" \
+            http://deb.debian.org/debian/dists/trixie/InRelease
+          sharp/bin/network curl --fail --silent --show-error --location --output "$RUNNER_TEMP/trixie-security-InRelease" \
+            http://deb.debian.org/debian-security/dists/trixie-security/InRelease
+          fingerprint=$(sharp/bin/base-image-key "$PLATFORM" "$PHP_VERSION" "$RUNNER_TEMP/trixie-InRelease" "$RUNNER_TEMP/trixie-security-InRelease")
           image="ghcr.io/heyjordanparker/php-sharp-base:$fingerprint"
           if docker buildx imagetools inspect --format '{{json .Image}}' "$image" \
             | jq -e --arg architecture "${PLATFORM#linux/}" '.architecture == $architecture' > /dev/null; then
@@ -151,7 +154,7 @@ jobs:
             echo "$image has no ${PLATFORM#linux/} image, so the job builds it."
             sharp/bin/network docker buildx build \
               --file sharp/docker/runtime/runtime.Dockerfile \
-              --target base \
+              --target runtime-base \
               --platform "$PLATFORM" \
               --build-arg REGISTRY=ghcr.io/heyjordanparker \
               --build-arg SOURCE_DATE_EPOCH=0 \
@@ -192,7 +195,7 @@ jobs:
               --build-arg SOURCE_DATE_EPOCH=0 \
               --build-arg "PHP_VERSION=$PHP_VERSION" \
               --build-context "tools=$TOOLS" \
-              --build-context "base=$BASE_STAGE_IMAGE" \
+              --build-context "runtime-base=$BASE_STAGE_IMAGE" \
               --provenance false \
               --output "type=image,name=$image,push=true,compression=zstd,force-compression=true,rewrite-timestamp=true" \
               .
@@ -205,7 +208,7 @@ jobs:
       # download request the network fails, as a base image's manifest, a git source or a package, runs the build again,
       # and BuildKit keeps the steps that ended in the job's builder. The flags are the ones docker/build-push-action
       # passed, its builder-id among them. The images name the run's version, which the
-      # engine BUILD_MAGO_ENGINE built reports. SOURCE_DATE_EPOCH=0 sets the image config's and history's times to
+      # engine BUILD_ENGINE built reports. SOURCE_DATE_EPOCH=0 sets the image config's and history's times to
       # the epoch, and rewrite-timestamp clamps each layer entry newer than it to it, so a layer whose files are the same
       # bytes keeps its digest from one release to the next, and a raise pulls only the layers whose files changed. The
       # epoch is the constant 0, never the commit's time: on 0.13.60 and 0.13.62 the 770.8 MB Lean layer's 17,737 files
@@ -221,7 +224,7 @@ jobs:
             --build-arg SOURCE_DATE_EPOCH=0 \
             --build-arg "PHP_VERSION=$PHP_VERSION" \
             --build-context "tools=$TOOLS" \
-            --build-context "base=$BASE_STAGE_IMAGE" \
+            --build-context "runtime-base=$BASE_STAGE_IMAGE" \
             --build-context "extensions=$EXTENSIONS_IMAGE" \
             --provenance "mode=max,builder-id=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
             --sbom "$SBOM" \
@@ -261,6 +264,26 @@ jobs:
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
         run: docker run --rm "$IMAGE" /usr/local/libexec/sharp/php-http --help
+      # The images run php-http and an app, and no compiler: the Dockerfile's build-base stage holds the build packages,
+      # and no image that ships starts from it, so Trivy has no CVE of a compiler or the kernel headers to fail on.
+      - name: Check that the images hold no compiler, parser generator or kernel headers
+        env:
+          IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
+          DEV: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
+        run: |
+          status=0
+          for image in "$IMAGE" "$DEV"; do
+            printed="$(docker run --rm -i "$image" sh -s <<'SCRIPT'
+          dpkg-query -W -f '${db:Status-Status} ${Package}\n' | awk '$1 == "installed" { print $2 }' \
+            | grep -E '^(gcc|g\+\+|make|bison|libc6-dev|linux-libc-dev|dpkg-dev)(-[0-9]+)?$' || true
+          SCRIPT
+          )"
+            if [[ -n $printed ]]; then
+              echo "::error::$image holds build packages: $(echo "$printed" | tr '\n' ' ')"
+              status=1
+            fi
+          done
+          exit $status
       # The images hold the sharp that BUILD_RELEASE built, which reports the run's version, as the engine does. A project
       # pinned to the release refuses a sharp that reports another (#2813).
       - name: The images' sharp prints the version of the commit
@@ -361,7 +384,7 @@ jobs:
           exit $status
           SCRIPT
       # Each file is named by its image's digest and holds the commit the image was built from. release.yml's PUBLISH
-      # reads them from the land run of the commit it releases.
+      # reads them from the run of master of the commit it releases.
       - name: Keep the digests for PUBLISH
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
