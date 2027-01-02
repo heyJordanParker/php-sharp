@@ -55,6 +55,7 @@ pub(super) fn reach(field: &Concrete, made: impl Fn(&Instance) -> Vec<usize>) ->
             Concrete::List(inner) | Concrete::Nullable(inner) | Concrete::Set(inner) => pending.push(inner),
             Concrete::Map(key, value) => pending.extend([key.as_ref(), value.as_ref()]),
             Concrete::Function(..) => reach.program = true,
+            Concrete::Nothing => {}
             Concrete::Async(_) | Concrete::Iterable(_) => reach.any = true,
             Concrete::Value(kind) => {
                 let kind = reach_of(*kind);

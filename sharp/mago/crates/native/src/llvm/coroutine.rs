@@ -545,16 +545,15 @@ impl<'context> Writer<'context, '_, '_> {
         intrinsic(&builder, self.module, c"llvm.coro.destroy", &mut [], &mut [frame.as_value_ref()])?;
         builder.build_unconditional_branch(destroyed)?;
         builder.position_at_end(destroyed);
-        // A value of any type is two words, released as one below.
-        let value = gives.filter(|kind| kind.is_counted() && *kind != Type::Mixed).map(|_| VALUE);
-        let first = VALUE + u32::from(gives.is_some());
-        if gives == Some(Type::Mixed) {
-            let value = self.counting.held_by_any(&builder, layout, held, VALUE)?;
-            builder.build_call(self.counting.release, &[value.into()], "")?;
-        }
-        for slot in value.into_iter().chain([THROWN]).chain((first..).take(taken.len())) {
-            let slot = builder.build_struct_gep(layout, held, slot, "")?;
-            let owned = builder.build_load(pointer, slot, "")?;
+        let values = (VALUE..).zip(gives.into_iter().chain(taken.iter().copied()));
+        let owned = values.filter(|(_, kind)| kind.is_counted()).chain([(THROWN, Type::Object)]);
+        for (slot, kind) in owned {
+            // A value of any type is two words, of which one may point at what it holds.
+            let owned = if kind == Type::Mixed {
+                self.counting.held_by_any(&builder, layout, held, slot)?.into()
+            } else {
+                builder.build_load(pointer, builder.build_struct_gep(layout, held, slot, "")?, "")?
+            };
             builder.build_call(self.counting.release, &[owned.into()], "")?;
         }
         // What the call gave and what the body gave or threw follow one another, from what it threw.

@@ -2361,10 +2361,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
         }
         if function.asynchronous {
-            // An `Async` takes each value in one word.
-            if function.locals[..function.parameters].contains(&Type::Mixed) {
-                return Err(Failure::new("an `async` method that takes an `Any`"));
-            }
             let given: Vec<(PointerValue<'context>, Type)> = self.locals[..function.parameters]
                 .iter()
                 .copied()

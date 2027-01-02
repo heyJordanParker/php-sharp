@@ -638,7 +638,7 @@ impl Written {
             Written::Set(element) => Some(Concrete::Set(Box::new(element.with(arguments)?))),
             Written::Function(returns, parameters, effects) => {
                 let returns = match returns {
-                    Some(returns) => Some(Box::new(returns.with(arguments)?)),
+                    Some(returns) => held_result(returns.with(arguments)?),
                     None => None,
                 };
                 let parameters = parameters.iter().map(|parameter| parameter.with(arguments)).collect::<Option<_>>()?;
@@ -649,7 +649,7 @@ impl Written {
             Written::Tuple(elements) => {
                 elements.iter().map(|element| element.with(arguments)).collect::<Option<_>>().map(Concrete::Tuple)
             }
-            Written::Async(Some(gives)) => Some(Concrete::Async(Some(Box::new(gives.with(arguments)?)))),
+            Written::Async(Some(gives)) => Some(Concrete::Async(held_result(gives.with(arguments)?))),
             Written::Async(None) => Some(Concrete::Async(None)),
             Written::Iterable(element) => Some(Concrete::Iterable(Box::new(element.with(arguments)?))),
             Written::Either(parts) => {
@@ -678,6 +678,8 @@ impl Written {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Concrete {
     Value(Type),
+    /// The `void` a type parameter was given, whose one value is held as null.
+    Nothing,
     Object(Instance),
     List(Box<Concrete>),
     Map(Box<Concrete>, Box<Concrete>),
@@ -708,6 +710,7 @@ impl Concrete {
     fn kind(&self) -> Type {
         match self {
             Concrete::Value(kind) => *kind,
+            Concrete::Nothing => Type::Mixed,
             Concrete::Object(_) | Concrete::Both(_) | Concrete::Either(_) => Type::Object,
             Concrete::List(element) => Type::List(element.slot().element()),
             Concrete::Map(key, value) => {
@@ -730,6 +733,11 @@ impl Concrete {
             Concrete::Async(_) | Concrete::Iterable(_) => Type::Async,
         }
     }
+}
+
+/// What a call gives, or none where a type parameter was given `void`.
+fn held_result(gives: Concrete) -> Option<Box<Concrete>> {
+    (gives != Concrete::Nothing).then(|| Box::new(gives))
 }
 
 /// Whether every value of the type is a class value, spec section 25.
@@ -5956,7 +5964,7 @@ impl<'program, 'check> Front<'program, 'check> {
         if let [TAtomic::Callable(TCallable::Signature(signature))] = found.types.as_ref() {
             // A lambda whose block gives nothing is `void`.
             let returns = match signature.get_return_type().filter(|returns| !returns.is_void() && !returns.is_null()) {
-                Some(returns) => Some(Box::new(self.concrete(returns, arguments)?)),
+                Some(returns) => held_result(self.concrete(returns, arguments)?),
                 None => None,
             };
             let parameters = signature
@@ -6057,7 +6065,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     && let Some([gives]) = object.type_parameters.as_deref()
                     && gives.types.as_ref() == std::slice::from_ref(given)
                 {
-                    return Some(Concrete::Async(Some(Box::new(self.concrete(gives, arguments)?))));
+                    return Some(Concrete::Async(held_result(self.concrete(gives, arguments)?)));
                 }
             }
         }
@@ -6065,7 +6073,7 @@ impl<'program, 'check> Front<'program, 'check> {
             && object.name.as_bytes().eq_ignore_ascii_case(ASYNC)
         {
             let gives = match object.type_parameters.as_deref().and_then(<[TUnion]>::first) {
-                Some(gives) if !gives.is_void() => Some(Box::new(self.concrete(gives, arguments)?)),
+                Some(gives) if !gives.is_void() => held_result(self.concrete(gives, arguments)?),
                 _ => None,
             };
 
@@ -9859,6 +9867,15 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                     None => None,
                 };
+                // A type parameter that was given `void` is a value the code writes and nothing gives back.
+                let value = match value {
+                    Some(value) if body.returns.is_none() => {
+                        written.push(mir::Statement::Evaluate(value));
+
+                        None
+                    }
+                    value => value,
+                };
                 written.push(mir::Statement::Return(value));
             }
             Statement::Try(r#try) => written.push(self.attempt(body, r#try)?),
@@ -10942,7 +10959,9 @@ impl<'program, 'check> Front<'program, 'check> {
             return self.effect(body, value);
         }
 
-        Ok(mir::Statement::Return(Some(self.expression_as(body, value, returns)?)))
+        let value = self.expression_as(body, value, returns)?;
+
+        Ok(if returns.is_some() { mir::Statement::Return(Some(value)) } else { mir::Statement::Evaluate(value) })
     }
 
     /// One side of a ternary of the type, which may throw in place of a value.
@@ -14877,7 +14896,7 @@ impl<'program, 'check> Front<'program, 'check> {
             .inferred_type_arguments(expression)
             .unwrap_or_default()
             .iter()
-            .map(|found| self.concrete(found, body.arguments))
+            .map(|found| if found.is_void() { Some(Concrete::Nothing) } else { self.concrete(found, body.arguments) })
             .collect::<Option<Vec<_>>>();
         let type_argument = object.filter(|object| {
             matches!(object, Expression::ConstantAccess(name)
@@ -16372,6 +16391,7 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
         | Concrete::Async(_)
         | Concrete::Both(_)
         | Concrete::Either(_)
+        | Concrete::Nothing
         | Concrete::Iterable(_) => return None,
         // A list of a `T?` holds each element as a value of any type.
         Concrete::List(element) if matches!(**element, Concrete::Nullable(_)) => return Some(b"La".to_vec()),

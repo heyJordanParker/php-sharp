@@ -7,6 +7,7 @@ use super::Concrete;
 use super::Front;
 use super::Unsupported;
 use crate::mir;
+use crate::mir::Type;
 
 impl Front<'_, '_> {
     /// `await operand`, the expression, which runs the `Async` the operand gives.
@@ -25,6 +26,10 @@ impl Front<'_, '_> {
 
         Ok(match gives {
             Some(kind) => self.narrowed(body, expression, kind, awaited),
+            // A type parameter that was given `void` has a value, which is null.
+            None if !self.checked.types().expression_type(expression).is_void() => {
+                mir::Expression::Then(Box::new(awaited), Box::new(mir::Expression::Null(Type::Mixed)))
+            }
             None => awaited,
         })
     }

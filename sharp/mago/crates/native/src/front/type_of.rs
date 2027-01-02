@@ -230,6 +230,7 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
         }
         Concrete::Async(Some(gives)) => wrapped(b"Sharp\\Async", &[gives]),
         Concrete::Async(None) => Some(b"Sharp\\Async<void>".to_vec()),
+        Concrete::Nothing => Some(b"void".to_vec()),
         Concrete::Iterable(element) => wrapped(b"Iterable", &[element]),
         Concrete::Value(_) => None,
     }
