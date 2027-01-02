@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use bytes::Bytes;
 use mago_analyzer::effects::Body;
 use mago_analyzer::effects::EffectSummary;
 use mago_analyzer::effects::LibrarySummaries;
@@ -65,7 +66,7 @@ pub struct LibraryCodex {
     /// starts from, so no edit hashes a library file's declarations again.
     pub(crate) declarations: ObjectId,
     /// The encoded effect summaries and inline forms, each at the offset its table names.
-    entries: Vec<u8>,
+    entries: Bytes,
     summary_table: Vec<(Body, u32)>,
     summary_index: HashMap<Body, usize>,
     summary_cells: Vec<OnceLock<EffectSummary>>,
@@ -76,7 +77,7 @@ pub struct LibraryCodex {
     overriders: Vec<(Body, Vec<Body>)>,
     overrider_index: HashMap<Body, usize>,
     /// The translations' section as the release wrote it.
-    stored: Vec<u8>,
+    stored: Bytes,
     /// Where [`Self::relocate`] moved each file the translations name, which [`Self::translations`] applies as it
     /// decodes them.
     moved: HashMap<FileId, (FileId, Vec<u8>)>,
@@ -168,9 +169,9 @@ impl LibraryCodex {
             classes,
             ObjectId::of_blob(&summaries_blob(&effect_summaries)),
             declarations,
-            entries,
+            entries.into(),
             (summary_table, form_table, overriders),
-            Vec::new(),
+            Bytes::new(),
             OnceLock::from(StoredTranslations {
                 places: TranslationPlaces::of(&translations),
                 each: translations
@@ -188,9 +189,9 @@ impl LibraryCodex {
         classes: Vec<LibraryClass>,
         summaries: ObjectId,
         declarations: ObjectId,
-        entries: Vec<u8>,
+        entries: Bytes,
         (summary_table, form_table, overriders): Tables,
-        stored: Vec<u8>,
+        stored: Bytes,
         translations: OnceLock<StoredTranslations>,
     ) -> Self {
         Self {
@@ -378,13 +379,14 @@ impl LibraryCodex {
         Ok(bytes)
     }
 
-    /// The codex `bytes` hold, when `release` wrote them, and the hash of the library sources it was compiled from.
+    /// The codex `bytes` hold, when `release` wrote them, and the hash of the library sources it was compiled from. It
+    /// keeps `bytes`, and reads an entry or a translation of them only once it is asked for it.
     ///
     /// # Errors
     ///
     /// Returns [`CodexError::OtherRelease`] when another release wrote them, and [`CodexError::Unreadable`] when they
     /// hold no codex.
-    pub fn decode(bytes: &[u8], release: &str) -> Result<(Self, [u8; 16]), CodexError> {
+    pub fn decode(bytes: &Bytes, release: &str) -> Result<(Self, [u8; 16]), CodexError> {
         let rest = bytes.strip_prefix(MAGIC.as_slice()).ok_or(CodexError::Unreadable)?;
         let end = rest.iter().position(|byte| *byte == b'\n').ok_or(CodexError::Unreadable)?;
         let (written, rest) = rest.split_at(end);
@@ -413,9 +415,9 @@ impl LibraryCodex {
                 classes,
                 ObjectId::from_bytes(*summaries),
                 ObjectId::from_bytes(*declarations),
-                entries.to_vec(),
+                bytes.slice_ref(entries),
                 (summary_table, form_table, overriders),
-                stored.to_vec(),
+                bytes.slice_ref(stored),
                 OnceLock::new(),
             ),
             *sources,

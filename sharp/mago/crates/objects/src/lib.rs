@@ -258,6 +258,32 @@ struct Pack {
     paths: [PathBuf; 2],
 }
 
+/// A file mapped to memory, as rustc maps a crate's metadata, so a reader pays for the parts it reads alone.
+#[derive(Debug)]
+pub struct MappedFile(Mmap);
+
+impl MappedFile {
+    /// Maps the file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of opening or of mapping the file.
+    ///
+    /// # Safety
+    ///
+    /// Nothing writes to the file or truncates it while it is mapped. A new file renamed over it is no such write.
+    pub unsafe fn open(path: &Path) -> io::Result<Self> {
+        // SAFETY: the caller promises that the file doesn't change.
+        Ok(Self(unsafe { Mmap::map(&fs::File::open(path)?) }?))
+    }
+}
+
+impl AsRef<[u8]> for MappedFile {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// A pack's index, mapped as Git maps one, so a store that opens reads none of its IDs, and a search reads a few.
 #[derive(Debug)]
 struct Index {

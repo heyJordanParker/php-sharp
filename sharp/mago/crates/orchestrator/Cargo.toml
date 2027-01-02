@@ -43,6 +43,7 @@ mago-sharp-bridge = { workspace = true }
 mago-composer = { workspace = true }
 mago-prelude = { workspace = true, features = ["serde"] }
 bincode = { workspace = true }
+bytes = { workspace = true }
 mago-hash = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }

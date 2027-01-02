@@ -2165,6 +2165,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "bincode",
+ "bytes",
  "chrono",
  "clap",
  "clap_complete",
@@ -2666,6 +2667,7 @@ name = "mago-orchestrator"
 version = "0.0.0"
 dependencies = [
  "bincode",
+ "bytes",
  "indicatif",
  "mago-allocator",
  "mago-analyzer",

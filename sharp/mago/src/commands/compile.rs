@@ -42,6 +42,7 @@ use rayon::iter::ParallelIterator;
 use serde::Deserialize;
 use serde::Serialize;
 
+use bytes::Bytes;
 use mago_allocator::LocalArena;
 use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
@@ -84,6 +85,7 @@ use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
 use mago_objects::Batch;
 use mago_objects::Kind;
+use mago_objects::MappedFile;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
 use mago_objects::Operation;
@@ -5214,9 +5216,12 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
     };
     let folder = package.join(unit::COMPILED_FOLDER);
     let path = folder.join(LIBRARY_CODEX);
-    let Ok(bytes) = std::fs::read(&path) else {
+    // SAFETY: a release lays its library out in a folder of its own, and a compile of the library renames a new codex over
+    // the last one.
+    let Ok(bytes) = (unsafe { MappedFile::open(&path) }) else {
         return Err(format!("{} is missing, so the PHP# standard library can't be read. {REINSTALL}", path.display()));
     };
+    let bytes = Bytes::from_owner(bytes);
     // The files beside the codex are checked while it is decoded.
     let (decoded, (sources, checked)) = rayon::join(
         || LibraryCodex::decode(&bytes, VERSION),

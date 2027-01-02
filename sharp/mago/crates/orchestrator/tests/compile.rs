@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::little_endian_bytes)]
 
+use bytes::Bytes;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -2564,7 +2565,9 @@ fn a_compile_whose_edit_no_law_reaches_reads_no_codex_translation() {
         .expect("the library compiles")
         .encode("1.2.3", [0; 16])
         .expect("the codex encodes");
-    let codex = |bytes: &[u8]| Arc::new(LibraryCodex::decode(bytes, "1.2.3").expect("the codex decodes").0);
+    let codex = |bytes: &[u8]| {
+        Arc::new(LibraryCodex::decode(&Bytes::copy_from_slice(bytes), "1.2.3").expect("the codex decodes").0)
+    };
     let mut service = IncrementalAnalysisService::new(
         files("\"one\"", "extra + 1").read_only(),
         prelude,
@@ -4734,7 +4737,7 @@ fn an_edit_solves_only_the_library_summaries_a_project_body_reaches() {
         .expect("the library compiles")
         .encode("1.2.3", [0; 16])
         .expect("the codex encodes");
-    let codex = Arc::new(LibraryCodex::decode(&bytes, "1.2.3").expect("the codex decodes").0);
+    let codex = Arc::new(LibraryCodex::decode(&bytes.into(), "1.2.3").expect("the codex decodes").0);
 
     let mut service = IncrementalAnalysisService::new(
         project(&[app]).read_only(),
