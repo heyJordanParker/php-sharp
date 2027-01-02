@@ -11526,6 +11526,10 @@ impl<'program, 'check> Front<'program, 'check> {
         let Some(kind) = kind else {
             return Ok(written);
         };
+        // A `List<int>` lands as a `List<Any?>`, whose values are held another way.
+        if matches!(kind, Type::List(mir::Element::Mixed) | Type::Table { values: mir::Element::Mixed, .. }) {
+            return self.widened(body, expression, kind, written);
+        }
         if matches!(kind, Type::Float | Type::MaybeFloat) {
             match self.type_of(body, expression)? {
                 Type::Int => written = mir::Expression::IntToFloat(Box::new(written)),

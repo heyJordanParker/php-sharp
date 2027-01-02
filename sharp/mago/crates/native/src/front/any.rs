@@ -190,6 +190,99 @@ impl<'program> Front<'program, '_> {
         Some(mir::Expression::Collected(shape, Box::new(mir::Expression::Call(function, vec![written]))))
     }
 
+    /// `written`, the `List` or the `Map` that `expression` gives, as one of the type `kind`, whose values are of any
+    /// type.
+    pub(super) fn widened(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'program>,
+        kind: Type,
+        written: mir::Expression,
+    ) -> Result<mir::Expression, Unsupported> {
+        let from = self.type_of(body, expression)?;
+        let found = match self.held(body, expression) {
+            Some(Concrete::Nullable(found)) => Some(*found),
+            found => found,
+        };
+        let [given, index, result, keys, key] = [0, 1, 2, 3, 4].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let (held, key_kind) = match (from, kind, &found) {
+            (Type::List(of), Type::List(_), Some(Concrete::List(held))) if of != mir::Element::Mixed => (held, None),
+            (Type::Table { text, values }, Type::Table { text: same, .. }, Some(Concrete::Map(_, held)))
+                if values != mir::Element::Mixed && text == same =>
+            {
+                (held, Some(if text { Type::Text } else { Type::Int }))
+            }
+            _ => return Ok(written),
+        };
+        let slot = held.kind();
+        let boxed = |value| match slot {
+            Type::List(_) | Type::Table { .. } => {
+                any_shape(held).map(|shape| mir::Expression::Collected(shape_of_held(shape, slot), Box::new(value)))
+            }
+            Type::Int | Type::Float | Type::Bool | Type::Text | Type::Object => {
+                Some(mir::Expression::Boxed(slot, Box::new(value)))
+            }
+            _ => None,
+        };
+        let value = match key_kind {
+            Some(kind) => stored(*read(given), *read(key), kind, slot),
+            None => mir::Expression::Index(read(given), read(index), slot),
+        };
+        let Some(value) = boxed(value) else {
+            return self.refuse(expression, "A collection of these values where one of any type is read");
+        };
+        let (start, each, walked) = match key_kind {
+            Some(key_kind) => (
+                vec![
+                    mir::Statement::Set(keys, mir::Expression::Keys(read(given), key_kind, None)),
+                    mir::Statement::Set(
+                        result,
+                        mir::Expression::Table { key: key_kind, values: mir::Element::Mixed, entries: Vec::new() },
+                    ),
+                ],
+                vec![
+                    mir::Statement::Set(key, mir::Expression::Index(read(keys), read(index), key_kind)),
+                    mir::Statement::Evaluate(mir::Expression::Put(
+                        Box::new(mir::Place::Local(result)),
+                        read(key),
+                        Some(Box::new(value)),
+                        key_kind,
+                    )),
+                ],
+                keys,
+            ),
+            None => (
+                vec![mir::Statement::Set(result, mir::Expression::List(mir::Element::Mixed, Vec::new()))],
+                vec![mir::Statement::Append(mir::Place::Local(result), value)],
+                given,
+            ),
+        };
+        let none = mir::Statement::If {
+            condition: mir::Expression::IsNull(read(given)),
+            then: vec![mir::Statement::Return(Some(mir::Expression::Null(kind)))],
+            otherwise: Vec::new(),
+        };
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
+        let count = Box::new(mir::Expression::Count(read(walked)));
+        let turns = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: each,
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let mut statements = vec![none, mir::Statement::Set(index, mir::Expression::Int(0))];
+        statements.extend(start);
+        statements.extend([turns, mir::Statement::Return(Some(*read(result)))]);
+        let mut locals = vec![from, Type::Int, kind];
+        if let Some(key_kind) = key_kind {
+            locals.extend([Type::List(key_kind.element()), key_kind]);
+        }
+        let function = body.tables.written("widened", 1, locals, kind, statements);
+
+        Ok(mir::Expression::Call(function, vec![written]))
+    }
+
     /// What `expression` is held as. A built-in's `T|false` holds the `T` alone: its failure is the absence of the
     /// value, so the `false` is no part of what is held.
     fn held(&self, body: &Body<'_>, expression: &Expression<'_>) -> Option<Concrete> {
