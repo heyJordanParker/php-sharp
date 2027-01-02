@@ -8,10 +8,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::hash::BuildHasherDefault;
+use std::hash::Hasher;
 use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
 
-use crate::html;
 use crate::mixed::Mixed;
 use crate::names::Words;
 use crate::routing;
@@ -21,9 +22,6 @@ use crate::value::Text;
 
 /// What every mark of a block's HTML starts with.
 const MARK: u8 = 1;
-
-/// The flags of an escape: `ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401`.
-const ESCAPES: i64 = 11;
 
 /// What the build wrote for each page, by its name: its number, the modules it runs alone, and the tags of the
 /// components of JavaScript's it shows.
@@ -44,15 +42,20 @@ fn loads() -> &'static HashMap<&'static [u8], (usize, &'static str, &'static str
     })
 }
 
-/// A block whose HTML is written up to `at`.
+/// A block whose HTML is written up to the piece `at`.
 struct Block {
-    html: *const u8,
-    length: usize,
+    pieces: &'static [Piece],
     at: usize,
     /// How many of its marks were written.
     node: i64,
     /// Whether it is a row, which the next row of its loop ends.
     row: bool,
+}
+
+/// A part of a block's HTML, and the mark after it, where it has one.
+struct Piece {
+    html: &'static [u8],
+    mark: Option<Mark>,
 }
 
 #[derive(Default)]
@@ -62,11 +65,35 @@ struct Drawing {
     blocks: Vec<Block>,
 }
 
+/// What the address of a block's HTML is found by: the address itself, spread over the bits the map reads.
+#[derive(Default)]
+struct Address(u64);
+
+impl Hasher for Address {
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&byte| self.write_usize(usize::from(byte)));
+    }
+
+    fn write_usize(&mut self, word: usize) {
+        self.0 = (self.0.rotate_left(5) ^ word as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type Known = HashMap<(usize, usize), &'static [Piece], BuildHasherDefault<Address>>;
+
 thread_local! {
+    /// The pieces of each block the thread drew, by where its HTML is and its length. A program has as many as it has
+    /// blocks.
+    static KNOWN: RefCell<Known> = RefCell::new(Known::default());
     /// The drawings that run on the thread, each while the one before it draws what it holds.
     static DRAWINGS: RefCell<Vec<Drawing>> = const { RefCell::new(Vec::new()) };
 }
 
+#[derive(Clone, Copy)]
 enum Mark {
     Element,
     Alone,
@@ -94,32 +121,34 @@ fn files() -> &'static str {
     })
 }
 
-impl Block {
-    /// The HTML before the next mark and the mark, where it has one.
-    fn next(&mut self) -> (&'static [u8], Option<Mark>) {
-        // SAFETY: `html` is a literal of the program, which lasts as long as it runs.
-        let html: &'static [u8] = unsafe { std::slice::from_raw_parts(self.html, self.length) };
-        let left = &html[self.at..];
-        let Some(found) = memchr::memchr(MARK, left) else {
-            self.at = html.len();
-            return (left, None);
-        };
-        if left[..found].ends_with(b"<!--") {
+/// The pieces of a block's HTML, which is a literal of the program.
+fn pieces(html: &'static [u8]) -> &'static [Piece] {
+    KNOWN
+        .with_borrow_mut(|known| *known.entry((html.as_ptr() as usize, html.len())).or_insert_with(|| cut(html).leak()))
+}
+
+fn cut(mut left: &'static [u8]) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    while let Some(found) = memchr::memchr(MARK, left) {
+        let (before, mark, after) = if let Some(before) = left[..found].strip_suffix(b"<!--") {
             let mark = match left[found + 1] {
                 b'0' => Mark::Alone,
                 b'1' => Mark::Beside,
                 b'3' => Mark::Files,
                 _ => Mark::Place,
             };
-            self.at += found + b"\x010-->".len();
 
-            return (&left[..found - b"<!--".len()], Some(mark));
-        }
-        self.at += found + 1;
-
-        // The space before an element's mark goes with it.
-        (&left[..found - 1], Some(Mark::Element))
+            (before, mark, found + b"\x010-->".len())
+        } else {
+            // The space before an element's mark goes with it.
+            (&left[..found - 1], Mark::Element, found + 1)
+        };
+        pieces.push(Piece { html: before, mark: Some(mark) });
+        left = &left[after..];
     }
+    pieces.push(Piece { html: left, mark: None });
+
+    pieces
 }
 
 impl Drawing {
@@ -127,7 +156,8 @@ impl Drawing {
     fn reach(&mut self, node: i64) -> Option<Mark> {
         let block = self.blocks.last_mut()?;
         while block.node <= node {
-            let (html, mark) = block.next();
+            let &Piece { html, mark } = block.pieces.get(block.at)?;
+            block.at += 1;
             self.page.extend_from_slice(html);
             if let Some(Mark::Files) = mark {
                 self.page.extend_from_slice(files().as_bytes());
@@ -143,16 +173,15 @@ impl Drawing {
     }
 
     fn open(&mut self, row: bool) -> i64 {
-        self.blocks.push(Block { html: std::ptr::null(), length: 0, at: 0, node: 0, row });
+        self.blocks.push(Block { pieces: &[], at: 0, node: 0, row });
 
         self.blocks.len() as i64
     }
 
     /// Writes the rest of the last block.
     fn close(&mut self) {
-        let Some(mut block) = self.blocks.pop() else { return };
-        while !block.html.is_null() && block.at < block.length {
-            let (html, mark) = block.next();
+        let Some(block) = self.blocks.pop() else { return };
+        for &Piece { html, mark } in &block.pieces[block.at..] {
             self.page.extend_from_slice(html);
             if let Some(Mark::Files) = mark {
                 self.page.extend_from_slice(files().as_bytes());
@@ -160,32 +189,74 @@ impl Drawing {
         }
     }
 
-    fn text(&mut self, node: i64, value: &[u8]) {
+    /// Goes to the text of the node, which holds `units` UTF-16 units.
+    fn to_text(&mut self, node: i64, units: impl FnOnce() -> usize) {
         if let Some(Mark::Beside) = self.reach(node) {
-            let units = if value.is_ascii() {
+            self.page.extend_from_slice(b"<!--");
+            self.page.extend_from_slice(itoa::Buffer::new().format(units()).as_bytes());
+            self.page.extend_from_slice(b"-->");
+        }
+    }
+
+    /// Writes a number, which holds nothing to escape.
+    fn number(&mut self, node: i64, value: &[u8]) {
+        self.to_text(node, || value.len());
+        self.page.extend_from_slice(value);
+    }
+
+    fn text(&mut self, node: i64, value: &[u8]) {
+        self.to_text(node, || {
+            if value.is_ascii() {
                 value.len()
             } else {
                 String::from_utf8_lossy(value).chars().map(char::len_utf16).sum()
-            };
-            self.page.extend_from_slice(b"<!--");
-            self.page.extend_from_slice(itoa::Buffer::new().format(units).as_bytes());
-            self.page.extend_from_slice(b"-->");
-        }
+            }
+        });
         self.escaped(value);
     }
 
     fn escaped(&mut self, value: &[u8]) {
-        for (at, part) in
-            html::htmlspecialchars(value, ESCAPES, None, true, &mut |_| {}).split(|&b| b == b'\r').enumerate()
-        {
-            // A browser reads a carriage return of its own as a new line.
-            if at > 0 {
-                self.page.extend_from_slice(b"&#13;");
-            }
-            self.page.extend_from_slice(part);
+        let Some(mut at) = value.iter().position(|&byte| READ[usize::from(byte)]) else {
+            return self.page.extend_from_slice(value);
+        };
+        // A browser reads each wrong sequence of UTF-8 as the replacement character, as the page's code does.
+        let text = String::from_utf8_lossy(value);
+        let value = text.as_bytes();
+        let mut from = 0;
+        while let Some(&byte) = value.get(at) {
+            let escape: &[u8] = match byte {
+                b'&' => b"&amp;",
+                b'<' => b"&lt;",
+                b'>' => b"&gt;",
+                b'"' => b"&quot;",
+                b'\'' => b"&#039;",
+                // A browser reads a carriage return of its own as a new line.
+                b'\r' => b"&#13;",
+                _ => {
+                    at += 1;
+                    continue;
+                }
+            };
+            self.page.extend_from_slice(&value[from..at]);
+            self.page.extend_from_slice(escape);
+            at += 1;
+            from = at;
         }
+        self.page.extend_from_slice(&value[from..]);
     }
 }
+
+/// The bytes of a text that may not stand in a page as they are.
+const READ: [bool; 256] = {
+    let mut read = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        read[byte] = byte >= 0x80 || matches!(byte as u8, b'&' | b'<' | b'>' | b'"' | b'\'' | b'\r');
+        byte += 1;
+    }
+
+    read
+};
 
 fn draw<T>(with: impl FnOnce(&mut Drawing) -> T) -> Option<T> {
     DRAWINGS.with_borrow_mut(|drawings| drawings.last_mut().map(with))
@@ -216,8 +287,10 @@ pub extern "C" fn sharp_page_end(_: i64) -> Text {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_open(_: i64, html: ManuallyDrop<Text>, _: i64, _: i64) -> bool {
     draw(|drawing| {
+        // SAFETY: the HTML is a literal of the program, which lasts as long as it runs.
+        let html: &'static [u8] = unsafe { std::slice::from_raw_parts(html.as_ptr(), html.len()) };
         if let Some(block) = drawing.blocks.last_mut() {
-            (block.html, block.length) = (html.as_ptr(), html.len());
+            block.pieces = pieces(html);
         }
     });
 
@@ -233,14 +306,14 @@ pub extern "C" fn sharp_page_text(_: i64, _: i64, node: i64, value: ManuallyDrop
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_int(_: i64, _: i64, node: i64, value: i64) -> bool {
-    draw(|drawing| drawing.text(node, itoa::Buffer::new().format(value).as_bytes()));
+    draw(|drawing| drawing.number(node, itoa::Buffer::new().format(value).as_bytes()));
 
     true
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_page_float(_: i64, _: i64, node: i64, value: f64) -> bool {
-    draw(|drawing| drawing.text(node, &crate::number::float_text(value, None)));
+    draw(|drawing| drawing.number(node, &crate::number::float_text(value, None)));
 
     true
 }
@@ -552,4 +625,44 @@ pub extern "C" fn sharp_js_reach(_: *const Slot, _: ManuallyDrop<Text>, _: *cons
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_js_threw() -> Text {
     Text::new(b"A package from npm runs in the browser only, and this is the server.".to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(html: &'static [u8], with: impl FnOnce(&mut Drawing)) -> String {
+        let mut drawing = Drawing::default();
+        drawing.open(false);
+        drawing.blocks[0].pieces = pieces(html);
+        with(&mut drawing);
+        drawing.close();
+
+        String::from_utf8(drawing.page).unwrap()
+    }
+
+    #[test]
+    fn a_text_is_escaped_and_says_how_long_it_is_beside_others() {
+        let page = drawn(b"<p \x01><!--\x010--></p><b>a <!--\x011--> c</b>", |drawing| {
+            drawing.reach(0);
+            drawing.text(1, b"<i> & \"it's\"\r");
+            drawing.text(2, "h\u{e9}\u{1f600}".as_bytes());
+        });
+
+        assert_eq!(page, "<p>&lt;i&gt; &amp; &quot;it&#039;s&quot;&#13;</p><b>a <!--4-->h\u{e9}\u{1f600} c</b>");
+    }
+
+    #[test]
+    fn a_text_that_is_no_utf_8_reads_as_it_does_in_the_browser() {
+        let page = drawn(b"<p>a <!--\x011--></p>", |drawing| drawing.text(0, b"x\xffy<"));
+
+        assert_eq!(page, "<p>a <!--4-->x\u{fffd}y&lt;</p>");
+    }
+
+    #[test]
+    fn a_node_nobody_writes_leaves_what_is_around_it() {
+        let page = drawn(b"<p \x01>1<!--\x010--></p><!--\x012-->2", |drawing| drawing.number(1, b"7"));
+
+        assert_eq!(page, "<p>17</p>2");
+    }
 }

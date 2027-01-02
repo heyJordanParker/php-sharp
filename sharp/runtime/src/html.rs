@@ -99,7 +99,10 @@ impl Charset {
 
 /// The charset an `encoding` argument names. No argument and an empty one are PHP's default, UTF-8.
 fn charset_of(encoding: Option<&[u8]>, function: &str, warn: &mut Warn<'_>) -> Charset {
-    let name = encoding.unwrap_or(b"");
+    let name = match encoding {
+        None | Some(b"") => return Charset::Utf8,
+        Some(name) => name,
+    };
     let name = &name[..memchr(0, name).unwrap_or(name.len())];
 
     Charset::from_name(name).unwrap_or_else(|| {

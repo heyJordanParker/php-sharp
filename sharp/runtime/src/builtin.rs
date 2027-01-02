@@ -1314,5 +1314,9 @@ pub extern "C" fn sharp_list_remove_text(list: &mut List<Text>, value: ManuallyD
 /// `Internal.text`: `bytes` as UTF-8, each maximal sequence that is not UTF-8 replaced by U+FFFD.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_of_bytes(bytes: ManuallyDrop<Text>) -> Text {
+    if std::str::from_utf8(&bytes).is_ok() {
+        return Text::clone(&bytes);
+    }
+
     Text::new(String::from_utf8_lossy(&bytes).into_owned().into_bytes())
 }

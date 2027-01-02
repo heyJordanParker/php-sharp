@@ -646,6 +646,20 @@ impl Encoder {
             self.string(class.tag.get())?;
         }
         for field in fields {
+            if field.read.is_none() && matches!(field.shape.get(), b"i" | b"s") {
+                self.key(&mut written, field.key.get())?;
+                // SAFETY: the offset is of a slot the object has.
+                let at = unsafe { object.object().cast::<u8>().add(field.offset) };
+                if field.shape.get() == b"i" {
+                    // SAFETY: the slot holds an `int`.
+                    let int = unsafe { at.cast::<i64>().read() };
+                    self.out.extend_from_slice(itoa::Buffer::new().format(int).as_bytes());
+                } else {
+                    // SAFETY: the slot holds a `string`, which the object keeps while it is written.
+                    self.string(unsafe { &*at.cast::<Text>() })?;
+                }
+                continue;
+            }
             let value = field_of(object, field)?;
             if field.omits_null != 0 && matches!(value, Mixed::Null) {
                 continue;
@@ -844,17 +858,16 @@ impl Encoder {
     }
 
     fn string(&mut self, text: &[u8]) -> Result<(), JsonError> {
-        if text.iter().all(|&byte| PLAIN[usize::from(byte)]) {
+        let Some(mut at) = text.iter().position(|&byte| !PLAIN[usize::from(byte)]) else {
             self.out.push(b'"');
             self.out.extend_from_slice(text);
             self.out.push(b'"');
 
             return Ok(());
-        }
+        };
         let text = std::str::from_utf8(text).map_err(|_| JsonError::Utf8)?.as_bytes();
         self.out.push(b'"');
         let mut written = 0;
-        let mut at = 0;
         while at < text.len() {
             let byte = text[at];
             if PLAIN[usize::from(byte)] {

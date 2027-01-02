@@ -36,9 +36,11 @@ public final class ServedPage
         let response = await answer;
         while (true) {
             const page = Drawing.latest<ServedPage>();
-            if (page is null || response.body.toText() != page.written || !await ServedPage.asks()) {
+            const ask = Internal.pageAsked();
+            if (page is null || ask is not Async<bool> || response.body.toText() != page.written) {
                 return response;
             }
+            await Async.parallel(ask, ServedPage.asks());
             response = new HttpResponse(response.status, response.headers, page.drawn().markup.toBytes());
         }
     }
