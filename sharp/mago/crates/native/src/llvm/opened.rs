@@ -3,6 +3,9 @@
 //! `Int.parse(text).unwrap()` made an object that says whether the text is an `int`, and holds the number, and the next
 //! function took the number out. A copy of the first function gives what the second one does in its place. What an
 //! object just made holds is known there, so no object is made for it.
+//!
+//! `Int.parse(text).ok()` of a text that is no `int` wrote a message of why, which nothing read. Where a function only
+//! works out what it gives, and the next one gives the same whatever that holds, neither of them runs.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +13,7 @@ use super::borrow::each;
 use super::borrow::each_in;
 use super::borrow::each_named;
 use super::borrow::without_site;
+use super::letters;
 use super::runs_code;
 use crate::mir::Binary;
 use crate::mir::ClassId;
@@ -20,6 +24,7 @@ use crate::mir::Local;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
+use crate::mir::Unary;
 use crate::walk;
 use crate::walk::Change;
 
@@ -49,6 +54,27 @@ pub(super) fn with_opened(mut program: Program) -> Program {
 
     program
 }
+
+/// The functions of sharp/runtime that only make a text, or say what one is, of any text.
+const PLAIN: [&str; 14] = [
+    "sharp_int_read",
+    "sharp_ltrim_characters",
+    "sharp_rtrim_characters",
+    "sharp_str_contains",
+    "sharp_str_ends_with",
+    "sharp_str_starts_with",
+    "sharp_strlen",
+    "sharp_strtolower",
+    "sharp_strtoupper",
+    "sharp_substr",
+    "sharp_substr_from",
+    "sharp_text_kept",
+    "sharp_trim",
+    "sharp_trim_text",
+];
+
+/// How many calls deep a function is looked through.
+const DEPTH: usize = 3;
 
 /// Whether the function does no more than give what it works out of one object.
 fn opens(function: &Function) -> bool {
@@ -159,6 +185,104 @@ impl Calls {
         id
     }
 
+    /// Whether working the expression out changes nothing and throws nothing, so that it can be left out.
+    fn is_idle(&self, value: &Expression, depth: usize) -> bool {
+        let all = |values: &[&Expression]| values.iter().all(|value| self.is_idle(value, depth));
+        match value {
+            Expression::Local(_)
+            | Expression::Text(_)
+            | Expression::Int(_)
+            | Expression::Bool(_)
+            | Expression::Float(_)
+            | Expression::Null(_)
+            | Expression::Allocate(_) => true,
+            Expression::At(_, value)
+            | Expression::Assign(_, value)
+            | Expression::IsNull(value)
+            | Expression::IntToText(value)
+            | Expression::Some(value)
+            | Expression::Unary(Unary::Not, value) => all(&[value]),
+            Expression::And(one, other) | Expression::Or(one, other) | Expression::Then(one, other) => {
+                all(&[one, other])
+            }
+            Expression::Binary(operator, _, one, other) => letters::is_comparison(*operator) && all(&[one, other]),
+            Expression::Conditional(condition, then, otherwise) => all(&[condition, then, otherwise]),
+            Expression::Join(parts) => parts.iter().all(|part| self.is_idle(part, depth)),
+            Expression::Runtime(symbol, _, given) => {
+                PLAIN.contains(symbol) && given.iter().all(|given| self.is_idle(given, depth))
+            }
+            Expression::Initialize(object, _, fields) => {
+                all(&[object]) && fields.iter().all(|(_, field)| self.is_idle(field, depth))
+            }
+            Expression::Table { entries, .. } => entries.iter().all(|(key, value)| {
+                self.is_idle(key, depth) && value.as_ref().is_none_or(|value| self.is_idle(value, depth))
+            }),
+            Expression::Call(called, given) => {
+                depth > 0
+                    && given.iter().all(|given| self.is_idle(given, depth))
+                    && self.functions.get(called.0).is_some_and(|called| {
+                        is_run_whole(called) && self.are_idle(&called.body, &mut |value| self.is_idle(value, depth - 1))
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the statements only work values out, and what they return is one that `gives` holds of.
+    fn are_idle(&self, statements: &[Statement], gives: &mut dyn FnMut(&Expression) -> bool) -> bool {
+        statements.iter().all(|statement| match statement {
+            Statement::Set(_, value) | Statement::Evaluate(value) => self.is_idle(value, DEPTH - 1),
+            Statement::If { condition, then, otherwise } => {
+                self.is_idle(condition, DEPTH - 1) && self.are_idle(then, gives) && self.are_idle(otherwise, gives)
+            }
+            Statement::Return(Some(value)) => gives(value),
+            _ => false,
+        })
+    }
+
+    /// What the opener gives for each object the maker gives, where that is one constant and the maker does nothing else.
+    fn unread(&self, maker: usize, opener: usize) -> Option<Expression> {
+        let (first, opens) = (self.functions.get(maker)?, &self.functions[opener]);
+        let [Statement::Return(Some(value))] = opens.body.as_slice() else {
+            return None;
+        };
+        if first.body.is_empty() || !is_run_whole(first) {
+            return None;
+        }
+        let mut locals = first.locals.clone();
+        let mut opening = Opening { calls: self, opener, value, opens, locals: &mut locals, made: 0, fails: false };
+        let mut found = None;
+        let is_idle = self.are_idle(&first.body, &mut |given| {
+            let Expression::New(class, constructor, given) = without_site(given) else {
+                return false;
+            };
+            let setter = self.setters.get(constructor.0).and_then(Option::as_ref);
+            let Some(told) = setter
+                .filter(|setter| setter.class == *class && given.iter().all(|given| self.is_idle(given, DEPTH - 1)))
+                .and_then(|setter| opening.opened(setter, given))
+            else {
+                return false;
+            };
+            let constant = self.constant(&told);
+            let is_same = constant.is_some() && (found.is_none() || found == constant);
+            found = constant;
+
+            is_same
+        });
+
+        found.filter(|_| is_idle)
+    }
+
+    /// The constant that the expression gives, where it does nothing else.
+    fn constant(&self, value: &Expression) -> Option<Expression> {
+        match value {
+            Expression::At(_, value) => self.constant(value),
+            Expression::Then(first, value) => self.is_idle(first, DEPTH - 1).then(|| self.constant(value))?,
+            Expression::Null(_) | Expression::Int(_) | Expression::Bool(_) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
     fn write(&self, maker: usize, opener: usize) -> Option<Function> {
         let (first, opens) = (self.functions.get(maker)?, &self.functions[opener]);
         // The body of a function that is being changed is away.
@@ -177,6 +301,11 @@ impl Calls {
 
         (!fails && (1..=MOST_MADE).contains(&made)).then_some(both)
     }
+}
+
+/// Whether a call of the function runs all of it at once.
+const fn is_run_whole(function: &Function) -> bool {
+    !function.asynchronous && function.yields.is_none() && !function.body.is_empty()
 }
 
 /// Whether the function goes on after something it runs throws, or says which line it runs.
@@ -254,6 +383,14 @@ impl Opening<'_> {
     }
 
     fn call(&self, value: &mut Expression) {
+        if let Expression::Call(maker, given) = value
+            && given.iter().all(|given| self.calls.is_idle(given, DEPTH))
+            && let Some(constant) = self.calls.unread(maker.0, self.opener)
+        {
+            *value = constant;
+
+            return;
+        }
         let mut made = std::mem::replace(value, Expression::Bool(false));
         // Most runs make no object, so they do no more than read a text they are given. What makes one may keep it.
         if let Expression::Call(_, given) = &mut made {
