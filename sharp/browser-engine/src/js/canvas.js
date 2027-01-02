@@ -308,7 +308,7 @@ const drawing = once(() => {
     _font() { const font = fontOf(this._state.font, this._state.em); return `${font[1]}|${parseFloat(this._state.spacing) || 0}|${font[2]}`; }
     // How far the line of a text stands from where it is told to be: to the left, and down.
     _shift([width, , , , , up, down, high, low]) {
-      const { align, baseline, direction } = this._state, isBack = (direction === "inherit" ? this.canvas.isConnected && getComputedStyle(this.canvas).direction : direction) === "rtl";
+      const { align, baseline, direction } = this._state, isBack = (direction === "inherit" ? this.canvas._isIn && getComputedStyle(this.canvas).direction : direction) === "rtl";
       const side = align === "start" ? (isBack ? "right" : "left") : align === "end" ? (isBack ? "left" : "right") : align;
       const size = this._size() / (high + low || 1);
       return [side === "left" ? 0 : side === "center" ? width / 2 : width, { top: high * size, hanging: up * 0.8, middle: (high - low) * size / 2, alphabetic: 0, ideographic: -down, bottom: -low * size }[baseline]];
@@ -353,13 +353,13 @@ const drawing = once(() => {
     set fillStyle(value) { this._style("fill", value); }
     get strokeStyle() { const { stroke } = this._state; return typeof stroke === "string" ? written(colorOf(stroke)) : stroke; }
     set strokeStyle(value) { this._style("stroke", value); }
-    _style(kind, value) { if (value instanceof CanvasGradient || value instanceof CanvasPattern) this._state[kind] = value; else { const text = String(value).trim(); if (/^currentcolor$/i.test(text)) this._state[kind] = this.canvas.isConnected ? getComputedStyle(this.canvas).color : "#000000"; else if (colorOf(text)) this._state[kind] = text; } }
+    _style(kind, value) { if (value instanceof CanvasGradient || value instanceof CanvasPattern) this._state[kind] = value; else { const text = String(value).trim(); if (/^currentcolor$/i.test(text)) this._state[kind] = this.canvas._isIn ? getComputedStyle(this.canvas).color : "#000000"; else if (colorOf(text)) this._state[kind] = text; } }
     get shadowColor() { return written(this._state.shadow); }
     set shadowColor(value) { const found = colorOf(String(value)); if (found) { this._state.shadow = found; this._isTold = false; } }
     get globalCompositeOperation() { return OPERATIONS[this._state.operation]; }
     set globalCompositeOperation(value) { const found = OPERATIONS.indexOf(String(value)); if (found >= 0) { this._state.operation = found; this._isTold = false; } }
     get font() { return fontOf(this._state.font, this._state.em)[0]; }
-    set font(value) { const text = String(value), em = /\d(em|ex|ch|%)/.test(text) && this.canvas.isConnected ? parseFloat(getComputedStyle(this.canvas).fontSize) : 10; if (fontOf(text, em)) { this._state.font = text; this._state.em = em; } }
+    set font(value) { const text = String(value), em = /\d(em|ex|ch|%)/.test(text) && this.canvas._isIn ? parseFloat(getComputedStyle(this.canvas).fontSize) : 10; if (fontOf(text, em)) { this._state.font = text; this._state.em = em; } }
     get filter() { return this._state.filter; }
     set filter(value) { this._state.filter = String(value); if (this._state.filter !== "none") native.gap(`The page draws on a canvas with the filter "${value}", which its picture doesn't show.`); }
     getLineDash() { return [...this._state.dashes]; }

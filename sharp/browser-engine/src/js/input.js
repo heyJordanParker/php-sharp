@@ -20,7 +20,7 @@ const input = {
     const frame = captured ? null : under(x, y);
     if (entered && entered !== frame?.inner && !entered.gone) entered.page.input.exit();
     entered = frame?.inner ?? null;
-    const from = pointer.over?.isConnected ? pointer.over : null;
+    const from = pointer.over?._isIn ? pointer.over : null;
     const by = { movementX: x - pointer.x, movementY: y - pointer.y };
     pointer.x = x;
     pointer.y = y;
@@ -40,7 +40,7 @@ const input = {
   },
   // The pointer went to another page.
   exit() {
-    const from = pointer.over?.isConnected ? pointer.over : null;
+    const from = pointer.over?._isIn ? pointer.over : null;
     pointer.over = null;
     if (entered && !entered.gone) entered.page.input.exit();
     entered = null;
@@ -80,7 +80,7 @@ const input = {
     pointer.down = null;
     if (!first) return;
     // A click goes to the element that holds both where the button went down and where it came up.
-    const over = ancestors(target), common = first.isConnected ? ancestors(first).find((one) => over.includes(one)) : null;
+    const over = ancestors(target), common = first._isIn ? ancestors(first).find((one) => over.includes(one)) : null;
     if (!common || (isDisabled(common) && isControl(common))) return;
     dispatch(common, trusted("PointerEvent", button === 0 ? "click" : button === 2 ? "contextmenu" : "auxclick", where({ bubbles: true, cancelable: true, button, detail: count, ...pointerMembers })));
     checkpoint();

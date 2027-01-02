@@ -1,0 +1,35 @@
+9 #document [object HTMLDocument] true true false true text/html A b null null html true HTML null CSS1Compat complete UTF-8
+true false true true 1 true 1 true 0 true
+true DIV
+true
+true <p id="x" class="c"> true
+true null
+true
+true
+false false false true null true true
+9 A b true true
+T <b> <html><head><title>T &lt;b&gt;</title></head><body></body></html> html
+1 <img src="x" onerror="out.push(1)">
+object
+import NotSupportedError
+type TypeError
+9 [object XMLDocument] true false text/xml feed urn:a x 2
+Item Item 1 1 1 A & B 1 2 dc title urn:dc dc:title <raw>A true
+<?xml version="1.0"?><!-- note --><feed xmlns="urn:a" xmlns:dc="urn:dc" Kind="x"><Item id="1"><dc:title>A &amp; B</dc:title><Empty/></Item><item id="2"><![CDATA[<raw>]]>A</item></feed>
+<Item xmlns="urn:a" id="1"><dc:title xmlns:dc="urn:dc">A &amp; B</dc:title><Empty/></Item>
+<Item xmlns="urn:a" id="1"><dc:title xmlns:dc="urn:dc">A &amp; B</dc:title><Empty/></Item>
+bad <a><b></a> true http://www.w3.org/1999/xhtml a
+bad <a> true http://www.w3.org/1999/xhtml a
+bad  true http://www.w3.org/1999/xhtml html
+bad <a x=1/> true http://www.w3.org/1999/xhtml html
+bad <a/><b/> true http://www.w3.org/1999/xhtml a
+bad <a>&nbsp;</a> true http://www.w3.org/1999/xhtml a
+bad text true http://www.w3.org/1999/xhtml html
+bad <a b='1' b='2'/> true http://www.w3.org/1999/xhtml html
+bad <x:a/> true http://www.w3.org/1999/xhtml x:a
+svg true 0 0 1 1 linearGradient <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><linearGradient id="g"/><path d="M0 0"/></svg>
+true
+<p xmlns="http://www.w3.org/1999/xhtml">a<br />b &amp; c  <i title="&quot;&lt;"></i></p>
+<g xmlns="http://www.w3.org/2000/svg"/> <div xmlns="http://www.w3.org/1999/xhtml"></div> &lt;
+application/xml [object XMLDocument] <root xmlns="urn:x"><kid/><y:kid xmlns:y="urn:y"/><bare xmlns=""/></root> null MiXed
+html [object DocumentType] true true

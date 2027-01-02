@@ -136,9 +136,10 @@ function insert(parent, child, before) {
   if (observers.size && child.nodeType === 11 && added.length) record("childList", child, { removedNodes: fixed(added) });
   const arrivals = [];
   for (const node of added) {
+    if (node._owner) node._owner = undefined;
     const from = child.nodeType === 11 ? null : node.parentNode;
     const previous = observers.size ? node.previousSibling : null, next = observers.size ? node.nextSibling : null;
-    const wasConnected = (registry.size > 0 || places.size > 0) && node.isConnected;
+    const wasConnected = (registry.size > 0 || places.size > 0) && node._isIn;
     if (wasConnected && places.size) for (const [element, place] of places) if (node.contains(element)) { closeFrame(place); place.from = undefined; }
     const holds = native.insert(parent._i, node._i, before ? before._i : -1);
     changes += 1;
@@ -153,7 +154,7 @@ function insert(parent, child, before) {
 
 // What a subtree that came into the document starts: its custom elements, its scripts and its loads.
 function arrived(node, holds, wasConnected) {
-  if (!node.isConnected) return;
+  if (!node._isIn) return;
   if (holds & CUSTOM && registry.size && !isOf(parsed, node)) for (const element of customs(node)) { if (wasConnected) left(element); upgrade(element); connected(element); }
   if (holds & LOADS) loads();
   if (holds & SCRIPT) for (const script of within(node, "script")) runScript(script);
@@ -167,7 +168,7 @@ function remove(node) {
   const parent = node.parentNode;
   if (!parent) return;
   const previous = observers.size ? node.previousSibling : null, next = observers.size ? node.nextSibling : null;
-  const custom = registry.size > 0 && node.isConnected ? customs(node) : NONE;
+  const custom = registry.size > 0 && node._isIn ? customs(node) : NONE;
   const focused = focus && (focus === node || node.contains(focus));
   native.remove(node._i);
   changes += 1;
@@ -205,7 +206,7 @@ function left(element) {
   react(element, "disconnectedCallback");
 }
 function connected(element) {
-  if (element._connected || !element._custom || !element.isConnected) return;
+  if (element._connected || !element._custom || !element._isIn) return;
   element._connected = true;
   react(element, "connectedCallback");
 }
@@ -280,8 +281,15 @@ class Node extends EventTarget {
   get nextSibling() { return at(native.next(this._i)); }
   get previousSibling() { return at(native.previous(this._i)); }
   get childNodes() { return this._childNodes ??= live(() => all(native.children(this._i)), NodeList); }
-  get ownerDocument() { return document; }
-  get isConnected() { return native.connected(this._i); }
+  get ownerDocument() {
+    if (this._isIn) return document;
+    let root = this;
+    for (let up; (up = root.parentNode);) root = up;
+    return root.nodeType === 9 ? root : root._owner ?? document;
+  }
+  // Whether the page holds the node. A script also calls one connected that another document holds.
+  get _isIn() { return native.connected(this._i); }
+  get isConnected() { return this._isIn || rootOf(this).nodeType === 9; }
   getRootNode(options) { const root = rootOf(this); return options?.composed && root instanceof ShadowRoot ? root.host.getRootNode(options) : root; }
   hasChildNodes() { return native.first(this._i) >= 0; }
   appendChild(child) { return insert(this, child, null); }
@@ -318,7 +326,10 @@ class Node extends EventTarget {
     }
   }
   cloneNode(deep = false) {
-    const copy = at(native.clone(this._i, !!deep));
+    const copy = at(native.clone(this._i, !!deep)), owner = this.ownerDocument;
+    if (this.nodeType === 9) { Object.setPrototypeOf(copy, InertDocument.prototype); copy._kind = this._kind; copy._type = this._type; }
+    else if (owner !== document) copy._owner = owner;
+    if (owner !== document && (owner ?? this)._kind) sameNames(this, copy);
     if (registry.size) for (const element of customs(copy)) upgrade(element);
     const from = deep ? within(this, "input,textarea,select,option") : [this], to = deep ? within(copy, "input,textarea,select,option") : [copy];
     from.forEach((one, i) => { for (const name of ["_value", "_checked", "_selected"]) if (one[name] !== undefined) to[i][name] = one[name]; });
@@ -360,7 +371,7 @@ const parentNode = {
   querySelectorAll(selector) { ready(selector); return fixed(all(native.query(this._i, String(selector), true))); },
 };
 const byName = {
-  getElementsByTagName(name) { const selector = name === "*" ? "*" : CSS.escape(String(name)); return live(() => all(native.query(this._i, selector, true))); },
+  getElementsByTagName(name) { if (String(name).includes(":")) return live(() => all(native.query(this._i, "*", true)).filter((one) => one.tagName === name)); const selector = name === "*" ? "*" : CSS.escape(String(name)); return live(() => all(native.query(this._i, selector, true))); },
   getElementsByTagNameNS(_space, name) { return this.getElementsByTagName(name); },
   getElementsByClassName(name) { const selector = String(name).trim().split(/\s+/).map((one) => "." + CSS.escape(one)).join(""); return live(() => selector === "." ? [] : all(native.query(this._i, selector, true))); },
 };
@@ -648,9 +659,9 @@ for (const [name, at] of [...Object.entries(FLAT), ...SAME.map((_, at) => [`m${(
 
 class Element extends Node {
   get localName() { return this._name ??= native.name(this._i); }
-  get namespaceURI() { const space = native.space(this._i); return space === 0 ? HTML : space === 1 ? SVG : space === 2 ? MATHML : null; }
-  get prefix() { return null; }
-  get tagName() { return this._tag ??= native.space(this._i) === 0 ? this.localName.toUpperCase() : this.localName; }
+  get namespaceURI() { if (this._space) return this._space; const space = native.space(this._i); return space === 0 ? HTML : space === 1 ? SVG : space === 2 ? MATHML : null; }
+  get prefix() { return this._prefix ?? null; }
+  get tagName() { return this._tag ??= native.space(this._i) === 0 && !this._isXml ? this.localName.toUpperCase() : this._prefix ? `${this._prefix}:${this.localName}` : this.localName; }
   get nodeName() { return this.tagName; }
   getAttribute(name) { return native.attribute(this._i, String(name)); }
   getAttributeNS(_space, name) { return native.attribute(this._i, String(name)); }
@@ -667,7 +678,7 @@ class Element extends Node {
     native.setAttribute(this._i, name, value);
     changes += 1;
     if (watched) this._attributeChanged(name.toLowerCase(), old, value);
-    if (name === "src" && this.localName === "script" && this.isConnected) runScript(this);
+    if (name === "src" && this.localName === "script" && this._isIn) runScript(this);
     if (shadowed && (name === "slot" || name === "name")) tellSlots();
     if (name === "src" && this.localName === "script") return;
     if (name === "src" || name === "href" || name === "srcset" || name === "rel" || name === "srcdoc") { if (this.localName === "iframe") placeOf(this).from = undefined; loads(); }

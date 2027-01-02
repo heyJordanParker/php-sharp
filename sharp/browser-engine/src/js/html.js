@@ -146,7 +146,7 @@ for (const name of ["HTMLAnchorElement", "HTMLAreaElement"]) {
 define("HTMLLinkElement", { get relList() { return this._rel ??= new DOMTokenList(this, "rel"); }, set relList(value) { this.setAttribute("rel", value); }, get sheet() { return sheetOf(this); }, get as() { return this.getAttribute("as") ?? ""; }, set as(value) { this.setAttribute("as", value); } });
 define("HTMLStyleElement", { get sheet() { return sheetOf(this); }, get disabled() { return false; } });
 define("HTMLBaseElement", { get href() { return address(this.getAttribute("href") ?? ""); } });
-define("HTMLTemplateElement", { get content() { return this._content ??= at(native.content(this._i)); } });
+define("HTMLTemplateElement", { get content() { if (!this._content) { this._content = at(native.content(this._i)); this._content._owner = shelf(); } return this._content; } });
 define("HTMLTitleElement", { get text() { return this.textContent; }, set text(value) { this.textContent = value; } });
 define("HTMLSlotElement", {
   assignedNodes(options) {
@@ -162,7 +162,7 @@ handlers(interfaces.HTMLSlotElement, ["slotchange"]);
 
 // ---- Images and media, which load but never play
 
-const isShown = (element) => element.isConnected && element.getClientRects().length > 0;
+const isShown = (element) => element._isIn && element.getClientRects().length > 0;
 define("HTMLImageElement", {
   get complete() { return !this.getAttribute("src") || native.image(this._i) !== null || !!this._failed; },
   get naturalWidth() { return native.image(this._i)?.[0] ?? 0; },
@@ -183,7 +183,7 @@ define("HTMLMediaElement", {
 });
 define("HTMLIFrameElement", {
   get contentWindow() {
-    if (!this.isConnected) return null;
+    if (!this._isIn) return null;
     const place = placeOf(this);
     // Until its own page comes, an empty one stands there.
     if (!place.world) { openFrame(this, { url: "about:blank" }); if (this.getAttribute("src") || this.hasAttribute("srcdoc")) place.from = undefined; }
@@ -442,7 +442,7 @@ function resetForm(form) {
 }
 
 function send(form, submitter, unchecked) {
-  if (!form.isConnected || form._sending) return;
+  if (!form._isIn || form._sending) return;
   form._sending = true;
   try {
     if (!unchecked) {
@@ -584,7 +584,7 @@ define("HTMLDialogElement", {
   show() { if (this.open) return; this.setAttribute("open", ""); this._before = focus; toggled(this, true); focusFirst(this); },
   showModal() {
     if (this.open) { if (modals.includes(this)) return; throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': The element already has an 'open' attribute, and therefore cannot be opened modally.", "InvalidStateError"); }
-    if (!this.isConnected) throw new DOMException("The element is not in a Document.", "InvalidStateError");
+    if (!this._isIn) throw new DOMException("The element is not in a Document.", "InvalidStateError");
     this.setAttribute("open", "");
     this._before = focus;
     modals.push(this);
@@ -601,7 +601,7 @@ define("HTMLDialogElement", {
     if (answer !== undefined) this._answer = String(answer);
     toggled(this, false);
     const before = this._before;
-    if (before?.isConnected) focusOn(before, false);
+    if (before?._isIn) focusOn(before, false);
     else if (focus && this.contains(focus)) focusOn(null);
     task(() => dispatch(this, trusted("Event", "close")));
   },
@@ -669,7 +669,7 @@ function activate(path) {
         if (unsure) element.indeterminate = false;
         return (event) => {
           if (event._canceled) { element._checked = before; native.setChecked(element._i, was); if (unsure) element.indeterminate = true; if (other) check(other, true); return; }
-          if (!element.isConnected) return;
+          if (!element._isIn) return;
           element._typed = true;
           dispatch(element, trusted("Event", "input", { bubbles: true, composed: true }));
           dispatch(element, trusted("Event", "change", { bubbles: true }));
@@ -736,14 +736,14 @@ function focusOn(element, scroll = true) {
     native.focus(-1, false);
     const inner = inFrame(old);
     if (inner) { inner.lost(); if (!inFrame(element)) gained(); }
-    if (old.isConnected && !inner) {
+    if (old._isIn && !inner) {
       committed(old);
       dispatch(old, trusted("FocusEvent", "blur", { relatedTarget: element, view: window, composed: true }));
       dispatch(old, trusted("FocusEvent", "focusout", { relatedTarget: element, view: window, composed: true, bubbles: true }));
     }
     if (focus) return;
   }
-  if (!element?.isConnected) return;
+  if (!element?._isIn) return;
   // The pages around a frame have the focus in it.
   world.holder?.focus();
   focus = element;
@@ -783,7 +783,7 @@ interfaces.HTMLScriptElement.supports = (kind) => ["classic", "module", "importm
 
 // Starts a script once: one of the parser where it stands, one a script made when it comes into the document.
 function runScript(script, byParser) {
-  if (started.has(script) || !script.isConnected || world.lacksScripts) return;
+  if (started.has(script) || !script._isIn || world.lacksScripts) return;
   const type = (script.getAttribute("type") ?? (script.hasAttribute("language") ? "text/" + script.getAttribute("language") : "")).trim().toLowerCase();
   const source = script.getAttribute("src");
   if (source === null && !script.firstChild) return;
@@ -833,7 +833,7 @@ function loads() {
     for (const [target, kind, type, init] of native.loaded()) {
       const node = at(target);
       if (!node) continue;
-      if (type === "frame") { const place = placeOf(node); if (node.isConnected && (!place.world || place.from !== sourceOf(node))) openFrame(node); continue; }
+      if (type === "frame") { const place = placeOf(node); if (node._isIn && (!place.world || place.from !== sourceOf(node))) openFrame(node); continue; }
       if (type === "error") node._failed = true;
       else if (type === "load") node._failed = false;
       dispatch(node, trusted(kind, type, init));

@@ -87,7 +87,7 @@ function endWorld(old) {
   native.closeFrame(old.number);
 }
 // Closes what stood in iframes that left the document.
-function closeLost() { if (places.size) for (const [element, place] of places) if (!element.isConnected) { closeFrame(place); place.from = undefined; } }
+function closeLost() { if (places.size) for (const [element, place] of places) if (!element._isIn) { closeFrame(place); place.from = undefined; } }
 
 // ---- A window as another page sees it
 

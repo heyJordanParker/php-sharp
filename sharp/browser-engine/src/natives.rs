@@ -40,7 +40,7 @@ natives! {
     "previous" => previous, "children" => children, "connected" => connected, "contains" => contains, "position" => position,
     "text" => text_of, "setText" => set_text, "attribute" => attribute, "attributes" => attributes, "setAttribute" => set_attribute,
     "removeAttribute" => remove_attribute, "element" => element, "textNode" => text_node, "comment" => comment,
-    "fragment" => fragment, "content" => content, "clone" => clone, "insert" => insert, "remove" => remove, "html" => html,
+    "fragment" => fragment, "content" => content, "clone" => clone, "still" => still, "insert" => insert, "remove" => remove, "html" => html,
     "setHtml" => set_html, "setDocument" => set_document, "query" => query, "matches" => matches, "closest" => closest,
     "byId" => by_id, "root" => root, "handlers" => handlers, "innerText" => inner, "box" => one_box, "boxes" => boxes,
     "contentBox" => content_box, "textBoxes" => text_boxes, "shape" => shape, "shapeMatrix" => shape_matrix, "shapeLength" => shape_length, "size" => size, "offsetParent" => offset_parent, "scroll" => scroll, "scrollBy" => scroll_by,
@@ -394,6 +394,9 @@ pub fn mark(page: &mut Page, id: NodeId) {
         }
         "img" | "link" | "style" => {
             let apart = !page.document.get_node(id).is_some_and(|node| node.flags.contains(NodeFlags::IS_IN_DOCUMENT));
+            if apart && page.document.is_still(id) {
+                return;
+            }
             if &*element.name.local == "img" && apart && value("src").is_some_and(|src| !src.is_empty()) {
                 page.document.mutate().load_image(id);
             }
@@ -485,7 +488,20 @@ fn copy(document: &mut BaseDocument, id: NodeId, deep: bool) -> NodeId {
 
 fn clone(scope: Scope, args: Args, mut give: Give) {
     let (id, deep) = (node(scope, &args, 0), flag(scope, &args, 1));
-    give_new(&mut give, copy(document(), id, deep));
+    let made = copy(document(), id, deep);
+    if document().is_still(id) {
+        document().hold_still(made, true);
+    }
+    give_new(&mut give, made);
+}
+
+/// Keeps what stands in a tree outside of the page from loading, or starts it.
+fn still(scope: Scope, args: Args, _: Give) {
+    let (top, is_still) = (node(scope, &args, 0), flag(scope, &args, 1));
+    document().hold_still(top, is_still);
+    if !is_still {
+        holds(top);
+    }
 }
 
 const SCRIPT: i32 = 1;

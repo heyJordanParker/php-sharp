@@ -36,6 +36,8 @@ pub struct Held {
     /// The size each query container had when its content was styled.
     containers: HashMap<NodeId, (f32, f32)>,
     looked_for: Option<LookedFor>,
+    /// The tops of trees that load nothing, as what stands in a template.
+    still: HashSet<NodeId>,
     /// Whether something changed since the last style that a `:has()` looks for.
     is_changed_inside: bool,
 }
@@ -778,6 +780,21 @@ pub(crate) fn only_shown(node: &Node) -> Option<Option<NodeId>> {
         return None;
     }
     Some(node.children.iter().copied().find(|id| node.with(*id).data.is_element_with_tag_name(&local_name!("summary"))))
+}
+
+impl BaseDocument {
+    /// Keeps what stands under this top from loading, or lets it load.
+    pub fn hold_still(&mut self, top: NodeId, is_still: bool) {
+        if is_still { self.held.still.insert(top) } else { self.held.still.remove(&top) };
+    }
+
+    pub fn is_still(&self, id: NodeId) -> bool {
+        let mut top = id;
+        while let Some(up) = self.nodes.get(top).and_then(Node::dom_parent) {
+            top = up;
+        }
+        self.held.still.contains(&top)
+    }
 }
 
 // ---- What a canvas draws

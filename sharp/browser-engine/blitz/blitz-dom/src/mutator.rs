@@ -202,6 +202,7 @@ impl DocumentMutator<'_> {
         {
             element.template_contents = Some(contents_id);
         }
+        self.doc.hold_still(contents_id, true);
         contents_id
     }
 

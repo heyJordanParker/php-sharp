@@ -1,13 +1,17 @@
 // The document, the window and what they hold, then how a page starts.
 
 class Document extends Node {
+  evaluate(text, node, resolver, kind) { return new (pathing().XPathEvaluator)().evaluate(text, node, resolver, kind); }
+  createExpression(text, resolver) { return new (pathing().XPathEvaluator)().createExpression(text, resolver); }
+  createNSResolver(node) { return node; }
   get nodeName() { return "#document"; }
+  get ownerDocument() { return null; }
   get documentElement() { return at(native.root()); }
   get _sections() { return [...this.documentElement?.childNodes ?? []].filter(isElement); }
   get head() { return this._sections.find((one) => one.localName === "head") ?? null; }
   get body() { return this._sections.find((one) => one.localName === "body" || one.localName === "frameset") ?? null; }
   set body(element) { const old = this.body; old ? old.replaceWith(element) : this.documentElement.appendChild(element); }
-  get doctype() { return { name: "html", publicId: "", systemId: "", nodeType: 10 }; }
+  get doctype() { return native.quirks() ? null : this._type ??= new DocumentType("html"); }
   get compatMode() { return native.quirks() ? "BackCompat" : "CSS1Compat"; }
   get characterSet() { return "UTF-8"; }
   get charset() { return "UTF-8"; }
@@ -50,7 +54,7 @@ class Document extends Node {
   set adoptedStyleSheets(sheets) { this._adopted = sheetList(this, sheets); }
   get fonts() { return fonts; }
   get timeline() { return { currentTime: clock.now - clock.origin }; }
-  get implementation() { return { createHTMLDocument: (title = "") => inert(`<title>${title}</title>`), createDocument: () => inert(""), createDocumentType: (name) => ({ name, nodeType: 10 }), hasFeature: () => true }; }
+  get implementation() { return this._implementation ??= implementation(); }
   getElementById(id) { return at(native.byId(String(id))); }
   getElementsByName(name) { const selector = `[name="${CSS.escape(String(name))}"]`; return live(() => all(native.query(0, selector, true)), NodeList); }
   createElement(name, options) {
@@ -60,7 +64,7 @@ class Document extends Node {
     if (registry.size && (name.includes("-") || options?.is)) { if (options?.is) element._is = options.is; upgrade(element); }
     return element;
   }
-  createElementNS(space, name) { const plain = String(name).replace(/^.*:/, ""); return space === HTML || space === null ? at(native.element(space === null ? 3 : 0, plain)) : at(native.element(space === SVG ? 1 : space === MATHML ? 2 : 3, plain)); }
+  createElementNS(space, name) { return elementIn(space, String(name)); }
   createTextNode(text) { return at(native.textNode(String(text))); }
   createComment(text) { return at(native.comment(String(text))); }
   createCDATASection(text) { return this.createTextNode(text); }
@@ -71,8 +75,8 @@ class Document extends Node {
   createRange() { return new Range(); }
   createTreeWalker(root, show = -1, filter = null) { return new TreeWalker(root, show, filter); }
   createNodeIterator(root, show = -1, filter = null) { return new NodeIterator(root, show, filter); }
-  importNode(node, deep) { const copy = node.cloneNode(deep); if (copy._world !== world) adopt(copy); return copy; }
-  adoptNode(node) { if (node._world !== world) adopt(node); else remove(node); return node; }
+  importNode(node, deep) { if (node.nodeType === 9) throw new DOMException("The node provided is a document, which may not be imported.", "NotSupportedError"); const copy = node.cloneNode(deep); if (copy._world !== world) adopt(copy); if (node.ownerDocument !== document) { copy._owner = undefined; native.still(copy._i, false); loads(); } return copy; }
+  adoptNode(node) { if (node._world !== world) adopt(node); else remove(node); node._owner = undefined; return node; }
   elementFromPoint(x, y) { return seenAt(x, y, this)[0] ?? null; }
   elementsFromPoint(x, y) { return seenAt(x, y, this); }
   getSelection() { return selection; }
@@ -90,37 +94,10 @@ class Document extends Node {
 mix(Document, parentNode, byName);
 handlers(Document, [...HANDLED, "readystatechange", "visibilitychange", "fullscreenchange", "pointerlockchange"]);
 class HTMLDocument extends Document {}
+class XMLDocument extends Document {}
+// One that no person sees is a document all the same.
+for (const [type, holds] of [[Document, () => true], [HTMLDocument, (one) => !one._kind], [XMLDocument, (one) => !!one._kind]]) Object.defineProperty(type, Symbol.hasInstance, { value: (one) => Function.prototype[Symbol.hasInstance].call(type, one) || one instanceof InertDocument && holds(one) });
 
-// A document no person sees, such as one a script parses text into.
-class InertDocument extends DocumentFragment {
-  get nodeType() { return 11; }
-  get documentElement() { return this.firstElementChild; }
-  get head() { return this.querySelector("head"); }
-  get body() { return this.querySelector("body"); }
-  get title() { return this.querySelector("title")?.textContent ?? ""; }
-  get implementation() { return document.implementation; }
-  get defaultView() { return null; }
-  createElement(name) { return document.createElement(name); }
-  createElementNS(space, name) { return document.createElementNS(space, name); }
-  createTextNode(text) { return document.createTextNode(text); }
-  createComment(text) { return document.createComment(text); }
-  createDocumentFragment() { return document.createDocumentFragment(); }
-  createTreeWalker(...given) { return document.createTreeWalker(...given); }
-  createNodeIterator(...given) { return document.createNodeIterator(...given); }
-  createRange() { return new Range(); }
-  importNode(node, deep) { return node.cloneNode(deep); }
-}
-mix(InertDocument, globalNamed);
-function inert(html) {
-  const made = document.createDocumentFragment();
-  Object.setPrototypeOf(made, InertDocument.prototype);
-  native.setDocument(made._i, html);
-  changes += 1;
-  for (const script of made.querySelectorAll("script")) started.add(script);
-  return made;
-}
-class DOMParser { parseFromString(text, type) { if (type === "text/html") return inert(String(text)); const made = document.createDocumentFragment(); Object.setPrototypeOf(made, InertDocument.prototype); parseInto(made, document.createElement("div"), String(text).replace(/^\s*<\?xml[^>]*>/, "")); return made; } }
-class XMLSerializer { serializeToString(node) { return node.nodeType === 1 ? node.outerHTML : native.html(node._i, false); } }
 
 // ---- Style sheets
 
@@ -411,7 +388,7 @@ function observeSight() {
     const bounds = new DOMRect(root.left - margin("left", root.width), root.top - margin("top", root.height), root.width + margin("left", root.width) + margin("right", root.width), root.height + margin("top", root.height) + margin("bottom", root.height));
     const entries = [];
     for (const [target, seen] of observer._targets) {
-      const connected = target.isConnected && native.shown(target._i), box = target.getBoundingClientRect();
+      const connected = target._isIn && native.shown(target._i), box = target.getBoundingClientRect();
       const left = Math.max(box.left, bounds.left), top = Math.max(box.top, bounds.top), right = Math.min(box.right, bounds.right), bottom = Math.min(box.bottom, bounds.bottom);
       const inside = connected && right >= left && bottom >= top;
       const area = box.width * box.height, ratio = !inside ? 0 : area > 0 ? (right - left) * (bottom - top) / area : 1;
@@ -608,9 +585,9 @@ const members = {
   window, self: window, top: window, parent: window, frames: window, name: "", closed: false, opener: null, frameElement: null, origin: "", isSecureContext: true, crossOriginIsolated: false, event: undefined,
   document, navigator, history, customElements, crypto, CSS, NodeFilter, performance: new Performance(), localStorage: storage("local"), sessionStorage: storage("session"), clientInformation: navigator, Intl,
   Date: PageDateCall, Image, Option, Audio, DOMException, EventTarget, ...events, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Attr, NamedNodeMap, DOMTokenList, NodeList, HTMLCollection, HTMLOptionsCollection, HTMLFormControlsCollection, RadioNodeList, FileList,
-  ...interfaces, SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGPathElement, SVGSVGElement, MathMLElement: class MathMLElement extends Element {}, Document, HTMLDocument, XMLDocument: class XMLDocument extends Document {}, Window,
+  ...interfaces, SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGPathElement, SVGSVGElement, MathMLElement: class MathMLElement extends Element {}, Document, HTMLDocument, XMLDocument, Window,
   MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, MediaQueryList,
-  CSSStyleDeclaration, CSSStyleSheet, StyleSheet, StyleSheetList, CSSRule, CSSStyleRule, CSSRuleList, FontFace, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, DOMParser, XMLSerializer, Range, Selection, TreeWalker, NodeIterator, Animation, KeyframeEffect,
+  CSSStyleDeclaration, CSSStyleSheet, StyleSheet, StyleSheetList, CSSRule, CSSStyleRule, CSSRuleList, FontFace, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, DOMParser, XMLSerializer, DocumentType, CDATASection, Range, Selection, TreeWalker, NodeIterator, Animation, KeyframeEffect,
   URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal, Blob, File, FileReader, FormData, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestUpload, XMLHttpRequestEventTarget, EventSource, MessageChannel, MessagePort, BroadcastChannel, Storage, History, Location,
   WebSocket, SharedWorker: missing("SharedWorker"), RTCPeerConnection: missing("RTCPeerConnection"), Notification: Object.assign(missing("Notification"), { permission: "default", requestPermission: async () => "denied" }), DataTransfer: class DataTransfer { constructor() { this._data = new Map(); this._files = []; this.dropEffect = "none"; this.effectAllowed = "all"; const files = this._files; this.items = { get length() { return files.length; }, add(file) { files.push(file); } }; } get files() { return fileList(this._files); } get types() { return [...this._data.keys(), ...this._files.length ? ["Files"] : []]; } setData(kind, text) { this._data.set(kind, String(text)); } getData(kind) { return this._data.get(kind === "text" ? "text/plain" : kind) ?? ""; } clearData(kind) { kind === undefined ? this._data.clear() : this._data.delete(kind); } setDragImage() {} },
   ClipboardItem: class ClipboardItem { constructor(items) { this._items = items; this.types = Object.keys(items); } async getType(kind) { const one = await this._items[kind]; return typeof one === "string" ? new Blob([one], { type: kind }) : one; } },
@@ -638,7 +615,7 @@ function late(global) {
     Object.defineProperty(global, name, { get() { const value = make()[name]; settle(value); return value; }, set: settle, configurable: true, enumerable: false });
   }
 }
-const LATE = [[drawing, ["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "ImageBitmapRenderingContext", "CanvasGradient", "CanvasPattern", "TextMetrics", "Path2D", "ImageData", "ImageBitmap", "OffscreenCanvas", "WebGLRenderingContext", "WebGL2RenderingContext", "createImageBitmap"]], [indexing, ["DOMStringList", "IDBFactory", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBKeyRange", "IDBRequest", "IDBOpenDBRequest", "IDBVersionChangeEvent", "IDBRecord", "indexedDB"]]];
+const LATE = [[drawing, ["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "ImageBitmapRenderingContext", "CanvasGradient", "CanvasPattern", "TextMetrics", "Path2D", "ImageData", "ImageBitmap", "OffscreenCanvas", "WebGLRenderingContext", "WebGL2RenderingContext", "createImageBitmap"]], [indexing, ["DOMStringList", "IDBFactory", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBKeyRange", "IDBRequest", "IDBOpenDBRequest", "IDBVersionChangeEvent", "IDBRecord", "indexedDB"]], [pathing, ["XPathEvaluator", "XPathExpression", "XPathResult"]]];
 late(window);
 for (const [name, value] of Object.entries(members)) Object.defineProperty(window, name, { value, writable: true, configurable: true, enumerable: typeof value !== "function" || !/^[A-Z]/.test(name) });
 for (const type of Object.values({ ...members })) if (typeof type === "function" && type.prototype && /^[A-Z]/.test(type.name) && !Object.hasOwn(type.prototype, Symbol.toStringTag)) Object.defineProperty(type.prototype, Symbol.toStringTag, { value: type.name, configurable: true });

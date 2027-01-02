@@ -1,0 +1,85 @@
+//p ["p:One bold","p:Two","p:Three"]
+//p[1] ["p:One bold","p:Three"]
+(//p)[1] ["p:One bold"]
+//p[last()] ["p:Two","p:Three"]
+.//li[position() > 1] ["li:2","li:3"]
+//div[@id='a']/p[@class] ["p:Two"]
+//DIV[@id='b'] ["div#b:Three"]
+//div[@data-n > 3] ["div#b:Three"]
+//li[. = '2'] ["li:2"]
+//li[text()='3']/preceding-sibling::li ["li:2","li:1"]
+//li[3]/preceding-sibling::li[1] ["li:2"]
+//b/ancestor::* ["p:One bold","div#a:One boldTwo1","body:One boldTwo1","html:XPath\nOne bo"]
+//b/ancestor::*[1] ["p:One bold"]
+//b/.. ["p:One bold"]
+//ul/following::p ["p:Three"]
+//ul/preceding::p ["p:Two","p:One bold"]
+//li/parent::ul/.. ["div#a:One boldTwo1"]
+//div/@id ["@id=a","@id=b"]
+//@*[starts-with(name(), 'hx-on')] ["@hx-on:click=x"]
+.//*[@*[ starts-with(name(), 'hx-on:') or starts-with(name(), 'data-hx-on:') ]] ["li:3"]
+//p | //li ["p:One bold","p:Two","p:Three","li:1","li:2","li:3"]
+//li | //p[1] ["li:1","li:2","li:3","p:One bold","p:Three"]
+//comment() ["#comment:note"]
+//p/text() ["#text:One","#text:Two","#text:Three"]
+//div/node()[1] ["p:One bold","#comment:note"]
+//*[contains(concat(' ', @class, ' '), ' big ')] ["div#a:One boldTwo1"]
+//*[contains(text(), 'Two')] ["p:Two","script:window.out ="]
+//button []
+//div[p and ul] ["div#a:One boldTwo1"]
+//div[not(ul)] ["div#b:Three"]
+//div[count(p) = 2]/@class ["@class=box big"]
+//p[normalize-space()='One bold'] ["p:One bold"]
+//svg []
+//*[local-name()='svg'] ["svg#s:"]
+//*[name()='g'] ["g#g:"]
+/html/body/div[2]/p ["p:Three"]
+/ ["#document:"]
+//div[@id='a']//li[2] ["li:2"]
+id('b')/p ["p:Three"]
+//li[2]/self::li ["li:2"]
+//li[@nothing] []
+self::node() ["body:One boldTwo1"]
+//p[lang('en')][1] []
+count(//li) number 3
+sum(//li) number 6
+1 + 2 * 3 - 4 div 2 number 5
+7 mod 4 number 3
+-3 + 1 number -2
+string(//li[2]) string 2
+concat('a', 1, true()) string a1true
+substring('12345', 2, 3) string 234
+substring('12345', 1.5, 2.6) string 234
+substring-before('a-b', '-') string a
+substring-after('a-b', '-') string b
+string-length('abc') number 3
+translate('bar', 'abc', 'AB') string BAr
+normalize-space('  a   b ') string a b
+1 = 1 boolean true
+'a' != 'b' boolean true
+//li = 2 boolean true
+//li != 2 boolean true
+1 < 2 and 2 < 1 boolean false
+not(false()) or false() boolean true
+round(2.5) number 3
+round(-2.5) number -2
+floor(-1.5) number -2
+ceiling(1.2) number 2
+number('x') number NaN
+1 div 0 number Infinity
+boolean(//nothing) boolean false
+string(1.0) string 1
+//div[ SyntaxError
+foo( SyntaxError
+//x:p NamespaceError
+nothing() SyntaxError
+1 + SyntaxError
+p ["p:Three"]
+./@data-n ["@data-n=5"]
+../div[1]/p[2] ["p:Two"]
+3 li:2 null 7 [object XPathResult]
+li:1 1 true 1
+TypeError
+li:1 null
+InvalidStateError true
+g#g:
