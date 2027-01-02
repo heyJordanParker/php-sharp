@@ -1410,12 +1410,13 @@ impl<'s> Trace<'s> {
                 }
             }
             for class in codebase.class_likes.values().filter(|class| class.span.file_id == *id) {
-                let skipped: Vec<String> = self
+                // The engine reads data into a class through its `parse`, with no call of it in the code.
+                let (readers, skipped): (Vec<String>, Vec<String>) = self
                     .methods(class)
                     .into_iter()
                     .filter(|(_, method)| !self.is_on_a_page(*id, *method))
                     .map(|(name, _)| dotted(name.as_bytes()))
-                    .collect();
+                    .partition(|name| name == "parse");
                 let unread: Vec<String> = self
                     .shared_fields(class)
                     .into_iter()
@@ -1424,7 +1425,9 @@ impl<'s> Trace<'s> {
                     .collect();
                 let (run, read) =
                     if self.is_complete() { ("not run", "not read") } else { ("not printed", "not printed") };
-                for (why, left_out) in [(read, unread), (run, skipped)] {
+                for (why, left_out) in
+                    [(read, unread), (run, skipped), ("run only where data is read into it", readers)]
+                {
                     if !left_out.is_empty() {
                         let named = first_of(&left_out, SKIPPED);
                         lines

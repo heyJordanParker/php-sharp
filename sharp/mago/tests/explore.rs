@@ -932,3 +932,40 @@ fn trace_of_a_file_and_a_line_prints_the_method_there() {
     assert!(refund.starts_with("# App.Shop.Desk.refund, called by "), "{refund}");
     assert!(!nowhere.status.success(), "{}", printed(&nowhere));
 }
+
+#[test]
+fn trace_says_what_runs_a_parse_the_code_does_not_call() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Coin.sharp",
+        "namespace App.Shop;\n\npublic struct Coin\n{\n    public Coin(public int cents { get; }) {}\n\n    public int twice() => this.cents * 2;\n\n    public int half() => 1;\n\n    public static Result<Coin, ParseError> parse(Any? value) => Result.Ok(new Coin(1));\n}\n",
+    );
+
+    let twice = stdout(&sharp(project.path(), &["trace", "Coin.twice"]));
+
+    assert!(twice.contains("  run only where data is read into it: parse\n"), "{twice}");
+    assert!(twice.contains("  not run: half\n"), "{twice}");
+}
+
+#[test]
+fn trace_puts_a_class_that_holds_data_alone_on_the_next_page_when_it_does_not_fit() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Receipt.sharp",
+        "namespace App.Shop;\n\npublic class Receipt\n{\n    public Receipt(public int number { get; }, public string buyer { get; }, public string street { get; }) {}\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Printer.sharp",
+        "namespace App.Shop;\n\npublic class Printer\n{\n    public int print(Receipt receipt) => receipt.number;\n}\n",
+    );
+
+    let first = stdout(&sharp(project.path(), &["trace", "Printer.print", "--limit", "300"]));
+    let second = stdout(&sharp(project.path(), &["trace", "Printer.print", "--limit", "300", "--page", "2"]));
+
+    assert!(!first.contains("=== app/Shop/Receipt.sharp"), "{first}");
+    assert!(first.contains("Called too, on the next pages: Receipt\n"), "{first}");
+    assert!(second.contains("=== app/Shop/Receipt.sharp ===\n"), "{second}");
+}
