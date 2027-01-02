@@ -1,0 +1,6 @@
+[workspace]
+name = "app/pages"
+version = "0.1.0"
+namespace = "App"
+
+[dependencies]

@@ -2400,9 +2400,10 @@ impl Tables {
                 let method = inheritance::implementation(&templates, &signatures, instance, name)?;
                 let declared = template.methods.iter().find(|held| held.name == *name)?;
                 let gives = declared.returns.as_ref()?.with(&info.arguments)?;
+                let read = json_read(&template.name, name, method.id, &gives)?;
                 let function = mir::FunctionId(next);
                 next += 1;
-                equality_functions.push((function, json_read(&template.name, name, method.id, &gives)?));
+                equality_functions.push((function, read));
 
                 Some(mir::JsonRead::Call(function))
             };
@@ -2705,23 +2706,39 @@ impl Tables {
             let method = method.ok_or_else(|| unknown(&name))?;
             layouts[class].methods[slot] = Some(method.id);
         }
+        // Many fields hold one type, so the classes of each are found once.
+        let implemented: Vec<(&Instance, Vec<Instance>)> = classes
+            .keys()
+            .map(|instance| {
+                let found = templates.get(&instance.class).and_then(|template| {
+                    let arguments = bound(&template.type_parameters, &instance.arguments)?;
+
+                    Some(closure(&interfaces, &template.implements, &arguments))
+                });
+
+                (instance, found.unwrap_or_default())
+            })
+            .collect();
+        let known: RefCell<HashMap<Instance, Vec<usize>>> = RefCell::default();
         let made = |held: &Instance| {
-            let implements = |instance: &Instance| {
-                inheritance::is_a(&templates, &instance.class, &held.class) && held.arguments.is_empty()
-                    || templates.get(&instance.class).is_some_and(|template| {
-                        bound(&template.type_parameters, &instance.arguments).is_some_and(|arguments| {
-                            closure(&interfaces, &template.implements, &arguments).contains(held)
-                        })
-                    })
-            };
-            classes
-                .keys()
-                .filter(|instance| *instance == held || implements(instance))
-                .map(|instance| classes[instance].id.0)
-                .collect()
+            if let Some(found) = known.borrow().get(held) {
+                return found.clone();
+            }
+            let found: Vec<usize> = implemented
+                .iter()
+                .filter(|(instance, implemented)| {
+                    *instance == held
+                        || held.arguments.is_empty() && inheritance::is_a(&templates, &instance.class, &held.class)
+                        || implemented.contains(held)
+                })
+                .map(|(instance, _)| classes[*instance].id.0)
+                .collect();
+            known.borrow_mut().insert(held.clone(), found.clone());
+
+            found
         };
         let reaches =
-            holds.iter().map(|fields| fields.iter().map(|field| cycles::reach(field, made)).collect()).collect();
+            holds.iter().map(|fields| fields.iter().map(|field| cycles::reach(field, &made)).collect()).collect();
         layouts.append(&mut statics_layouts);
         // The singletons' class has its id from before the interfaces' layouts, so it comes first.
         let worker = worker.map(|(class, building, ending)| {

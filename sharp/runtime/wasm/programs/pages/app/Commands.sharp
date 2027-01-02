@@ -1,0 +1,52 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Text.Html;
+import Sharp.Web.DomKey;
+import Sharp.Web.Element;
+import Sharp.Web.ElementAttribute;
+import Sharp.Web.State;
+import Sharp.Web.Text;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const tally = new Tally();
+        Commands.each([1, 2, 3], tally.add);
+        this.console.writeLine(`${Commands.called(tally.total)}`);
+
+        // JSON has no form for two values of different types, so the program writes none of this state.
+        const [int, string] first = [1, "first"];
+        const picked = State.of(first);
+        const [int, string] second = [2, "second"];
+        picked.set(second);
+        const [place, title] = picked.value;
+        this.console.writeLine(`${place} ${title}`);
+
+        for (const value of Commands.mixed()) {
+            this.console.writeLine(Commands.said(value));
+        }
+
+        const name = State.of("Ada");
+        name.set("Grace");
+        const input = new Element("input", [...ElementAttribute.bind(name), ElementAttribute.flag("disabled", false)], []);
+        this.console.writeLine(input.html());
+        this.console.writeLine(`${DomKey.tryFrom("Enter") == DomKey.Enter} ${DomKey.tryFrom("a") is null}`);
+    }
+
+    private static void each(List<int> values, Function<void(int)> visit)
+    {
+        for (const value of values) {
+            visit(value);
+        }
+    }
+
+    private static int called(Function<int()> read) => read();
+
+    private static List<string|Html> mixed() => ["a < b", new Html(Text.raw("<b>c</b>"))];
+
+    private static string said(string|Html value) => value is Html html ? html.node.html() : Html.escape(value);
+}

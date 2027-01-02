@@ -1,0 +1,13 @@
+namespace App;
+
+internal class Tally
+{
+    private int count = 0;
+
+    internal void add(int by)
+    {
+        this.count += by;
+    }
+
+    internal int total() => this.count;
+}

@@ -139,6 +139,8 @@ struct Known {
     whole: bool,
     /// The place that shares the numbers of this one, or this one.
     parent: Cell,
+    /// How many places share its numbers. The fewer go under the more, so no place is far from the one that has them.
+    places: usize,
     now: Range,
     /// What the walk that takes numbers away found so far.
     next: Range,
@@ -149,6 +151,8 @@ struct Known {
 #[derive(Clone, Copy)]
 struct Collection {
     parent: Held,
+    /// How many collections it stands for, as [`Known::places`].
+    places: usize,
     /// The `int`s among its elements or its values, and among its keys.
     elements: Cell,
     keys: Cell,
@@ -468,6 +472,7 @@ impl<'program> Finder<'program> {
         self.known.push(Known {
             whole: false,
             parent: self.known.len(),
+            places: 1,
             now: Range::NONE,
             next: Range::NONE,
             grown: 0,
@@ -485,6 +490,7 @@ impl<'program> Finder<'program> {
         let parent = self.collections.len();
         self.collections.push(Collection {
             parent,
+            places: 1,
             elements,
             keys,
             inner: None,
@@ -544,11 +550,15 @@ impl<'program> Finder<'program> {
 
     /// Has two places be one.
     fn share(&mut self, one: Cell, other: Cell) {
-        let (one, other) = (self.cell_root(one), self.cell_root(other));
+        let (mut one, mut other) = (self.cell_root(one), self.cell_root(other));
         if one == other {
             return;
         }
+        if self.known[one].places < self.known[other].places {
+            (one, other) = (other, one);
+        }
         self.known[other].parent = one;
+        self.known[one].places += self.known[other].places;
         let (now, next) = (self.known[other].now, self.known[other].next);
         self.known[one].whole |= self.known[other].whole;
         self.known[one].now = self.known[one].now.or(now);
@@ -560,13 +570,17 @@ impl<'program> Finder<'program> {
     fn join(&mut self, one: Held, other: Held) {
         let mut pending = vec![(one, other)];
         while let Some((one, other)) = pending.pop() {
-            let (one, other) = (self.root(one), self.root(other));
+            let (mut one, mut other) = (self.root(one), self.root(other));
             if one == other {
                 continue;
+            }
+            if self.collections[one].places < self.collections[other].places {
+                (one, other) = (other, one);
             }
             self.changed = true;
             let taken = self.collections[other];
             self.collections[other].parent = one;
+            self.collections[one].places += taken.places;
             let kept = self.collections[one];
             self.share(kept.elements, taken.elements);
             self.share(kept.keys, taken.keys);
