@@ -224,6 +224,8 @@ impl Slots {
             Expression::Field(_, class, field) if !self.shares[class.0] => {
                 self.held.get(&Slot::Field(*class, *field)).copied()
             }
+            // No code calls a value that may be null before it asked.
+            Expression::Null(_) => None,
             _ => Some(Held::Any),
         }
     }
