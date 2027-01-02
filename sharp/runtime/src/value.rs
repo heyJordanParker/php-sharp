@@ -2758,7 +2758,8 @@ impl Keyed {
         debug_assert!(table.listed.is_empty(), "only an empty table is filled");
         let room = entries.len().next_power_of_two().max(LEAST);
         table.heads = vec![END; heads_of(room)];
-        table.listed.change(|listed| listed.reserve_exact(room));
+        // The list is empty, so a new one takes its place, with no room to move.
+        table.listed.change(|listed| *listed = Vec::with_capacity(room));
         for (key, value) in entries {
             // Past the tag of a `string` come an array and an object.
             cyclic |= value[1] > COUNTED_TAG;

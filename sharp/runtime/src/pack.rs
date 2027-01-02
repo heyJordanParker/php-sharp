@@ -337,6 +337,7 @@ fn key(name: &[u8], place: usize, several: bool) -> Key {
 }
 
 /// The value the bytes of a code that takes a number hold.
+#[inline]
 fn number(code: u8, bytes: &[u8]) -> Mixed {
     fn held<const SIZE: usize>(bytes: &[u8]) -> [u8; SIZE] {
         bytes.try_into().unwrap_or([0; SIZE])
