@@ -1,0 +1,9 @@
+<!doctype html><title>Pictures of every size in flex boxes and grids</title>
+<style>body{margin:0;width:300px;font:16px/20px "Liberation Sans"}img{display:block}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+const dot="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="16"><rect width="9" height="9"/></svg>'),big="data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="9" height="9"/></svg>');
+const all=[];for(const src of [dot,big])for(const s of ["","max-height:40px","max-height:12px","max-width:100%;max-height:40px","max-width:100%;height:auto","height:40px;width:auto","width:50%;height:auto","width:100%;height:100px;object-fit:cover","flex:1","flex:1;max-height:40px","flex:1;min-width:0","width:60px;height:60px;flex-shrink:0","max-width:100%"])for(const p of ["display:flex","display:flex;align-items:center","display:flex;flex-direction:column","display:flex;flex-direction:column;align-items:center","display:inline-flex","display:inline-block","display:grid","display:grid;grid-template-columns:1fr 1fr","float:left;display:flex","display:flex;height:60px"]){if(/^width:(5|10)0%/.test(s)&&/inline-flex|float/.test(p)||s==="flex:1;min-width:0"&&p.endsWith("center"))continue;const d=document.createElement("div");d.style.cssText="display:flow-root;margin-bottom:4px";d.innerHTML=`<div style="${p}"><img src='${src}' style="${s}"><p style="margin:0">text beside</p></div>`;document.body.append(d);all.push([src===dot?"dot":"big",s,p,d])}
+onload=()=>{for(const [b,s,p,d] of all){const o=d.getBoundingClientRect(),n=x=>Math.round(x*10)/10;log(b,"{"+s+"}",p,[d.firstChild,...d.firstChild.children].map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y-o.y,r.width,r.height].map(n).join()}).join("|"))}}
+</script>
+

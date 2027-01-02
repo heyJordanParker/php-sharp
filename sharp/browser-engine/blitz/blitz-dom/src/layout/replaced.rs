@@ -66,6 +66,13 @@ pub fn compute_replaced_layout(
         axis: requested_axis,
         ..
     } = inputs;
+    // A flex box of no height of its own takes the most that `max-height` allows for the height of a stretched item. That
+    // says nothing of its width.
+    let is_guess = sizing_mode == SizingMode::ContentSize
+        && known_dimensions.width.is_none()
+        && parent_size.height.is_none()
+        && style.size().height.maybe_resolve(None, &resolve_calc_value).is_none();
+    let known_dimensions = if is_guess { Size::NONE } else { known_dimensions };
 
     let padding = style
         .padding()
@@ -227,11 +234,8 @@ pub fn compute_replaced_layout(
     // Percentages are only resolved against zero in the inline axis.
     // See https://www.w3.org/TR/css-sizing-3/#replaced-percentage-min-contribution
     let basis_for_max_and_preferred = Size {
-        // The least width of an image whose height is given follows from that height.
-        width: if available_space.width == AvailableSpace::MinContent
-            && sizing_mode == SizingMode::ContentSize
-            && style.size().height.maybe_resolve(parent_size.height, &resolve_calc_value).is_some()
-        {
+        // The least width of an item of a flex box is that of its picture, which the box keeps in its own room.
+        width: if available_space.width == AvailableSpace::MinContent && sizing_mode == SizingMode::ContentSize {
             None
         } else if available_space.width == AvailableSpace::MinContent {
             Some(0.0)
