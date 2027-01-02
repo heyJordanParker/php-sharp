@@ -5497,3 +5497,41 @@ fn a_law_the_solver_refuses_leaves_the_laws_beside_it_proven() {
     assert!(printed.contains("Law refused is not proven"), "{printed}");
     assert!(printed.contains("error: found 1 issues"), "{printed}");
 }
+
+/// `any` and `all` end at the item that decides, as they do when they run, so an item after it on which the lambda
+/// throws ends nothing. Read as a throw, each of these false laws was proven.
+#[test]
+fn an_any_or_an_all_ends_at_the_item_that_decides_before_one_that_throws() {
+    let fails = [
+        "anyEnds(List<int> l) => !(l.any(x => x == 0) && l.any(x => 10 / x > 1));",
+        "allEnds(List<int> l) => !(l.any(x => x == 0) && !l.all(x => 10 / x > 1));",
+        "mapEnds(Map<string, int> m) => !(m.any(x => x == 0) && m.any(x => 10 / x > 1));",
+    ];
+    let holds = [
+        "mapThrows(List<int> l) => !(l.any(x => x == 0) && l.map(x => 10 / x).count() > 0);",
+        "filterThrows(List<int> l) => !(l.any(x => x == 0) && l.filter(x => 10 / x > 1).count() > 0);",
+        "anyOnlyThrows(List<int> l) when l.all(x => x == 0) && l.isNotEmpty() => l.any(x => 10 / x > 1);",
+    ];
+    let directory = held(&fails.iter().chain(&holds).map(|law| format!("    law {law}\n")).collect::<String>());
+
+    let output = compile(directory.path());
+
+    let printed = printed(&output);
+    for law in fails {
+        let name = law.split('(').next().unwrap();
+        assert!(printed.contains(&format!("law {name} is not proven\n")), "{law}: {printed}");
+    }
+    assert!(printed.contains("error: found 3 issues"), "{printed}");
+}
+
+/// A lambda reads a field of what a method it calls returns.
+#[test]
+fn a_lambda_reads_a_field_of_what_a_method_it_calls_returns() {
+    let directory = held(
+        "    public Held(public int cents { get; }) { }\n    public Held plus(int by) => new Held(this.cents + by);\n\n    law read(List<int> l, Held held) => l.any(v => held.plus(v).cents == 1) == l.any(v => held.cents + v == 1);\n    law same(List<int> l, Held held) when l.any(v => held.plus(v).cents == 1) => l.isNotEmpty();\n",
+    );
+
+    let output = compile(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}

@@ -2676,11 +2676,15 @@ impl<'body, 'program> Body<'body, 'program> {
         let parameter =
             names::identifier(parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name));
         let start = self.read.len();
+        let made = self.temporaries;
         let (steps, value) = self.code_term(arrow.expression);
-        let locals = self.captured(start, arrow.span(), &parameter);
+        let mut locals = self.captured(start, arrow.span(), &parameter);
+        locals.retain(|(local, _)| !local.starts_with('('));
+        // A read of what the lambda itself computes is made where that is, and only one of a local is passed.
+        let inside: Vec<String> = (made + 1..=self.temporaries).map(|made| format!("«${made}»")).collect();
         let reads: Vec<(String, String)> = self.read[start..]
             .iter()
-            .filter(|(_, term, _)| term.starts_with('('))
+            .filter(|(_, term, _)| term.starts_with('(') && !inside.iter().any(|made| term.contains(made)))
             .map(|(_, term, sort)| (term.clone(), sort.clone()))
             .collect();
         let result = match name {
@@ -2701,29 +2705,38 @@ impl<'body, 'program> Body<'body, 'program> {
         let at = place(level);
         let (body, parameter, captured, passed) = lifted_arguments(body, level, &parameter, &locals, &reads);
         let within = format!("(<= 0 {at}) (< {at} (seq.len {list}))");
-        let held = |term: &str| format!("(let (({parameter} (seq.nth {list} {at}))) {term})");
         if name == "any" || name == "all" {
             // A quantifier takes no parameters, so each value the body reads from outside is named where it stands.
-            let held = |term: &str| {
-                captured
-                    .iter()
-                    .zip(&passed)
-                    .rev()
-                    .fold(held(term), |body, ((local, _), value)| format!("(let (({local} {value})) {body})"))
-            };
+            let held =
+                |at: &str, term: &str| {
+                    captured.iter().zip(&passed).rev().fold(
+                        format!("(let (({parameter} (seq.nth {list} {at}))) {term})"),
+                        |body, ((local, _), value)| format!("(let (({local} {value})) {body})"),
+                    )
+                };
             let (quantifier, join) = if name == "any" { ("exists", "and") } else { ("forall", "=>") };
             let test = |term: &str| match join {
-                "and" => format!("({quantifier} (({at} Int)) (and {within} {}))", held(term)),
-                _ => format!("({quantifier} (({at} Int)) (=> (and {within}) {}))", held(term)),
+                "and" => format!("({quantifier} (({at} Int)) (and {within} {}))", held(&at, term)),
+                _ => format!("({quantifier} (({at} Int)) (=> (and {within}) {}))", held(&at, term)),
             };
             if pure {
                 return test(&body);
             }
-            let computed =
-                format!("(forall (({at} Int)) (=> (and {within}) {}))", held(&format!("((_ is ok) {body})")));
+            let is_ok = format!("((_ is ok) {body})");
+            let computed = format!("(forall (({at} Int)) (=> (and {within}) {}))", held(&at, &is_ok));
             let found = test(&format!("(= {body} (ok true))"));
+            // The item that decides ends the walk, so an item after it that throws is never asked.
+            let ends_at = name == "any";
+            let earlier = format!("«$earlier{level}»");
+            let decided = format!(
+                "(exists (({at} Int)) (and {within} {} \
+                 (forall (({earlier} Int)) (=> (and (<= 0 {earlier}) (< {earlier} {at})) {}))))",
+                held(&at, &format!("(= {body} (ok {ends_at}))")),
+                held(&earlier, &is_ok),
+            );
 
-            return self.bind(format!("(ite {computed} (ok {found}) (as thrown (Res Bool)))"));
+            return self
+                .bind(format!("(ite {computed} (ok {found}) (ite {decided} (ok {ends_at}) (as thrown (Res Bool))))"));
         }
 
         let kept = match (name, keys) {
