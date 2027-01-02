@@ -21,8 +21,11 @@ use super::term::Term;
 /// the same way on every machine.
 const CASE_STEPS: u64 = 1_282_000;
 
-/// The steps of the check whether the facts of a proven case contradict each other.
-const CONTRADICTION_STEPS: u64 = 25_000;
+/// The steps of the check whether the facts of a proven case contradict each other, beside as many as its proof took: a
+/// proof that rests on a contradiction met it within those.
+const CONTRADICTION_STEPS: u64 = 1_000;
+/// The most steps that check takes.
+const MOST_CONTRADICTION_STEPS: u64 = 25_000;
 
 /// How one case of a law ended that is not proven.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,7 +224,8 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool) -> Result<Ve
                     answer = asking.ask(case, &mut left)?;
                 }
             }
-            steps += CASE_STEPS - left;
+            let taken = CASE_STEPS - left;
+            steps += taken;
             if proofs
                 && !matches!(answer, Answer::Proven)
                 && let Some(values) = small.breaking(as_written)
@@ -251,7 +255,7 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool) -> Result<Ve
                 }
             }
             if proofs && matches!(answer, Answer::Proven) && states(&asking.shared, case) {
-                let mut left = CONTRADICTION_STEPS;
+                let mut left = MOST_CONTRADICTION_STEPS.min(CONTRADICTION_STEPS + taken);
                 if builder.contradicts(case, &mut left)? {
                     answer = Answer::Unknown("the facts of its question contradict each other".to_owned());
                 }
