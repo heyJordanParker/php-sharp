@@ -151,6 +151,28 @@ pub(crate) fn deadline() -> Duration {
     Duration::from_secs(processor_seconds().saturating_mul(4))
 }
 
+/// Has the process of `command` leave no core dump when `SIGXCPU` ends it at `processor_seconds()`. The system keeps a
+/// process that dumps one until the program that collects the dumps has read it all, which on a busy machine takes
+/// longer than `deadline()`, so Mago would say the process waited. Linux dumps into such a program whatever the limit
+/// is, except for a limit of one byte, which it reads as none.
+#[cfg(unix)]
+fn dump_no_core(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: `getrlimit` and `setrlimit` are async-signal-safe, and the closure allocates nothing.
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            if libc::getrlimit(libc::RLIMIT_CORE, &raw mut limit) == 0 {
+                limit.rlim_cur = limit.rlim_max.min(1);
+                libc::setrlimit(libc::RLIMIT_CORE, &raw const limit);
+            }
+
+            Ok(())
+        });
+    }
+}
+
 /// Runs `command` in a process group of its own with `input` on its standard input, and returns how it exited and what
 /// it wrote, and whether it wrote nothing and its group used no processor time for `deadline()`, so Mago ended the
 /// group. The deadline counts from the last thing it wrote or the last processor time a process of its group used, so
@@ -161,6 +183,8 @@ pub(crate) fn deadline() -> Duration {
 /// reported by how it exited.
 pub(crate) fn output_before_deadline(command: &mut Command, input: &[u8]) -> io::Result<(Output, bool)> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    dump_no_core(command);
     let mut group = ProcessGroup::spawn(command)?;
     // A thread writes the input, so a command that never reads it cannot keep Mago from its deadline.
     let mut stdin =
