@@ -59,7 +59,10 @@ fn a_forked_copy_gets_memory_while_other_threads_ask_for_it() -> Result<(), Box<
     let ran = Command::new(std::env::current_exe()?).args(["--exact", test]).env(COPIES, "").output()?;
     let printed = String::from_utf8_lossy(&ran.stdout);
 
-    assert!(ran.status.success() && printed.contains("1 passed"), "{printed}");
+    if !ran.status.success() || !printed.contains("1 passed") {
+        return Err(printed.into());
+    }
+
     Ok(())
 }
 
