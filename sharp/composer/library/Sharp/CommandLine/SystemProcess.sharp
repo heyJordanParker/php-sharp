@@ -63,8 +63,13 @@ public effect class SystemProcess : Process
         string? directory = null,
         Map<string, string?> environment = [:],
     ) {
-        if (stdin != Stdio.Piped || stdout != Stdio.Piped || stderr != Stdio.Piped || directory != null
-            || !environment.isEmpty()) {
+        if (
+            stdin != Stdio.Piped
+            || stdout != Stdio.Piped
+            || stderr != Stdio.Piped
+            || directory != null
+            || !environment.isEmpty()
+        ) {
             throw SystemProcess.native("Process.start with its streams, folder or environment changed");
         }
         const errorOutput = global.tmpfile();
@@ -260,7 +265,9 @@ public effect class SystemProcess : Process
         };
 
     private static InvalidOperationException native(string call) =>
-        new InvalidOperationException(`${call}: this PHP build doesn't reach the system that far. Publish the app natively.`);
+        new InvalidOperationException(
+            `${call}: this PHP build doesn't reach the system that far. Publish the app natively.`,
+        );
 
     private static int timestamp() => global.hrtime(true) is int nanoseconds ? nanoseconds : 0;
 }

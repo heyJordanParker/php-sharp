@@ -188,8 +188,9 @@ internal class CommandWords
     {
         const absent =
             CommandWords.flat(this.options).filter(
-                (CommandOption option) =>
-                    option.isRequired && !this.values.has(option.key) && !this.lists.has(option.key),
+                (CommandOption option) => option.isRequired
+                && !this.values.has(option.key)
+                && !this.lists.has(option.key),
             );
         if (absent.isEmpty()) {
             return null;
