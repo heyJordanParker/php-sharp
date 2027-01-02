@@ -12,6 +12,8 @@ extern Internal.requestForm uses any;
 extern Internal.requestFileCount uses any;
 extern Internal.requestFile uses any;
 extern Internal.requestFileSize uses any;
+extern Internal.requestKept uses any;
+extern Internal.keepRequest uses any;
 extern Internal.responseStatus uses any;
 extern Internal.responseHeader uses any;
 extern Internal.responseBytes uses any;
@@ -47,6 +49,10 @@ public effect class SystemHttpResponseFeature : HttpResponseFeature
 
     public static HttpContext context(HttpResponseFeature feature)
     {
+        // A client often asks for what this thread gave before, and a struct with the same values is the same one.
+        if (Internal.requestKept() is HttpRequest kept) {
+            return new HttpContext(kept, new HttpResponseWriter(feature));
+        }
         List<FormFile> files = [];
         for (let at = 0; at < Internal.requestFileCount(); at++) {
             files.add(
@@ -72,6 +78,7 @@ public effect class SystemHttpResponseFeature : HttpResponseFeature
             );
 
         request.headers.receive(Internal.requestHeaders());
+        Internal.keepRequest(request);
 
         return new HttpContext(request, new HttpResponseWriter(feature));
     }

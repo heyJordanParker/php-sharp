@@ -12,6 +12,9 @@ public final class RoutePath<TRoute : Object> : Endpoint
     /// What the path of each request the route takes starts with.
     private string start;
 
+    /// The struct of a request that gives the route no value, or null where it needs one.
+    internal lazy TRoute? bare => Routes.read<TRoute>([:]).ok();
+
     public RoutePath(
         public string pattern { get; },
     ) {

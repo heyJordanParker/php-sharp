@@ -10,6 +10,8 @@ public struct HttpRequest
 
     internal lazy Url? address => Url.parse(this.url).ok();
 
+    internal lazy string path => Url.pathOf(this.url) ?? "";
+
     public HttpRequest(
         public HttpMethod method { get; },
         public string url { get; },

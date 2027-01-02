@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::thread::LocalKey;
 use std::time::Instant;
@@ -14,6 +15,7 @@ use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names::Words;
 use sharp_runtime::routing;
 use sharp_runtime::upload;
+use sharp_runtime::value::Slot;
 use sharp_runtime::value::Text;
 use sharp_server::Request;
 
@@ -26,6 +28,43 @@ thread_local! {
     static HOST: Cell<Option<Text>> = const { Cell::new(None) };
     /// The bytes that header fields came in, and the lines made of them, which the next request often has too.
     static LINES: RefCell<Option<(Vec<u8>, Text)>> = const { RefCell::new(None) };
+    /// The last request that [`Same`] can tell again. A thread that ends leaves it, as what it holds may be gone by then.
+    static SAME: RefCell<ManuallyDrop<Option<(Same, Mixed)>>> = const { RefCell::new(ManuallyDrop::new(None)) };
+}
+
+/// All that the program's `HttpRequest` is made of, for a request that sends nothing but its head.
+struct Same {
+    head: Vec<u8>,
+    remote_addr: Vec<u8>,
+    is_secure: bool,
+}
+
+impl Same {
+    fn of(request: &Request<'_>) -> Option<Self> {
+        let Request { method, body, head, host, .. } = request;
+        // An HTTP/2 request has no head, and a host that none names is the connection's own address.
+        let is_whole = (method.to_bytes() == b"GET" || method.to_bytes() == b"HEAD")
+            && body.is_empty()
+            && head.as_ptr_range().contains(&host.as_ptr())
+            && head.len() <= MOST_LINES;
+
+        is_whole.then(|| Self {
+            head: head.to_vec(),
+            remote_addr: request.remote_addr.to_bytes().to_vec(),
+            is_secure: is_secure(request),
+        })
+    }
+
+    fn is(&self, request: &Request<'_>) -> bool {
+        self.head == request.head
+            && self.is_secure == is_secure(request)
+            && self.remote_addr == request.remote_addr.to_bytes()
+            && request.body.is_empty()
+    }
+}
+
+fn is_secure(request: &Request<'_>) -> bool {
+    request.scheme.count_bytes() == c"https".count_bytes()
 }
 
 /// When a request came in: by the clock its deadline is read on, until the program asks for the time of day.
@@ -267,6 +306,36 @@ pub extern "C" fn sharp_request_host() -> Text {
     })
 }
 
+/// The `HttpRequest` the program made of an equal request that this thread answered last, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_request_kept() -> Words {
+    let kept = SAME.with_borrow(|same| {
+        let (same, made) = same.as_ref()?;
+
+        read(|request| same.is(request)).then(|| made.clone())
+    });
+
+    Words::new(kept.unwrap_or(Mixed::Null))
+}
+
+/// Keeps the `HttpRequest` the program made of this thread's request.
+///
+/// # Safety
+///
+/// `made` points at a value of any type compiled code holds during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_keep_request(made: *const Slot) -> bool {
+    if let Some(same) = read(Same::of) {
+        // SAFETY: the caller's contract above.
+        let made = Mixed::of_slot(unsafe { &*made });
+        // The one before goes once its place is no longer borrowed, since its free may run code.
+        let before = SAME.replace(ManuallyDrop::new(Some((same, made))));
+        drop(ManuallyDrop::into_inner(before));
+    }
+
+    true
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_response_status(code: i64) -> bool {
     HEAD.with_borrow_mut(|head| head.status = code);
@@ -281,10 +350,7 @@ pub extern "C" fn sharp_response_status(code: i64) -> bool {
 ///
 /// `name` and `value` are `string`s compiled code holds during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_response_header(
-    name: std::mem::ManuallyDrop<Text>,
-    value: std::mem::ManuallyDrop<Text>,
-) -> bool {
+pub unsafe extern "C" fn sharp_response_header(name: ManuallyDrop<Text>, value: ManuallyDrop<Text>) -> bool {
     HEAD.with_borrow_mut(|head| {
         let is_type = name.eq_ignore_ascii_case(b"content-type");
         if is_type && std::mem::replace(&mut head.is_typed, true) {
@@ -313,7 +379,7 @@ pub unsafe extern "C" fn sharp_response_header(
 ///
 /// `data` is a `string` compiled code holds during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_response_bytes(data: std::mem::ManuallyDrop<Text>) -> bool {
+pub unsafe extern "C" fn sharp_response_bytes(data: ManuallyDrop<Text>) -> bool {
     console::write(|output| std::io::Write::write_all(output, &data));
 
     true

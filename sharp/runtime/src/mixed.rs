@@ -182,7 +182,7 @@ impl Mixed {
     }
 
     /// The value a slot holds, as another holder of it.
-    pub(crate) fn of_slot(slot: &Slot) -> Self {
+    pub fn of_slot(slot: &Slot) -> Self {
         let [value, tag] = through(*slot);
         match tag {
             NULL => Mixed::Null,

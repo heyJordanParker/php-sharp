@@ -1228,6 +1228,10 @@ function requestFile(int $at, int $part): string {}
 
 function requestFileSize(int $at): int {}
 
+function requestKept(): mixed {}
+
+function keepRequest(mixed $request): void {}
+
 function responseStatus(int $code): void {}
 
 function responseHeader(string $name, string $value): void {}

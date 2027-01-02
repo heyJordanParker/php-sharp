@@ -25,7 +25,7 @@ public final class Routes
     public Routes(HttpContext context)
     {
         this.context = context;
-        this.requestPath = Url.pathOf(context.request.url) ?? "";
+        this.requestPath = context.request.path;
     }
 
     internal List<string> segments() => this.requestSegments ??= this.requestPath.split("/");
@@ -163,6 +163,11 @@ public final class Routes
 
             return this;
         }
+        if (fixed.isEmpty() && this.sendsNothing() && path.bare is TRoute bare) {
+            Internal.endpoint(handler, bare);
+
+            return this;
+        }
         const route = Routes.read<TRoute>(this.withRequestValues(fixed));
         if (route is Result.Ok(TRoute value)) {
             Internal.endpoint(handler, value);
@@ -229,12 +234,18 @@ public final class Routes
 
     private string path() => this.requestPath;
 
+    /// Whether the request gives a route no value but those of its path.
+    private bool sendsNothing() =>
+        !this.context.request.url.contains("?")
+            && this.context.request.body is null
+            && this.context.request.form.isEmpty();
+
     private Map<int|string, Any?> withRequestValues(Map<int|string, Any?> path)
     {
-        const hasQuery = this.context.request.url.contains("?");
-        if (!hasQuery && this.context.request.body is null && this.context.request.form.isEmpty()) {
+        if (this.sendsNothing()) {
             return path;
         }
+        const hasQuery = this.context.request.url.contains("?");
         Map<int|string, Any?> values = path;
         if (hasQuery) {
             for (const [name, value] of this.context.request.address?.queryValues() ?? [:]) {
@@ -329,6 +340,6 @@ public final class Routes
         return Json.parse<TRoute>(body.toText()).ok();
     }
 
-    private static Result<TRoute, ParseError> read<TRoute : Object>(Map<int|string, Any?> values) =>
+    internal static Result<TRoute, ParseError> read<TRoute : Object>(Map<int|string, Any?> values) =>
         Internal.parseAs(typeof(TRoute), values, true);
 }

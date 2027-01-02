@@ -815,6 +815,8 @@ pub struct Request<'a> {
     pub fields: &'a [Field],
     /// The bytes an HTTP/1 request wrote `fields` in, or nothing for an HTTP/2 one.
     pub block: &'a [u8],
+    /// The bytes of an HTTP/1 request up to its body, `block` the last of them, or nothing for an HTTP/2 one.
+    pub head: &'a [u8],
     pub content_type: &'a [u8],
     pub body: &'a [u8],
 }
@@ -1946,6 +1948,8 @@ struct Incoming<'a> {
     target: &'a [u8],
     /// The bytes its header fields came in, where they came as one.
     block: &'a [u8],
+    /// The bytes of an HTTP/1 request up to its body.
+    head: &'a [u8],
     /// The authority an HTTP/2 request names, which a `host` field overrides as it does the connection's local address.
     authority: Option<&'a [u8]>,
     /// The protocol `$_SERVER` names: `HTTP/1.0`, `HTTP/1.1` or `HTTP/2`.
@@ -2018,6 +2022,7 @@ fn respond<'a>(
             server_port: &peer.server_port,
             fields: &fields,
             block: incoming.block,
+            head: incoming.head,
             content_type,
             body: incoming.body,
         };
@@ -2442,6 +2447,7 @@ async fn connection(
                         method,
                         target: &buffer[head.target.clone()],
                         block: &buffer[head.length - head.block.len()..head.length],
+                        head: &buffer[..head.length],
                         authority: None,
                         protocol: if head.old { c"HTTP/1.0" } else { c"HTTP/1.1" },
                         secure: transport.tls.is_some(),
@@ -2769,6 +2775,7 @@ async fn http2_stream(
     }
     let incoming = Incoming {
         block: b"",
+        head: b"",
         held: Cell::new(Vec::new()),
         holds: false,
         method,

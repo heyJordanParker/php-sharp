@@ -30,6 +30,8 @@ impl Front<'_, '_> {
             b"requestFileCount" => ("sharp_request_file_count", Type::Int, &[]),
             b"requestFile" => ("sharp_request_file", Type::Text, &[Type::Int, Type::Int]),
             b"requestFileSize" => ("sharp_request_file_size", Type::Int, &[Type::Int]),
+            b"requestKept" => ("sharp_request_kept", Type::Mixed, &[]),
+            b"keepRequest" => ("sharp_keep_request", Type::Bool, &[Type::Mixed]),
             b"responseStatus" => ("sharp_response_status", Type::Bool, &[Type::Int]),
             b"responseHeader" => ("sharp_response_header", Type::Bool, &[Type::Text, Type::Text]),
             b"responseBytes" => ("sharp_response_bytes", Type::Bool, &[Type::Text]),
