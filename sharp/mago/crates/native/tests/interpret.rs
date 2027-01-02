@@ -375,6 +375,85 @@ return 0;
     Ok(())
 }
 
+/// What PHP 8.5 prints: arithmetic warns of what it converts and names the operands it refuses, `++` and `--` count
+/// any value as PHP does, and what PHP's own method of a generator throws lists that method in its trace.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_warns_of_what_arithmetic_converts_and_traces_a_throw_into_a_generator()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        return (int) require $view;
+    }
+}
+";
+    let folder = tempfile::tempdir()?;
+    // macOS reaches its temporary folder through a link, and a trace names the file itself.
+    let view = folder.path().canonicalize()?.join("view.php");
+    std::fs::write(
+        &view,
+        r#"<?php
+set_error_handler(function ($errno, $errstr) { echo "Warning: $errstr\n"; });
+function tried(string $code) {
+    try {
+        eval($code);
+    } catch (Throwable $e) {
+        echo $e->getMessage(), "\n";
+    }
+}
+tried('var_dump("12a" + 1, 1 - "2b", "3c" ** 2, "5d" & 7);');
+tried('var_dump("foo" / null);');
+tried('var_dump("foo" % false);');
+tried('var_dump("6a" % 4.5, 1 << 2.5);');
+tried('var_dump("foo" * new stdClass);');
+tried('var_dump(2 | STDOUT);');
+tried('var_dump([] . "x");');
+tried('$x = "foo"; try { $x %= null; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } var_dump($x);');
+tried('$x = []; try { $x -= 1; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } var_dump($x);');
+tried('$x = 7; try { $x /= 0; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } var_dump($x);');
+tried('$x = []; $x .= "y"; var_dump($x);');
+tried('$x = 1; try { $x .= new stdClass; } catch (Throwable $e) { echo $e->getMessage(), "\n"; } var_dump($x);');
+tried('var_dump("2x" - []);');
+tried('var_dump(3.5 % new stdClass);');
+tried('var_dump(STDOUT * new stdClass);');
+foreach (['null', 'true', '[]', 'new stdClass', '"foo"', '""', '"Az"', '"a9"', '"9.5"', '"5"'] as $value) {
+    foreach (['++', '--'] as $step) {
+        try {
+            $x = eval("return $value;");
+            eval("\$x$step;");
+            echo var_export($x, true), ';';
+        } catch (TypeError $error) {
+            echo $error->getMessage(), ';';
+        }
+    }
+}
+echo "\n";
+tried('var_dump(new stdClass . []);');
+function waits() { yield; }
+try {
+    waits()->throw(new stdClass);
+} catch (TypeError $error) {
+    echo str_replace(__FILE__, 'view', strtok($error->getTraceAsString(), "\n")), "\n";
+}
+return 0;
+"#,
+    )?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let said = "Warning: A non-numeric value encountered\nWarning: A non-numeric value encountered\nWarning: A non-numeric value encountered\nWarning: A non-numeric value encountered\nint(13)\nint(-1)\nint(9)\nint(5)\nUnsupported operand types: string / null\nUnsupported operand types: string % bool\nWarning: A non-numeric value encountered\nWarning: Implicit conversion from float 4.5 to int loses precision\nWarning: Implicit conversion from float 2.5 to int loses precision\nint(2)\nint(4)\nUnsupported operand types: stdClass * string\nUnsupported operand types: resource | int\nWarning: Array to string conversion\nstring(6) \"Arrayx\"\nUnsupported operand types: string % null\nstring(3) \"foo\"\nUnsupported operand types: array - int\narray(0) {\n}\nDivision by zero\nint(7)\nWarning: Array to string conversion\nstring(6) \"Arrayy\"\nObject of class stdClass could not be converted to string\nint(1)\nWarning: A non-numeric value encountered\nUnsupported operand types: string - array\nWarning: Implicit conversion from float 3.5 to int loses precision\nUnsupported operand types: float % stdClass\nUnsupported operand types: stdClass * resource\n1;Warning: Decrement on type null has no effect, this will change in the next major version of PHP\nNULL;Warning: Increment on type bool has no effect, this will change in the next major version of PHP\ntrue;Warning: Decrement on type bool has no effect, this will change in the next major version of PHP\ntrue;Cannot increment array;Cannot decrement array;Cannot increment stdClass;Cannot decrement stdClass;Warning: Increment on non-numeric string is deprecated, use str_increment() instead\n'fop';Warning: Decrement on non-numeric string has no effect and is deprecated\n'foo';Warning: Increment on non-numeric string is deprecated, use str_increment() instead\n'1';Warning: Decrement on empty string is deprecated as non-numeric\n-1;Warning: Increment on non-numeric string is deprecated, use str_increment() instead\n'Ba';Warning: Decrement on non-numeric string has no effect and is deprecated\n'Az';Warning: Increment on non-numeric string is deprecated, use str_increment() instead\n'b0';Warning: Decrement on non-numeric string has no effect and is deprecated\n'a9';10.5;8.5;6;4;\nWarning: Array to string conversion\nObject of class stdClass could not be converted to string\n#0 view(40): Generator->throw(Object(stdClass))\n0\n";
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
 /// A text's read of a variable that is not set warns as PHP does, and `??`, `isset`, `empty` and `@` read it quietly.
 #[cfg(feature = "llvm")]
 #[test]

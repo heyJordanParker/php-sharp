@@ -2104,7 +2104,7 @@ fn turns<const WINDOW: usize>(
                 }
                 Instruction::RemainderImmediate { to, left, right } => words::remainder_immediate(w, to, left, right),
                 Instruction::Operate { operator, to, left, right } => {
-                    value!(to) = ran!(operators::operate(operator, &value!(left), &value!(right)));
+                    value!(to) = called!(ran!(operators::operate(operator, &value!(left), &value!(right))));
                 }
                 Instruction::BitNot { to, from } => value!(to) = ran!(operators::not(&value!(from))),
                 Instruction::Int { operator, to, left, right } => {
@@ -2731,7 +2731,7 @@ fn turns<const WINDOW: usize>(
                             let object = value!(from).clone();
                             called!(names::invoke_method(TO_TEXT, vec![object], b""))
                         }
-                        held => Mixed::String(compiled::text(held)),
+                        held => called!(Mixed::String(compiled::text(held))),
                     };
                 }
                 Instruction::CastFloat { to, from } => word!(to) = bits(compiled::float_of(&value!(from))),
@@ -2789,8 +2789,11 @@ fn turns<const WINDOW: usize>(
                     {
                         value!(to) = result;
                     } else {
-                        // PHP refuses an array or an object before it looks for a zero.
-                        let typed = !compiled::refuses(&value!(left)) && !compiled::refuses(&value!(right));
+                        // PHP refuses an array or an object before it looks for a zero. The operator on a `string`
+                        // first warns of it or refuses it, so it finds the zero itself.
+                        let typed = [&value!(left), &value!(right)]
+                            .into_iter()
+                            .all(|value| !compiled::refuses(value) && !matches!(value, Mixed::String(_)));
                         if typed && let Some(modulo) = compiled::divides_by_zero(u64::from(operator), &value!(right)) {
                             let fault = if modulo { Fault::ModuloByZero } else { Fault::DivideByZero };
                             divided!(Err::<(), Fault>(fault));
