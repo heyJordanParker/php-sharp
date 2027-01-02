@@ -3953,6 +3953,7 @@ import App.Data.Account;
 import App.Data.Active;
 import App.Data.Integration;
 import App.Data.MailgunIntegration;
+import App.Data.Paused;
 import App.Data.PlatformQueries;
 import App.Data.StripeIntegration;
 import App.Data.Platforms;
@@ -4121,7 +4122,10 @@ public class Commands
     }
 
     private string shown(Subscription status) =>
-        status is Active active ? active.plan : status.until.toString();
+        match (status) {
+            Active active => active.plan,
+            Paused paused => paused.until.toString(),
+        };
 
     private async string products()
     {

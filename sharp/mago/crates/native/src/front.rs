@@ -12389,9 +12389,11 @@ impl<'program, 'check> Front<'program, 'check> {
                 PatternMatchArm::Default(arm) => default = Some((None, &arm.body)),
             }
         }
-        // With no default, the checker proved the arms of an enum's `match` cover every case, so the last one is taken
-        // when those before it are not.
-        let covered = self.is_of(body, found.expression, &[Kind::Enum, Kind::Union])
+        // With no default, the checker proved the arms of the `match` of an enum, or of a sealed interface, cover every
+        // case, so the last one is taken when those before it are not.
+        let class = self.class_of(body, found.expression);
+        let sealed = class.is_some_and(|class| body.tables.interfaces.contains_key(&class.class));
+        let covered = (sealed || self.is_of(body, found.expression, &[Kind::Enum, Kind::Union]))
             && arms.last().is_some_and(|(tested, _)| matches!(tested, Some((_, None))));
         let last = default.is_some() || covered;
         arms.extend(default);
@@ -12813,8 +12815,24 @@ impl<'program, 'check> Front<'program, 'check> {
 
             Some((template, self.info(body.tables, &Instance { class: key, arguments })?))
         });
+        let named = |body: &mut Body<'_>, test: mir::Expression| {
+            let Some(variable) = &tested.variable else { return test };
+            let bound = body.declare(variable.value, body.locals[held.0]);
+            let bind = mir::Expression::Assign(bound, Box::new(mir::Expression::Local(held)));
+            let bind = mir::Expression::Then(Box::new(bind), Box::new(mir::Expression::Bool(true)));
+
+            mir::Expression::And(Box::new(test), Box::new(bind))
+        };
         let Some((template, class)) = case else {
-            return self.refuse(subject, "A pattern of a type that is no case of an enum with data");
+            // A class or an interface, which an object of a wider type may be of.
+            let key = self.checked.names().get(name).to_ascii_lowercase();
+            if tested.fields.is_some() || body.locals[held.0] != Type::Object {
+                return self.refuse(subject, "A pattern of a type that is no case of an enum with data");
+            }
+            let classes = self.classes_of(body, &tested.hint, &key)?;
+            let object = mir::Expression::Boxed(Type::Object, Box::new(mir::Expression::Local(held)));
+
+            return Ok(named(body, mir::Expression::IsOf(classes, Box::new(object))));
         };
         let Some((_, Some(mir::CaseValue::Int(tag)))) = template.cases.first() else {
             return self.refuse(subject, "A pattern of a whole enum");
@@ -12830,14 +12848,7 @@ impl<'program, 'check> Front<'program, 'check> {
             let matched = self.field_pattern(body, subject, read, &field, pattern)?;
             test = mir::Expression::And(Box::new(test), Box::new(matched));
         }
-        if let Some(variable) = &tested.variable {
-            let bound = body.declare(variable.value, body.locals[held.0]);
-            let bind = mir::Expression::Assign(bound, Box::new(mir::Expression::Local(held)));
-            let bind = mir::Expression::Then(Box::new(bind), Box::new(mir::Expression::Bool(true)));
-            test = mir::Expression::And(Box::new(test), Box::new(bind));
-        }
-
-        Ok(test)
+        Ok(named(body, test))
     }
 
     /// Whether `hint` names a case of the enum with data a field holds.
