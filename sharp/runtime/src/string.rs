@@ -497,7 +497,16 @@ fn replaced_byte(text: &[u8], byte: u8, replacement: &[u8], total: &mut usize) -
     if count == 0 {
         return None;
     }
+    if replacement.len() == 1 {
+        return Some(strtr(text, &[byte], replacement));
+    }
     let mut replaced = Vec::with_capacity(text.len() - count + count * replacement.len());
+    // What a byte gives way to is written as one number, once the text is long enough to make that table for.
+    if text.len() >= 4096 && (2..=8).contains(&replacement.len()) {
+        Escapes::PLAIN.with(byte, replacement).write(text, &mut replaced, |_, _| None);
+
+        return Some(replaced);
+    }
     let mut start = 0;
     wide_loops::each_place(text, byte, |at| {
         append(&mut replaced, &text[start..at]);
@@ -1170,7 +1179,8 @@ static TEXT: Escapes = Escapes::PLAIN.left(0).left(b'<').left(b'>');
 static TAG: Escapes = Escapes::PLAIN.left(0).left(b'<').left(b'>').left(b'"').left(b'\'');
 
 impl Stripper<'_> {
-    /// How many bytes the tag takes that starts with `text`, where nobody keeps it and it has nothing but plain bytes.
+    /// How many bytes the tag takes that starts with `text`, where nobody keeps it and it has nothing but plain bytes and
+    /// quotes with no `<` in them.
     fn plain_tag(&self, text: &[u8]) -> Option<usize> {
         if self.allow.is_some() || self.depth > 0 || self.quote != 0 {
             return None;
@@ -1179,9 +1189,19 @@ impl Stripper<'_> {
         if matches!(inside.first()?, b'!' | b'?' | 0x0B) || inside[0].is_ascii_whitespace() {
             return None;
         }
-        let run = TAG.run(inside);
-
-        (inside.get(run) == Some(&b'>')).then_some(run + 2)
+        let mut at = 0;
+        loop {
+            at += TAG.run(&inside[at..]);
+            match *inside.get(at)? {
+                b'>' => return Some(at + 2),
+                quote @ (b'"' | b'\'') => {
+                    let quoted = &inside[at + 1..];
+                    let end = memchr2(quote, b'<', quoted).filter(|&end| quoted[end] == quote)?;
+                    at += end + 2;
+                }
+                _ => return None,
+            }
+        }
     }
 
     fn run(mut self) -> Vec<u8> {

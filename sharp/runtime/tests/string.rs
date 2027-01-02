@@ -460,3 +460,36 @@ fn lines_stand_between_each_kind_of_line_end() {
         assert_eq!(lines(text).collect::<Vec<_>>(), expected, "{text:?}");
     }
 }
+
+#[test]
+fn a_byte_gives_way_to_each_length_of_text_in_a_short_and_a_long_one() {
+    for length in [0usize, 1, 5, 31, 32, 64, 100, 4095, 4096, 5000] {
+        for needle in [b',', 0, 0x80, 0xFF] {
+            for replacement in [&b""[..], b"x", b",", b"--", b"12345678", b"123456789"] {
+                let text: Vec<u8> =
+                    (0..length).map(|at: usize| if at % 7 == 3 { needle } else { (at % 251) as u8 }).collect();
+                let given = sharp_runtime::string::str_replace(&[&[needle]], &[replacement], &text);
+                let expected = text.split(|&byte| byte == needle).collect::<Vec<_>>().join(replacement);
+                assert_eq!(given, expected, "{needle} to {replacement:?} in {length}");
+            }
+        }
+    }
+}
+
+/// What a tag nobody keeps takes is read at once. With tags that are kept it is read byte by byte, which gives the same
+/// where no tag is one of those.
+#[test]
+fn strip_tags_takes_each_tag_at_once_as_it_does_byte_by_byte() {
+    let parts =
+        ["<", ">", "\"", "'", "a", " ", "!", "?", "-", "/b", "\0", "<b>", "=\"x\"", "<p t='<'>", "text of some length"];
+    let mut state = 1;
+    for length in 0..20_000usize {
+        let mut text = String::new();
+        for _ in 0..length % 12 {
+            state = state * 75 % 0x1_0001;
+            text += parts[state % parts.len()];
+        }
+        let strip = |allow| sharp_runtime::string::strip_tags(text.as_bytes(), allow);
+        assert_eq!(strip(None), strip(Some(&b"<none>"[..])), "{text:?}");
+    }
+}
