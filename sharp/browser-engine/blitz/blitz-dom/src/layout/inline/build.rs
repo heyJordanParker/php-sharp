@@ -108,6 +108,9 @@ pub(crate) fn build_inline_layout_into(
     boxes.clear();
 
     build_inline_children(&mut builder, boxes, nodes, root_node, scale);
+    if builder.text().is_empty() && crate::held::is_editing_host(root_node) {
+        builder.push_line_break(inline_context_root_node_id.as_u64());
+    }
 
     let (text, offset_map) = builder.build_into(&mut text_layout.layout);
     // A box stands after the space that was before it, when what follows kept that space.

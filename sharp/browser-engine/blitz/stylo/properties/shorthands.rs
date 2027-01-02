@@ -70,8 +70,9 @@ where
     let has_style = *style != BorderStyle::None;
     let has_color = *color != Color::CurrentColor;
     let has_width = *width != BorderSideWidth::medium();
+    // Chrome writes a border that says nothing side by side.
     if !has_style && !has_color && !has_width {
-        return width.to_css(dest);
+        return Ok(());
     }
     let mut writer = SequenceWriter::new(dest, " ");
     if has_width {
@@ -2075,14 +2076,14 @@ pub mod outline {
             W: fmt::Write,
         {
             let mut writer = SequenceWriter::new(dest, " ");
-            if let Some(outline_color) = self.outline_color_if_non_initial() {
-                writer.item(outline_color)?;
+            if let Some(outline_width) = self.outline_width_if_non_initial() {
+                writer.item(outline_width)?;
             }
             if let Some(outline_style) = self.outline_style_if_non_initial() {
                 writer.item(outline_style)?;
             }
-            if let Some(outline_width) = self.outline_width_if_non_initial() {
-                writer.item(outline_width)?;
+            if let Some(outline_color) = self.outline_color_if_non_initial() {
+                writer.item(outline_color)?;
             }
             if !writer.has_written() {
                 self.outline_style.to_css(dest)?;
@@ -3237,11 +3238,6 @@ pub mod animation {
         where
             W: fmt::Write,
         {
-            use crate::Zero;
-            use crate::values::specified::easing::TimingFunction;
-            use crate::values::specified::{
-                AnimationDirection, AnimationFillMode, AnimationPlayState,
-            };
             use style_traits::values::SequenceWriter;
 
             let len = self.animation_name.0.len();
@@ -3297,52 +3293,16 @@ pub mod animation {
                     dest.write_str(", ")?;
                 }
 
-                let has_duration = !self.animation_duration.0[i].is_auto()
-                    && !self.animation_duration.0[i].is_zero();
-                let has_timing_function = !self.animation_timing_function.0[i].is_ease();
-                let has_delay = !self.animation_delay.0[i].is_zero();
-                let has_iteration_count = !self.animation_iteration_count.0[i].is_one();
-                let has_direction =
-                    !matches!(self.animation_direction.0[i], AnimationDirection::Normal);
-                let has_fill_mode =
-                    !matches!(self.animation_fill_mode.0[i], AnimationFillMode::None);
-                let has_play_state =
-                    !matches!(self.animation_play_state.0[i], AnimationPlayState::Running);
-                let animation_name = &self.animation_name.0[i];
-                let has_name = !animation_name.is_none();
-
+                // Chrome writes each part, also those that say nothing new.
                 let mut writer = SequenceWriter::new(dest, " ");
-
-                if has_duration || has_delay {
-                    writer.item(&self.animation_duration.0[i])?;
-                }
-
-                if has_timing_function || TimingFunction::match_keywords(animation_name) {
-                    writer.item(&self.animation_timing_function.0[i])?;
-                }
-
-                if has_delay {
-                    writer.item(&self.animation_delay.0[i])?;
-                }
-                if has_iteration_count {
-                    writer.item(&self.animation_iteration_count.0[i])?;
-                }
-
-                if has_direction || AnimationDirection::match_keywords(animation_name) {
-                    writer.item(&self.animation_direction.0[i])?;
-                }
-
-                if has_fill_mode || AnimationFillMode::match_keywords(animation_name) {
-                    writer.item(&self.animation_fill_mode.0[i])?;
-                }
-
-                if has_play_state || AnimationPlayState::match_keywords(animation_name) {
-                    writer.item(&self.animation_play_state.0[i])?;
-                }
-
-                if has_name || !writer.has_written() {
-                    writer.item(animation_name)?;
-                }
+                writer.item(&self.animation_duration.0[i])?;
+                writer.item(&self.animation_timing_function.0[i])?;
+                writer.item(&self.animation_delay.0[i])?;
+                writer.item(&self.animation_iteration_count.0[i])?;
+                writer.item(&self.animation_direction.0[i])?;
+                writer.item(&self.animation_fill_mode.0[i])?;
+                writer.item(&self.animation_play_state.0[i])?;
+                writer.item(&self.animation_name.0[i])?;
             }
             Ok(())
         }

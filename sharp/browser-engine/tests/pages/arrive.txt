@@ -1,0 +1,61 @@
+   1000 2053 1000 240
+  false 330 1533 830 240
+  {"block":"center"} 665 1793 915 240
+  {"block":"nearest"} 330 1533 830 240
+  {"block":"end","inline":"start"} 330 1533 830 500
+  {"block":"start","inline":"end"} 1000 2053 1000 240
+  {"block":"nearest","inline":"center"} 330 1533 830 370
+hash 1000
+hash 2053 1000 240
+from below 1000
+ p  950 2023 980 255
+ p false 330 1513 850 255
+ p {"block":"center"} 640 1768 915 255
+ p {"block":"nearest"} 330 1513 850 255
+ p {"block":"end","inline":"start"} 330 1513 850 485
+ p {"block":"start","inline":"end"} 950 2023 980 255
+ p {"block":"nearest","inline":"center"} 330 1513 850 370
+hash 950
+hash 2023 980 255
+from below 950
+m   990 2053 990 260
+m  false 360 1533 860 260
+m  {"block":"center"} 675 1793 925 260
+m  {"block":"nearest"} 360 1533 860 260
+m  {"block":"end","inline":"start"} 360 1533 860 460
+m  {"block":"start","inline":"end"} 990 2053 990 260
+m  {"block":"nearest","inline":"center"} 360 1533 860 360
+hash 990
+hash 2053 990 260
+from below 990
+m p  940 2023 970 275
+m p false 360 1513 880 275
+m p {"block":"center"} 650 1768 925 275
+m p {"block":"nearest"} 360 1513 880 275
+m p {"block":"end","inline":"start"} 360 1513 880 445
+m p {"block":"start","inline":"end"} 940 2023 970 275
+m p {"block":"nearest","inline":"center"} 360 1513 880 360
+hash 940
+hash 2023 970 275
+from below 940
+n   920 2053 920 240
+n  false 330 1533 830 240
+n  {"block":"center"} 625 1793 875 240
+n  {"block":"nearest"} 330 1533 830 240
+n  {"block":"end","inline":"start"} 330 1533 830 500
+n  {"block":"start","inline":"end"} 920 2053 920 240
+n  {"block":"nearest","inline":"center"} 330 1533 830 370
+hash 920
+hash 2053 920 240
+from below 920
+n p  870 2023 900 255
+n p false 330 1513 850 255
+n p {"block":"center"} 600 1768 875 255
+n p {"block":"nearest"} 330 1513 850 255
+n p {"block":"end","inline":"start"} 330 1513 850 485
+n p {"block":"start","inline":"end"} 870 2023 900 255
+n p {"block":"nearest","inline":"center"} 330 1513 850 370
+hash 870
+hash 2023 900 255
+from below 870
+80px 80px 0px 0px 10% 15px 10% true

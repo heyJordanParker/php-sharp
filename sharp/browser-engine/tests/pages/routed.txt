@@ -1,0 +1,54 @@
+starts /routed.html null 0
+1
+at /routed.html?inner {"idx":1} 1 0
+1
+starts /routed.html?second null 2
+at /routed.html?second {"idx":0,"from":"?second"} 2 0
+1
+1
+starts /routed.html?inner {"idx":1} 2
+at /routed.html?inner {"idx":1,"from":"?inner"} 2 0
+1
+1
+popstate /routed.html {"idx":0,"from":""}
+at /routed.html {"idx":0,"from":""} 2 0
+1
+1
+starts /routed.html?second {"idx":0,"from":"?second"} 2
+at /routed.html?second {"idx":0,"from":"?second"} 2 0
+1
+1
+starts /routed.html?moves null 3
+starts /routed.html?moved null 3
+at /routed.html?moved {"idx":0,"from":"?moved"} 3 0
+1
+1
+starts /routed.html?second {"idx":0,"from":"?second"} 3
+at /routed.html?second {"idx":0,"from":"?second"} 3 0
+1
+1
+starts /routed.html?second {"idx":0,"from":"?second"} 3
+at /routed.html?second {"idx":0,"from":"?second"} 3 0
+1
+1
+starts /routed.html?replaced null 3
+at /routed.html?replaced {"idx":0,"from":"?replaced"} 3 0
+1
+1
+starts /routed.html?inner {"idx":1,"from":"?inner"} 3
+at /routed.html?inner {"idx":1,"from":"?inner"} 3 0
+1
+1
+starts /routed.html?third null 2
+at /routed.html?third {"idx":0,"from":"?third"} 2 0
+1
+1
+starts /routed.html?inner {"idx":1,"from":"?inner"} 2
+at /routed.html?inner {"idx":1,"from":"?inner"} 2 300
+1
+at /routed.html?deep {"idx":2} 2 200
+1
+1
+popstate /routed.html?inner {"idx":1,"from":"?inner"}
+at /routed.html?inner {"idx":1,"from":"?inner"} 2 200
+1

@@ -53,6 +53,8 @@ pub struct Entry {
     pub url: String,
     pub state: Option<String>,
     pub document: u64,
+    /// How far the page was scrolled when the visitor left it.
+    pub scroll: (f64, f64),
 }
 
 #[derive(Debug, Default)]
@@ -86,6 +88,13 @@ impl Visitor {
         self.entries.truncate(if self.entries.is_empty() { 0 } else { self.at + 1 });
         self.entries.push(entry);
         self.at = self.entries.len() - 1;
+    }
+
+    /// Notes how far the page was scrolled that the visitor leaves.
+    pub fn keep_scroll(&mut self, scroll: (f64, f64)) {
+        if let Some(entry) = self.entries.get_mut(self.at) {
+            entry.scroll = scroll;
+        }
     }
 
     pub fn entry(&self) -> Option<&Entry> {
@@ -239,10 +248,10 @@ mod tests {
     fn going_somewhere_from_the_middle_forgets_what_was_ahead() {
         let mut visitor = Visitor::default();
         for (document, url) in ["/a", "/b", "/c"].into_iter().enumerate() {
-            visitor.push(Entry { url: url.to_owned(), state: None, document: document as u64 }, false);
+            visitor.push(Entry { url: url.to_owned(), state: None, document: document as u64, scroll: (0.0, 0.0) }, false);
         }
         visitor.at = visitor.step(-2).unwrap();
-        visitor.push(Entry { url: "/d".to_owned(), state: None, document: 9 }, false);
+        visitor.push(Entry { url: "/d".to_owned(), state: None, document: 9, scroll: (0.0, 0.0) }, false);
         let urls: Vec<_> = visitor.entries.iter().map(|entry| entry.url.as_str()).collect();
         assert_eq!(urls, ["/a", "/d"]);
         assert_eq!(visitor.step(1), None);

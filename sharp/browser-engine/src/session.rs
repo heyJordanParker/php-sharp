@@ -581,13 +581,12 @@ impl Session {
             }
             return self.call("stay", &[]).map(drop);
         }
-        self.show(at.clone(), &answer, referrer, None)?;
-        let document = self.outer()?.document_number;
-        self.app.visitor.push(Entry { url: at.into(), state: None, document }, replace);
-        Ok(())
+        self.show(at, &answer, referrer, None, Some(replace))
     }
 
     fn follow(&mut self, leave: Leave) -> Result<(), String> {
+        let scroll = self.outer()?.document.viewport_scroll();
+        self.app.visitor.keep_scroll((scroll.x, scroll.y));
         match leave {
             Leave::Go { url, replace, content_type, body } => {
                 let url = Url::parse(&url).map_err(|error| error.to_string())?;
@@ -596,7 +595,8 @@ impl Session {
             }
             Leave::Reload => {
                 let state = self.app.visitor.entry().and_then(|entry| entry.state.clone());
-                self.again(state)
+                let old = self.outer()?.document_number;
+                self.again(state, old)
             }
             Leave::Travel { by } => {
                 let Some(to) = self.app.visitor.step(by) else { return Ok(()) };
@@ -604,26 +604,17 @@ impl Session {
                 let entry = self.app.visitor.entries[to].clone();
                 let old = entry.document;
                 self.outer()?.url = Url::parse(&entry.url).map_err(|error| error.to_string())?;
-                self.again(entry.state)?;
-                // Its other entries are this document's now.
-                let document = self.outer()?.document_number;
-                for entry in &mut self.app.visitor.entries {
-                    if entry.document == old {
-                        entry.document = document;
-                    }
-                }
-                Ok(())
+                self.again(entry.state, old)
             }
         }
     }
 
-    /// Loads the page's address anew.
-    fn again(&mut self, state: Option<String>) -> Result<(), String> {
+    /// Loads the page's address anew. The entries of the document that was there, `old`, are the new one's.
+    fn again(&mut self, state: Option<String>, old: u64) -> Result<(), String> {
         let url = self.outer()?.url.clone();
         let referrer = self.outer()?.referrer.clone();
         let answer = self.ask(&url, None)?;
-        let old = self.outer()?.document_number;
-        self.show(url, &answer, referrer, state)?;
+        self.show(url, &answer, referrer, state, None)?;
         let document = self.outer()?.document_number;
         for entry in &mut self.app.visitor.entries {
             if entry.document == old {
@@ -633,8 +624,9 @@ impl Session {
         Ok(())
     }
 
-    /// Puts an answer of the app on the screen, and runs its scripts.
-    fn show(&mut self, url: Url, answer: &Fetched, referrer: String, state: Option<String>) -> Result<(), String> {
+    /// Puts an answer of the app on the screen, and runs its scripts. A page that is new to the visitor's history gets
+    /// its entry first, or that of the page it `replaces`, because its scripts change that entry.
+    fn show(&mut self, url: Url, answer: &Fetched, referrer: String, state: Option<String>, replaces: Option<bool>) -> Result<(), String> {
         if self.open.is_some() {
             self.call("hide", &[])?;
         }
@@ -642,6 +634,12 @@ impl Session {
         let kind = answer.header("content-type").unwrap_or("text/html").to_ascii_lowercase();
         let mut page = Page::new(&mut self.app, url.clone(), url.clone(), referrer);
         page::enter(&mut page);
+        if let Some(replaces) = replaces {
+            let entry = Entry { url: url.to_string(), state: None, document: page.document_number, scroll: (0.0, 0.0) };
+            self.app.visitor.push(entry, replaces);
+        } else {
+            page.came_back_to = self.app.visitor.entry().map(|entry| entry.scroll);
+        }
         if answer.status >= 400 {
             page.notes.push(format!("the app answered {} to {}", answer.status, url.path()));
         }

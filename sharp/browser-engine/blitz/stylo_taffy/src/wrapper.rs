@@ -76,6 +76,12 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         }
     }
 
+    /// Whether the box lays its content out as `display: -webkit-box` does, the first draft of a flex box.
+    #[cfg(feature = "flexbox")]
+    fn is_old_box(&self) -> bool {
+        self.style.get_box().display.inside() == stylo::DisplayInside::WebkitBox
+    }
+
     /// Create a new [`TaffyStyloStyle`] from a stylo style and [`StyleFlags`], expressed in the
     /// style's own writing mode
     pub fn new(style: T, flags: StyleFlags) -> Self {
@@ -539,11 +545,24 @@ impl<T: Deref<Target = ComputedValues>> taffy::BlockItemStyle for TaffyStyloStyl
 impl<T: Deref<Target = ComputedValues>> taffy::FlexboxContainerStyle for TaffyStyloStyle<T> {
     #[inline]
     fn flex_direction(&self) -> taffy::FlexDirection {
+        if self.is_old_box() {
+            let column = self.style.get_column();
+            let is_reverse = column._webkit_box_direction == stylo::BoxDirection::Reverse;
+            return match (column._webkit_box_orient, is_reverse) {
+                (stylo::BoxOrient::Horizontal, false) => taffy::FlexDirection::Row,
+                (stylo::BoxOrient::Horizontal, true) => taffy::FlexDirection::RowReverse,
+                (stylo::BoxOrient::Vertical, false) => taffy::FlexDirection::Column,
+                (stylo::BoxOrient::Vertical, true) => taffy::FlexDirection::ColumnReverse,
+            };
+        }
         convert::flex_direction(self.style.get_position().flex_direction)
     }
 
     #[inline]
     fn flex_wrap(&self) -> taffy::FlexWrap {
+        if self.is_old_box() {
+            return taffy::FlexWrap::NoWrap;
+        }
         convert::flex_wrap(self.style.get_position().flex_wrap)
     }
 
@@ -571,11 +590,28 @@ impl<T: Deref<Target = ComputedValues>> taffy::FlexboxContainerStyle for TaffySt
 
     #[inline]
     fn align_items(&self) -> taffy::AlignItems {
+        if self.is_old_box() {
+            return match self.style.get_column()._webkit_box_align {
+                stylo::BoxAlign::Stretch => taffy::AlignItems::STRETCH,
+                stylo::BoxAlign::Start => taffy::AlignItems::FLEX_START,
+                stylo::BoxAlign::Center => taffy::AlignItems::CENTER,
+                stylo::BoxAlign::Baseline => taffy::AlignItems::BASELINE,
+                stylo::BoxAlign::End => taffy::AlignItems::FLEX_END,
+            };
+        }
         convert::default_item_alignment(self.style.get_position().align_items.0, false)
     }
 
     #[inline]
     fn justify_content(&self) -> taffy::JustifyContent {
+        if self.is_old_box() {
+            return match self.style.get_column()._webkit_box_pack {
+                stylo::BoxPack::Start => taffy::JustifyContent::FLEX_START,
+                stylo::BoxPack::Center => taffy::JustifyContent::CENTER,
+                stylo::BoxPack::End => taffy::JustifyContent::FLEX_END,
+                stylo::BoxPack::Justify => taffy::JustifyContent::SPACE_BETWEEN,
+            };
+        }
         let position_styles = self.style.get_position();
         {
             let main_is_inline = matches!(

@@ -288,15 +288,22 @@ function watchMedia() {
 class Location {
   constructor(href) { Object.defineProperty(this, "_url", { value: new URL(href), writable: true }); }
   get ancestorOrigins() { return fixed([]); }
-  assign(url) { navigate(address(String(url))); }
+  assign(url) { this._go(address(String(url))); }
   replace(url) { navigate(address(String(url)), { replace: true }); }
   reload() { leave({ kind: "reload" }); }
   toString() { return this.href; }
+  // What a script goes to while the page still loads takes the page's place in the history.
+  _go(href) { navigate(href, { replace: document._ready !== "complete" }); }
 }
 for (const part of PARTS) {
   Object.defineProperty(Location.prototype, part, {
     get() { return this._url[part]; },
-    set: part === "origin" ? undefined : function (value) { if (part === "href") { navigate(address(String(value))); return; } const url = new URL(this.href); url[part] = value; navigate(url.href); },
+    set: part === "origin" ? undefined : function (value) {
+      if (part === "href") { this._go(address(String(value))); return; }
+      const url = new URL(part === "hash" ? `${this.href.split("#")[0]}#${String(value).replace(/^#/, "")}` : this.href);
+      if (part !== "hash") url[part] = value; else if (url.hash === this.hash) return;
+      this._go(url.href);
+    },
     enumerable: true, configurable: true,
   });
 }
@@ -318,12 +325,14 @@ function navigate(href, { target, body, replace, download, from = location.href 
   if (!to) { native.popup(href, body?.type ?? null, body ? body.bytes.slice().buffer : null); return; }
   if (to !== world) { to.navigate(href, { body, replace, from: location.href }); return; }
   const next = new URL(href), here = location._url;
-  if (!body && next.hash && next.href.split("#")[0] === here.href.split("#")[0]) {
+  if (!body && next.href.includes("#") && next.href.split("#")[0] === here.href.split("#")[0]) {
     const old = here.href;
-    if (next.href !== old) { native.history(replace ? "replace" : "push", next.href, null); location._url = next; }
+    native.history(replace || next.href === old ? "replace" : "push", next.href, null);
+    location._url = next;
     history._state = null;
     toFragment();
-    if (next.href !== old) task(() => { dispatch(window, trusted("PopStateEvent", "popstate", { state: null })); dispatch(window, trusted("HashChangeEvent", "hashchange", { oldURL: old, newURL: next.href })); });
+    dispatch(window, trusted("PopStateEvent", "popstate", { state: null }));
+    if (next.href !== old) task(() => dispatch(window, trusted("HashChangeEvent", "hashchange", { oldURL: old, newURL: next.href })));
     return;
   }
   // The page goes on until what runs now has ended.
@@ -338,7 +347,7 @@ function toFragment() {
   const target = name ? document.getElementById(name) ?? document.querySelector(`a[name="${CSS.escape(name)}"]`) : null;
   native.target(target ? target._i : -1);
   if (target) { native.scrollIntoView(target._i, "start", "nearest"); scrolled(); if (native.focusable(target._i, false)) focusOn(target); }
-  else if (!name || name === "top") scrollTo(null, 0, 0);
+  else if (!name || name.toLowerCase() === "top") scrollTo(null, 0, 0);
 }
 class History {
   constructor() { this.scrollRestoration = "auto"; }
@@ -360,13 +369,14 @@ class History {
     task(() => {
       const found = native.travel(by);
       if (!found) return;
-      const [url, state, same] = found;
+      const [url, state, same, x, y] = found;
       if (!same) { leave({ kind: "travel", by }); return; }
       const old = location.href;
       location._url = new URL(url);
       this._state = state === null ? null : JSON.parse(state);
       dispatch(window, trusted("PopStateEvent", "popstate", { state: this._state }));
       if (old.split("#")[0] === url.split("#")[0] && old !== url) { dispatch(window, trusted("HashChangeEvent", "hashchange", { oldURL: old, newURL: url })); toFragment(); }
+      if (this.scrollRestoration !== "manual") scrollTo(null, x, y);
     });
   }
 }
@@ -608,6 +618,7 @@ function loadedAll() {
   dispatch(document, trusted("Event", "readystatechange"));
   dispatch(window, trusted("Event", "load"));
   dispatch(window, trusted("PageTransitionEvent", "pageshow", { persisted: false }));
-  if (location.hash) toFragment();
+  const came = world.holder ? null : native.cameBackTo();
+  if (came && history.scrollRestoration !== "manual") scrollTo(null, came[0], came[1]); else if (location.hash) toFragment();
   world.holder?.loaded();
 }

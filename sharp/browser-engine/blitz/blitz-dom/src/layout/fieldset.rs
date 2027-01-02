@@ -22,7 +22,7 @@ impl Node {
         self.layout_children.borrow().as_ref()?.contains(&legend.id).then_some(legend)
     }
 
-    fn is_in_flow(&self) -> bool {
+    pub(super) fn is_in_flow(&self) -> bool {
         use style::computed_values::position::T as Position;
         self.primary_styles().is_some_and(|styles| {
             let style = styles.get_box();

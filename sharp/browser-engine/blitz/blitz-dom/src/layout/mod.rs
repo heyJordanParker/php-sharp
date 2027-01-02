@@ -28,6 +28,7 @@ use taffy::{
     compute_grid_layout, compute_oof_layout, prelude::*,
 };
 
+mod clamp;
 pub mod clip;
 pub(crate) mod construct;
 pub(crate) mod controls;
@@ -37,6 +38,7 @@ pub(crate) mod inline;
 pub(crate) mod list;
 pub(crate) mod multicol;
 pub(crate) mod paint_tree;
+mod reach;
 pub(crate) mod replaced;
 pub(crate) mod round;
 pub(crate) mod table;
@@ -301,6 +303,20 @@ impl LayoutPassState<'_> {
         if let Some(width) = self.contained_width(dom_node_id(node_id), &inputs) {
             inputs.known_dimensions.width = Some(width);
         }
+        if let Some(lines) = self.nodes[dom_node_id(node_id)].most_lines() {
+            return self.clamped_layout(node_id, lines, inputs);
+        }
+        self.lay_out_inside(node_id, inputs, orthogonal_percent_basis, block_ctx)
+    }
+
+    /// Lays out what is in a box.
+    fn lay_out_inside(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::tree::LayoutInput,
+        orthogonal_percent_basis: Option<f32>,
+        block_ctx: Option<&mut BlockContext<'_>>,
+    ) -> taffy::tree::LayoutOutput {
         let node = &mut self.nodes[dom_node_id(node_id)];
 
         match &mut node.data {
@@ -572,7 +588,11 @@ impl LayoutPassState<'_> {
                         } else {
                             // A flow-root does not participate in its parent's block context
                             let block_ctx = block_ctx.filter(|_| display == Display::Block);
-                            compute_block_layout(self, node_id, inputs, block_ctx)
+                            let mut output = compute_block_layout(self, node_id, inputs, block_ctx);
+                            if inputs.run_mode == RunMode::PerformLayout {
+                                self.reach_over_margins(node_id, &mut output);
+                            }
+                            output
                         }
                     }
                     Display::Flex => {

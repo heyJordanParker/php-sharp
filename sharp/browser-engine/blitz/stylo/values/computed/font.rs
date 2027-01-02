@@ -720,6 +720,10 @@ impl Parse for SingleFontFamily {
             // - any non-alphanumeric/dash/underscore ASCII codepoints are present;
             // - it has leading, trailing, or repeated spaces.
             // (https://github.com/w3c/csswg-drafts/issues/5846)
+            // Chrome writes each name of several words with quotes.
+            if s.contains(' ') {
+                return FontFamilyNameSyntax::Quoted;
+            }
             let mut in_word = false;
             for b in s.as_bytes() {
                 if in_word && *b == b' ' {

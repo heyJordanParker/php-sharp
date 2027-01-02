@@ -526,7 +526,7 @@ fn collect_layout_children_with_wrap(
     // Skip further construction if the node has no children or psuedo-children
     {
         let node = &doc.nodes[container_node_id];
-        if node.children.is_empty() && node.before().is_none() && node.after().is_none() {
+        if node.children.is_empty() && node.before().is_none() && node.after().is_none() && !crate::held::is_editing_host(node) {
             return;
         }
     }
@@ -548,7 +548,7 @@ fn collect_layout_children_with_wrap(
             // parent, recursing only through nested contents nodes.
             push_hoisted_children_and_pseudos(doc, container_node_id, out, wrap);
         }
-        DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes => {
+        DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes | DisplayInside::WebkitBox => {
             // ::before/::after pseudos must be checked too: a pseudo with
             // display:contents hoists its text content into the container.
             let container = &doc.nodes[container_node_id];
@@ -629,7 +629,8 @@ fn collect_layout_children_with_wrap(
                     .insert(NodeFlags::IS_INLINE_WITH_ONLY_BLOCK_CHILDREN);
             }
 
-            if classification.all_out_of_flow && !classification.has_inline_out_of_flow {
+            let is_host = crate::held::is_editing_host(&doc.nodes[container_node_id]);
+            if classification.all_out_of_flow && !classification.has_inline_out_of_flow && !is_host {
                 // Contents-transparent: a display:contents child may be
                 // holding the out-of-flow elements (otherwise the contents
                 // node itself would be pushed as a layout box).

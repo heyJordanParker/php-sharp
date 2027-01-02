@@ -415,6 +415,10 @@ impl BaseDocument {
         let zoom = styles.effective_zoom.value();
         let format_used_px = |px: f32| format_px(px / zoom);
 
+        if let Some(written) = write_shorthand(property_name, |name| self.resolved_style_value(node_id, name)) {
+            return written;
+        }
+
         // Layout-dependent "used value" special cases
         match property_name {
             // Shorthands of longhands that resolve to used values
@@ -779,11 +783,94 @@ impl BaseDocument {
             }
             return matches!(
                 display.inside(),
-                DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes
+                DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes | DisplayInside::WebkitBox
             );
         }
         false
     }
+}
+
+/// A shorthand that Chrome writes with each of its parts, also those that say nothing new.
+fn write_shorthand(name: &str, part: impl Fn(&str) -> String) -> Option<String> {
+    let of = |names: &[&str]| names.iter().map(|one| part(one)).collect::<Vec<_>>().join(" ");
+    let sides = |names: &[&str]| {
+        let mut all = names.iter().map(|one| part(one));
+        let first = all.next()?;
+        Some(if all.all(|one| one == first) { first } else { String::new() })
+    };
+    Some(match name {
+        "border" => {
+            if part("border-image-source") != "none" {
+                return Some(String::new());
+            }
+            sides(&["border-top", "border-right", "border-bottom", "border-left"])?
+        }
+        "border-block" => sides(&["border-block-start", "border-block-end"])?,
+        "border-inline" => sides(&["border-inline-start", "border-inline-end"])?,
+        "border-top" | "border-right" | "border-bottom" | "border-left" | "border-block-start" | "border-block-end"
+        | "border-inline-start" | "border-inline-end" | "outline" => {
+            [part(&format!("{name}-width")), part(&format!("{name}-style")), part(&format!("{name}-color"))].join(" ")
+        }
+        "flex-flow" => of(&["flex-direction", "flex-wrap"]),
+        "list-style" => of(&["list-style-position", "list-style-image", "list-style-type"]),
+        "text-decoration" => {
+            let mut all = vec![part("text-decoration-line")];
+            let (thickness, style, color) = (part("text-decoration-thickness"), part("text-decoration-style"), part("text-decoration-color"));
+            all.extend([(thickness, "auto"), (style, "solid")].into_iter().filter(|one| one.0 != one.1).map(|one| one.0));
+            if color != part("color") {
+                all.push(color);
+            }
+            all.join(" ")
+        }
+        "animation" => {
+            let parts = [
+                ("animation-duration", "0s"), ("animation-timing-function", "ease"), ("animation-delay", "0s"), ("animation-iteration-count", "1"),
+                ("animation-direction", "normal"), ("animation-fill-mode", "none"), ("animation-play-state", "running"), ("animation-name", ""),
+            ];
+            let lists = parts.map(|(name, plain)| (layers(&part(name)), plain));
+            let written = (0..lists[7].0.len()).map(|at| {
+                let has_delay = lists[2].0[at % lists[2].0.len()] != "0s";
+                let said = lists.iter().enumerate().filter_map(|(place, (list, plain))| {
+                    let one = &list[at % list.len()];
+                    (one != plain && one != "auto" || place == 0 && has_delay).then(|| one.clone())
+                });
+                said.collect::<Vec<_>>().join(" ")
+            });
+            written.collect::<Vec<_>>().join(", ")
+        }
+        "background" => {
+            let parts = ["image", "repeat", "attachment", "position", "size", "origin", "clip"].map(|one| layers(&part(&format!("background-{one}"))));
+            let count = parts[0].len();
+            let written = (0..count).map(|at| {
+                let [image, repeat, attachment, position, size, origin, clip] = parts.each_ref().map(|list| &list[at % list.len()]);
+                let color = if at + 1 == count { part("background-color") + " " } else { String::new() };
+                format!("{color}{image} {repeat} {attachment} {position} / {size} {origin} {clip}")
+            });
+            written.collect::<Vec<_>>().join(", ")
+        }
+        _ => return None,
+    })
+}
+
+/// The values of a list, which commas outside of brackets and quotes part.
+fn layers(list: &str) -> Vec<String> {
+    let (mut all, mut depth, mut is_quoted) = (vec![String::new()], 0, false);
+    for letter in list.chars() {
+        match letter {
+            '"' => is_quoted = !is_quoted,
+            '(' if !is_quoted => depth += 1,
+            ')' if !is_quoted => depth -= 1,
+            ',' if !is_quoted && depth == 0 => {
+                all.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(last) = all.last_mut().filter(|last| !(last.is_empty() && letter == ' ')) {
+            last.push(letter);
+        }
+    }
+    all
 }
 
 /// Serialize the values of a two-sided (start, end) or four-sided (top, right,

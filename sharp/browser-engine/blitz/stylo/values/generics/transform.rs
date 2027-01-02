@@ -133,18 +133,22 @@ impl<T: ToFloat> TryFrom<Matrix3D<T>> for Transform3D<f64> {
 )]
 #[repr(C)]
 #[typed(todo_derive_fields)]
-pub struct GenericTransformOrigin<H, V, Depth> {
+pub struct GenericTransformOrigin<H, V, Depth>
+where
+    Depth: Zero,
+{
     /// The horizontal origin.
     pub horizontal: H,
     /// The vertical origin.
     pub vertical: V,
     /// The depth.
+    #[css(skip_if = "Zero::is_zero")]
     pub depth: Depth,
 }
 
 pub use self::GenericTransformOrigin as TransformOrigin;
 
-impl<H, V, D> TransformOrigin<H, V, D> {
+impl<H, V, D: Zero> TransformOrigin<H, V, D> {
     /// Returns a new transform origin.
     pub fn new(horizontal: H, vertical: V, depth: D) -> Self {
         Self {
@@ -153,10 +157,6 @@ impl<H, V, D> TransformOrigin<H, V, D> {
             depth,
         }
     }
-}
-
-fn is_same<N: PartialEq>(x: &N, y: &N) -> bool {
-    x == y
 }
 
 /// A value for the `perspective()` transform function, which is either a
@@ -228,7 +228,7 @@ where
     ///
     /// Syntax can be skew(angle) or skew(angle, angle)
     #[css(comma, function)]
-    Skew(Angle, #[css(skip_if = "Zero::is_zero")] Angle),
+    Skew(Angle, Option<Angle>),
     /// skewX(angle)
     #[css(function = "skewX")]
     SkewX(Angle),
@@ -237,10 +237,7 @@ where
     SkewY(Angle),
     /// translate(x, y) or translate(x)
     #[css(comma, function)]
-    Translate(
-        LengthPercentage,
-        #[css(skip_if = "ZeroNoPercent::is_zero_no_percent")] LengthPercentage,
-    ),
+    Translate(LengthPercentage, Option<LengthPercentage>),
     /// translateX(x)
     #[css(function = "translateX")]
     TranslateX(LengthPercentage),
@@ -257,7 +254,7 @@ where
     ///
     /// Syntax can be scale(factor) or scale(factor, factor)
     #[css(comma, function)]
-    Scale(Number, #[css(contextual_skip_if = "is_same")] Number),
+    Scale(Number, Option<Number>),
     /// scaleX(factor)
     #[css(function = "scaleX")]
     ScaleX(Number),
@@ -370,13 +367,16 @@ where
             }),
             Skew(ref theta_x, ref theta_y) => TransformComponent::Skew(SkewComponent {
                 ax: theta_x.to_numeric_value().ok_or(())?,
-                ay: theta_y.to_numeric_value().ok_or(())?,
+                ay: theta_y.as_ref().map_or_else(|| Angle::zero().to_numeric_value(), |one| one.to_numeric_value()).ok_or(())?,
             }),
             SkewX(ref theta) => TransformComponent::SkewX(theta.to_numeric_value().ok_or(())?),
             SkewY(ref theta) => TransformComponent::SkewY(theta.to_numeric_value().ok_or(())?),
             Translate(ref tx, ref ty) => TransformComponent::Translate(TranslateComponent {
                 x: tx.to_numeric_value().ok_or(())?,
-                y: ty.to_numeric_value().ok_or(())?,
+                y: match ty {
+                    Some(ty) => ty.to_numeric_value().ok_or(())?,
+                    None => NumericValue::zero_px(),
+                },
                 z: NumericValue::zero_px(),
                 is_2d: true,
             }),
@@ -408,7 +408,7 @@ where
             },
             Scale(ref sx, ref sy) => TransformComponent::Scale(ScaleComponent {
                 x: sx.to_numeric_value().ok_or(())?,
-                y: sy.to_numeric_value().ok_or(())?,
+                y: sy.as_ref().unwrap_or(sx).to_numeric_value().ok_or(())?,
                 z: NumericValue::one(),
                 is_2d: true,
             }),
@@ -749,7 +749,7 @@ where
             Scale3D(ref sx, ref sy, ref sz) => {
                 Transform3D::scale(sx.to_f64()?, sy.to_f64()?, sz.to_f64()?)
             },
-            Scale(ref sx, ref sy) => Transform3D::scale(sx.to_f64()?, sy.to_f64()?, 1.),
+            Scale(ref sx, ref sy) => Transform3D::scale(sx.to_f64()?, sy.as_ref().unwrap_or(sx).to_f64()?, 1.),
             ScaleX(ref s) => Transform3D::scale(s.to_f64()?, 1., 1.),
             ScaleY(ref s) => Transform3D::scale(1., s.to_f64()?, 1.),
             ScaleZ(ref s) => Transform3D::scale(1., 1., s.to_f64()?),
@@ -760,7 +760,10 @@ where
             },
             Translate(ref tx, ref ty) => {
                 let tx = tx.to_pixel_length(reference_width)? as f64;
-                let ty = ty.to_pixel_length(reference_height)? as f64;
+                let ty = match ty {
+                    Some(ty) => ty.to_pixel_length(reference_height)? as f64,
+                    None => 0.,
+                };
                 Transform3D::translation(tx, ty, 0.)
             },
             TranslateX(ref t) => {
@@ -774,7 +777,10 @@ where
             TranslateZ(ref z) => Transform3D::translation(0., 0., z.to_pixel_length(None)? as f64),
             Skew(ref theta_x, ref theta_y) => Transform3D::skew(
                 euclid::Angle::radians(theta_x.radians64()?),
-                euclid::Angle::radians(theta_y.radians64()?),
+                euclid::Angle::radians(match theta_y {
+                    Some(theta_y) => theta_y.radians64()?,
+                    None => 0.,
+                }),
             ),
             SkewX(ref theta) => Transform3D::skew(
                 euclid::Angle::radians(theta.radians64()?),

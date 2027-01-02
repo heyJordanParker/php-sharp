@@ -40,6 +40,7 @@ pub(crate) mod stylo {
 
     #[cfg(feature = "flexbox")]
     pub(crate) use style::{
+        values::specified::box_::{BoxAlign, BoxDirection, BoxOrient, BoxPack},
         computed_values::{flex_direction::T as FlexDirection, flex_wrap::T as FlexWrap},
         values::generics::flex::GenericFlexBasis,
     };
@@ -229,7 +230,7 @@ pub fn display(input: stylo::Display) -> taffy::Display {
     let mut display = match input.inside() {
         stylo::DisplayInside::None => taffy::Display::None,
         #[cfg(feature = "flexbox")]
-        stylo::DisplayInside::Flex => taffy::Display::Flex,
+        stylo::DisplayInside::Flex | stylo::DisplayInside::WebkitBox => taffy::Display::Flex,
         #[cfg(feature = "grid")]
         stylo::DisplayInside::Grid => taffy::Display::Grid,
         #[cfg(feature = "grid-lanes")]

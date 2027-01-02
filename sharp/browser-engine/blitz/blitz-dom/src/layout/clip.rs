@@ -67,6 +67,38 @@ impl Node {
         }
     }
 
+    /// What is to be seen around this box when it is scrolled to.
+    pub fn scroll_margin(&self) -> taffy::Rect<f64> {
+        self.primary_styles().map_or(taffy::Rect { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0 }, |styles| {
+            let margin = styles.get_margin();
+            let px = |length: &CSSPixelLength| f64::from(length.px());
+            taffy::Rect {
+                left: px(&margin.scroll_margin_left),
+                right: px(&margin.scroll_margin_right),
+                top: px(&margin.scroll_margin_top),
+                bottom: px(&margin.scroll_margin_bottom),
+            }
+        })
+    }
+
+    /// What stays free of what this box scrolls to, in a view of this size.
+    pub fn scroll_padding(&self, width: f64, height: f64) -> taffy::Rect<f64> {
+        use style::values::generics::length::GenericLengthPercentageOrAuto as OrAuto;
+        self.primary_styles().map_or(taffy::Rect { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0 }, |styles| {
+            let padding = styles.get_padding();
+            let px = |one: &style::values::computed::NonNegativeLengthPercentageOrAuto, of: f64| match one {
+                OrAuto::Auto => 0.0,
+                OrAuto::LengthPercentage(one) => resolve_lp(&one.0, of),
+            };
+            taffy::Rect {
+                left: px(&padding.scroll_padding_left, width),
+                right: px(&padding.scroll_padding_right, width),
+                top: px(&padding.scroll_padding_top, height),
+                bottom: px(&padding.scroll_padding_bottom, height),
+            }
+        })
+    }
+
     /// Whether this is a `body` whose overflow is the window's, as the root element says nothing of its own.
     pub(crate) fn gives_its_overflow_to_the_window(&self, styles: &ComputedValues) -> bool {
         let says_nothing = |styles: &ComputedValues| {

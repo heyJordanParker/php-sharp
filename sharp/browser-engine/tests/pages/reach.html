@@ -1,0 +1,7 @@
+<!doctype html><title>How far boxes scroll past margins</title>
+<style>body{margin:0;font:16px/20px "Liberation Sans"}.b{width:100px;height:50px;overflow:auto}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+for (const [s,h] of [["","<p>a</p><p>b</p><p>c</p>"],["padding:5px","<p>a</p><p>b</p><p>c</p>"],["overflow:visible","<p>a</p><p>b</p><p>c</p>"],["overflow:hidden","<div><p>a</p><p>b</p><p>c</p></div>"],["","<div style='margin-bottom:30px;height:60px'></div>"],["display:flex;flex-direction:column","<div style='margin-bottom:30px;height:60px;flex:none'></div>"],["display:grid","<div style='margin-bottom:30px;height:60px'></div>"],["","<div style='margin-bottom:30px;height:60px;display:inline-block'></div>"],["","<div style='margin-bottom:-30px;height:90px'></div>"],["","<div style='margin-right:30px;height:60px;width:120px'></div>"],["display:flex","<div style='margin-right:30px;height:60px;width:120px;flex:none'></div>"],["","<div style='float:left;margin-bottom:30px;height:60px;width:10px'></div>"],["","<div style='position:absolute;margin-bottom:30px;height:60px;width:10px'></div>"],["position:relative","<div style='position:absolute;margin-bottom:30px;height:60px;width:10px'></div>"],["","<p style='position:relative;top:10px'>a</p><p>b</p><p>c</p>"],["","<ul><li>a<li>b<li>c</ul>"]]){const d=document.createElement("div");d.className="b";d.style.cssText=s;d.innerHTML=h;document.body.append(d);log(s,h.slice(0,40),d.scrollHeight,d.scrollWidth,d.clientHeight)}
+</script>
+

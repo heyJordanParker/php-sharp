@@ -1,0 +1,31 @@
+<p contenteditable> 20 1264 20
+<div contenteditable></div> 20 1264 20
+<div contenteditable=plaintext-only></div> 20 1264 20
+<div contenteditable> </div> 20 1264 20
+<div contenteditable><p></p></div> 0 1264 0
+<div contenteditable><p></p><p>a</p></div> 20 1264 20
+<div contenteditable><!--x--></div> 20 1264 20
+<span contenteditable></span> 0 0 0
+<span contenteditable style='display:inline-block;width:20px'></span> 20 20 20
+<div contenteditable style='padding:3px;border:1px solid;line-height:30px;font-size:30px'></div> 38 1264 38
+<div contenteditable style='min-height:50px'></div> 50 1264 50
+<div contenteditable style='height:10px'></div> 10 1264 10
+<div contenteditable=false></div> 0 1264 0
+<div contenteditable><div contenteditable=false></div></div> 0 1264 0
+<div contenteditable style='line-height:normal;font-size:30px'></div> 34 1264 34
+<div contenteditable><b></b></div> 20 1264 20
+<div contenteditable><br></div> 20 1264 20
+<div contenteditable style='position:absolute'></div> 0 0 20
+<div contenteditable><div style='position:absolute'>x</div></div> 20 1264 20
+<div contenteditable><div style='float:left'>x</div></div> 20 1264 20
+0
+20
+20
+20 true
+0
+late1
+input h 20
+input hi 20
+input h 20
+input <br> 20
+20

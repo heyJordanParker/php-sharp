@@ -244,7 +244,11 @@ impl InnerTextCollector {
                     while let Some((_, id)) = boxes.next_if(|(index, _)| *index <= range.start) {
                         self.visit_inline_box(root, id, filter);
                     }
+                    // The line an empty editor has to write in is nobody's text.
+                    let is_made = &text[range.clone()] == "\n"
+                        && layout.offset_map.source_position(range.start, Affinity::Downstream).is_some_and(|(id, _)| NodeId::from_u64(id) == root.id);
                     if range.start >= marker_len
+                        && !is_made
                         && !layout.is_stand_in(range.start)
                         && include(&cluster.style().brush)
                         && is_held(range.start)

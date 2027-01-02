@@ -140,7 +140,7 @@ fn is_display_ruby_enabled() -> bool {
 
 #[inline]
 fn is_display_webkit_box_enabled() -> bool {
-    crate::pref!("layout.css.display-webkit-box.enabled", gecko = true)
+    true
 }
 
 /// Defines an element’s display type, which consists of
@@ -413,7 +413,7 @@ impl Display {
     /// This is used to implement various style fixups.
     pub fn is_item_container(&self) -> bool {
         match self.inside() {
-            DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes => true,
+            DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes | DisplayInside::WebkitBox => true,
             _ => false,
         }
     }

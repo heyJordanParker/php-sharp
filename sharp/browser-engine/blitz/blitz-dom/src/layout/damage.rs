@@ -102,7 +102,7 @@ impl BaseDocument {
         let reorder = damage_from_children.contains(REORDER_CHILDREN)
             && matches!(
                 self.nodes[node_id].display_constructed_as().inside(),
-                DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes
+                DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes | DisplayInside::WebkitBox
             );
         damage_from_children.remove(REORDER_CHILDREN);
         damage |= damage_from_children;

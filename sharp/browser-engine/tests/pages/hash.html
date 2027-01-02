@@ -1,0 +1,8 @@
+<!doctype html><title>Going to a part of the page</title><body style="margin:0"><div style="height:2000px"></div><div style="position:fixed;top:0"><a id="top" href="#">top</a> <a id="down" href="#far">down</a> <a id="same" href="">same</a></div><p id="far" tabindex="-1">far</p><div style="height:2000px"></div>
+<script>
+window.out = []; window.log = (...all) => out.push(all.join(" ")); window.stay = 1; window.before = history.length - 1;
+const short = (url) => url.replace(location.origin, "");
+addEventListener("hashchange", (event) => log("hashchange", short(event.oldURL), short(event.newURL))); addEventListener("popstate", (event) => log("popstate", JSON.stringify(event.state), short(location.href)));
+addEventListener("beforeunload", () => log("leaves")); window.say = () => log(short(location.href), JSON.stringify(location.hash), scrollY, history.length - before, document.activeElement.id || document.activeElement.localName, document.querySelector(":target")?.id, window.stay);
+location.hash = ""; say(); location.hash = "far"; say(); location.hash = "#far"; say(); location.hash = ""; say(); location.hash = ""; say(); location.hash = "#"; say(); location.hash = "top"; say(); location.hash = "#Top"; say(); location.hash = "a b"; say(); location.replace("#far"); say(); location.href = "#"; say(); location.assign("#nobody"); say(); location.href = location.href; say(); history.pushState({ a: 1 }, "", "#pushed"); say(); history.replaceState(null, "", location.pathname); say();
+</script><script type="application/steps">[["log","1"],["click","#down"],["log","(say(),1)"],["click","#top"],["log","(say(),1)"],["click","#top"],["log","(say(),1)"],["log","(history.back(),1)"],["log","(say(),1)"],["log","(history.go(-2),1)"],["log","(say(),1)"]]</script>

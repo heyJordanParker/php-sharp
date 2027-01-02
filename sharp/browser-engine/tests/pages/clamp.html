@@ -1,0 +1,15 @@
+<!doctype html><title>Text that ends after so many lines</title><style>body { margin: 0; font: 16px/20px "Liberation Sans" } .c { width: 120px; margin: 4px } .two { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden } .open { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2 } .row { display: -webkit-box } .irow { display: -webkit-inline-box } .col { display: -webkit-box; -webkit-box-orient: vertical } .pad { padding: 7px; border: 2px solid } .none { -webkit-line-clamp: none } .three { -webkit-line-clamp: 3 }</style><body></body>
+<script>
+window.out = []; window.log = (...all) => out.push(all.join(" "));
+const words = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen";
+const kinds = { two: words, "two pad": words, "two short": "one", "two none": words, "two three": words, open: words, "two inner": `<span>${words}</span>`, "two blocks": `<div>${words}</div><div>after</div>`, "two paragraphs": "<p>one</p><p>two</p><p>three</p>", "two links": `<a href="#">${words}</a> <b>bold</b>`, "two break": "a<br>b<br>c<br>d", row: "<div>a</div><div>bb</div><div>ccc</div>", irow: "<div>bb</div><div>ccc</div>", col: "<div>bb</div><div>ccc</div>", plainclamp: words };
+for (const [kind, html] of Object.entries(kinds)) {
+  const box = document.createElement("div"); box.className = `c ${kind}`; box.innerHTML = html; document.body.append(box);
+  if (kind === "plainclamp") box.style.webkitLineClamp = "2";
+  const at = (one) => { const { x, y, width, height } = one.getBoundingClientRect(); return [x, y - box.getBoundingClientRect().y, width, height].map((n) => Math.round(n * 10) / 10).join(); };
+  const style = getComputedStyle(box);
+  log(kind, at(box), box.clientHeight, box.scrollHeight, style.display, style.webkitLineClamp, style.webkitBoxOrient, [...box.children].filter((one) => one.localName !== "br").map(at).join(" | "));
+}
+log(CSS.supports("-webkit-line-clamp", "2"), CSS.supports("-webkit-line-clamp", "0"), CSS.supports("-webkit-line-clamp", "1.5"), CSS.supports("line-clamp", "2"), CSS.supports("display", "-webkit-box"), CSS.supports("-webkit-box-orient", "vertical"), document.body.innerText.length, document.documentElement.scrollHeight);
+const first = document.querySelector(".two"); first.style.webkitLineClamp = "3"; log(first.offsetHeight, first.getAttribute("style")); first.style.webkitLineClamp = "unset"; log(first.offsetHeight); first.style.webkitLineClamp = ""; log(first.offsetHeight, document.elementFromPoint(20, 50).className);
+</script>

@@ -449,6 +449,24 @@ pub(crate) fn speaks(node: &Node, asked: &str) -> bool {
     false
 }
 
+/// Whether a person edits this box as a whole. It has a line to write in, also when nothing stands in it yet.
+pub(crate) fn is_editing_host(node: &Node) -> bool {
+    let is_editable = |node: &Node| {
+        node.element_data()?.attrs().iter().find(|one| &*one.name.local == "contenteditable").map(|one| !one.value.eq_ignore_ascii_case("false"))
+    };
+    if is_editable(node) != Some(true) {
+        return false;
+    }
+    let mut up = node.parent;
+    while let Some(holder) = up.map(|id| node.with(id)) {
+        match is_editable(holder) {
+            Some(is) => return !is,
+            None => up = holder.parent,
+        }
+    }
+    true
+}
+
 /// Whether a control is off because a fieldset around it is. What stands in the fieldset's first legend stays on.
 pub fn is_in_disabled_fieldset(node: &Node) -> bool {
     let is_control = node.element_data().is_some_and(|element| {
@@ -769,7 +787,7 @@ pub(crate) fn shapes_boxes(node: &Node, attribute: &markup5ever::LocalName) -> b
         "input" => matches!(&**attribute, "size" | "type"),
         "ol" => matches!(&**attribute, "start" | "reversed"),
         "li" => &**attribute == "value",
-        _ => false,
+        _ => &**attribute == "contenteditable",
     }
 }
 

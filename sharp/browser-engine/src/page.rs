@@ -426,6 +426,8 @@ pub struct Page {
     /// What the page asked for that the browser doesn't show, such as a shadow tree.
     pub gaps: Vec<String>,
     pub document_number: u64,
+    /// Where the visitor had scrolled to, when they come back to this page.
+    pub came_back_to: Option<(f64, f64)>,
     /// The import map's names, and those of its scopes, the longest first.
     pub imports: Vec<(String, String)>,
     pub import_scopes: Vec<(String, Vec<(String, String)>)>,
@@ -483,6 +485,7 @@ impl Page {
             downloads: Vec::new(),
             gaps: Vec::new(),
             document_number,
+            came_back_to: None,
             imports: Vec::new(),
             import_scopes: Vec::new(),
             modules: HashMap::new(),

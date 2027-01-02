@@ -193,9 +193,9 @@ impl Transform {
                             let sx = specified::LengthPercentage::parse(context, input)?;
                             if input.try_parse(|input| input.expect_comma()).is_ok() {
                                 let sy = specified::LengthPercentage::parse(context, input)?;
-                                Ok(generic::TransformOperation::Translate(sx, sy))
+                                Ok(generic::TransformOperation::Translate(sx, Some(sy)))
                             } else {
-                                Ok(generic::TransformOperation::Translate(sx, Zero::zero()))
+                                Ok(generic::TransformOperation::Translate(sx, None))
                             }
                         },
                         "translatex" => {
@@ -228,9 +228,9 @@ impl Transform {
                                 let Some(sy) = NumberOrPercentage::parse(context, input)?.to_number() else {
                                     return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
                                 };
-                                Ok(generic::TransformOperation::Scale(sx, sy))
+                                Ok(generic::TransformOperation::Scale(sx, Some(sy)))
                             } else {
-                                Ok(generic::TransformOperation::Scale(sx.clone(), sx))
+                                Ok(generic::TransformOperation::Scale(sx, None))
                             }
                         },
                         "scalex" => {
@@ -296,9 +296,9 @@ impl Transform {
                             let ax = specified::Angle::parse_with_unitless(context, input)?;
                             if input.try_parse(|input| input.expect_comma()).is_ok() {
                                 let ay = specified::Angle::parse_with_unitless(context, input)?;
-                                Ok(generic::TransformOperation::Skew(ax, ay))
+                                Ok(generic::TransformOperation::Skew(ax, Some(ay)))
                             } else {
-                                Ok(generic::TransformOperation::Skew(ax, Zero::zero()))
+                                Ok(generic::TransformOperation::Skew(ax, None))
                             }
                         },
                         "skewx" => {

@@ -383,7 +383,7 @@ impl TransformOperation {
                 )
             },
             generic::TransformOperation::Translate(ref x, ref y) => {
-                generic::TransformOperation::Translate3D(x.clone(), y.clone(), Length::zero())
+                generic::TransformOperation::Translate3D(x.clone(), y.clone().unwrap_or_else(LengthPercentage::zero), Length::zero())
             },
             generic::TransformOperation::TranslateY(ref y) => {
                 generic::TransformOperation::Translate3D(
@@ -430,7 +430,7 @@ impl TransformOperation {
         match *self {
             generic::TransformOperation::Scale3D(..) => self.clone(),
             generic::TransformOperation::Scale(x, y) => {
-                generic::TransformOperation::Scale3D(x, y, 1.)
+                generic::TransformOperation::Scale3D(x, y.unwrap_or(x), 1.)
             },
             generic::TransformOperation::ScaleX(x) => {
                 generic::TransformOperation::Scale3D(x, 1., 1.)
@@ -460,7 +460,7 @@ impl ToAnimatedZero for TransformOperation {
             },
             generic::TransformOperation::Skew(sx, sy) => Ok(generic::TransformOperation::Skew(
                 sx.to_animated_zero()?,
-                sy.to_animated_zero()?,
+                sy.map(|sy| sy.to_animated_zero()).transpose()?,
             )),
             generic::TransformOperation::SkewX(s) => {
                 Ok(generic::TransformOperation::SkewX(s.to_animated_zero()?))
@@ -478,7 +478,7 @@ impl ToAnimatedZero for TransformOperation {
             generic::TransformOperation::Translate(ref tx, ref ty) => {
                 Ok(generic::TransformOperation::Translate(
                     tx.to_animated_zero()?,
-                    ty.to_animated_zero()?,
+                    ty.as_ref().map(|ty| ty.to_animated_zero()).transpose()?,
                 ))
             },
             generic::TransformOperation::TranslateX(ref t) => Ok(
@@ -494,7 +494,7 @@ impl ToAnimatedZero for TransformOperation {
                 Ok(generic::TransformOperation::Scale3D(1.0, 1.0, 1.0))
             },
             generic::TransformOperation::Scale(_, _) => {
-                Ok(generic::TransformOperation::Scale(1.0, 1.0))
+                Ok(generic::TransformOperation::Scale(1.0, Some(1.0)))
             },
             generic::TransformOperation::ScaleX(..) => Ok(generic::TransformOperation::ScaleX(1.0)),
             generic::TransformOperation::ScaleY(..) => Ok(generic::TransformOperation::ScaleY(1.0)),

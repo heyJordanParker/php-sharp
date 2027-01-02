@@ -52,7 +52,7 @@ natives! {
     "hasSheet" => has_sheet, "sheetOff" => sheet_off, "ruleCount" => rule_count, "rule" => rule, "insertRule" => insert_rule,
     "deleteRule" => delete_rule, "url" => url, "urlSet" => url_set, "encode" => encode, "decode" => decode, "digest" => digest,
     "request" => request, "cookies" => cookies, "setCookie" => set_cookie, "storage" => storage, "records" => records, "microtask" => microtask, "history" => history,
-    "historyLength" => history_length, "travel" => travel, "leave" => leave, "popup" => popup, "download" => download,
+    "historyLength" => history_length, "travel" => travel, "cameBackTo" => came_back_to, "leave" => leave, "popup" => popup, "download" => download,
     "referrer" => referrer, "clipboard" => clipboard, "dialog" => dialog, "view" => view, "quirks" => quirky, "line" => line,
     "write" => write, "run" => run, "module" => module, "importMap" => import_map, "log" => log, "report" => report,
     "note" => note, "lack" => lack, "gap" => gap, "microtasks" => microtasks, "version" => version, "draw" => draw, "moving" => moving, "effect" => effect, "asksStates" => asks_states, "formed" => formed, "customStates" => custom_states, "tell" => tell, "ease" => ease, "animations" => animations, "endAnimation" => end_animation,
@@ -973,9 +973,18 @@ fn aligned(how: &str, from: f64, size: f64, room: f64) -> f64 {
     }
 }
 
-/// Brings an element into view, in each element that scrolls and then in the window.
+/// Brings an element into view, in each element that scrolls and then in the window. Its `scroll-margin` comes with it,
+/// and the `scroll-padding` of what scrolls stays free.
 pub fn bring_into_view(id: NodeId, block: &str, inline: &str) {
     page().fresh();
+    let Some(margin) = document().get_node(id).map(|node| node.scroll_margin()) else { return };
+    let moves = |port: &Node, at: (f64, f64), width: f64, height: f64| {
+        let rect = document().get_client_bounding_rect(id)?;
+        let padding = port.scroll_padding(width, height);
+        let x = aligned(inline, rect.x - margin.left - at.0 - padding.left, rect.width + margin.left + margin.right, width - padding.left - padding.right);
+        let y = aligned(block, rect.y - margin.top - at.1 - padding.top, rect.height + margin.top + margin.bottom, height - padding.top - padding.bottom);
+        Some((x, y))
+    };
     let mut at = document().get_node(id).and_then(Node::holder);
     while let Some(one) = at.and_then(|up| document().get_node(up)) {
         let up = one.id;
@@ -983,19 +992,16 @@ pub fn bring_into_view(id: NodeId, block: &str, inline: &str) {
         if !one.is_element() || one.is_root_element() || !one.is_scroll_container() || room(one) == (0.0, 0.0) {
             continue;
         }
-        let document = document();
-        let (Some(rect), Some(frame)) = (document.get_client_bounding_rect(id), document.get_client_bounding_rect(up)) else { continue };
+        let Some(frame) = document().get_client_bounding_rect(up) else { continue };
         let border = one.final_layout().border;
-        let (width, height) = (f64::from(one.client_width()), f64::from(one.client_height()));
-        let x = aligned(inline, rect.x - frame.x - f64::from(border.left), rect.width, width);
-        let y = aligned(block, rect.y - frame.y - f64::from(border.top), rect.height, height);
+        let corner = (frame.x + f64::from(border.left), frame.y + f64::from(border.top));
+        let Some((x, y)) = moves(one, corner, f64::from(one.client_width()), f64::from(one.client_height())) else { continue };
         scrolling(up, |document| document.scroll_by(up, x, y, ScrollBehavior::Instant));
         page().fresh();
     }
-    let (Some(rect), Some(root)) = (document().get_client_bounding_rect(id), scroller(-1)) else { return };
+    let Some(root) = scroller(-1) else { return };
     let (width, height) = window(document());
-    let x = aligned(inline, rect.x, rect.width, f64::from(width));
-    let y = aligned(block, rect.y, rect.height, f64::from(height));
+    let Some((x, y)) = document().get_node(root).and_then(|node| moves(node, (0.0, 0.0), f64::from(width), f64::from(height))) else { return };
     if x != 0.0 || y != 0.0 {
         scrolling(root, |document| document.scroll_by(root, x, y, ScrollBehavior::Instant));
     }
@@ -1750,7 +1756,9 @@ fn history(scope: Scope, args: Args, _: Give) {
     if page.holder.is_some() {
         return;
     }
-    let entry = Entry { url, state: maybe(scope, &args, 2), document: page.document_number };
+    let scroll = page.document.viewport_scroll();
+    let entry = Entry { url, state: maybe(scope, &args, 2), document: page.document_number, scroll: (scroll.x, scroll.y) };
+    page.app().visitor.keep_scroll(entry.scroll);
     page.app().visitor.push(entry, string(scope, &args, 0) == "replace");
 }
 
@@ -1764,11 +1772,13 @@ fn travel(scope: Scope, args: Args, mut give: Give) {
         return give.set_null();
     }
     let number = page.document_number;
+    let scroll = page.document.viewport_scroll();
     let visitor = &mut page.app().visitor;
     let Some(to) = visitor.step(whole(scope, &args, 0)) else { return give.set_null() };
     let entry = visitor.entries[to].clone();
     let same = entry.document == number;
     if same {
+        visitor.keep_scroll((scroll.x, scroll.y));
         visitor.at = to;
         if let Ok(url) = Url::parse(&entry.url) {
             page.url = url;
@@ -1776,7 +1786,16 @@ fn travel(scope: Scope, args: Args, mut give: Give) {
     }
     let url = scripts::text(scope, &entry.url);
     let state = entry.state.map_or_else(|| v8::null(scope).into(), |state| scripts::text(scope, &state).into());
-    give.set(array(scope, [url.into(), state, v8::Boolean::new(scope, same).into()]).into());
+    let (x, y) = entry.scroll;
+    give.set(array(scope, [url.into(), state, v8::Boolean::new(scope, same).into(), v8::Number::new(scope, x).into(), v8::Number::new(scope, y).into()]).into());
+}
+
+/// How far the page was scrolled when the visitor left it, when they came back to it.
+fn came_back_to(scope: Scope, _: Args, mut give: Give) {
+    match page().came_back_to.take() {
+        Some((x, y)) => give.set(array(scope, [v8::Number::new(scope, x).into(), v8::Number::new(scope, y).into()]).into()),
+        None => give.set_null(),
+    }
 }
 
 fn leave(scope: Scope, args: Args, _: Give) {

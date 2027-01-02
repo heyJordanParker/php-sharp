@@ -1,0 +1,11 @@
+<!doctype html><title>A router that starts while the page is read</title><p id="at"></p><div style="height:400px"></div><a href="/routed.html?second" id="second">second</a> <a href="/routed.html?third" id="third">third</a><div style="height:3000px"></div>
+<script>
+window.out = JSON.parse(sessionStorage.out ?? "[]"); window.log = (...all) => { out.push(all.join(" ")); sessionStorage.out = JSON.stringify(out); };
+const short = () => location.href.replace(location.origin, "");
+window.first = sessionStorage.first ??= history.length; log("starts", short(), JSON.stringify(history.state), history.length - first);
+history.replaceState({ idx: history.state?.idx ?? 0, from: location.search }, "", short());
+addEventListener("popstate", (event) => log("popstate", short(), JSON.stringify(event.state)));
+window.say = () => log("at", short(), JSON.stringify(history.state), history.length - first, scrollY);
+window.to = (name) => { history.pushState({ idx: history.state.idx + 1 }, "", `/routed.html?${name}`); say(); };
+if (location.search === "?moves") location.href = "/routed.html?moved";
+</script><script type="application/steps">[["log","1"],["log","(to('inner'),1)"],["click","#second"],["log","(say(),1)"],["log","(setTimeout(()=>{history.back()},5),1)"],["log","(say(),1)"],["log","(setTimeout(()=>{history.back()},5),1)"],["log","(say(),1)"],["log","(setTimeout(()=>{history.go(2)},5),1)"],["log","(say(),1)"],["log","(setTimeout(()=>{location.href='/routed.html?moves'},5),1)"],["log","(say(),1)"],["log","(setTimeout(()=>{history.back()},5),1)"],["log","(say(),1)"],["log","(setTimeout(()=>{location.reload()},5),1)"],["log","(say(),1)"],["log","(setTimeout(()=>{location.replace('/routed.html?replaced')},5),1)"],["log","(say(),1)"],["log","(setTimeout(()=>{history.back()},5),1)"],["log","(say(),1)"],["log","(scrollTo(0,300),1)"],["click","#third"],["log","(say(),1)"],["log","(setTimeout(()=>{history.back()},5),1)"],["log","(say(),1)"],["log","(scrollTo(0,200),to('deep'),scrollTo(0,0),1)"],["log","(setTimeout(()=>{history.back()},5),1)"],["log","(say(),1)"]]</script>

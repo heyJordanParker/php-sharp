@@ -300,7 +300,7 @@ impl BaseDocument {
         if let Some(children) = children {
             let is_flex_or_grid = matches!(
                 display.inside(),
-                DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes
+                DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes | DisplayInside::WebkitBox
             );
 
             // Out-of-flow boxes are laid out (and painted) relative to their

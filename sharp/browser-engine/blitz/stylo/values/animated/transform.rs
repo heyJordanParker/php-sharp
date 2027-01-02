@@ -1054,7 +1054,7 @@ impl Animate for ComputedTransformOperation {
                 Ok(TransformOperation::Matrix(this.animate(other, procedure)?))
             },
             (TransformOperation::Skew(fx, fy), TransformOperation::Skew(tx, ty)) => Ok(
-                TransformOperation::Skew(fx.animate(tx, procedure)?, fy.animate(ty, procedure)?),
+                TransformOperation::Skew(fx.animate(tx, procedure)?, Some(fy.unwrap_or_else(Angle::zero).animate(&ty.unwrap_or_else(Angle::zero), procedure)?)),
             ),
             (TransformOperation::SkewX(f), TransformOperation::SkewX(t)) => {
                 Ok(TransformOperation::SkewX(f.animate(t, procedure)?))
@@ -1071,9 +1071,10 @@ impl Animate for ComputedTransformOperation {
                 fz.animate(tz, procedure)?,
             )),
             (TransformOperation::Translate(fx, fy), TransformOperation::Translate(tx, ty)) => {
+                let zero = LengthPercentage::zero();
                 Ok(TransformOperation::Translate(
                     fx.animate(tx, procedure)?,
-                    fy.animate(ty, procedure)?,
+                    Some(fy.as_ref().unwrap_or(&zero).animate(ty.as_ref().unwrap_or(&zero), procedure)?),
                 ))
             },
             (TransformOperation::TranslateX(f), TransformOperation::TranslateX(t)) => {
@@ -1104,7 +1105,7 @@ impl Animate for ComputedTransformOperation {
             (TransformOperation::Scale(fx, fy), TransformOperation::Scale(tx, ty)) => {
                 Ok(TransformOperation::Scale(
                     animate_multiplicative_factor(*fx, *tx, procedure)?,
-                    animate_multiplicative_factor(*fy, *ty, procedure)?,
+                    Some(animate_multiplicative_factor(fy.unwrap_or(*fx), ty.unwrap_or(*tx), procedure)?),
                 ))
             },
             (
@@ -1241,7 +1242,7 @@ impl ComputeSquaredDistance for ComputedTransformOperation {
                 this.compute_squared_distance(&other)
             },
             (TransformOperation::Skew(fx, fy), TransformOperation::Skew(tx, ty)) => {
-                Ok(fx.compute_squared_distance(tx)? + fy.compute_squared_distance(ty)?)
+                Ok(fx.compute_squared_distance(tx)? + fy.unwrap_or_else(Angle::zero).compute_squared_distance(&ty.unwrap_or_else(Angle::zero))?)
             },
             (&TransformOperation::SkewX(ref f), &TransformOperation::SkewX(ref t))
             | (&TransformOperation::SkewY(ref f), &TransformOperation::SkewY(ref t)) => {

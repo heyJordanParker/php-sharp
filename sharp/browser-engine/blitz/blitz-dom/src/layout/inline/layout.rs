@@ -1120,15 +1120,6 @@ impl LayoutPassState<'_> {
             }
         }
 
-        // `line-clamp`: the lines after the last one it keeps take no room
-        let clamp = self.nodes[node_id].primary_styles().map(|s| s.slow_clone_line_clamp()).filter(|c| !c.is_none());
-        if let Some(clamp) = clamp {
-            let keep = match clamp.max_lines.lines { style::values::generics::Optional::Some(n) => n.0 as usize, _ => usize::MAX };
-            if keep < inline_layout.layout.len() {
-                height = (0..keep).filter_map(|i| inline_layout.layout.get(i)).map(|l| l.metrics().line_height).sum();
-            }
-        }
-
         let height = height / scale;
         #[cfg(feature = "floats")]
         let height = if is_bfc_root {
