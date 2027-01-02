@@ -262,6 +262,17 @@ impl Interner {
     fn new() -> Interner {
         Interner { shards: std::array::from_fn(|_| Shard::new()), hasher: FixedState::default() }
     }
+
+    fn hash(&self, bytes: &[u8]) -> u64 {
+        let mut hasher = self.hasher.build_hasher();
+        hasher.write(bytes);
+
+        hasher.finish()
+    }
+
+    fn shard(&self, hash: u64) -> &Shard {
+        &self.shards[(hash >> (u64::BITS as usize - SHARD_BITS)) as usize]
+    }
 }
 
 static INTERNER: OnceLock<Interner> = OnceLock::new();
@@ -274,13 +285,43 @@ fn interner() -> &'static Interner {
 /// with the same bytes return the same pointer.
 pub(crate) fn intern(bytes: &[u8]) -> NonNull<Entry> {
     let interner = interner();
+    let hash = interner.hash(bytes);
 
-    let mut hasher = interner.hasher.build_hasher();
-    hasher.write(bytes);
-    let hash = hasher.finish();
+    interner.shard(hash).intern(bytes, hash)
+}
 
-    let shard_idx = (hash >> (u64::BITS as usize - SHARD_BITS)) as usize;
-    interner.shards[shard_idx].intern(bytes, hash)
+/// How many words [`intern_each`] looks up beside each other: about as many reads as a core waits for at once.
+const LOOKED_UP_AT_ONCE: usize = 16;
+
+/// The canonical entry pointer of each of `words`, in order, as [`intern`] gives it. A large table's slots and entries
+/// are seldom in a cache, so it reads the first slot of several words, then the entry each points to, and the reads of
+/// one step wait for the memory together.
+pub(crate) fn intern_each(words: &[&[u8]], mut each: impl FnMut(NonNull<Entry>)) {
+    let interner = interner();
+    for words in words.chunks(LOOKED_UP_AT_ONCE) {
+        let mut hashes = [0u64; LOOKED_UP_AT_ONCE];
+        let mut first = [std::ptr::null_mut::<Entry>(); LOOKED_UP_AT_ONCE];
+        for (hash, word) in hashes.iter_mut().zip(words) {
+            *hash = interner.hash(word);
+        }
+        for (first, hash) in first.iter_mut().zip(&hashes[..words.len()]) {
+            let table = interner.shard(*hash).table();
+            *first = table.slots[(*hash as usize) & table.mask].load(Ordering::Acquire);
+        }
+        let mut in_first = [false; LOOKED_UP_AT_ONCE];
+        for ((in_first, first), hash) in in_first.iter_mut().zip(&first).zip(&hashes) {
+            // SAFETY: a non-null slot points at an `Entry` written in full before it was published, as in `Table::find`.
+            *in_first = !first.is_null() && unsafe { (**first).hash } == *hash;
+        }
+        for (place, word) in words.iter().enumerate() {
+            // SAFETY: as above, `first` of a word found in it is not null, and its entry lives for the process.
+            let found = in_first[place] && unsafe { Entry::bytes(first[place]) } == *word;
+            each(match NonNull::new(first[place]) {
+                Some(entry) if found => entry,
+                _ => interner.shard(hashes[place]).intern(word, hashes[place]),
+            });
+        }
+    }
 }
 
 /// Returns the entry of the ASCII lowercase form of the entry `entry`'s bytes. The first call for an entry finds or

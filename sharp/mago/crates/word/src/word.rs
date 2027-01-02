@@ -8,6 +8,7 @@ use std::ptr::NonNull;
 
 use crate::interner::Entry;
 use crate::interner::intern;
+use crate::interner::intern_each;
 use crate::interner::lowercase;
 
 /// A globally-interned, byte-string handle.
@@ -44,6 +45,15 @@ impl Word {
     #[must_use]
     pub fn new(bytes: &[u8]) -> Word {
         Word::from_bytes(bytes)
+    }
+
+    /// Interns each of `words`, in order, sooner than [`Word::new`] does one after another.
+    #[must_use]
+    pub fn each(words: &[&[u8]]) -> Vec<Word> {
+        let mut interned = Vec::with_capacity(words.len());
+        intern_each(words, |ptr| interned.push(Word { repr: Repr { ptr } }));
+
+        interned
     }
 
     #[inline]

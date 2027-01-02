@@ -234,3 +234,16 @@ fn threads_that_lowercase_one_word_at_once_get_the_same_word() {
         assert!(results.iter().all(|result| result[i] == *word));
     }
 }
+
+#[test]
+fn each_gives_every_word_in_order_as_new_does() {
+    let texts: Vec<String> = (0..5000).map(|number| format!("each\\Word{}", number % 1700)).collect();
+    let bytes: Vec<&[u8]> = texts.iter().map(String::as_bytes).collect();
+    let known = Word::new(bytes[40]);
+
+    let words = Word::each(&bytes);
+
+    assert_eq!(words[40], known);
+    assert_eq!(words, bytes.iter().map(|word| Word::new(word)).collect::<Vec<_>>());
+    assert!(words.iter().zip(&bytes).all(|(word, bytes)| word.as_bytes() == *bytes));
+}

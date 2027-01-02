@@ -443,9 +443,9 @@ where
     T: serde::de::DeserializeOwned,
 {
     let config = bincode::config::standard();
-    let (words, read) = bincode::serde::decode_from_slice::<Vec<Word>, _>(bytes, config)?;
+    let (words, read) = bincode::serde::borrow_decode_from_slice::<Vec<&[u8]>, _>(bytes, config)?;
     let decode = || bincode::serde::decode_from_slice::<T, _>(&bytes[read..], config);
-    let (value, _) = shared::reading(bytes, || Word::with_table(words, decode))?;
+    let (value, _) = shared::reading(bytes, || Word::with_table(Word::each(&words), decode))?;
 
     Ok(value)
 }
