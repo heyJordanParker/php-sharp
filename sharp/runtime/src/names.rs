@@ -2374,6 +2374,11 @@ pub fn class_of(value: &Mixed, of: &[u8]) -> Vec<u8> {
 
 fn declared_class(object: &Reference) -> Option<Vec<u8>> {
     let names = known();
+    // An exception `Sharp` throws shares one table, and holds its class's name itself.
+    if names.thrown_by_sharp(object) {
+        // SAFETY: the object is one of the exception's layout, and lives while `object` holds it.
+        return Some(unsafe { crate::throw::sharp_exception_class(object.object().cast()) }.to_vec());
+    }
     let key = match object.declared() {
         Some(declared) => names.interpreted.get(declared as usize),
         None => names.tables.get(&table(object.object())),

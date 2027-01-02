@@ -2758,6 +2758,11 @@ fn get_class(arguments: &[Mixed]) -> Given {
         return Err((b"TypeError", "get_class(): Argument #1 ($object) must be of type object".to_owned()));
     }
 
+    // A function of PHP#'s and a closure of plain PHP each have a class of their own here, and are a `Closure`.
+    if class.starts_with(b"lambda@") || class.starts_with(b"Closure@") {
+        return Ok(Mixed::text(b"Closure"));
+    }
+
     let mut name = names::written(&class);
     // A PHP# class is declared with dots, and only an anonymous class has one of its own.
     if !name.contains(&b'@') {

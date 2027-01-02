@@ -10549,6 +10549,8 @@ namespace App;
 
 public class Runs
 {
+    public ArgumentException refusal() => new ArgumentException("no");
+    public string handed(Function<string(Function<int(int)>)> by) => by((int n) => n * 2);
     public string told(Function<string(int, string)> make) => make(2, "boxes");
 
     public float halved(Function<float(int)> by) => by(9);
@@ -10695,6 +10697,10 @@ try {
 } catch (TypeError $error) {
     echo "refused\n";
 }
+# `get_class` names a PHP# object as PHP's engine does.
+$refusal = $runs->refusal();
+echo get_class($runs), " ", get_class($refusal), " ", get_debug_type($refusal), "\n";
+echo $runs->handed(fn (object $twice) => get_class($twice)), " ", get_class(fn () => 1), "\n";
 PHP
 # A class of a file that also runs is made by the program and by the file itself.
 cat > app/Ticket.php <<'PHP'
@@ -10750,6 +10756,8 @@ none
 a,b
 another
 refused
+App\Runs Sharp\ArgumentException Sharp\ArgumentException
+Closure Closure
 hello shoes
 hello back
 shoes
