@@ -890,6 +890,26 @@ impl Tables {
         Some(self.written("function", 1, vec![Type::Mixed], kind, body))
     }
 
+    /// As [`Tables::collection_taken`], for a type no value of plain PHP is read into: every value throws the
+    /// `TypeError` `told` says, but for the `null` of a `T?`.
+    pub(super) fn refused_taken(&self, taken: &Concrete, told: &[u8]) -> mir::FunctionId {
+        let value = || Box::new(mir::Expression::Local(mir::Local(0)));
+        let kind = taken.kind();
+        let mut body = Vec::new();
+        if matches!(taken, Concrete::Nullable(_)) {
+            body.push(mir::Statement::If {
+                condition: mir::Expression::IsNull(value()),
+                then: vec![mir::Statement::Return(Some(mir::Expression::Null(kind)))],
+                otherwise: Vec::new(),
+            });
+        }
+        // No value passes the mask of no type, so this throws.
+        body.push(mir::Statement::Evaluate(mir::Expression::Checked(0, value(), told.to_vec(), Vec::new())));
+        body.push(mir::Statement::Return(Some(mir::Expression::Null(kind))));
+
+        self.written("refused", 1, vec![Type::Mixed], kind, body)
+    }
+
     /// As [`Tables::collection_taken`], for a tuple, which plain PHP gives as a list of its elements, or null where
     /// `nullable` takes it.
     fn tuple_taken(

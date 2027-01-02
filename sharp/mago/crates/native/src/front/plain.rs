@@ -707,12 +707,14 @@ impl Tables {
             )
             .into_bytes();
             let convert = self.collection_taken(&written, &told);
-            let object = self.accepted_by(&written).map(|classes| mir::ClassCheck { classes, name: shown, told });
+            let object = self
+                .accepted_by(&written)
+                .map(|classes| mir::ClassCheck { classes, name: shown, told: told.clone() });
             let plain = kind.is_maybe()
                 || matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed | Type::Array);
-            if checked && !plain && convert.is_none() && object.is_none() {
-                return None;
-            }
+            // A type no value of plain PHP is read into throws, and the constructor or method stays one a call finds.
+            let unread = checked && !plain && convert.is_none() && object.is_none();
+            let convert = convert.or_else(|| unread.then(|| self.refused_taken(&written, &told)));
             taken.push(mir::Taken { name, written: Vec::new(), mask: None, default, object, convert });
         }
 
