@@ -2168,7 +2168,7 @@ impl Builder {
     pub(crate) fn refuses(&mut self, facts: &[Term], left: &mut u64) -> Result<bool, String> {
         self.open(facts)?;
 
-        Ok(matches!(self.check(Asked::Proof, left), Answer::Proven))
+        Ok(self.refused(left))
     }
 
     /// Whether the facts of `case`, the commands of the scope just proven, contradict each other: asked again in a new
@@ -2184,7 +2184,16 @@ impl Builder {
         self.open(facts)?;
         self.command(&Term::list(vec![Term::atom("assert"), negated]))?;
 
-        Ok(matches!(self.check(Asked::Proof, left), Answer::Proven))
+        Ok(self.refused(left))
+    }
+
+    /// Whether the solver refuses what the open scope holds. No value of a text is read from its answer, so a question
+    /// that works on no texts needs their theory for neither answer.
+    fn refused(&mut self, left: &mut u64) -> bool {
+        let claims = self.asserted(Asked::Proof, left);
+        let texts = claims.iter().any(|claim| self.reach(*claim).texts);
+
+        matches!(self.solve_with(Asked::Proof, &claims, texts, left), Answer::Proven)
     }
 
     /// Values that break the last broken case with each int near 0, and as many 0, and texts empty, as can be, or `None` where
