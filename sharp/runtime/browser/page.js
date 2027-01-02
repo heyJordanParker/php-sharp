@@ -540,6 +540,16 @@ export async function open(more) {
   const { program } = files(document).dataset, page = () => document.getElementById('sharp-page')
   let app
   const started = () => app ??= start(program, document, more)
+  // What a visitor presses before the program came is pressed once it is there, and no form is sent before.
+  const pressed = []
+  const early = (event) => {
+    const { target, type, submitter } = event, button = target.closest?.('button, input[type=submit]')
+    if (type === 'submit' || button) event.preventDefault()
+    else if (target.closest?.('a, input, label, select, textarea, summary')) return
+    pressed.push([target, () => type === 'submit' ? target.requestSubmit(submitter) : target.dispatchEvent(new event.constructor(type, event))])
+  }
+  const signs = ['click', 'submit']
+  if (page()) for (const sign of signs) addEventListener(sign, early, true)
   const seen = new Map()
   const load = (url) => {
     let found = seen.get(url)
@@ -611,6 +621,12 @@ export async function open(more) {
     if (location.pathname + location.search !== here) visit(new URL(location), false, event.state?.top ?? 0)
   })
   // A page with no code of its own gets the program once it has nothing else to do, so the next page has it.
-  if (page()) await started()
-  else (globalThis.requestIdleCallback ?? setTimeout)(started)
+  if (page()) {
+    try {
+      await started()
+    } finally {
+      for (const sign of signs) removeEventListener(sign, early, true)
+      for (const [on, press] of pressed) if (on.isConnected) press()
+    }
+  } else (globalThis.requestIdleCallback ?? setTimeout)(started)
 }
