@@ -3020,6 +3020,15 @@ struct Sorted {
     packaged_refusals: Vec<String>,
 }
 
+/// What a compile wrote for the tests once its generation was current, and whether what it found so far fails it.
+struct Delivered {
+    /// Each script beside the generation, with the hash of its bytes.
+    scripts: Vec<(PathBuf, [u8; 16])>,
+    /// The errors of the files that could not be read.
+    unreadable: IssueCollection,
+    failed: bool,
+}
+
 /// What a compile's published generation holds, which its outcome and its record name.
 struct Published {
     /// Each file of the generation, with the hash of its bytes.
@@ -3673,8 +3682,51 @@ fn compiled_unless_overtaken(
 
                 Ok::<_, Error>((bytes, hash))
             };
+            // The tests need the generation and the scripts beside it, so they start before the record of the files is
+            // written and the analysis is stored. An extension host may still find an error.
+            let deliver = |published: &Published| -> Result<Delivered, Error> {
+                let mut scripts = Vec::new();
+                if compiled_folder.is_dir() {
+                    // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
+                    for (name, bytes) in codex_bytes.map(|bytes| (LIBRARY_CODEX, bytes)).into_iter().chain([
+                        (AUTOLOAD, autoload_script(&root)?),
+                        (CLASSES, class_map),
+                        (EXPORTS, exports_script(&compiled_files)),
+                    ]) {
+                        let path = compiled_folder.join(name);
+                        let hash = unit::source_hash(&bytes);
+                        write_unless_held(&path, &bytes, hash, recorded_hash(&root, &outputs, &path, &verdicts))?;
+                        scripts.push((path, hash));
+                    }
+                }
+                for folder in package_compiled_folders(&root, database) {
+                    errors.push(format!(
+                        "{folder} is a compiled folder inside a package, and the engine would read it instead of the project's .sharp folder. Delete {folder}."
+                    ));
+                }
+                errors.extend(published.packaged_refusals.iter().cloned());
+                let unreadable = read_errors(database);
+                let refused = published.refused_files > 0 || published.refused_php_files > 0;
+                let failed = refused || !errors.is_empty() || !unreadable.is_empty();
+                if let BesideBuild(Some(beside)) = beside
+                    && keeping == Keeping::Analysis
+                    && !failed
+                    && !issues.iter().any(|issue| issue.level == Level::Error)
+                {
+                    beside.published();
+                }
+
+                Ok(Delivered { scripts, unreadable, failed })
+            };
+            let publish = || match publish()? {
+                Some(published) => deliver(&published).map(|delivered| Some((published, delivered))),
+                None => Ok::<_, Error>(None),
+            };
             let (published, files_record) = rayon::join(publish, record_files);
-            let Some(Published {
+            let Some((published, Delivered { scripts, unreadable, failed })) = published? else {
+                return Ok(None);
+            };
+            let Published {
                 published,
                 generated,
                 stamped,
@@ -3682,12 +3734,9 @@ fn compiled_unless_overtaken(
                 refused,
                 refused_files,
                 refused_php_files,
-                packaged_refusals,
                 inputs,
-            }) = published?
-            else {
-                return Ok(None);
-            };
+                ..
+            } = published;
             let collect = || match has_generation {
                 true => collect_generations(&objects, &compiled_folder),
                 false => Ok(()),
@@ -3707,15 +3756,7 @@ fn compiled_unless_overtaken(
                     }
                     written.insert(compiled_files_path);
                     written.insert(compiled_folder.join(PROOFS));
-                    // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
-                    for (name, bytes) in codex_bytes.map(|bytes| (LIBRARY_CODEX, bytes)).into_iter().chain([
-                        (AUTOLOAD, autoload_script(&root)?),
-                        (CLASSES, class_map),
-                        (EXPORTS, exports_script(&compiled_files)),
-                    ]) {
-                        let path = compiled_folder.join(name);
-                        let hash = unit::source_hash(&bytes);
-                        write_unless_held(&path, &bytes, hash, recorded_hash(&root, &outputs, &path, &verdicts))?;
+                    for (path, hash) in scripts {
                         if let Some(record) = record.as_mut() {
                             record.output(&path, hash);
                         }
@@ -3723,13 +3764,6 @@ fn compiled_unless_overtaken(
                     }
                     written.extend(generated);
                 }
-
-                for folder in package_compiled_folders(&root, database) {
-                    errors.push(format!(
-            "{folder} is a compiled folder inside a package, and the engine would read it instead of the project's .sharp folder. Delete {folder}."
-        ));
-                }
-                errors.extend(packaged_refusals);
 
                 let mut summary = match (accepted, refused_files) {
                     (0, 0) => "No PHP# files found to compile.".to_string(),
@@ -3750,21 +3784,11 @@ fn compiled_unless_overtaken(
                     summary
                         .push_str(&format!(" {}: fix the errors and run sharp build again.", refusals.join(", and ")));
                 }
-                let unreadable = read_errors(database);
-                let failed = !errors.is_empty() || !refusals.is_empty() || !unreadable.is_empty();
                 refused.extend(unreadable);
                 let outcome = Outcome::new(refused, database, std::mem::take(&mut errors), summary, failed);
                 let mut record = record.take().filter(|_| outcomes_kept);
                 let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
                 let mut inputs: Vec<Stamp> = stamped.into_iter().chain(listed).collect();
-                // The tests run while the analysis is stored. An extension host may still find an error.
-                if let BesideBuild(Some(beside)) = beside
-                    && keeping == Keeping::Analysis
-                    && !outcome.failed
-                    && !issues.iter().any(|issue| issue.level == Level::Error)
-                {
-                    beside.published();
-                }
                 // A record no hosts' analysis follows holds all it will, so its bytes are made before the analysis is stored.
                 let sealed = match record.as_mut() {
                     Some(record) if stores_now => {
