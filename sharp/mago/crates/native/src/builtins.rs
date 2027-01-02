@@ -350,6 +350,37 @@ pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
             returns: Type::Bool,
             missing: false,
         }),
+        // The keys and signatures of `Jwt`'s public-key algorithms, each of which is null for a key it refuses.
+        b"signingKey" => Some(Builtin {
+            symbol: "sharp_signing_key",
+            parameters: &[Type::Text, Type::Text],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"sign" => Some(Builtin {
+            symbol: "sharp_sign",
+            parameters: &[Type::Text, Type::Text, Type::Text],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"verifyingKey" => Some(Builtin {
+            symbol: "sharp_verifying_key",
+            parameters: &[Type::Text, Type::Text],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"rsaVerifyingKey" => Some(Builtin {
+            symbol: "sharp_rsa_verifying_key",
+            parameters: &[Type::Text, Type::Text],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"verifySignature" => Some(Builtin {
+            symbol: "sharp_verify_signature",
+            parameters: &[Type::Text, Type::Text, Type::Text, Type::Text],
+            returns: Type::Bool,
+            missing: false,
+        }),
         b"header" => Some(Builtin {
             symbol: "sharp_header",
             parameters: &[Type::Mixed, Type::Text],

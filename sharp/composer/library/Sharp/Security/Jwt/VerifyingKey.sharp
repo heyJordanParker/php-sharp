@@ -1,0 +1,56 @@
+namespace Sharp.Security.Jwt;
+
+import Sharp.Internal;
+import Sharp.Security.Secret;
+
+extern Internal.verifyingKey uses none;
+extern Internal.verifySignature uses none;
+
+public final class VerifyingKey
+{
+    private VerifyingKey(
+        public JwtAlgorithm algorithm { get; },
+        private Secret<Bytes> key,
+    ) {}
+
+    public static VerifyingKey hs256(Bytes secret) => VerifyingKey.ofSecret(JwtAlgorithm.HS256, secret);
+
+    public static VerifyingKey hs384(Bytes secret) => VerifyingKey.ofSecret(JwtAlgorithm.HS384, secret);
+
+    public static VerifyingKey hs512(Bytes secret) => VerifyingKey.ofSecret(JwtAlgorithm.HS512, secret);
+
+    public static VerifyingKey rs256(string publicKey) =>
+        VerifyingKey.ofPem(JwtAlgorithm.RS256, publicKey, "an RSA public key of 2048 to 8192 bits");
+
+    public static VerifyingKey es256(string publicKey) =>
+        VerifyingKey.ofPem(JwtAlgorithm.ES256, publicKey, "a P-256 public key");
+
+    public static VerifyingKey ed25519(string publicKey) =>
+        VerifyingKey.ofPem(JwtAlgorithm.EdDSA, publicKey, "an Ed25519 public key");
+
+    internal static VerifyingKey held(JwtAlgorithm algorithm, Bytes key) =>
+        new VerifyingKey(algorithm, new Secret<Bytes>(key));
+
+    internal bool verifies(string message, Bytes signature) => match (this.algorithm) {
+            JwtAlgorithm.HS256 or JwtAlgorithm.HS384 or JwtAlgorithm.HS512 => global.hash_equals(
+                Mac.of(this.algorithm, this.key.value, message).data,
+                signature.data,
+            ),
+            JwtAlgorithm.RS256 or JwtAlgorithm.ES256 or JwtAlgorithm.EdDSA => Internal.verifySignature(
+                this.algorithm.value,
+                this.key.value.data,
+                message,
+                signature.data,
+            ),
+        };
+
+    private static VerifyingKey ofSecret(JwtAlgorithm algorithm, Bytes secret) =>
+        VerifyingKey.held(algorithm, Mac.key(algorithm, secret));
+
+    private static VerifyingKey ofPem(JwtAlgorithm algorithm, string pem, string expected) =>
+        Internal.verifyingKey(algorithm.value, pem) is string key
+            ? VerifyingKey.held(algorithm, Bytes.held(key))
+            : throw new ArgumentException(
+                `${algorithm.value} verifies with the PEM text of ${expected}, and the text is not.`,
+            );
+}

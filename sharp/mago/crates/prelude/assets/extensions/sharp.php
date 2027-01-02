@@ -453,6 +453,33 @@ function hashValue(mixed $value): string {}
 function verifyHash(string $hash, mixed $value): bool {}
 
 /**
+ * The private key the PEM text `$pem` holds, as `sign` takes it, or null where `$algorithm`, a token's `alg`, doesn't
+ * sign with it. The standard library's `Jwt` signs RS256, ES256 and EdDSA by it.
+ */
+function signingKey(string $algorithm, string $pem): ?string {}
+
+/**
+ * The signature of `$message` under `$key`, which `signingKey` gave, or null where the system gives no random bytes.
+ */
+function sign(string $algorithm, string $key, string $message): ?string {}
+
+/**
+ * The public key the PEM text `$pem` holds, as `verifySignature` takes it, or null where `$algorithm` doesn't verify
+ * with it.
+ */
+function verifyingKey(string $algorithm, string $pem): ?string {}
+
+/**
+ * The RSA public key of the numbers `$modulus` and `$exponent`, as `verifyingKey` gives one.
+ */
+function rsaVerifyingKey(string $modulus, string $exponent): ?string {}
+
+/**
+ * Whether `$signature` is one of `$message` by the private key of `$key`.
+ */
+function verifySignature(string $algorithm, string $key, string $message, string $signature): bool {}
+
+/**
  * Each address the system resolver gives for `$host`, as text and once, in the order getaddrinfo gives them, the hosts
  * file included, and throws when the resolver cannot find the host. The standard library's `Dns.addresses` resolves
  * by it.

@@ -62,7 +62,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams console_questions child_processes command_lines kinds parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept c_calls c_pointers)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents jwt collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams console_questions child_processes command_lines kinds parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept c_calls c_pointers orders_of_sorted_keys lists_of_floats floats_compared)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -4692,6 +4692,863 @@ OUTPUT
 echo "The native program's JSON ran as expected."
 }
 
+# Tokens of RFC 7515 and RFC 8037 verify, `Jwt.sign` gives the RFC's own signatures, and each token that is forged,
+# changed, out of its time or for someone else is its own error.
+jwt() {
+mkdir -p "$project/jwt/app"
+cd "$project/jwt"
+printf '[workspace]\nname = "app/jwt"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+pem() {
+  awk '{ printf "%s\\n", $0 }' "$root/sharp/runtime/tests/data/signature/$1.pem"
+}
+cat > app/Commands.sharp <<SHARP
+namespace App;
+
+import Sharp.CommandLine.Console;
+import Sharp.Security.Jwt.Jwt;
+import Sharp.Security.Jwt.JwtError;
+import Sharp.Security.Jwt.JwtToken;
+import Sharp.Security.Jwt.JwtValidation;
+import Sharp.Security.Jwt.SigningKey;
+import Sharp.Security.Jwt.VerifyingKey;
+import Sharp.Time.Duration;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    // No call names a clock, so each token is read at the system's time.
+    public void main()
+    {
+        this.read(4_102_444_800);
+        this.read(1_300_819_380);
+    }
+
+    private void read(int expires)
+    {
+        const bearer = Jwt.sign(
+            [
+                "iss": "https://auth.example.com",
+                "aud": ["api", "web"],
+                "sub": "ada",
+                "exp": expires,
+            ],
+            SigningKey.ed25519("$(pem ed25519)"),
+        );
+        const verified = Jwt.verify(bearer, VerifyingKey.ed25519("$(pem ed25519_public)"), new JwtValidation(
+            issuer: "https://auth.example.com",
+            audience: "api",
+            leeway: Duration.ofSeconds(30),
+        ));
+        match (verified) {
+            Result.Ok(JwtToken token) => this.console.writeLine(Visitor.parse(token.claims).unwrap().sub),
+            Result.Err(JwtError error) => this.console.writeLine(error.message),
+        }
+    }
+}
+SHARP
+cat > app/Visitor.sharp <<'SHARP'
+namespace App;
+
+internal struct Visitor
+{
+    public Visitor(internal string sub { get; }, internal List<string> aud { get; }) {}
+}
+SHARP
+"$sharp" --colors never debug native jwt --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./jwt > jwt.out
+diff - jwt.out <<'OUTPUT'
+ada
+the token's `exp` has passed
+OUTPUT
+mkdir -p "$project/jwt-tests/app" "$project/jwt-tests/tests"
+cd "$project/jwt-tests"
+printf '[workspace]\nname = "app/jwt-tests"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+public class Commands
+{
+    public void main() {}
+}
+SHARP
+cat > tests/Keys.sharp <<SHARP
+namespace Tests;
+
+public static class Keys
+{
+    internal static string rsa => "$(pem rsa)";
+
+    internal static string rsaPublic => "$(pem rsa_public)";
+
+    internal static string shortRsa => "$(pem rsa_1024)";
+
+    internal static string shortRsaPublic => "$(pem rsa_1024_public)";
+
+    internal static string p256 => "$(pem p256)";
+
+    internal static string p256Public => "$(pem p256_public)";
+
+    internal static string ed25519 => "$(pem ed25519)";
+
+    internal static string ed25519Public => "$(pem ed25519_public)";
+}
+SHARP
+cat > tests/Tokens.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Encoding.Base64;
+import Sharp.Encoding.Hex;
+import Sharp.Security.Hmac;
+import Sharp.Security.Jwt.Jwt;
+import Sharp.Security.Jwt.JwtError;
+import Sharp.Security.Jwt.JwtToken;
+import Sharp.Security.Jwt.JwtValidation;
+import Sharp.Security.Jwt.SigningKey;
+import Sharp.Security.Jwt.VerifyingKey;
+import Sharp.Testing.FakeClock;
+import Sharp.Time.Instant;
+
+// The examples of RFC 7515, appendix A, each of which signs the same claims. HS384, HS512 and EdDSA have none there,
+// so another library signed the three under the keys of the RFCs.
+public static class Tokens
+{
+    internal const string CLAIMS = "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ";
+
+    internal const int EXPIRES = 1_300_819_380;
+
+    internal const string HS256 = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+    internal const string HS384 = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzM4NCJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.zNYRMiE6HlDTUGWByO8O3N-5VGM4q9YOCsvIFakmhWHmujznVDOgrMKSR6LUI-VD";
+
+    internal const string HS512 = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzUxMiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.j7xb6e5uw-j5pt-T40gLdkAcjIOJTZIMVDTN6njnC90SBOhDT3-ZXU2PkROihw84os9xBB2YZB_Zr93qmkbr3Q";
+
+    internal const string RS256 = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.cC4hiUPoj9Eetdgtv3hF80EGrhuB__dzERat0XF9g2VtQgr9PJbu3XOiZj5RZmh7AAuHIm4Bh-0Qc_lF5YKt_O8W2Fp5jujGbds9uJdbF9CUAr7t1dnZcAcQjbKBYNX4BAynRFdiuB--f_nZLgrnbyTyWzO75vRK5h6xBArLIARNPvkSjtQBMHlb1L07Qe7K0GarZRmB_eSN9383LcOLn6_dO--xi12jzDwusC-eOkHWEsqtFZESc6BfI7noOPqvhJ1phCnvWh6IeYI2w9QOYEUipUTI8np6LbgGY9Fs98rqVt5AXLIhWkWywlVmtVrBp0igcN_IoypGlUPQGe77Rw";
+
+    internal const string ES256 = "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q";
+
+    internal const string EDDSA = "eyJhbGciOiJFZERTQSJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ._vSpFAYzQd76KTga_fKXdhrh3C0FWu4LvjqsxWd4NRyBOrKTdBeh_PkyRQtFmRgGKgdW5upgieZM67Gbz4AtAA";
+
+    internal static Bytes secret => Base64.decode(
+        "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow",
+        urlSafe: true,
+    ).unwrap();
+
+    internal static FakeClock at(int seconds) => new FakeClock(new Instant(seconds));
+
+    internal static Result<JwtToken, JwtError> verified(string token, VerifyingKey key) =>
+        Jwt.verify(token, key, new JwtValidation(), Tokens.at(Tokens.EXPIRES - 1));
+
+    // A token of exactly the claims, and what its verification gives at the second 1000.
+    internal static Result<JwtToken, JwtError> read(Map<string, Any?> claims, JwtValidation validation) =>
+        Jwt.verify(
+            Jwt.sign(claims, SigningKey.hs256(Tokens.secret)),
+            VerifyingKey.hs256(Tokens.secret),
+            validation,
+            Tokens.at(1000),
+        );
+
+    internal static JwtError? error(Result<JwtToken, JwtError> result) => match (result) {
+            Result.Ok(JwtToken token) => null,
+            Result.Err(JwtError error) => error,
+        };
+
+    // What a token of any claims gives, those `Jwt.sign` refuses to write too.
+    internal static JwtError? signedError(string claims)
+    {
+        const message = `${Tokens.part("{\"alg\":\"HS256\"}")}.${Tokens.part(claims)}`;
+        const signature = Hex.decode(Hmac.sha256(message.toBytes(), Tokens.secret)).unwrap();
+        const token = `${message}.${Base64.encode(signature, urlSafe: true)}`;
+
+        return Tokens.error(Jwt.verify(
+            token,
+            VerifyingKey.hs256(Tokens.secret),
+            new JwtValidation(requiredClaims: []),
+            Tokens.at(1000),
+        ));
+    }
+
+    // The message of the `ArgumentException` the body throws, or null where it throws none.
+    internal static string? refusal(Function<void()> body)
+    {
+        try {
+            body();
+        } catch (ArgumentException refused) {
+            return refused.getMessage();
+        }
+
+        return null;
+    }
+
+    internal static bool gives(JwtError? error, JwtError expected) => error is JwtError found && found == expected;
+
+    internal static string part(string json) => Base64.encode(json.toBytes(), urlSafe: true);
+}
+SHARP
+cat > tests/Claims.sharp <<'SHARP'
+namespace Tests;
+
+public struct Claims
+{
+    public Claims(
+        internal string? iss { get; } = null,
+        internal int? exp { get; } = null,
+        internal float? nbf { get; } = null,
+    ) {}
+}
+SHARP
+cat > tests/Example.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Security.Jwt.SigningKey;
+import Sharp.Security.Jwt.VerifyingKey;
+
+public class Example
+{
+    public Example(
+        internal string token { get; },
+        internal SigningKey signing { get; },
+        internal VerifyingKey verifying { get; },
+    ) {}
+}
+SHARP
+cat > tests/SignatureTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Security.Jwt.Jwt;
+import Sharp.Security.Jwt.JwtAlgorithm;
+import Sharp.Security.Jwt.JwtError;
+import Sharp.Security.Jwt.JwtHeader;
+import Sharp.Security.Jwt.JwtValidation;
+import Sharp.Security.Jwt.SigningKey;
+import Sharp.Security.Jwt.VerifyingKey;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Time.Instant;
+
+public class SignatureTests
+{
+    private static List<Example> all => [
+        new Example(Tokens.HS256, SigningKey.hs256(Tokens.secret), VerifyingKey.hs256(Tokens.secret)),
+        new Example(Tokens.HS384, SigningKey.hs384(Tokens.secret), VerifyingKey.hs384(Tokens.secret)),
+        new Example(Tokens.HS512, SigningKey.hs512(Tokens.secret), VerifyingKey.hs512(Tokens.secret)),
+        new Example(Tokens.RS256, SigningKey.rs256(Keys.rsa), VerifyingKey.rs256(Keys.rsaPublic)),
+        new Example(Tokens.ES256, SigningKey.es256(Keys.p256), VerifyingKey.es256(Keys.p256Public)),
+        new Example(Tokens.EDDSA, SigningKey.ed25519(Keys.ed25519), VerifyingKey.ed25519(Keys.ed25519Public)),
+    ];
+
+    [Test]
+    public void eachAlgorithmVerifiesItsExample()
+    {
+        for (const example of SignatureTests.all) {
+            const verified = Tokens.verified(example.token, example.verifying).unwrap();
+
+            Expect.that(verified.claims.count() == 3);
+            Expect.that(Claims.parse(verified.claims).unwrap() == new Claims("joe", Tokens.EXPIRES));
+            Expect.that(verified.header.algorithm == example.verifying.algorithm);
+        }
+    }
+
+    // The RFC's claims hold line breaks that `Jwt.sign` writes none of, so the signatures are of other texts.
+    [Test]
+    public void eachAlgorithmVerifiesWhatItSigns()
+    {
+        for (const example of SignatureTests.all) {
+            const token = Jwt.sign(["iss": "joe", "exp": Tokens.EXPIRES, "é/<b>": [1, [:], null]], example.signing);
+            const verified = Tokens.verified(token, example.verifying).unwrap();
+
+            Expect.that(example.signing.algorithm == example.verifying.algorithm);
+            Expect.that(!token.contains("="));
+            Expect.that(verified.header == new JwtHeader(algorithm: example.signing.algorithm));
+            Expect.that(verified.claims.keys() == ["iss", "exp", "é/<b>"]);
+        }
+    }
+
+    [Test]
+    public void aTokenVerifiesUnderNoOtherKey()
+    {
+        const examples = SignatureTests.all;
+        for (const example of examples) {
+            for (const other of examples) {
+                if (other.verifying.algorithm != example.verifying.algorithm) {
+                    Expect.that(Tokens.gives(
+                        Tokens.error(Tokens.verified(example.token, other.verifying)),
+                        JwtError.InvalidAlgorithm,
+                    ));
+                }
+            }
+        }
+        const other = VerifyingKey.hs256("another secret of 32 bytes or more".toBytes());
+        Expect.that(Tokens.gives(Tokens.error(Tokens.verified(Tokens.HS256, other)), JwtError.InvalidSignature));
+    }
+
+    [Test]
+    public void aTokenWithNoSignatureIsRefusedWhateverItsNone()
+    {
+        for (const name of ["none", "None", "NONE", "nOnE"]) {
+            const header = Tokens.part(`{"alg":"${name}"}`);
+            for (const example of SignatureTests.all) {
+                Expect.that(Tokens.gives(
+                    Tokens.error(Tokens.verified(`${header}.${Tokens.CLAIMS}.`, example.verifying)),
+                    JwtError.InvalidAlgorithm,
+                ));
+            }
+        }
+        for (const example of SignatureTests.all) {
+            const unsigned = example.token.substring(0, example.token.lastIndexOf(".") ?? 0) + ".";
+            Expect.that(Tokens.gives(
+                Tokens.error(Tokens.verified(unsigned, example.verifying)),
+                JwtError.InvalidSignature,
+            ));
+        }
+    }
+
+    // The attack signs with the public key everyone has, as the secret of an HMAC.
+    [Test]
+    public void aPublicKeyIsNoSecret()
+    {
+        Expect.that(SignatureTests.isForged(Keys.rsaPublic, VerifyingKey.rs256(Keys.rsaPublic)));
+        Expect.that(SignatureTests.isForged(Keys.p256Public, VerifyingKey.es256(Keys.p256Public)));
+        Expect.that(SignatureTests.isForged(Keys.ed25519Public, VerifyingKey.ed25519(Keys.ed25519Public)));
+    }
+
+    // Whether `key` refuses a token its own text signed, whose header names HS256, and then the key's algorithm.
+    private static bool isForged(string pem, VerifyingKey key)
+    {
+        const token = Jwt.sign(["iss": "joe", "exp": Tokens.EXPIRES], SigningKey.hs256(pem.toBytes()));
+        const parts = token.split(".");
+        const header = Tokens.part(`{"alg":"${key.algorithm.value}"}`);
+        const renamed = `${header}.${parts[1]}.${parts[2]}`;
+
+        return Tokens.gives(Tokens.error(Tokens.verified(token, key)), JwtError.InvalidAlgorithm)
+        && Tokens.gives(Tokens.error(Tokens.verified(renamed, key)), JwtError.InvalidSignature);
+    }
+
+    [Test]
+    public void aChangedTokenIsRefused()
+    {
+        for (const example of SignatureTests.all) {
+            const key = example.verifying;
+            const parts = example.token.split(".");
+            const claims = Tokens.part(`{"iss":"eve","exp":${Tokens.EXPIRES}}`);
+            const header = Tokens.part(`{"alg":"${key.algorithm.value}","kid":"1"}`);
+            const first = parts[2].startsWith("A") ? "B" : "A";
+            for (const changed of [
+                `${parts[0]}.${claims}.${parts[2]}`,
+                `${header}.${parts[1]}.${parts[2]}`,
+                `${parts[0]}.${parts[1]}.${first}${parts[2].substring(1)}`,
+                `${parts[0]}.${parts[1]}.${parts[2].substring(4)}`,
+            ]) {
+                Expect.that(Tokens.gives(Tokens.error(Tokens.verified(changed, key)), JwtError.InvalidSignature));
+            }
+        }
+    }
+
+    [Test]
+    public void aValidationNamesTheAlgorithmsItTakes()
+    {
+        const key = VerifyingKey.hs256(Tokens.secret);
+        const clock = Tokens.at(Tokens.EXPIRES - 1);
+        const taken = new JwtValidation(algorithms: [JwtAlgorithm.RS256, JwtAlgorithm.HS256]);
+        const refused = new JwtValidation(algorithms: [JwtAlgorithm.RS256]);
+
+        Expect.that(Tokens.error(Jwt.verify(Tokens.HS256, key, taken, clock)) == null);
+        Expect.that(Tokens.gives(
+            Tokens.error(Jwt.verify(Tokens.HS256, key, refused, clock)),
+            JwtError.InvalidAlgorithm,
+        ));
+        Expect.that(Tokens.gives(
+            Tokens.error(Jwt.verify(Tokens.HS256, key, new JwtValidation(algorithms: []), clock)),
+            JwtError.InvalidAlgorithm,
+        ));
+    }
+
+    [Test]
+    public void textThatIsNoTokenIsRefused()
+    {
+        const key = VerifyingKey.hs256(Tokens.secret);
+        const parts = Tokens.HS256.split(".");
+        for (const text of [
+            "",
+            "a",
+            "a.b",
+            "..",
+            `${Tokens.HS256}.`,
+            `.${parts[1]}.${parts[2]}`,
+            `${parts[0]}=.${parts[1]}.${parts[2]}`,
+            `${Tokens.HS256}=`,
+            ` ${Tokens.HS256}`,
+            `${Tokens.HS256}\n`,
+            // The last letter's two lowest bits are of no byte, so another letter would spell the same signature.
+            `${parts[0]}.${parts[1]}.${parts[2].removeSuffix("k")}l`,
+            `${Tokens.part("[]")}.${parts[1]}.${parts[2]}`,
+            `${Tokens.part("{\"alg\":\"HS256\"")}.${parts[1]}.${parts[2]}`,
+            `${Tokens.part("{\"alg\":\"HS256\",\"kid\":1}")}.${parts[1]}.${parts[2]}`,
+            `${Tokens.part("{\"alg\":\"HS256\",\"crit\":[\"b64\"],\"b64\":false}")}.${parts[1]}.${parts[2]}`,
+            `_w.${parts[1]}.${parts[2]}`,
+        ]) {
+            Expect.that(Tokens.error(Tokens.verified(text, key)) is JwtError.InvalidToken);
+        }
+        for (const header of ["{}", "{\"alg\":1}", "{\"alg\":\"hs256\"}", "{\"alg\":\"PS256\"}"]) {
+            Expect.that(Tokens.gives(
+                Tokens.error(Tokens.verified(`${Tokens.part(header)}.${parts[1]}.${parts[2]}`, key)),
+                JwtError.InvalidAlgorithm,
+            ));
+        }
+    }
+
+    // The message of RFC 8037, appendix A.4, is no claims, so its signature alone is right.
+    [Test]
+    public void aSignedTextThatHoldsNoClaimsIsNoToken()
+    {
+        const token =
+            "eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg";
+        const error = Tokens.error(Tokens.verified(token, VerifyingKey.ed25519(Keys.ed25519Public)));
+
+        Expect.that(
+            Expect.require(error).message == "the text is no signed JWT: its claims are no JSON object in base64url",
+        );
+    }
+
+    [Test]
+    public void theHeaderNamesItsKeyBeforeAnyKeyVerifiedIt()
+    {
+        const header = new JwtHeader(keyId: "2027-01", type: "at+jwt", contentType: "JWT");
+        const token = Jwt.sign(["exp": 1], SigningKey.ed25519(Keys.ed25519), header);
+        const read = Jwt.header(token).unwrap();
+
+        Expect.that(read == new JwtHeader("2027-01", "at+jwt", "JWT", JwtAlgorithm.EdDSA));
+        Expect.that(Jwt.header(Tokens.RS256).unwrap() == new JwtHeader(type: null, algorithm: JwtAlgorithm.RS256));
+        Expect.that(Jwt.header("a.b").ok() == null);
+        const refused =
+            Tokens.refusal(() => {
+                Jwt.sign([:], SigningKey.hs256(Tokens.secret), read);
+            });
+        Expect.that(refused == "Jwt.sign: the header names EdDSA, and the key signs with HS256.");
+    }
+
+    [Test]
+    public void aKeyThatIsNotOfItsAlgorithmIsRefused()
+    {
+        SigningKey.hs256("k".repeat(32).toBytes());
+        SigningKey.hs384("k".repeat(48).toBytes());
+        VerifyingKey.hs512("k".repeat(64).toBytes());
+        Expect.that(Tokens.refusal(() => {
+            SigningKey.hs256("k".repeat(31).toBytes());
+        }) != null);
+        Expect.that(Tokens.refusal(() => {
+            SigningKey.hs384("k".repeat(47).toBytes());
+        }) != null);
+        Expect.that(Tokens.refusal(() => {
+            VerifyingKey.hs512("k".repeat(63).toBytes());
+        }) != null);
+        const refused =
+            Tokens.refusal(() => {
+                VerifyingKey.hs256("short".toBytes());
+            });
+        Expect.that(refused == "HS256 takes a secret of 32 bytes or more, and this one has 5.");
+        for (const pem of ["", Keys.shortRsa, Keys.p256, Keys.rsaPublic]) {
+            Expect.that(Tokens.refusal(() => {
+                SigningKey.rs256(pem);
+            }) != null);
+        }
+        for (const pem of [Keys.shortRsaPublic, Keys.p256Public, Keys.rsa]) {
+            Expect.that(Tokens.refusal(() => {
+                VerifyingKey.rs256(pem);
+            }) != null);
+        }
+        Expect.that(Tokens.refusal(() => {
+            SigningKey.es256(Keys.ed25519);
+        }) != null);
+        Expect.that(Tokens.refusal(() => {
+            VerifyingKey.es256(Keys.ed25519Public);
+        }) != null);
+        Expect.that(Tokens.refusal(() => {
+            SigningKey.ed25519(Keys.p256);
+        }) != null);
+        const other =
+            Tokens.refusal(() => {
+                VerifyingKey.ed25519(Keys.rsaPublic);
+            });
+        Expect.that(other == "EdDSA verifies with the PEM text of an Ed25519 public key, and the text is not.");
+    }
+
+    [Test]
+    public void aDateIsWrittenAsItsSeconds()
+    {
+        const claims = ["exp": new Instant(2000, 5), "nbf": 1000.5, "iat": 1000, "at": "x"];
+        const read = Tokens.read(claims, new JwtValidation()).unwrap();
+
+        Expect.that(Claims.parse(read.claims).unwrap() == new Claims(null, 2000, 1000.5));
+        const refused =
+            Tokens.refusal(() => {
+                Jwt.sign(["exp": "tomorrow"], SigningKey.hs256(Tokens.secret));
+            });
+        Expect.that(refused == "Jwt.sign: `exp` is an `Instant` or a number of seconds.");
+    }
+}
+SHARP
+cat > tests/ClaimTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Security.Jwt.Jwt;
+import Sharp.Security.Jwt.JwtError;
+import Sharp.Security.Jwt.JwtValidation;
+import Sharp.Security.Jwt.VerifyingKey;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Time.Duration;
+
+// Each token is read at the second 1000.
+public class ClaimTests
+{
+    private static JwtValidation exact(List<string> claims = []) =>
+        new JwtValidation(leeway: Duration.zero, requiredClaims: claims);
+
+    private static JwtError? error(Map<string, Any?> claims, JwtValidation validation) =>
+        Tokens.error(Tokens.read(claims, validation));
+
+    // RFC 7519 has a token end on the second `exp` names, and begin on the second `nbf` names.
+    [Test]
+    public void aTokenLastsFromItsNbfUntilBeforeItsExp()
+    {
+        Expect.that(ClaimTests.error(["exp": 1001], ClaimTests.exact()) == null);
+        Expect.that(ClaimTests.error(["exp": 1000.5], ClaimTests.exact()) == null);
+        Expect.that(Tokens.gives(ClaimTests.error(["exp": 1000], ClaimTests.exact()), JwtError.ExpiredSignature));
+        Expect.that(Tokens.gives(ClaimTests.error(["exp": 999], ClaimTests.exact()), JwtError.ExpiredSignature));
+        Expect.that(ClaimTests.error(["nbf": 1000], ClaimTests.exact()) == null);
+        Expect.that(Tokens.gives(ClaimTests.error(["nbf": 1001], ClaimTests.exact()), JwtError.ImmatureSignature));
+        Expect.that(Tokens.gives(ClaimTests.error(["nbf": 1000.5], ClaimTests.exact()), JwtError.ImmatureSignature));
+        Expect.that(ClaimTests.error(["iat": 1000], ClaimTests.exact()) == null);
+        Expect.that(Tokens.gives(ClaimTests.error(["iat": 1001], ClaimTests.exact()), JwtError.IssuedInFuture));
+    }
+
+    [Test]
+    public void theLeewayWidensEachTime()
+    {
+        const validation = new JwtValidation(leeway: Duration.ofSeconds(30), requiredClaims: []);
+
+        Expect.that(ClaimTests.error(["exp": 971], validation) == null);
+        Expect.that(Tokens.gives(ClaimTests.error(["exp": 970], validation), JwtError.ExpiredSignature));
+        Expect.that(ClaimTests.error(["nbf": 1030, "iat": 1030], validation) == null);
+        Expect.that(Tokens.gives(ClaimTests.error(["nbf": 1031], validation), JwtError.ImmatureSignature));
+        Expect.that(Tokens.gives(ClaimTests.error(["iat": 1031], validation), JwtError.IssuedInFuture));
+        Expect.that(ClaimTests.error(["exp": 941], new JwtValidation()) == null);
+        Expect.that(Tokens.gives(ClaimTests.error(["exp": 940], new JwtValidation()), JwtError.ExpiredSignature));
+        const refused =
+            Tokens.refusal(() => {
+                new JwtValidation(leeway: Duration.ofSeconds(-1));
+            });
+        Expect.that(refused == "`JwtValidation` takes a leeway of zero or more, and this one is negative.");
+    }
+
+    [Test]
+    public void aTimeFarOffIsRead()
+    {
+        Expect.that(ClaimTests.error(["exp": Int.MAX], new JwtValidation()) == null);
+        Expect.that(ClaimTests.error(["exp": 1e300], new JwtValidation()) == null);
+        Expect.that(Tokens.gives(ClaimTests.error(["exp": Int.MIN], new JwtValidation()), JwtError.ExpiredSignature));
+        Expect.that(Tokens.gives(ClaimTests.error(["exp": -1e300], new JwtValidation()), JwtError.ExpiredSignature));
+        Expect.that(Tokens.gives(ClaimTests.error([
+            "exp": 2000,
+            "nbf": Int.MAX,
+        ], new JwtValidation()), JwtError.ImmatureSignature));
+    }
+
+    [Test]
+    public void theClockEndsATokenAsItsTimeComes()
+    {
+        const key = VerifyingKey.hs256(Tokens.secret);
+        const clock = Tokens.at(Tokens.EXPIRES - 1);
+        Expect.that(Tokens.error(Jwt.verify(Tokens.HS256, key, ClaimTests.exact(), clock)) == null);
+
+        clock.advance(Duration.ofSeconds(1));
+        Expect.that(Tokens.gives(
+            Tokens.error(Jwt.verify(Tokens.HS256, key, ClaimTests.exact(), clock)),
+            JwtError.ExpiredSignature,
+        ));
+    }
+
+    [Test]
+    public void aTokenThatNeverEndsIsRefusedUnlessItMayBe()
+    {
+        Expect.that(Tokens.gives(ClaimTests.error([
+            "iss": "a",
+        ], new JwtValidation()), JwtError.MissingRequiredClaim("exp")));
+        Expect.that(ClaimTests.error(["iss": "a"], ClaimTests.exact()) == null);
+        Expect.that(Tokens.gives(ClaimTests.error([
+            "exp": 2000,
+        ], ClaimTests.exact(["exp", "role"])), JwtError.MissingRequiredClaim("role")));
+    }
+
+    [Test]
+    public void theIssuerSubjectAndIdAreTheExpectedOnes()
+    {
+        const claims = ["exp": 2000, "iss": "https://auth.example.com", "sub": "ada", "jti": "7"];
+
+        Expect.that(
+            ClaimTests.error(claims, new JwtValidation(issuer: "https://auth.example.com", subject: "ada", id: "7"))
+            == null,
+        );
+        Expect.that(ClaimTests.error(claims, new JwtValidation()) == null);
+        Expect.that(Tokens.gives(
+            ClaimTests.error(claims, new JwtValidation(issuer: "https://auth.example.com/")),
+            JwtError.InvalidIssuer,
+        ));
+        Expect.that(Tokens.gives(ClaimTests.error(claims, new JwtValidation(subject: "Ada")), JwtError.InvalidSubject));
+        Expect.that(Tokens.gives(ClaimTests.error(claims, new JwtValidation(id: "8")), JwtError.InvalidId));
+        Expect.that(Tokens.gives(ClaimTests.error([
+            "exp": 2000,
+        ], new JwtValidation(issuer: "a")), JwtError.MissingRequiredClaim("iss")));
+        Expect.that(Tokens.gives(ClaimTests.error([
+            "exp": 2000,
+        ], new JwtValidation(subject: "a")), JwtError.MissingRequiredClaim("sub")));
+        Expect.that(Tokens.gives(ClaimTests.error([
+            "exp": 2000,
+        ], new JwtValidation(id: "a")), JwtError.MissingRequiredClaim("jti")));
+    }
+
+    [Test]
+    public void oneOfTheAudiencesIsTheExpectedOne()
+    {
+        const api = new JwtValidation(audience: "api");
+
+        Expect.that(ClaimTests.error(["exp": 2000, "aud": "api"], api) == null);
+        Expect.that(ClaimTests.error(["exp": 2000, "aud": ["web", "api"]], api) == null);
+        Expect.that(Tokens.gives(ClaimTests.error(["exp": 2000, "aud": "web"], api), JwtError.InvalidAudience));
+        Expect.that(Tokens.gives(ClaimTests.error(["exp": 2000, "aud": ["web"]], api), JwtError.InvalidAudience));
+        Expect.that(Tokens.gives(ClaimTests.error(["exp": 2000], api), JwtError.MissingRequiredClaim("aud")));
+        Expect.that(Tokens.gives(ClaimTests.error([
+            "exp": 2000,
+            "aud": "api",
+        ], new JwtValidation()), JwtError.InvalidAudience));
+    }
+
+    [Test]
+    public void aRegisteredClaimOfAnotherTypeIsRefused()
+    {
+        const key = VerifyingKey.hs256(Tokens.secret);
+        for (const [name, values] of [
+            "exp": ["\"2000\"", "null", "true", "[2000]"],
+            "nbf": ["\"1\"", "{}"],
+            "iat": ["\"1\""],
+            "iss": ["1", "null", "[\"a\"]"],
+            "sub": ["1"],
+            "jti": ["{}"],
+            "aud": ["1", "null", "[\"a\",1]", "{\"a\":\"a\"}"],
+        ]) {
+            for (const value of values) {
+                const error = Tokens.signedError(`{"${name}":${value}}`);
+                Expect.that(error is JwtError.InvalidClaimFormat(string claim) && claim == name);
+            }
+        }
+        for (const claims of ["[]", "1", "\"a\"", "{\"a\":1", "null", ""]) {
+            Expect.that(Tokens.signedError(claims) is JwtError.InvalidToken);
+        }
+    }
+
+    [Test]
+    public void eachErrorSaysWhatIsWrong()
+    {
+        const error = ClaimTests.error(["exp": 1], new JwtValidation());
+
+        Expect.that(Expect.require(error).message == "the token's `exp` has passed");
+        Expect.that(JwtError.MissingRequiredClaim("iss").message == "the token has no `iss`");
+    }
+}
+SHARP
+cat > tests/JwksTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Encoding.Json;
+import Sharp.Security.Jwt.Jwks;
+import Sharp.Security.Jwt.Jwt;
+import Sharp.Security.Jwt.JwtAlgorithm;
+import Sharp.Security.Jwt.JwtError;
+import Sharp.Security.Jwt.JwtHeader;
+import Sharp.Security.Jwt.JwtToken;
+import Sharp.Security.Jwt.JwtValidation;
+import Sharp.Security.Jwt.SigningKey;
+import Sharp.Security.Jwt.VerifyingKey;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class JwksTests
+{
+    private static Map<string, string> rsa => JwksTests.key(
+        "{\"kty\":\"RSA\",\"kid\":\"rsa\",\"n\":\"ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddxHmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMsD1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSHSXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ\",\"e\":\"AQAB\"}",
+    );
+
+    private static Map<string, string> p256 => JwksTests.key(
+        "{\"kty\":\"EC\",\"kid\":\"p256\",\"crv\":\"P-256\",\"x\":\"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\",\"y\":\"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"}",
+    );
+
+    private static Map<string, string> ed25519 => JwksTests.key(
+        "{\"kty\":\"OKP\",\"kid\":\"ed25519\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}",
+    );
+
+    private static Map<string, string> secret => JwksTests.key(
+        "{\"kty\":\"oct\",\"kid\":\"secret\",\"alg\":\"HS256\",\"k\":\"AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow\"}",
+    );
+
+    private static Map<string, string> key(string json) => Json.parse<Map<string, string>>(json).unwrap();
+
+    private static Jwks set(List<Map<string, string>> keys) => Jwks.fromJson(Json.encode(["keys": keys])).unwrap();
+
+    private static Map<string, string> with(Map<string, string> key, string member, string value)
+    {
+        let changed = key;
+        changed[member] = value;
+
+        return changed;
+    }
+
+    private static Map<string, string> without(Map<string, string> key, string member)
+    {
+        let changed = key;
+        changed.remove(member);
+
+        return changed;
+    }
+
+    private static JwtError? error(Jwks keys, string kid) => match (keys.keyFor(kid)) {
+            Result.Ok(VerifyingKey key) => null,
+            Result.Err(JwtError error) => error,
+        };
+
+    [Test]
+    public void aKeyIsFoundByItsIdAndVerifiesItsToken()
+    {
+        const keys = JwksTests.set([JwksTests.rsa, JwksTests.p256, JwksTests.ed25519, JwksTests.secret]);
+
+        for (const [id, token] of [
+            "rsa": Tokens.RS256,
+            "p256": Tokens.ES256,
+            "ed25519": Tokens.EDDSA,
+            "secret": Tokens.HS256,
+        ]) {
+            Expect.that(Tokens.error(Tokens.verified(token, keys.keyFor(id).unwrap())) == null);
+        }
+        Expect.that(Tokens.gives(
+            Tokens.error(Tokens.verified(Tokens.RS256, keys.keyFor("p256").unwrap())),
+            JwtError.InvalidAlgorithm,
+        ));
+    }
+
+    [Test]
+    public void anIdTheSetLacksIsRefused()
+    {
+        const keys = JwksTests.set([JwksTests.rsa]);
+
+        for (const id of ["p256", "", "RSA"]) {
+            Expect.that(Tokens.gives(JwksTests.error(keys, id), JwtError.UnknownKey(id)));
+        }
+        Expect.that(Tokens.gives(JwksTests.error(JwksTests.set([]), "rsa"), JwtError.UnknownKey("rsa")));
+    }
+
+    [Test]
+    public void aRotatedKeyIsFoundByTheHeaderOfItsToken()
+    {
+        const keys =
+            JwksTests.set([
+                JwksTests.with(JwksTests.ed25519, "kid", "old"),
+                JwksTests.with(JwksTests.p256, "kid", "new"),
+            ]);
+        const token = Jwt.sign(["exp": 2000], SigningKey.es256(Keys.p256), new JwtHeader(keyId: "new"));
+
+        Expect.that(JwksTests.read(token, keys).unwrap().header.keyId == "new");
+        Expect.that(Tokens.gives(Tokens.error(JwksTests.read(Tokens.ES256, keys)), JwtError.UnknownKey("")));
+    }
+
+    private static Result<JwtToken, JwtError> read(string token, Jwks keys)
+    {
+        const key = try keys.keyFor((try Jwt.header(token)).keyId ?? "");
+
+        return Jwt.verify(token, key, new JwtValidation(), Tokens.at(1000));
+    }
+
+    // RFC 7517 has a reader leave out the keys it can't use, since a provider adds new kinds beside the old ones.
+    [Test]
+    public void aKeyThatVerifiesNothingHereIsLeftOut()
+    {
+        for (const key of [
+            JwksTests.with(JwksTests.rsa, "use", "enc"),
+            JwksTests.with(JwksTests.rsa, "alg", "RS512"),
+            JwksTests.with(JwksTests.rsa, "alg", "HS256"),
+            JwksTests.with(JwksTests.rsa, "e", "AA"),
+            JwksTests.with(JwksTests.rsa, "n", "AQAB"),
+            JwksTests.with(JwksTests.rsa, "n", "not base64"),
+            JwksTests.with(JwksTests.rsa, "kty", "rsa"),
+            JwksTests.without(JwksTests.rsa, "kty"),
+            JwksTests.with(JwksTests.p256, "crv", "P-384"),
+            JwksTests.with(JwksTests.p256, "x", "AQAB"),
+            JwksTests.with(JwksTests.p256, "alg", "ES384"),
+            JwksTests.without(JwksTests.p256, "y"),
+            JwksTests.with(JwksTests.ed25519, "crv", "X25519"),
+            JwksTests.with(JwksTests.ed25519, "x", "AQAB"),
+            JwksTests.with(JwksTests.secret, "k", "AQAB"),
+            JwksTests.with(JwksTests.secret, "alg", "none"),
+            JwksTests.with(JwksTests.secret, "alg", "RS256"),
+            JwksTests.without(JwksTests.secret, "alg"),
+        ]) {
+            const changed = JwksTests.with(key, "kid", "changed");
+            const keys = JwksTests.set([changed, JwksTests.with(JwksTests.rsa, "use", "sig")]);
+
+            Expect.that(Tokens.gives(JwksTests.error(keys, "changed"), JwtError.UnknownKey("changed")));
+            Expect.that(keys.keyFor("rsa").unwrap().algorithm == JwtAlgorithm.RS256);
+        }
+        const rsa = Json.encode(JwksTests.rsa);
+        const mixed = Jwks.fromJson(`{"keys":[1,null,{"kty":"RSA"},${rsa}],"more":1}`).unwrap();
+        Expect.that(JwksTests.error(mixed, "rsa") == null);
+    }
+
+    [Test]
+    public void aKeysOperationsSayWhetherItVerifies()
+    {
+        const rsa = Json.encode(JwksTests.rsa).removeSuffix("}");
+        for (const [operations, verifies] of [
+            "[\"verify\"]": true,
+            "[\"sign\",\"verify\"]": true,
+            "[\"encrypt\"]": false,
+            "[]": false,
+        ]) {
+            const keys = Jwks.fromJson(`{"keys":[${rsa},"key_ops":${operations}}]}`).unwrap();
+            Expect.that((JwksTests.error(keys, "rsa") == null) == verifies);
+        }
+    }
+
+    [Test]
+    public void textThatIsNoKeySetIsRefused()
+    {
+        for (const text of ["", "[]", "{", "{}", "{\"keys\":{}}", "{\"keys\":1}", "null"]) {
+            const error = match (Jwks.fromJson(text)) {
+                    Result.Ok(Jwks keys) => null,
+                    Result.Err(JwtError error) => error,
+                };
+            Expect.that(error is JwtError.InvalidKeySet);
+        }
+    }
+}
+SHARP
+"$sharp" --colors never debug native jwt-tests --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+# The tests are the methods under a [Test], each named by its class.
+awk 'FNR == 1 { name = FILENAME; gsub(/^tests\/|\.sharp$/, "", name) }
+  test { sub(/\(.*/, ""); sub(/.* /, ""); printf "%s\"Tests\\\\%s::%s\"", many++ ? "," : "[", name, $0 }
+  { test = /^    \[Test\]$/ }
+  END { print "]" }' tests/*Tests.sharp > list.json
+SHARP_TEST_LIST=list.json ./jwt-tests run 0 1 > jwt.out
+local passed listed
+passed="$(grep -c '"failure":null' jwt.out || true)"
+listed="$(grep -c '^    \[Test\]$' <(cat tests/*Tests.sharp))"
+if [[ $passed != "$listed" ]] || grep '"failure":"' jwt.out; then
+  echo "The native program's tokens passed $passed of $listed tests." >&2
+  exit 1
+fi
+echo "The native program's tokens passed $passed tests."
+}
+
 documents() {
 # `Yaml` and `Toml` read into typed values, name the line of what they refuse, and write what they read back.
 mkdir -p "$project/documents/app"
@@ -8776,6 +9633,181 @@ OUTPUT
 echo "enums as numbers compare, print and are missing as their objects do"
 }
 
+orders_of_sorted_keys() {
+# A sorted map calls its one order by its function, and a program with two orders for a type of key keeps both.
+cd "$project"
+"$sharp" new console orders-of-sorted-keys-app
+cd orders-of-sorted-keys-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Collections.SortedMap;
+import Sharp.Collections.SortedSet;
+import Sharp.CommandLine.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string shown(SortedSet<int> numbers) => numbers.toList().map(number => `${number}`).join(" ");
+
+    public ExitCode main()
+    {
+        // One order alone for each type of key, two for int.
+        const up = new SortedSet<int>();
+        const down = new SortedSet<int>((a, b) => b <=> a);
+        const names = new SortedMap<string, int>((a, b) => a.length() == b.length() ? a.compareTo(b) : a.length() - b.length());
+        const prices = new SortedMap<float, string>();
+        for (let i = 0; i < 12; i++) {
+            up.add(i * 7 % 12);
+            down.add(i * 5 % 12);
+            names[`${"x".repeat(i % 4)}${i}`] = i;
+            prices[(i * 5 % 12) / 4.0] = `p${i}`;
+        }
+        this.console.writeLine(Commands.shown(up));
+        this.console.writeLine(Commands.shown(down));
+        this.console.writeLine(names.keys().join(" "));
+        this.console.writeLine(prices.values().join(" "));
+        this.console.writeLine(`${up.ceiling(5) ?? -1} ${down.ceiling(5) ?? -1} ${names["xx2"] ?? -1}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/orders-of-sorted-keys" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/orders-of-sorted-keys" > orders-of-sorted-keys.out
+diff - orders-of-sorted-keys.out <<'OUTPUT'
+0 1 2 3 4 5 6 7 8 9 10 11
+11 10 9 8 7 6 5 4 3 2 1 0
+0 4 8 x1 x5 x9 xx2 xx6 xx10 xxx3 xxx7 xxx11
+p0 p5 p10 p3 p8 p1 p6 p11 p4 p9 p2 p7
+5 5 2
+OUTPUT
+echo "Keys come in the order the program gives, or in their own."
+}
+
+lists_of_floats() {
+# A list finds, takes and gives up a float at any place.
+cd "$project"
+"$sharp" new console lists-of-floats-app
+cd lists-of-floats-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.CommandLine.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string shown(List<float> numbers) => numbers.map(number => `${number}`).join(" ");
+
+    public ExitCode main()
+    {
+        List<float> numbers = [1.5, 2.5, 3.5, 2.5];
+        this.console.writeLine(`${numbers.contains(2.5)} ${numbers.indexOf(3.5) ?? -1} ${numbers.remove(2.5)}`);
+        this.console.writeLine(Commands.shown(numbers));
+        this.console.writeLine(`${numbers.set(0, 7.5)} ${numbers.removeAt(1)} ${numbers.removeLast()} ${Commands.shown(numbers)}`);
+        numbers.insert(1, 4.5);
+        numbers.removeAll(number => number > 7.0);
+        this.console.writeLine(`${Commands.shown(numbers)} ${numbers.last()} ${numbers.count()}`);
+        List<bool> flags = [true, false];
+        flags.insert(1, true);
+        flags.insert(3, false);
+        this.console.writeLine(`${flags.map(flag => flag ? "y" : "n").join("")} ${flags.indexOf(false) ?? -1} ${flags.remove(true)}`);
+        List<List<float>> rows = [[1.5], [2.5]];
+        rows[0].insert(0, 0.5);
+        rows[1].add(3.5);
+        this.console.writeLine(`${Commands.shown(rows[0])} | ${Commands.shown(rows[1])} ${rows[1].contains(3.5)}`);
+        const [low, high] = [3.5, 1.5, 2.5].sortedBy(number => number).partition(number => number < 2.0);
+        this.console.writeLine(`${Commands.shown(low)} | ${Commands.shown(high)} ${Commands.shown([2.0, 1.0].reversed())}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/lists-of-floats" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/lists-of-floats" > lists-of-floats.out
+diff - lists-of-floats.out <<'OUTPUT'
+true 2 true
+1.5 3.5 2.5
+1.5 3.5 2.5 7.5
+4.5 4.5 1
+yynn 2 true
+0.5 1.5 | 2.5 3.5 true
+1.5 | 2.5 3.5 1 2
+OUTPUT
+echo "A list holds floats as it holds ints."
+}
+
+floats_compared() {
+# Two floats compare with <=>, as a sorted set's order does.
+cd "$project"
+"$sharp" new console floats-compared-app
+cd floats-compared-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Collections.SortedSet;
+import Sharp.CommandLine.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const down = new SortedSet<float>((a, b) => b <=> a);
+        for (let i = 0; i < 6; i++) {
+            down.add((i * 5 % 6) / 4.0 - 0.625);
+        }
+        this.console.writeLine(down.toList().map(number => `${number}`).join(" "));
+        List<int> signs = [];
+        for (let i = 0; i < 3; i++) {
+            signs.add((i + 0.5) <=> 1.5);
+        }
+        this.console.writeLine(signs.map(sign => `${sign}`).join(" "));
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/floats-compared" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/floats-compared" > floats-compared.out
+diff - floats-compared.out <<'OUTPUT'
+0.625 0.375 0.125 -0.125 -0.375 -0.625
+-1 0 1
+OUTPUT
+echo "Two floats compare with <=>."
+}
+
 cut_texts() {
 # Loops over the letters of texts, and what hashes, files and the clock give, in a native build.
 cd "$project"
@@ -10564,6 +11596,39 @@ public class Later
 }
 SHARP
 # A closure of plain PHP runs where a `Function` is taken.
+# A tuple plain PHP gives as a list reaches a constructor and a method.
+cat > app/Pairs.sharp <<'SHARP'
+namespace App;
+
+public class Pairs
+{
+    public Pairs([string, int] pair)
+    {
+        const [name, count] = pair;
+        this.seen = `${name} ${count}`;
+    }
+
+    public string seen { get; private set; }
+
+    public string of([float, [bool, string]] pair)
+    {
+        const [half, inner] = pair;
+        const [yes, name] = inner;
+
+        return yes ? `${name} ${half}` : name;
+    }
+
+    public string maybe([string, int]? pair)
+    {
+        if (pair == null) {
+            return "none";
+        }
+        const [name, count] = pair;
+
+        return `${name} ${count}`;
+    }
+}
+SHARP
 cat > app/Runs.sharp <<'SHARP'
 namespace App;
 
@@ -10721,6 +11786,13 @@ try {
 $refusal = $runs->refusal();
 echo get_class($runs), " ", get_class($refusal), " ", get_debug_type($refusal), "\n";
 echo $runs->handed(fn (object $twice) => get_class($twice)), " ", get_class(fn () => 1), "\n";
+$pairs = new App\Pairs(["pair", 2]);
+echo $pairs->seen, " ", $pairs->of([3, [true, "halves"]]), " ", $pairs->maybe(null), " ", $pairs->maybe(["some", 4]), "\n";
+try {
+    new App\Pairs("one");
+} catch (TypeError $error) {
+    echo "no pair\n";
+}
 PHP
 # A class of a file that also runs is made by the program and by the file itself.
 cat > app/Ticket.php <<'PHP'
@@ -10778,6 +11850,8 @@ another
 refused
 App\Runs Sharp\ArgumentException Sharp\ArgumentException
 Closure Closure
+pair 2 halves 3 none some 4
+no pair
 hello shoes
 hello back
 shoes

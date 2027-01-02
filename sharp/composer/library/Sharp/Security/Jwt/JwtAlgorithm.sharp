@@ -1,0 +1,11 @@
+namespace Sharp.Security.Jwt;
+
+public enum JwtAlgorithm : string
+{
+    case HS256 = "HS256";
+    case HS384 = "HS384";
+    case HS512 = "HS512";
+    case RS256 = "RS256";
+    case ES256 = "ES256";
+    case EdDSA = "EdDSA";
+}

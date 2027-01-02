@@ -1,0 +1,55 @@
+namespace Sharp.Security.Jwt;
+
+import Sharp.Internal;
+import Sharp.Security.Secret;
+
+extern Internal.signingKey uses none;
+extern Internal.sign uses none;
+
+public final class SigningKey
+{
+    private SigningKey(
+        public JwtAlgorithm algorithm { get; },
+        private Secret<Bytes> key,
+    ) {}
+
+    public static SigningKey hs256(Bytes secret) => SigningKey.ofSecret(JwtAlgorithm.HS256, secret);
+
+    public static SigningKey hs384(Bytes secret) => SigningKey.ofSecret(JwtAlgorithm.HS384, secret);
+
+    public static SigningKey hs512(Bytes secret) => SigningKey.ofSecret(JwtAlgorithm.HS512, secret);
+
+    public static SigningKey rs256(string privateKey) =>
+        SigningKey.ofPem(JwtAlgorithm.RS256, privateKey, "an RSA private key of 2048 to 4096 bits");
+
+    public static SigningKey es256(string privateKey) =>
+        SigningKey.ofPem(JwtAlgorithm.ES256, privateKey, "a P-256 private key in PKCS#8");
+
+    public static SigningKey ed25519(string privateKey) =>
+        SigningKey.ofPem(JwtAlgorithm.EdDSA, privateKey, "an Ed25519 private key in PKCS#8");
+
+    internal Bytes sign(string message) => match (this.algorithm) {
+            JwtAlgorithm.HS256 or JwtAlgorithm.HS384 or JwtAlgorithm.HS512 => Mac.of(
+                this.algorithm,
+                this.key.value,
+                message,
+            ),
+            JwtAlgorithm.RS256 or JwtAlgorithm.ES256 or JwtAlgorithm.EdDSA => Internal.sign(
+                this.algorithm.value,
+                this.key.value.data,
+                message,
+            ) is string signature
+                    ? Bytes.held(signature)
+                    : throw new InvalidOperationException("Jwt.sign: the system gives no random bytes"),
+        };
+
+    private static SigningKey ofSecret(JwtAlgorithm algorithm, Bytes secret) =>
+        new SigningKey(algorithm, new Secret<Bytes>(Mac.key(algorithm, secret)));
+
+    private static SigningKey ofPem(JwtAlgorithm algorithm, string pem, string expected) =>
+        Internal.signingKey(algorithm.value, pem) is string key
+            ? new SigningKey(algorithm, new Secret<Bytes>(Bytes.held(key)))
+            : throw new ArgumentException(
+                `${algorithm.value} signs with the PEM text of ${expected}, and the text is not.`,
+            );
+}

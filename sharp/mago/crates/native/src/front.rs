@@ -14027,6 +14027,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     | mir::Binary::LessOrEqual
                     | mir::Binary::Greater
                     | mir::Binary::GreaterOrEqual
+                    | mir::Binary::Compare
             ),
             Type::Bool | Type::Object | Type::Struct(_) => {
                 matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual)

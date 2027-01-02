@@ -19,9 +19,11 @@ The library every native PHP# executable links. No released sharp links one yet.
 - What a native test program says to `sharp test`, in `tests`: the tests of its share, then what each one threw.
 - The HTTP server, in `server`: `run` serves an `App`, such as a Rust function of a `Request` that returns a `Response`, over HTTP/1.1, and HTTP/2 on TLS. An app calls `flush`, `finish` and the rate limits while a request runs. php-http serves PHP's engine with it. `first_process` runs every server's first process, which starts each worker and serves nothing, and `run_replaceable` serves an app from such a worker, so the app's file can be replaced, and a full cache moves the app to a new worker, while it serves.
 - A native web program links `web`, which holds the library, the server and the interpreter, and calls `sharp_serve` with the function that answers a request. Its command line takes `--listen <address>` or `--urls <url>`, and it serves the `public/` folder of the project it stands in. Its `main` takes an `HttpContext`, which the program builds from the request, and whose response sets the status, the headers and the body. What PHP writes while a request is answered is in its response, and a `Console` line or a warning goes to standard output. The superglobals of package code hold each request's own values there: `$_GET`, `$_POST`, `$_COOKIE`, `$_FILES`, `$_REQUEST` and `$_SERVER`. One app per process and compile holds the statics and singletons, which the requests of every thread share. In such a program each function and each turn of a loop reads `sharp_ending`, and asks `sharp_request_ended` once it isn't 0, which ends a request past `request-timeout`, or one that allocates past `heap-hard-limit`.
+- The public-key signatures of `Jwt`, in `signature`: it reads an RSA, P-256 or Ed25519 key from PEM text, or an RSA key from its two numbers, and signs and verifies RS256, ES256 and EdDSA.
 
 ## Depends on
 - `mago-native`'s interpreter, which `web` holds.
+- ring, whose signatures and authenticated encryption `signature` and `secret` run.
 - PCRE2, the copy PHP's engine compiles in ext/pcre/pcre2lib.
 - tokio, h2 and rustls, which the server runs on.
 - corosensei, which gives each request that waits its own stack.

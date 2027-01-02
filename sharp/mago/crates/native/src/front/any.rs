@@ -829,8 +829,8 @@ fn collection_test(
 }
 
 impl Tables {
-    /// The function a wrapper calls to take a value of any type as the `List`, `Map` or `Set` of built-in values, or
-    /// the `List` of objects, `found` names, which throws the `TypeError` `told` says where the value does not fit.
+    /// The function a wrapper calls to take a value of any type as the `List`, `Map` or `Set` of built-in values, the
+    /// `List` of objects, or the function or tuple `found` names, which throws the `TypeError` `told` says where the value does not fit.
     /// None for a type no shape reads.
     pub(super) fn collection_taken(&self, found: &Concrete, told: &[u8]) -> Option<mir::FunctionId> {
         if let Concrete::Nullable(taken) = found
@@ -842,6 +842,10 @@ impl Tables {
             Concrete::Function(..) => return self.function_taken(found, false, told),
             Concrete::Nullable(taken) if matches!(**taken, Concrete::Function(..)) => {
                 return self.function_taken(taken, true, told);
+            }
+            Concrete::Tuple(elements) => return self.tuple_taken(found, elements, false, told),
+            Concrete::Nullable(taken) if let Concrete::Tuple(elements) = &**taken => {
+                return self.tuple_taken(taken, elements, true, told);
             }
             _ => (),
         }
@@ -918,6 +922,59 @@ impl Tables {
         Some(self.written("function", 1, vec![Type::Mixed], kind, body))
     }
 
+    /// As [`Tables::collection_taken`], for a tuple, which plain PHP gives as a list of its elements, or null where
+    /// `nullable` takes it.
+    fn tuple_taken(
+        &self,
+        taken: &Concrete,
+        elements: &[Concrete],
+        nullable: bool,
+        told: &[u8],
+    ) -> Option<mir::FunctionId> {
+        let kind = taken.kind();
+        let [value, listed, problems] = [0, 1, 2].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let test = mir::Expression::Parsed(b"La".to_vec(), read(value), listed, problems);
+        let count = mir::Expression::Binary(
+            mir::Binary::Equal,
+            Type::Int,
+            Box::new(mir::Expression::Count(read(listed))),
+            Box::new(mir::Expression::Int(i64::try_from(elements.len()).ok()?)),
+        );
+        let fits = mir::Expression::And(Box::new(test), Box::new(count));
+        let values = (0..)
+            .zip(elements)
+            .map(|(index, element)| {
+                let entry = mir::Expression::Index(read(listed), Box::new(mir::Expression::Int(index)), Type::Mixed);
+
+                self.given_as(element, element.kind(), entry, told)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let class = self.add_class(b"tuple", elements.iter().map(Concrete::kind).collect(), None);
+        let values = values.into_iter().enumerate().collect();
+        let made = mir::Expression::Initialize(Box::new(mir::Expression::Allocate(class)), class, values);
+        let mut body = Vec::new();
+        if nullable {
+            body.push(mir::Statement::If {
+                condition: mir::Expression::IsNull(read(value)),
+                then: vec![mir::Statement::Return(Some(mir::Expression::Null(kind)))],
+                otherwise: Vec::new(),
+            });
+        }
+        body.push(mir::Statement::If {
+            condition: fits,
+            then: vec![mir::Statement::Return(Some(made))],
+            otherwise: Vec::new(),
+        });
+        // No value passes the mask of no type, so this throws.
+        body.push(mir::Statement::Evaluate(mir::Expression::Checked(0, read(value), told.to_vec(), Vec::new())));
+        body.push(mir::Statement::Return(Some(mir::Expression::Null(kind))));
+        let any = Type::List(mir::Element::Mixed);
+        let problem = Type::Table { text: true, values: mir::Element::Counted };
+
+        Some(self.written("tuple", 1, vec![Type::Mixed, any, problem], kind, body))
+    }
+
     /// The lambda of the function type `taken` that calls the closure of plain PHP in local 0, and checks what it
     /// gives. None where the type gives an `Async`, which no closure of plain PHP does.
     fn closure_taken(&self, taken: &Concrete) -> Option<mir::Expression> {
@@ -957,7 +1014,9 @@ impl Tables {
                 let held = mir::Local(locals.len());
                 locals.push(Type::Mixed);
                 let read = mir::Expression::Local(held);
-                let given = self.given_as(found, kind, read)?;
+                let shown = type_text(&self.templates, &self.interfaces, found)?;
+                let told = [b"lambda(): Return value must be of type ".as_slice(), &shown, b", \0 returned"].concat();
+                let given = self.given_as(found, kind, read, &told)?;
                 vec![mir::Statement::Set(held, called), mir::Statement::Return(Some(given))]
             }
         };
@@ -978,12 +1037,11 @@ impl Tables {
         Some(mir::Expression::Initialize(Box::new(mir::Expression::Allocate(class)), class, held))
     }
 
-    /// The value of any type `read` as the type `found`, of the kind, which throws a `TypeError` where it is not of it.
-    fn given_as(&self, found: &Concrete, kind: Type, read: mir::Expression) -> Option<mir::Expression> {
-        let shown = type_text(&self.templates, &self.interfaces, found)?;
-        let told = [b"lambda(): Return value must be of type ".as_slice(), &shown, b", another type returned"].concat();
+    /// The value of any type `read` as the type `found`, of the kind, which throws the `TypeError` `told` says where it
+    /// is not of it.
+    fn given_as(&self, found: &Concrete, kind: Type, read: mir::Expression, told: &[u8]) -> Option<mir::Expression> {
         let value = || Box::new(read.clone());
-        let thrown = mir::Expression::Exception(mir::Exception::Type, Box::new(mir::Expression::Text(told)));
+        let thrown = mir::Expression::Exception(mir::Exception::Type, Box::new(mir::Expression::Text(told.to_vec())));
         let thrown = Box::new(mir::Expression::Throw(Box::new(thrown), kind));
         if matches!(found, Concrete::Nullable(held) if matches!(**held, Concrete::Object(_)))
             || matches!(found, Concrete::Object(_))
@@ -994,8 +1052,8 @@ impl Tables {
                 other => other,
             };
             let classes = self.accepted_by(object)?;
-            let told = [b"lambda(): Return value must be of type ".as_slice(), &shown, b", \0 returned"].concat();
-            let instance = mir::Expression::Instance(value(), classes, shown, told);
+            let shown = type_text(&self.templates, &self.interfaces, found)?;
+            let instance = mir::Expression::Instance(value(), classes, shown, told.to_vec());
             if !nullable {
                 return Some(instance);
             }
@@ -1007,18 +1065,20 @@ impl Tables {
                 Box::new(instance),
             ));
         }
-        if matches!(kind, Type::List(_) | Type::Table { .. } | Type::Function(_)) {
-            let told = [b"lambda(): Return value must be of type ".as_slice(), &shown, b", \0 returned"].concat();
-
-            return Some(mir::Expression::Call(self.collection_taken(found, &told)?, vec![read]));
+        if matches!(kind, Type::List(_) | Type::Table { .. } | Type::Function(_))
+            || matches!(found, Concrete::Tuple(_))
+        {
+            return Some(mir::Expression::Call(self.collection_taken(found, told)?, vec![read]));
+        }
+        if kind == Type::Mixed {
+            return Some(read);
         }
         if !matches!(kind, Type::Bool | Type::Int | Type::Float | Type::Text) {
             return None;
         }
         // PHP's own check of a value against no type throws the `TypeError` a `catch` of plain PHP takes, so the
         // exception after it, which gives the expression its type, is never thrown.
-        let told = [b"lambda(): Return value must be of type ".as_slice(), &shown, b", \0 returned"].concat();
-        let refused = mir::Expression::Checked(0, value(), told, Vec::new());
+        let refused = mir::Expression::Checked(0, value(), told.to_vec(), Vec::new());
         let mut otherwise = Box::new(mir::Expression::Then(Box::new(refused), thrown));
         if matches!(found, Concrete::Nullable(_)) {
             let null = Box::new(mir::Expression::Null(kind));
