@@ -14,6 +14,7 @@ A test's page:
 
 A test:
 - Clicks, types, drags, scrolls, chooses, checks and uploads as a person does, on what a person could reach.
+- Writes in a rich text editor as a person does, with its caret, its selection, its shortcuts and its undo.
 - Uses an element in an iframe as one of the page itself.
 - Uses an element in a shadow tree as one of the page itself.
 - Finds an element by its role, label, text, placeholder, alternative text, title, test id or a CSS selector.

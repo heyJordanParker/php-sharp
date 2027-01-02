@@ -141,6 +141,7 @@ function insert(parent, child, before) {
     const previous = observers.size ? node.previousSibling : null, next = observers.size ? node.nextSibling : null;
     const wasConnected = (registry.size > 0 || places.size > 0) && node._isIn;
     if (wasConnected && places.size) for (const [element, place] of places) if (node.contains(element)) { closeFrame(place); place.from = undefined; }
+    if (followed.length) { const old = node.parentNode; if (old) beforeRemove(old, node); beforeInsert(parent, 1, before); }
     const holds = native.insert(parent._i, node._i, before ? before._i : -1);
     changes += 1;
     if (from && observers.size) record("childList", from, { removedNodes: fixed([node]), previousSibling: previous, nextSibling: next });
@@ -170,6 +171,7 @@ function remove(node) {
   const previous = observers.size ? node.previousSibling : null, next = observers.size ? node.nextSibling : null;
   const custom = registry.size > 0 && node._isIn ? customs(node) : NONE;
   const focused = focus && (focus === node || node.contains(focus));
+  if (followed.length) beforeRemove(parent, node);
   native.remove(node._i);
   changes += 1;
   if (focused) focus = null;
@@ -242,6 +244,7 @@ function parseInto(target, context, html, makesShadows = false) {
   const removed = observers.size ? [...target.childNodes] : NONE;
   const custom = registry.size ? customs(target).filter((element) => element !== target && element._custom) : NONE;
   const focused = focus && target.contains(focus) && focus !== target;
+  if (followed.length) eachEnd((node) => node === target || target.contains(node) ? [target, 0] : null);
   const holds = native.setHtml(target._i, context._i, String(html), makesShadows);
   changes += 1;
   if (focused) focus = null;
@@ -324,7 +327,7 @@ class Node extends EventTarget {
       if (child.nodeType !== 3) { child.normalize(); continue; }
       const before = child.previousSibling;
       if (!child.data) remove(child);
-      else if (before?.nodeType === 3) { before.data += child.data; remove(child); }
+      else if (before?.nodeType === 3) { const size = before.length; before.appendData(child.data); if (followed.length) eachEnd((node, offset) => node === child ? [before, size + offset] : null); remove(child); }
     }
   }
   cloneNode(deep = false) {
@@ -381,17 +384,21 @@ const mix = (type, ...members) => { for (const one of members) Object.defineProp
 
 class CharacterData extends Node {
   get data() { return native.text(this._i); }
-  set data(value) {
-    const old = observers.size ? this.data : null;
-    native.setText(this._i, value == null ? "" : String(value));
+  set data(value) { this._replace(0, this.length, value == null ? "" : String(value)); }
+  _replace(from, count, text) {
+    const old = this.data;
+    if (from < 0 || from > old.length) throw new DOMException(`The offset ${from} is larger than the node's length (${old.length}).`, "IndexSizeError");
+    count = Math.min(count, old.length - from);
+    if (followed.length) beforeText(this, from, count, text.length);
+    native.setText(this._i, old.slice(0, from) + text + old.slice(from + count));
     changes += 1;
     if (observers.size) record("characterData", this, { oldValue: old });
   }
   get length() { return this.data.length; }
-  appendData(text) { this.data += text; }
-  deleteData(from, count) { const data = this.data; this.data = data.slice(0, from) + data.slice(from + count); }
-  insertData(from, text) { const data = this.data; this.data = data.slice(0, from) + text + data.slice(from); }
-  replaceData(from, count, text) { const data = this.data; this.data = data.slice(0, from) + text + data.slice(from + count); }
+  appendData(text) { this._replace(this.length, 0, String(text)); }
+  deleteData(from, count) { this._replace(from, count, ""); }
+  insertData(from, text) { this._replace(from, 0, String(text)); }
+  replaceData(from, count, text) { this._replace(from, count, String(text)); }
   substringData(from, count) { return this.data.slice(from, from + count); }
 }
 mix(CharacterData, childNode, sibling);
@@ -401,7 +408,15 @@ class Text extends CharacterData {
   get _nodeName() { return "#text"; }
   get assignedSlot() { const slot = at(native.slotOf(this._i)); return slot && rootOf(slot).mode === "open" ? slot : null; }
   get wholeText() { let node = this, text = ""; while (node.previousSibling?.nodeType === 3) node = node.previousSibling; while (node?.nodeType === 3) { text += node.data; node = node.nextSibling; } return text; }
-  splitText(from) { const rest = document.createTextNode(this.data.slice(from)); this.data = this.data.slice(0, from); if (this.parentNode) insert(this.parentNode, rest, this.nextSibling); return rest; }
+  splitText(from) {
+    const rest = document.createTextNode(this.data.slice(from));
+    if (this.parentNode) {
+      insert(this.parentNode, rest, this.nextSibling);
+      if (followed.length) eachEnd((node, offset) => node === this && offset > from ? [rest, offset - from] : null);
+    }
+    this._replace(from, this.length, "");
+    return rest;
+  }
 }
 class Comment extends CharacterData {
   constructor(text = "") { return document.createComment(text); }

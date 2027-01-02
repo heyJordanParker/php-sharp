@@ -4,11 +4,13 @@ const pointer = { x: 0, y: 0, over: null, down: null, last: null, count: 0, butt
 const pressed = { Control: false, Shift: false, Alt: false, Meta: false };
 const keysHeld = () => ({ ctrlKey: pressed.Control, shiftKey: pressed.Shift, altKey: pressed.Alt, metaKey: pressed.Meta });
 const where = (more) => ({ clientX: pointer.x, clientY: pointer.y, screenX: pointer.x, screenY: pointer.y, view: window, composed: true, buttons: pointer.buttons, ...keysHeld(), ...more });
+// A mouse event counts in whole pixels, as does a click. Only a pointer event tells parts of them.
+const whole = (more) => where({ clientX: Math.floor(pointer.x), clientY: Math.floor(pointer.y), screenX: Math.floor(pointer.x), screenY: Math.floor(pointer.y), ...more });
 const pointerMembers = { pointerId: 1, pointerType: "mouse", isPrimary: true };
 function both(target, name, { count = 0, ...more } = {}, cancelable = true) {
   const allowed = dispatch(target, trusted("PointerEvent", "pointer" + name, where({ bubbles: true, cancelable, ...pointerMembers, pressure: pointer.buttons ? 0.5 : 0, ...more })));
   const { button = 0, ...rest } = more;
-  return { allowed, mouse: () => dispatch(target, trusted("MouseEvent", "mouse" + name, where({ bubbles: true, cancelable, button: Math.max(button, 0), detail: count, ...rest }))) };
+  return { allowed, mouse: () => dispatch(target, trusted("MouseEvent", "mouse" + name, whole({ bubbles: true, cancelable, button: Math.max(button, 0), detail: count, ...rest }))) };
 }
 const ancestors = (node) => { const path = []; for (; node; node = above(node)) if (isElement(node)) path.push(node); return path; };
 
@@ -29,13 +31,14 @@ const input = {
     if (from !== to) {
       const old = ancestors(from), now = ancestors(to);
       if (from) both(from, "out", { relatedTarget: to }).mouse();
-      for (const one of old) if (!now.includes(one)) { dispatch(one, trusted("PointerEvent", "pointerleave", where({ relatedTarget: to, ...pointerMembers }))); dispatch(one, trusted("MouseEvent", "mouseleave", where({ relatedTarget: to }))); }
+      for (const one of old) if (!now.includes(one)) { dispatch(one, trusted("PointerEvent", "pointerleave", where({ relatedTarget: to, ...pointerMembers }))); dispatch(one, trusted("MouseEvent", "mouseleave", whole({ relatedTarget: to }))); }
       both(to, "over", { relatedTarget: from }).mouse();
-      for (const one of now.reverse()) if (!old.includes(one)) { dispatch(one, trusted("PointerEvent", "pointerenter", where({ relatedTarget: from, ...pointerMembers }))); dispatch(one, trusted("MouseEvent", "mouseenter", where({ relatedTarget: from }))); }
+      for (const one of now.reverse()) if (!old.includes(one)) { dispatch(one, trusted("PointerEvent", "pointerenter", where({ relatedTarget: from, ...pointerMembers }))); dispatch(one, trusted("MouseEvent", "mouseenter", whole({ relatedTarget: from }))); }
       pointer.over = to;
     }
     if (frame) { frame.inner.page.input.move(x - frame.box[0], y - frame.box[1]); return; }
     both(to, "move", { button: -1, ...by }).mouse();
+    if (dragged && pointer.buttons & 1) dragTo(to, x, y);
     checkpoint();
   },
   // The pointer went to another page.
@@ -47,7 +50,7 @@ const input = {
     native.hover(-1, -1);
     if (!from) return;
     both(from, "out").mouse();
-    for (const one of ancestors(from)) { dispatch(one, trusted("PointerEvent", "pointerleave", where(pointerMembers))); dispatch(one, trusted("MouseEvent", "mouseleave", where())); }
+    for (const one of ancestors(from)) { dispatch(one, trusted("PointerEvent", "pointerleave", where(pointerMembers))); dispatch(one, trusted("MouseEvent", "mouseleave", whole())); }
     checkpoint();
   },
   down(button, count) {
@@ -59,12 +62,13 @@ const input = {
     native.active(target._i);
     const { allowed, mouse } = both(target, "down", { button, count });
     checkpoint();
+    dragged = null;
     if (allowed ? mouse() : true) {
       const open = [...shown].reverse().filter((one) => one.popover === "auto" && !one.contains(target) && !one._invoker?.contains(target));
       const aim = ancestors(target).find((one) => native.focusable(one._i, false));
       focusOn(aim ?? null, false);
-      if (aim && isText(aim)) aim._start = aim._end = aim.value.length;
       for (const one of open) hidePopover(one);
+      if (button === 0 && target._isIn) press(aim && isText(aim) ? aim : target, pointer.x, pointer.y, count, pressed.Shift);
     }
     checkpoint();
   },
@@ -73,6 +77,8 @@ const input = {
     const target = captured ?? at(native.hit(pointer.x, pointer.y)[0] ?? -1) ?? document.documentElement;
     pointer.buttons &= ~(button === 0 ? 1 : button === 2 ? 2 : 4);
     both(target, "up", { button, count }).mouse();
+    if (dragged?.isHeld) selection.removeAllRanges();
+    dragged = null;
     native.active(-1);
     captured = null;
     checkpoint();
@@ -82,9 +88,9 @@ const input = {
     // A click goes to the element that holds both where the button went down and where it came up.
     const over = ancestors(target), common = first._isIn ? ancestors(first).find((one) => over.includes(one)) : null;
     if (!common || (isDisabled(common) && isControl(common))) return;
-    dispatch(common, trusted("PointerEvent", button === 0 ? "click" : button === 2 ? "contextmenu" : "auxclick", where({ bubbles: true, cancelable: true, button, detail: count, ...pointerMembers })));
+    dispatch(common, trusted("PointerEvent", button === 0 ? "click" : button === 2 ? "contextmenu" : "auxclick", whole({ bubbles: true, cancelable: true, button, detail: count, ...pointerMembers })));
     checkpoint();
-    if (button === 0 && count === 2) { dispatch(common, trusted("MouseEvent", "dblclick", where({ bubbles: true, cancelable: true, detail: 2 }))); checkpoint(); }
+    if (button === 0 && count === 2) { dispatch(common, trusted("MouseEvent", "dblclick", whole({ bubbles: true, cancelable: true, detail: 2 }))); checkpoint(); }
   },
   wheel(dx, dy) {
     if (entered) { entered.page.input.wheel(dx, dy); return; }
@@ -203,14 +209,8 @@ function keyOf(name) {
 // What a key does when no listener refused it.
 function keyDefault(element, { key, code }) {
   const text = isText(element), rich = !text && element.isContentEditable;
-  const shortcut = pressed.Control || pressed.Meta;
-  if (shortcut) {
-    const letter = key.toLowerCase();
-    if (letter === "a") { if (text) element.select(); else selection.selectAllChildren(rich ? element : document.body); }
-    else if (letter === "c" || letter === "x") { const picked = text ? element.value.slice(element.selectionStart, element.selectionEnd) : selection.toString(); if (clipboardEvent(element, letter === "c" ? "copy" : "cut", picked) && picked) { native.clipboard(picked); if (letter === "x" && (text || rich)) type(element, "", "deleteByCut"); } }
-    else if (letter === "v") { const held = native.clipboard(); if (clipboardEvent(element, "paste", held) && held && (text || rich)) type(element, held, "insertFromPaste"); }
-    return;
-  }
+  if (keyInText(element, key)) return;
+  if (pressed.Control || pressed.Meta) { shortcut(element, key); return; }
   if (key === "Tab") { byKeyboard = true; focusOn(nextInTurn(element, pressed.Shift)); if (focus && isText(focus)) { focus._start = 0; focus._end = focus.value.length; } return; }
   if (key === "Escape") { const popover = shown.findLast((one) => one.popover === "auto"); if (popover) hidePopover(popover); else modals.at(-1)?.requestClose(); return; }
   if (key.length === 1 || key === "Enter") {
@@ -218,7 +218,8 @@ function keyDefault(element, { key, code }) {
     if (!dispatch(element, trusted("KeyboardEvent", "keypress", { key, code, keyCode: letter, charCode: letter, ...keysHeld(), bubbles: true, cancelable: true, composed: true, view: window }))) return;
   }
   if (key === "Enter") {
-    if (element.localName === "textarea" || rich) { type(element, "\n", "insertLineBreak"); return; }
+    if (element.localName === "textarea") { type(element, "\n", "insertLineBreak"); return; }
+    if (rich) { type(element, "\n", pressed.Shift || element.closest("[contenteditable]")?.getAttribute("contenteditable") === "plaintext-only" ? "insertLineBreak" : "insertParagraph"); return; }
     if (/^(a|button|summary)$/.test(element.localName) || ["submit", "button", "reset", "image"].includes(element.type) && element.localName === "input") { clickOn(element, true); return; }
     if (element.localName === "input") {
       committed(element);
@@ -231,12 +232,6 @@ function keyDefault(element, { key, code }) {
     return;
   }
   if (text || rich) {
-    if (key === "Backspace" || key === "Delete") {
-      if (text && element.selectionStart === element.selectionEnd) { const at = element.selectionStart; if (key === "Backspace" ? at === 0 : at === element.value.length) return; const step = key === "Backspace" ? -1 : 1; element._start = Math.min(at, at + step); element._end = Math.max(at, at + step); }
-      type(element, "", key === "Backspace" ? "deleteContentBackward" : "deleteContentForward");
-      return;
-    }
-    if (text && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) { const size = element.value.length; const to = key === "Home" ? 0 : key === "End" ? size : key === "ArrowLeft" ? Math.max(0, element.selectionStart === element.selectionEnd ? element.selectionStart - 1 : element.selectionStart) : Math.min(size, element.selectionStart === element.selectionEnd ? element.selectionEnd + 1 : element.selectionEnd); if (pressed.Shift) key === "ArrowLeft" || key === "Home" ? element._start = to : element._end = to; else element._start = element._end = to; return; }
     if (element.type === "number" && (key === "ArrowUp" || key === "ArrowDown")) { step(element, key === "ArrowUp" ? 1 : -1); changedByHand(element); return; }
     if (key.length === 1) type(element, key, "insertText");
     return;
@@ -252,59 +247,6 @@ function changedByHand(element) {
   element._typed = true;
   dispatch(element, trusted("Event", "input", { bubbles: true, composed: true }));
   dispatch(element, trusted("Event", "change", { bubbles: true }));
-}
-function clipboardEvent(element, type, text) {
-  const data = new window.DataTransfer();
-  if (type === "paste") data.setData("text/plain", text);
-  const go = dispatch(element, trusted("ClipboardEvent", type, { clipboardData: data, bubbles: true, cancelable: true, composed: true }));
-  if (!go && type !== "paste" && data.getData("text/plain")) native.clipboard(data.getData("text/plain"));
-  return go;
-}
-
-// Changes the text a field or an editable element holds at the person's place in it.
-function type(element, text, kind) {
-  const field = isText(element);
-  if (field && element.readOnly) return;
-  if (!dispatch(element, trusted("InputEvent", "beforeinput", { data: kind === "insertLineBreak" ? null : text || null, inputType: kind, bubbles: true, cancelable: true, composed: true, view: window }))) return;
-  if (field) {
-    const value = element.value, start = element.selectionStart, end = element.selectionEnd;
-    let put = element.localName === "textarea" ? text : text.replace(/[\r\n]+/g, "");
-    if (element.maxLength >= 0) put = put.slice(0, Math.max(0, element.maxLength - (value.length - (end - start))));
-    const next = value.slice(0, start) + put + value.slice(end);
-    if (element.type === "number") {
-      if (!/^[-+\d.eE]*$/.test(put)) return;
-      const shown = element._shown !== undefined && element._shown.value === value ? element._shown.text.slice(0, start) + put + element._shown.text.slice(end) : next;
-      const fine = shown === "" || Number.isFinite(Number(shown));
-      element._bad = !fine;
-      element._shown = { text: shown, value: fine ? shown : "" };
-      setValue(element, fine ? shown : "");
-      element._start = element._end = start + put.length;
-    } else {
-      setValue(element, next);
-      element._start = element._end = start + put.length;
-    }
-    element._edited = element._typed = true;
-  } else {
-    const range = selection._range && element.contains(selection._range.startContainer) ? selection._range : (selection.selectAllChildren(element), selection._range.collapse(false), selection._range);
-    if (range.collapsed && kind === "deleteContentBackward") { const node = range.startContainer; if (node instanceof Text && range.startOffset > 0) range.setStart(node, range.startOffset - 1); else return; }
-    range.deleteContents();
-    if (kind === "insertLineBreak") { const line = document.createElement("br"); range.insertNode(line); range.setStartAfter(line); range.collapse(true); }
-    else if (text) {
-      let node = range.startContainer, offset = range.startOffset;
-      if (!(node instanceof Text)) { const made = document.createTextNode(""); node.insertBefore(made, node.childNodes[offset] ?? null); node = made; offset = 0; }
-      node.insertData(offset, text);
-      range.setStart(node, offset + text.length);
-      range.setEnd(node, offset + text.length);
-    }
-  }
-  dispatch(element, trusted("InputEvent", "input", { data: kind === "insertLineBreak" ? null : text || null, inputType: kind, bubbles: true, composed: true, view: window }));
-}
-function execCommand(name, value) {
-  const element = focus;
-  if (name === "copy") { const picked = element && isText(element) ? element.value.slice(element.selectionStart, element.selectionEnd) : selection.toString(); if (clipboardEvent(element ?? document.body, "copy", picked) && picked) native.clipboard(picked); return true; }
-  if (name === "insertText" && element && (isText(element) || element.isContentEditable)) { type(element, String(value), "insertText"); return true; }
-  if (name === "delete" && element) { type(element, "", "deleteContentBackward"); return true; }
-  return false;
 }
 function nextInTurn(element, back) {
   const scope = modals.at(-1) ?? document;

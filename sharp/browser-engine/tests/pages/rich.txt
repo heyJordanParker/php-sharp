@@ -1,0 +1,309 @@
+  -
+e <p>one two</p><p>three</p> | "one two":3 "one two":3
+
+e <p>one x y two</p><p>three</p> | "one x y two":7 "one x y two":7
+
+told keypress,,,true, ; beforeinput,insertText, ,true,"one two":3-"one two":3 ; input,insertText, ,false, ; keypress,,,true, ; beforeinput,insertText,x,true,"one&nbsp; two":4-"one&nbsp; two":4 ; input,insertText,x,false, ; keypress,,,true, ; beforeinput,insertText, ,true,"one x two":5-"one x two":5 ; input,insertText, ,false, ; keypress,,,true, ; beforeinput,insertText,y,true,"one x&nbsp; two":6-"one x&nbsp; two":6 ; input,insertText,y,false,
+
+e <p>one x two</p><p>three</p> | "one x two":6 "one x two":6
+
+told beforeinput,deleteContentBackward,,true,"one x y two":6-"one x y two":7 ; input,deleteContentBackward,,false, ; beforeinput,deleteContentForward,,true,"one x&nbsp; two":6-"one x&nbsp; two":7 ; input,deleteContentForward,,false,
+
+e <p>one x&nbsp;</p><p>two</p><p>three</p> | "two":0 "two":0
+
+told keypress,,,true, ; beforeinput,insertParagraph,,true,"one x two":6-"one x two":6 ; input,insertParagraph,,false,
+
+e <p>one x&nbsp;</p><p>newtwo</p><p>three</p> | "newtwo":3 "newtwo":3
+
+e <p>one x newtwo</p><p>three</p> | "one x newtwo":6 "one x newtwo":6
+
+e <p>one x newtwothree</p> | "one x newtwo":12 "one x newtwo":12
+
+told keypress,,,true, ; beforeinput,insertText,n,true,"two":0-"two":0 ; input,insertText,n,false, ; keypress,,,true, ; beforeinput,insertText,e,true,"ntwo":1-"ntwo":1 ; input,insertText,e,false, ; keypress,,,true, ; beforeinput,insertText,w,true,"netwo":2-"netwo":2 ; input,insertText,w,false, ; beforeinput,deleteContentBackward,,true,"one x&nbsp;":6-p:0 ; input,deleteContentBackward,,false, ; beforeinput,deleteContentForward,,true,"one x newtwo":12-p:0 ; input,deleteContentForward,,false,
+
+e <p>one x newtwo<br>three</p> | "three":0 "three":0
+
+e <p>one x newtwo<br><br>zthree</p> | "zthree":1 "zthree":1
+
+told keypress,,,true, ; beforeinput,insertLineBreak,,true,"one x newtwo":12-"one x newtwo":12 ; input,insertLineBreak,,false, ; keypress,,,true, ; beforeinput,insertLineBreak,,true,"three":0-"three":0 ; input,insertLineBreak,,false, ; keypress,,,true, ; beforeinput,insertText,z,true,"three":0-"three":0 ; input,insertText,z,false,
+
+e <p>one x newtwo</p><p>three</p>
+30
+e <p>one x&nbsp;</p><p>newtwo</p><p>three</p>
+32
+e <p>one x newtwo</p><p>three</p>
+34
+told beforeinput,historyUndo,,true, ; input,historyUndo,,false, ; beforeinput,historyUndo,,true, ; input,historyUndo,,false, ; beforeinput,historyRedo,,true, ; input,historyRedo,,false,
+
+  -
+ArrowRight "one two":1 "one two":1
+39
+Control+ArrowRight "one two":3 "one two":3
+41
+Shift+Control+ArrowRight "one two":3 "one two":7
+43
+End "one two":7 "one two":7
+45
+ArrowRight "three":0 "three":0
+47
+ArrowDown "three":5 "three":5
+49
+ArrowUp "one two":0 "one two":0
+51
+Shift+End "one two":0 "one two":7
+53
+ArrowLeft "one two":0 "one two":0
+55
+Control+Home "one two":0 "one two":0
+57
+Control+End "three":5 "three":5
+59
+Shift+Home "three":5 "three":0
+61
+ArrowRight "three":5 "three":5
+63
+Control+ArrowLeft "three":0 "three":0
+65
+Control+ArrowLeft "one two":7 "one two":7
+67
+Control+ArrowLeft "one two":4 "one two":4
+69
+ -
+e <p>one ree</p> | "one ree":4 "one ree":4
+
+told selectstart,,,true, ; selectstart,,,true, ; selectstart,,,true, ; selectstart,,,true, ; beforeinput,deleteContentBackward,,true,"one two":4-"three":2 ; input,deleteContentBackward,,false,
+
+  -
+e <p>one Qree</p> | "one Qree":5 "one Qree":5
+
+e <p>one Q</p><p>ree</p> | "ree":0 "ree":0
+
+  -
+e <p>one <b>two</b></p> | "two":0 "two":3
+
+true
+84
+told keypress,,,true, ; beforeinput,insertText,Q,true,"one two":4-"three":2 ; input,insertText,Q,false, ; keypress,,,true, ; beforeinput,insertParagraph,,true,"one Qree":5-"one Qree":5 ; input,insertParagraph,,false, ; beforeinput,formatBold,,true,"one two":4-"one two":7 ; input,formatBold,,false,
+
+e <p>one two</p> | "two":0 "two":3
+
+e <p>one <i>two</i></p> | "two":0 "two":3
+
+e <p>one <i>twox</i></p> | "twox":4 "twox":4
+
+e <p>one <i>twox<b>bb</b>cc</i></p> | "cc":2 "cc":2
+
+e <p>one <i>twox<b>bb</b>cc</i></p><p><i><br></i></p> | i:0 i:0
+
+e <p>one <i>twox<b>bb</b>cc</i></p><p><i>k</i></p> | "k":1 "k":1
+
+  -
+e plain<div>&nbsp;text</div> | "&nbsp;text":0 "&nbsp;text":0
+
+e plain<div><br></div><div>&nbsp;text</div> | "&nbsp;text":0 "&nbsp;text":0
+
+e plain<div><br></div><div>q text</div> | "q text":1 "q text":1
+
+e plain text | "plain text":5 "plain text":5
+
+ 0 -
+e a | "a":1 "a":1
+
+e a<div>b</div> | "b":1 "b":1
+
+e <br> | div:0 div:0
+
+e c&nbsp; d&nbsp; | "c&nbsp; d&nbsp;":5 "c&nbsp; d&nbsp;":5
+
+  -
+e <h2>Head</h2><div><br></div><ul><li>one</li><li>two</li></ul> | div:0 div:0
+
+ -
+e <h2>Head</h2><div><br></div><ul><li>one</li><li>two</li><li><br></li></ul> | li:0 li:0
+
+e <h2>Head</h2><div><br></div><ul><li>one</li><li>two</li></ul><div><br></div> | div:0 div:0
+
+e <h2>Head</h2><div><br></div><ul><li>one</li><li>two</li></ul><div>out</div> | "out":3 "out":3
+
+  -
+e <ul><li>onetwo</li></ul> | "onetwo":3 "onetwo":3
+
+  -
+e <p>one &nbsp;three</p> | "one ":4 "one ":4
+
+e <p>one <b>n</b>&nbsp;three</p> | "n":1 "n":1
+
+  -
+true <ul><li>a</li><li>b</li></ul>
+  -
+e <p>one <a href="/x">two</a></p> | "two":0 "two":3
+true
+e <p>one two</p> | "two":0 "two":3
+true
+e <p>one <font color="#ff0000">two</font></p> | "two":0 "two":3
+true
+e <p>one two</p> | "two":0 "two":3
+true
+e <h2>one two</h2> | "two":0 "two":3
+true
+e <h2 style="text-align: center;">one two</h2> | "two":0 "two":3
+true
+e <h2 style="text-align: center;">one new text</h2>
+true
+e <h2 style="text-align: center;">one new texttyped</h2>
+true
+e <h2 style="text-align: center;">one new texttyped</h2><div><br></div>
+true
+e <h2 style="text-align: center;">one new text</h2>
+true
+e <h2 style="text-align: center;">one new texttyped</h2><div><br></div>
+true
+told beforeinput,formatBold,,true,"two":0-"two":3 ; input,formatBold,,false, ; beforeinput,formatItalic,,true,"two":0-"two":3 ; input,formatItalic,,false, ; keypress,,,true, ; beforeinput,insertText,x,true,"two":3-"two":3 ; input,insertText,x,false, ; beforeinput,formatBold,,true,"twox":4-"twox":4 ; keypress,,,true, ; beforeinput,insertText,b,true,"twox":4-"twox":4 ; input,insertText,b,false, ; keypress,,,true, ; beforeinput,insertText,b,true,"b":1-"b":1 ; input,insertText,b,false, ; beforeinput,formatBold,,true,"bb":2-"bb":2 ; keypress,,,true, ; beforeinput,insertText,c,true,"bb":2-"bb":2 ; input,insertText,c,false, ; keypress,,,true, ; beforeinput,insertText,c,true,"c":1-"c":1 ; input,insertText,c,false, ; keypress,,,true, ; beforeinput,insertParagraph,,true,"cc":2-"cc":2 ; input,insertParagraph,,false, ; keypress,,,true, ; beforeinput,insertText,k,true,i:0-i:0 ; input,insertText,k,false, ; keypress,,,true, ; beforeinput,insertParagraph,,true,"plain text":5-"plain text":5 ; input,insertParagraph,,false, ; keypress,,,true, ; beforeinput,insertParagraph,,true,"&nbsp;text":0-"&nbsp;text":0 ; input,insertParagraph,,false, ; keypress,,,true, ; beforeinput,insertText,q,true,"&nbsp;text":0-"&nbsp;text":0 ; input,insertText,q,false, ; beforeinput,deleteContentBackward,,true,"q text":0-"q text":1 ; input,deleteContentBackward,,false, ; beforeinput,deleteContentBackward,,true,div:0-div:0 ; input,deleteContentBackward,,false, ; beforeinput,deleteContentBackward,,true,"plain":5-div:0 ; input,deleteContentBackward,,false, ; keypress,,,true, ; beforeinput,insertText,a,true,div:0-div:0 ; input,insertText,a,false, ; keypress,,,true, ; beforeinput,insertParagraph,,true,"a":1-"a":1 ; input,insertParagraph,,false, ; keypress,,,true, ; beforeinput,insertText,b,true,div:0-div:0 ; input,insertText,b,false, ; selectstart,,,true, ; beforeinput,deleteContentBackward,,true,"a":0-"b":1 ; input,deleteContentBackward,,false, ; keypress,,,true, ; beforeinput,insertText,c,true,div:0-div:0 ; input,insertText,c,false, ; keypress,,,true, ; beforeinput,insertText, ,true,"c":1-"c":1 ; input,insertText, ,false, ; keypress,,,true, ; beforeinput,insertText, ,true,"c&nbsp;":2-"c&nbsp;":2 ; input,insertText, ,false, ; keypress,,,true, ; beforeinput,insertText,d,true,"c&nbsp;&nbsp;":3-"c&nbsp;&nbsp;":3 ; input,insertText,d,false, ; keypress,,,true, ; beforeinput,insertText, ,true,"c&nbsp; d":4-"c&nbsp; d":4 ; input,insertText, ,false, ; keypress,,,true, ; beforeinput,insertParagraph,,true,"Head":4-"Head":4 ; input,insertParagraph,,false, ; keypress,,,true, ; beforeinput,insertParagraph,,true,"two":3-"two":3 ; input,insertParagraph,,false, ; keypress,,,true, ; beforeinput,insertParagraph,,true,li:0-li:0 ; input,insertParagraph,,false, ; keypress,,,true, ; beforeinput,insertText,o,true,div:0-div:0 ; input,insertText,o,false, ; keypress,,,true, ; beforeinput,insertText,u,true,"o":1-"o":1 ; input,insertText,u,false, ; keypress,,,true, ; beforeinput,insertText,t,true,"ou":2-"ou":2 ; input,insertText,t,false, ; beforeinput,deleteContentBackward,,true,"one":3-li:0 ; input,deleteContentBackward,,false, ; beforeinput,deleteContentForward,,true,"two":0-"two":3 ; input,deleteContentForward,,false, ; keypress,,,true, ; beforeinput,insertText,n,true,"one ":4-"one ":4 ; input,insertText,n,false, ; input,insertUnorderedList,,false, ; input,insertLink,/x,false, ; input,,,false, ; input,,,false, ; input,formatRemove,,false, ; input,,,false, ; input,formatJustifyCenter,,false, ; input,,,false, ; input,insertText,typed,false, ; input,insertParagraph,,false, ; input,historyUndo,,false, ; input,historyRedo,,false,
+
+  -
+ -
+e <p>one twoone</p> | "one twoone":10 "one twoone":10
+
+told beforeinput,insertFromPaste,,true, ; input,insertFromPaste,,false,
+
+ -
+e <p>one&nbsp;</p> | "one&nbsp;":4 "one&nbsp;":4
+
+told beforeinput,deleteByCut,,true, ; input,deleteByCut,,false,
+
+"only text":9 "only text":9
+174
+pt only textx y\nz
+176
+t "some words-here now" 12 12 forward
+
+Home
+t "some words-here now" 0 0 forward
+180 
+ArrowRight
+t "some words-here now" 1 1 forward
+183 
+Shift+ArrowRight
+t "some words-here now" 1 2 forward
+186 
+Shift+Control+ArrowRight
+t "some words-here now" 1 4 forward
+189 
+ArrowLeft
+t "some words-here now" 1 1 forward
+192 
+Control+ArrowRight
+t "some words-here now" 4 4 forward
+195 
+Control+ArrowRight
+t "some words-here now" 10 10 forward
+198 
+Shift+ArrowLeft
+t "some words-here now" 9 10 backward
+201 
+Control+Backspace
+t "some word-here now" 9 9 forward
+204 
+Shift+Home
+t "some word-here now" 0 9 backward
+207 
+Delete
+t "-here now" 0 0 forward
+210 
+ArrowUp
+t "-here now" 0 0 forward
+213 
+ArrowDown
+t "-here now" 9 9 forward
+216 
+Control+z
+t "some word-here now" 0 9 backward
+219 
+Control+z
+t "some words-here now" 9 10 backward
+222 
+Control+Shift+z
+t "some word-here now" 9 9 forward
+225 
+ArrowUp
+t "some word-here now" 0 0 forward
+228 
+ArrowDown
+t "some word-here now" 18 18 forward
+231 
+told selectstart,,,true, ; keypress,,,true, ; beforeinput,insertText,x,true, ; input,insertText,x,false, ; keypress,,,true, ; beforeinput,insertText, ,true, ; input,insertText, ,false, ; keypress,,,true, ; beforeinput,insertText,y,true, ; input,insertText,y,false, ; keypress,,,true, ; beforeinput,insertLineBreak,,true, ; input,insertLineBreak,,false, ; keypress,,,true, ; beforeinput,insertText,z,true, ; input,insertText,z,false, ; beforeinput,deleteContentBackward,,true, ; input,deleteContentBackward,,false, ; beforeinput,deleteContentForward,,true, ; input,deleteContentForward,,false, ; beforeinput,historyUndo,,true, ; input,historyUndo,,false, ; beforeinput,historyUndo,,true, ; input,historyUndo,,false, ; beforeinput,historyRedo,,true, ; input,historyRedo,,false,
+
+ta "first line\nsecond and longer line that wraps\nthird" 44 44 forward
+
+Control+Home
+ta "first line\nsecond and longer line that wraps\nthird" 0 0 forward
+238 
+ArrowDown
+ta "first line\nsecond and longer line that wraps\nthird" 11 11 forward
+241 
+End
+ta "first line\nsecond and longer line that wraps\nthird" 39 39 forward
+244 
+ArrowDown
+ta "first line\nsecond and longer line that wraps\nthird" 44 44 forward
+247 
+ArrowUp
+ta "first line\nsecond and longer line that wraps\nthird" 39 39 forward
+250 
+Shift+ArrowUp
+ta "first line\nsecond and longer line that wraps\nthird" 10 39 backward
+253 
+ArrowLeft
+ta "first line\nsecond and longer line that wraps\nthird" 10 10 forward
+256 
+Home
+ta "first line\nsecond and longer line that wraps\nthird" 0 0 forward
+259 
+Enter
+ta "\nfirst line\nsecond and longer line that wraps\nthird" 1 1 forward
+262 
+Control+Delete
+ta "\n line\nsecond and longer line that wraps\nthird" 1 1 forward
+265 
+Control+End
+ta "\n line\nsecond and longer line that wraps\nthird" 46 46 forward
+268 
+Shift+ArrowUp
+ta "\n line\nsecond and longer line that wraps\nthird" 39 46 backward
+271 
+Shift+ArrowUp
+ta "\n line\nsecond and longer line that wraps\nthird" 11 46 backward
+274 
+ArrowUp
+ta "\n line\nsecond and longer line that wraps\nthird" 6 6 forward
+277 
+ArrowUp
+ta "\n line\nsecond and longer line that wraps\nthird" 0 0 forward
+280 
+ArrowUp
+ta "\n line\nsecond and longer line that wraps\nthird" 0 0 forward
+283 
+ArrowDown
+ta "\n line\nsecond and longer line that wraps\nthird" 6 6 forward
+286 
+PageDown
+ta "\n line\nsecond and longer line that wraps\nthird" 46 46 forward
+289 
+told keypress,,,true, ; beforeinput,insertLineBreak,,true, ; input,insertLineBreak,,false, ; beforeinput,deleteWordForward,,true, ; input,deleteWordForward,,false,
+
+t "some word-here now" 10 14 forward
+
+"Words in a p":10 "Words in a p":11  
+296
+- -
+298
+"Other words":6 "Other words":6
+300
+"Other words":6 "Other words":6
+302
+"Other words":6 "Other words":6
+304
+"Other words":6 "Other words":6
+306
+told selectstart,,,true, ; selectstart,,,true, ; selectstart,,,true,
+

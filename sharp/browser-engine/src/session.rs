@@ -756,7 +756,15 @@ impl Session {
 
     /// An element a person can use with the keyboard.
     fn usable(&mut self, steps: &[Step], how: &str) -> Result<NodeId, String> {
-        self.wait_for(WAITING, |this| this.ready(steps)).map_err(|why| format!("{why} So it can't be {how}."))
+        let usable = |this: &mut Self| {
+            let found = this.ready(steps);
+            // A person can also get to an element that takes no room, such as an editor with nothing in it, by the keyboard.
+            match (this.found(steps), found) {
+                (Ok(id), Err(Not::Yet(_))) if natives::may_focus(id, true) => Ok(id),
+                (_, found) => found,
+            }
+        };
+        self.wait_for(WAITING, usable).map_err(|why| format!("{why} So it can't be {how}."))
     }
 
     fn field(&mut self, steps: &[Step]) -> Result<NodeId, String> {

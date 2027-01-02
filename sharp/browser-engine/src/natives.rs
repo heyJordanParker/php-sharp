@@ -43,7 +43,7 @@ natives! {
     "fragment" => fragment, "content" => content, "clone" => clone, "still" => still, "insert" => insert, "remove" => remove, "html" => html,
     "setHtml" => set_html, "setDocument" => set_document, "query" => query, "matches" => matches, "closest" => closest,
     "byId" => by_id, "root" => root, "handlers" => handlers, "innerText" => inner, "box" => one_box, "boxes" => boxes,
-    "contentBox" => content_box, "textBoxes" => text_boxes, "shape" => shape, "shapeMatrix" => shape_matrix, "shapeLength" => shape_length, "size" => size, "offsetParent" => offset_parent, "scroll" => scroll, "scrollBy" => scroll_by,
+    "contentBox" => content_box, "textBoxes" => text_boxes, "placeAt" => place_at, "caret" => caret, "lineEnd" => line_end, "shape" => shape, "shapeMatrix" => shape_matrix, "shapeLength" => shape_length, "size" => size, "offsetParent" => offset_parent, "scroll" => scroll, "scrollBy" => scroll_by,
     "scrollIntoView" => scroll_into_view, "scrolled" => scrolled, "hit" => hit, "visible" => visible, "shown" => shown,
     "focusable" => focusable, "focus" => focus, "hover" => hover, "active" => active, "target" => target, "top" => top,
     "state" => state, "setValue" => set_value, "setChecked" => set_checked, "image" => image, "loading" => loading,
@@ -772,6 +772,49 @@ fn text_boxes(scope: Scope, args: Args, mut give: Give) {
     give.set(array(scope, all).into());
 }
 
+/// The place nearest to a point, in the text that an element lays out or in that of a field.
+fn place_at(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    let (x, y, id) = (number(scope, &args, 0), number(scope, &args, 1), node(scope, &args, 2));
+    if flag(scope, &args, 3) {
+        if let Some((at, ends_row)) = document().field_at(id, x, y) {
+            give_numbers(scope, &mut give, &[0.0, at as f64, f64::from(u8::from(ends_row))]);
+        }
+        return;
+    }
+    give_place(scope, &mut give, document().place_at(x, y, id));
+}
+
+fn give_place(scope: Scope, give: &mut Give, place: Option<(NodeId, usize, bool)>) {
+    if let Some((id, offset, ends_row)) = place {
+        let number = f64::from(page().number(id));
+        give_numbers(scope, give, &[number, offset as f64, f64::from(u8::from(ends_row))]);
+    }
+}
+
+/// Where a place is in the text that it is laid out in, and the caret's box there.
+fn caret(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    let (id, offset) = (node(scope, &args, 0), whole(scope, &args, 1).max(0) as usize);
+    let ends_row = flag(scope, &args, 3);
+    let found = if flag(scope, &args, 2) { document().field_caret(id, offset, ends_row).map(|rect| (id, offset, rect)) } else { document().caret(id, offset, ends_row) };
+    if let Some((root, at, rect)) = found {
+        give_numbers(scope, &mut give, &[root.as_u64() as f64, at as f64, rect.x, rect.y, rect.width, rect.height]);
+    }
+}
+
+fn line_end(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    let (id, offset, to_end) = (node(scope, &args, 0), whole(scope, &args, 1).max(0) as usize, flag(scope, &args, 2));
+    let ends_row = flag(scope, &args, 4);
+    if !flag(scope, &args, 3) {
+        return give_place(scope, &mut give, document().line_end(id, offset, ends_row, to_end).map(|(id, offset)| (id, offset, to_end)));
+    }
+    if let Some(at) = document().field_line_end(id, offset, ends_row, to_end) {
+        give.set_double(at as f64);
+    }
+}
+
 fn content_box(scope: Scope, args: Args, mut give: Give) {
     page().fresh();
     let id = node(scope, &args, 0);
@@ -1017,7 +1060,7 @@ fn focusable(scope: Scope, args: Args, mut give: Give) {
     give.set_bool(may_focus(id, flag(scope, &args, 1)));
 }
 
-fn may_focus(id: NodeId, seen: bool) -> bool {
+pub fn may_focus(id: NodeId, seen: bool) -> bool {
     let Some(node) = document().get_node(id) else { return false };
     let Some(element) = node.element_data() else { return false };
     let value = |name: &str| element.attrs().iter().find(|one| &*one.name.local == name).map(|one| &*one.value);

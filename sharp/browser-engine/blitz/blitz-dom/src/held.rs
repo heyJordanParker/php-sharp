@@ -708,38 +708,23 @@ impl BaseDocument {
         let holder = node.with(node.parent?);
         let root = node.inline_root_ancestor()?;
         let layout = root.element_data()?.inline_layout_data.as_deref()?;
-        // Scripts count in the units of UTF-16.
-        let place = |wanted: usize| {
-            let mut units = 0;
-            text.content.char_indices().find(|(_, letter)| { let is_there = units >= wanted; units += letter.len_utf16(); is_there }).map_or(text.content.len(), |(at, _)| at)
-        };
-        let start = layout.offset_map.layout_offset(id.as_u64(), place(from))?;
-        let end = layout.offset_map.layout_offset(id.as_u64(), place(to))?;
+        let place = |wanted: usize| layout.offset_map.layout_offset(id.as_u64(), crate::carets::byte_at(&text.content, wanted));
+        let (start, end) = (place(from)?, place(to)?);
+        if start == end {
+            return if from != to || layout.text.is_empty() { None } else { Some(vec![self.caret(id, from, false)?.2]) };
+        }
         let cursor = |at, side| parley::Cursor::from_byte_index(&layout.layout, at, side);
         let scale = f64::from(layout.layout.scale());
         let size = holder.primary_styles()?.get_font().font_size.used_size().px();
-        let (up, down) = (f64::from((size * 0.905).round()), f64::from((size * 0.212).round()));
-        let inset = root.unrounded_layout();
-        let (x, y) = self.window_position(root);
-        let x = x + f64::from(inset.padding.left + inset.border.left);
-        let y = y + f64::from(inset.padding.top + inset.border.top + layout.block_offset);
+        let (x, y) = self.text_origin(root, layout);
         let boxed = |left: f64, right: f64, line: usize| {
-            let baseline = layout.layout.lines().nth(line).map_or(0.0, |line| f64::from(line.metrics().baseline)) / scale;
+            let baseline = layout.layout.get(line).map_or(0.0, |line| f64::from(line.metrics().baseline)) / scale;
+            let (up, down) = crate::carets::letters(&layout.layout, line, start, size);
             BoundingRect { x: x + left / scale, y: y + baseline - up, width: (right - left) / scale, height: up + down }
         };
-        let found: Vec<_> = if start == end {
-            if from != to || layout.text.is_empty() {
-                return None;
-            }
-            let caret = cursor(start, parley::Affinity::Downstream).geometry(&layout.layout, 0.0);
-            let middle = f64::midpoint(caret.y0, caret.y1) as f32;
-            let line = layout.layout.lines().position(|line| line.metrics().block_max_coord > middle)?;
-            vec![boxed(caret.x0, caret.x0, line)]
-        } else {
-            let whole = parley::Selection::new(cursor(start, parley::Affinity::Downstream), cursor(end, parley::Affinity::Upstream));
-            whole.geometry(&layout.layout).into_iter().map(|(part, line)| boxed(part.x0, part.x1, line)).collect()
-        };
-        Some(found.into_iter().map(|rect| self.transformed(root.id, rect)).collect())
+        let whole = parley::Selection::new(cursor(start, parley::Affinity::Downstream), cursor(end, parley::Affinity::Upstream));
+        let found = whole.geometry(&layout.layout).into_iter().map(|(part, line)| boxed(part.x0, part.x1, line));
+        Some(found.map(|rect| self.transformed(root.id, rect)).collect())
     }
 }
 

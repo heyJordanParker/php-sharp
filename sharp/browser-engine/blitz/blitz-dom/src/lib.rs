@@ -52,6 +52,7 @@ mod html;
 /// Loading of `<iframe>` elements into sub-documents.
 mod iframe;
 /// Integration of taffy and the DOM.
+mod carets;
 mod layout;
 mod media;
 mod mutator;

@@ -83,7 +83,13 @@ class Document extends Node {
   getAnimations() { return [...playing]; }
   exitFullscreen() { return Promise.resolve(); }
   execCommand(name, _ui, value) { return execCommand(name, value); }
-  queryCommandSupported() { return false; }
+  queryCommandSupported(name) { return Object.keys(commands).some((one) => one.toLowerCase() === String(name).toLowerCase()) || /^(copy|cut|selectall|stylewithcss|defaultparagraphseparator)$/i.test(name); }
+  queryCommandEnabled(name) { return this.queryCommandSupported(name) && (!!editedNow() || /^(copy|cut|selectall)$/i.test(name)); }
+  queryCommandState(name) { return commandState(name); }
+  queryCommandIndeterm() { return false; }
+  queryCommandValue(name) { return commandValue(name); }
+  caretRangeFromPoint(x, y) { const target = this.elementFromPoint(x, y), place = target && placeAt(x, y, target); if (!place) return null; const range = new Range(); range.setStart(place[0], place[1]); range.setEnd(place[0], place[1]); return range; }
+  caretPositionFromPoint(x, y) { const range = this.caretRangeFromPoint(x, y); return range && { offsetNode: range.startContainer, offset: range.startOffset, getClientRect: () => range.getBoundingClientRect() }; }
   write(...parts) { const html = parts.join(""); if (!native.write(html)) { if (this._ready === "complete") { this.open(); } this.body?.insertAdjacentHTML("beforeend", html); for (const script of this.body?.querySelectorAll("script") ?? []) { started.delete(script); runScript(script); } } }
   writeln(...parts) { this.write(...parts, "\n"); }
   open() { this.body?.replaceChildren(); return this; }
@@ -230,109 +236,6 @@ class NodeIterator {
   }
   detach() {}
 }
-
-const sizeOf = (node) => node instanceof CharacterData ? node.length : node.childNodes.length;
-const indexOf = (node) => [...node.parentNode.childNodes].indexOf(node);
-class Range {
-  constructor() { this.startContainer = this.endContainer = document; this.startOffset = this.endOffset = 0; }
-  get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
-  get commonAncestorContainer() { let node = this.startContainer; while (node && !node.contains(this.endContainer)) node = node.parentNode; return node; }
-  setStart(node, offset) { this.startContainer = node; this.startOffset = offset; if (this._order(node, offset, this.endContainer, this.endOffset) > 0) { this.endContainer = node; this.endOffset = offset; } }
-  setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; if (this._order(this.startContainer, this.startOffset, node, offset) > 0) { this.startContainer = node; this.startOffset = offset; } }
-  setStartBefore(node) { this.setStart(node.parentNode, indexOf(node)); }
-  setStartAfter(node) { this.setStart(node.parentNode, indexOf(node) + 1); }
-  setEndBefore(node) { this.setEnd(node.parentNode, indexOf(node)); }
-  setEndAfter(node) { this.setEnd(node.parentNode, indexOf(node) + 1); }
-  _order(a, i, b, j) {
-    if (a === b) return Math.sign(i - j);
-    if (a.contains(b)) { let node = b; while (node.parentNode !== a) node = node.parentNode; return indexOf(node) < i ? 1 : -1; }
-    if (b.contains(a)) return -this._order(b, j, a, i);
-    return a.compareDocumentPosition(b) & 4 ? -1 : 1;
-  }
-  collapse(toStart = false) { if (toStart) { this.endContainer = this.startContainer; this.endOffset = this.startOffset; } else { this.startContainer = this.endContainer; this.startOffset = this.endOffset; } }
-  selectNode(node) { this.startContainer = this.endContainer = node.parentNode; this.startOffset = indexOf(node); this.endOffset = this.startOffset + 1; }
-  selectNodeContents(node) { this.startContainer = this.endContainer = node; this.startOffset = 0; this.endOffset = sizeOf(node); }
-  cloneRange() { return Object.assign(new Range(), this); }
-  detach() {}
-  compareBoundaryPoints(how, other) { const [a, i] = how === 0 || how === 3 ? [this.startContainer, this.startOffset] : [this.endContainer, this.endOffset], [b, j] = how === 0 || how === 1 ? [other.startContainer, other.startOffset] : [other.endContainer, other.endOffset]; return this._order(a, i, b, j); }
-  comparePoint(node, offset) { return this._order(node, offset, this.startContainer, this.startOffset) < 0 ? -1 : this._order(node, offset, this.endContainer, this.endOffset) > 0 ? 1 : 0; }
-  isPointInRange(node, offset) { return this.comparePoint(node, offset) === 0; }
-  intersectsNode(node) { const parent = node.parentNode; if (!parent) return true; const index = indexOf(node); return this._order(parent, index, this.endContainer, this.endOffset) < 0 && this._order(parent, index + 1, this.startContainer, this.startOffset) > 0; }
-  // Each node that is inside from its start to its end, and the texts cut at both ends.
-  _parts() {
-    const texts = [], whole = [];
-    const walk = (node) => {
-      if (!this.intersectsNode(node) && node !== this.commonAncestorContainer) return;
-      if (node instanceof CharacterData) { const from = node === this.startContainer ? this.startOffset : 0, to = node === this.endContainer ? this.endOffset : node.length; if (to > from) texts.push([node, from, to]); return; }
-      const index = node.parentNode ? indexOf(node) : 0;
-      if (node !== this.commonAncestorContainer && this.comparePoint(node.parentNode, index) === 0 && this.comparePoint(node.parentNode, index + 1) === 0) { whole.push(node); return; }
-      for (const child of [...node.childNodes]) walk(child);
-    };
-    walk(this.commonAncestorContainer);
-    return { texts, whole };
-  }
-  toString() { const out = []; const walk = (node) => { if (node instanceof Text) { if (this.intersectsNode(node)) out.push(node.data.slice(node === this.startContainer ? this.startOffset : 0, node === this.endContainer ? this.endOffset : undefined)); } else for (const child of node.childNodes) walk(child); }; walk(this.commonAncestorContainer); return out.join(""); }
-  deleteContents() { const { texts, whole } = this._parts(); const { startContainer, startOffset } = this; for (const node of whole) remove(node); for (const [node, from, to] of texts) node.deleteData(from, to - from); this.setStart(startContainer, Math.min(startOffset, sizeOf(startContainer))); this.collapse(true); }
-  cloneContents() { const fragment = document.createDocumentFragment(); const { texts, whole } = this._parts(); for (const node of whole) fragment.appendChild(node.cloneNode(true)); for (const [node, from, to] of texts) fragment.appendChild(document.createTextNode(node.data.slice(from, to))); return fragment; }
-  extractContents() { const fragment = this.cloneContents(); this.deleteContents(); return fragment; }
-  insertNode(node) { const { startContainer: into, startOffset: offset } = this; if (into instanceof Text) { const rest = into.splitText(offset); rest.parentNode.insertBefore(node, rest); } else into.insertBefore(node, into.childNodes[offset] ?? null); }
-  surroundContents(node) { node.appendChild(this.extractContents()); this.insertNode(node); this.selectNode(node); }
-  createContextualFragment(html) { const fragment = document.createDocumentFragment(); const context = isElement(this.startContainer) ? this.startContainer : this.startContainer.parentElement ?? document.body; parseInto(fragment, context, html); for (const script of fragment.querySelectorAll("script")) started.delete(script); return fragment; }
-  getBoundingClientRect() { const boxes = [...this.getClientRects()]; if (!boxes.length) return new DOMRect(); const left = Math.min(...boxes.map((one) => one.left)), top = Math.min(...boxes.map((one) => one.top)); return new DOMRect(left, top, Math.max(...boxes.map((one) => one.right)) - left, Math.max(...boxes.map((one) => one.bottom)) - top); }
-  getClientRects() {
-    const { startContainer, startOffset } = this, boxes = [];
-    const add = (found) => { for (const box of found) boxes.push(box instanceof DOMRect ? box : new DOMRect(...box)); };
-    if (this.collapsed) { if (startContainer instanceof Text) add(native.textBoxes(startContainer._i, startOffset, startOffset)); return fixed(boxes); }
-    const walk = (node) => {
-      if (!this.intersectsNode(node)) return;
-      if (node instanceof Text) {
-        const from = node === this.startContainer ? this.startOffset : 0, to = node === this.endContainer ? this.endOffset : node.length;
-        if (from < to) add(native.textBoxes(node._i, from, to));
-        return;
-      }
-      if (isElement(node) && node !== this.commonAncestorContainer && !node.contains(this.startContainer) && !node.contains(this.endContainer)) add(node.getClientRects());
-      for (const child of node.childNodes) walk(child);
-    };
-    walk(this.commonAncestorContainer);
-    return fixed(boxes);
-  }
-}
-Object.assign(Range, { START_TO_START: 0, START_TO_END: 1, END_TO_END: 2, END_TO_START: 3 });
-class Selection {
-  _range = null;
-  get rangeCount() { return this._range ? 1 : 0; }
-  get anchorNode() { return this._range?.startContainer ?? null; }
-  get anchorOffset() { return this._range?.startOffset ?? 0; }
-  get focusNode() { return this._range?.endContainer ?? null; }
-  get focusOffset() { return this._range?.endOffset ?? 0; }
-  get isCollapsed() { return this._range?.collapsed ?? true; }
-  get type() { return !this._range ? "None" : this._range.collapsed ? "Caret" : "Range"; }
-  get direction() { return "none"; }
-  _changed() { if (this._told) return; this._told = true; task(() => { this._told = false; dispatch(document, trusted("Event", "selectionchange")); }); }
-  getRangeAt(index) { if (index !== 0 || !this._range) throw new DOMException(`${index} is not a valid index.`, "IndexSizeError"); return this._range; }
-  addRange(range) { if (!this._range) { this._range = range; this._changed(); } }
-  removeRange() { this.removeAllRanges(); }
-  removeAllRanges() { if (this._range) { this._range = null; this._changed(); } }
-  empty() { this.removeAllRanges(); }
-  collapse(node, offset = 0) { if (!node) { this.removeAllRanges(); return; } const range = new Range(); range.startContainer = range.endContainer = node; range.startOffset = range.endOffset = offset; this._range = range; this._changed(); }
-  setPosition(node, offset) { this.collapse(node, offset); }
-  collapseToStart() { this._range?.collapse(true); }
-  collapseToEnd() { this._range?.collapse(false); }
-  extend(node, offset = 0) { this._range?.setEnd(node, offset); this._changed(); }
-  setBaseAndExtent(from, i, to, j) { const range = new Range(); range.startContainer = range.endContainer = from; range.startOffset = range.endOffset = i; range._order(from, i, to, j) <= 0 ? range.setEnd(to, j) : range.setStart(to, j); this._range = range; this._changed(); }
-  selectAllChildren(node) { const range = new Range(); range.selectNodeContents(node); this._range = range; this._changed(); }
-  containsNode(node, partly = false) { return !!this._range && (partly ? this._range.intersectsNode(node) : this._range.comparePoint(node.parentNode, indexOf(node)) === 0 && this._range.comparePoint(node.parentNode, indexOf(node) + 1) === 0); }
-  deleteFromDocument() { this._range?.deleteContents(); }
-  modify() {}
-  // What a person would copy, so without what isn't drawn.
-  toString() {
-    const range = this._range, holder = range?.startContainer;
-    if (!range || range.collapsed) return "";
-    const whole = holder === range.endContainer && holder instanceof HTMLElement && range.startOffset === 0 && range.endOffset === holder.childNodes.length;
-    return whole ? holder.innerText : range.toString().replace(/\s+/g, " ");
-  }
-}
-const selection = new Selection();
 
 // ---- What watches boxes, sight and the screen
 

@@ -14,7 +14,7 @@ use crate::natives;
 use crate::page::{Page, Turn, bind, current};
 
 /// The page's side of the browser, in the order its parts need each other.
-const SOURCES: [&str; 12] = [
+const SOURCES: [&str; 13] = [
     include_str!("js/events.js"),
     include_str!("js/standards.js"),
     include_str!("js/dom.js"),
@@ -24,6 +24,7 @@ const SOURCES: [&str; 12] = [
     include_str!("js/indexed.js"),
     include_str!("js/xpath.js"),
     include_str!("js/documents.js"),
+    include_str!("js/editing.js"),
     include_str!("js/window.js"),
     include_str!("js/frames.js"),
     include_str!("js/input.js"),
@@ -451,4 +452,21 @@ pub fn new_world(handles: &mut v8::PinScope<'_, '_, ()>, page: &mut Page) -> (v8
     let page = global.get(scope, name.into()).and_then(|page| page.to_object(scope)).expect("the snapshot has the page");
     global.delete(scope, name.into());
     (v8::Global::new(scope, context), v8::Global::new(scope, page))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::SOURCES;
+
+    /// The parts share one scope, where a second function of a name takes the place of the first without a word.
+    #[test]
+    fn each_function_of_the_pages_side_has_a_name_of_its_own() {
+        let functions = SOURCES.iter().flat_map(|source| source.lines()).filter_map(|line| line.strip_prefix("async ").unwrap_or(line).strip_prefix("function "));
+        let names = functions.filter_map(|rest| rest.split('(').next());
+        let mut seen = HashSet::new();
+        let twice: Vec<_> = names.filter(|name| !seen.insert(*name)).collect();
+        assert!(twice.is_empty(), "declared twice: {twice:?}");
+    }
 }

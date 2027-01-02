@@ -166,7 +166,7 @@ eventClass("KeyboardEvent", "UIEvent", { key: "", code: "", location: 0, repeat:
   ...modifier,
   get which() { return this.keyCode || this.charCode; },
 });
-eventClass("InputEvent", "UIEvent", { data: null, isComposing: false, inputType: "", dataTransfer: null }, { getTargetRanges() { return []; } });
+eventClass("InputEvent", "UIEvent", { data: null, isComposing: false, inputType: "", dataTransfer: null }, { getTargetRanges() { return (this._ranges ?? []).map((one) => ({ startContainer: one.startContainer, startOffset: one.startOffset, endContainer: one.endContainer, endOffset: one.endOffset, collapsed: one.collapsed })); } });
 eventClass("CompositionEvent", "UIEvent", { data: "" });
 eventClass("TouchEvent", "UIEvent", { touches: [], targetTouches: [], changedTouches: [], ...held });
 eventClass("SubmitEvent", "Event", { submitter: null });
