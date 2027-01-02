@@ -157,6 +157,12 @@ impl FunctionLikes {
     ) -> &mago_word::StableMap<(Word, Word), crate::metadata::shared::Shared<FunctionLikeMetadata>> {
         &self.0
     }
+
+    /// The map, without the record of what is read of it.
+    #[must_use]
+    pub fn into_map(self) -> mago_word::StableMap<(Word, Word), crate::metadata::shared::Shared<FunctionLikeMetadata>> {
+        self.0
+    }
 }
 
 impl std::ops::Deref for FunctionLikes {

@@ -250,8 +250,8 @@ impl Server {
         self.service.persist_after_compile();
     }
 
-    /// Starts to work out [`Self::walked_tests`] on a thread of its own, with a stack of `stack_size` bytes, while the
-    /// caller goes on.
+    /// Starts to work out [`Self::walked_tests`] on threads of its own, with a stack of `stack_size` bytes each, while the
+    /// caller goes on. On the threads the caller uses, the caller would take tests to walk whenever it waits for one.
     pub fn walk_tests_ahead(&self, stack_size: usize) {
         let walked = Arc::clone(&self.walked);
         let codebase = self.service.shared_codebase();
@@ -259,7 +259,16 @@ impl Server {
         // Without the thread, the first caller works it out.
         let _ = std::thread::Builder::new().name("tests".to_owned()).stack_size(stack_size).spawn(move || {
             let [native, external, late] = &references;
-            walked.get_or_init(|| walk_tests(&codebase, SymbolReferenceParts::new(native, external, late)));
+            let walk = || walk_tests(&codebase, SymbolReferenceParts::new(native, external, late));
+            let threads = rayon::ThreadPoolBuilder::new()
+                .num_threads(rayon::current_num_threads())
+                .stack_size(stack_size)
+                .thread_name(|at| format!("tests {at}"))
+                .build();
+            walked.get_or_init(|| match threads {
+                Ok(threads) => threads.install(walk),
+                Err(_) => walk(),
+            });
         });
     }
 

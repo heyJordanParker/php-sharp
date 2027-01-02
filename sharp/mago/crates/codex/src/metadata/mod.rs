@@ -3907,6 +3907,8 @@ impl CodebaseMetadata {
         let mut every_class_like = Vec::new();
         let mut every_scanned_class_like = Vec::new();
         let mut every_function_like = Vec::new();
+        let mut every_symbol = Vec::new();
+        let mut every_signature = Vec::new();
         for part in parts {
             let CodebaseMetadata {
                 infer_types_from_usage: _,
@@ -3954,7 +3956,7 @@ impl CodebaseMetadata {
             every_scanned_class_like.push(scanned_class_likes);
             every_function_like.push(function_likes);
             self.class_like_alias_declarations.extend(class_like_alias_declarations);
-            self.symbols.extend(symbols.into_inner());
+            every_symbol.push(symbols);
             if !constants.is_empty() {
                 self.constants.extend(constants);
             }
@@ -3969,7 +3971,7 @@ impl CodebaseMetadata {
             for (name, members) in extensions {
                 self.extensions.entry(name).or_default().extend(members);
             }
-            self.file_signatures.extend(file_signatures);
+            every_signature.push(file_signatures);
             self.patch_class_likes.extend(patch_class_likes);
             self.patch_function_likes.extend(patch_function_likes);
             self.patch_constants.extend(patch_constants);
@@ -3980,14 +3982,17 @@ impl CodebaseMetadata {
             self.application_files.extend(application_files);
             self.dev_packages.extend(dev_packages);
         }
-        let (class_likes, scanned_class_likes) = (&mut self.class_likes, &mut self.scanned_class_likes);
-        let function_likes = &mut self.function_likes;
+        let Self { class_likes, scanned_class_likes, function_likes, symbols, file_signatures, .. } = self;
         rayon::join(
-            || every_function_like.into_iter().for_each(|part| function_likes.extend(part)),
+            || every_function_like.into_iter().for_each(|part| fill(function_likes, part.into_map())),
             || {
                 rayon::join(
-                    || every_class_like.into_iter().for_each(|part| class_likes.extend(part)),
-                    || every_scanned_class_like.into_iter().for_each(|part| scanned_class_likes.extend(part)),
+                    || every_class_like.into_iter().for_each(|part| fill(class_likes, part)),
+                    || {
+                        every_scanned_class_like.into_iter().for_each(|part| fill(scanned_class_likes, part));
+                        every_symbol.into_iter().for_each(|part| symbols.extend(part.into_inner()));
+                        every_signature.into_iter().for_each(|part| fill(file_signatures, part.into_inner()));
+                    },
                 )
             },
         );
@@ -4063,6 +4068,21 @@ impl CodebaseMetadata {
     #[must_use]
     pub fn get_all_file_ids(&self) -> Vec<FileId> {
         self.file_signatures.keys().copied().collect()
+    }
+}
+
+/// Puts the entries of `part` into `map`, over those of the same key. The smaller of the two moves, since the prelude's
+/// part holds most of a codebase.
+fn fill<K, V>(map: &mut mago_word::StableMap<K, V>, part: mago_word::StableMap<K, V>)
+where
+    K: Eq + std::hash::Hash,
+{
+    if part.len() <= map.len() {
+        map.extend(part);
+        return;
+    }
+    for (key, value) in std::mem::replace(map, part) {
+        map.entry(key).or_insert(value);
     }
 }
 

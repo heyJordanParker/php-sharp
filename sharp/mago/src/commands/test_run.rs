@@ -435,45 +435,55 @@ pub(crate) struct TestRun<'run> {
 
 impl TestRun<'_> {
     /// Runs each test of `tests` that `skipped` does not name, on a fresh object for each case, in at most `threads`
-    /// copies of `first`, or of a process it starts when there is none yet. It prints each failed test as it fails and how
-    /// the run ended, records in `passed` what each test of `tests` did, and succeeds when every case did.
+    /// copies of `first`, or of a process it starts when there is none yet. It gets ready, and starts once `built`
+    /// returns, or gives none when that says there is nothing to run. It prints each failed test as it fails and how the
+    /// run ended, records in `passed` what each test of `tests` did, and succeeds when every case did.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn methods(
         &self,
         filter: Option<&str>,
         tests: &[TestHash],
         skipped: &HashMap<&str, usize>,
         passed: &mut Passed,
-        first: Option<FirstProcess>,
+        built: impl FnOnce() -> bool,
+        first: impl FnOnce() -> Option<FirstProcess>,
         clock: &impl Clock,
-    ) -> ExitCode {
+    ) -> Option<ExitCode> {
         let Self { root, .. } = *self;
         let cases: usize = skipped.values().sum();
         // With every test skipped, no engine process starts.
         if !tests.is_empty() && skipped.len() == tests.len() {
+            if !built() {
+                return None;
+            }
             self.screen.print(format!("No test to run. Skipped {} this edit can't reach.", count_of(cases, "test")));
 
-            return ExitCode::SUCCESS;
+            return Some(ExitCode::SUCCESS);
         }
         let listed: Vec<&TestHash> = tests
             .iter()
             .filter(|test| !skipped.contains_key(test.name.as_str()))
             .filter(|test| filter.is_none_or(|filter| test.name.contains(filter)))
             .collect();
-        // It starts beside what the run writes for it.
-        let first = match first.map_or_else(|| FirstProcess::start(self.install, root, self.detailed), Ok) {
+        let jobs = match Jobs::new(Job::of(&listed, self.threads)) {
+            Ok(jobs) => jobs,
+            Err(error) => {
+                return built().then(|| {
+                    eprintln!("error: sharp can't hand its test processes their tests: {error}.");
+
+                    ExitCode::FAILURE
+                });
+            }
+        };
+        if !built() {
+            return None;
+        }
+        let first = match first().map_or_else(|| FirstProcess::start(self.install, root, self.detailed), Ok) {
             Ok(first) => first,
             Err(error) => {
                 self.screen.print(format!("✘ A test process could not start: {error}"));
 
-                return ExitCode::FAILURE;
-            }
-        };
-        let jobs = match Jobs::new(Job::of(&listed, self.threads)) {
-            Ok(jobs) => jobs,
-            Err(error) => {
-                eprintln!("error: sharp can't hand its test processes their tests: {error}.");
-
-                return ExitCode::FAILURE;
+                return Some(ExitCode::FAILURE);
             }
         };
 
@@ -514,7 +524,7 @@ impl TestRun<'_> {
             worker.group = None;
         }
 
-        run.finish(tests, passed, clock.now().duration_since(started), cases)
+        Some(run.finish(tests, passed, clock.now().duration_since(started), cases))
     }
 }
 

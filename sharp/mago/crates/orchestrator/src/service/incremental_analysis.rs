@@ -1011,8 +1011,19 @@ impl StoredAnalysis {
         ahead.start::<(UseFindings, UseFindings)>(objects, &tree, USE_FINDINGS);
         #[cfg(not(target_arch = "wasm32"))]
         ahead.start::<Reach>(objects, &tree, REACH);
+        // The maps an edit reads are decoded meanwhile too.
+        let maps = || {
+            let (_, id) = tree.get(MAPS)?;
+            let named = objects.read_tree(id).ok()?;
+            let maps = DerivedMaps::read(|name| objects.read_blob(named.get(name.as_bytes())?.1).ok())?;
+            let ids = DerivedMaps::NAMES.iter().map(|name| Some(named.get(name.as_bytes())?.1));
+            let ids = ids.collect::<Option<Vec<ObjectId>>>()?;
+            maps.decode();
+
+            Some((maps, ids))
+        };
         // What takes long to decode is decoded at once.
-        let (((state, rest), references), (prelude, parts)) = rayon::join(
+        let (((state, rest), (references, maps)), (prelude, parts)) = rayon::join(
             || {
                 rayon::join(
                     || {
@@ -1021,12 +1032,17 @@ impl StoredAnalysis {
                             read_part::<CodebaseMetadata>(objects, &tree, REST),
                         )
                     },
-                    || read_part::<ReferenceGraphs<'static>>(objects, &tree, REFERENCES),
+                    || rayon::join(|| read_part::<ReferenceGraphs<'static>>(objects, &tree, REFERENCES), maps),
                 )
             },
             || {
                 rayon::join(
-                    || decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES),
+                    || {
+                        let prelude = decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES)?;
+                        let entries = Arc::new(prelude.shared_entries());
+
+                        Ok::<_, bincode::error::DecodeError>((prelude, entries))
+                    },
                     || {
                         named
                             .into_par_iter()
@@ -1045,25 +1061,18 @@ impl StoredAnalysis {
                 )
             },
         );
-        let (Some(Ok(state)), Some((rest_id, rest)), Some((references_id, references)), Ok(prelude), Some(parts)) =
-            (state, rest, references, prelude, parts)
+        let (Some(Ok(state)), Some((rest_id, rest)), Some((references_id, references))) = (state, rest, references)
         else {
             return None;
         };
-        let (maps, map_ids) = tree.get(MAPS).and_then(|(_, id)| {
-            let named = objects.read_tree(id).ok()?;
-            let maps = DerivedMaps::read(|name| objects.read_blob(named.get(name.as_bytes())?.1).ok())?;
-            let ids = DerivedMaps::NAMES.iter().map(|name| Some(named.get(name.as_bytes())?.1));
-
-            Some((maps, ids.collect::<Option<Vec<ObjectId>>>()?))
-        })?;
+        let ((maps, map_ids), (prelude, prelude_entries), parts) = (maps?, prelude.ok()?, parts?);
         let mut file_states = HashMap::default();
         let mut stored = HashMap::default();
         let mut joined = Vec::with_capacity(parts.len());
         let mut hosted_files = HashMap::default();
         let mut hosted_parts = HashMap::default();
         for (name, id, (file, part, hosted_part), entries) in parts {
-            let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
+            let hosted_entries = hosted_part.as_deref().map(CodebaseMetadata::shared_entries);
             let (state, hosted) = match file {
                 Some((file_id, _, state, hosted)) => {
                     file_states.insert(file_id, Shared::clone(&state));
@@ -1071,7 +1080,7 @@ impl StoredAnalysis {
                         hosted_files.insert(file_id, Shared::clone(hosted));
                     }
                     if let Some(hosted_part) = hosted_part {
-                        hosted_parts.insert(file_id, hosted_part);
+                        hosted_parts.insert(file_id, *hosted_part);
                     }
                     (Some(state), hosted)
                 }
@@ -1080,13 +1089,10 @@ impl StoredAnalysis {
             stored.insert(name, StoredPart { id, state, entries, hosted, hosted_entries });
             joined.push(part);
         }
-        let prelude_entries = Arc::new(prelude.shared_entries());
         let mut codebase = rest.clone();
         codebase.put_derived_maps(maps.clone());
-        let decoded = maps.clone();
         let stored_rest = StoredRest { id: rest_id, rest, maps, map_ids };
-        // What the parts are joined into is decoded meanwhile, with the other maps an edit reads.
-        rayon::join(|| codebase.join(std::iter::once(prelude).chain(joined)), || decoded.decode());
+        codebase.join(std::iter::once(prelude).chain(joined.into_iter().map(|part| *part)));
 
         Some(Self {
             objects: objects.clone(),
@@ -1145,8 +1151,8 @@ fn kept_when_equal(previous: Shared<SymbolReferences>, references: SymbolReferen
 /// [`saved_call_targets`] decodes the call targets and that hash alone.
 type PartBlob = (
     Option<(FileId, CallTargets, Shared<FileState>, Option<Shared<HostedFile>>)>,
-    CodebaseMetadata,
-    Option<CodebaseMetadata>,
+    Box<CodebaseMetadata>,
+    Option<Box<CodebaseMetadata>>,
 );
 
 /// The return each method that takes its return from its body declares, by its class's name and its own, as its file's

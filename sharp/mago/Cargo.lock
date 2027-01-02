@@ -2826,6 +2826,7 @@ dependencies = [
  "mago-sharp-lean",
  "mago-syntax",
  "mago-word",
+ "rayon",
  "workspace-hack",
 ]
 

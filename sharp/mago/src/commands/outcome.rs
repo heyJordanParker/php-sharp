@@ -39,9 +39,11 @@ pub(crate) trait Beside: Send + Sync {
     /// The build found that something it reads changed since the last one. It may find that more than once.
     fn changed(&self);
 
-    /// The build found no error in the code so far, and what the engine reads of it is written, so its tests can run. It
-    /// listed `folders`.
-    fn published(self: Arc<Self>, tests: PublishedTests, folders: &ListedFolders);
+    /// The build analyzed the code and works out its `tests`, which can be chosen from meanwhile. It listed `folders`.
+    fn analyzed(self: Arc<Self>, tests: AnalyzedTests, folders: &ListedFolders);
+
+    /// The build found no error in the code so far, and what the engine reads of it is written, so its tests can run.
+    fn published(&self);
 }
 
 /// What a command runs beside its build, or nothing.
@@ -55,12 +57,12 @@ impl std::fmt::Debug for BesideBuild {
 }
 
 /// The tests of a build that goes on.
-pub(crate) struct PublishedTests {
+pub(crate) struct AnalyzedTests {
     pub(crate) tests: TestsAhead,
     pub(crate) database: ReadDatabase,
 }
 
-impl PublishedTests {
+impl AnalyzedTests {
     /// Waits for the tests, and gives those the runner runs, or none when one of them is refused, which fails the build.
     pub(crate) fn wait(&self) -> Option<Vec<TestHash>> {
         let walked = self.tests.wait();

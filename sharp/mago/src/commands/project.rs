@@ -8,6 +8,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::mpsc;
+use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -24,9 +26,9 @@ use mago_hash::HashMap;
 
 use crate::commands::build;
 use crate::commands::build::BuildCommand;
+use crate::commands::outcome::AnalyzedTests;
 use crate::commands::outcome::Beside;
 use crate::commands::outcome::BesideBuild;
-use crate::commands::outcome::PublishedTests;
 use crate::commands::restore::Install;
 use crate::commands::run::run_generated;
 use crate::commands::test_processes::FirstProcess;
@@ -423,15 +425,18 @@ struct TestsBeside {
     first: Mutex<Option<FirstProcess>>,
     /// The thread that reads which tests passed before, while the build works.
     passed: Mutex<Option<JoinHandle<Passed>>>,
-    /// The run, once the build published the code, which gives none when the build is about to fail.
+    /// What tells the run that the build published the code, as long as the build may.
+    published: Mutex<Option<Sender<()>>>,
+    /// The run, once the build analyzed the code, which gives none when the build published none of it.
     runs: Mutex<Option<JoinHandle<Option<(ExitCode, Passed)>>>>,
     screen: Screen,
 }
 
 impl TestsBeside {
-    /// Runs those of `tests` that the edit can reach, in a project whose [`project_key`] is `key`, and gives the exit code
-    /// and what the store keeps of them.
-    fn run(&self, tests: &[TestHash], key: u64) -> (ExitCode, Passed) {
+    /// Chooses those of `tests` that the edit can reach, in a project whose [`project_key`] is `key`, and runs them once
+    /// `built` returns. Gives the exit code and what the store keeps of them, or none when `built` says the build
+    /// published no code.
+    fn run(&self, tests: &[TestHash], key: u64, built: impl FnOnce() -> bool) -> Option<(ExitCode, Passed)> {
         let Self { command, .. } = self;
         let read = self.passed.lock().unwrap_or_else(PoisonError::into_inner).take();
         let read = read.and_then(|read| read.join().ok()).unwrap_or_else(|| Passed::read(&self.root));
@@ -448,10 +453,11 @@ impl TestsBeside {
             detailed: command.output == TestOutput::Detailed,
             screen: self.screen.clone(),
         };
-        let first = self.first.lock().unwrap_or_else(PoisonError::into_inner).take();
-        let exit_code = run.methods(command.filter.as_deref(), tests, &skipped, &mut passed, first, &SystemClock);
+        let first = || self.first.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let exit_code =
+            run.methods(command.filter.as_deref(), tests, &skipped, &mut passed, built, first, &SystemClock)?;
 
-        (exit_code, passed)
+        Some((exit_code, passed))
     }
 }
 
@@ -471,13 +477,24 @@ impl Beside for TestsBeside {
         }
     }
 
-    fn published(self: Arc<Self>, tests: PublishedTests, folders: &ListedFolders) {
-        let key = project_key(&self.root, &self.sources, folders);
-        let run = Arc::clone(&self);
+    fn analyzed(self: Arc<Self>, tests: AnalyzedTests, folders: &ListedFolders) {
+        let (publishes, published) = mpsc::channel();
+        let (run, folders) = (Arc::clone(&self), folders.clone());
         // Without the thread, the run starts once the build ended.
-        let runs =
-            std::thread::Builder::new().name("runner".to_owned()).spawn(move || Some(run.run(&tests.wait()?, key)));
+        let runs = std::thread::Builder::new().name("runner".to_owned()).spawn(move || {
+            let key = project_key(&run.root, &run.sources, &folders);
+
+            run.run(&tests.wait()?, key, || published.recv().is_ok())
+        });
+        *self.published.lock().unwrap_or_else(PoisonError::into_inner) = Some(publishes);
         *self.runs.lock().unwrap_or_else(PoisonError::into_inner) = runs.ok();
+    }
+
+    fn published(&self) {
+        if let Some(publishes) = self.published.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            // The run ended without it when a test is refused, which fails the build.
+            let _ = publishes.send(());
+        }
     }
 }
 
@@ -530,6 +547,7 @@ impl TestCommand {
             root,
             first: Mutex::default(),
             passed: Mutex::default(),
+            published: Mutex::default(),
             runs: Mutex::default(),
             screen: Screen::closed(),
             command: self,
@@ -547,13 +565,19 @@ impl TestCommand {
             return Ok(outcome.exit_code);
         }
         run.screen.open();
+        // A run the build told nothing ends.
+        drop(run.published.lock().unwrap_or_else(PoisonError::into_inner).take());
         let runs = run.runs.lock().unwrap_or_else(PoisonError::into_inner).take();
         let ran = runs.and_then(|runs| runs.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
-        let (exit_code, passed) = ran.unwrap_or_else(|| {
+        let ran = ran.or_else(|| {
             let folders = outcome.carries.folders.unwrap_or_default();
+            let key = project_key(&run.root, &run.sources, &folders);
 
-            run.run(&outcome.carries.tests.unwrap_or_default(), project_key(&run.root, &run.sources, &folders))
+            run.run(&outcome.carries.tests.unwrap_or_default(), key, || true)
         });
+        let Some((exit_code, passed)) = ran else {
+            return Ok(ExitCode::FAILURE);
+        };
         if let Err(error) = passed.write(&run.root) {
             tracing::warn!("sharp can't keep which tests passed, so the next run runs them again: {error}.");
         }

@@ -134,9 +134,9 @@ use crate::commands::analyze::decode_prelude;
 use crate::commands::analyze::server_settings;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::extension_list;
+use crate::commands::outcome::AnalyzedTests;
 use crate::commands::outcome::BesideBuild;
 use crate::commands::outcome::CommandOutcome;
-use crate::commands::outcome::PublishedTests;
 use crate::commands::packages;
 use crate::commands::project_shape;
 use crate::commands::task;
@@ -2977,6 +2977,17 @@ struct LoadedProject {
 /// The standard library, its codex, and each of its classes with the name the project gives its source.
 type LoadedLibrary = (unit::Library, Option<Arc<LibraryCodex>>, Vec<(Word, Vec<u8>)>);
 
+/// The files a compile accepted and refused.
+struct Sorted {
+    /// The compiled file of each one it accepted, with the hash of its bytes.
+    published: Vec<(PathBuf, [u8; 16])>,
+    accepted: HashSet<FileId>,
+    refused: IssueCollection,
+    refused_files: usize,
+    refused_php_files: usize,
+    packaged_refusals: Vec<String>,
+}
+
 /// What a compile's published generation holds, which its outcome and its record name.
 struct Published {
     /// Each file of the generation, with the hash of its bytes.
@@ -3198,6 +3209,7 @@ fn compiled_unless_overtaken(
         let database = database?.into_static();
         let loaded_files = (keeping == Keeping::Files).then(|| database.clone());
         let (database, included) = with_packages(database, prelude);
+        stamps.load(database.files());
         let outside = outside_the_shape(
             &database,
             &configuration.source.workspace,
@@ -3259,7 +3271,6 @@ fn compiled_unless_overtaken(
         },
     );
     let LoadedProject { database, included, loaded_files, library } = project?;
-    stamps.load(database.files());
     load.end();
 
     let mut errors = Vec::new();
@@ -3278,22 +3289,6 @@ fn compiled_unless_overtaken(
     let checker = if releases_library { library_checker() } else { BUILD_ID };
     let reports = keeping == Keeping::Analysis
         && database.files().any(|file| file.file_type == FileType::Host && !included.contains(&file.id));
-    let server = Server::new(database.clone().into_static(), decode_prelude, settings)
-        .keeping_lowering_inputs()
-        .with_included_files(included.clone());
-    // The analysis after this one, which reads the files this compile loaded or rechecks over this one, takes this
-    // analysis's scan of each when it analyzes from scratch.
-    let server = if loaded_files.is_some() || hosts_key.is_some() { server.keeping_scans() } else { server };
-    // The library is compiled on one machine and loaded on others, which hold its package and nothing beside it.
-    let server = if releases_library { server.with_package_sources_only() } else { server };
-    // The analysis runs the node-analysis hooks in every file but the `.sharp` files under `includes`, as a whole `mago
-    // analyze` reports them, so the one stored analysis holds what the compile and the analyze both report.
-    let mut server = server.scoped_to(move |file: &File| !included.contains(&file.id)).recording_work();
-    // The engine the changed files are compiled with starts meanwhile, and a file that needs it sooner waits for it.
-    rayon::spawn(|| {
-        let _ = code_engine();
-    });
-    let (last, compiled_files_hash) = last_compiled;
     let (library, codex, library_classes) = match library {
         Ok(library) => library,
         Err(outcome) => {
@@ -3312,6 +3307,22 @@ fn compiled_unless_overtaken(
             )));
         }
     };
+    let server = Server::new(database.into_static(), decode_prelude, settings)
+        .keeping_lowering_inputs()
+        .with_included_files(included.clone());
+    // The analysis after this one, which reads the files this compile loaded or rechecks over this one, takes this
+    // analysis's scan of each when it analyzes from scratch.
+    let server = if loaded_files.is_some() || hosts_key.is_some() { server.keeping_scans() } else { server };
+    // The library is compiled on one machine and loaded on others, which hold its package and nothing beside it.
+    let server = if releases_library { server.with_package_sources_only() } else { server };
+    // The analysis runs the node-analysis hooks in every file but the `.sharp` files under `includes`, as a whole `mago
+    // analyze` reports them, so the one stored analysis holds what the compile and the analyze both report.
+    let mut server = server.scoped_to(move |file: &File| !included.contains(&file.id)).recording_work();
+    // The engine the changed files are compiled with starts meanwhile, and a file that needs it sooner waits for it.
+    rayon::spawn(|| {
+        let _ = code_engine();
+    });
+    let (last, compiled_files_hash) = last_compiled;
     // The analysis the last compile left, taken as this one's, rechecks only what changed since. Without one the server
     // analyzes the whole workspace.
     if let Some(last) = last_analysis {
@@ -3399,6 +3410,10 @@ fn compiled_unless_overtaken(
         // A run that reports from this analysis names what each test reaches, which is worked out meanwhile.
         if keeping == Keeping::Analysis {
             server.walk_tests_ahead(configuration.stack_size);
+            if let BesideBuild(Some(beside)) = beside {
+                let tests = AnalyzedTests { tests: server.tests_ahead(), database: read_database.clone() };
+                Arc::clone(beside).analyzed(tests, listing.folders());
+            }
         }
         if !matches!(keeping, Keeping::Hosts(_)) && record.is_some() {
             server.persist_after_compile();
@@ -3464,13 +3479,14 @@ fn compiled_unless_overtaken(
                 Ok(Some((extensions, last_scan)))
             };
             let listened = || listener_inputs(database, |path| stamps.stamp(path));
-            // What reads nothing the compile accepted is worked out at once.
-            let (class_map, (listed_extensions, inputs)) =
-                rayon::join(class_map, || rayon::join(listed_extensions, listened));
-            let publish = || -> Result<Option<Published>, Error> {
-                let mut stamped = in_path_order(stamped);
-                stamped.extend(served_stamps(&stamps, database, autoloader.as_deref())?);
-
+            // What the listener table names, before the files the compile refused are left out of it.
+            let named = || {
+                rayon::join(
+                    || (server.listeners(), server.extern_attributes(), server.families(), server.mcp_servers()),
+                    || (server.extern_effects(), server.dispatcher_namespace(), server.modules()),
+                )
+            };
+            let sorted = || -> Result<Sorted, Error> {
                 // Each file of the generation and the hash of its bytes, which the record keeps once the generation is current.
                 let mut published = Vec::new();
                 let mut accepted = HashSet::new();
@@ -3523,22 +3539,28 @@ fn compiled_unless_overtaken(
                     }
                 }
 
-                let listeners = server.listeners();
+                Ok(Sorted { published, accepted, refused, refused_files, refused_php_files, packaged_refusals })
+            };
+            // What needs nothing of the others is worked out at once.
+            let ((class_map, sorted), ((listed_extensions, inputs), named)) = rayon::join(
+                || rayon::join(class_map, sorted),
+                || rayon::join(|| rayon::join(listed_extensions, listened), named),
+            );
+            let publish = || -> Result<Option<Published>, Error> {
+                let Sorted { mut published, accepted, refused, refused_files, refused_php_files, packaged_refusals } =
+                    sorted?;
+                let mut stamped = in_path_order(stamped);
+                stamped.extend(served_stamps(&stamps, database, autoloader.as_deref())?);
+                let ((listeners, externs, families, servers), (effects, dispatcher, modules)) = named;
                 let inputs = inputs?;
                 if !inputs.is_empty() {
-                    let externs = server.extern_attributes();
                     let tabled = |file_id: &FileId| in_listener_table(&accepted, server.database(), file_id);
                     let externs: Vec<&ExternAttributes> = externs.iter().filter(|line| tabled(&line.file_id)).collect();
-                    let families = server.families();
                     let families: Vec<&Family> = families.iter().filter(|family| tabled(&family.file_id)).collect();
                     let accepted: Vec<&Listener> =
                         listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
-                    let servers = server.mcp_servers();
                     let servers: Vec<&McpServer> = servers.iter().filter(|served| tabled(&served.file_id)).collect();
-                    let effects = server.extern_effects();
                     let table = current.join(LISTENERS);
-                    let dispatcher = server.dispatcher_namespace();
-                    let modules = server.modules();
                     let packages = package_folders(&root);
                     let bytes = listener_table(
                         &inputs,
@@ -3704,8 +3726,7 @@ fn compiled_unless_overtaken(
                     && !outcome.failed
                     && !issues.iter().any(|issue| issue.level == Level::Error)
                 {
-                    let tests = PublishedTests { tests: server.tests_ahead(), database: read_database.clone() };
-                    Arc::clone(beside).published(tests, listing.folders());
+                    beside.published();
                 }
                 // A record no hosts' analysis follows holds all it will, so its bytes are made before the analysis is stored.
                 let sealed = match record.as_mut() {

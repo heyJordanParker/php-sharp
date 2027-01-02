@@ -200,6 +200,12 @@ impl Symbols {
     pub fn extend(&mut self, other: Symbols) {
         self.namespaces.extend(other.namespaces);
         self.sharp.extend(other.sharp);
+        // The smaller map moves.
+        if other.all.len() > self.all.len() {
+            let held = std::mem::replace(&mut self.all, other.all);
+            self.all.extend(held);
+            return;
+        }
         for (entry, kind) in other.all {
             self.all.entry(entry).or_insert(kind);
         }
