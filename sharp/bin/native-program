@@ -64,7 +64,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres columns families rules filtered saved included stores sqlite timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web visitors statics lazy_properties shared waits postgres columns families rules filtered saved included stores searches sqlite timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5147,6 +5147,63 @@ cache: lamp 4 new true
 OUTPUT
 echo "The native program held a lock and a cache in its database."
 }
+searches() {
+# The place of an enum's case or of a collection in a `List`, and a collection that one branch wrote as a value of any type.
+cd "$project"
+"$sharp" new console searches-app
+cd searches-app
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+internal enum Level
+{
+    case Low;
+    case High;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private static List<Level> order = [Level.Low, Level.High];
+
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(`${Commands.rank(Level.High)} ${Commands.rank(Level.Low)} ${[Level.Low].indexOf(Level.High) == null}`);
+        this.console.writeLine(`${[[1, 2], [3]].indexOf([3]) ?? -1} ${[1.5, 2.5].indexOf(2.5) ?? -1}`);
+        this.console.writeLine(Json.encode(Commands.record(null)));
+        this.console.writeLine(Json.encode(Commands.record("bad")));
+    }
+
+    private static int rank(Level level) => Commands.order.indexOf(level) ?? -1;
+
+    private static Map<string, Any?> record(string? failure)
+    {
+        Map<string, Any?> thrown = [:];
+        if (failure != null) {
+            thrown = ["message": failure];
+        }
+
+        return ["level": "x", "exception": failure == null ? null : thrown];
+    }
+}
+SHARP
+"$sharp" debug native "$project/searches" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/searches" 2>&1) - <<'OUTPUT'
+1 0 true
+1 1
+{"level":"x","exception":null}
+{"level":"x","exception":{"message":"bad"}}
+OUTPUT
+echo "The native program found the place of values in a list."
+}
+
 
 
 sqlite() {
@@ -17016,6 +17073,335 @@ echo "The native test program's lines ran as expected."
 
 # The tests of a new web project run natively: a test asks the front controller for its page, and the program writes
 # only its test lines.
+visitors() {
+# A web app whose visitors sign in, as Sharp.Net offers it: a form another site can't post, a cookie, a session, a group of
+# addresses each behind a filter, a signed link, a bearer token, a token for a reset, a limit and a line in the log.
+mkdir -p "$project/visitors-app/app"
+cd "$project/visitors-app"
+printf '[workspace]\nname = "app/visitors"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Admin.sharp <<'SHARP'
+namespace App;
+
+internal enum Admin : string
+{
+    case Ada = "ada";
+}
+SHARP
+cat > app/Empty.sharp <<'SHARP'
+namespace App;
+
+internal class Empty
+{
+    internal Empty() {}
+}
+SHARP
+cat > app/Item.sharp <<'SHARP'
+namespace App;
+
+internal class Item
+{
+    internal Item(internal int id { get; }) {}
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Cache;
+import Sharp.Data.SystemCache;
+import Sharp.Net.Authentication;
+import Sharp.Net.AuthenticationOptions;
+import Sharp.Net.Authorization;
+import Sharp.Net.BearerTokens;
+import Sharp.Net.RateLimits;
+import Sharp.Net.SecurityStamps;
+import Sharp.Net.Sessions;
+import Sharp.Net.SignedLinks;
+import Sharp.Net.SystemRateLimits;
+import Sharp.Net.TokenProvider;
+import Sharp.Random;
+import Sharp.Time.Clock;
+
+module
+{
+    singleton Cache = new SystemCache(":memory:");
+    singleton Sessions(Cache cache, Random random) = new Sessions(cache, random);
+    singleton SecurityStamps = Stamps;
+    singleton Authentication(Clock clock, SecurityStamps stamps) = new Authentication(
+        clock,
+        new AuthenticationOptions(cookieName: "visitor"),
+        stamps,
+    );
+    singleton Authorization(Authentication authentication) = new Authorization(authentication);
+    singleton BearerTokens(Clock clock, SecurityStamps stamps) = new BearerTokens(clock, stamps);
+    singleton TokenProvider(Clock clock) = new TokenProvider(clock);
+    singleton SignedLinks(Clock clock) = new SignedLinks(clock);
+    singleton RateLimits = new SystemRateLimits();
+    scoped Visitors = Visitors;
+}
+SHARP
+cat > app/Paths.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.RoutePath;
+
+internal static class Paths
+{
+    internal static RoutePath<Empty> form { get; } = new RoutePath<Empty>("/form");
+    internal static RoutePath<SignIn> signIn { get; } = new RoutePath<SignIn>("/sign-in");
+    internal static RoutePath<Empty> signOut { get; } = new RoutePath<Empty>("/sign-out");
+    internal static RoutePath<Empty> home { get; } = new RoutePath<Empty>("/account/home");
+    internal static RoutePath<Empty> cart { get; } = new RoutePath<Empty>("/account/cart");
+    internal static RoutePath<Item> admin { get; } = new RoutePath<Item>("/admin/{id}");
+    internal static RoutePath<Item> link { get; } = new RoutePath<Item>("/links/{id}");
+    internal static RoutePath<Item> file { get; } = new RoutePath<Item>("/files/{id}");
+    internal static RoutePath<SignIn> token { get; } = new RoutePath<SignIn>("/api/token");
+    internal static RoutePath<Token> refresh { get; } = new RoutePath<Token>("/api/refresh");
+    internal static RoutePath<Empty> me { get; } = new RoutePath<Empty>("/me/name");
+    internal static RoutePath<SignIn> reset { get; } = new RoutePath<SignIn>("/reset");
+    internal static RoutePath<Empty> ping { get; } = new RoutePath<Empty>("/limited/ping");
+}
+SHARP
+cat > app/SignIn.sharp <<'SHARP'
+namespace App;
+
+internal class SignIn
+{
+    internal SignIn(internal string user { get; }, internal int visits { get; } = 1) {}
+}
+SHARP
+cat > app/Stamps.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.SecurityStamps;
+
+public effect class Stamps : SecurityStamps
+{
+    public override async string? stamp(string user) => `stamp of ${user}`;
+}
+SHARP
+cat > app/Token.sharp <<'SHARP'
+namespace App;
+
+internal class Token
+{
+    internal Token(internal string token { get; }) {}
+}
+SHARP
+cat > app/Visitors.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Async;
+import Sharp.Logging.Logger;
+import Sharp.Net.Antiforgery;
+import Sharp.Net.Authentication;
+import Sharp.Net.AuthenticationProperties;
+import Sharp.Net.Authorization;
+import Sharp.Net.BearerTokens;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RateLimits;
+import Sharp.Net.Routes;
+import Sharp.Net.Sessions;
+import Sharp.Net.SignedLinks;
+import Sharp.Net.TokenProvider;
+import Sharp.Time.Duration;
+
+public class Visitors
+{
+    public Visitors(
+        private Sessions sessions,
+        private Authentication authentication,
+        private Authorization authorization,
+        private BearerTokens bearers,
+        private TokenProvider tokens,
+        private SignedLinks links,
+        private RateLimits limits,
+        private Logger logger,
+    ) {}
+
+    internal void map(HttpContext context)
+    {
+        new Routes(context)
+            .get(Paths.form, this.showForm)
+            .post(Paths.signIn, this.signIn)
+            .get(Paths.signOut, this.signOut)
+            .group("/account", this.authentication.required, (Routes account) => account.get(Paths.home, this.home).get(
+                Paths.cart,
+                this.addToCart,
+            ))
+            .group("/admin", this.adminsOnly, (Routes admin) => admin.get(Paths.admin, this.showItem))
+            .get(Paths.link, this.linkTo)
+            .group("/files", this.links.required, (Routes files) => files.get(Paths.file, this.showItem))
+            .post(Paths.token, this.issue, disableAntiforgery: true)
+            .post(Paths.refresh, this.refresh, disableAntiforgery: true)
+            .group("/me", this.bearers.required, (Routes me) => me.get(Paths.me, this.me))
+            .get(Paths.reset, this.reset)
+            .group("/limited", this.limited, (Routes limited) => limited.get(Paths.ping, (
+                HttpContext c,
+                Empty route,
+            ) => HttpResponse.text("pong")));
+    }
+
+    private HttpResponse showForm(HttpContext context, Empty route) =>
+        HttpResponse.text(Antiforgery.tokens(context).field());
+
+    private HttpResponse signIn(HttpContext context, SignIn asked)
+    {
+        this.authentication.signIn(
+            context,
+            asked.user,
+            new AuthenticationProperties(isPersistent: true),
+            `stamp of ${asked.user}`,
+        );
+        this.logger.information("signed in", ["user": asked.user, "visits": asked.visits]);
+
+        return HttpResponse.text(`hello ${asked.user}, visit ${asked.visits}`);
+    }
+
+    private HttpResponse signOut(HttpContext context, Empty route)
+    {
+        this.authentication.signOut(context);
+
+        return HttpResponse.redirect(Paths.form.path());
+    }
+
+    private async HttpResponse home(HttpContext context, Empty route) =>
+        HttpResponse.text(await this.authentication.user(context) ?? "nobody");
+
+    private async HttpResponse addToCart(HttpContext context, Empty route)
+    {
+        const session = await this.sessions.of(context);
+        const cart = `${session.get("cart")?.toText() ?? ""}+`;
+        await session.set("cart", cart.toBytes());
+
+        return HttpResponse.text(cart);
+    }
+
+    private async HttpResponse adminsOnly(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
+        await this.authorization.requires(context, next, user => Admin.tryFrom(user) != null);
+
+    private HttpResponse showItem(HttpContext context, Item item) => HttpResponse.text(`item ${item.id}`);
+
+    private HttpResponse linkTo(HttpContext context, Item item) =>
+        HttpResponse.text(this.links.path(Paths.file, item, Duration.ofHours(1)));
+
+    private HttpResponse issue(HttpContext context, SignIn asked) =>
+        HttpResponse.json(this.bearers.issue(asked.user, `stamp of ${asked.user}`));
+
+    private async HttpResponse refresh(HttpContext context, Token asked)
+    {
+        const issued = await this.bearers.refresh(asked.token);
+
+        return issued == null ? HttpResponse.statusCode(401) : HttpResponse.json(issued);
+    }
+
+    private async HttpResponse me(HttpContext context, Empty route) =>
+        HttpResponse.text(await this.bearers.user(context) ?? "nobody");
+
+    private HttpResponse reset(HttpContext context, SignIn asked)
+    {
+        const token = this.tokens.generate("reset", asked.user, "one");
+
+        return HttpResponse.text(
+            `${this.tokens.validate("reset", token, asked.user, "one")} ${this.tokens.validate(
+                "confirm",
+                token,
+                asked.user,
+                "one",
+            )} ${this.tokens.validate("reset", token, asked.user, "two")}`,
+        );
+    }
+
+    private async HttpResponse limited(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
+        await this.limits.limit(context, next, "limited", 2, Duration.ofMinutes(1));
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Visitors visitors) {}
+
+    public void main(HttpContext context)
+    {
+        this.visitors.map(context);
+    }
+}
+SHARP
+"$sharp" debug native "$project/visitors" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo visitors-address
+SHARP_KEYS="test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" "$project/visitors" --listen 127.0.0.1:0 > visitors-address 2> visitors.log &
+server=$!
+read -r -t 30 _ _ _ address < visitors-address
+local jar= body= field link access refresh turn
+# Sends the cookies it was given, which are `secure`, and keeps each new one.
+ask() {
+  local answer
+  answer="$(curl --silent --max-time 20 --include --header "cookie: $jar" "$@" | tr -d '\r')"
+  while read -r cookie; do jar="$jar${cookie%%;*}; "; done < <(sed -n 's/^set-cookie: //p' <<< "$answer")
+  body="$(sed '1,/^$/d' <<< "$answer")"
+  echo "$(head -1 <<< "$answer" | cut -d' ' -f2) ${body:-$(sed -n 's/^location: //p' <<< "$answer")}"
+}
+json() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" <<< "$body"; }
+{
+  ask "$address/account/home"
+  ask "$address/form" > /dev/null
+  field="$(sed -n 's/.*value="\([^"]*\)".*/\1/p' <<< "$body")"
+  ask --data user=ada "$address/sign-in" | cut -c1-80
+  ask --data-urlencode "__RequestVerificationToken=$field" --data 'user=ada&visits=two' "$address/sign-in"
+  ask --data-urlencode "__RequestVerificationToken=$field" --data 'user=ada&visits=2' "$address/sign-in"
+  ask "$address/account/home"
+  ask "$address/account/cart"
+  ask "$address/account/cart"
+  ask "$address/admin/7"
+  ask "$address/sign-out"
+  ask "$address/links/7" > /dev/null
+  link=$body
+  ask "$address$link"
+  ask "$address${link/files\/7/files/8}"
+  ask "$address/files/7"
+  ask --data user=bob "$address/api/token" > /dev/null
+  access="$(json accessToken)" refresh="$(json refreshToken)"
+  ask --header "authorization: Bearer $access" "$address/me/name"
+  ask --header "authorization: Bearer $refresh" "$address/me/name"
+  ask --header 'content-type: application/json' --data "{\"token\":\"$refresh\"}" "$address/api/refresh" > /dev/null
+  ask --header "authorization: Bearer $(json accessToken)" "$address/me/name"
+  ask --header 'content-type: application/json' --data "{\"token\":\"$access\"}" "$address/api/refresh"
+  ask "$address/reset?user=bob"
+  for turn in 1 2 3; do ask "$address/limited/ping"; done
+} > visitors.out
+kill "$server"
+wait "$server" || true
+sed 's/"timestamp":"[^"]*"/"timestamp":"now"/' visitors.log >> visitors.out
+diff visitors.out - <<'OUTPUT'
+401 
+400 {"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"The an
+400 {"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"visits":["expected int, got string 'two'"]}}
+200 hello ada, visit 2
+200 ada
+200 +
+200 ++
+200 item 7
+302 /form
+200 item 7
+403 {"type":"https://tools.ietf.org/html/rfc9110#section-15.5.4","title":"Forbidden","status":403}
+403 {"type":"https://tools.ietf.org/html/rfc9110#section-15.5.4","title":"Forbidden","status":403}
+200 bob
+401 
+200 bob
+401 
+200 true false false
+200 pong
+200 pong
+429 {"type":"https://tools.ietf.org/html/rfc6585#section-4","title":"Too Many Requests","status":429}
+{"timestamp":"now","level":"Information","message":"signed in","fields":{"user":"ada","visits":2},"exception":null}
+OUTPUT
+echo "The native web program signed its visitors in and out."
+}
+
 web_tested() {
 cd "$project"
 "$sharp" new web web-tested-app

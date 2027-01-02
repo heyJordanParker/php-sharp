@@ -2,19 +2,13 @@ namespace Sharp.Time;
 
 import Sharp.Async;
 import Sharp.Internal;
+import Sharp.Internal.Microtime;
 
 extern Internal.timeout uses none;
 
 public effect class SystemClock : Clock
 {
-    public override Instant now()
-    {
-        // PHP writes the time as "0.12345600 1700000000": the part of a second, and then the seconds.
-        const time = global.microtime();
-        const microseconds = global.intval(global.substr(time, 2, 6));
-
-        return new Instant(global.intval(global.substr(time, 11)), microseconds * 1_000);
-    }
+    public override Instant now() => Microtime.instant(global.microtime());
 
     public override int timestamp() =>
         global.hrtime(true) is int nanoseconds

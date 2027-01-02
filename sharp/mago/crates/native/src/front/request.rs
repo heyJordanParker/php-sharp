@@ -1,5 +1,5 @@
-//! The calls of `Internal` that reach sharp/runtime/web's request and response, which the native
-//! `SystemHttpResponseFeature` makes.
+//! The calls of `Internal` that reach sharp/runtime/web: its request and response, which the native
+//! `SystemHttpResponseFeature` makes, and its rate limits.
 
 use mago_syntax::cst::Expression;
 
@@ -35,6 +35,8 @@ impl Front<'_, '_> {
             b"responseBytes" => ("sharp_response_bytes", Type::Bool, &[Type::Text]),
             b"responseFlush" => ("sharp_response_flush", Type::Bool, &[]),
             b"responseFinish" => ("sharp_response_finish", Type::Bool, &[]),
+            b"rateLimit" => ("sharp_rate_limit", Type::Int, &[Type::Text, Type::Int, Type::Int, Type::Int]),
+            b"rateLimitReset" => ("sharp_rate_limit_reset", Type::Bool, &[Type::Text]),
             _ => return Ok(None),
         };
         if taken.len() != parameters.len() {

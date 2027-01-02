@@ -12,6 +12,7 @@ use super::empty_list;
 use super::is_empty;
 use super::missing_index;
 use super::outside;
+use super::place_or_null;
 use super::run_before;
 use crate::mir;
 use crate::mir::Element;
@@ -55,11 +56,8 @@ impl<'program> Front<'program, '_> {
                 if name == b"contains" {
                     return Ok(mir::Expression::Binary(mir::Binary::GreaterOrEqual, Type::Int, Box::new(at), zero));
                 }
-                let found = body.temporary(Type::Int);
-                let kept = Box::new(mir::Expression::Assign(found, Box::new(at)));
-                let none = mir::Expression::Binary(mir::Binary::Less, Type::Int, kept, zero);
 
-                Ok(when(none, mir::Expression::Null(Type::MaybeInt), mir::Expression::Some(Box::new(local(found)))))
+                Ok(place_or_null(body, at))
             }
             (b"removeFirst" | b"removeLast", []) => {
                 let place = self.changed(body, expression, object, null_safe)?;

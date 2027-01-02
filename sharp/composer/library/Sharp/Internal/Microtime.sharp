@@ -1,0 +1,11 @@
+namespace Sharp.Internal;
+
+import Sharp.Time.Instant;
+
+/// The time as PHP's `microtime()` writes it, such as "0.12345600 1700000000": the part of a second, and then the
+/// seconds.
+public static class Microtime
+{
+    public static Instant instant(string written) =>
+        new Instant(global.intval(global.substr(written, 11)), global.intval(global.substr(written, 2, 6)) * 1_000);
+}

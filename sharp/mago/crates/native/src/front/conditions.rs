@@ -45,7 +45,7 @@ impl<'program> Front<'program, '_> {
         };
         let written = template.name.iter().map(|byte| if *byte == b'.' { b'\\' } else { *byte }).collect::<Vec<_>>();
         let class = self.codebase.class_key(word(written.as_slice()));
-        let method = word(name.to_ascii_lowercase().as_slice());
+        let method = self.codebase.method_key(class, word(name));
         let parameters: Vec<_> = parameters.collect();
         let Some(condition) = condition else {
             // A method that replaces or implements one takes its `when`, which is not compiled yet.

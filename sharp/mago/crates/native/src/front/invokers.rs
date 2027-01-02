@@ -152,7 +152,7 @@ impl<'program> Front<'program, '_> {
         let methods = listed(tables, instance)?;
         let (_, method) = methods.iter().find(|(_, method)| method.name == name && !method.is_static())?;
         let (_, declared) = declared_in(tables, instance, name)?;
-        if declared.yields || declared.when_used || !declared.type_parameters.is_empty() {
+        if declared.yields || !declared.type_parameters.is_empty() {
             return None;
         }
         let mut wanted = self.wanted_by(body, expression, awaited)?;

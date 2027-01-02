@@ -1,10 +1,8 @@
 namespace Sharp.Logging;
 
-import DateTimeImmutable;
-import SplFileObject;
 import Sharp.Encoding.Json;
 import Sharp.Internal;
-import Sharp.Interop.PhpDates;
+import Sharp.Internal.Microtime;
 
 extern Internal.configureLogExport uses none;
 extern Internal.exportLog uses Logger;
@@ -19,8 +17,6 @@ public effect class SystemLogger : Logger
         LogLevel.Error,
         LogLevel.Critical,
     ];
-
-    private SplFileObject? stream = null;
 
     public SystemLogger(
         private LogLevel minimum,
@@ -70,14 +66,13 @@ public effect class SystemLogger : Logger
         if (SystemLogger.rank(level) < SystemLogger.rank(this.minimum)) {
             return;
         }
-        const at = new DateTimeImmutable("now").toInstant();
+        const at = Microtime.instant(global.microtime());
         const record = Logger.record(level, message, fields, exception);
         Map<string, Any?> line = ["timestamp": at.toString()];
         for (const [key, value] of record) {
             line[key] = value;
         }
-        const stream = this.stream ??= new SplFileObject("php://stderr", "w");
-        stream.fwrite(Json.encode(line, escapeHtml: false) + "\n");
+        global.file_put_contents("php://stderr", Json.encode(line, escapeHtml: false) + "\n");
         if (this.export != null) {
             Internal.exportLog(OtlpRecord.encode(at, record).data);
         }

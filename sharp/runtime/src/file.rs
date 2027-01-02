@@ -222,10 +222,13 @@ pub const FILE_APPEND: i64 = 8;
 /// PHP's `LOCK_EX`.
 pub const LOCK_EX: i64 = 2;
 
-/// PHP's `file_put_contents` of a local file: how many bytes it wrote, or `None` where it returns false. `flags` are
-/// `FILE_APPEND` and `LOCK_EX`.
+/// PHP's `file_put_contents` of a local file, or of a stream such as `php://stderr`: how many bytes it wrote, or `None`
+/// where it returns false. `flags` are `FILE_APPEND` and `LOCK_EX`.
 #[must_use]
 pub fn file_put_contents(path: &[u8], data: &[u8], flags: i64) -> Option<i64> {
+    if path.starts_with(b"php://") {
+        return crate::stream::fopen(path, b"w", &mut |_| {})?.write_all(data);
+    }
     let append = flags & FILE_APPEND != 0;
     let locked = flags & LOCK_EX != 0;
     // A locked file is emptied only once the lock is held.

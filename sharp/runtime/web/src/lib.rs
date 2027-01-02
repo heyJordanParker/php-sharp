@@ -7,6 +7,7 @@
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_int};
+use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 // The interpreter's functions, which a program that evals calls.
 use mago_native as _;
 use sharp_runtime::ending::{ENDED, exiting, serve, set_ended, set_exiting, sharp_request_ended};
-use sharp_runtime::value::Reference;
+use sharp_runtime::value::{Reference, Text};
 use sharp_runtime::{compiled, console, database, handlers, heap, owners, statics, throw, waits};
 use sharp_server::{App, Request, Serving, Settings};
 
@@ -302,4 +303,28 @@ impl App for Program {
         eprintln!("error: {}", unsafe { throw::describe(&exception) });
         end(500, PROBLEM, INTERNAL_ERROR);
     }
+}
+
+/// What `Internal.rateLimit` calls: it spends `permit_count` of the key's `permits` in a window of so many milliseconds,
+/// which every thread counts in, and gives 0 when the window has them, else the milliseconds until it ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rate_limit(
+    key: ManuallyDrop<Text>,
+    permits: i64,
+    permit_count: i64,
+    window_milliseconds: i64,
+) -> i64 {
+    let [permits, permit_count, window] =
+        [permits, permit_count, window_milliseconds].map(|count| u64::try_from(count).unwrap_or(0));
+    let wait = sharp_server::rate_limit(&key, permits, permit_count, Duration::from_millis(window));
+
+    i64::try_from(wait).unwrap_or(i64::MAX)
+}
+
+/// What `Internal.rateLimitReset` calls: the key's next request starts a new window.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rate_limit_reset(key: ManuallyDrop<Text>) -> bool {
+    sharp_server::rate_limit_reset(&key);
+
+    true
 }

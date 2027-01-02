@@ -130,14 +130,13 @@ impl<'program> Front<'program, '_> {
             _ => None,
         });
         let methods = declared.filter_map(|method| {
-            let lowered = word(method.name.value.to_ascii_lowercase());
-            let metadata = self.codebase.get_method(key, lowered)?.method_metadata.as_ref()?;
+            let name = self.codebase.method_key(key, word(method.name.value));
+            let metadata = self.codebase.get_method(key, name)?.method_metadata.as_ref()?;
             let visibility: &[u8] = if metadata.visibility.is_private() {
                 b"Private"
             } else if metadata.visibility.is_protected() {
                 b"Protected"
-            } else if self.codebase.get_method(key, lowered)?.flags.is_internal_reach()
-                || owner.flags.is_internal_reach()
+            } else if self.codebase.get_method(key, name)?.flags.is_internal_reach() || owner.flags.is_internal_reach()
             {
                 b"Internal"
             } else {
@@ -165,7 +164,7 @@ impl<'program> Front<'program, '_> {
                 method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Override(_))),
             ];
 
-            let id = FunctionLikeIdentifier::Method(key, lowered);
+            let id = FunctionLikeIdentifier::Method(key, name);
             let solved = self.effects.and_then(|effects| effects.function_effects(self.codebase, &id));
             let effects = solved.map(|effects| effects.iter().map(|effect| effect.as_bytes().to_vec()).collect());
 
