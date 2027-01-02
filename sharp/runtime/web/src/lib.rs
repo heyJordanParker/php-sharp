@@ -101,8 +101,12 @@ pub unsafe extern "C" fn sharp_serve(
     let limit = settings.heap_hard_limit.filter(|limit| *limit > 0).unwrap_or_else(budget::share);
     budget::limit_to(limit, exhausted);
     serve();
+    if let Err(error) = sharp_server::stop_on_signal() {
+        eprintln!("error: the stop signals: {error}");
+        return 1;
+    }
     c_int::from(
-        sharp_server::run_replaceable(Box::leak(Box::new(Program { handle, start, stop, limit })), settings, serving)
+        sharp_server::run(Box::leak(Box::new(Program { handle, start, stop, limit })), settings, serving)
             != ExitCode::SUCCESS,
     )
 }
