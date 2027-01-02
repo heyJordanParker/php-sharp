@@ -492,12 +492,47 @@ impl From<ExitCode> for Ran {
 impl Ran {
     /// How the run ended, once each of its processes has.
     pub(crate) fn end(self) -> ExitCode {
+        #[cfg(target_os = "linux")]
+        if !self.ending.is_empty() {
+            give_back_file_pages();
+        }
         for mut group in self.ending {
             // One that can't be waited for has ended.
             let _ = group.leader().wait();
         }
 
         self.exit_code
+    }
+}
+
+/// The least a file's mapping holds to be worth giving back, since each costs a call.
+#[cfg(target_os = "linux")]
+const LARGE_MAPPING: usize = 1 << 19;
+
+/// Gives back the pages of the large files this process maps and only reads, its own code among them, which the kernel
+/// otherwise frees one by one as the process ends. One that is read again comes back from the file.
+#[cfg(target_os = "linux")]
+fn give_back_file_pages() {
+    let address = |text: &str| usize::from_str_radix(text, 16).ok();
+    let Ok(mappings) = std::fs::read_to_string("/proc/self/maps") else {
+        return;
+    };
+    for mapping in mappings.lines() {
+        let mut fields = mapping.split_ascii_whitespace();
+        let (Some(range), Some(access), Some(offset)) = (fields.next(), fields.next(), fields.next()) else {
+            continue;
+        };
+        // The pages the loader wrote its pointers to are read-only too, and lie past the start of their file.
+        let only_read = matches!(access, "r-xp" | "r--s") || (access == "r--p" && address(offset) == Some(0));
+        let Some((start, end)) = range.split_once('-').and_then(|(start, end)| Some((address(start)?, address(end)?)))
+        else {
+            continue;
+        };
+        if only_read && mapping.contains('/') && end - start >= LARGE_MAPPING {
+            // SAFETY: nothing wrote the pages, so each holds its file's bytes when it is read again. A call that fails
+            // leaves them mapped.
+            unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_DONTNEED) };
+        }
     }
 }
 
