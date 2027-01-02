@@ -164,11 +164,12 @@ class Server:
         except urllib.error.HTTPError as error:
             return error.code, error.headers["content-type"], error.read().decode()
 
-    def load(self, test, seconds, connections):
+    def load(self, test, seconds, connections, pause):
         before = busy(self.process.pid)
         command = ["taskset", "-c", LOAD, os.environ.get("WRK", "wrk"), "--latency", "-t", "8", "-c", str(connections),
                    "-d", f"{seconds}s", "-s", str(HERE / "load.lua"), f"http://127.0.0.1:{self.port}", test]
-        run = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        run = subprocess.Popen(command, env={**os.environ, "PAUSE": str(pause)}, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
         peak = (0, 0)
         while True:
             peak = max(peak, memory(self.process.pid))
@@ -223,6 +224,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--seconds", type=int, default=3)
     parser.add_argument("--connections", type=int, default=64)
+    parser.add_argument("--pause", type=float, default=0, help="milliseconds each connection waits between requests")
     parser.add_argument("--pools", default="32")
     parser.add_argument("--json", help="writes every round to this file")
     asked = parser.parse_args()
@@ -250,8 +252,8 @@ def main():
                 # One server runs at a time, and starts anew each round, so its memory is the round's own.
                 server = Server(kind, asked.database, pool)
                 for test in tests:
-                    server.load(test, 1, asked.connections)
-                    rounds.setdefault((test, name), []).append(server.load(test, asked.seconds, asked.connections))
+                    server.load(test, 1, asked.connections, asked.pause)
+                    rounds.setdefault((test, name), []).append(server.load(test, asked.seconds, asked.connections, asked.pause))
                 server.stop()
     finally:
         if container:

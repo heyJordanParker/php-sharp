@@ -37,6 +37,15 @@ function init(args)
     end
 end
 
+-- With a pause, each connection waits that many milliseconds on average before each request, so every server answers
+-- the same rate, as its own speed no longer sets it.
+local pause = tonumber(os.getenv("PAUSE") or "0")
+if pause > 0 then
+    function delay()
+        return math.floor(-math.log(1 - math.random()) * pause + 0.5)
+    end
+end
+
 local at = 0
 
 function request()
