@@ -2,9 +2,12 @@
 //! test is printed when it fails, a test past its limit is ended, and the cases after it run in a new process.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::io::BufRead;
 use std::io::BufReader;
+use std::io::PipeReader;
+use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -30,9 +33,9 @@ const TEST_RUNNER: &str = include_str!("tests.php");
 /// `Class::method`, in JSON. A large project's list is longer than the system lets one variable be.
 const TEST_LIST: &str = "SHARP_TEST_LIST";
 
-/// The environment variable that names the first case a process runs of those it is dealt, so a process started after
-/// one that was ended runs the rest.
-const TEST_FROM: &str = "SHARP_TEST_FROM";
+/// The environment variable that hands each process the path of the file they take their cases by: it holds the position
+/// of the first case none has taken, and nothing until one of them named the cases.
+const TEST_NEXT: &str = "SHARP_TEST_NEXT";
 
 /// The environment variable that asks the runner for each value of a failed check in full.
 const TEST_DETAILED: &str = "SHARP_TEST_DETAILED";
@@ -40,8 +43,8 @@ const TEST_DETAILED: &str = "SHARP_TEST_DETAILED";
 /// How long a process that was asked what it was doing may stay silent before it is killed.
 const SILENCE: Duration = Duration::from_secs(1);
 
-/// The work that is worth a test process of its own, about what the start of one takes.
-const WORTH_A_PROCESS: Duration = Duration::from_millis(20);
+/// How long the cases that are left wait before twice as many processes run them, about what the start of one takes.
+const WORTH_A_PROCESS: Duration = Duration::from_millis(30);
 
 /// The lines of what a test printed that its block holds, without `--output detailed`.
 const PRINTED_LINES: usize = 10;
@@ -53,14 +56,14 @@ const IDLE: Duration = Duration::from_secs(60);
 /// it with no line break stays apart, and a passed test still writes one line.
 const REPORT: char = '\u{1e}';
 
-/// What a process reports, one line each: the `cases` it was dealt, before it runs the first, then how the case `at`
-/// ran, in turn, or, when asked, where it was `stuck`. So the case it runs is the first it has not reported, and it
-/// prints no line for a case's start. One struct reads each of them, since an untagged enum buffers every line before
-/// it reads it.
+/// What a process reports, one line each: the `cases` of the run when it is the first to take one, then how the case `at`
+/// ran, or, when asked, where it was `stuck`. Each names the `next` case it took, which it runs at once, so it prints no
+/// line for a case's start. One struct reads each of them, since an untagged enum buffers every line before it reads it.
 #[derive(serde::Deserialize)]
 struct Reported {
     cases: Option<Vec<Case>>,
     at: Option<usize>,
+    next: Option<usize>,
     stuck: Option<Vec<String>>,
     failure: Option<String>,
 }
@@ -108,20 +111,16 @@ impl Limit {
     }
 }
 
-/// One of the processes of a run, which runs its share of the cases in turn.
+/// One of the processes of a run, each of which takes a case and runs it until none is left.
 #[derive(Default)]
 struct Worker {
     group: Option<ProcessGroup>,
-    /// The cases it was dealt and has not run, or `None` until it names them.
-    left: Option<BTreeMap<usize, Case>>,
+    /// Whether it took a case since it started.
+    took_one: bool,
     /// The case it is running, and its limit.
     running: Option<(usize, Limit)>,
-    /// Whether it ran a case since it started.
-    ran_one: bool,
     /// What it printed since its last case ran.
     printed: Printed,
-    /// The first case the process started after it runs.
-    from: usize,
 }
 
 /// The last lines a process printed, each of them with `--output detailed`.
@@ -161,8 +160,6 @@ struct Failed {
 #[derive(Default)]
 struct Outcome {
     cases: usize,
-    /// How long its cases took together.
-    took: Duration,
     passed: usize,
     failed: usize,
     first: Option<Failed>,
@@ -186,10 +183,10 @@ pub(crate) struct TestRun<'run> {
     pub(crate) detailed: bool,
 }
 
-/// The file of one run's list, removed when the run ends.
-struct ListFile(PathBuf);
+/// A file of one run, removed when the run ends.
+struct RunFile(PathBuf);
 
-impl Drop for ListFile {
+impl Drop for RunFile {
     fn drop(&mut self) {
         // A file that stays behind is one the next build removes.
         let _ = std::fs::remove_file(&self.0);
@@ -197,10 +194,10 @@ impl Drop for ListFile {
 }
 
 impl TestRun<'_> {
-    /// Runs each test of `tests` that `skipped` does not name, on a fresh object for each case, in as many processes of
-    /// the install's engine host as [`workers`] says, each running its share of the cases in turn. It prints each failed test
-    /// as it fails and how the run ended, records in `passed` what each test of `tests` did, and succeeds when every
-    /// case did.
+    /// Runs each test of `tests` that `skipped` does not name, on a fresh object for each case, in processes of the
+    /// install's engine host: one, and twice as many each time cases are left for [`WORTH_A_PROCESS`], up to `threads`.
+    /// It prints each failed test as it fails and how the run ended, records in `passed` what each test of `tests` did,
+    /// and succeeds when every case did.
     pub(crate) fn methods(
         &self,
         filter: Option<&str>,
@@ -209,7 +206,7 @@ impl TestRun<'_> {
         passed: &mut Passed,
         clock: &impl Clock,
     ) -> ExitCode {
-        let Self { root, threads, .. } = *self;
+        let root = self.root;
         let cases: usize = skipped.values().sum();
         // With every test skipped, no engine process starts.
         if !tests.is_empty() && skipped.len() == tests.len() {
@@ -222,7 +219,6 @@ impl TestRun<'_> {
             .filter(|test| !skipped.contains_key(&test.name))
             .filter(|test| filter.is_none_or(|filter| test.name.contains(filter)))
             .collect();
-        let workers = workers(&listed, passed, threads);
         let runner = root.join(".sharp/tests.php");
         if !std::fs::read_to_string(&runner).is_ok_and(|current| current == TEST_RUNNER)
             && let Err(error) = std::fs::write(&runner, TEST_RUNNER)
@@ -231,13 +227,16 @@ impl TestRun<'_> {
 
             return ExitCode::FAILURE;
         }
-        // Each run has its own file, so two runs of one project don't read each other's.
-        let list = ListFile(root.join(format!(".sharp/tests-{}.json", std::process::id())));
+        // Each run has its own files, so two runs of one project don't read each other's.
+        let list = RunFile(root.join(format!(".sharp/tests-{}.json", std::process::id())));
+        let next = RunFile(root.join(format!(".sharp/tests-{}.next", std::process::id())));
         let names: Vec<&str> = listed.iter().map(|test| test.name.as_str()).collect();
-        if let Err(error) = std::fs::write(&list.0, serde_json::Value::from(names).to_string()) {
-            eprintln!("error: sharp can't write {}: {error}.", list.0.display());
+        for (file, text) in [(&list, serde_json::Value::from(names).to_string()), (&next, String::new())] {
+            if let Err(error) = std::fs::write(&file.0, text) {
+                eprintln!("error: sharp can't write {}: {error}.", file.0.display());
 
-            return ExitCode::FAILURE;
+                return ExitCode::FAILURE;
+            }
         }
 
         let started = clock.now();
@@ -245,7 +244,11 @@ impl TestRun<'_> {
             run: self,
             runner,
             list: list.0.clone(),
-            workers: (0..workers).map(|_| Worker::default()).collect(),
+            next: next.0.clone(),
+            workers: Vec::new(),
+            cases: None,
+            taken: 0,
+            early: Vec::new(),
             tests: BTreeMap::new(),
             with_arguments: listed.iter().map(|test| (test.name.as_str(), test.takes_arguments)).collect(),
             failed: 0,
@@ -267,12 +270,20 @@ impl TestRun<'_> {
                 let sender = sender.clone();
                 scope.spawn(move || send_lines(reader, |sent| sender.send((share, sent)).is_ok()));
             };
-            for share in 0..workers {
-                start(&mut run, share);
+            if !listed.is_empty() {
+                start(&mut run, 0);
             }
-            while run.workers.iter().any(|worker| worker.group.is_some()) && !run.stops() {
-                let wait = run.overdue(clock.now());
-                match clock.recv_timeout(&receiver, wait) {
+            let mut grows = clock.now() + WORTH_A_PROCESS;
+            while run.is_running() && !run.stops() {
+                let now = clock.now();
+                let wait = run.overdue(now);
+                if now >= grows {
+                    for share in run.more() {
+                        start(&mut run, share);
+                    }
+                    grows = now + WORTH_A_PROCESS;
+                }
+                match clock.recv_timeout(&receiver, wait.min(grows - now)) {
                     Ok((share, Sent::Lines(lines))) => {
                         let now = clock.now();
                         for line in lines {
@@ -291,6 +302,9 @@ impl TestRun<'_> {
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
             }
+            if !run.stops() {
+                run.fail_untold();
+            }
             // Dropping a group ends it, which closes its reader's pipe.
             for worker in &mut run.workers {
                 worker.group = None;
@@ -301,59 +315,77 @@ impl TestRun<'_> {
     }
 }
 
-/// How many processes run the tests `listed`, at most `threads`: as many as the time they took when they last passed
-/// fills. A test that never passed may take any time, so each of its cases counts as the work of a process, and only a
-/// test with arguments has more than one case.
-fn workers(listed: &[&TestHash], passed: &Passed, threads: usize) -> usize {
-    let work = listed.iter().map(|test| {
-        let cases = if test.takes_arguments { threads } else { 1 };
-
-        passed.took(&test.name).unwrap_or(WORTH_A_PROCESS * u32::try_from(cases).unwrap_or(u32::MAX))
-    });
-    let filled = work.sum::<Duration>().as_millis().div_ceil(WORTH_A_PROCESS.as_millis());
-
-    usize::try_from(filled).unwrap_or(threads).clamp(listed.len().min(1), threads.max(1))
-}
-
 /// One run as it goes.
 struct Run<'run> {
     run: &'run TestRun<'run>,
     runner: PathBuf,
     list: PathBuf,
+    next: PathBuf,
     workers: Vec<Worker>,
+    /// Each case that has not run, by its position among all of them. None until a process named them.
+    cases: Option<BTreeMap<usize, Case>>,
+    /// The position after the last case a process said it took.
+    taken: usize,
+    /// What other processes reported before the cases had names, each with its process.
+    early: Vec<(usize, String)>,
     /// Each test by its `Class::method`.
     tests: BTreeMap<String, Outcome>,
     /// Whether each listed test takes arguments.
     with_arguments: BTreeMap<&'run str, bool>,
     failed: usize,
     passed: usize,
-    /// The processes that ended without saying which cases they held.
+    /// The processes that could not start, or ended without naming the cases they were to name.
     unnamed: usize,
 }
 
 impl Run<'_> {
     /// Starts the process of `share`, in a group of its own, so stopping `sharp` ends it and every process it started
     /// in the group, and returns the one pipe it writes both its outputs to.
-    fn start(&mut self, share: usize) -> std::io::Result<std::io::PipeReader> {
+    fn start(&mut self, share: usize) -> std::io::Result<PipeReader> {
         let (reader, writer) = std::io::pipe()?;
-        let of = self.workers.len();
         let mut command = self.run.install.program();
         command
             .current_dir(self.run.root)
             .env(TEST_LIST, &self.list)
-            .env(TEST_FROM, self.workers[share].from.to_string())
-            .arg(&self.runner)
-            .args(["run", &share.to_string(), &of.to_string()])
+            .env(TEST_NEXT, &self.next)
+            .args([self.runner.as_os_str(), "run".as_ref()])
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
             .stderr(writer);
         if self.run.detailed {
             command.env(TEST_DETAILED, "1");
         }
-        self.workers[share].group = Some(ProcessGroup::spawn(&mut command)?);
-        self.workers[share].ran_one = false;
+        if share == self.workers.len() {
+            self.workers.push(Worker::default());
+        }
+        let group = Some(ProcessGroup::spawn(&mut command)?);
+        self.workers[share] = Worker { group, ..Worker::default() };
 
         Ok(reader)
+    }
+
+    /// Whether the run waits for a process. Once every case ran, it waits for none that took no case.
+    fn is_running(&self) -> bool {
+        let is_done = self.cases.as_ref().is_some_and(BTreeMap::is_empty);
+
+        self.workers.iter().any(|worker| worker.group.is_some() && (worker.took_one || !is_done))
+    }
+
+    fn running(&self) -> usize {
+        self.workers.iter().filter(|worker| worker.group.is_some()).count()
+    }
+
+    /// The shares to start a process for: as many as run, while there are cases none has taken.
+    fn more(&self) -> Range<usize> {
+        let running = self.running();
+        let left = match &self.cases {
+            Some(cases) => cases.range(self.taken..).count(),
+            None if self.with_arguments.values().any(|takes_arguments| *takes_arguments) => usize::MAX,
+            None => self.with_arguments.len().saturating_sub(running),
+        };
+        let next = self.workers.len();
+
+        next..next + running.min(left).min(self.run.threads.saturating_sub(running))
     }
 
     /// Ends what ran past its limit, and returns how long until the next limit.
@@ -398,39 +430,46 @@ impl Run<'_> {
         if !before.is_empty() {
             worker.printed.push(before.to_owned(), detailed);
         }
-        match serde_json::from_str::<Reported>(report) {
-            Ok(Reported { cases: Some(cases), .. }) => {
-                worker.printed.take();
-                // A process started again names the cases that were left, which are counted already.
-                if worker.left.is_none() {
-                    for case in &cases {
-                        self.tests.entry(case.test.clone()).or_default().cases += 1;
-                    }
-                    worker.left = Some(cases.into_iter().map(|case| (case.at, case)).collect());
-                    self.print_complete();
-                }
-                self.run_next(share, now);
+        let Ok(reported) = serde_json::from_str::<Reported>(report) else {
+            worker.printed.push(report.to_owned(), detailed);
+
+            return;
+        };
+        let Reported { cases, at, next, stuck, failure } = reported;
+        if let Some(cases) = cases {
+            for case in &cases {
+                self.tests.entry(case.test.clone()).or_default().cases += 1;
             }
-            // The process that says where it was is ending, so no case of its own runs next.
-            Ok(Reported { at: Some(at), stuck: Some(stuck), .. }) => {
-                let detail = match stuck.first() {
+            self.cases = Some(cases.into_iter().map(|case| (case.at, case)).collect());
+            self.print_complete();
+        } else if self.cases.is_none() {
+            self.early.push((share, format!("{REPORT}{report}")));
+
+            return;
+        }
+        if let Some(at) = at {
+            let failure = match stuck {
+                Some(stuck) => Some(match stuck.first() {
                     Some(place) => format!("{place}: {}", self.ran_past()),
                     None => self.ran_past(),
-                };
-                self.case_ran(share, at, Some(&detail), now);
-            }
-            Ok(Reported { at: Some(at), failure, .. }) => {
-                self.case_ran(share, at, failure.as_deref(), now);
-                self.run_next(share, now);
-            }
-            _ => worker.printed.push(report.to_owned(), detailed),
+                }),
+                None => failure,
+            };
+            self.case_ran(share, at, failure.as_deref(), now);
         }
-    }
-
-    /// Starts the limit of the case the process of `share` runs next.
-    fn run_next(&mut self, share: usize, now: Instant) {
         let worker = &mut self.workers[share];
-        worker.running = worker.left.as_ref().and_then(|left| left.keys().next()).map(|at| (*at, Limit::new(now)));
+        // What an engine prints as it starts is no test's.
+        if !worker.took_one {
+            worker.printed.take();
+        }
+        if let Some(next) = next {
+            worker.took_one = true;
+            worker.running = Some((next, Limit::new(now)));
+            self.taken = self.taken.max(next + 1);
+        }
+        for (share, line) in std::mem::take(&mut self.early) {
+            self.read(share, &line, now);
+        }
     }
 
     fn ran_past(&self) -> String {
@@ -439,21 +478,18 @@ impl Run<'_> {
         format!("it ran past {} and was ended.", count_of(seconds, "second"))
     }
 
-    /// Records that the case at `at` of `share` ran, and failed when `failure` says how.
+    /// Records that the case at `at`, which the process of `share` took, ran, and failed when `failure` says how.
     fn case_ran(&mut self, share: usize, at: usize, failure: Option<&str>, now: Instant) {
         let worker = &mut self.workers[share];
-        let Some(case) = worker.left.as_mut().and_then(|left| left.remove(&at)) else {
+        let Some(case) = self.cases.as_mut().and_then(|cases| cases.remove(&at)) else {
             return;
         };
         let time = worker.running.take().map_or(Duration::ZERO, |(_, limit)| now.duration_since(limit.started));
         let printed = worker.printed.take();
-        worker.ran_one = true;
-        worker.from = at + 1;
-        // Its test was entered when the process named it.
+        // Its test was entered when a process named it.
         let Some(outcome) = self.tests.get_mut(&case.test) else {
             return;
         };
-        outcome.took += time;
         if let Some(failure) = failure {
             outcome.failed += 1;
             self.failed += 1;
@@ -476,18 +512,12 @@ impl Run<'_> {
         }
     }
 
-    /// Takes a process that ended, and returns whether another is to run the cases it left.
+    /// Takes a process that ended, and returns whether another is to take its place, since no other runs and cases are
+    /// left.
     fn ended(&mut self, share: usize, now: Instant) -> bool {
         let worker = &mut self.workers[share];
         let status = worker.group.take().and_then(|mut group| group.leader().wait().ok());
-        let Some(left) = worker.left.as_ref() else {
-            self.unnamed += 1;
-            let printed = worker.printed.take().join("\n");
-            println!("✘ A test process ended before it named its tests. {printed}");
-            self.print_complete();
-
-            return false;
-        };
+        let took_one = worker.took_one;
         if let Some((at, limit)) = worker.running {
             let failure = if limit.asked.is_some() {
                 self.ran_past()
@@ -495,33 +525,49 @@ impl Run<'_> {
                 format!("it ended its process, {}.", how_it_ended(status))
             };
             self.case_ran(share, at, Some(&failure), now);
-        } else if !worker.ran_one
-            && let Some(at) = left.keys().next().copied()
-        {
-            // It ended with cases left and none running, and ran none, so starting it again alone would not end.
+        }
+        if self.running() > 0 {
+            return false;
+        }
+        let Some(cases) = &self.cases else {
+            self.unnamed += 1;
+            let printed = self.workers[share].printed.take().join("\n");
+            println!("✘ A test process ended before it named its tests. {printed}");
+
+            return false;
+        };
+        let left = cases.range(self.taken..).next().map(|(at, _)| *at);
+        if let Some(at) = left.filter(|_| !took_one) {
+            // It ended before it took any, so starting it again alone would not end.
+            self.taken = at + 1;
             let failure = format!("its process ended before it ran, {}.", how_it_ended(status));
             self.case_ran(share, at, Some(&failure), now);
+            // The next process then takes a case after it. One that can't read which fails the next.
+            let _ = std::fs::write(&self.next, self.taken.to_string());
         }
 
-        self.workers[share].left.as_ref().is_some_and(|left| !left.is_empty())
+        self.cases.as_ref().is_some_and(|cases| cases.range(self.taken..).next().is_some())
     }
 
-    /// Whether as many cases failed as the run allows. It waits for every process to name its cases, so the last line
-    /// can count those that didn't run.
+    /// Fails each case a process took and ended before it said so.
+    fn fail_untold(&mut self) {
+        let untold: BTreeSet<usize> = self.cases.iter().flat_map(BTreeMap::keys).copied().collect();
+        for at in untold {
+            self.case_ran(0, at, Some("its process ended before it ran."), Instant::now());
+        }
+    }
+
+    /// Whether as many cases failed as the run allows. It waits for the cases' names, so the last line can count those
+    /// that didn't run.
     fn stops(&self) -> bool {
-        self.failed >= self.run.maximum_failed && self.all_named()
-    }
-
-    /// Whether every process has said which cases it holds, so each test's number of cases is known.
-    fn all_named(&self) -> bool {
-        self.workers.iter().all(|worker| worker.left.is_some() || worker.group.is_none())
+        self.failed >= self.run.maximum_failed && self.cases.is_some()
     }
 
     /// Prints the block of the test `name` once it can be: at once for a test without arguments, and once its last
     /// case ran for one with them.
     fn print_complete_test(&mut self, name: &str) {
         let waits = self.with_arguments.get(name).copied().unwrap_or(false);
-        let named = self.all_named();
+        let named = self.cases.is_some();
         let Some(outcome) = self.tests.get_mut(name) else {
             return;
         };
@@ -530,11 +576,8 @@ impl Run<'_> {
         }
     }
 
-    /// Prints each block that waited for the last process to name its cases.
+    /// Prints each block that waited for the cases' names.
     fn print_complete(&mut self) {
-        if !self.all_named() {
-            return;
-        }
         for (name, outcome) in &mut self.tests {
             if outcome.passed + outcome.failed == outcome.cases {
                 print_block(name, outcome);
@@ -546,15 +589,13 @@ impl Run<'_> {
         for (name, outcome) in &mut self.tests {
             print_block(name, outcome);
         }
-        // Which tests an unnamed process held is unknown, so no test is known to have passed every one of its cases.
-        let ran: BTreeMap<String, Option<(usize, Duration)>> = if self.unnamed > 0 {
+        // Which cases a test has is unknown when no process named them.
+        let ran: BTreeMap<String, Option<usize>> = if self.unnamed > 0 {
             self.with_arguments.keys().map(|name| ((*name).to_owned(), None)).collect()
         } else {
             self.tests
                 .iter()
-                .map(|(name, outcome)| {
-                    (name.clone(), (outcome.passed == outcome.cases).then_some((outcome.cases, outcome.took)))
-                })
+                .map(|(name, outcome)| (name.clone(), (outcome.passed == outcome.cases).then_some(outcome.cases)))
                 .collect()
         };
         passed.record(tests, &ran);
@@ -681,8 +722,6 @@ fn count_of(count: usize, noun: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use mago_database::file::FileId;
-
     use super::*;
 
     #[test]
@@ -690,29 +729,6 @@ mod tests {
         assert_eq!(count_of(1, "test"), "1 test");
         assert_eq!(count_of(998, "test"), "998 tests");
         assert_eq!(count_of(10_001, "test"), "10,001 tests");
-    }
-
-    /// Fast tests share one process, slow ones get one each up to the threads, and so do those that never passed.
-    #[test]
-    fn a_run_starts_as_many_processes_as_its_tests_last_took_to_fill() {
-        let tests: Vec<TestHash> = ["A::a", "A::b", "A::c"]
-            .map(|name| TestHash { name: name.to_owned(), hash: Some(1), file: FileId::zero(), takes_arguments: false })
-            .into();
-        let listed: Vec<&TestHash> = tests.iter().collect();
-        let after = |milliseconds: u64| {
-            let took = Some((1, Duration::from_millis(milliseconds)));
-            let mut passed = Passed::default();
-            passed.record(&tests, &tests.iter().map(|test| (test.name.clone(), took)).collect());
-
-            passed
-        };
-
-        assert_eq!(workers(&listed, &after(0), 8), 1);
-        assert_eq!(workers(&listed, &after(1), 8), 1);
-        assert_eq!(workers(&listed, &after(1000), 8), 8);
-        assert_eq!(workers(&listed, &Passed::default(), 8), 3);
-        assert_eq!(workers(&listed, &Passed::default(), 2), 2);
-        assert_eq!(workers(&[], &Passed::default(), 8), 0);
     }
 
     #[test]

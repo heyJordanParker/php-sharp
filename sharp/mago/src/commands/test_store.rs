@@ -6,7 +6,6 @@ use std::hash::Hash;
 use std::hash::Hasher;
 use std::path::Path;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use mago_analyzer::reach::TestHash;
 use walkdir::WalkDir;
@@ -28,12 +27,11 @@ pub(crate) struct Passed {
     tests: BTreeMap<String, Test>,
 }
 
-/// One test that passed: the hash of what it could reach, how many cases it ran, and how many microseconds they took.
+/// One test that passed: the hash of what it could reach, and how many cases it ran.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Test {
     hash: u64,
     cases: usize,
-    took: u64,
 }
 
 impl Passed {
@@ -58,21 +56,14 @@ impl Passed {
             .collect()
     }
 
-    /// How long the test `name` took when it last passed, whatever it reaches now.
-    pub(crate) fn took(&self, name: &str) -> Option<Duration> {
-        self.tests.get(name).map(|test| Duration::from_micros(test.took))
-    }
-
-    /// Records a run: `ran` holds each test that ran, with its number of cases and how long they took when all of them
-    /// passed. A test that failed, and one `tests` no longer holds, is forgotten.
-    pub(crate) fn record(&mut self, tests: &[TestHash], ran: &BTreeMap<String, Option<(usize, Duration)>>) {
+    /// Records a run: `ran` holds each test that ran, with its number of cases when all of them passed. A test that failed, and one `tests` no longer holds, is forgotten.
+    pub(crate) fn record(&mut self, tests: &[TestHash], ran: &BTreeMap<String, Option<usize>>) {
         let hashes: BTreeMap<&str, Option<u64>> = tests.iter().map(|test| (test.name.as_str(), test.hash)).collect();
         self.tests.retain(|name, _| hashes.contains_key(name.as_str()));
         for (name, cases) in ran {
             match (cases, hashes.get(name.as_str()).copied().flatten()) {
-                (Some((cases, took)), Some(hash)) => {
-                    let took = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
-                    self.tests.insert(name.clone(), Test { hash, cases: *cases, took });
+                (Some(cases), Some(hash)) => {
+                    self.tests.insert(name.clone(), Test { hash, cases: *cases });
                 }
                 _ => {
                     self.tests.remove(name);
@@ -155,16 +146,14 @@ mod tests {
     fn only_a_test_that_passed_with_the_same_hash_is_unchanged() {
         let tests = [test("A::passes", Some(1)), test("A::fails", Some(2)), test("A::real", None)];
         let ran = BTreeMap::from([
-            ("A::passes".to_owned(), Some((3, Duration::from_millis(40)))),
+            ("A::passes".to_owned(), Some(3)),
             ("A::fails".to_owned(), None),
-            ("A::real".to_owned(), Some((1, Duration::ZERO))),
+            ("A::real".to_owned(), Some(1)),
         ]);
         let mut passed = Passed::default();
         passed.record(&tests, &ran);
 
         assert_eq!(passed.unchanged(&tests), BTreeMap::from([("A::passes".to_owned(), 3)]));
         assert!(passed.unchanged(&[test("A::passes", Some(9))]).is_empty());
-        assert_eq!(passed.took("A::passes"), Some(Duration::from_millis(40)));
-        assert_eq!(passed.took("A::fails"), None);
     }
 }

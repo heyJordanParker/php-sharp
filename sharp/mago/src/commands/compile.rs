@@ -398,6 +398,14 @@ pub(crate) fn stored_analysis(folder: &Path) -> Option<ObjectId> {
     read_ref(&folder.join(ANALYSIS))
 }
 
+/// The bytes of the record of the files a compile with the configuration of this hash compiled, and their hash.
+fn encoded(compiled_files: &CompiledFiles, configuration: [u8; 16]) -> Result<(Vec<u8>, [u8; 16]), OrchestratorError> {
+    let bytes = compiled_files.encode(BUILD_ID, configuration)?;
+    let hash = unit::source_hash(&bytes);
+
+    Ok((bytes, hash))
+}
+
 /// Stores the analysis `server` holds under `key`, with `marker`, the start of the compile `key` names, in the
 /// [`ANALYSIS_OBJECTS`] store of the `.sharp` folder `compiled_folder`, makes the hosts' folder `hosts_folder` of the
 /// project at `root` as [`make_hosts_folder`] makes it, points the [`ANALYSIS`] ref of `compiled_folder`
@@ -3379,6 +3387,26 @@ fn compiled_unless_overtaken(
             None => None,
         };
         let write_phase = Phase::start("write");
+        // No step below changes what the compile gave or the analysis it ran, so each is written beside them. The hosts'
+        // analysis keeps its own after it.
+        let compiled_files = Arc::new(compiled_files);
+        let encoding = {
+            let (compiled_files, configuration_hash) = (Arc::clone(&compiled_files), configuration_hash(configuration));
+
+            Alongside::start("compiled-files", configuration, move || encoded(&compiled_files, configuration_hash))
+        };
+        let hosts_folder = hosts_folder_of(configuration, &root)?;
+        let marker = record.as_ref().map(|record| record.marker).filter(|_| outcomes_kept && compiled_folder.is_dir());
+        let storing = marker.filter(|_| !matches!(keeping, Keeping::Hosts(_))).and_then(|marker| {
+            let (server, configuration, split) = (Arc::clone(&server), configuration.clone(), split.flatten());
+            let (hosts_folder, root, folder) = (hosts_folder.clone(), root.clone(), compiled_folder.clone());
+
+            Alongside::start("store-analysis", &configuration.clone(), move || {
+                let split = split.and_then(Alongside::end).transpose()?;
+
+                store_analysis(&server, &configuration, &hosts_folder, &root, &folder, marker, (split, stored_tree))
+            })
+        });
         let database = server.database();
         let registry = registry.flatten().and_then(Alongside::end);
         let registry = registry.unwrap_or_else(|| Registry::of(&server, declares_plain_classes));
@@ -3505,8 +3533,9 @@ fn compiled_unless_overtaken(
             record.generation(&newest, &published);
         }
         if compiled_folder.is_dir() {
-            let bytes = compiled_files.encode(BUILD_ID, configuration_hash(configuration))?;
-            let hash = unit::source_hash(&bytes);
+            let (bytes, hash) = encoding
+                .and_then(Alongside::end)
+                .unwrap_or_else(|| encoded(&compiled_files, configuration_hash(configuration)))?;
             write_unless_held(&compiled_files_path, &bytes, hash, compiled_files_hash)?;
             if let Some(record) = record.as_mut() {
                 record.output(&compiled_files_path, hash);
@@ -3516,22 +3545,15 @@ fn compiled_unless_overtaken(
             // only source files changed since, written while the compile keeps that record, as it keeps it below. A run
             // that passes its analysis on writes none, and neither does one the hosts' analysis follows, which keeps both,
             // unless a host failed to load, which refuses the run before that analysis, so the next edit restores this one.
-            let stored = match record.as_ref() {
-                Some(record) if outcomes_kept && (hosts_failed() || !matches!(keeping, Keeping::Hosts(_))) => {
-                    let hosts_folder = hosts_folder_of(configuration, &root)?;
-                    let split = split.flatten().and_then(Alongside::end).transpose()?;
+            let stored = match marker {
+                Some(marker) if hosts_failed() || !matches!(keeping, Keeping::Hosts(_)) => {
+                    storing.and_then(Alongside::end).unwrap_or_else(|| {
+                        let stored = (None, stored_tree);
 
-                    store_analysis(
-                        &server,
-                        configuration,
-                        &hosts_folder,
-                        &root,
-                        &compiled_folder,
-                        record.marker,
-                        (split, stored_tree),
-                    )?
+                        store_analysis(&server, configuration, &hosts_folder, &root, &compiled_folder, marker, stored)
+                    })?
                 }
-                Some(_) => outcomes_kept && hosts_key.is_some(),
+                Some(_) => hosts_key.is_some(),
                 None => false,
             };
             if stored {

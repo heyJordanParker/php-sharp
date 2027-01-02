@@ -792,6 +792,62 @@ mod stops {
             }
         }
     }
+
+    /// An engine host that names three cases and takes them as the runner does, and runs `each` for the case `$ran`.
+    fn host_of_three_cases(start: &str, each: &str) -> String {
+        let case = |at| format!(r#"{{"at":{at},"label":"loops({at})","test":"App\\LoopTests::loops"}}"#);
+        let cases = [0, 1, 2].map(case).join(",");
+
+        format!(
+            r#"{start}
+take() {{
+    held=$(cat "$SHARP_TEST_NEXT")
+    at=${{held:-0}}
+    if [ "$at" -lt 3 ]; then echo $((at + 1)) > "$SHARP_TEST_NEXT"; else at=null; fi
+}}
+take
+if [ -z "$held" ]; then named='"cases":[{cases}],'; fi
+printf '\036{{%s"next":%s}}\n' "$named" "$at"
+while [ "$at" != null ]; do
+    ran=$at
+    {each}
+    take
+    printf '\036{{"at":%s,"failure":null,"next":%s}}\n' "$ran" "$at"
+done
+"#
+        )
+    }
+
+    #[test]
+    fn a_case_that_ends_its_process_fails_alone() {
+        let ends = r#"if [ "$ran" = 1 ]; then echo going; kill -9 $$; fi"#;
+        let none = "if [ -s \"$SHARP_TEST_NEXT\" ]; then exit 4; fi";
+        let started = |host: &str| {
+            let stopped = Stopped::new(host);
+            let mut test = Command::new(&stopped.install.sharp);
+            let output = process::output(test.arg("test").current_dir(stopped.project.path())).unwrap();
+
+            (output.status.code(), String::from_utf8(output.stdout).unwrap())
+        };
+
+        let (code, said) = started(&host_of_three_cases("", "true"));
+        assert!(said.contains("Test run with 3 tests passed"), "{said}");
+        assert_eq!(code, Some(0));
+
+        let (code, said) = started(&host_of_three_cases("", ends));
+        assert!(said.contains("it ended its process, by signal 9.\n  Printed: going\n"), "{said}");
+        assert!(said.contains("1 failed, 2 passed."), "{said}");
+        assert_eq!(code, Some(1));
+
+        // No process starts again once one ended before it took a case, which fails that case.
+        let (code, said) = started(&host_of_three_cases(none, "kill -9 $$"));
+        assert!(said.contains("3 failed, 0 passed."), "{said}");
+        assert_eq!(code, Some(1));
+
+        let (code, said) = started("echo no engine\nexit 3");
+        assert!(said.contains("A test process ended before it named its tests. no engine"), "{said}");
+        assert_eq!(code, Some(1));
+    }
 }
 
 #[test]

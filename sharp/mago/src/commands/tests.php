@@ -51,24 +51,38 @@ pcntl_signal(SIGUSR2, function () use (&$running) {
     echo "\x1e", json_encode(['at' => $running, 'stuck' => array_map(fn ($step) => $step['file'] . ':' . $step['line'], $stack)]), "\n";
     exit(1);
 });
-$mode = $_SERVER['argv'][1] ?? '';
-if ($mode === 'run') {
-    $share = (int) $_SERVER['argv'][2];
-    $of = (int) $_SERVER['argv'][3];
-    // The cases are dealt in turn, so a slow class spreads over the processes.
-    $from = (int) getenv('SHARP_TEST_FROM');
+if (($_SERVER['argv'][1] ?? '') === 'run') {
     $detailed = getenv('SHARP_TEST_DETAILED') !== false;
-    $mine = array_filter(test_cases(), fn (int $at): bool => $at % $of === $share && $at >= $from, ARRAY_FILTER_USE_KEY);
-    // Named before the first one runs, so each one this process ends without reporting still fails. Each report starts
-    // with a record separator, which ends whatever was printed before it.
-    $named = [];
-    foreach ($mine as $at => [, , , $label, $test]) {
-        $named[] = ['at' => $at, 'label' => $label, 'test' => $test];
-    }
-    echo "\x1e", json_encode(['cases' => $named]), "\n";
-    foreach ($mine as $at => [$class, $method, $values, , , $failure]) {
+    $cases = test_cases();
+    $taken = fopen(getenv('SHARP_TEST_NEXT'), 'r+');
+    // Takes the first case no process has taken, which the file holds the position of. The process that finds the file
+    // empty names the cases.
+    $take = function (array $report) use ($cases, $taken): ?int {
+        flock($taken, LOCK_EX);
+        rewind($taken);
+        $held = stream_get_contents($taken);
+        $at = (int) $held;
+        $next = isset($cases[$at]) ? $at : null;
+        rewind($taken);
+        fwrite($taken, (string) ($next === null ? $at : $at + 1));
+        fflush($taken);
+        flock($taken, LOCK_UN);
+        if ($held === '') {
+            $report['cases'] = array_map(
+                fn (int $at, array $case) => ['at' => $at, 'label' => $case[3], 'test' => $case[4]],
+                array_keys($cases),
+                $cases,
+            );
+        }
+        // A record separator starts each report, which ends whatever was printed before it.
+        echo "\x1e", json_encode([...$report, 'next' => $next]), "\n";
+
+        return $next;
+    };
+    // Each case is taken before the one that ran is reported, so what a process ends without reporting is known.
+    for ($at = $take([]); $at !== null; $at = $take(['at' => $at, 'failure' => $failure])) {
+        [$class, $method, $values, , , $failure] = $cases[$at];
         if ($failure !== null) {
-            echo "\x1e", json_encode(['at' => $at, 'failure' => $failure]), "\n";
             continue;
         }
         $running = $at;
@@ -93,10 +107,9 @@ if ($mode === 'run') {
                 : $thrown::class . ': ' . $thrown->getMessage();
             $failure = ($frame['file'] ?? $thrown->getFile()) . ':' . ($frame['line'] ?? $thrown->getLine()) . ': ' . $said;
         }
-        echo "\x1e", json_encode(['at' => $at, 'failure' => $failure]), "\n";
     }
     exit(0);
 }
 
-fwrite(fopen('php://stderr', 'w'), "usage: tests.php run <share> <of>\n");
+fwrite(fopen('php://stderr', 'w'), "usage: tests.php run\n");
 exit(2);

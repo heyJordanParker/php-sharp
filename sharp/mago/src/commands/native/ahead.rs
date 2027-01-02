@@ -39,7 +39,7 @@ struct Gathering {
 /// How the compile of a build's executable ended.
 #[derive(Debug)]
 pub(super) enum Ended {
-    Done(Done),
+    Done(Box<Done>),
     Refused(Refused),
     /// It did not compile for a reason that is none of the program's, so the build compiles it once more.
     Failed(String),
@@ -48,6 +48,8 @@ pub(super) enum Ended {
 /// An executable that waits for its build to pass.
 #[derive(Debug)]
 pub(super) struct Done {
+    /// The files it was compiled from.
+    pub(super) of: Database<'static>,
     /// The hash of all it was compiled from.
     pub(super) inputs: [u8; 16],
     pub(super) executable: PathBuf,
@@ -78,7 +80,7 @@ impl Ahead {
     fn compile(&self, server: &Server, prepared: Result<Prepared, String>, record: &Path) -> Result<Ended, String> {
         let inputs = self.command.inputs(server.database(), &self.configuration);
         let (others, inputs) = inputs.map_err(|error| error.to_string())?;
-        let done = Done { inputs, executable: waiting(record) };
+        let done = Done { of: server.database().clone(), inputs, executable: waiting(record) };
         let objects = self.command.objects();
         let again =
             prepared.and_then(|prepared| again::compile(server, &self.configuration, others, prepared, &objects));
@@ -107,7 +109,7 @@ impl Ahead {
             }
         }
 
-        Ok(Ended::Done(done))
+        Ok(Ended::Done(Box::new(done)))
     }
 }
 

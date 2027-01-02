@@ -218,8 +218,12 @@ impl NativeCommand {
                 server
             }
         };
-        let (others, inputs) =
-            self.record.is_some().then(|| self.inputs(server.database(), &configuration)).transpose()?.unzip();
+        let ended = ahead.and_then(Ahead::ended);
+        let (others, inputs) = match &ended {
+            // The files it was compiled from are these, so their hash is too.
+            Some(Ended::Done(done)) if done.of.shares_files_with(server.database()) => (None, Some(done.inputs)),
+            _ => self.record.is_some().then(|| self.inputs(server.database(), &configuration)).transpose()?.unzip(),
+        };
         if let (Some(record), Some(inputs)) = (&self.record, &inputs)
             && is_current(record, inputs, &self.executable)
         {
@@ -229,7 +233,6 @@ impl NativeCommand {
             return Ok(ExitCode::SUCCESS);
         }
         let objects = self.objects();
-        let ended = ahead.and_then(Ahead::ended);
         if let Some(Ended::Refused(refused)) = &ended {
             server.leak();
 
