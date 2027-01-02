@@ -30,6 +30,7 @@ import tempfile
 import time
 
 PAGES = {
+    "pipelined": "/plaintext",
     "plaintext": "/plaintext",
     "json": "/json",
     "db": "/db",
@@ -45,14 +46,19 @@ ROWS = {"product": 1000, "order": 10000, "catalog": 20}
 SCRIPT = """
 local rows = %(rows)d
 local adds = %(adds)s
+local depth = %(depth)d
 local count = 0
 local threads = 0
+local together
 setup = function(thread)
     threads = threads + 1
     thread:set("first", threads * 7013)
 end
 init = function()
     count = first
+    if depth > 1 then
+        together = string.rep(wrk.format(), depth)
+    end
 end
 local function pick(most)
     count = (count * 7919 + 104729) %% 1000003
@@ -60,6 +66,9 @@ local function pick(most)
 end
 local line = '{"productId":%%d,"quantity":%%d}'
 request = function()
+    if together then
+        return together
+    end
     if adds then
         local lines = {}
         for index = 1, 3 do
@@ -76,6 +85,8 @@ done = function(summary, latency, requests)
 end
 """
 CUSTOMERS = 1000
+# How many requests a client sends before it reads their answers, as TechEmpower's plaintext test does.
+DEPTH = {"pipelined": 16}
 
 
 def family(process):
@@ -148,6 +159,7 @@ def main():
                 script.write(SCRIPT % {
                     "rows": ROWS.get(page, 0),
                     "adds": "true" if page == "add" else "false",
+                    "depth": DEPTH.get(page, 1),
                     "products": ROWS["product"],
                     "customers": CUSTOMERS,
                 })

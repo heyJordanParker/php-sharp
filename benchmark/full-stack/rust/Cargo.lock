@@ -368,6 +368,8 @@ dependencies = [
  "askama",
  "axum",
  "fastrand",
+ "hyper",
+ "hyper-util",
  "mimalloc",
  "serde",
  "sqlx",

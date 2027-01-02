@@ -14,6 +14,9 @@ use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::get;
 use axum::routing::post;
+use hyper::server::conn::http1;
+use hyper_util::rt::TokioIo;
+use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::FromRow;
@@ -316,7 +319,19 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
         .await
         .expect("the port binds");
-    axum::serve(listener, router)
-        .await
-        .expect("the server runs");
+    // As `axum::serve` does, but for a socket that waits for no acknowledgement, and for one write of the answers to all
+    // the requests that are there, as the Axum app of TechEmpower's benchmarks has it.
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            continue;
+        };
+        let _ = stream.set_nodelay(true);
+        let service = TowerToHyperService::new(router.clone());
+        tokio::spawn(async move {
+            let _ = http1::Builder::new()
+                .pipeline_flush(true)
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+    }
 }

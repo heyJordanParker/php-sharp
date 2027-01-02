@@ -15025,9 +15025,13 @@ import Sharp.Net.HttpMethod;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.RoutePath;
 import Sharp.Net.Routes;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
 
 public class Web
 {
+    public Web(private Clock clock) {}
+
     public void main(HttpContext context)
     {
         new Routes(context)
@@ -15053,7 +15057,18 @@ public class Web
                 },
             )
             .get(new RoutePath<None>("/plain"), (HttpContext c, None route) => HttpResponse.text("never"))
+            .get(new RoutePath<None>("/waits"), this.waits)
+            .get(new RoutePath<None>("/frees"), (HttpContext c, None route) => HttpResponse.text(Gate.free()))
             .get(new RoutePath<None>("/last"), this.headers);
+    }
+
+    private async HttpResponse waits(HttpContext context, None route)
+    {
+        while (!Gate.isFree) {
+            await this.clock.sleep(Duration.ofMilliseconds(1));
+        }
+
+        return HttpResponse.text("waited");
     }
 
     private HttpResponse home(HttpContext context, None route) => HttpResponse.text("home");
@@ -15076,6 +15091,21 @@ public class Web
         const cookie = context.request.cookies["b"] ?? "none";
 
         return HttpResponse.text(`${headers["X-One"] ?? ""} ${headers["x-none"] is null} ${cookie} ${names.join("|")}`);
+    }
+}
+SHARP
+cat > app/Gate.sharp <<'SHARP'
+namespace App;
+
+internal class Gate
+{
+    internal static bool isFree { get; private set; } = false;
+
+    internal static string free()
+    {
+        Gate.isFree = true;
+
+        return "freed";
     }
 }
 SHARP
@@ -15102,6 +15132,40 @@ for asked in '/items {"id":9,"note":"posted"}' '/items {"other":[1,{}],"note":"a
     --header 'Content-Type: application/json' --data "${asked#* }" "${address%/}${asked%% *}")"
   answers+="$asked:$output"$'\n'
 done
+# A client that sends its requests without waiting for the answers gets each answer in its turn, and those before a
+# request that waits while it waits.
+local host="${address#*://}"
+host="${host%/}"
+next_answer() {
+  local line length=0
+  while IFS= read -r -t 30 -u 3 line; do
+    line="${line%$'\r'}"
+    case "$line" in
+      '') break ;;
+      HTTP/*) printf '%s ' "$line" ;;
+      [Cc]ontent-[Ll]ength:*) length="${line#*: }" ;;
+    esac
+  done
+  if ((length)); then
+    IFS= read -r -t 30 -N "$length" -u 3 line
+    printf '%s' "$line"
+  fi
+  echo
+}
+exec 3<> "/dev/tcp/${host%:*}/${host##*:}"
+for asked in "GET /plain" "GET /items/7?note=hi" "HEAD /plain" "GET /none" "GET /waits" "GET /items/8"; do
+  printf '%s HTTP/1.1\r\nHost: a\r\n\r\n' "$asked"
+done >&3
+printf 'POST /items HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{"id":1}' >&3
+printf 'GET /plain HTTP/1.1\r\nHost: b\r\nConnection: close\r\n\r\nGET /plain HTTP/1.1\r\nHost: b\r\n\r\n' >&3
+for asked in 1 2 3 4; do
+  answers+="$(next_answer)"$'\n'
+done
+answers+="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "${address%/}/frees")"$'\n'
+for asked in 5 6 7 8 9; do
+  answers+="$(next_answer)"$'\n'
+done
+exec 3>&-
 answers="${answers%$'\n'}"
 kill "$server"
 wait "$server"
@@ -15139,7 +15203,17 @@ GET /last:first true two x-one=first|x-two=a, b 200
 /items?note=asked {"id":9,"note":"posted"}:item 9 asked 200
 /items {"id":"x"}:{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"id":["expected int, got string '"'x'"'"]}} 400
 /items {"id":9:{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"id":["missing"]}} 400
-/items [9]:{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"id":["missing"]}} 400'
+/items [9]:{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"id":["missing"]}} 400
+HTTP/1.1 200 OK plain
+HTTP/1.1 200 OK item 7 hi
+HTTP/1.1 405 Method Not Allowed 
+HTTP/1.1 404 Not Found 
+freed
+HTTP/1.1 200 OK waited
+HTTP/1.1 200 OK item 8 none
+HTTP/1.1 200 OK item 1 none
+HTTP/1.1 200 OK plain
+'
 if [[ $answers != "$expected" ]]; then
   echo "The native web app with many routes answered otherwise:" >&2
   diff <(echo "$expected") <(echo "$answers") >&2

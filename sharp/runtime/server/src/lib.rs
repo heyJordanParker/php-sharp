@@ -888,6 +888,8 @@ struct Writing {
     out: Vec<u8>,
     /// The bytes an earlier write left unsent, which every later write goes behind. A TLS session keeps its own.
     queued: Vec<u8>,
+    /// Whether the response's end stays queued, since the connection's next request is there already.
+    holds: bool,
     /// Whether a write found the client gone, after which nothing more is written and the connection ends.
     gone: bool,
 }
@@ -903,6 +905,7 @@ impl Writing {
             head_sent: false,
             out: Vec::new(),
             queued: Vec::new(),
+            holds: false,
             gone: false,
         }
     }
@@ -1120,8 +1123,13 @@ fn chunk(out: &mut Vec<u8>, data: &[u8]) {
 /// the socket takes them and keeps the rest. A write that fails any other way finds the client gone: the rest is
 /// dropped, nothing more is written, and the connection ends after the request.
 fn send(writing: &mut Writing, extra: &[u8]) {
-    let Writing { output, out, queued, gone, keep_alive, .. } = writing;
+    let Writing { output, out, queued, holds, gone, keep_alive, .. } = writing;
     let Output::Http1(transport) = *output else { return };
+    if *holds {
+        queued.append(out);
+        queued.extend_from_slice(extra);
+        return;
+    }
     if !*gone {
         // SAFETY: respond points the output at its connection's transport, which outlives the request.
         let transport = unsafe { &*transport };
@@ -1151,6 +1159,13 @@ fn send(writing: &mut Writing, extra: &[u8]) {
         queued.clear();
     }
     out.clear();
+}
+
+/// Writes the queued bytes alone, as far as the socket takes them.
+fn write_queued(writing: &mut Writing) {
+    let out = std::mem::take(&mut writing.out);
+    send(writing, &[]);
+    writing.out = out;
 }
 
 /// Writes `bytes` to `stream` until the socket is full, and gives how many it took, or `None` once a write fails any
@@ -1519,6 +1534,9 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
     }
     Parsed::Complete
 }
+
+/// The most bytes of answers a connection holds for those of the requests behind them.
+const MOST_HELD: usize = 16 * 1024;
 
 /// The most bytes of fields a connection keeps, to read the next head by.
 const MOST_KEPT: usize = 4096;
@@ -1932,6 +1950,10 @@ struct Incoming<'a> {
     old: bool,
     /// Whether the connection serves another request after this one.
     keep_alive: bool,
+    /// The responses before this one that the connection holds, which go out with it or before it waits.
+    held: Cell<Vec<u8>>,
+    /// Whether this one is held as well.
+    holds: bool,
     body: &'a [u8],
 }
 
@@ -1951,6 +1973,7 @@ fn respond<'a>(
         writing.keep_alive = incoming.keep_alive;
         writing.head_sent = false;
         writing.gone = false;
+        writing.queued = incoming.held.take();
     });
     // Taken, not borrowed: another request of this worker fills its own while this one waits.
     let mut fields = FIELDS.take();
@@ -2000,7 +2023,13 @@ fn respond<'a>(
             if let Some(worker) = &worker {
                 worker.finish();
             }
+            if incoming.holds {
+                WRITING.with_borrow_mut(|writing| writing.holds = true);
+            }
             finish(status, headers, rest);
+            if incoming.holds {
+                WRITING.with_borrow_mut(|writing| writing.holds = false);
+            }
         });
         fields.clear();
     }
@@ -2026,7 +2055,11 @@ pub fn wait(until: impl Future<Output = ()> + 'static) {
     let yielder = YIELDER.replace(std::ptr::null());
     // SAFETY: the pointer is the running coroutine's own, which lives while its body runs.
     let Some(running) = (unsafe { yielder.as_ref() }) else { return };
-    let writing = WRITING.replace(Writing::new(false, false, true));
+    let mut writing = WRITING.replace(Writing::new(false, false, true));
+    // What came before this response waits for nothing but the socket.
+    if !writing.queued.is_empty() {
+        write_queued(&mut writing);
+    }
     running.suspend(Box::pin(until));
     WRITING.replace(writing);
     YIELDER.set(yielder);
@@ -2214,6 +2247,11 @@ async fn connection(
     };
     let mut buffer = Vec::with_capacity(16 * 1024);
     let mut head = Head::new();
+    // A client that sends its requests without waiting for each answer gets the answers of those that are there in one
+    // write, as far as they wait for nothing: `held` is what was answered, and `next` the head that was read for it.
+    let mut held = Vec::new();
+    let mut next = Head::new();
+    let mut is_known = false;
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
     let mut answered = false;
     let mut timer = Timer::new(tokio::time::Instant::now() + settings().keep_alive_timeout);
@@ -2250,7 +2288,7 @@ async fn connection(
         }
         let counted = Window::open();
         let mut head_deadline = None;
-        loop {
+        while !std::mem::take(&mut is_known) {
             match parse(&buffer, &mut head) {
                 Parsed::Complete => break,
                 Parsed::Partial => {}
@@ -2373,10 +2411,24 @@ async fn connection(
             file.and_then(|(file, content_type)| file_response(&file, content_type, &head, method == b"HEAD"));
         let keep_alive = match response {
             Some(response) => {
+                if !held.is_empty() {
+                    write_all(&transport, &std::mem::take(&mut held)).await?;
+                }
                 write_all(&transport, &response).await?;
                 head.keep_alive
             }
             None => {
+                let rest = &buffer[consumed..];
+                let holds = !rest.is_empty()
+                    && app().waits()
+                    && transport.tls.is_none()
+                    && head.keep_alive
+                    && !head.old
+                    && held.len() < MOST_HELD
+                    && matches!(parse(rest, &mut next), Parsed::Complete)
+                    && matches!(next.body, Body::Length(0))
+                    && !next.continues
+                    && METHODS.contains(&&rest[next.method.clone()]);
                 {
                     // A request that waits leaves its worker free, so no permit bounds how many are in flight.
                     let _permit = if app().waits() { None } else { generation.php.acquire().await.ok() };
@@ -2389,6 +2441,8 @@ async fn connection(
                         secure: transport.tls.is_some(),
                         old: head.old,
                         keep_alive: head.keep_alive,
+                        held: Cell::new(std::mem::take(&mut held)),
+                        holds,
                         body,
                     };
                     let received =
@@ -2404,7 +2458,10 @@ async fn connection(
                     let mut writing = writing.borrow_mut();
                     (std::mem::take(&mut writing.queued), writing.keep_alive)
                 });
-                if !queued.is_empty() || transport.tls.is_some() {
+                is_known = holds && keep_alive && !generation.closing();
+                if is_known {
+                    held = queued;
+                } else if !queued.is_empty() || transport.tls.is_some() {
                     write_all(&transport, &queued).await?;
                 }
                 keep_alive
@@ -2412,10 +2469,14 @@ async fn connection(
         };
         answered = true;
         Window::close(counted);
-        if !keep_alive || generation.closing() {
+        if !is_known && (!keep_alive || generation.closing()) {
             return Ok(());
         }
         buffer.drain(..consumed);
+        if is_known {
+            std::mem::swap(&mut head, &mut next);
+            continue;
+        }
         // With nothing left to read, the wait for more lets the others run.
         if !buffer.is_empty() {
             tokio::task::yield_now().await;
@@ -2702,6 +2763,8 @@ async fn http2_stream(
     }
     let incoming = Incoming {
         block: b"",
+        held: Cell::new(Vec::new()),
+        holds: false,
         method,
         target,
         authority,
