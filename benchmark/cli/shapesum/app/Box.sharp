@@ -1,0 +1,14 @@
+namespace App;
+
+internal class Box : Solid
+{
+    internal Box(
+        private float width,
+        private float height,
+        private float depth,
+    ) {}
+
+    public float volume() => this.width * this.height * this.depth;
+
+    public string name() => "box";
+}

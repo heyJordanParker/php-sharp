@@ -1,0 +1,38 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Solid> solids = [];
+        for (let at = 0; at < 3000; at++) {
+            if (at % 3 == 0) {
+                solids.add(new Ball(at % 10 + 1.0));
+            } else if (at % 3 == 1) {
+                solids.add(new Box(at % 7 + 1.0, at % 5 + 1.0, 2.0));
+            } else {
+                solids.add(new Cone(at % 6 + 1.0, at % 4 + 3.0));
+            }
+        }
+        let sum = 0.0;
+        Map<string, int> counts = [:];
+        for (let round = 0; round < 20; round++) {
+            for (const solid of solids) {
+                sum += solid.volume() * (round % 2 + 1);
+                if (round == 0) {
+                    counts[solid.name()] = (counts[solid.name()] ?? 0) + 1;
+                }
+            }
+        }
+        this.console.writeLine(`${sum.round(3)} ${counts.keys().join(",")}`);
+
+        return ExitCode.success;
+    }
+}

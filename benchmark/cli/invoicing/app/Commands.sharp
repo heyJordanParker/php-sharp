@@ -1,0 +1,35 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const lines = ["pen 1.25 12", "paper 4.5 3", "ink 17.95 2", "desk 249.99 1", "lamp 39.9 4"];
+        let sum = 0.0;
+        let length = 0;
+        let last = "";
+        for (let round = 0; round < 3000; round++) {
+            let total = 0.0;
+            for (const line of lines) {
+                const parts = line.split(" ");
+                const price = Float.parse(parts[1]).unwrap();
+                const count = Int.parse(parts[2]).unwrap() + round % 5;
+                const cost = price * count;
+                total += cost;
+                last = `${parts[0]}: ${cost.round(2)}`;
+                length += last.length();
+            }
+            sum += total * (round % 2 == 0 ? 0.9 : 1.0);
+        }
+        this.console.writeLine(`${sum.round(2)} ${length} ${last}`);
+
+        return ExitCode.success;
+    }
+}

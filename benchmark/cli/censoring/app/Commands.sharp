@@ -1,0 +1,52 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string censored(string text, List<string> words)
+    {
+        let made = text;
+        for (const word of words) {
+            made = made.replace(word, "*".repeat(word.length()));
+        }
+
+        return made;
+    }
+
+    private static int countOf(string text, string part)
+    {
+        let count = 0;
+        let rest = text;
+        let at = rest.indexOf(part);
+        while (at != null) {
+            count++;
+            rest = rest.substring(at + part.length());
+            at = rest.indexOf(part);
+        }
+
+        return count;
+    }
+
+    public ExitCode main()
+    {
+        const words = "secret,hidden,password".split(",");
+        let stars = 0;
+        let length = 0;
+        let last = "";
+        for (let turn = 0; turn < 6000; turn++) {
+            const text = `the secret number ${turn} is hidden in a password file, and the secret stays hidden`;
+            last = Commands.censored(text, words);
+            length += last.length();
+            stars += Commands.countOf(last, "**");
+        }
+        this.console.writeLine(`${stars} ${length} ${last}`);
+
+        return ExitCode.success;
+    }
+}

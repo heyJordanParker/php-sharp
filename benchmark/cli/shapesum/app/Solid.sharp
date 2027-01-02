@@ -1,0 +1,8 @@
+namespace App;
+
+internal interface Solid
+{
+    float volume();
+
+    string name();
+}

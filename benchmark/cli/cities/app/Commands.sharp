@@ -1,0 +1,46 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        Map<string, List<string>> roads = [:];
+        for (let at = 0; at < 300; at++) {
+            const from = `city${at}`;
+            List<string> to = [];
+            for (const step of [1, 7, 31]) {
+                to.add(`city${(at * 2 + step) % 300}`);
+            }
+            roads[from] = to;
+        }
+        let sum = 0;
+        for (let start = 0; start < 40; start++) {
+            Map<string, int> distances = [:];
+            distances[`city${start}`] = 0;
+            List<string> queue = [`city${start}`];
+            let next = 0;
+            while (next < queue.count()) {
+                const city = queue[next];
+                next++;
+                const distance = distances[city] ?? 0;
+                for (const other of roads[city] ?? []) {
+                    if (!distances.has(other)) {
+                        distances[other] = distance + 1;
+                        queue.add(other);
+                    }
+                }
+                sum += distance;
+            }
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

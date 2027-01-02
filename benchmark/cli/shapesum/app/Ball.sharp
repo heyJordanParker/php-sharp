@@ -1,0 +1,12 @@
+namespace App;
+
+internal class Ball : Solid
+{
+    internal Ball(
+        private float radius,
+    ) {}
+
+    public float volume() => 4.0 / 3.0 * 3.141592653589793 * this.radius * this.radius * this.radius;
+
+    public string name() => "ball";
+}

@@ -1,0 +1,13 @@
+namespace App;
+
+internal class Cone : Solid
+{
+    internal Cone(
+        private float radius,
+        private float height,
+    ) {}
+
+    public float volume() => 3.141592653589793 * this.radius * this.radius * this.height / 3.0;
+
+    public string name() => "cone";
+}
