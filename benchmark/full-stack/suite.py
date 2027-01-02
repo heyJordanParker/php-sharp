@@ -226,8 +226,10 @@ def main():
                     continue
                 for page in pages:
                     ours, theirs = won[page, "sharp"], won[page, other]
+                    # wrk gives no time where one read brings the answers to all it sent.
                     print(f"{page:10} {other:6} " + " ".join(
                         f"{label} {ours[at] / theirs[at]:5.2f}{' ' if (ours[at] >= theirs[at]) == (at == 0) else '!'}"
+                        if ours[at] and theirs[at] else f"{label}     - "
                         for at, label in enumerate(("req/s", "p99", "cpu", "memory"))))
     finally:
         for process, _ in running.values():
