@@ -49,6 +49,7 @@ use inkwell::values::StructValue;
 use mago_hash::HashMap;
 
 use self::entries::Key;
+use crate::answered;
 use crate::asked;
 use crate::cells;
 use crate::characters;
@@ -291,6 +292,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
         fixed::call(&mut program);
     }
     given::give(&mut program);
+    answered::ask(&mut program);
     paused::unpause(&mut program);
     encoded::encode(&mut program);
     rows::lay(&mut program);
