@@ -160,6 +160,12 @@ impl Front<'_> {
         if arguments.len() != taken {
             return self.refuse(node, "A call of this function");
         }
+        if function != b"define"
+            && !self.script
+            && let Some(name) = arguments.first()
+        {
+            self.ask_constants(name);
+        }
         let values = arguments.iter().map(|argument| self.value_of(body, argument, mir::Type::Mixed));
         let values = values.collect::<Result<_, _>>()?;
 
@@ -230,12 +236,15 @@ impl Front<'_> {
         // Compiled code has no function table to look through: it calls the runtime's own.
         if !self.script {
             let symbol = match function {
-                b"define" => "sharp_define",
+                b"define" => return mir::Expression::Runtime("sharp_define", mir::Type::Mixed, values),
                 b"defined" => "sharp_constant_defined",
                 _ => "sharp_constant",
             };
+            // The class whose code asks, which reaches what is `protected` or `private`.
+            let from = mir::Expression::Text(self.classes[self.class].full.to_vec());
+            let from = mir::Expression::Boxed(mir::Type::Text, Box::new(from));
 
-            return mir::Expression::Runtime(symbol, mir::Type::Mixed, values);
+            return mir::Expression::Runtime(symbol, mir::Type::Mixed, [values, vec![from]].concat());
         }
         let line = self.line_of(node).to_string();
         let site = [function, self.file.as_bytes(), line.as_bytes()];

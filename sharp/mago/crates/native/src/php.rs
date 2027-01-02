@@ -373,6 +373,7 @@ fn lower_reached(
         described: Vec::new(),
         computed_names: false,
         asked_constants: BTreeSet::new(),
+        asked_whole: computed::Asked::default(),
         evals: outside.includes,
         dumps: false,
         named_reads: std::cell::Cell::new(false),
@@ -843,6 +844,8 @@ struct Front<'program> {
     computed_names: bool,
     /// Each constant a program reads of a class a value names.
     asked_constants: BTreeSet<Vec<u8>>,
+    /// The classes a program reads a constant of whose name it computes.
+    asked_whole: computed::Asked,
     /// Whether the program runs text, which reads properties by their names.
     evals: bool,
     /// Whether the program gives an object's properties by their names, as `serialize` and `(array)` do.

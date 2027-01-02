@@ -40,13 +40,16 @@ pub unsafe extern "C" fn sharp_define(name: *const Slot, value: *const Slot) -> 
 ///
 /// # Safety
 ///
-/// `name` points at one value.
+/// `name` and `from`, the class whose code reads, each point at one value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_constant(name: *const Slot) -> Words {
-    // SAFETY: the caller's contract above.
-    let name = borrowed(unsafe { &*name });
+pub unsafe extern "C" fn sharp_constant(name: *const Slot, from: *const Slot) -> Words {
+    // SAFETY: the caller's contract above, for both.
+    let [name, from] = [name, from].map(|held| compiled::text(&borrowed(unsafe { &*held })));
+    if let Some((class, constant)) = of_class(&name) {
+        return Words::new(read_of_class(class, constant, |found| reached_from(found, &from)));
+    }
 
-    Words::new(read(&compiled::text(&name)))
+    Words::new(read(&name))
 }
 
 /// `$class::NAME` as compiled PHP reads it, where `class` holds a class's name or an object of it.
@@ -69,22 +72,25 @@ pub unsafe extern "C" fn sharp_constant_of(class: *const Slot, name: *const Slot
     }
 
     let from = compiled::text(&from);
-    let reached = |constant: &ClassConstant| names::reaches(constant.visibility, &constant.declared_by, &from);
 
-    Words::new(read_of_class(&class, &compiled::text(&name), reached))
+    Words::new(read_of_class(&class, &compiled::text(&name), |found| reached_from(found, &from)))
 }
 
 /// `defined` as compiled PHP calls it.
 ///
 /// # Safety
 ///
-/// `name` points at one value.
+/// `name` and `from`, the class whose code asks, each point at one value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_constant_defined(name: *const Slot) -> Words {
-    // SAFETY: the caller's contract above.
-    let name = borrowed(unsafe { &*name });
+pub unsafe extern "C" fn sharp_constant_defined(name: *const Slot, from: *const Slot) -> Words {
+    // SAFETY: the caller's contract above, for both.
+    let [name, from] = [name, from].map(|held| compiled::text(&borrowed(unsafe { &*held })));
+    let found = match of_class(&name) {
+        Some((class, constant)) => find_of_class(class, constant, |found| reached_from(found, &from)),
+        None => find(&name),
+    };
 
-    Words::new(Mixed::Bool(find(&compiled::text(&name)).is_some()))
+    Words::new(Mixed::Bool(found.is_some()))
 }
 
 /// PHP's `define`: whether the name was free, which a warning says it was not. It throws PHP's `ValueError` for the
@@ -127,11 +133,7 @@ pub fn read(name: &[u8]) -> Mixed {
 #[must_use]
 pub fn find(name: &[u8]) -> Option<Mixed> {
     if let Some((class, constant)) = of_class(name) {
-        let class = names::scoped(class);
-        handlers::load_class(&class);
-        let found = names::class_constant(&class, constant)?;
-
-        return reached(&found).then_some(found.value);
+        return find_of_class(class, constant, reached);
     }
     let key = key(name);
     // PHP reads these three in any case.
@@ -146,6 +148,20 @@ pub fn find(name: &[u8]) -> Option<Mixed> {
         .or_else(|| constants::constant(&key).map(value))
         .or_else(|| standard_stream(&key))
         .or_else(|| (key == b"PHP_BINARY").then(|| Mixed::String(Text::new(crate::builtin::binary()))))
+}
+
+/// The value of a class's constant, or none where the class has none that `reached` takes.
+fn find_of_class(class: &[u8], constant: &[u8], reached: impl Fn(&ClassConstant) -> bool) -> Option<Mixed> {
+    let class = names::scoped(class);
+    handlers::load_class(&class);
+    let found = names::class_constant(&class, constant)?;
+
+    reached(&found).then_some(found.value)
+}
+
+/// Whether code of the class `from`, or of none, reads the constant.
+fn reached_from(constant: &ClassConstant, from: &[u8]) -> bool {
+    names::reaches(constant.visibility, &constant.declared_by, from)
 }
 
 /// The class and the constant `Class::NAME` says.

@@ -1703,6 +1703,81 @@ Error: Cannot access protected property Named::$name
 }
 
 #[test]
+fn code_reads_a_class_constant_by_a_name_it_makes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+abstract class Table
+{
+    /** @return array<int, int> */
+    public function symbols(): array
+    {
+        $found = [];
+        foreach ($this->names as $name) {
+            if ($name[0] === 'T') {
+                $found[] = constant(static::class . '::' . $name);
+            }
+        }
+
+        return $found;
+    }
+
+    public static function read(string $name): mixed
+    {
+        return constant(static::class . '::' . $name);
+    }
+
+    /** @var list<string> */
+    protected array $names;
+}
+
+final class Symbols extends Table
+{
+    public const T_ECHO = 300;
+    public const T_CLASS = 333;
+    private const HIDDEN = 7;
+    protected const KEPT = 8;
+
+    protected array $names = ['EOF', 'T_ECHO', 'T_CLASS'];
+
+    public static function hidden(string $name): mixed
+    {
+        return constant("self::$name");
+    }
+}
+
+final class Main
+{
+    public static function run(): int
+    {
+        echo implode(',', (new Symbols())->symbols()), "\n";
+        echo Symbols::read('KEPT'), ' ', defined('Symbols::T_ECHO') ? 'defined' : 'missing', ' ';
+        echo defined('Symbols::T_NONE') ? 'defined' : 'missing', ' ', defined('Symbols::KEPT') ? 'defined' : 'missing', "\n";
+        $whole = 'Symbols::T_CLASS';
+        echo constant($whole), "\n";
+        foreach (['HIDDEN', 'NONE'] as $name) {
+            try {
+                echo Symbols::read($name), "\n";
+            } catch (Error $error) {
+                echo $error->getMessage(), "\n";
+            }
+        }
+
+        return 0;
+    }
+}
+"#;
+    let expected = "300,333
+8 defined missing missing
+333
+Cannot access private constant Symbols::HIDDEN
+Undefined constant Symbols::NONE
+";
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+#[test]
 fn a_class_declares_its_parents_property_again() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 class Counted

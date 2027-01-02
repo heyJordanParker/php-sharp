@@ -1,5 +1,7 @@
 //! A class a text names by an expression, which the program finds while it runs.
 
+use std::collections::BTreeSet;
+
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassConstantAccess;
@@ -7,6 +9,8 @@ use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Literal;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::StaticMethodCall;
 
 use super::Body;
@@ -27,6 +31,25 @@ pub(super) fn asks_class_of_value(access: &ClassConstantAccess<'_>) -> bool {
     held_by_value(access.class)
         && matches!(&access.constant, ClassLikeConstantSelector::Identifier(name)
         if name.value.eq_ignore_ascii_case(b"class"))
+}
+
+/// The classes the program reads a constant of whose name it works out as it runs.
+#[derive(Clone, Default)]
+pub(super) struct Asked {
+    /// Whether it may be of any class the program uses.
+    any: bool,
+    /// Each class the name is written of, which any below it may be.
+    below: BTreeSet<usize>,
+}
+
+/// Gives the class of each `Name::class` in the code.
+fn classes_written(node: Node<'_, '_>, found: &mut impl FnMut(&Expression<'_>)) {
+    if let Node::ClassConstantAccess(access) = node
+        && matches!(&access.constant, ClassLikeConstantSelector::Identifier(name) if name.value == b"class")
+    {
+        found(access.class);
+    }
+    node.visit_children(&mut |child| classes_written(child, found));
 }
 
 impl Front<'_> {
@@ -153,6 +176,13 @@ impl Front<'_> {
             let cases: Vec<_> = cases.map(|case| case.item.name().value.to_vec()).collect();
             self.asked_constants.extend(cases);
         }
+        for named in self.asked_whole.below.clone() {
+            for declared in self.below(named) {
+                if self.classes[declared].has_objects() && !self.orphaned(declared) {
+                    self.use_class(declared)?;
+                }
+            }
+        }
         if self.asked_constants.is_empty() {
             return Ok(());
         }
@@ -164,6 +194,37 @@ impl Front<'_> {
         }
 
         Ok(())
+    }
+
+    /// The names of the constants and the cases the class declares itself, or takes from a trait.
+    fn constant_names(&self, class: usize) -> Vec<Vec<u8>> {
+        let cases = self.cases_of(class).into_iter().map(|case| case.item.name().value.to_vec());
+        let mut names: Vec<_> = cases.collect();
+        for (_, member) in self.members_of(class) {
+            if let ClassLikeMember::Constant(constant) = member {
+                names.extend(constant.items.iter().map(|item| item.name.value.to_vec()));
+            }
+        }
+
+        names
+    }
+
+    /// Has the program hold each constant a call of `constant` or `defined` with this argument may name.
+    pub(super) fn ask_constants(&mut self, name: &Expression<'_>) {
+        if let Expression::Literal(Literal::String(text)) = name {
+            let text = text.value.unwrap_or_default();
+            if let Some(at) = text.windows(2).position(|pair| pair == b"::") {
+                self.computed = true;
+                self.asked_constants.insert(text[at + 2..].to_vec());
+            }
+            return;
+        }
+        self.computed = true;
+        // A name that says no class comes from elsewhere, and may be of any class the program uses.
+        let mut named = Vec::new();
+        classes_written(Node::Expression(name), &mut |class| named.push(self.class_of_name(class).ok()));
+        self.asked_whole.any |= named.is_empty() || named.contains(&None);
+        self.asked_whole.below.extend(named.into_iter().flatten());
     }
 
     /// Which of the class and those above it declares the constant or case, and its shape.
@@ -186,7 +247,15 @@ impl Front<'_> {
     /// Has each constant a value may name written, of the class at `place` of the used ones.
     pub(super) fn reach_constants(&mut self, place: usize) {
         let declared = self.used[place].declared;
-        let asked: Vec<_> = self.asked_constants.iter().cloned().collect();
+        let mut asked: Vec<_> = self.asked_constants.iter().cloned().collect();
+        let above = self.closure(declared);
+        if self.asked_whole.any || self.asked_whole.below.iter().any(|named| above.contains(named)) {
+            for held in above {
+                asked.extend(self.constant_names(held));
+            }
+            asked.sort();
+            asked.dedup();
+        }
         for name in asked {
             let Some((held, shape)) = self.holder_of(declared, &name) else {
                 continue;

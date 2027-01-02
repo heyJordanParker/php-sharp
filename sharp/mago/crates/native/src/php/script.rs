@@ -385,6 +385,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         tells_docs: true,
         described: Vec::new(),
         computed_names: false,
+        asked_whole: super::computed::Asked::default(),
         asked_constants: std::collections::BTreeSet::new(),
         evals: false,
         dumps: false,
