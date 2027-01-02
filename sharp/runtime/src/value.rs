@@ -3915,7 +3915,7 @@ const FEW: usize = 4;
 const fn chains(room: usize) -> usize {
     match room {
         0..=FEW => 0,
-        ..=1024 => room * 2,
+        _ if room <= 1024 => room * 2,
         _ => room,
     }
 }
