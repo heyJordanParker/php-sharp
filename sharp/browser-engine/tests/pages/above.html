@@ -1,0 +1,16 @@
+<!doctype html><title>Which box is over which</title><style>body { margin: 0; font: 16px/20px "Liberation Sans" } section { position: absolute; width: 40px; height: 40px } section > *, .in > * { width: 40px; height: 40px; display: block } .up { margin-top: -40px } .plain { background: red } .holds { position: relative } .holds::before { content: ""; position: absolute; inset: 0; background: green } .flex { display: flex; flex-direction: column }</style>
+<body><script>
+window.out = []; window.log = (...all) => out.push(all.join(" "));
+const kinds = { opacity: "opacity:.5", transform: "transform:translate(0)", rotate: "rotate:0deg", filter: "filter:blur(0)", isolation: "isolation:isolate", blend: "mix-blend-mode:multiply", clip: "clip-path:inset(0)", mask: "mask-image:linear-gradient(red,red)", will: "will-change:transform", willOpacity: "will-change:opacity", contain: "contain:paint", layout: "contain:layout", container: "container-type:inline-size", perspective: "perspective:10px", relative: "position:relative", zero: "position:relative;z-index:0", below: "position:relative;z-index:-1", above: "position:relative;z-index:1", float: "float:left", overflow: "overflow:hidden", plain: "", z: "z-index:0", backdrop: "backdrop-filter:blur(1px)", preserve: "transform-style:preserve-3d" };
+let at = 0;
+function test(name, html) { const one = document.createElement("section"); one.innerHTML = html; one.style.left = `${at % 20 * 50}px`; one.style.top = `${Math.floor(at / 20) * 50}px`; at += 1; document.body.append(one); const { x, y } = one.getBoundingClientRect(); const hit = document.elementFromPoint(x + 20, y + 20); log(name, hit.id || hit.className || hit.localName); }
+for (const [name, style] of Object.entries(kinds)) {
+  test(name + " over a later one", `<div id="it" style="${style}"></div><div class="up plain"></div>`);
+  const isApart = !["container", "below", "float", "overflow", "plain", "z"].includes(name);
+  if (name !== "float") test(name + " in a plain one", `<div class="in"><div id="it" style="${style}"></div></div><div class="up plain"></div>`);
+  test(name + " after a positioned ::before", `<div class="holds"><div id="it" style="${style};height:40px"></div></div>`);
+  test(name + " under a positioned one", `<div id="it" style="${style}"></div><div class="up over" style="position:relative"></div>`);
+  test(name + " in flex", `<div class="flex"><div id="it" style="${style};height:40px"></div><div class="up plain" style="height:40px"></div></div>`);
+  if (isApart) test(name + " in a line", `<div><span id="it" style="display:inline-block;width:40px;height:40px;${style}"></span></div><div class="up plain"></div>`);
+}
+</script>

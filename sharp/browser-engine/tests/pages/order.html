@@ -1,16 +1,14 @@
-<!doctype html><title>Which box is over which</title><style>body { margin: 0; font: 16px/20px "Liberation Sans" } section { position: absolute; width: 40px; height: 40px } section > *, .in > * { width: 40px; height: 40px; display: block } .up { margin-top: -40px } .plain { background: red } .holds { position: relative } .holds::before { content: ""; position: absolute; inset: 0; background: green } .flex { display: flex; flex-direction: column }</style>
-<body><script>
-window.out = []; window.log = (...all) => out.push(all.join(" "));
-const kinds = { opacity: "opacity:.5", transform: "transform:translate(0)", rotate: "rotate:0deg", filter: "filter:blur(0)", isolation: "isolation:isolate", blend: "mix-blend-mode:multiply", clip: "clip-path:inset(0)", mask: "mask-image:linear-gradient(red,red)", will: "will-change:transform", willOpacity: "will-change:opacity", contain: "contain:paint", layout: "contain:layout", container: "container-type:inline-size", perspective: "perspective:10px", relative: "position:relative", zero: "position:relative;z-index:0", below: "position:relative;z-index:-1", above: "position:relative;z-index:1", float: "float:left", overflow: "overflow:hidden", plain: "", z: "z-index:0", backdrop: "backdrop-filter:blur(1px)", preserve: "transform-style:preserve-3d" };
-let at = 0;
-function test(name, html) { const one = document.createElement("section"); one.innerHTML = html; one.style.left = `${at % 20 * 50}px`; one.style.top = `${Math.floor(at / 20) * 50}px`; at += 1; document.body.append(one); const { x, y } = one.getBoundingClientRect(); const hit = document.elementFromPoint(x + 20, y + 20); log(name, hit.id || hit.className || hit.localName); }
-for (const [name, style] of Object.entries(kinds)) {
-  test(name + " over a later one", `<div id="it" style="${style}"></div><div class="up plain"></div>`);
-  const isApart = !["container", "below", "float", "overflow", "plain", "z"].includes(name);
-  if (name !== "float") test(name + " in a plain one", `<div class="in"><div id="it" style="${style}"></div></div><div class="up plain"></div>`);
-  test(name + " after a positioned ::before", `<div class="holds"><div id="it" style="${style};height:40px"></div></div>`);
-  test(name + " under a positioned one", `<div id="it" style="${style}"></div><div class="up over" style="position:relative"></div>`);
-  test(name + " in flex", `<div class="flex"><div id="it" style="${style};height:40px"></div><div class="up plain" style="height:40px"></div></div>`);
-  if (isApart) test(name + " in a line", `<div><span id="it" style="display:inline-block;width:40px;height:40px;${style}"></span></div><div class="up plain"></div>`);
-}
-</script>
+<!DOCTYPE html><title>Order</title><script src="page.js"></script><script defer src="late.js"></script><script type="module">log("module", typeof this, import.meta.url.split("/").pop()); import { value } from "./part.js"; log(value); await new Promise((next) => addEventListener("load", () => setTimeout(next, 70))); const other = await import("./part.js"); log(other.value === value);</script>
+<script>window.done = false; </script><body onload="log('onload')"><div id="m"></div>
+<script>
+log("inline", document.readyState); document.addEventListener("readystatechange", () => log("state", document.readyState)); document.addEventListener("DOMContentLoaded", () => log("ready")); window.addEventListener("load", () => { log("load"); setTimeout(() => { log("end"); window.done = true; }, 400); });
+addEventListener("load", () => { setTimeout(() => log("timeout 0"), 0); setTimeout(() => log("timeout 15"), 15); setTimeout(() => log("timeout 30"), 30); }); Promise.resolve().then(() => log("micro 1")).then(() => log("micro 3")); queueMicrotask(() => log("micro 2"));
+new MutationObserver((records) => log("mutations", records.map((r) => [r.type, r.attributeName, r.addedNodes.length, r.oldValue]))).observe(document.getElementById("m"), { childList: true, attributes: true, attributeOldValue: true, subtree: true });
+const m = document.getElementById("m"); m.title = "a"; m.title = "b"; m.append("x", document.createElement("p")); m.firstChild.remove(); m.querySelector("p").className = "k";
+(async () => { log("async a"); await null; log("async b"); })(); log("sync end");
+const s = document.createElement("script"); s.textContent = "log('made')"; document.body.append(s); const t = document.createElement("script"); t.src = "late.js?2"; t.onload = () => log("made loaded"); addEventListener("load", () => setTimeout(() => document.body.append(t), 50));
+addEventListener("load", () => { const channel = new MessageChannel(); channel.port1.onmessage = (event) => log("message", event.data); channel.port2.postMessage({ a: [1, new Date(0)] });
+let count = 0; const id = setInterval(() => { log("interval", count += 1); if (count === 3) clearInterval(id); }, 110); });
+window.addEventListener("error", (event) => { log("error", event.message, event.error?.message); event.preventDefault(); }); window.addEventListener("unhandledrejection", (event) => { log("rejected", event.reason.message); event.preventDefault(); });
+Promise.reject(new Error("lost")); setTimeout(() => { throw new Error("thrown"); }, 200); const img = new Image(); img.onerror = () => log("image error"); setTimeout(() => { img.src = "/missing.png"; }, 260);
+</script><script>log("second")</script>
