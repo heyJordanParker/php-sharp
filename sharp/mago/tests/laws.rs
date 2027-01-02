@@ -125,6 +125,27 @@ fn compile_refuses_a_law_an_edit_of_the_operator_its_lists_compare_by_breaks() {
     assert!(generation_file(&compiled(root, "app/Shared/Till.sharp")).is_none());
 }
 
+/// Spec section 33: a view states a law in its `@code`, which is quoted from there and refused at its line there.
+#[test]
+fn compile_refuses_a_law_of_a_view_that_does_not_hold() {
+    let view = |law: &str| {
+        format!(
+            "<button>Pay</button>\n\n@code {{\n    [Parameter] public int total {{ get; init; }}\n\n    law {law}\n}}\n"
+        )
+    };
+    let holds = view("aCartKeepsItsTotal(int total) => new Pay(total).total == total;");
+    let directory = lawful_project(&[("app/Shared/Pay.sharphtml", &holds)]);
+    let root = directory.path();
+    compile_succeeds(root);
+
+    write(root, "app/Shared/Pay.sharphtml", &view("aCartPaysMore(int total) => new Pay(total).total > total;"));
+    let output = compile(root);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("app/Shared/Pay.sharphtml:6:5: error[law-"), "{}", printed(&output));
+    assert!(printed(&output).contains(" = still to show: total > total\n"), "{}", printed(&output));
+}
+
 /// Spec section 10: a struct states a law as a class does. Mago proves it, and refuses it once a changed method breaks
 /// it.
 #[test]

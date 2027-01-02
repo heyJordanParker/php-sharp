@@ -1626,7 +1626,7 @@ impl Translator<'_, '_> {
         // the file's source, so its errors stand at the class-like's name.
         ask(Question::DeclaredAt(word(full)));
         let span = match self.codebase.get_class_like(full) {
-            Some(declared) if written.start.offset as usize >= self.checked.file().contents().len() => {
+            Some(declared) if written.start.offset as usize >= self.checked.file().sharp_source().len() => {
                 declared.name_span.unwrap_or(declared.span)
             }
             _ => written,
@@ -1676,7 +1676,7 @@ impl Translator<'_, '_> {
     }
 
     fn written(&self, span: Span) -> String {
-        let text = self.checked.file().contents().get(span.start.offset as usize..span.end.offset as usize);
+        let text = self.checked.file().sharp_source().get(span.start.offset as usize..span.end.offset as usize);
 
         String::from_utf8_lossy(text.unwrap_or_default()).into_owned()
     }

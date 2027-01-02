@@ -72,6 +72,7 @@
 - A PHP# developer can show a change at once, and have it taken back when the server refuses.
 - A PHP# developer can keep a view's state while a visitor moves between pages.
 - A PHP# developer can have the browser draw a page alone.
+- A PHP# developer can have a page written once, when the app is built.
 - A PHP# developer can have the build refuse a page that would load a script.
 - A PHP# developer can style a page with Tailwind, with no Node.
 - A PHP# developer can copy one of shadcn's components into a project.

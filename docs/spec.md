@@ -12600,11 +12600,11 @@ Write `@if`, `@for` and `@match` around markup.
 
 ### A page as a value
 
-`render()` is one pure expression: it gives a `Sharp.Web.Node` and changes nothing, so a test and a law read a page with no server and no browser.
+`render()` is one pure expression: it gives a `Sharp.Web.Node` and changes nothing, so a test reads a page with no server and no browser.
 
 - **A `Node` is one of four:** `Element`, with its `name`, `attributes` and `children`, `Text`, `Fragment`, which is several nodes, and `Empty`. The interface is sealed, so a `match` over them covers every page.
 - **`node.html()` is the text a server sends.** `element.attribute("disabled")` gives one attribute's value, or null where the element has none.
-- **A law over a page proves it for every value the view can be given,** as a law of any other class does (section 28).
+- **A view states laws as any other class does** (section 28), over its parameters, its methods and its layout. A law doesn't read a `Node` yet, which holds other nodes, so a test checks the tree.
 
 <!-- example view-node
 namespace App.Web;
@@ -12616,7 +12616,7 @@ namespace App.Web;
 @code {
     [Parameter] public int total { get; init; }
 
-    law anEmptyCartPaysNothing() => new Pay(total: 0).total == 0;
+    law anEmptyCartPaysNothing() => new Pay(0).total == 0;
 }
 ```
 
@@ -12639,9 +12639,9 @@ namespace App.Web;
 }
 ```
 
-- **The compiler decides which views the browser runs,** and nothing marks them. A view with a `State`, a `Computed`, an event handler, an `@bind`, an `@attach`, an `@await` or an `onMount` runs there, with each view it draws. The server sends its HTML first, and the browser goes on with that HTML in place.
-- **`State<T>` holds a value that changes,** read through `value` and changed with `set(value)` or `update(change)`. A change draws anew only the texts, the attributes and the blocks that read it. `Computed.of(() => …)` gives a value made of others.
-- **`@on…=@handler` runs a function at an event,** as `@onclick`, `@oninput` or `@onsubmit`. The function takes nothing or a `DomEvent`, and may be `async`. What it changed before its first wait is taken back when it throws, unless something changed it since.
+- **The compiler decides which views the browser runs,** and nothing marks them. A view with a `State`, a `Computed`, an event handler, an `@bind`, an `@attach`, an `@await` or an `onMount` runs there, with each view it draws. The server sends its HTML first, and the browser goes on with that HTML in place. Where the two draw a different page, as a view that reads the clock does, the browser draws it anew and warns in its console.
+- **`State<T>` holds a value that changes,** read through `value` and changed with `set(value)` or `update(change)`. `new State<List<Order>>([])` starts one with an empty list, since `State.of([])` says nothing of its elements. A change draws anew only the texts, the attributes and the blocks that read it. `Computed.of(() => …)` gives a value made of others.
+- **`@on…=@handler` runs a function at an event,** as `@onclick`, `@oninput` or `@onsubmit`. The function takes nothing or a `DomEvent`, whose `key` is a `DomKey`, as `DomKey.Enter`, and may be `async`. What it changed before its first wait is taken back when it throws, unless something changed it since.
 - **`@bind=@state` holds an input's value in a `State`,** of a `string`, an `int` or a `bool`.
 - **`@key=@value` names a row of a `@for`,** so its elements move with it when the list changes. Two rows with one key throw.
 - **`@attributes` on an element passes it every attribute the view was given and has no parameter for.**
@@ -12652,7 +12652,7 @@ namespace App.Web;
 
 **Code that runs in the browser may use the effects `Clock`, `Console`, `Dom` and `Random`.** `Dom` is the page itself: its elements, timers, storage and address, and `dom.send`, which asks the server. A handler that reaches another effect, as `Database` or `Files`, is a compile error, since a visitor's browser has no database.
 
-<!-- example view-refused -->
+<!-- example view-reaches-files -->
 ```sharphtml
 @* app/Web/Dump.sharphtml *@
 @import Sharp.IO.Files;
@@ -12682,6 +12682,70 @@ namespace App.Web;
 - **`sharp ui add button` copies a component of shadcn's registry into `app/Components/`,** with each component it draws. The files are the project's own, so it writes over none.
 - **`Sharp.UI` holds the state of what HTML has no element for:** `Tabs`, `Select`, `Combobox`, `Command`, `Slider`, `Toasts`, `DataTable` and `DatePicker`. Each is a struct whose methods give the next state, with its laws proven.
 - **`Sharp.UI.Rect` holds a box in whole pixels.** `inside` and `disjoint` let a law prove a `layout(Rect, State)` for every width.
+
+### A page in a test
+
+**`TestBrowser<TFront>`, in `Sharp.Testing`, opens the app's pages in a headless Chrome.** It needs no server and no port: the test itself answers each request of the page, as `TestServer` does, and its files under `public/`. `open(path)` gives the page once its program runs. `click`, `fill`, `press`, `text`, `value` and `count` take a CSS selector and wait up to 5 seconds for what it finds, and `shows(text)` and `hides(text)` wait for a text. `requests` lists the address of each request the page made. What a script of the page throws fails the test, and so does a page the browser had to draw anew. `CHROME_PATH` names a Chrome that stands in no usual place.
+
+The browser is a program of the computer, so the test's module binds the real effects it runs on (section 32).
+
+<!-- example page-in-a-test
+import Sharp.Net.HttpContext;
+import Sharp.Text.Component;
+import Sharp.Web.Node;
+import Sharp.Web.Text;
+public class Web
+{
+    public void main(HttpContext context) => context.response.write(new Counter());
+}
+public class Counter : Component
+{
+    public Node render() => Text.raw("<button>1</button>");
+}
+-->
+```csharp
+// tests/CounterTests.sharp
+import Sharp.IO.Files;
+import Sharp.IO.SystemFiles;
+import Sharp.System.Environment;
+import Sharp.System.Process;
+import Sharp.System.SystemEnvironment;
+import Sharp.System.SystemProcess;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Testing.TestBrowser;
+import Sharp.Time.Clock;
+import Sharp.Time.SystemClock;
+
+module : App
+{
+    singleton Clock = SystemClock;
+    singleton Environment = SystemEnvironment;
+    singleton Files = SystemFiles;
+    singleton Process = SystemProcess;
+}
+
+public class CounterTests
+{
+    private TestBrowser<Web> browser;
+
+    public CounterTests(Process process, Environment environment, Files files, Clock clock)
+    {
+        this.browser = new TestBrowser<Web>(process, environment, files, clock);
+    }
+
+    [Test]
+    public async void aClickCounts()
+    {
+        await this.browser.open("/");
+        await this.browser.click("button");
+        const count = await this.browser.text("button");
+        await this.browser.close();
+
+        Expect.that(count == "1");
+    }
+}
+```
 
 ## 34. `async`
 

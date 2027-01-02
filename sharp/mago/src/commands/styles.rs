@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+use mago_database::process;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -64,16 +65,17 @@ pub fn compile(root: &Path, environment: &BTreeMap<OsString, OsString>) -> Resul
     }
 
     let program = program(environment)?;
-    let output = Command::new(&program)
-        .arg("--input")
-        .arg(&source)
-        .arg("--output")
-        .arg(&compiled)
-        .arg("--minify")
-        .arg("--cwd")
-        .arg(root.join("app"))
-        .output()
-        .map_err(|error| format!("error: Tailwind can't start at {}: {error}.", program.display()))?;
+    let output = process::output(
+        Command::new(&program)
+            .arg("--input")
+            .arg(&source)
+            .arg("--output")
+            .arg(&compiled)
+            .arg("--minify")
+            .arg("--cwd")
+            .arg(root.join("app")),
+    )
+    .map_err(|error| format!("error: Tailwind can't start at {}: {error}.", program.display()))?;
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
         let said = said.trim().trim_start_matches(&format!("≈ tailwindcss v{VERSION}")).trim();

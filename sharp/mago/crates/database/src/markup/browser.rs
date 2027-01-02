@@ -4,6 +4,8 @@
 //! A part that can't change is one text of HTML. Any other part reads what it shows each time it runs, a loop's value
 //! out of the `State` the loop keeps it in, and a parameter after it said that it reads the parameters.
 
+use std::fmt::Write;
+
 use super::Attr;
 use super::Element;
 use super::Emitter;
@@ -183,7 +185,7 @@ impl Emitter<'_> {
             names.push_str("this.parameters.read();\n");
         }
         for row in self.rows.iter().filter(|row| row.names.iter().any(|name| writes(name))) {
-            names.push_str(&format!("const {} = {}.value;\n", row.pattern, row.held));
+            let _ = writeln!(names, "const {} = {}.value;", row.pattern, row.held);
         }
 
         names
@@ -623,7 +625,9 @@ fn destructured(source: &[u8], header: Range) -> Option<(Range, Range)> {
     let close = open + text[open..].iter().position(|byte| *byte == b']')?;
     let of = close
         + 1
-        + text[close + 1..].windows(3).position(|window| window[..2] == *b"of" && window[2].is_ascii_whitespace())?;
+        + text[close + 1..]
+            .windows(3)
+            .position(|window| matches!(window, [b'o', b'f', after] if after.is_ascii_whitespace()))?;
 
     Some(((header.0 + open, header.0 + close + 1), (header.0 + of + 2, header.1)))
 }
@@ -717,6 +721,7 @@ fn tag_end(html: &[u8]) -> usize {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::super::lower_for_browser;
     use super::count;
@@ -725,11 +730,11 @@ mod tests {
     fn drawn(source: &str) -> String {
         let lowered = lower_for_browser(source.as_bytes(), "Card", Some("App"));
         assert_eq!(lowered.errors, vec![]);
-        let text = String::from_utf8(lowered.text).unwrap();
+        let text = String::from_utf8(lowered.text).expect("the class is text");
         let opening = "public void draw(ViewPart scope)\n    {\n";
-        let start = text.find(opening).unwrap() + opening.len();
+        let start = text.find(opening).expect("the class has a `draw`") + opening.len();
 
-        text[start..].split("\n    }\n").next().unwrap().to_owned()
+        text[start..].split("\n    }\n").next().expect("its `draw` ends").to_owned()
     }
 
     #[test]

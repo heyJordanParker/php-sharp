@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use mago_database::markup;
+use mago_database::process;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -118,7 +119,7 @@ pub fn compile(root: &Path, runtime: impl FnOnce() -> Result<PathBuf, String>) -
         .map_err(|error| format!("error: public/build can't be written: {error}."))
 }
 
-/// The namespace `sharp.toml` gives the folder `app/`.
+/// The namespace `sharp.toml` gives the folder `app/`, or the one `composer.json` does in a project without it.
 pub(super) fn namespace(root: &Path) -> Result<String, String> {
     let settings = mago_database::workspace::settings(root)
         .map_err(|error| format!("error: {}: {error}", mago_database::project::FILE))?;
@@ -126,7 +127,20 @@ pub(super) fn namespace(root: &Path) -> Result<String, String> {
         settings.table.get("workspace").and_then(|workspace| workspace.get("namespace")).and_then(toml::Value::as_str)
     });
 
-    Ok(named.unwrap_or_default().to_owned())
+    if let Some(named) = named {
+        return Ok(named.to_owned());
+    }
+    let listed = std::fs::read(root.join("composer.json")).ok();
+    let listed = listed.and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).unwrap_or_default();
+    let folders = listed.pointer("/autoload/psr-4").and_then(serde_json::Value::as_object);
+    let named = folders.into_iter().flatten().find_map(|(prefix, folder)| {
+        let holds =
+            |folder: &serde_json::Value| folder.as_str().is_some_and(|folder| folder.trim_matches('/') == "app");
+
+        (holds(folder) || folder.as_array().is_some_and(|folders| folders.iter().any(holds))).then_some(prefix)
+    });
+
+    Ok(named.map_or_else(String::new, |prefix| prefix.trim_end_matches('\\').replace('\\', ".")))
 }
 
 /// Reads each class under `folder`, by the path its file has in the program.
@@ -290,11 +304,12 @@ pub(super) fn write(folder: &Path, files: &BTreeMap<PathBuf, String>) -> std::io
 pub(super) fn sharp(folder: &Path, arguments: &[&str]) -> Result<(), String> {
     let output = std::env::current_exe()
         .and_then(|sharp| {
-            Command::new(sharp)
-                .args(["--no-version-check", "--colors", "never"])
-                .args(arguments)
-                .current_dir(folder)
-                .output()
+            process::output(
+                Command::new(sharp)
+                    .args(["--no-version-check", "--colors", "never"])
+                    .args(arguments)
+                    .current_dir(folder),
+            )
         })
         .map_err(|error| format!("error: sharp can't start for {}: {error}.", folder.display()))?;
     if output.status.success() {

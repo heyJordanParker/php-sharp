@@ -2738,7 +2738,7 @@ impl Tables {
             found
         };
         let reaches =
-            holds.iter().map(|fields| fields.iter().map(|field| cycles::reach(field, &made)).collect()).collect();
+            holds.iter().map(|fields| fields.iter().map(|field| cycles::reach(field, made)).collect()).collect();
         layouts.append(&mut statics_layouts);
         // The singletons' class has its id from before the interfaces' layouts, so it comes first.
         let worker = worker.map(|(class, building, ending)| {
@@ -11657,7 +11657,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let Some(compared) = compared.map(|signature| signature.id) else {
             return self.refuse(expression, "A comparison in a check");
         };
-        let contents = self.checked.file().contents();
+        let contents = self.checked.file().sharp_source();
         let text = |span: Span| {
             let range = span.start.offset as usize..span.end.offset as usize;
 

@@ -111,7 +111,9 @@ pub fn lower(source: &[u8], class_name: &str, namespace: Option<&str>) -> Lowere
     lower_to(source, class_name, namespace, false)
 }
 
-/// Lowers the markup to the class that draws the view in the browser. Its `draw` gives each part of the page that can
+/// Lowers the markup to the class that draws the view in the browser.
+///
+/// Its `draw` gives each part of the page that can
 /// change a function of its own, which runs again alone when a `State` it read changes. [`lower`]'s class renders the
 /// same page whole, and the project is checked with that one.
 #[must_use]
@@ -1054,7 +1056,7 @@ impl Emitter<'_> {
                     && self.parameter_type(parameter).contains("Function<")
             });
             let prefix = namespace.filter(|namespace| !namespace.is_empty()).map(|namespace| format!("{namespace}."));
-            let view = prefix.unwrap_or_default() + class_name;
+            let view = format!("{}{class_name}", prefix.unwrap_or_default());
             self.island = Some(Island { view, starts });
         }
 
@@ -1861,13 +1863,19 @@ fn passed_elements(source: &[u8], nodes: &[Node], found: &mut Vec<String>) {
     for node in nodes {
         match node {
             Node::If { branches, otherwise, .. } => {
-                branches.iter().for_each(|(_, body)| passed_elements(source, body, found));
-                otherwise.iter().for_each(|body| passed_elements(source, body, found));
+                for (_, body) in branches {
+                    passed_elements(source, body, found);
+                }
+                if let Some(body) = otherwise {
+                    passed_elements(source, body, found);
+                }
             }
             Node::For { body, .. } => passed_elements(source, body, found),
             Node::Match { arms, .. } => arms.iter().for_each(|(_, body)| passed_elements(source, body, found)),
             Node::Await { loaded, loading, failed, .. } => {
-                [loaded, loading, &failed.1].into_iter().for_each(|body| passed_elements(source, body, found));
+                for body in [loaded, loading, &failed.1] {
+                    passed_elements(source, body, found);
+                }
             }
             Node::Element(element) => {
                 if element
@@ -1981,9 +1989,9 @@ fn is_destructured(source: &[u8], header: Range) -> bool {
 /// `const order of this.orders`. Nothing for a header that names the parts of each value, or that counts.
 fn named_loop(source: &[u8], header: Range) -> Option<(Range, Range)> {
     let text = &source[header.0..header.1];
-    let of = text
-        .windows(4)
-        .position(|window| window[0].is_ascii_whitespace() && window[1..3] == *b"of" && !is_name_part(window[3]))?;
+    let of = text.windows(4).position(
+        |window| matches!(window, [before, b'o', b'f', after] if before.is_ascii_whitespace() && !is_name_part(*after)),
+    )?;
     let mut start = header.0 + text.iter().position(|byte| !byte.is_ascii_whitespace())?;
     let end = header.0 + of;
     for keyword in [b"const ".as_slice(), b"let "] {

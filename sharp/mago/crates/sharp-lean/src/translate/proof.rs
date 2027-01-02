@@ -116,7 +116,7 @@ impl Proof {
 /// A span of neither is a bug, which fails in a debug build.
 fn written(checked: &CheckedProgram<'_>, span: Span) -> String {
     let (start, end) = (span.start.offset as usize, span.end.offset as usize);
-    let text = checked.file().contents().get(start..end).or_else(|| checked.program().owed_text(span));
+    let text = checked.file().sharp_source().get(start..end).or_else(|| checked.program().owed_text(span));
     debug_assert!(text.is_some(), "no text holds the span {start}..{end}");
 
     text.map_or_else(String::new, |text| String::from_utf8_lossy(text).into_owned())
