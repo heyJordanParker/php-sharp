@@ -38,7 +38,7 @@ pub use replace::first_process;
 pub use replace::run_replaceable;
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, c_int};
 use std::io::{Read, Write};
@@ -68,7 +68,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Deserializer};
 use socket2::{Domain, SockRef, Socket, Type};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, Semaphore};
 
@@ -860,7 +860,9 @@ struct TryStream<'a>(&'a TcpStream);
 
 impl Read for TryStream<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        self.0.try_read(buffer)
+        let room = buffer.len();
+
+        take_in(self.0, room, |mut socket| socket.read(buffer))
     }
 }
 
@@ -872,6 +874,27 @@ impl Write for TryStream<'_> {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// Reads what the socket holds with `read`, which has room for `room` bytes: `WouldBlock` when it holds nothing. A read
+/// that leaves room took all there was, so the socket isn't ready until more arrives, and nobody asks it again before.
+fn take_in(
+    stream: &TcpStream,
+    room: usize,
+    read: impl FnOnce(&Socket) -> std::io::Result<usize>,
+) -> std::io::Result<usize> {
+    let mut all = None;
+    let read = stream.try_io(Interest::READABLE, || {
+        let count = read(&SockRef::from(stream))?;
+        if count > 0 && count < room {
+            all = Some(count);
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+
+        Ok(count)
+    });
+
+    all.map_or(read, Ok)
 }
 
 /// Where the response the worker's current request writes goes.
@@ -1550,7 +1573,11 @@ async fn read_more(transport: &Transport, buffer: &mut Vec<u8>) -> std::io::Resu
             }
             None => {
                 buffer.reserve(16 * 1024);
-                stream.try_read_buf(buffer)
+                let room = buffer.spare_capacity_mut();
+                let read = take_in(stream, room.len(), |socket| socket.recv(room));
+                // SAFETY: recv filled that many bytes of the buffer's room.
+                unsafe { buffer.set_len(buffer.len() + *read.as_ref().unwrap_or(&0)) };
+                read
             }
         };
         match read {
@@ -2181,7 +2208,8 @@ async fn connection(
             }
         }
         let counted = Window::open();
-        let head_deadline = tokio::time::Instant::now() + settings().request_headers_timeout;
+        // Most requests arrive whole, which reads no clock.
+        let head_deadline = LazyCell::new(|| tokio::time::Instant::now() + settings().request_headers_timeout);
         loop {
             match parse(&buffer, &mut head) {
                 Parsed::Complete => break,
@@ -2199,7 +2227,7 @@ async fn connection(
                     return Ok(());
                 }
             }
-            match read_by(transport, &mut buffer, head_deadline, &mut timer).await? {
+            match read_by(transport, &mut buffer, *head_deadline, &mut timer).await? {
                 None => {
                     refuse(transport, StatusCode::REQUEST_TIMEOUT).await;
                     return Ok(());
@@ -2236,12 +2264,12 @@ async fn connection(
         if head.continues && has_body && !head.old {
             write_all(transport, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
         }
-        let body_started = tokio::time::Instant::now();
+        let body_started = LazyCell::new(tokio::time::Instant::now);
         let consumed = match head.body {
             Body::Length(length) => {
                 while buffer.len() < head.length + length {
                     let deadline =
-                        settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
+                        settings().min_request_body_data_rate.deadline(*body_started, buffer.len() - head.length);
                     match read_by(transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
                             refuse(transport, StatusCode::REQUEST_TIMEOUT).await;
@@ -2267,7 +2295,7 @@ async fn connection(
                         break;
                     }
                     let deadline =
-                        settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
+                        settings().min_request_body_data_rate.deadline(*body_started, buffer.len() - head.length);
                     match read_by(transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
                             refuse(transport, StatusCode::REQUEST_TIMEOUT).await;
@@ -2295,7 +2323,10 @@ async fn connection(
             return Ok(());
         }
         buffer.drain(..consumed);
-        tokio::task::yield_now().await;
+        // A client that sent its next request already lets the others go first.
+        if !buffer.is_empty() {
+            tokio::task::yield_now().await;
+        }
     }
 }
 
