@@ -1884,33 +1884,57 @@ fn listener(address: SocketAddr) -> std::io::Result<std::net::TcpListener> {
     Ok(socket.into())
 }
 
-/// Waits until `listener` has a connection to accept, or `wake` a byte.
-fn await_connection(listener: &std::net::TcpListener, wake: &UnixStream) {
-    let mut descriptors =
-        [listener.as_raw_fd(), wake.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-    // SAFETY: poll reads and writes the two descriptors of the array, which are open.
-    unsafe { libc::poll(descriptors.as_mut_ptr(), 2, -1) };
+/// Waits until `listener`, when one is given, has a connection to accept, until `wake` has a byte, or for `limit`, when
+/// one is given.
+fn await_connection(listener: Option<&std::net::TcpListener>, wake: &UnixStream, limit: Option<Duration>) {
+    // poll skips a negative descriptor.
+    let mut descriptors = [listener.map_or(-1, AsRawFd::as_raw_fd), wake.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let milliseconds = limit.map_or(-1, |limit| c_int::try_from(limit.as_millis()).unwrap_or(c_int::MAX));
+    // SAFETY: poll reads and writes the two descriptors of the array, each open or negative.
+    unsafe { libc::poll(descriptors.as_mut_ptr(), 2, milliseconds) };
 }
 
 /// Accepts connections on its own thread, outside the runtime, until a byte arrives on `wake`, then drops the listener,
 /// which refuses every later one. Each connection is spawned through the current generation's runtime, from outside it, so it
 /// goes on that runtime's shared queue, where any idle thread of it takes it. With `tls`, each connection is HTTPS.
-fn accept(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>, wake: &UnixStream) {
+///
+/// While no descriptor is left, it waits between its tries, as Go's `net/http` does: 5 ms, then twice as long after
+/// each, up to 1 s. Returns the error of a listening socket that can accept no connection again.
+fn accept(
+    listener: std::net::TcpListener,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    wake: &UnixStream,
+) -> std::io::Result<()> {
     let port = listener.local_addr().map_or(0, |address| address.port());
     let server_port: Arc<CStr> = Arc::from(text(&port.to_string()).as_c_str());
+    let mut delay = Duration::ZERO;
     loop {
         if STOPPING.load(Ordering::SeqCst) || RETIRING.load(Ordering::SeqCst) {
-            return;
+            return Ok(());
         }
         let (stream, peer) = match listener.accept() {
             Ok(accepted) => accepted,
             Err(error) => {
-                if error.kind() == std::io::ErrorKind::WouldBlock {
-                    await_connection(&listener, wake);
+                match error.raw_os_error() {
+                    _ if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        await_connection(Some(&listener), wake, None);
+                    }
+                    Some(libc::EMFILE | libc::ENFILE) => {
+                        delay = (delay * 2).clamp(Duration::from_millis(5), Duration::from_secs(1));
+                        await_connection(None, wake, Some(delay));
+                    }
+                    Some(libc::EBADF | libc::EINVAL) => return Err(error),
+                    // Such as a client that left before its connection was accepted, which the next one is not.
+                    _ => {}
                 }
                 continue;
             }
         };
+        delay = Duration::ZERO;
         let _ = stream.set_nodelay(true);
         if stream.set_nonblocking(true).is_err() {
             continue;
@@ -2585,6 +2609,15 @@ fn make_room_for_descriptors() {
     unsafe { libc::close(libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 1000)) };
 }
 
+/// Stops the server: it accepts no further connection, finishes the requests it has, and exits.
+fn stop_serving() {
+    STOPPING.store(true, Ordering::SeqCst);
+    for generation in lock(&GENERATIONS).iter() {
+        generation.close();
+    }
+    STOP.notify_one();
+}
+
 /// Blocks SIGTERM and SIGINT on this thread, so every thread started after it blocks them too, and starts the one
 /// thread that waits for either, which stops the server. A worker stops so too once its first process is gone. The
 /// caller runs it before any other thread starts.
@@ -2605,13 +2638,7 @@ pub fn stop_on_signal() -> std::io::Result<()> {
                 // Only the first process takes an ask for a new worker.
                 libc::SIGUSR2 => {}
                 libc::SIGUSR1 => retire_process(),
-                _ => {
-                    STOPPING.store(true, Ordering::SeqCst);
-                    for generation in lock(&GENERATIONS).iter() {
-                        generation.close();
-                    }
-                    STOP.notify_one();
-                }
+                _ => stop_serving(),
             }
             // A process that retires still stops at a stop signal.
             // SAFETY: as above.
@@ -2733,8 +2760,14 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     if inherited.announce {
         println!("Now listening on: {scheme}://{local}");
     }
-    let accepting =
-        std::thread::Builder::new().name("php-http-accept".to_owned()).spawn(move || accept(listener, tls, &woken));
+    let accepting = std::thread::Builder::new().name("php-http-accept".to_owned()).spawn(move || {
+        let accepted = accept(listener, tls, &woken);
+        if let Err(error) = &accepted {
+            eprintln!("php-http: {local}: {error}, so the server stops");
+            stop_serving();
+        }
+        accepted
+    });
     let accepting = match accepting {
         Ok(accepting) => accepting,
         Err(error) => {
@@ -2755,12 +2788,13 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
         STOP.notified().await;
     });
     let _ = wake.write_all(&[1]);
-    let _ = accepting.join();
+    let listening = matches!(accepting.join(), Ok(Ok(())));
     // A stop that let every request finish shuts the app down. A stop that cut a request exits at once. Either way
     // the log records the app's logger queued for OTLP go first, within what is left of `shutdown-timeout`, 10 s at
     // most.
     let stop = Instant::now();
-    let code = finish_in_flight(stop, settings.shutdown_timeout);
+    let cut = finish_in_flight(stop, settings.shutdown_timeout);
+    let code = if listening { cut } else { 1 };
     let left = settings.shutdown_timeout.saturating_sub(stop.elapsed()).min(Duration::from_secs(10));
     app().drain(left);
     // The table of the steps the requests named is headed by the command that serves them, else by the project.
@@ -2981,6 +3015,94 @@ mod tests {
             assert_eq!(read_more(&transport, &mut buffer).await.expect("a read"), 3);
             assert_eq!(buffer, b"GET");
         });
+    }
+
+    #[test]
+    fn a_listening_socket_broken_for_good_ends_the_accept_loop() {
+        // A socket that never listened, which accept refuses with EINVAL every time.
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).expect("a socket");
+        socket.set_nonblocking(true).expect("a non-blocking socket");
+        let (_wake, woken) = UnixStream::pair().expect("the wake pair");
+        let (done, ended) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            let _ = accept(socket.into(), None, &woken);
+            let _ = done.send(());
+        });
+
+        assert_eq!(ended.recv_timeout(Duration::from_secs(30)), Ok(()), "the loop ends");
+    }
+
+    /// Set on the process `a_server_out_of_descriptors_waits_for_one_and_serves_again` starts.
+    const CROWDED: &str = "SHARP_TEST_CROWDED";
+
+    /// An app that answers the CPU time its process has used, in milliseconds.
+    fn cpu_milliseconds(_: &Request<'_>) -> Response {
+        let mut usage = MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: getrusage writes the whole of the struct it is given, which zero bytes are a value of too.
+        let usage = unsafe {
+            libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr());
+            usage.assume_init()
+        };
+        let used = [usage.ru_utime, usage.ru_stime]
+            .iter()
+            .map(|time| i64::from(time.tv_sec) * 1000 + i64::from(time.tv_usec) / 1000)
+            .sum::<i64>();
+        Response { status: 200, headers: Vec::new(), body: used.to_string().into_bytes() }
+    }
+
+    /// Not a test of its own: the app `a_server_out_of_descriptors_waits_for_one_and_serves_again` runs.
+    #[test]
+    fn serves_as_an_app_with_few_descriptors() {
+        if std::env::var_os(CROWDED).is_some() {
+            let settings = serde_json::from_str(
+                &DEFAULTS.replace("\"request-headers-timeout\": 30", "\"request-headers-timeout\": 1"),
+            );
+            let serving = Serving { listen: Some("127.0.0.1:0".to_owned()), public: None, builds: None };
+            stop_on_signal().expect("the stop signals");
+            run(&cpu_milliseconds, settings.expect("the settings"), serving);
+        }
+    }
+
+    /// The server closes each unfinished request at its `request-headers-timeout` of 1 s, so a request behind more of
+    /// them than it has descriptors for waits some seconds, in which the server must not spin on accept's error.
+    #[test]
+    fn a_server_out_of_descriptors_waits_for_one_and_serves_again() {
+        let binary = std::env::current_exe().expect("this binary");
+        let mut command = std::process::Command::new(binary);
+        command
+            .args(["--exact", "tests::serves_as_an_app_with_few_descriptors", "--nocapture", "--test-threads", "1"])
+            .env(CROWDED, "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit());
+        // SAFETY: setrlimit is safe to call between fork and exec.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+                let few = libc::rlimit { rlim_cur: 64, rlim_max: 64 };
+                libc::setrlimit(libc::RLIMIT_NOFILE, &raw const few);
+                Ok(())
+            });
+        }
+        let mut app = command.spawn().expect("the app starts");
+        let mut output = std::io::BufReader::new(app.stdout.take().expect("the app's standard output"));
+        let address = loop {
+            let mut line = String::new();
+            assert_ne!(std::io::BufRead::read_line(&mut output, &mut line).expect("a line"), 0, "the app listens");
+            if let Some((_, url)) = line.split_once("Now listening on: http://") {
+                break url.trim_end().to_owned();
+            }
+        };
+
+        let silent: Vec<_> = (0..100).map(|_| sent(&address, b"GET ")).collect();
+        let mut reply = String::new();
+        let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        sent(&address, request).read_to_string(&mut reply).expect("the whole reply");
+        drop(silent);
+        app.kill().expect("the server is killed");
+        app.wait().expect("the server ends");
+
+        let used: i64 = reply.split_once("\r\n\r\n").unwrap_or_default().1.parse().expect("its CPU time");
+        assert!(used < 500, "the server used {used} ms of CPU while it had no descriptor left");
     }
 
     /// Set on the process `a_replaced_file_keeps_every_request` starts, whose workers and first process inherit it.
