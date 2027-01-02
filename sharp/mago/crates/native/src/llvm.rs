@@ -1352,6 +1352,8 @@ struct Tables<'context> {
     clear: FunctionValue<'context>,
     keys: FunctionValue<'context>,
     values: FunctionValue<'context>,
+    key_at: FunctionValue<'context>,
+    value_at: FunctionValue<'context>,
 }
 
 impl<'context> Tables<'context> {
@@ -1379,6 +1381,8 @@ impl<'context> Tables<'context> {
             clear: declare("sharp_table_clear", context.void_type().fn_type(&[pointer], false)),
             keys: declare("sharp_table_keys", object.fn_type(&[pointer, flag], false)),
             values: declare("sharp_table_values", object.fn_type(&[pointer, integer], false)),
+            key_at: declare("sharp_table_key_at", object.fn_type(&[pointer, flag, integer], false)),
+            value_at: declare("sharp_table_value_at", object.fn_type(&[pointer, integer, integer], false)),
         }
     }
 }
@@ -1503,7 +1507,30 @@ pub const KNOWN_ASCII: u64 = (1 << 55) | (1 << 54);
 type Lent<'context> = (BasicValueEnum<'context>, bool);
 
 /// The object a place's slot is in, and the slot.
-type Placed<'context> = (Option<BasicValueEnum<'context>>, PointerValue<'context>);
+type Placed<'context> = (Option<Lent<'context>>, PointerValue<'context>);
+
+/// The bytes a `List` holds a value of a table in, where it is of no union.
+fn size_of(kind: Type) -> u64 {
+    if kind == Type::Bool { 1 } else { 8 }
+}
+
+/// Whether the expression is the local's own list and then others, which it adds to `added` with their elements.
+fn adds_to<'body>(expression: &'body Expression, local: Local, added: &mut Vec<(Element, &'body Expression)>) -> bool {
+    match expression {
+        Expression::ListJoin(element, left, right) => {
+            let found = matches!(**left, Expression::Local(first) if first == local) || adds_to(left, local, added);
+            added.push((*element, right));
+
+            found
+        }
+        _ => false,
+    }
+}
+
+/// The object of a place, where no other holder keeps it.
+fn owned(object: Option<Lent<'_>>) -> impl Iterator<Item = BasicValueEnum<'_>> {
+    object.into_iter().filter(|(_, lent)| !lent).map(|(object, _)| object)
+}
 
 /// The runtime's `sharp_alone`, whether one thread holds every object.
 fn alone<'context>(context: &'context Context, module: &Module<'context>) -> PointerValue<'context> {
@@ -2323,9 +2350,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let (object, slot) = self.place_late(None, place)?;
                 self.builder.build_call(self.runtime.tables.clear, &[slot.into()], "")?;
                 self.place_end(place, (object, slot), &[])?;
-                if let Some(object) = object {
-                    self.release(object)?;
-                }
+                self.released(object)?;
             }
             Statement::Message(exception, message) => {
                 let exception = self.value(exception)?;
@@ -2796,12 +2821,55 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         index: &'body Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (list, lent) = self.lend(list)?;
+        if let Some(value) = self.entry_at(list, index, kind)? {
+            return Ok(value);
+        }
+        // An index that runs no code is worked out with nothing else in between, so the list is read at once.
+        let (list, lent) = if borrow::is_read(index) { self.glance(list)? } else { self.lend(list)? };
         let value = self.element_at(list, lent, index, kind)?;
         self.retain(value)?;
         self.let_go(list, lent)?;
 
         Ok(value)
+    }
+
+    /// The key or the value at the index of a table's `keys()` or `values()`, which needs no list of them all. None for
+    /// another list.
+    fn entry_at(
+        &mut self,
+        list: &'body Expression,
+        index: &'body Expression,
+        kind: Type,
+    ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+        let (table, function, of) = match list {
+            Expression::Keys(table, of) if *of != Type::Mixed => {
+                (table, self.runtime.tables.key_at, self.context.i8_type().const_int(key_kind(*of), false))
+            }
+            Expression::Values(table, of) => {
+                (table, self.runtime.tables.value_at, self.context.i64_type().const_int(size_of(*of), false))
+            }
+            _ => return Ok(None),
+        };
+        if !borrow::is_read(index) {
+            return Ok(None);
+        }
+        let (table, lent) = self.glance(table)?;
+        let mark = self.kept.len();
+        if !lent {
+            self.keep(table);
+        }
+        let index = self.value(index)?.into_int_value();
+        let length = self.size(table.into_pointer_value())?;
+        self.within(index, length)?;
+        self.kept.truncate(mark);
+        let one = self.called(function, &[table.into(), of.into(), index.into()])?;
+        self.let_go(table, lent)?;
+        let (start, _) = self.elements(one.into_pointer_value())?;
+        let value = self.builder.build_load(value_type(self.context, kind), start, "")?;
+        self.retain(value)?;
+        self.release(one)?;
+
+        Ok(Some(value))
     }
 
     /// The element of the list at the index, which the list still holds.
@@ -2980,7 +3048,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn keep_early(&mut self, early: Option<Placed<'context>>) {
-        if let Some((Some(object), _)) = early {
+        if let Some((Some((object, false)), _)) = early {
             self.keep(object);
         }
     }
@@ -3027,7 +3095,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         while let Place::Element(outer, _) = root {
             root = outer;
         }
-        let (Place::Field(_, class, index), Some(object)) = (root, object) else {
+        let (Place::Field(_, class, index), Some((object, _))) = (root, object) else {
             return Ok(());
         };
         if !self.shares() {
@@ -3117,10 +3185,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// The slot that holds the list of the place, and the object the slot is in.
-    fn place(
-        &mut self,
-        place: &'body Place,
-    ) -> Result<(Option<BasicValueEnum<'context>>, PointerValue<'context>), Failure> {
+    fn place(&mut self, place: &'body Place) -> Result<Placed<'context>, Failure> {
         Ok(match place {
             Place::Local(local) => (None, self.locals[local.0]),
             Place::Field(object, class, index) => {
@@ -3132,11 +3197,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let unset = self.flag_is_clear(object, *class, *flag)?;
                     self.throw_unset(unset, object, lent, *exception, message)?;
                 }
-                // What changes the place releases the object, so it holds a lent one itself.
-                if lent {
-                    self.retain(object)?;
-                }
-                (Some(object), slot)
+                (Some((object, lent)), slot)
             }
             Place::Element(outer, index) => {
                 let index = self.value(index)?;
@@ -3150,7 +3211,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &mut self,
         outer: &'body Place,
         index: BasicValueEnum<'context>,
-    ) -> Result<(Option<BasicValueEnum<'context>>, PointerValue<'context>), Failure> {
+    ) -> Result<Placed<'context>, Failure> {
         let (object, slot) = self.place(outer)?;
         let pointer = self.context.ptr_type(AddressSpace::default());
         let function = self.module.get_function("sharp_list_element").unwrap_or_else(|| {
@@ -3381,13 +3442,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (word, text) = self.word(key, kind)?;
         let arguments = [slot.into(), word.into(), text.into(), held.into()];
         let new = self.called(self.runtime.tables.put, &arguments)?;
-        let held: Vec<_> = object.into_iter().chain(value).collect();
+        let held: Vec<_> = owned(object).chain(value).collect();
         self.key_threw(kind, &held)?;
         let written: Vec<_> = value.into_iter().collect();
         self.place_end(place, (object, slot), &written)?;
-        if let Some(object) = object {
-            self.release(object)?;
-        }
+        self.released(object)?;
 
         Ok(value.unwrap_or(new))
     }
@@ -3407,13 +3466,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (word, text) = self.word(key, kind)?;
         let arguments = [slot.into(), word.into(), text.into()];
         let had = self.called(self.runtime.tables.remove, &arguments)?;
-        let held: Vec<_> = object.into_iter().chain([key]).collect();
+        let held: Vec<_> = owned(object).chain([key]).collect();
         self.key_threw(kind, &held)?;
         self.release(key)?;
         self.place_end(place, (object, slot), &[])?;
-        if let Some(object) = object {
-            self.release(object)?;
-        }
+        self.released(object)?;
 
         Ok(had)
     }
@@ -3498,9 +3555,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.position_at_end(set);
         }
         self.place_end(place, (object, slot), &[value])?;
-        if let Some(object) = object {
-            self.release(object)?;
-        }
+        self.released(object)?;
 
         Ok(value)
     }
@@ -3755,7 +3810,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Values(table, kind) => {
                 let (table, lent) = self.glance(table)?;
-                let size = self.context.i64_type().const_int(if *kind == Type::Bool { 1 } else { 8 }, false);
+                let size = self.context.i64_type().const_int(size_of(*kind), false);
                 let values = self.called(self.runtime.tables.values, &[table.into(), size.into()])?;
                 self.let_go(table, lent)?;
                 values
@@ -4221,7 +4276,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     _ => {
                         let (object, slot) = self.place(place)?;
                         let mark = self.kept.len();
-                        if let Some(object) = object {
+                        if let Some((object, false)) = object {
                             self.keep(object);
                         }
                         let arguments = self.values(arguments)?;
@@ -4247,9 +4302,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 for argument in arguments {
                     self.release(argument)?;
                 }
-                if let Some(object) = object {
-                    self.release(object)?;
-                }
+                self.released(object)?;
                 if symbol.starts_with("sharp_offset_") {
                     self.crossed()?;
                 }
@@ -4344,6 +4397,37 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.effect(first)?;
                 self.glance(second)
             }
+            Expression::At(site, expression) => {
+                let outer = self.site.replace(site);
+                let value = self.glance(expression);
+                self.site = outer;
+
+                value
+            }
+            // Another thread may write a field of app state, so nothing reads one without a holder.
+            Expression::Field(object, class, index) if !self.shares() => {
+                let (object, lent) = self.glance(object)?;
+                let kind = value_type(self.context, self.classes[class.0].fields[*index]);
+                let slot = self.slot(object.into_pointer_value(), *class, *index)?;
+                let value = self.builder.build_load(kind, slot, "")?;
+                self.written(object, lent, value, *class, *index)?;
+                if !lent {
+                    self.retain(value)?;
+                    self.release(object)?;
+                }
+
+                Ok((value, lent))
+            }
+            Expression::Index(list, index, kind) if borrow::is_read(index) => {
+                let (list, lent) = self.glance(list)?;
+                let value = self.element_at(list, lent, index, *kind)?;
+                if !lent {
+                    self.retain(value)?;
+                    self.release(list)?;
+                }
+
+                Ok((value, lent))
+            }
             expression => self.lend(expression),
         }
     }
@@ -4373,9 +4457,33 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
             return Ok(());
         }
+        let mut added = Vec::new();
+        if self.lender.as_ref().is_some_and(|lender| lender.gives_up(local)) && adds_to(value, local, &mut added) {
+            return self.add_to(local, &added);
+        }
         let value = self.value(value)?;
 
         self.store(self.locals[local.0], value)
+    }
+
+    /// Gives the local its own list with the elements of the others after it. The local gives its holder up to the
+    /// join, so a list nothing else holds takes them where it is.
+    fn add_to(&mut self, local: Local, added: &[(Element, &'body Expression)]) -> Result<(), Failure> {
+        let mark = self.kept.len();
+        let mut lists = Vec::with_capacity(added.len());
+        for (element, list) in added {
+            let list = self.value(list)?;
+            self.keep(list);
+            lists.push((*element, list));
+        }
+        self.kept.truncate(mark);
+        let mut joined = self.load(local.0)?;
+        for (element, list) in lists {
+            joined = self.called(self.runtime.joins[element as usize], &[joined.into(), list.into()])?;
+        }
+        self.builder.build_store(self.locals[local.0], joined)?;
+
+        Ok(())
     }
 
     /// Whether a `return` of the local takes the holder the local is, since no code reads the local after it.
@@ -4832,8 +4940,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.released(object)
     }
 
-    fn released(&self, object: Option<BasicValueEnum<'context>>) -> Result<(), Failure> {
-        object.map_or(Ok(()), |object| self.release(object))
+    fn released(&self, object: Option<Lent<'context>>) -> Result<(), Failure> {
+        object.map_or(Ok(()), |(object, lent)| self.let_go(object, lent))
     }
 
     /// A value of the type as one of any type, which takes its holder.

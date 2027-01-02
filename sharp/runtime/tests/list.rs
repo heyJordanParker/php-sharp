@@ -6,6 +6,7 @@ use sharp_runtime::list::float_rank;
 use sharp_runtime::list::int_rank;
 use sharp_runtime::list::order_of;
 use sharp_runtime::list::order_of_texts;
+use sharp_runtime::value::List;
 use sharp_runtime::value::Text;
 
 /// Numbers that look random and are the same in each run.
@@ -126,4 +127,77 @@ fn texts_are_ordered_by_their_bytes_and_equal_ones_by_their_places() {
             assert_eq!(places.unwrap_or_else(|| (0..keys.len()).collect()), expected);
         }
     }
+}
+
+#[test]
+fn a_list_changes_at_each_end_and_inside_as_a_vec_does() {
+    let mut state = 11usize;
+    let mut next = |below: usize| {
+        state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(0x1405_7B7E);
+
+        (state >> 33) % below
+    };
+    for round in 0..60 {
+        let mut expected: Vec<Text> = Vec::new();
+        let mut list = List::new(Vec::new());
+        // Each text that a list drops lets go of one holder.
+        let held: Vec<Text> = (0..8).map(|at| Text::new(format!("held {at}").into_bytes())).collect();
+        for _ in 0..700 {
+            let text = held[next(held.len())].clone();
+            let length = expected.len();
+            // Some rounds grow, some lose about as many as they get, and some work at the front alone.
+            let place = if round % 3 == 0 { 0 } else { next(length + 1) };
+            match next(if round % 2 == 0 { 9 } else { 12 }) {
+                0..=2 => {
+                    list.insert(place, text.clone());
+                    expected.insert(place, text);
+                }
+                3 | 4 => {
+                    list.add(text.clone());
+                    expected.push(text);
+                }
+                5 => {
+                    let more: Vec<Text> = held[..next(held.len())].to_vec();
+                    list.extend(&more);
+                    expected.extend_from_slice(&more);
+                }
+                6 if length > 0 => {
+                    let at = place.min(length - 1);
+                    assert_eq!(*list.replace(at, text.clone()), *std::mem::replace(&mut expected[at], text));
+                }
+                7 => {
+                    let other = list.clone();
+                    list.add(text.clone());
+                    assert_eq!(other.len(), length, "another holder of the list sees no change");
+                    expected.push(text);
+                }
+                _ if length > 0 => {
+                    let at = place.min(length - 1);
+                    assert_eq!(*list.remove(at), *expected.remove(at));
+                }
+                _ => {
+                    list.change(Vec::clear);
+                    expected.clear();
+                }
+            }
+            assert!(list.iter().map(|text| &**text).eq(expected.iter().map(|text| &**text)), "in round {round}");
+        }
+        drop(list);
+        drop(expected);
+        assert!(held.iter().all(|text| text.holders() == 1), "the list let go of each text");
+    }
+}
+
+#[test]
+fn a_queue_moves_few_elements() {
+    let mut list = List::new((0..4).collect::<Vec<i64>>());
+    for next in 4..200_000 {
+        list.add(next);
+        assert_eq!(list.remove(0), next - 4);
+    }
+    assert_eq!(*list, [199_996, 199_997, 199_998, 199_999]);
+    for next in 0..200_000 {
+        list.insert(0, next);
+    }
+    assert_eq!((list.len(), list.first(), list.get(199_999)), (200_004, Some(&199_999), Some(&0)));
 }

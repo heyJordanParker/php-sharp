@@ -1,3 +1,4 @@
+use sharp_runtime::csv::plain_fields;
 use sharp_runtime::csv::str_getcsv;
 
 /// Each field, joined by `|`, a `null` field as `null`.
@@ -36,6 +37,11 @@ fn str_getcsv_splits_a_record_as_php_does() {
     ];
     for (record, expected) in cases {
         assert_eq!(fields(record), expected, "{record:?}");
+        let plain = plain_fields(record.as_bytes(), b',', b'"');
+        assert_eq!(plain.is_none(), record.contains('"'), "{record:?}");
+        if let Some(plain) = plain {
+            assert_eq!(String::from_utf8_lossy(&plain.join(&b'|')), expected.replace("null", ""), "{record:?}");
+        }
     }
 }
 

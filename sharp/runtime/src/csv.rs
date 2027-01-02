@@ -9,6 +9,18 @@ pub fn str_getcsv(text: &[u8], delimiter: u8, enclosure: u8, escape: Option<u8>)
     record(text.to_vec(), delimiter, enclosure, escape, &mut || None)
 }
 
+/// [`str_getcsv`] of a text with no enclosure in it, as parts of the text, or none where it has one. The one field of an
+/// empty record is empty.
+#[must_use]
+pub fn plain_fields(text: &[u8], delimiter: u8, enclosure: u8) -> Option<Vec<&[u8]>> {
+    if memchr(enclosure, text).is_some() {
+        return None;
+    }
+    let record = &text[..text.len() - line_end(text)];
+
+    Some(record.split(|&byte| byte == delimiter).map(|field| &field[..field.len() - line_end(field)]).collect())
+}
+
 /// PHP's `fgetcsv` of the line a stream gave, as [`str_getcsv`], where `more` gives the stream's next line to a field
 /// whose enclosure is still open.
 pub fn record(

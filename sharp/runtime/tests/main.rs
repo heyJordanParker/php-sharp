@@ -57,6 +57,7 @@ mod value;
 mod var;
 mod version;
 mod whole;
+mod wide;
 
 /// A digest in hex, as PHP's `hash` answers it.
 fn hex(digest: impl AsRef<[u8]>) -> String {

@@ -21,6 +21,7 @@ use crate::mir::Part;
 use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
+use crate::mir::Type;
 
 /// The class and the index of each field that is written while a function runs, after its object is made.
 pub(super) type Written = BTreeSet<(usize, usize)>;
@@ -146,10 +147,13 @@ fn changes(node: Node<'_>, changed: &mut Vec<Local>) {
 /// expressions are worked out, as `x = f(x);` and `x.add(f(x));` do, is none of them.
 fn changed_inside(statements: &[Statement]) -> Vec<Local> {
     let mut changed = Vec::new();
-    let mut whole: Option<*const Expression> = None;
+    let mut last: Vec<*const Expression> = Vec::new();
     each_in(statements, &mut |node| match node {
         Node::Statement(statement) => match statement {
-            Statement::Set(_, value) | Statement::Evaluate(value) => whole = Some(std::ptr::from_ref(unplaced(value))),
+            Statement::Set(_, value) | Statement::Evaluate(value) => {
+                last.clear();
+                add_last(value, &mut last);
+            }
             Statement::Clear(_)
             | Statement::Append(..)
             | Statement::ArraySet(..)
@@ -171,18 +175,22 @@ fn changed_inside(statements: &[Statement]) -> Vec<Local> {
             | Expression::Put(..)
             | Expression::Remove(..)
             | Expression::SetElement(..)),
-        ) if whole == Some(std::ptr::from_ref(expression)) => {}
+        ) if last.contains(&std::ptr::from_ref(expression)) => {}
         Node::Expression(_) => changes(node, &mut changed),
     });
 
     changed
 }
 
-/// The expression without the places in the code that say where it is written.
-fn unplaced(expression: &Expression) -> &Expression {
+/// Adds each expression that can be the last thing the statement of `expression` works out.
+fn add_last(expression: &Expression, last: &mut Vec<*const Expression>) {
     match expression {
-        Expression::At(_, value) => unplaced(value),
-        value => value,
+        Expression::At(_, value) | Expression::Then(_, value) => add_last(value, last),
+        Expression::Conditional(_, then, otherwise) => {
+            add_last(then, last);
+            add_last(otherwise, last);
+        }
+        value => last.push(std::ptr::from_ref(value)),
     }
 }
 
@@ -192,6 +200,16 @@ fn local_of(place: &Place) -> Option<Local> {
         Place::Local(local) => Some(*local),
         Place::Field(..) => None,
         Place::Element(outer, _) => local_of(outer),
+    }
+}
+
+/// Whether the expression only reads numbers and locals, and so runs no code and frees nothing.
+pub(super) fn is_read(expression: &Expression) -> bool {
+    match expression {
+        Expression::Int(_) | Expression::Local(_) => true,
+        Expression::At(_, value) => is_read(value),
+        Expression::Binary(_, Type::Int, left, right) => is_read(left) && is_read(right),
+        _ => false,
     }
 }
 

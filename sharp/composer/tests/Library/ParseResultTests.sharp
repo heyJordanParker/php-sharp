@@ -36,6 +36,9 @@ public final class ParseResultTests
         for (const text of ["a,\"b", "a,b\"c", "\"a\"b,c"]) {
             Expect.that(ParseResultTests.csv(text) == `${reads}${text}" is not one.`);
         }
+        // A record of any length is read.
+        Expect.that("\"a\"\"\",b,".repeat(20000).parseCsv().unwrap().count() == 40001);
+        Expect.that(("\"" + "a\"\"".repeat(20000) + "\"").parseCsv().unwrap().count() == 1);
     }
 
     [Test]

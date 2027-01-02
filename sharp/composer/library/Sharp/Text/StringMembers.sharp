@@ -186,11 +186,15 @@ public static class StringMembers
         public Bytes toBytes() => Bytes.held(text);
 
         public Result<List<string>, ParseError> parseCsv() =>
-            global.preg_match("/\\A(?:\"(?:[^\"]|\"\")*\"|[^\",]*)(?:,(?:\"(?:[^\"]|\"\")*\"|[^\",]*))*\\z/", text) == 1
-                ? Result.Ok(global.str_getcsv(text, ",", "\"", "") as List<string> ?? [""])
-                : Result.Err(new ParseError([
-                    "": `\`string.parseCsv\` reads one CSV record, such as "a,\\"b, c\\"", and "${text}" is not one.`,
-                ]));
+            global.preg_match(
+                // A field is read one way only, so a long record keeps no step to come back to.
+                "/\\A(?:\"(?:[^\"]++|\"\")*+\"|[^\",]*+)(?:,(?:\"(?:[^\"]++|\"\")*+\"|[^\",]*+))*+\\z/",
+                text,
+            ) == 1
+                    ? Result.Ok(global.str_getcsv(text, ",", "\"", "") as List<string> ?? [""])
+                    : Result.Err(new ParseError([
+                        "": `\`string.parseCsv\` reads one CSV record, such as "a,\\"b, c\\"", and "${text}" is not one.`,
+                    ]));
 
         public bool isLetter() =>
             global.ctype_alpha(text) || StringMembers.isEach(global.preg_match("/\\A[\\p{L}]+\\z/u", text), "isLetter");

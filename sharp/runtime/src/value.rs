@@ -648,8 +648,12 @@ const UTF8_INVALID: u64 = 1 << 56;
 /// Each byte is a character. It stands beside `UTF8_VALID`.
 const ASCII: u64 = 1 << 54;
 const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID;
+/// A function that counts the text's characters from its start was called once.
+const ASKED: u64 = 1 << 57;
+/// A thread has an index of where the text's characters start, as [`crate::wide`] keeps it.
+const INDEXED: u64 = 1 << 58;
 /// The bits of the word that are no part of the hash.
-const CHARS: u64 = UTF8_CHECKED | ASCII;
+const CHARS: u64 = UTF8_CHECKED | ASCII | ASKED | INDEXED;
 /// What the word says of an ASCII text, which compiled code writes into each literal that is one.
 pub const KNOWN_ASCII: u64 = UTF8_VALID | ASCII;
 
@@ -741,6 +745,7 @@ pub const STRING: Layout = Layout {
 
 impl Drop for Bytes {
     fn drop(&mut self) {
+        self.forget_index();
         if self.of.is_none() {
             let buffer = NonNull::slice_from_raw_parts(self.start, self.length);
             // SAFETY: `Text::new` leaked this box, and each view of it holds this object, so none is left.
@@ -824,6 +829,13 @@ impl Bytes {
         shared: Self::free_copied,
     };
 
+    /// Lets no thread read the index it has of this text, which is about to be freed.
+    fn forget_index(&self) {
+        if self.hash.load(Ordering::Relaxed) & INDEXED != 0 {
+            crate::wide::forget(std::ptr::from_ref(self).addr());
+        }
+    }
+
     /// The allocation of an object and `length` bytes after it.
     fn with_bytes(length: usize) -> std::alloc::Layout {
         let size = size_of::<Object<Self>>().saturating_add(length);
@@ -834,7 +846,9 @@ impl Bytes {
 
     unsafe extern "C" fn free_copied(object: NonNull<Header>) {
         // SAFETY: only `Text::beside` gives an object this table, and its last holder is gone.
-        let length = unsafe { object.cast::<Object<Self>>().as_ref() }.body.length;
+        let bytes = &unsafe { object.cast::<Object<Self>>().as_ref() }.body;
+        bytes.forget_index();
+        let length = bytes.length;
         // SAFETY: `Text::beside` allocated it so, and nothing in it drops.
         unsafe { std::alloc::dealloc(object.as_ptr().cast(), Self::with_bytes(length)) };
     }
@@ -1019,7 +1033,7 @@ impl Text {
     #[inline]
     fn chars(&self) -> u64 {
         let kept = &self.bytes().hash;
-        let known = kept.load(Ordering::Relaxed) & CHARS;
+        let known = kept.load(Ordering::Relaxed) & (UTF8_CHECKED | ASCII);
         if known != 0 {
             return known;
         }
@@ -1031,6 +1045,23 @@ impl Text {
         kept.fetch_or(found, Ordering::Relaxed);
 
         found
+    }
+
+    /// Where the text's object is, which no other text that lives has.
+    pub(crate) fn place(&self) -> usize {
+        std::ptr::from_ref(self.bytes()).addr()
+    }
+
+    /// Whether this was called before.
+    pub(crate) fn asked(&self) -> bool {
+        let kept = &self.bytes().hash;
+
+        kept.load(Ordering::Relaxed) & ASKED != 0 || kept.fetch_or(ASKED, Ordering::Relaxed) & ASKED != 0
+    }
+
+    /// Says that a thread has an index of the text.
+    pub(crate) fn index(&self) {
+        self.bytes().hash.fetch_or(INDEXED, Ordering::Relaxed);
     }
 
     /// A text of its own of a part of another.
@@ -1139,6 +1170,8 @@ pub(crate) struct Elements<T> {
     start: NonNull<T>,
     length: usize,
     capacity: usize,
+    /// The places of the room before `start`, which elements taken off the front left, or that wait for more there.
+    before: usize,
 }
 
 pub const LIST: Layout = Layout {
@@ -1159,7 +1192,7 @@ impl<T> Elements<T> {
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(elements.as_mut_ptr()) };
 
-        Self { start, length: elements.len(), capacity: elements.capacity() }
+        Self { start, length: elements.len(), capacity: elements.capacity(), before: 0 }
     }
 
     /// The elements there is room for.
@@ -1169,6 +1202,7 @@ impl<T> Elements<T> {
 
     /// Changes the elements as a `Vec`'s.
     pub(crate) fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        self.move_to_front();
         // SAFETY: the parts are a `Vec`'s, which go back into `self` once it has changed. `change` unwinds only out of a
         // process that ends, as no runtime function returns from a panic.
         let mut held = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) };
@@ -1195,7 +1229,152 @@ impl<T> Elements<T> {
     #[cold]
     #[inline(never)]
     fn grow(&mut self) {
-        self.change(|held| held.reserve(1));
+        // Once the room before the elements is as long as they are, it takes them. Where it is shorter they get room for
+        // half as many more, so a list that grows at its end and loses its first elements moves each a few times only.
+        let more = if self.before == 0 { 1 } else { (self.length / 2).max(1) };
+        self.change(|held| held.reserve(more));
+    }
+
+    /// Moves the elements to the start of their room, as a `Vec` keeps them.
+    #[inline]
+    fn move_to_front(&mut self) {
+        if self.before == 0 {
+            return;
+        }
+        // SAFETY: `before` places stand before `start`.
+        let first = unsafe { self.start.sub(self.before) };
+        // SAFETY: the room holds the elements at both places.
+        unsafe { first.copy_from(self.start, self.length) };
+        self.start = first;
+        self.capacity += std::mem::take(&mut self.before);
+    }
+
+    /// Takes the element at `index` out, and moves the fewer ones of those before and after it.
+    ///
+    /// # Panics
+    ///
+    /// When there is no element at `index`.
+    pub(crate) fn remove(&mut self, index: usize) -> T {
+        assert!(index < self.length, "no element is at the index");
+        let after = self.length - index - 1;
+        // SAFETY: the index is one of an element.
+        let place = unsafe { self.start.add(index) };
+        // SAFETY: as above, and the element's place is written over or left out below.
+        let taken = unsafe { place.read() };
+        self.length -= 1;
+        if index < after {
+            // SAFETY: the room is at least one element long.
+            let second = unsafe { self.start.add(1) };
+            // SAFETY: each element before the index moves one place on, over the one that was taken.
+            unsafe { second.copy_from(self.start, index) };
+            self.start = second;
+            self.before += 1;
+            self.capacity -= 1;
+        } else {
+            // SAFETY: as above.
+            let next = unsafe { place.add(1) };
+            // SAFETY: each element after the index moves one place back, over the one that was taken.
+            unsafe { place.copy_from(next, after) };
+        }
+
+        taken
+    }
+
+    /// Puts `element` at `index`, and moves the fewer ones of those before and after it.
+    ///
+    /// # Panics
+    ///
+    /// When `index` is past the end.
+    pub(crate) fn insert(&mut self, index: usize, element: T) {
+        assert!(index <= self.length, "the index is past the end");
+        if index < self.length - index {
+            if self.before == 0 {
+                self.open_front();
+            }
+            // SAFETY: a place stands before `start`.
+            let first = unsafe { self.start.sub(1) };
+            // SAFETY: each element before the index moves one place back, into that place.
+            unsafe { first.copy_from(self.start, index) };
+            self.start = first;
+            self.before -= 1;
+            self.capacity += 1;
+        } else {
+            if self.length == self.capacity {
+                self.grow();
+            }
+            // SAFETY: the index is one of an element or just past the last.
+            let place = unsafe { self.start.add(index) };
+            // SAFETY: there is room for one more past the elements.
+            let next = unsafe { place.add(1) };
+            // SAFETY: each element from the index on moves one place on.
+            unsafe { next.copy_from(place, self.length - index) };
+        }
+        // SAFETY: the index is one of the room.
+        let place = unsafe { self.start.add(index) };
+        // SAFETY: what stood at the place has moved.
+        unsafe { place.write(element) };
+        self.length += 1;
+    }
+
+    /// Moves the elements into room that has places before them too, half as many as they are.
+    #[cold]
+    #[inline(never)]
+    fn open_front(&mut self) {
+        let before = self.length / 2 + 4;
+        let mut room = ManuallyDrop::new(Vec::<T>::with_capacity(before + self.capacity));
+        // SAFETY: a `Vec`'s pointer is never null.
+        let first = unsafe { NonNull::new_unchecked(room.as_mut_ptr()) };
+        // SAFETY: the room has more than `before` places.
+        let start = unsafe { first.add(before) };
+        // SAFETY: the new room holds all elements after its first `before` places, and overlaps none of the old one.
+        unsafe { start.copy_from_nonoverlapping(self.start, self.length) };
+        let old =
+            std::mem::replace(self, Self { start, length: self.length, capacity: room.capacity() - before, before });
+        let old = ManuallyDrop::new(old);
+        // SAFETY: the elements moved out of the old room, whose parts these are.
+        drop(unsafe { old.room() });
+    }
+
+    /// The `Vec` of the whole room, which holds no element.
+    ///
+    /// # Safety
+    ///
+    /// `self` is not used after it.
+    unsafe fn room(&self) -> Vec<T> {
+        // SAFETY: the room starts `before` places before `start`.
+        let first = unsafe { self.start.sub(self.before) };
+        // SAFETY: the room came from a `Vec`.
+        unsafe { Vec::from_raw_parts(first.as_ptr(), 0, self.before + self.capacity) }
+    }
+
+    /// Adds a clone of each of `more` at the end.
+    #[inline]
+    pub(crate) fn extend(&mut self, more: &[T])
+    where
+        T: Clone,
+    {
+        if self.before == 0 {
+            self.change(|held| held.extend_from_slice(more));
+        } else {
+            self.extend_past_gap(more);
+        }
+    }
+
+    /// [`Elements::extend`] of elements that have places before them.
+    #[cold]
+    #[inline(never)]
+    fn extend_past_gap(&mut self, more: &[T])
+    where
+        T: Clone,
+    {
+        if self.capacity - self.length < more.len() {
+            // As in `grow`.
+            let room = more.len().max(self.length / 2);
+            self.change(|held| held.reserve(room));
+        }
+        for element in more {
+            self.push(element.clone());
+        }
     }
 
     /// Forgets every element, so a drop frees their room with no step an element. The caller knows none has one to drop.
@@ -1262,8 +1441,10 @@ where
 
 impl<T> Drop for Elements<T> {
     fn drop(&mut self) {
-        // SAFETY: the parts are those `new` took from a `Vec`, or that a push left in one.
-        drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) });
+        // SAFETY: the object is gone after this.
+        let _room = unsafe { self.room() };
+        // SAFETY: each element is dropped once, before the room is.
+        unsafe { NonNull::slice_from_raw_parts(self.start, self.length).drop_in_place() };
     }
 }
 
@@ -1297,6 +1478,7 @@ impl<T: 'static> List<T> {
     }
 
     /// What the object holds, once no other holder reads it: a list with other holders becomes a copy first.
+    #[inline]
     fn own(&mut self) -> &mut Elements<T>
     where
         T: Clone,
@@ -1313,12 +1495,70 @@ impl<T: 'static> List<T> {
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
     }
 
+    /// Writes `element` at `index`, and gives the one that stood there.
+    ///
+    /// # Panics
+    ///
+    /// When the list has no element at `index`.
+    pub fn replace(&mut self, index: usize, element: T) -> T
+    where
+        T: Clone,
+    {
+        std::mem::replace(&mut self.own()[index], element)
+    }
+
+    /// Takes the element at `index` out of the list.
+    ///
+    /// # Panics
+    ///
+    /// When the list has no element at `index`.
+    pub fn remove(&mut self, index: usize) -> T
+    where
+        T: Clone,
+    {
+        self.own().remove(index)
+    }
+
+    /// Puts `element` at `index`.
+    ///
+    /// # Panics
+    ///
+    /// When `index` is past the end.
+    pub fn insert(&mut self, index: usize, element: T)
+    where
+        T: Clone,
+    {
+        self.own().insert(index, element);
+    }
+
+    /// Adds a clone of each of `more` at the end.
+    pub fn extend(&mut self, more: &[T])
+    where
+        T: Clone,
+    {
+        self.own().extend(more);
+    }
+
     /// Adds `element` at the end. A list with other holders becomes a copy first, which they don't see change.
     pub fn add(&mut self, element: T)
     where
         T: Clone,
     {
         self.own().push(element);
+    }
+
+    /// The elements of the list and then those of `other`: the list itself, where nothing else holds it.
+    fn joined(mut self, other: Self) -> Self
+    where
+        T: Clone,
+    {
+        // What app state holds stays as it is.
+        if self.holders() > 1 || self.0.header().app() {
+            return Self::new([&*self, &*other].concat());
+        }
+        self.extend(&other);
+
+        self
     }
 
     /// Changes the elements as a `Vec`'s. A list with other holders becomes a copy first, which they don't see change.
@@ -1433,7 +1673,7 @@ pub unsafe extern "C" fn sharp_list_mixed(values: *const Slot, count: usize) -> 
 /// The `List` of the values of `left`, then of `right`, which holds each one too.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_mixed(left: List<Held>, right: List<Held>) -> List<Held> {
-    List::new([&*left, &*right].concat())
+    left.joined(right)
 }
 
 /// Takes every value out of the list the slot holds.
@@ -1467,7 +1707,7 @@ pub unsafe extern "C" fn sharp_list_set_mixed(list: &mut List<Held>, index: usiz
 /// Adds each value of `more` to the list the slot holds, which holds each one too.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_extend_mixed(list: &mut List<Held>, more: ManuallyDrop<List<Held>>) {
-    list.change(|values| values.extend_from_slice(&more));
+    list.extend(&more);
 }
 
 /// A run of the values of a `List` of values of any type, in a new `List`. The compiled code checks the range.
@@ -1479,7 +1719,7 @@ pub extern "C" fn sharp_list_slice_mixed(values: ManuallyDrop<List<Held>>, start
 /// Takes the value at an index the list the slot holds has out of it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize) -> bool {
-    list.change(|values| values.remove(index));
+    drop(list.remove(index));
 
     true
 }
@@ -1487,7 +1727,7 @@ pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize
 /// Puts a null at an index the list the slot holds has, or just past its last.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_insert_null_mixed(list: &mut List<Held>, index: usize) -> bool {
-    list.change(|values| values.insert(index, Held([0, 0])));
+    list.insert(index, Held([0, 0]));
 
     true
 }
@@ -1511,18 +1751,18 @@ pub extern "C" fn sharp_list_index_of_mixed(list: ManuallyDrop<List<Held>>, valu
 /// The `List` of the `int`s, or the bits of the `float`s, of `left`, then of `right`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_words(left: List<i64>, right: List<i64>) -> List<i64> {
-    List::new([&*left, &*right].concat())
+    left.joined(right)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_bytes(left: List<bool>, right: List<bool>) -> List<bool> {
-    List::new([&*left, &*right].concat())
+    left.joined(right)
 }
 
 /// The `List` of the objects of `left`, then of `right`, which holds each one too.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_references(left: List<Reference>, right: List<Reference>) -> List<Reference> {
-    List::new([&*left, &*right].concat())
+    left.joined(right)
 }
 
 /// Adds an `int`, or the bits of a `float`, to the list the slot holds.
@@ -1804,6 +2044,8 @@ struct Entries {
     next: i64,
     /// The place in `listed` PHP's internal pointer stands at or before, or all of them once it passed the last.
     cursor: usize,
+    /// How many gaps `listed` starts with, so a table that loses its first entry again and again finds the next at once.
+    gaps: usize,
 }
 
 pub const KEYED: Layout = Layout {
@@ -1899,6 +2141,7 @@ impl Entries {
             let passed = self.listed.iter().take(self.cursor);
             self.cursor = passed.filter(|entry| !entry.is_gone()).count();
             self.listed.change(|listed| listed.retain(|entry| !entry.is_gone()));
+            self.gaps = 0;
         } else {
             let room = (self.heads.len() * 2).max(LEAST);
             self.heads.resize(room, END);
@@ -1966,6 +2209,10 @@ impl Entries {
         while self.listed.last().is_some_and(Entry::is_gone) {
             self.listed.change(Vec::pop);
         }
+        if place == self.gaps {
+            self.gaps += self.listed[place.min(self.listed.len())..].iter().take_while(|entry| entry.is_gone()).count();
+        }
+        self.gaps = self.gaps.min(self.listed.len());
     }
 }
 
@@ -2001,6 +2248,7 @@ impl Clone for Entries {
         Self {
             length: self.length,
             cursor: self.cursor,
+            gaps: self.gaps,
             listed: self.listed.clone(),
             heads: self.heads.clone(),
             counted: self.counted,
@@ -2504,6 +2752,7 @@ impl Keyed {
             mixed: false,
             next: i64::MIN,
             cursor: 0,
+            gaps: 0,
         }))
     }
 
@@ -2541,7 +2790,7 @@ impl Keyed {
 
     /// The first entry, or the last.
     pub(crate) fn end(&self, last: bool) -> Option<(KeyRef<'_>, &Slot)> {
-        let mut entries = self.entries().listed.iter().filter_map(Entry::pair);
+        let mut entries = self.iter();
 
         if last { entries.next_back() } else { entries.next() }
     }
@@ -2629,8 +2878,20 @@ impl Keyed {
     }
 
     /// The entries, in the order they were added.
-    pub fn iter(&self) -> impl Iterator<Item = (KeyRef<'_>, &Slot)> {
-        self.entries().listed.iter().filter_map(Entry::pair)
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (KeyRef<'_>, &Slot)> {
+        let entries = self.entries();
+
+        entries.listed[entries.gaps..].iter().filter_map(Entry::pair)
+    }
+
+    /// The entry at `index` in the order they were added.
+    fn at(&self, index: usize) -> impl Iterator<Item = (KeyRef<'_>, &Slot)> {
+        let entries = self.entries();
+        let listed = &entries.listed[entries.gaps..];
+        // Where no gap stands between the entries, each is at its own index.
+        let (from, skipped) = if listed.len() == entries.length { (index.min(listed.len()), 0) } else { (0, index) };
+
+        listed[from..].iter().filter_map(Entry::pair).skip(skipped).take(1)
     }
 
     /// Makes room for `entries` in an empty table.
@@ -2892,22 +3153,33 @@ pub extern "C" fn sharp_table_clear(table: &mut Keyed) {
 /// The `List` of the keys, in the order they were added.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, kind: u8) -> Reference {
+    keys_of(table.iter(), table.len(), kind)
+}
+
+/// The `List` of the one key at an index the table has.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_key_at(table: ManuallyDrop<Keyed>, kind: u8, index: usize) -> Reference {
+    keys_of(table.at(index), 1, kind)
+}
+
+/// The `List` of the keys of at most `count` entries.
+fn keys_of<'table>(entries: impl Iterator<Item = (KeyRef<'table>, &'table Slot)>, count: usize, kind: u8) -> Reference {
     if kind == TEXT {
-        let keys = table.iter().filter_map(|(key, _)| match &*key {
+        let keys = entries.filter_map(|(key, _)| match &*key {
             Key::Text(text) => Some(text.0.clone()),
             Key::Word(_) => None,
             Key::Object(_) => None,
         });
 
-        return List::new(gathered(keys, table.len())).0;
+        return List::new(gathered(keys, count)).0;
     }
-    let keys = table.iter().filter_map(|(key, _)| match &*key {
+    let keys = entries.filter_map(|(key, _)| match &*key {
         Key::Word(word) => Some(*word),
         Key::Text(_) => None,
         Key::Object(object) => Some(ManuallyDrop::new(object.clone()).0.as_ptr() as i64),
     });
     // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
-    List::new(gathered(keys, table.len())).0
+    List::new(gathered(keys, count)).0
 }
 
 /// The values the walk gives, `count` of them at most.
@@ -2982,23 +3254,39 @@ pub extern "C" fn sharp_map_equals(one: ManuallyDrop<Keyed>, two: ManuallyDrop<K
 /// The `List` of the values, in the order their keys were added, each of `size` bytes: 1 for a `bool`, else 8.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) -> Reference {
-    let values = table.iter().map(|(_, value)| *value);
-    if table.entries().mixed {
-        return List::new(gathered(values.map(Held::taking), table.len())).0;
+    values_of(table.entries(), table.iter(), table.len(), size)
+}
+
+/// The `List` of the one value at an index the table has, of `size` bytes as in [`sharp_table_values`].
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_value_at(table: ManuallyDrop<Keyed>, size: usize, index: usize) -> Reference {
+    values_of(table.entries(), table.at(index), 1, size)
+}
+
+/// The `List` of the values of at most `count` entries of the table.
+fn values_of<'table>(
+    table: &Entries,
+    entries: impl Iterator<Item = (KeyRef<'table>, &'table Slot)>,
+    count: usize,
+    size: usize,
+) -> Reference {
+    let values = entries.map(|(_, value)| *value);
+    if table.mixed {
+        return List::new(gathered(values.map(Held::taking), count)).0;
     }
-    if table.entries().counted {
+    if table.counted {
         let values = values.filter_map(|value| {
             retain(value);
             ManuallyDrop::into_inner(held(value))
         });
 
-        return List::new(gathered(values, table.len())).0;
+        return List::new(gathered(values, count)).0;
     }
     if size == 1 {
-        return List::new(gathered(values.map(|value| value[0] & 0xff != 0), table.len())).0;
+        return List::new(gathered(values.map(|value| value[0] & 0xff != 0), count)).0;
     }
 
-    List::new(gathered(values.map(|value| value[0].cast_signed()), table.len())).0
+    List::new(gathered(values.map(|value| value[0].cast_signed()), count)).0
 }
 
 /// The message of a read or a write of a `List` at an index it does not have.

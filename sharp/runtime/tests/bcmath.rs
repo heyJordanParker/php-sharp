@@ -204,3 +204,75 @@ fn a_quotient_is_the_same_past_a_machine_number() {
         }
     }
 }
+
+/// Long numbers of digits of every kind, and ones of only the lowest and the highest, which carry the most.
+fn long_numbers() -> Vec<Vec<u8>> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |below: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+
+        (state % below) as u8
+    };
+    let mut numbers = Vec::new();
+    for length in [12, 15, 16, 17, 24, 25, 33, 200, 4_095, 4_096, 9_001, 30_000] {
+        for kind in 0..5 {
+            let digit = |_| match kind {
+                0 => b'0' + next(10),
+                1 => b'9',
+                2 => b'0' + next(2) * 9,
+                3 => b'0' + u8::from(next(40) == 0),
+                _ => b'0',
+            };
+            numbers.push([b"1".to_vec(), (1..length).map(digit).collect()].concat());
+        }
+    }
+
+    numbers
+}
+
+/// What the number leaves, divided by one of few digits.
+fn rest(number: &[u8], divisor: u64) -> u64 {
+    number.iter().fold(0, |rest, digit| (rest * 10 + u64::from(digit - b'0')) % divisor)
+}
+
+#[test]
+fn a_product_of_long_numbers_leaves_what_its_factors_leave() {
+    let numbers = long_numbers();
+    for (at, first) in numbers.iter().enumerate() {
+        for second in numbers.iter().skip(at % 7).step_by(7).chain([first]) {
+            let product = bcmath::bcmul(first, second, 0).unwrap_or_default();
+            let lengths = first.len() + second.len();
+            assert!((lengths - 1..=lengths).contains(&product.len()), "{} by {} digits", first.len(), second.len());
+            for divisor in [1_000_000_007, 998_244_353, 999_999_937, 10_000_000_000] {
+                let expected = u128::from(rest(first, divisor)) * u128::from(rest(second, divisor));
+                assert_eq!(u128::from(rest(&product, divisor)), expected % u128::from(divisor));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_division_of_long_numbers_is_undone_by_a_product() {
+    let of = |answer: Result<Vec<u8>, bcmath::Refused>| answer.unwrap_or_default();
+    let numbers = long_numbers();
+    let short = |number: &&Vec<u8>| number.len() < 10_000;
+    for (at, numerator) in numbers.iter().filter(short).enumerate() {
+        for divisor in numbers.iter().filter(short).skip(at % 3).step_by(3) {
+            let quotient = of(bcmath::bcdiv(numerator, divisor, 0));
+            let left = of(bcmath::bcmod(numerator, divisor, 0));
+            assert_eq!(bccomp(&left, divisor, 0), Ok(-1), "{} by {} digits", numerator.len(), divisor.len());
+            assert_ne!(left.first(), Some(&b'-'));
+            assert_eq!(of(bcmath::bcadd(&of(bcmath::bcmul(&quotient, divisor, 0)), &left, 0)), *numerator);
+            // A multiple, and the numbers beside it.
+            let multiple = of(bcmath::bcmul(numerator, divisor, 0));
+            assert_eq!(of(bcmath::bcdiv(&multiple, divisor, 0)), *numerator);
+            assert_eq!(
+                of(bcmath::bcdiv(&of(bcmath::bcsub(&multiple, b"1", 0)), divisor, 0)),
+                of(bcmath::bcsub(numerator, b"1", 0))
+            );
+            assert_eq!(of(bcmath::bcmod(&of(bcmath::bcadd(&multiple, b"1", 0)), divisor, 0)), b"1");
+        }
+    }
+}

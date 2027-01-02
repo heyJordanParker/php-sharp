@@ -297,6 +297,7 @@ pub(crate) mod text {
     use crate::value::List;
     use crate::value::Slot;
     use crate::value::Text;
+    use crate::wide;
 
     type Taken = ManuallyDrop<Text>;
 
@@ -579,8 +580,13 @@ pub(crate) mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_strlen(text: Taken, encoding: Taken) -> i64 {
-        if is_utf8(&encoding) && text.ascii() {
-            return text.len() as i64;
+        if is_utf8(&encoding) {
+            if text.ascii() {
+                return text.len() as i64;
+            }
+            if text.utf8().is_some() {
+                return wide::length(&text) as i64;
+            }
         }
 
         quietly(|warn| mbstring::mb_strlen(&*text, Some(&encoding), warn)).unwrap_or_default()
@@ -591,6 +597,9 @@ pub(crate) mod text {
         if is_utf8(&encoding) && text.ascii() {
             return text.part(string::substr(&text, start, Some(count)));
         }
+        if is_utf8(&encoding) && text.utf8().is_some() && start != i64::MIN && count != i64::MIN {
+            return wide::substr(&text, start, count);
+        }
 
         Text::new(
             quietly(|warn| mbstring::mb_substr(&*text, start, Some(count), Some(&encoding), warn)).unwrap_or_default(),
@@ -599,9 +608,12 @@ pub(crate) mod text {
 
     /// The position PHP gives, or -1 where it gives `false`.
     macro_rules! positions {
-        ($($symbol:ident $function:ident,)*) => { $(
+        ($($symbol:ident $function:ident $last:literal,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, needle: Taken, offset: i64, encoding: Taken) -> i64 {
+                if is_utf8(&encoding) && text.utf8().is_some() && !text.ascii() {
+                    return wide::position(&text, &needle, offset, $last).map_or(-1, |at| at as i64);
+                }
                 let found = quietly(|warn| mbstring::$function(&*text, &needle, offset, Some(&encoding), warn));
 
                 found.ok().flatten().unwrap_or(-1)
@@ -610,8 +622,8 @@ pub(crate) mod text {
     }
 
     positions! {
-        sharp_mb_strpos mb_strpos,
-        sharp_mb_strrpos mb_strrpos,
+        sharp_mb_strpos mb_strpos false,
+        sharp_mb_strrpos mb_strrpos true,
     }
 
     #[unsafe(no_mangle)]
@@ -1243,6 +1255,9 @@ pub(crate) mod text {
         let first = |text: &[u8]| text.first().copied();
         let delimiter = first(&delimiter).unwrap_or(b',');
         let enclosure = first(&enclosure).unwrap_or(b'"');
+        if let Some(fields) = csv::plain_fields(&text, delimiter, enclosure) {
+            return List::new(fields.into_iter().map(|field| text.part(field)).collect());
+        }
         let fields = csv::str_getcsv(&text, delimiter, enclosure, first(&escape));
 
         List::new(fields.into_iter().map(|field| Text::new(field.unwrap_or_default())).collect())
@@ -1672,20 +1687,20 @@ macro_rules! list_changes {
 
         #[unsafe(no_mangle)]
         pub extern "C" fn $remove_at(list: &mut List<$element>, index: usize) -> $element {
-            list.change(|values| values.remove(index))
+            list.remove(index)
         }
 
         #[unsafe(no_mangle)]
         pub extern "C" fn $insert(list: &mut List<$element>, index: usize, value: ManuallyDrop<$element>) -> bool {
             let value = <$element>::clone(&value);
-            list.change(|values| values.insert(index, value));
+            list.insert(index, value);
 
             true
         }
 
         #[unsafe(no_mangle)]
         pub extern "C" fn $extend(list: &mut List<$element>, more: ManuallyDrop<List<$element>>) {
-            list.change(|values| values.extend_from_slice(&more));
+            list.extend(&more);
         }
     )* };
 }
@@ -1704,7 +1719,7 @@ macro_rules! list_runs {
         #[unsafe(no_mangle)]
         pub extern "C" fn $set(list: &mut List<$element>, index: usize, value: ManuallyDrop<$element>) -> $element {
             let value = <$element>::clone(&value);
-            list.change(|values| std::mem::replace(&mut values[index], value))
+            list.replace(index, value)
         }
 
         #[unsafe(no_mangle)]
@@ -1731,7 +1746,7 @@ macro_rules! list_remove {
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol(list: &mut List<$element>, value: $element) -> bool {
             let found = list.iter().position(|held| *held == value);
-            found.map(|at| list.change(|values| values.remove(at))).is_some()
+            found.map(|at| list.remove(at)).is_some()
         }
     )* };
 }
@@ -1745,7 +1760,7 @@ list_remove! {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_remove_text(list: &mut List<Text>, value: ManuallyDrop<Text>) -> bool {
     let found = list.iter().position(|held| **held == **value);
-    found.map(|at| list.change(|values| values.remove(at))).is_some()
+    found.map(|at| list.remove(at)).is_some()
 }
 
 /// `Internal.text`: `bytes` as UTF-8, each maximal sequence that is not UTF-8 replaced by U+FFFD.

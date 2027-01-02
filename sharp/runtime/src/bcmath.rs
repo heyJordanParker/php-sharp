@@ -13,6 +13,13 @@ use memchr::memchr;
 use crate::ValueError;
 use crate::math::RoundingMode;
 
+mod limbs;
+
+use limbs::divide;
+use limbs::limbs;
+use limbs::product;
+use limbs::unlimbed;
+
 /// PHP's `bccomp`: -1, 0 or 1 as `first` is less than, equal to or greater than `second`, in `scale` decimals.
 ///
 /// # Errors
@@ -69,31 +76,10 @@ pub fn bcdiv(first: &[u8], second: &[u8], scale: i64) -> Result<Vec<u8>, Refused
 
         return Ok(printed(digits, scale, scale, negative));
     }
-    let above = first.whole.len() + first.fraction.len() + second.fraction.len() + scale;
-    let under = second.whole.len() + second.fraction.len() + first.fraction.len();
-    // What is left, a zero above the numerator, then the divisor, then the quotient.
-    let mut held = vec![0; 1 + above + under + above];
-    let (left, rest) = held.split_at_mut(1 + above);
-    let (divisor, quotient) = rest.split_at_mut(under);
-    for (number, into) in [(&first, &mut left[1..]), (&second, &mut *divisor)] {
-        // Each part in a copy and a pass of its own, so both run in SIMD.
-        let (whole, fraction) = into.split_at_mut(number.whole.len());
-        for (part, text) in [(whole, number.whole), (&mut fraction[..number.fraction.len()], number.fraction)] {
-            part.copy_from_slice(text);
-            for digit in part {
-                *digit -= b'0';
-            }
-        }
-    }
-    let led = divisor.iter().position(|&digit| digit != 0).unwrap_or(under);
-    let divisor = &divisor[led..];
-    if divisor.len() <= 11 {
-        short_division(&left[1..], divisor, quotient);
-    } else {
-        divided(left, divisor, quotient);
-    }
+    let numerator = digits(&first, second.fraction.len() + scale);
+    let (quotient, _) = long_division(&numerator, &digits(&second, first.fraction.len()));
 
-    Ok(printed(quotient, scale, scale, negative))
+    Ok(printed(&quotient, scale, scale, negative))
 }
 
 /// PHP's `bcmod`: what is left of `first` once `second` is taken from it a whole number of times, cut to `scale`
@@ -218,9 +204,9 @@ impl Exact {
         let base = limbs(&self.digits);
         let mut power = base.clone();
         for bit in (0..u64::BITS - 1 - times.leading_zeros()).rev() {
-            power = limb_product(&power, &power);
+            power = product(&power, &power);
             if times & (1 << bit) != 0 {
-                power = limb_product(&power, &base);
+                power = product(&power, &base);
             }
         }
 
@@ -350,67 +336,8 @@ fn added(first: &[u8], second: &[u8]) -> Vec<u8> {
 }
 
 /// The digits eight at a time, the lowest first.
-fn limbs(digits: &[u8]) -> Vec<u64> {
-    digits.rchunks(8).map(|chunk| chunk.iter().fold(0, |limb, &digit| limb * 10 + u64::from(digit))).collect()
-}
-
 fn multiplied(first: &[u8], second: &[u8]) -> Vec<u8> {
-    unlimbed(&limb_product(&limbs(first), &limbs(second)))
-}
-
-/// What a limb counts to: eight digits.
-const LIMB: u64 = 100_000_000;
-
-/// The product of two numbers in limbs, the lowest first, with no zero above the highest.
-fn limb_product(first: &[u64], second: &[u64]) -> Vec<u64> {
-    // Each product is below 10^16, so a place holds this many before it must carry.
-    const ROWS: usize = 1000;
-    let carry = |product: &mut [u64]| {
-        let mut carried = 0;
-        for place in product {
-            let total = *place + carried;
-            *place = total % LIMB;
-            carried = total / LIMB;
-        }
-    };
-    let mut product = vec![0; first.len() + second.len()];
-    for (at, &one) in first.iter().enumerate() {
-        for (place, &two) in product[at..].iter_mut().zip(second) {
-            *place += one * two;
-        }
-        if at % ROWS == ROWS - 1 {
-            carry(&mut product);
-        }
-    }
-    carry(&mut product);
-    while product.last() == Some(&0) {
-        product.pop();
-    }
-
-    product
-}
-
-/// The eight digits of a limb, which halves it three times with each half in its own lane of one register.
-fn spread(limb: u64) -> [u8; 8] {
-    let fours = (limb / 10_000) | ((limb % 10_000) << 32);
-    // In each lane, `* 10486 >> 20` divides by 100 and `* 103 >> 10` by 10.
-    let high = ((fours * 10_486) >> 20) & 0x0000_007f_0000_007f;
-    let twos = high | ((fours - high * 100) << 16);
-    let high = ((twos * 103) >> 10) & 0x000f_000f_000f_000f;
-
-    (high | ((twos - high * 10) << 8)).to_le_bytes()
-}
-
-/// The digits of the limbs, none that leads with a zero.
-fn unlimbed(limbs: &[u64]) -> Vec<u8> {
-    let mut digits = vec![0; limbs.len() * 8];
-    for (run, &limb) in digits.rchunks_exact_mut(8).zip(limbs) {
-        run.copy_from_slice(&spread(limb));
-    }
-    let led = digits.iter().position(|&digit| digit != 0).unwrap_or(digits.len());
-    digits.drain(..led);
-
-    digits
+    unlimbed(&product(&limbs(first), &limbs(second)))
 }
 
 fn scale_of(function: &str, place: u32, scale: i64) -> Result<usize, Refused> {
@@ -770,29 +697,12 @@ fn long_division(numerator: &[u8], divisor: &[u8]) -> (Vec<u8>, Vec<u8>) {
 
         return (quotient, left);
     }
-    // What is left stands where the numerator's digits were, a zero above the first.
-    let mut left = Vec::with_capacity(numerator.len() + 1);
-    left.push(0);
-    left.extend_from_slice(numerator);
-    divided(&mut left, divisor, &mut quotient);
-    // What is left holds no more digits than the divisor.
-    left.drain(..(left.len() - 1).saturating_sub(divisor.len()));
-    strip(&mut left);
+    let (times, left) = divide(&limbs(numerator), &limbs(divisor));
+    let times = unlimbed(&times);
+    let led = quotient.len() - times.len();
+    quotient[led..].copy_from_slice(&times);
 
-    (quotient, left)
-}
-
-/// Long division in place. `left` holds a zero and then the numerator, and keeps what is left at its end. The
-/// divisor leads with no zero, and `quotient` has a zero for each of the numerator's digits.
-fn divided(left: &mut [u8], divisor: &[u8], quotient: &mut [u8]) {
-    let width = divisor.len();
-    for at in width - 1..quotient.len() {
-        let window = &mut left[at + 1 - width..at + 2];
-        while window[0] > 0 || window[1..] >= *divisor {
-            take_away_in_place(window, divisor);
-            quotient[at] += 1;
-        }
-    }
+    (quotient, unlimbed(&left))
 }
 
 /// [`long_division`] by a divisor below 10^11, so what is left and eight digits more fit a `u64`. It gives what

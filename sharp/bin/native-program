@@ -5075,7 +5075,8 @@ public class Commands
     public void main()
     {
         const walks = new Walks(3);
-        for (const line of walks.lines()) {
+        const ends = new Ends();
+        for (const line of [...walks.lines(), ...ends.lines()]) {
             this.console.writeLine(line);
         }
     }
@@ -5090,6 +5091,58 @@ internal class Tag
         public string name { get; },
         public int size { get; },
     ) {}
+}
+SHARP
+cat > app/Ends.sharp <<'SHARP'
+namespace App;
+
+internal class Ends
+{
+    private List<Tag> tags = [];
+
+    private Map<string, Tag> named = [:];
+
+    public List<string> lines()
+    {
+        for (int i = 0; i < 6; i++) {
+            const tag = new Tag(`t${i}`, i);
+            this.tags = [...this.tags, tag];
+            this.named[tag.name] = tag;
+        }
+        const before = this.tags;
+        const first = this.tags.removeFirst();
+        this.tags.insert(0, new Tag("front", 9));
+        this.tags.insert(1, first);
+        this.tags.removeAt(2);
+        let numbers = [1];
+        const one = numbers;
+        for (const number of [2, 3]) {
+            numbers = [...numbers, number, ...numbers];
+        }
+        let order = "";
+        while (this.named.isNotEmpty()) {
+            const oldest = this.named.keys()[0];
+            order += `${oldest}${this.named.values()[0].size} `;
+            this.named.remove(oldest);
+            if (order.length() == 12) {
+                this.named[oldest] = first;
+            }
+        }
+        let wide = "";
+        const text = "aé日🙂".repeat(100);
+        for (int i = text.length() - 3; i < text.length(); i++) {
+            wide += text.substring(i, i + 1) + `${text.indexOf("日", i) ?? -1} `;
+        }
+
+        return [
+            `${Ends.names(before)} ${Ends.names(this.tags)}`,
+            `${numbers.map((int number) => `${number}`).join("")} ${one.count()}`,
+            order.trim(),
+            wide.trim(),
+        ];
+    }
+
+    private static string names(List<Tag> tags) => tags.map((Tag tag) => tag.name).join("");
 }
 SHARP
 cat > app/Walks.sharp <<'SHARP'
@@ -5266,9 +5319,13 @@ joined0;joined1;joined2;other0;
 stopped0stopped1!stopped1
 a0a0a1b0b0b1
 swapped0swapped1swapped1fresh3
+t0t1t2t3t4t5 frontt0t2t3t4t5
+1213121 1
+t00 t11 t22 t33 t44 t55 t20
+é398 日398 🙂-1
 OUTPUT
 )
-echo "The native program walked each \`List\` as it was when the walk began."
+echo "The native program walked each \`List\` as it was when the walk began, and changed it at both ends."
 }
 
 # `parse` of a `List`, a `Map` and a `Set`: what fits, each part that doesn't under its path, and a `match` with two arms
