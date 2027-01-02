@@ -1590,15 +1590,14 @@ impl IncrementalAnalysisService {
         };
         let declarations = self.declarations_name();
         // Each asks the analysis a question of its own, so they are answered at once.
-        let (held_reach, (held_cascade, _)) = rayon::join(
+        let (held_reach, (held_cascade, reads)) = rayon::join(
             || self.held_reach(declarations),
-            || rayon::join(|| self.cascade(declarations), || self.effects_over(declarations)),
+            || rayon::join(|| self.cascade(declarations), || self.reads(self.effects_over(declarations))),
         );
         let reach = Arc::clone(&held_reach.answer);
         self.reach = Some(held_reach);
         self.reached_files = Some(held_cascade);
         let effects = self.effects_over(declarations);
-        let reads = self.reads(effects);
         // The files each file's inputs close over are worked out while the changed files are lowered.
         let file_ids: Vec<FileId> = files.iter().map(|file| file.id).collect();
         let service = &*self;

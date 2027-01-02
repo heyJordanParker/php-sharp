@@ -980,6 +980,8 @@ pub struct StoredAnalysis {
     key: Vec<u8>,
     state: Persisted<'static>,
     references: (ObjectId, ReferenceGraphs<'static>),
+    /// A copy of the native graph, which the next analysis changes.
+    changing: SymbolReferences,
     codebase: CodebaseMetadata,
     prelude_entries: Arc<CodebaseEntries>,
     rest: StoredRest,
@@ -1032,7 +1034,16 @@ impl StoredAnalysis {
                             read_part::<CodebaseMetadata>(objects, &tree, REST),
                         )
                     },
-                    || rayon::join(|| read_part::<ReferenceGraphs<'static>>(objects, &tree, REFERENCES), maps),
+                    || {
+                        let references = || {
+                            let (id, graphs) = read_part::<ReferenceGraphs<'static>>(objects, &tree, REFERENCES)?;
+                            let changing = SymbolReferences::clone(&graphs.native);
+
+                            Some(((id, graphs), changing))
+                        };
+
+                        rayon::join(references, maps)
+                    },
                 )
             },
             || {
@@ -1061,8 +1072,7 @@ impl StoredAnalysis {
                 )
             },
         );
-        let (Some(Ok(state)), Some((rest_id, rest)), Some((references_id, references))) = (state, rest, references)
-        else {
+        let (Some(Ok(state)), Some((rest_id, rest)), Some((references, changing))) = (state, rest, references) else {
             return None;
         };
         let ((maps, map_ids), (prelude, prelude_entries), parts) = (maps?, prelude.ok()?, parts?);
@@ -1099,7 +1109,8 @@ impl StoredAnalysis {
             tree,
             key: key.to_vec(),
             state,
-            references: (references_id, references),
+            references,
+            changing,
             codebase,
             prelude_entries,
             rest: stored_rest,
@@ -1499,6 +1510,8 @@ pub struct IncrementalAnalysisService {
     native_symbol_references: Shared<SymbolReferences>,
     external_symbol_references: Shared<SymbolReferences>,
     late_symbol_references: Shared<SymbolReferences>,
+    /// The native graph a restore took, with a copy of it for the next pass to change.
+    changing_symbol_references: Option<(Shared<SymbolReferences>, SymbolReferences)>,
     prelude: fn() -> (CodebaseMetadata, SymbolReferences),
     settings: Settings,
     parser_settings: ParserSettings,
@@ -1792,6 +1805,7 @@ impl IncrementalAnalysisService {
             database,
             codebase: Arc::default(),
             native_symbol_references: Shared::default(),
+            changing_symbol_references: None,
             external_symbol_references: Shared::default(),
             late_symbol_references: Shared::default(),
             prelude,
@@ -2519,6 +2533,7 @@ impl IncrementalAnalysisService {
             key,
             state,
             references: (references_id, references),
+            changing,
             codebase,
             prelude_entries,
             rest: stored_rest,
@@ -2626,6 +2641,7 @@ impl IncrementalAnalysisService {
         }
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         self.native_symbol_references = Shared::new(references.native.into_owned());
+        self.changing_symbol_references = Some((Shared::clone(&self.native_symbol_references), changing));
         self.external_symbol_references = Shared::new(references.external.into_owned());
         self.late_symbol_references = Shared::new(references.late.into_owned());
         *self.stored_references.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredReferences {
@@ -4665,7 +4681,7 @@ impl IncrementalAnalysisService {
 
             let files_to_skip: HashSet<FileId> = unchanged_file_ids.iter().copied().collect();
             let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
-            let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
+            let mut symbol_references = self.changing_copy(&previous_native_symbol_references);
             symbol_references.retain_references_from_files(&current_file_names);
             self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
 
@@ -4723,105 +4739,113 @@ impl IncrementalAnalysisService {
                 Some(PassChange { deleted, diff: changed, modules: changed_modules, bindings: pass_bindings });
             #[cfg(not(target_arch = "wasm32"))]
             self.forget_checked_laws();
-            self.external_symbol_references =
-                kept_when_equal(std::mem::take(&mut self.external_symbol_references), external_symbol_references);
-            self.late_symbol_references =
-                kept_when_equal(std::mem::take(&mut self.late_symbol_references), late_symbol_references);
-            self.native_symbol_references =
-                kept_when_equal(previous_native_symbol_references, native_symbol_references);
-            self.lifecycle_issues = after_round(
-                std::mem::take(&mut self.lifecycle_issues),
-                std::mem::take(&mut analysis_result.issues),
-                &snapshots,
-            );
-            self.analysis_snapshots.retain(|file_id, _| current_file_ids.contains(file_id));
-            for snapshot in snapshots {
-                self.analysis_snapshots.insert(snapshot.file_id(), snapshot);
-            }
-
-            // Drain codebase issues from metadata and distribute to changed files only.
-            // Unchanged files keep their cached codebase_issues from previous runs.
-            let changed_file_ids: HashSet<FileId> = new_file_scans.iter().map(|(fid, _)| *fid).collect();
-            let re_analyzed_unchanged: Vec<FileId> = per_file_issues
-                .keys()
-                .filter(|file_id| self.file_states.contains_key(file_id) && !changed_file_ids.contains(file_id))
-                .copied()
-                .collect();
-
-            // Clear codebase issues for every file analyzed in this generation.
-            for (file_id, state) in self.file_states.iter_mut() {
-                if !files_to_skip.contains(file_id) && !state.codebase_issues.is_empty() {
-                    state.codebase_issues = IssueCollection::default();
-                }
-            }
-
-            // Keep orphan codebase issues; distribute file-attributable ones.
-            self.codebase_issues = IssueCollection::default();
-            self.distribute_codebase_issues(new_codebase_issues);
-            if let Some(before_issues) = before_issues {
-                self.before_issues = before_issues;
-            }
-
-            for file_id in re_analyzed_unchanged {
-                if let Some(issues) = per_file_issues.remove(&file_id)
-                    && let Some(state) = self.file_states.get_mut(&file_id)
-                {
-                    let late_symbol_references = late_symbol_references_by_file.remove(&file_id).unwrap_or_default();
-                    let reads = reads_by_file.remove(&file_id).unwrap_or_default();
-                    if state.unreconciled_analysis_issues != issues {
-                        state.unreconciled_analysis_issues = issues.clone();
-                    }
-                    if state.analysis_issues != issues {
-                        state.analysis_issues = issues;
-                    }
-                    if state.late_symbol_references != late_symbol_references {
-                        state.late_symbol_references = late_symbol_references;
-                    }
-                    if state.reads != reads {
-                        state.reads = reads;
-                    }
-                }
-            }
-
-            for (file_id, metadata) in new_file_scans {
-                let content_hash = file_hashes[&file_id];
-                let analysis_issues = per_file_issues.remove(&file_id).unwrap_or_default();
-                // Owned keys (spans match merged) so a future touch of this file does
-                // not clobber a rival file that won the tiebreak over this one.
-                let entry_keys = metadata.extract_owned_keys(&merged_codebase);
-                let codebase_issues =
-                    self.file_states.get(&file_id).map(|s| s.codebase_issues.clone()).unwrap_or_default();
-                let late_symbol_references = late_symbol_references_by_file.remove(&file_id).unwrap_or_default();
-                self.take_file_state(
-                    file_id,
-                    FileState {
-                        content_hash,
-                        call_targets: CallTargets::default(),
-                        entry_keys,
-                        unreconciled_analysis_issues: analysis_issues.clone(),
-                        analysis_issues,
-                        parse_issues: IssueCollection::default(),
-                        codebase_issues,
-                        late_symbol_references,
-                        reads: reads_by_file.remove(&file_id).unwrap_or_default(),
-                        effect_summaries: EffectSummaries::of(Vec::new()),
-                        project_issues: IssueCollection::default(),
-                        package_errors: IssueCollection::default(),
-                        lowering_input: None,
-                        reaches_extension: false,
-                        named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
-                        declared_class_likes: declared_in(&metadata),
-                        named_in_bounds: named_in_bounds(&metadata),
-                    },
+            let previous_external = std::mem::take(&mut self.external_symbol_references);
+            let previous_late = std::mem::take(&mut self.late_symbol_references);
+            let graphs = || {
+                [
+                    kept_when_equal(previous_native_symbol_references, native_symbol_references),
+                    kept_when_equal(previous_external, external_symbol_references),
+                    kept_when_equal(previous_late, late_symbol_references),
+                ]
+            };
+            // The graphs are compared while the rest of the state is taken.
+            let (graphs, ()) = rayon::join(graphs, || {
+                self.lifecycle_issues = after_round(
+                    std::mem::take(&mut self.lifecycle_issues),
+                    std::mem::take(&mut analysis_result.issues),
+                    &snapshots,
                 );
-            }
-            self.store_effect_summaries(per_file_effect_summaries);
-            self.store_package_errors(per_file_package_errors);
-            self.store_parse_issues(per_file_parse_issues);
-            self.store_call_targets(per_file_call_targets);
-            self.store_lowering_inputs(lowering_inputs);
+                self.analysis_snapshots.retain(|file_id, _| current_file_ids.contains(file_id));
+                for snapshot in snapshots {
+                    self.analysis_snapshots.insert(snapshot.file_id(), snapshot);
+                }
 
-            self.take_codebase(merged_codebase);
+                // Drain codebase issues from metadata and distribute to changed files only.
+                // Unchanged files keep their cached codebase_issues from previous runs.
+                let changed_file_ids: HashSet<FileId> = new_file_scans.iter().map(|(fid, _)| *fid).collect();
+                let re_analyzed_unchanged: Vec<FileId> = per_file_issues
+                    .keys()
+                    .filter(|file_id| self.file_states.contains_key(file_id) && !changed_file_ids.contains(file_id))
+                    .copied()
+                    .collect();
+
+                // Clear codebase issues for every file analyzed in this generation.
+                for (file_id, state) in self.file_states.iter_mut() {
+                    if !files_to_skip.contains(file_id) && !state.codebase_issues.is_empty() {
+                        state.codebase_issues = IssueCollection::default();
+                    }
+                }
+
+                // Keep orphan codebase issues; distribute file-attributable ones.
+                self.codebase_issues = IssueCollection::default();
+                self.distribute_codebase_issues(new_codebase_issues);
+                if let Some(before_issues) = before_issues {
+                    self.before_issues = before_issues;
+                }
+
+                for file_id in re_analyzed_unchanged {
+                    if let Some(issues) = per_file_issues.remove(&file_id)
+                        && let Some(state) = self.file_states.get_mut(&file_id)
+                    {
+                        let late_symbol_references =
+                            late_symbol_references_by_file.remove(&file_id).unwrap_or_default();
+                        let reads = reads_by_file.remove(&file_id).unwrap_or_default();
+                        if state.unreconciled_analysis_issues != issues {
+                            state.unreconciled_analysis_issues = issues.clone();
+                        }
+                        if state.analysis_issues != issues {
+                            state.analysis_issues = issues;
+                        }
+                        if state.late_symbol_references != late_symbol_references {
+                            state.late_symbol_references = late_symbol_references;
+                        }
+                        if state.reads != reads {
+                            state.reads = reads;
+                        }
+                    }
+                }
+
+                for (file_id, metadata) in new_file_scans {
+                    let content_hash = file_hashes[&file_id];
+                    let analysis_issues = per_file_issues.remove(&file_id).unwrap_or_default();
+                    // Owned keys (spans match merged) so a future touch of this file does
+                    // not clobber a rival file that won the tiebreak over this one.
+                    let entry_keys = metadata.extract_owned_keys(&merged_codebase);
+                    let codebase_issues =
+                        self.file_states.get(&file_id).map(|s| s.codebase_issues.clone()).unwrap_or_default();
+                    let late_symbol_references = late_symbol_references_by_file.remove(&file_id).unwrap_or_default();
+                    self.take_file_state(
+                        file_id,
+                        FileState {
+                            content_hash,
+                            call_targets: CallTargets::default(),
+                            entry_keys,
+                            unreconciled_analysis_issues: analysis_issues.clone(),
+                            analysis_issues,
+                            parse_issues: IssueCollection::default(),
+                            codebase_issues,
+                            late_symbol_references,
+                            reads: reads_by_file.remove(&file_id).unwrap_or_default(),
+                            effect_summaries: EffectSummaries::of(Vec::new()),
+                            project_issues: IssueCollection::default(),
+                            package_errors: IssueCollection::default(),
+                            lowering_input: None,
+                            reaches_extension: false,
+                            named_namespace_classes: named_by_file.remove(&file_id).unwrap_or_default(),
+                            declared_class_likes: declared_in(&metadata),
+                            named_in_bounds: named_in_bounds(&metadata),
+                        },
+                    );
+                }
+                self.store_effect_summaries(per_file_effect_summaries);
+                self.store_package_errors(per_file_package_errors);
+                self.store_parse_issues(per_file_parse_issues);
+                self.store_call_targets(per_file_call_targets);
+                self.store_lowering_inputs(lowering_inputs);
+
+                self.take_codebase(merged_codebase);
+            });
+            [self.native_symbol_references, self.external_symbol_references, self.late_symbol_references] = graphs;
             self.refresh_late_reference_issues();
 
             return Ok(Pass::Analyzed(analysis_result));
@@ -4894,7 +4918,7 @@ impl IncrementalAnalysisService {
         dirty_symbols.extend(declared);
 
         let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
-        let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
+        let mut symbol_references = self.changing_copy(&previous_native_symbol_references);
         symbol_references.retain_references_from_files(&current_file_names);
         self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
         symbol_references.remove_dirty_symbol_references(&dirty_symbols);
@@ -5739,6 +5763,15 @@ impl IncrementalAnalysisService {
             .collect()
     }
 
+    /// A copy of `references`, the last analysis's native graph, for this one to change: the one the restore of that
+    /// analysis made ahead, or else one made now.
+    fn changing_copy(&mut self, references: &Shared<SymbolReferences>) -> SymbolReferences {
+        match self.changing_symbol_references.take() {
+            Some((of, copy)) if Shared::ptr_eq(&of, references) => copy,
+            _ => SymbolReferences::clone(references),
+        }
+    }
+
     /// Runs the analyzer on host files, and on each package's `.sharp` file for its effect summaries alone.
     ///
     /// Returns `(aggregated_result, per_file_issues)` where `per_file_issues` contains
@@ -6173,8 +6206,12 @@ impl IncrementalAnalysisService {
         }
 
         let mut late_symbol_references = SymbolReferences::new();
+        // Only an extension host's hooks make any, so most files have none to copy.
+        let none = SymbolReferences::new();
         for file_id in &effective_skip_files {
-            if let Some(state) = self.file_states.get(file_id) {
+            if let Some(state) = self.file_states.get(file_id)
+                && state.late_symbol_references != none
+            {
                 late_symbol_references.extend(state.late_symbol_references.clone());
             }
         }

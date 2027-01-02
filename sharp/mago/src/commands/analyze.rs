@@ -345,14 +345,15 @@ impl AnalyzeCommand {
             record = outcome.record();
             // Nothing a whole build read changed since the last one, which found no issue.
             if self.stands_for_last
-                && let Loaded::Unchanged(unchanged) = &loaded
+                && matches!(loaded, Loaded::Unchanged(_))
                 && external_analyzer.is_none()
                 && let Some(built) = record.and_then(|record| Built::read(&configuration, record))
+                && let Loaded::Unchanged(unchanged) = loaded
             {
                 let mut stands = CommandOutcome::from(ExitCode::SUCCESS);
                 stands.summary = Some(outcome.summary().to_owned());
                 stands.carries.built = Some(built);
-                stands.carries.folders = Some(unchanged.folders().clone());
+                stands.carries.folders = Some(unchanged.into_folders());
 
                 return Ok(stands);
             }

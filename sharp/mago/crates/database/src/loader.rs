@@ -838,6 +838,12 @@ impl Listing {
         &self.folders
     }
 
+    /// The [`Self::folders`] alone.
+    #[must_use]
+    pub fn into_folders(self) -> ListedFolders {
+        self.folders
+    }
+
     /// Gives each listed file the hash `recorded` gives it, which a record of an earlier run holds for the file while
     /// its metadata matches the record's, so [`DatabaseLoader::load_listed`] takes that hash and reads the file only
     /// when its contents are needed, as git trusts the hash its index holds for a file whose status matches.

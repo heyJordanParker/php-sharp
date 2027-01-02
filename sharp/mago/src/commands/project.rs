@@ -422,7 +422,8 @@ struct TestsBeside {
     threads: usize,
     /// Whether the project was built before, so the engine finds what it starts with.
     built_before: bool,
-    first: Mutex<Option<FirstProcess>>,
+    /// The thread that starts the first process, while the build works.
+    first: Mutex<Option<JoinHandle<Option<FirstProcess>>>>,
     /// The thread that reads which tests passed before, while the build works.
     passed: Mutex<Option<JoinHandle<Passed>>>,
     /// What tells the run that the build published the code, as long as the build may.
@@ -453,7 +454,8 @@ impl TestsBeside {
             detailed: command.output == TestOutput::Detailed,
             screen: self.screen.clone(),
         };
-        let first = || self.first.lock().unwrap_or_else(PoisonError::into_inner).take();
+        // Without it, the run starts one.
+        let first = || self.first.lock().unwrap_or_else(PoisonError::into_inner).take()?.join().ok()?;
         let exit_code =
             run.methods(command.filter.as_deref(), tests, &skipped, &mut passed, built, first, &SystemClock)?;
 
@@ -467,13 +469,9 @@ impl Beside for TestsBeside {
         // One that can't start is started again once the run needs it, which tells why.
         if self.built_before && first.is_none() {
             let detailed = self.command.output == TestOutput::Detailed;
-            *first = FirstProcess::start(&self.install, &self.root, detailed).ok();
-        }
-        let mut passed = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
-        if passed.is_none() {
-            let root = self.root.clone();
-            // Without the thread, the run reads it.
-            *passed = std::thread::Builder::new().name("passed".to_owned()).spawn(move || Passed::read(&root)).ok();
+            let (install, root) = (self.install.clone(), self.root.clone());
+            let start = move || FirstProcess::start(&install, &root, detailed).ok();
+            *first = std::thread::Builder::new().name("engine".to_owned()).spawn(start).ok();
         }
     }
 
@@ -539,6 +537,9 @@ impl TestCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
+        // Without the thread, the run reads it.
+        let reads = root.clone();
+        let passed = std::thread::Builder::new().name("passed".to_owned()).spawn(move || Passed::read(&reads)).ok();
         let run = Arc::new(TestsBeside {
             install,
             sources: configuration.source.paths.clone(),
@@ -546,7 +547,7 @@ impl TestCommand {
             built_before: root.join(".sharp/generations").is_dir(),
             root,
             first: Mutex::default(),
-            passed: Mutex::default(),
+            passed: Mutex::new(passed),
             published: Mutex::default(),
             runs: Mutex::default(),
             screen: Screen::closed(),

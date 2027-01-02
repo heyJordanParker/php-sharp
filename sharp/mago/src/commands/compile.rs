@@ -61,6 +61,7 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::file::FolderNamespace;
+use mago_database::loader::ListedFolder;
 use mago_database::loader::ListedFolders;
 use mago_database::loader::Listing;
 use mago_database::loader::Manifests;
@@ -189,7 +190,7 @@ const INPUTS: &str = "inputs.bin";
 
 /// What a record's file starts with, before the marker and the record. A change to what a [`Record`] holds changes it, so
 /// a compile reads no record of another layout.
-const INPUTS_START: &[u8; 16] = b"sharp inputs v2\n";
+const INPUTS_START: &[u8; 16] = b"sharp inputs v3\n";
 
 /// The record of what the last compile kept of each PHP# file it accepted, in the `.sharp` folder and in the hosts'
 /// folder, as `CompiledFiles::encode` writes it, so the next compile keeps the compiled file of each file whose key
@@ -523,15 +524,27 @@ struct RecordFile {
 impl RecordFile {
     /// The record at `path`.
     fn read(path: PathBuf) -> Self {
+        Self::read_beside(path, |_| ()).0
+    }
+
+    /// The record at `path`, and what `walk` gives for its [`Self::listed_folders`], which are decoded first, so the walk
+    /// of the project goes on beside the decode of the rest.
+    fn read_beside<T>(path: PathBuf, walk: impl FnOnce(&ListedFolders) -> T + Send) -> (Self, T)
+    where
+        T: Send,
+    {
         let status = Self::status(&path);
         let bytes = std::fs::read(&path).ok();
+        let folders = bytes.as_deref().and_then(Record::decode_folders);
+        let (marker, mut folders, rest) = folders.unwrap_or_default();
+        let unsettled: ListedFolders = folders.extract_if(.., |_, folder| !is_settled(folder, marker)).collect();
+        let ((hash, rest), walked) =
+            rayon::join(|| (bytes.as_deref().map(unit::source_hash), Record::decode_rest(rest)), || walk(&folders));
+        folders.extend(unsettled);
 
-        Self {
-            status,
-            hash: bytes.as_deref().map(unit::source_hash),
-            record: bytes.as_deref().and_then(Record::decode),
-            path,
-        }
+        let record = rest.map(|record| record.with_folders(folders));
+
+        (Self { status, hash, record, path }, walked)
     }
 
     /// The status of the file at `path` now, or none when no file is there.
@@ -552,15 +565,13 @@ impl RecordFile {
         changed
     }
 
-    /// The folders the record holds whose times are older than its marker, which the next walk keeps while their
-    /// status holds. A folder changed in the marker's tick may have changed again since without a change to its status,
-    /// as git's racy-git check finds for a file, so the walk reads it again.
+    /// The folders the record holds that [`is_settled`] says the next walk may keep.
     fn listed_folders(&self) -> ListedFolders {
         let Some(record) = &self.record else {
             return ListedFolders::new();
         };
         let mut folders = record.folders.clone();
-        folders.retain(|_, folder| folder.status().is_older_than(record.marker));
+        folders.retain(|_, folder| is_settled(folder, record.marker));
 
         folders
     }
@@ -2601,7 +2612,11 @@ fn hosted(
 ///
 /// Returns the error of locking or of writing the record.
 fn write_pending(configuration: &Configuration, kept: Option<Kept>) -> Result<(), Error> {
-    let Some(pending) = kept.and_then(|kept| kept.pending) else {
+    let Some(Kept { names, pending, .. }) = kept else {
+        return Ok(());
+    };
+    drop_beside(names);
+    let Some(pending) = pending else {
         return Ok(());
     };
     let workspace = configuration.source.workspace.as_path();
@@ -2699,9 +2714,17 @@ pub(crate) struct Unchanged {
 
 impl Unchanged {
     /// Each folder of the project the listing read or kept.
-    pub(crate) fn folders(&self) -> &ListedFolders {
-        self.listing.folders()
+    pub(crate) fn into_folders(self) -> ListedFolders {
+        let Self { listing, record } = self;
+        drop_beside(record);
+
+        listing.into_folders()
     }
+}
+
+/// Drops `held` on another thread, so a run that is about to end doesn't wait while what it read is freed piece by piece.
+fn drop_beside(held: impl Send + 'static) {
+    rayon::spawn(move || drop(held));
 }
 
 /// A record's marker and the files and inputs it holds.
@@ -2709,6 +2732,13 @@ type Marked = (i64, Held);
 
 /// The hash of a record's bytes and the files and inputs it holds.
 type Sealed = ([u8; 16], Held);
+
+/// Whether the time of `folder`, which a compile with the marker `marker` walked, is older than that, so the next walk
+/// keeps it while its status holds. A folder changed in the marker's tick may have changed again since without a change to
+/// its status, as git's racy-git check finds for a file, so the walk reads it again.
+fn is_settled(folder: &ListedFolder, marker: i64) -> bool {
+    folder.status().is_older_than(marker)
+}
 
 /// The files and inputs a record holds, which a run keeps in place of reading the record back.
 #[derive(Default)]
@@ -3048,10 +3078,11 @@ fn compiled_unless_overtaken(
     let autoloader = orchestrator.autoloader();
     let load = Phase::start("load");
     // The last compile's record, read once, and again under the write lock only when another run's compile changed it.
-    let mut file = RecordFile::read(record_path.clone());
     // The one walk of the project: the record's source files come from it, and the load reads the files it lists. It
     // keeps the entries the last compile's walk read of each folder whose status holds.
-    let mut listing = orchestrator.list_database(workspace, &file.listed_folders())?;
+    let (mut file, listing) =
+        RecordFile::read_beside(record_path.clone(), |folders| orchestrator.list_database(workspace, folders));
+    let mut listing = listing?;
     stamps.list(listing.folders());
     let mut sources = source_files(&root, &listing, autoloader.as_deref());
     // The run's one table of its outputs' verdicts, each taken the first time the run checks the output.
@@ -3098,12 +3129,15 @@ fn compiled_unless_overtaken(
             record.source_hash(&name, sources.get(&name)?)
         });
     }
-    let all_but_the_sources = last
-        .as_ref()
-        .is_some_and(|record| every_input_but_the_sources_is_current(record, configuration, &root, &verdicts, &stamps));
+    let (all_but_the_sources, the_sources) = last.as_ref().map_or((false, false), |record| {
+        rayon::join(
+            || every_input_but_the_sources_is_current(record, configuration, &root, &verdicts, &stamps),
+            || the_sources_are_current(record, &root, &sources, &verdicts, &stamps),
+        )
+    });
     if all_but_the_sources
+        && the_sources
         && let Some(record) = last.as_mut()
-        && the_sources_are_current(record, &root, &sources, &verdicts, &stamps)
         && let Some(database) = record.outcome.report_database(&root)?
     {
         if writing.is_some() {
@@ -3153,6 +3187,7 @@ fn compiled_unless_overtaken(
 
         let mut outcome = std::mem::take(&mut record.outcome);
         outcome.record = file.hash;
+        drop_beside(sources);
         let marker = record.marker;
         let names = Held { files: std::mem::take(&mut record.files), inputs: std::mem::take(&mut record.inputs) };
         let loaded = last.map_or(Loaded::Nothing, |record| Loaded::Unchanged(Box::new(Unchanged { listing, record })));
@@ -4401,7 +4436,9 @@ struct Record {
     /// Each file [`source_files`] found other than an output, by name.
     #[serde(deserialize_with = "sorted_map")]
     files: BTreeMap<String, (Found, [u8; 16])>,
-    /// Each folder the compile's walk read, with its status and entries, which the next compile's walk keeps.
+    /// Each folder the compile's walk read, with its status and entries, which the next compile's walk keeps. They are
+    /// stored apart, so that walk starts before the rest is decoded.
+    #[serde(skip)]
     folders: ListedFolders,
     /// Each other input, as [`recorded`] holds it.
     inputs: Vec<Stamp>,
@@ -4449,11 +4486,33 @@ impl Record {
         self
     }
 
-    /// The record `bytes` hold, or none when they hold no record the compile reads.
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        let (_, record) = bytes.strip_prefix(INPUTS_START)?.split_first_chunk::<8>()?;
+    /// The record with the folders it is stored apart from.
+    fn with_folders(mut self, folders: ListedFolders) -> Self {
+        self.folders = folders;
 
-        bincode::serde::decode_from_slice(record, bincode::config::standard()).ok().map(|(record, _)| record)
+        self
+    }
+
+    /// The record `bytes` hold, or none when they hold no record the compile reads.
+    #[cfg(test)]
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let (_, folders, rest) = Self::decode_folders(bytes)?;
+
+        Self::decode_rest(rest).map(|record| record.with_folders(folders))
+    }
+
+    /// The marker and the folders of the record `bytes` hold, and the bytes of the rest of it.
+    #[allow(clippy::little_endian_bytes)]
+    fn decode_folders(bytes: &[u8]) -> Option<(i64, ListedFolders, &[u8])> {
+        let (marker, record) = bytes.strip_prefix(INPUTS_START)?.split_first_chunk()?;
+        let (folders, read) = bincode::serde::decode_from_slice(record, bincode::config::standard()).ok()?;
+
+        Some((i64::from_le_bytes(*marker), folders, record.get(read..)?))
+    }
+
+    /// The record without its folders, from the bytes [`Self::decode_folders`] leaves.
+    fn decode_rest(rest: &[u8]) -> Option<Self> {
+        bincode::serde::decode_from_slice(rest, bincode::config::standard()).ok().map(|(record, _)| record)
     }
 
     /// The bytes [`Self::decode`] reads, whose marker [`stored_marker`] reads alone.
@@ -4461,9 +4520,9 @@ impl Record {
     fn encode(&self) -> Result<Vec<u8>, Error> {
         let mut bytes = INPUTS_START.to_vec();
         bytes.extend(self.marker.to_le_bytes());
-        let record = bincode::serde::encode_to_vec(self, bincode::config::standard())
-            .map_err(|error| OrchestratorError::General(format!("The compile's record does not encode: {error}.")))?;
-        bytes.extend(record);
+        let failed = |error| OrchestratorError::General(format!("The compile's record does not encode: {error}."));
+        bytes.extend(bincode::serde::encode_to_vec(&self.folders, bincode::config::standard()).map_err(failed)?);
+        bytes.extend(bincode::serde::encode_to_vec(self, bincode::config::standard()).map_err(failed)?);
 
         Ok(bytes)
     }
