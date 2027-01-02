@@ -3228,11 +3228,14 @@ impl BaseDocument {
         let size = layout.size;
         let scroll = self.client_scroll_offset(node);
 
+        // What a flex container shares out goes to the nearest unit.
+        let holder = node.layout_parent.get().and_then(|id| self.get_node(id)).and_then(Node::display_style);
+        let snapped = if holder.is_some_and(|display| display.inside() == style::values::specified::box_::DisplayInside::Flex) { snap_to_layout_unit } else { whole_layout_units };
         let rect = BoundingRect {
             x: snap_to_layout_unit(pos.x as f64 - scroll.x),
             y: snap_to_layout_unit(pos.y as f64 - scroll.y),
-            width: whole_layout_units(size.width as f64),
-            height: whole_layout_units(size.height as f64),
+            width: snapped(size.width as f64),
+            height: snapped(size.height as f64),
         };
         Some(self.transformed(node_id, rect))
     }

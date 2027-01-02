@@ -1,0 +1,8 @@
+<!doctype html><title>Images that name no picture, or one that is lost</title>
+<style>body{margin:0;width:200px;font:16px/20px "Liberation Sans"}.f{display:flex}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+const all=[];for(const t of ['<img>','<img src="">','<img src="/nothing.png">','<img alt="">','<img width=30>','<img class=x title=tip>','<img width=20 height=10>','<img width=20 height=10 src="/nothing.png">','<img width=20 height=10 src="/nothing.png" alt="">','<input type=image src="/nothing.png" alt="said">'])for(const s of ["","display:block","position:absolute","display:block;height:20px","display:block;width:50px","display:block;width:50%;height:30px"])for(const p of ["","f"]){if(p&&t.includes("width=20"))continue;const d=document.createElement("div");d.className=p;d.innerHTML=t;d.firstChild.style.cssText=s;document.body.append(d);all.push([t,s,p,d])}
+onload=()=>{for(const [t,s,p,d] of all){const r=d.firstChild.getBoundingClientRect();log(t,"{"+s+"}",p,r.width,r.height,d.offsetHeight,JSON.stringify(d.innerText))}}
+</script>
+

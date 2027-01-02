@@ -1,0 +1,105 @@
+x {width:20px;aspect-ratio:2}  20 20 20
+x {width:20px;aspect-ratio:2} g 20 20 20
+x {width:20px;aspect-ratio:20/10;overflow:hidden}  20 10 10
+x {width:20px;aspect-ratio:20/10;overflow:hidden} g 20 10 10
+x {width:20px;aspect-ratio:2;min-height:0}  20 10 10
+x {width:20px;aspect-ratio:2;min-height:0} g 20 10 10
+x {width:20px;aspect-ratio:2;padding:3px}  26 26 26
+x {width:20px;aspect-ratio:2;padding:3px} g 26 26 26
+x {aspect-ratio:8}  200 25 25
+x {width:50%;aspect-ratio:16/9}  100 56.25 56
+x {width:50%;aspect-ratio:16/9} g 48.5 27.28125 27
+x {width:20px;aspect-ratio:auto 2;max-height:15px}  20 15 15
+x {width:20px;aspect-ratio:auto 2;max-height:15px} g 20 15 15
+x {display:inline-block;width:20px;aspect-ratio:2}  20 20 20
+x {display:inline-block;width:20px;aspect-ratio:2} g 20 20 20
+x {float:left;width:20px;aspect-ratio:2}  20 20 0
+x {float:left;width:20px;aspect-ratio:2} g 20 20 20
+x {position:absolute;width:20px;aspect-ratio:2}  20 20 0
+x {position:absolute;width:20px;aspect-ratio:2} g 20 20 0
+x {width:20px;aspect-ratio:2;box-sizing:border-box;border:2px solid}  20 24 24
+x {width:20px;aspect-ratio:2;box-sizing:border-box;border:2px solid} g 20 24 24
+x {width:20px;aspect-ratio:2;display:flex}  20 10 10
+x {width:20px;aspect-ratio:2;display:flex} g 20 10 10
+x {width:20px;aspect-ratio:2;display:grid}  20 20 20
+x {width:20px;aspect-ratio:2;display:grid} g 20 20 20
+x {width:20px;aspect-ratio:2;display:inline-flex}  20 10 20
+x {width:20px;aspect-ratio:2;display:inline-flex} g 20 10 10
+x {width:20px;aspect-ratio:2;display:flow-root}  20 20 20
+x {width:20px;aspect-ratio:2;display:flow-root} g 20 20 20
+x y z words {width:20px;aspect-ratio:2}  20 80 80
+x y z words {width:20px;aspect-ratio:2} g 20 80 80
+x y z words {width:20px;aspect-ratio:20/10;overflow:hidden}  20 10 10
+x y z words {width:20px;aspect-ratio:20/10;overflow:hidden} g 20 10 10
+x y z words {width:20px;aspect-ratio:2;min-height:0}  20 10 10
+x y z words {width:20px;aspect-ratio:2;min-height:0} g 20 10 10
+x y z words {width:20px;aspect-ratio:2;padding:3px}  26 86 86
+x y z words {width:20px;aspect-ratio:2;padding:3px} g 26 86 86
+x y z words {aspect-ratio:8}  200 25 25
+x y z words {width:50%;aspect-ratio:16/9}  100 56.25 56
+x y z words {width:50%;aspect-ratio:16/9} g 48.5 40 40
+x y z words {width:20px;aspect-ratio:auto 2;max-height:15px}  20 15 15
+x y z words {width:20px;aspect-ratio:auto 2;max-height:15px} g 20 15 15
+x y z words {display:inline-block;width:20px;aspect-ratio:2}  20 80 80
+x y z words {display:inline-block;width:20px;aspect-ratio:2} g 20 80 80
+x y z words {float:left;width:20px;aspect-ratio:2}  20 80 0
+x y z words {float:left;width:20px;aspect-ratio:2} g 20 80 80
+x y z words {position:absolute;width:20px;aspect-ratio:2}  20 80 0
+x y z words {position:absolute;width:20px;aspect-ratio:2} g 20 80 0
+x y z words {width:20px;aspect-ratio:2;box-sizing:border-box;border:2px solid}  20 84 84
+x y z words {width:20px;aspect-ratio:2;box-sizing:border-box;border:2px solid} g 20 84 84
+x y z words {width:20px;aspect-ratio:2;display:flex}  20 10 10
+x y z words {width:20px;aspect-ratio:2;display:flex} g 20 10 10
+x y z words {width:20px;aspect-ratio:2;display:grid}  20 40 40
+x y z words {width:20px;aspect-ratio:2;display:grid} g 20 40 40
+x y z words {width:20px;aspect-ratio:2;display:inline-flex}  20 10 20
+x y z words {width:20px;aspect-ratio:2;display:inline-flex} g 20 10 10
+x y z words {width:20px;aspect-ratio:2;display:flow-root}  20 80 80
+x y z words {width:20px;aspect-ratio:2;display:flow-root} g 20 80 80
+ {width:20px;aspect-ratio:2}  20 10 10
+ {width:20px;aspect-ratio:2} g 20 10 10
+ {width:20px;aspect-ratio:20/10;overflow:hidden}  20 10 10
+ {width:20px;aspect-ratio:20/10;overflow:hidden} g 20 10 10
+ {width:20px;aspect-ratio:2;min-height:0}  20 10 10
+ {width:20px;aspect-ratio:2;min-height:0} g 20 10 10
+ {width:20px;aspect-ratio:2;padding:3px}  26 16 16
+ {width:20px;aspect-ratio:2;padding:3px} g 26 16 16
+ {aspect-ratio:8}  200 25 25
+ {width:50%;aspect-ratio:16/9}  100 56.25 56
+ {width:50%;aspect-ratio:16/9} g 48.5 27.28125 27
+ {width:20px;aspect-ratio:auto 2;max-height:15px}  20 10 10
+ {width:20px;aspect-ratio:auto 2;max-height:15px} g 20 10 10
+ {display:inline-block;width:20px;aspect-ratio:2}  20 10 20
+ {display:inline-block;width:20px;aspect-ratio:2} g 20 10 10
+ {float:left;width:20px;aspect-ratio:2}  20 10 0
+ {float:left;width:20px;aspect-ratio:2} g 20 10 10
+ {position:absolute;width:20px;aspect-ratio:2}  20 10 0
+ {position:absolute;width:20px;aspect-ratio:2} g 20 10 0
+ {width:20px;aspect-ratio:2;box-sizing:border-box;border:2px solid}  20 10 10
+ {width:20px;aspect-ratio:2;box-sizing:border-box;border:2px solid} g 20 10 10
+ {width:20px;aspect-ratio:2;display:flex}  20 10 10
+ {width:20px;aspect-ratio:2;display:flex} g 20 10 10
+ {width:20px;aspect-ratio:2;display:grid}  20 10 10
+ {width:20px;aspect-ratio:2;display:grid} g 20 10 10
+ {width:20px;aspect-ratio:2;display:inline-flex}  20 10 20
+ {width:20px;aspect-ratio:2;display:inline-flex} g 20 10 10
+ {width:20px;aspect-ratio:2;display:flow-root}  20 10 10
+ {width:20px;aspect-ratio:2;display:flow-root} g 20 10 10
+<div style='height:100%'>a b c {width:40px;aspect-ratio:2} 40 20 20 40 20 0
+<div style='height:100%'>a b c {aspect-ratio:16/9} 200 112.5 113 200 112.5 0
+<div style='height:100%'>a b c {aspect-ratio:1;position:relative;width:30px} 30 30 30 30 30 0
+<div style='height:50%'>x</div {width:40px;aspect-ratio:2} 40 20 20 40 10 0
+<div style='height:50%'>x</div {aspect-ratio:16/9} 200 112.5 113 200 56.25 0
+<div style='height:50%'>x</div {aspect-ratio:1;position:relative;width:30px} 30 30 30 30 15 0
+<img style='width:100%;height: {width:40px;aspect-ratio:2} 40 25 25 40 20 0
+<img style='width:100%;height: {aspect-ratio:16/9} 200 117.5 118 200 112.5 0
+<img style='width:100%;height: {aspect-ratio:1;position:relative;width:30px} 30 35 35 30 30 0
+<div style='position:absolute; {width:40px;aspect-ratio:2} 40 20 20 1280 720 -2602.8125
+<div style='position:absolute; {aspect-ratio:16/9} 200 112.5 113 1280 720 -2622.8125
+<div style='position:absolute; {aspect-ratio:1;position:relative;width:30px} 30 30 30 30 30 0
+<div style='height:90px'></div {width:40px;aspect-ratio:2} 40 90 90 40 90 0
+<div style='height:90px'></div {aspect-ratio:16/9} 200 112.5 113 200 90 0
+<div style='height:90px'></div {aspect-ratio:1;position:relative;width:30px} 30 90 90 30 90 0
+<p style='margin:9px 0'>x</p> {width:40px;aspect-ratio:2} 40 20 20 40 20 0
+<p style='margin:9px 0'>x</p> {aspect-ratio:16/9} 200 112.5 113 200 20 0
+<p style='margin:9px 0'>x</p> {aspect-ratio:1;position:relative;width:30px} 30 30 30 30 20 0

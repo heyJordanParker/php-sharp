@@ -40,6 +40,7 @@ pub(crate) mod list;
 pub(crate) mod multicol;
 pub(crate) mod paint_tree;
 mod limits;
+mod shape;
 mod last_line;
 mod reach;
 pub(crate) mod replaced;
@@ -284,6 +285,20 @@ impl LayoutPassState<'_> {
     }
 
     fn dispatch_child_layout(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::tree::LayoutInput,
+        block_ctx: Option<&mut BlockContext<'_>>,
+    ) -> taffy::tree::LayoutOutput {
+        let asks_height = inputs.run_mode == RunMode::PerformLayout || inputs.axis != taffy::RequestedAxis::Horizontal;
+        if asks_height && inputs.known_dimensions.height.is_none() && self.node_from_id(node_id).shapes_itself() {
+            return self.shaped_layout(node_id, inputs, block_ctx);
+        }
+        self.layout_by_content(node_id, inputs, block_ctx)
+    }
+
+    /// Lays out a box, as high as its content when nothing else is known of it.
+    fn layout_by_content(
         &mut self,
         node_id: NodeId,
         inputs: taffy::tree::LayoutInput,

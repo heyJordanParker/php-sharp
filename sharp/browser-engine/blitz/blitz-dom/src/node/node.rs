@@ -321,7 +321,12 @@ impl Node {
             element.shows_picture()
                 && match &element.special_data {
                     SpecialElementData::Image(data) => matches!(**data, crate::node::ImageData::None),
-                    _ => element.attr(local_name!("src")).is_none_or(str::is_empty) && element.attr(local_name!("srcset")).is_none(),
+                    _ if element.attr(local_name!("srcset")).is_some() => false,
+                    _ => match element.attr(local_name!("src")) {
+                        Some(src) => src.is_empty(),
+                        // An image that names no picture is an empty one, unless it says something.
+                        None => element.attr(local_name!("alt")).is_some() || element.attr(local_name!("title")).is_some_and(|text| !text.is_empty()),
+                    },
                 }
         })
     }
@@ -332,14 +337,27 @@ impl Node {
             return None;
         }
         let said = self.attr(local_name!("alt"));
-        if said.is_none() && self.primary_styles().is_some_and(|styles| has_size(&styles)) {
+        if said.is_none() && !self.is_lost_with_shape() && self.primary_styles().is_some_and(|styles| has_size(&styles)) {
             return None;
         }
         let said = said.or_else(|| self.attr(local_name!("title")).filter(|text| !text.is_empty()));
         if said.is_none() && self.element_data().is_some_and(ElementData::is_picture_button) {
             return Some(self.attr(local_name!("value")).unwrap_or("Submit"));
         }
-        said
+        said.or_else(|| self.is_lost_with_shape().then_some(""))
+    }
+
+    /// Whether this is a lost image that has a shape by its attributes, and the page's styles leave one of its two sides open.
+    /// A line stands in it then, which it is at least as high as.
+    pub(crate) fn is_lost_with_shape(&self) -> bool {
+        use style::values::generics::position::PreferredRatio;
+        self.is_lost_image()
+            && self.attr(local_name!("src")).is_some()
+            && self.primary_styles().is_some_and(|styles| {
+                let position = styles.get_position();
+                let is_text = styles.clone_display().is_inline_flow() && self.attr(local_name!("alt")).is_some_and(|text| !text.is_empty());
+                !is_text && position.width.is_auto() != position.height.is_auto() && !matches!(position.aspect_ratio.ratio, PreferredRatio::None)
+            })
     }
 
     /// Clear this node's taffy layout cache without allocating `LayoutData`
@@ -1344,11 +1362,14 @@ impl Node {
             .expect("layout_style() called on a node without computed styles");
 
         let mut flags = stylo_taffy::StyleFlags::empty();
+        flags.set(stylo_taffy::StyleFlags::SHAPES_ITSELF, self.shapes_itself());
         if let Some(el) = self.data.downcast_element() {
             if el.is_replaced() {
                 let text = self.lost_image_text();
                 // A block is as wide as its room also when nothing but the sign of a lost picture stands in it.
-                if text.is_none() && !(styles.clone_display() == StyloDisplay::Block && self.is_lost_image()) {
+                let is_block = styles.clone_display() == StyloDisplay::Block;
+                let names_none = is_block && text == Some("") && self.attr(local_name!("src")).is_none() && !self.layout_parent.get().and_then(|id| self.with(id).display_style()).is_some_and(|display| display.inside() == DisplayInside::Flex);
+                if text.is_none() && !(is_block && self.is_lost_image()) || names_none {
                     flags |= stylo_taffy::StyleFlags::IS_REPLACED;
                 }
                 if styles.clone_display().is_inline_flow() && self.is_lost_image() {

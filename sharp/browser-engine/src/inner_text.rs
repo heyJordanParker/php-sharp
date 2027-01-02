@@ -171,7 +171,7 @@ impl InnerTextCollector {
             return;
         }
         let element_data = node.element_data();
-        if node.data.is_element_with_tag_name(&local_name!("img")) {
+        if node.element_data().is_some_and(|element| element.shows_picture()) {
             // The text in the place of a picture is none of the page's.
         } else if let Some(layout) = element_data.and_then(|el| el.inline_layout_data.as_deref()) {
             self.visit_inline_layout(node, layout, filter);

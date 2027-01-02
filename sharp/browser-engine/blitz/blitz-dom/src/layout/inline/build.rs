@@ -160,7 +160,7 @@ pub(crate) fn build_inline_layout_into(
     boxes.clear();
 
     build_inline_children(&mut builder, boxes, nodes, root_node, scale);
-    if let Some(text) = root_node.lost_image_text() {
+    if let Some(text) = root_node.lost_image_text().filter(|text| !text.is_empty()) {
         builder.push_generated_text(inline_context_root_node_id.as_u64(), text);
     } else if builder.text().is_empty() && root_node.places.is_empty() && crate::held::has_own_line(root_node) {
         builder.push_line_break(inline_context_root_node_id.as_u64());

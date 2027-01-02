@@ -44,6 +44,8 @@ bitflags! {
         const FITS_CONTENT = 1 << 8;
         /// Whether the node is a box of no element among blocks, which its parent does not align
         const IS_ANONYMOUS = 1 << 9;
+        /// Whether the node finds its height by its shape itself
+        const SHAPES_ITSELF = 1 << 10;
     }
 }
 
@@ -311,7 +313,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn aspect_ratio(&self) -> Option<f32> {
-        if self.flags.contains(StyleFlags::HAS_NO_SIZE) {
+        if self.flags.intersects(StyleFlags::HAS_NO_SIZE | StyleFlags::SHAPES_ITSELF) {
             return None;
         }
         let ratio = convert::aspect_ratio(self.style.get_position().aspect_ratio);
