@@ -415,8 +415,6 @@ pub struct Page {
     /// Whether something came that the page doesn't show yet.
     pub loads: bool,
     pub scrolled: Vec<NodeId>,
-    /// What lies over the page: open modal dialogs and popovers.
-    pub tops: Vec<NodeId>,
     pub values: HashMap<NodeId, String>,
     /// What is worth saying when the next call fails.
     pub notes: Vec<String>,
@@ -476,7 +474,6 @@ impl Page {
             leave: None,
             loads: false,
             scrolled: Vec::new(),
-            tops: Vec::new(),
             values: HashMap::new(),
             notes: Vec::new(),
             errors: Vec::new(),

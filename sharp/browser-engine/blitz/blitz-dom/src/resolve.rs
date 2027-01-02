@@ -105,6 +105,7 @@ impl BaseDocument {
         // we need to resolve stylist first since it will need to drive our layout bits
         self.flush_shadow_styles();
         self.resolve_stylist(current_time_for_animations);
+        self.resolve_top_layer();
         timer.record_time("style");
 
         // Non-incremental mode is "every node is damaged every frame": mark the
@@ -310,7 +311,10 @@ impl BaseDocument {
 
                 let mut collected = LayoutChildren::default();
                 collect_layout_children(doc, node_id, &mut collected);
-                let layout_children = collected.children;
+                let mut layout_children = collected.children;
+                if doc.try_root_element().is_some_and(|root| root.id == node_id) {
+                    layout_children.extend(doc.top_layer_boxes());
+                }
                 doc.nodes[node_id].anonymous_blocks = collected.anonymous_blocks;
 
                 // Recurse into newly collected layout children

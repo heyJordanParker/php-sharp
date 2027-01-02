@@ -28,7 +28,9 @@ pub enum Step {
 }
 
 fn attribute<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
-    node.element_data()?.attrs().iter().find(|one| &*one.name.local == name).map(|one| &*one.value)
+    let element = node.element_data()?;
+    let given = element.attrs().iter().find(|one| &*one.name.local == name).map(|one| &*one.value);
+    given.or_else(|| element.told.iter().find(|(told, _)| told == name).map(|(_, value)| &**value))
 }
 
 fn name_of(node: &Node) -> &str {
@@ -232,7 +234,7 @@ impl<'doc> Finder<'doc> {
         while let Some(holder) = up {
             let holder_node = self.node(holder);
             if name_of(holder_node) == "label" && attribute(holder_node, "for").is_none_or(|of| Some(of) == own) {
-                let first = self.elements(holder).into_iter().find(|one| is_labelable(name_of(self.node(*one))));
+                let first = self.elements(holder).into_iter().find(|one| is_labelable(name_of(self.node(*one))) || self.node(*one).element_data().is_some_and(|element| element.is_formed));
                 if first == Some(id) || attribute(holder_node, "for").is_some() {
                     labels.push(holder);
                 }

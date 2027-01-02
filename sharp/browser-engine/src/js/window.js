@@ -376,7 +376,8 @@ const customElements = {
   define(name, type, options) {
     if (registry.has(name)) throw new DOMException(`the name "${name}" has already been used with this registry`, "NotSupportedError");
     if (!/^[a-z][^A-Z\s]*-[^A-Z\s]*$/.test(name)) throw new DOMException(`"${name}" is not a valid custom element name`, "SyntaxError");
-    registry.set(name, { type, extends: options?.extends, watched: [...type.observedAttributes ?? []] });
+    registry.set(name, { type, extends: options?.extends, watched: [...type.observedAttributes ?? []], isFormed: !options?.extends && !!type.formAssociated });
+    if (registry.get(name).isFormed) { controlNames += `,${name}`; hasFormed = true; }
     const made = options?.extends ? `${options.extends}[is="${name}"]` : name;
     for (const element of shadowed ? customs(document).filter((one) => one.matches(made)) : document.querySelectorAll(made)) { if (options?.extends) element._is = name; upgrade(element); connected(element); }
     waiting.get(name)?.resolve(type);
@@ -498,6 +499,7 @@ late(["WebSocket"], socketing);
 late(["TreeWalker", "NodeIterator"], walking);
 late(["Animation", "AnimationEffect", "KeyframeEffect", "AnimationTimeline", "DocumentTimeline", "CSSAnimation", "CSSTransition"], animating);
 late(["Audio"], sounding);
+late(["ElementInternals", "CustomStateSet"], inside);
 late(["XPathEvaluator", "XPathExpression", "XPathResult"], pathing);
 late(Object.keys(standards().reflect).filter((name) => !interfaces[name]), (name) => ({ [name]: interfaceOf(name) }));
 late(Object.keys(eventKinds).filter((name) => !events[name]), (name) => { const made = { [name]: eventNamed(name) }; tagged(made); return made; });
@@ -594,7 +596,7 @@ const page = {
   // The page stays after all: what it asked for was a file, or nothing.
   stay() { world.leaving = false; },
   reject(promise, reason) { task(() => { const event = trusted("PromiseRejectionEvent", "unhandledrejection", { promise, reason, cancelable: true }); if (dispatch(window, event)) native.report(reason instanceof Error ? `Uncaught (in promise) ${reason.stack ?? reason}` : `Uncaught (in promise) ${describe(reason)}`); }); },
-  validity: showValidity,
+  validity() { showValidity(); showRanges(); },
   // A picture shows what scripts keep to themselves.
   shown() { showChosen(); showCanvases(); },
   evaluate(code) { return calling(() => { const value = (0, eval)(code); return typeof value === "function" ? value() : value; }); },

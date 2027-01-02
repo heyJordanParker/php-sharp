@@ -1,0 +1,64 @@
+a connected
+a form f
+b connected
+b form f
+c connected
+c form f
+d connected
+d form f
+defined
+["a","set","b","i","c","d","go","Other"] 8 true true true ["l"] 1 true
+i=1
+a=one&b=two&i=1&x=1&y=2
+a=one&b=two&i=1&d=file z.txt
+a=one&b=two&i=1
+b disabled true
+a=one&i=1 rgb(128, 128, 128) true false true false true
+b disabled false
+a disabled true
+b=two&i=1 rgb(128, 128, 128)
+a disabled false
+true true  true
+! TypeError
+false false true true false Say it true true solid
+invalid true false
+invalid true false
+false false
+true true false
+a reset
+b reset
+c reset
+d reset
+d gone
+d form null
+d connected
+d form g
+7 1
+d form f
+true 0
+d gone
+d form null
+null true
+made connected
+made form f
+made gone
+made form null
+! NotSupportedError
+! NotSupportedError
+! NotSupportedError
+! NotSupportedError
+! NotSupportedError
+ElementInternals null 0 [object ValidityState] null
+rgb(0, 0, 0) CustomStateSet
+rgb(0, 0, 255) true 1 ["busy"] true false 1
+rgb(0, 0, 0) false
+rgb(255, 0, 0) false true true 1
+rgb(0, 255, 0) true 0 false
+true false false true rgb(0, 128, 0) rgb(128, 0, 0) false
+rgb(128, 0, 0)
+rgb(0, 128, 0)
+[true,false,true,false,false,true]
+true false 900
+true true false true false false "a" "b" rgb(0, 0, 128)
+body
+a

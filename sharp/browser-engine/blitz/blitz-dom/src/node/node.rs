@@ -62,6 +62,8 @@ bitflags! {
         const IS_IN_DOCUMENT = 0b00000100;
         /// Whether the node is an inline box whose in-flow content is block-level only
         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
+        /// Whether the node stands in the top layer, as an open modal dialog or popover does
+        const IS_ON_TOP = 0b00010000;
     }
 }
 
@@ -79,6 +81,11 @@ impl NodeFlags {
     #[inline(always)]
     pub fn is_in_document(&self) -> bool {
         self.contains(Self::IS_IN_DOCUMENT)
+    }
+
+    #[inline(always)]
+    pub fn is_on_top(&self) -> bool {
+        self.contains(Self::IS_ON_TOP)
     }
 
     #[inline(always)]
@@ -545,8 +552,18 @@ impl Node {
         )
     }
 
+    /// How this node is shown at its own place in the tree, where nothing of it stands while it is in the top layer.
+    pub(crate) fn display_in_place(&self) -> Option<StyloDisplay> {
+        if self.flags.is_on_top() { Some(StyloDisplay::None) } else { self.display_style() }
+    }
+
+    /// The node whose scrolling and transform move this one. Nothing but the page holds what is in the top layer.
+    pub fn holder(&self) -> Option<NodeId> {
+        self.parent.filter(|_| !self.flags.is_on_top())
+    }
+
     pub fn is_or_contains_block(&self) -> bool {
-        let display = self.display_style().unwrap_or(StyloDisplay::inline());
+        let display = self.display_in_place().unwrap_or(StyloDisplay::inline());
 
         // display: contents generates no box (so its own position and float don't apply):
         // its children participate in the parent's formatting context in its place
@@ -1431,7 +1448,7 @@ impl Node {
         let position = style.clone_position();
         let has_z_index = !style.clone_z_index().is_auto();
 
-        if style.clone_opacity() != 1.0 {
+        if self.flags.is_on_top() || style.clone_opacity() != 1.0 {
             return true;
         }
 
@@ -1884,6 +1901,9 @@ impl Node {
     /// The nearest layout ancestor that is an offset parent, as in CSSOM View's
     /// `offsetParent`.
     pub fn offset_parent(&self) -> Option<&Node> {
+        if self.flags.is_on_top() {
+            return None;
+        }
         let mut node = self;
         loop {
             node = self.with(node.containing_block()?);

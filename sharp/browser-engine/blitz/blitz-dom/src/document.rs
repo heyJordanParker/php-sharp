@@ -2164,6 +2164,11 @@ impl BaseDocument {
         let mut current = self.element_from_point(x, y);
         while let Some(node_id) = current {
             element_ids.push(node_id);
+            // Under what is in the top layer lies the page, whatever holds it in the tree.
+            if self.nodes[node_id].flags.is_on_top() {
+                element_ids.extend(self.try_root_element().map(|root| root.id));
+                break;
+            }
             current = self
                 .get_node(node_id)
                 .and_then(|node| node.parent)
@@ -3252,7 +3257,7 @@ impl BaseDocument {
                     * kurbo::Affine::translate((-x, -y));
                 all = Some(around * all.unwrap_or(kurbo::Affine::IDENTITY));
             }
-            up = node.parent;
+            up = node.holder();
         }
         all
     }

@@ -340,7 +340,9 @@ impl BaseDocument {
                     let child = &self.nodes[child_id];
                     let z_index = child.z_index();
                     let paint_order = node_to_paint_order(child, is_flex_or_grid);
-                    if is_sc_root && z_index != 0 {
+                    if child.flags.is_on_top() {
+                        entries.push(HoistedPaintChild::new(child_id, i32::MAX))
+                    } else if is_sc_root && z_index != 0 {
                         entries.push(HoistedPaintChild::new(child_id, z_index))
                     } else if !is_layer_root && child.is_in_flow_positioned() {
                         // Positioned boxes paint above all in-flow content of

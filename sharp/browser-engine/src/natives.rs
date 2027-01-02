@@ -55,7 +55,7 @@ natives! {
     "historyLength" => history_length, "travel" => travel, "leave" => leave, "popup" => popup, "download" => download,
     "referrer" => referrer, "clipboard" => clipboard, "dialog" => dialog, "view" => view, "quirks" => quirky, "line" => line,
     "write" => write, "run" => run, "module" => module, "importMap" => import_map, "log" => log, "report" => report,
-    "note" => note, "lack" => lack, "gap" => gap, "microtasks" => microtasks, "version" => version, "draw" => draw, "moving" => moving, "effect" => effect, "ease" => ease, "animations" => animations, "endAnimation" => end_animation,
+    "note" => note, "lack" => lack, "gap" => gap, "microtasks" => microtasks, "version" => version, "draw" => draw, "moving" => moving, "effect" => effect, "asksStates" => asks_states, "formed" => formed, "customStates" => custom_states, "tell" => tell, "ease" => ease, "animations" => animations, "endAnimation" => end_animation,
     "now" => now, "touch" => touch, "nextScript" => next_script, "frame" => frame, "closeFrame" => close_frame,
     "frameBox" => frame_box, "worker" => worker, "adopt" => adopt, "attachShadow" => attach_shadow, "shadowed" => shadowed, "shadowRoot" => shadow_root, "host" => host,
     "isClosed" => is_closed, "slotOf" => slot_of, "assigned" => assigned, "changedSlots" => changed_slots,
@@ -976,10 +976,10 @@ fn aligned(how: &str, from: f64, size: f64, room: f64) -> f64 {
 /// Brings an element into view, in each element that scrolls and then in the window.
 pub fn bring_into_view(id: NodeId, block: &str, inline: &str) {
     page().fresh();
-    let mut at = document().get_node(id).and_then(|node| node.parent);
+    let mut at = document().get_node(id).and_then(Node::holder);
     while let Some(one) = at.and_then(|up| document().get_node(up)) {
         let up = one.id;
-        at = one.parent;
+        at = one.holder();
         if !one.is_element() || one.is_root_element() || !one.is_scroll_container() || room(one) == (0.0, 0.0) {
             continue;
         }
@@ -1019,16 +1019,15 @@ fn scrolled(scope: Scope, _: Args, mut give: Give) {
     give_nodes(scope, &mut give, all);
 }
 
-/// The elements at a point of the window, the one on top first. An open modal dialog takes everything beside it.
+/// The elements at a point of the window, the one on top first. An open modal dialog lets nobody reach what lies under it.
 pub fn at_point(x: f64, y: f64) -> Vec<NodeId> {
     let page = page();
     page.fresh();
     let found = page.document.elements_from_point(x as f32, y as f32);
-    let modal = page.tops.iter().rev().copied().find(|id| {
-        page.document.get_node(*id).is_some_and(|node| node.element_state().contains(ElementState::MODAL))
-    });
-    match modal {
-        Some(modal) if !found.contains(&modal) => vec![modal],
+    let tops = page.document.top_layer();
+    let is_modal = |id: &NodeId| page.document.get_node(*id).is_some_and(|node| node.element_state().contains(ElementState::MODAL));
+    match tops.iter().rposition(is_modal) {
+        Some(at) if !tops[at..].iter().any(|one| found.contains(one)) => page.document.try_root_element().map(|root| root.id).into_iter().collect(),
         _ => found,
     }
 }
@@ -1121,12 +1120,8 @@ fn target(scope: Scope, args: Args, _: Give) {
 }
 
 fn top(scope: Scope, args: Args, _: Give) {
-    let id = node(scope, &args, 0);
-    let page = page();
-    page.tops.retain(|one| *one != id);
-    if flag(scope, &args, 1) {
-        page.tops.push(id);
-    }
+    document().set_on_top(node(scope, &args, 0), flag(scope, &args, 1));
+    styled(true);
 }
 
 fn state(scope: Scope, args: Args, _: Give) {
@@ -1138,10 +1133,49 @@ fn state(scope: Scope, args: Args, _: Give) {
         "user-valid" => ElementState::USER_VALID,
         "user-invalid" => ElementState::USER_INVALID,
         "modal" => ElementState::MODAL,
+        "defined" => ElementState::DEFINED,
+        "disabled" => ElementState::DISABLED,
+        "enabled" => ElementState::ENABLED,
+        "in-range" => ElementState::INRANGE,
+        "out-of-range" => ElementState::OUTOFRANGE,
+        "default" => ElementState::DEFAULT,
         "popover-open" => ElementState::POPOVER_OPEN,
         _ => return,
     };
     styled(document().hold_state(node(scope, &args, 0), state, flag(scope, &args, 2)));
+}
+
+/// Whether a style asks what only the page's side knows of a field.
+fn asks_states(_: Scope, _: Args, mut give: Give) {
+    page().fresh();
+    give.set_bool(document().asks_for_validity());
+}
+
+/// A custom element that is a control of its form.
+fn formed(scope: Scope, args: Args, _: Give) {
+    if let Some(element) = document().get_node_mut(node(scope, &args, 0)).and_then(Node::element_data_mut) {
+        element.is_formed = true;
+    }
+}
+
+/// The states a custom element says it is in, which `:state()` asks for.
+fn custom_states(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    let states = string(scope, &args, 1).split_whitespace().map(ToOwned::to_owned).collect();
+    if let Some(element) = document().get_node_mut(id).and_then(Node::element_data_mut) {
+        element.custom_states = states;
+    }
+    document().hold_restyle(id);
+    changed(id);
+}
+
+/// What an element says it is when no attribute does.
+fn tell(scope: Scope, args: Args, _: Give) {
+    let (name, value) = (string(scope, &args, 1), maybe(scope, &args, 2));
+    if let Some(element) = document().get_node_mut(node(scope, &args, 0)).and_then(Node::element_data_mut) {
+        element.told.retain(|(known, _)| *known != name);
+        element.told.extend(value.map(|value| (name, value)));
+    }
 }
 
 /// Shows the value a field holds.
@@ -1360,6 +1394,7 @@ fn computed(scope: Scope, args: Args, mut give: Give) {
     let of = match maybe(scope, &args, 2).as_deref().map(|pseudo| pseudo.trim_start_matches(':')) {
         Some("before") => document().get_node(id).and_then(Node::before),
         Some("after") => document().get_node(id).and_then(Node::after),
+        Some("backdrop") => document().backdrop(id),
         _ => Some(id),
     };
     let value = of.map(|of| document().resolved_style_value(of, &name)).unwrap_or_default();

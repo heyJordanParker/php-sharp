@@ -6,8 +6,10 @@ use stylo_taffy::CopyStyleGetters;
 use markup5ever::{QualName, local_name, ns};
 use parley::StyleProperty;
 use style::{
+    servo_arc::Arc as StyleArc,
     computed_values::position::T as PositionProperty,
     data::ElementData as StyloElementData,
+    properties::ComputedValues,
     shared_lock::StylesheetGuards,
     values::{
         computed::{Content, ContentItem, Display, Float},
@@ -180,7 +182,7 @@ fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node)
     }
     layout_children.extend(node.children.iter().copied().filter(|child_id| {
         let child_node = node.with(*child_id);
-        child_node.data.kind() != NodeKind::Comment
+        child_node.data.kind() != NodeKind::Comment && !child_node.flags.is_on_top()
     }));
     if let Some(after) = node.after() {
         layout_children.push(after);
@@ -227,7 +229,7 @@ fn push_hoisted_child(
     wrap: Option<WrapContext>,
 ) {
     let child = &doc.nodes[child_id];
-    let child_display = child.display_style().unwrap_or(Display::inline());
+    let child_display = child.display_in_place().unwrap_or(Display::inline());
     if matches!(child_display.inside(), DisplayInside::Contents) {
         collect_layout_children_with_wrap(doc, child_id, out, wrap);
         return;
@@ -262,7 +264,7 @@ fn push_hoisted_children_and_pseudos(
     let children = std::mem::take(&mut doc.nodes[container_node_id].children);
     for child_id in children.iter().copied() {
         let child = &doc.nodes[child_id];
-        if child.data.kind() == NodeKind::Comment || child.is_collapsible_whitespace_node() {
+        if child.data.kind() == NodeKind::Comment || child.is_collapsible_whitespace_node() || child.flags.is_on_top() {
             continue;
         }
         push_hoisted_child(doc, child_id, out, wrap);
@@ -279,7 +281,7 @@ fn push_non_whitespace_children_and_pseudos(layout_children: &mut ThinVec<NodeId
     }
     layout_children.extend(node.children.iter().copied().filter(|child_id| {
         let child_node = node.with(*child_id);
-        !child_node.is_whitespace_node() && child_node.data.kind() != NodeKind::Comment
+        !child_node.is_whitespace_node() && child_node.data.kind() != NodeKind::Comment && !child_node.flags.is_on_top()
     }));
     if let Some(after) = node.after() {
         layout_children.push(after);
@@ -343,7 +345,7 @@ fn classify_flow_children(
         // Unwraps on Text and SVG nodes
         let style = child.primary_styles();
         let style = style.as_ref();
-        let display = child.display_style().unwrap_or(Display::inline());
+        let display = child.display_in_place().unwrap_or(Display::inline());
         if matches!(display.inside(), DisplayInside::Contents) {
             // Transparent for box generation: the contents node casts
             // no vote itself — its children decide.
@@ -703,6 +705,38 @@ fn pe_content_text(style: &style::properties::ComputedValues) -> Option<String> 
     }
 }
 
+/// Makes the box of a pseudo-element of a node, with the text that its style gives it.
+pub(crate) fn create_pseudo_box(doc: &mut BaseDocument, node_id: NodeId, pe_style: &StyleArc<ComputedValues>) -> NodeId {
+    let new_node_id = doc.create_node(NodeData::AnonymousBlock(Box::new(
+        ElementData::new(DUMMY_NAME, Vec::new()),
+    )));
+    doc.nodes[new_node_id].parent = Some(node_id);
+    doc.nodes[new_node_id].layout_parent.set(Some(node_id));
+    if doc.nodes[node_id].flags.contains(NodeFlags::IS_IN_DOCUMENT) {
+        doc.nodes[new_node_id]
+            .flags
+            .insert(NodeFlags::IS_IN_DOCUMENT);
+    }
+
+    if let Some(text) = pe_content_text(pe_style) {
+        let text_node_id = doc.create_text_node(&text);
+        doc.nodes[text_node_id].parent = Some(new_node_id);
+        doc.nodes[new_node_id].children.push(text_node_id);
+    }
+
+    doc.nodes[new_node_id].record_out_of_flow(pe_style);
+    let mut element_data = StyloElementData::default();
+    element_data.styles.primary = Some(pe_style.clone());
+    element_data.set_restyled();
+    element_data.damage = ALL_DAMAGE;
+    *doc.nodes[new_node_id]
+        .stylo_element_data_mut()
+        .ensure_init_mut() = element_data;
+
+    doc.pending_style_image_nodes.push(new_node_id);
+    new_node_id
+}
+
 fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
     let (before_style, after_style, before_node_id, after_node_id) = {
         let node = &doc.nodes[node_id];
@@ -738,37 +772,10 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
 
         // Create pseudo element if it should exist but doesn't
         if let (None, Some(pe_style)) = (pe_node_id, &pe_style) {
-            let new_node_id = doc.create_node(NodeData::AnonymousBlock(Box::new(
-                ElementData::new(DUMMY_NAME, Vec::new()),
-            )));
-            doc.nodes[new_node_id].parent = Some(node_id);
-            doc.nodes[new_node_id].layout_parent.set(Some(node_id));
-            if doc.nodes[node_id].flags.contains(NodeFlags::IS_IN_DOCUMENT) {
-                doc.nodes[new_node_id]
-                    .flags
-                    .insert(NodeFlags::IS_IN_DOCUMENT);
-            }
-
-            if let Some(text) = pe_content_text(pe_style) {
-                let text_node_id = doc.create_text_node(&text);
-                doc.nodes[text_node_id].parent = Some(new_node_id);
-                doc.nodes[new_node_id].children.push(text_node_id);
-            }
-
-            doc.nodes[new_node_id].record_out_of_flow(pe_style);
-            let mut element_data = StyloElementData::default();
-            element_data.styles.primary = Some(pe_style.clone());
-            element_data.set_restyled();
-            element_data.damage = ALL_DAMAGE;
-            *doc.nodes[new_node_id]
-                .stylo_element_data_mut()
-                .ensure_init_mut() = element_data;
-
+            let new_node_id = create_pseudo_box(doc, node_id, pe_style);
             let node = &mut doc.nodes[node_id];
             node.set_pe_by_index(idx, Some(new_node_id));
             node.insert_damage(ALL_DAMAGE);
-
-            doc.pending_style_image_nodes.push(new_node_id);
         }
 
         // Else: Update psuedo element
@@ -853,6 +860,9 @@ fn collect_complex_layout_children(
     needs_wrap: fn(&Node, DisplayOutside, bool) -> bool,
 ) {
     doc.iter_children_and_pseudos_mut(container_node_id, |child_id, doc| {
+        if doc.nodes[child_id].flags.is_on_top() {
+            return;
+        }
         // Get node kind (text, element, comment, etc)
         let child_node_kind = doc.nodes[child_id].data.kind();
 
@@ -1069,6 +1079,9 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                     }
                 }
 
+                if node.flags.is_on_top() {
+                    return;
+                }
                 let display = node.display_style().unwrap_or(Display::inline());
 
                 match (display.outside(), display.inside()) {

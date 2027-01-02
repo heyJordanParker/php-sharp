@@ -91,7 +91,7 @@ const input = {
     if (!first) return;
     // A click goes to the element that holds both where the button went down and where it came up.
     const over = ancestors(target), common = first._isIn ? ancestors(first).find((one) => over.includes(one)) : null;
-    if (!common || (isDisabled(common) && isControl(common))) return;
+    if (!common || (isDisabled(common) && (isControl(common) || isFormed(common)))) return;
     dispatch(common, trusted("PointerEvent", button === 0 ? "click" : button === 2 ? "contextmenu" : "auxclick", whole({ bubbles: true, cancelable: true, button, detail: count, ...pointerMembers })));
     checkpoint();
     if (button === 0 && count === 2) { dispatch(common, trusted("MouseEvent", "dblclick", whole({ bubbles: true, cancelable: true, detail: 2 }))); checkpoint(); }
@@ -194,7 +194,7 @@ const input = {
   value(id) { const element = at(id); return element.value === undefined ? null : String(element.value); },
   values(id) { return chosen(at(id)).map((one) => one.value); },
   checked(id) { const element = at(id); return element.checked ?? element.getAttribute("aria-checked") === "true"; },
-  disabled(id) { const element = at(id); return (isControl(element) || element.localName === "option") && (element.disabled || isDisabled(element)) || !!element.closest("[aria-disabled=true]"); },
+  disabled(id) { const element = at(id); return (isControl(element) || isFormed(element) || element.localName === "option") && (element.disabled || isDisabled(element)) || !!element.closest("[aria-disabled=true]"); },
   editable(id) { const element = at(id); return (isText(element) || element.localName === "input" || element.isContentEditable) && !element.readOnly; },
   resized() { dispatch(window, trusted("Event", "resize")); watchMedia(); checkpoint(); },
   run(id, code) { const run = (0, eval)(`(${code})`); return run(at(id)); },

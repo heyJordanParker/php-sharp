@@ -120,6 +120,12 @@ pub struct ElementData {
     /// element (or its pseudo-elements). Lets Stylo skip the animation lookups
     /// for elements that have never animated.
     pub may_have_animations: AtomicBool,
+    /// The states a custom element says it is in, which `:state()` asks for.
+    pub custom_states: Vec<String>,
+    /// What a custom element says it is when no attribute does, as its role.
+    pub told: Vec<(String, String)>,
+    /// Whether it is a custom element that is a control of its form.
+    pub is_formed: bool,
 
     // Pseudo element nodes
     pub before: Option<NodeId>,
@@ -342,6 +348,9 @@ impl Clone for ElementData {
             dirty_descendants: AtomicBool::new(true),
             damaged_descendants: AtomicBool::new(true),
             may_have_animations: AtomicBool::new(false),
+            custom_states: Vec::new(),
+            told: Vec::new(),
+            is_formed: false,
             before: None,
             after: None,
             detailed_layout_info: taffy::DetailedLayoutInfo::None,
@@ -457,6 +466,9 @@ impl ElementData {
             dirty_descendants: AtomicBool::new(true),
             damaged_descendants: AtomicBool::new(true),
             may_have_animations: AtomicBool::new(false),
+            custom_states: Vec::new(),
+            told: Vec::new(),
+            is_formed: false,
             before: None,
             after: None,
             detailed_layout_info: taffy::DetailedLayoutInfo::None,

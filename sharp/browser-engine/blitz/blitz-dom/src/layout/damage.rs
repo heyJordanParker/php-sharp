@@ -89,6 +89,9 @@ impl BaseDocument {
         if let Some(after_id) = self.nodes[node_id].after() {
             damage_from_children |= self.propagate_damage_flags(after_id);
         }
+        if let Some(backdrop_id) = self.backdrop(node_id) {
+            damage_from_children |= self.propagate_damage_flags(backdrop_id);
+        }
 
         // A child's `order` changed: this container re-collects (and so re-sorts)
         // its layout children. Only the direct parent consumes the flag, and the
@@ -323,6 +326,9 @@ impl BaseDocument {
         }
         if let Some(after_id) = after {
             self.clear_damage_and_dirty_flags(after_id);
+        }
+        if let Some(backdrop_id) = self.backdrop(node_id) {
+            self.clear_damage_and_dirty_flags(backdrop_id);
         }
 
         let node = &mut self.nodes[node_id];

@@ -659,7 +659,7 @@ fn collect_columns(
     if !node.is_element() {
         return;
     }
-    let Some(display) = node.display_style() else {
+    let Some(display) = node.display_in_place() else {
         return;
     };
 
@@ -704,7 +704,7 @@ fn collect_table_cells(
         return;
     }
 
-    let Some(display) = node.display_style() else {
+    let Some(display) = node.display_in_place() else {
         #[cfg(feature = "tracing")]
         tracing::info!("Ignoring table descendent because it has no styles");
         return;

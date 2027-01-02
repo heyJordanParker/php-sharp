@@ -40,6 +40,8 @@ pub struct Held {
     still: HashSet<NodeId>,
     /// Whether something changed since the last style that a `:has()` looks for.
     is_changed_inside: bool,
+    /// What stands in the top layer, the lowest first, each with its box of `::backdrop`.
+    pub(crate) tops: Vec<(NodeId, Option<NodeId>)>,
 }
 
 /// What the `:has()` of the sheets of one generation look for.
@@ -361,7 +363,7 @@ impl BaseDocument {
 
     /// Whether a style asks which fields hold what they should, as `:invalid` does.
     pub fn asks_for_validity(&self) -> bool {
-        let asked = ElementState::VALID | ElementState::INVALID | ElementState::USER_VALID | ElementState::USER_INVALID;
+        let asked = ElementState::VALID | ElementState::INVALID | ElementState::USER_VALID | ElementState::USER_INVALID | ElementState::INRANGE | ElementState::OUTOFRANGE | ElementState::DEFAULT;
         self.stylist.iter_origins().any(|(data, _)| data.has_state_dependency(asked))
     }
 
@@ -432,6 +434,19 @@ pub(crate) fn content_size(node: &Node) -> (f32, f32) {
     let width = layout.size.width - border.left - border.right - padding.left - padding.right;
     let height = layout.size.height - border.top - border.bottom - padding.top - padding.bottom;
     (width.max(0.0), height.max(0.0))
+}
+
+/// Whether an element's language, which the nearest `lang` around it names, is this one or a kind of it.
+pub(crate) fn speaks(node: &Node, asked: &str) -> bool {
+    let mut up = Some(node);
+    while let Some(one) = up {
+        if let Some(own) = one.element_data().and_then(|element| element.attr(local_name!("lang"))) {
+            let same = own.get(..asked.len()).is_some_and(|start| start.eq_ignore_ascii_case(asked));
+            return same && !asked.is_empty() && matches!(own.as_bytes().get(asked.len()), None | Some(b'-'));
+        }
+        up = one.parent.or_else(|| one.shadow_host_id()).map(|id| one.with(id));
+    }
+    false
 }
 
 /// Whether a control is off because a fieldset around it is. What stands in the fieldset's first legend stays on.

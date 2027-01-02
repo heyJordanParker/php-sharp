@@ -40,6 +40,7 @@ pub(crate) mod replaced;
 pub(crate) mod round;
 pub(crate) mod table;
 mod table_size;
+mod top_layer;
 #[cfg(feature = "writing-mode")]
 pub(crate) mod writing_mode;
 

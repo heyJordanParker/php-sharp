@@ -163,7 +163,7 @@ pub(crate) fn build_inline_layout_into(
                     }
                 }
 
-                let display = node.display_style().unwrap_or(Display::inline());
+                let display = node.display_in_place().unwrap_or(Display::inline());
                 let tag_name = &element_data.name.local;
                 match (display.outside(), display.inside()) {
                     (DisplayOutside::None, DisplayInside::None) => {}

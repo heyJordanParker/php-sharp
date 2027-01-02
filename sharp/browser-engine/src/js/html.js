@@ -54,7 +54,11 @@ class HTMLElement extends Element {
   click() { clickOn(this, false); }
   focus(options) { focusOn(this, !options?.preventScroll); }
   blur() { if (focus === this) focusOn(null); }
-  attachInternals() { return { setFormValue() {}, setValidity() {}, states: new Set(), form: this.closest("form"), shadowRoot: this._shadow, role: null, ariaLabel: null }; }
+  attachInternals() {
+    const made = registry.get(this._is ?? this.localName);
+    if (!made || this._is || this._internals || made.type.disabledFeatures?.includes("internals")) throw new DOMException(this._internals ? "ElementInternals for the specified element was already attached." : "Unable to attach ElementInternals to non-custom elements.", "NotSupportedError");
+    return this._internals = inside().make(this);
+  }
 }
 const MEDIA = ["abort", "canplay", "canplaythrough", "durationchange", "emptied", "ended", "loadeddata", "loadedmetadata", "loadstart", "pause", "play", "playing", "progress", "ratechange", "seeked", "seeking", "stalled", "suspend", "timeupdate", "volumechange", "waiting"];
 const HANDLED = ["animationcancel", "animationend", "animationiteration", "animationstart", "auxclick", "beforeinput", "beforematch", "beforetoggle", "blur", "cancel", "change", "click", "close", "contextmenu", "copy", "cut", "dblclick", "drag", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop", "error", "focus", "formdata", "gotpointercapture", "input", "invalid", "keydown", "keypress", "keyup", "load", "lostpointercapture", "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste", "pointercancel", "pointerdown", "pointerenter", "pointerleave", "pointermove", "pointerout", "pointerover", "pointerup", "reset", "resize", "scroll", "scrollend", "select", "selectionchange", "selectstart", "submit", "toggle", "transitioncancel", "transitionend", "transitionrun", "transitionstart", "wheel", ...MEDIA];
@@ -413,16 +417,16 @@ define("HTMLButtonElement", () => ({
 define("HTMLLabelElement", () => ({
   get htmlFor() { return this.getAttribute("for") ?? ""; },
   set htmlFor(value) { this.setAttribute("for", value); },
-  get control() { const id = this.getAttribute("for"); const found = id !== null ? document.getElementById(id) : this.querySelector("button,input:not([type=hidden i]),meter,output,progress,select,textarea"); return found && (isControl(found) || /^(meter|progress)$/.test(found.localName) || found._custom) ? found : null; },
+  get control() { const id = this.getAttribute("for"); const found = id !== null ? document.getElementById(id) : [...this.querySelectorAll(`${controlNames},meter,progress`)].find((one) => one.type !== "hidden" && !/^(fieldset|object)$/.test(one.localName)); return found && (isControl(found) || /^(meter|progress)$/.test(found.localName) || isFormed(found)) ? found : null; },
   get form() { return this.control?.form ?? null; },
 }));
-define("HTMLFieldSetElement", () => ({ get type() { return "fieldset"; }, get elements() { return live(() => [...this.querySelectorAll("button,input,select,textarea,fieldset,output,object")]); }, checkValidity() { return true; } }));
+define("HTMLFieldSetElement", () => ({ get type() { return "fieldset"; }, get elements() { return live(() => [...this.querySelectorAll(controlNames)]); }, checkValidity() { return true; } }));
 define("HTMLOutputElement", () => ({ get type() { return "output"; }, get value() { return this.textContent; }, set value(value) { this.textContent = value; }, get htmlFor() { return this._for ??= new DOMTokenList(this, "for"); }, set htmlFor(value) { this.setAttribute("for", value); } }));
 define("HTMLProgressElement", () => ({ get value() { return Number(this.getAttribute("value") ?? 0); }, set value(value) { this.setAttribute("value", value); }, get max() { return Number(this.getAttribute("max") ?? 1); }, set max(value) { this.setAttribute("max", value); }, get position() { return this.hasAttribute("value") ? this.value / this.max : -1; } }));
 define("HTMLMeterElement", () => ({ get value() { return Number(this.getAttribute("value") ?? 0); }, set value(value) { this.setAttribute("value", value); }, get min() { return Number(this.getAttribute("min") ?? 0); }, get max() { return Number(this.getAttribute("max") ?? 1); } }));
 define("HTMLLegendElement", () => ({ get form() { return this.closest("fieldset")?.form ?? null; } }));
 
-const controls = (form) => [...form.getRootNode().querySelectorAll("button,input,select,textarea,fieldset,output,object")].filter((one) => one.form === form);
+const controls = (form) => [...form.getRootNode().querySelectorAll(controlNames)].filter((one) => formOf(one) === form);
 // `form.email` is the control of that name.
 define("HTMLFormElement", (prototype) => {
   Object.setPrototypeOf(prototype, new Proxy(HTMLElement.prototype, {
@@ -442,8 +446,8 @@ define("HTMLFormElement", () => ({
   submit() { submitForm(this, null); },
   requestSubmit(submitter = null) { send(this, submitter, this.noValidate || submitter?.hasAttribute("formnovalidate")); },
   reset() { if (dispatch(this, trusted("Event", "reset", { bubbles: true, cancelable: true }))) resetForm(this); },
-  checkValidity() { return controls(this).map((one) => one.checkValidity()).every(Boolean); },
-  reportValidity() { const wrong = controls(this).filter((one) => !one.checkValidity()); wrong[0]?.reportValidity(); return !wrong.length; },
+  checkValidity() { return controls(this).map((one) => checkOf(one).checkValidity()).every(Boolean); },
+  reportValidity() { const wrong = controls(this).filter((one) => !checkOf(one).checkValidity()); if (wrong.length) checkOf(wrong[0]).reportValidity(); return !wrong.length; },
   *[Symbol.iterator]() { yield* this.elements; },
 }));
 class HTMLFormControlsCollection extends HTMLCollection {
@@ -454,6 +458,7 @@ const radioList = (items) => fixed(items, RadioNodeList);
 
 function resetForm(form) {
   for (const one of controls(form)) {
+    if (isFormed(one)) { react(one, "formResetCallback"); continue; }
     if (one.localName === "select") { for (const option of one.options) option._selected = undefined; one._none = false; native.setValue(one._i, chosen(one)[0]?.label ?? ""); continue; }
     one._checked = one._files = undefined;
     if (one.type === "checkbox" || one.type === "radio") native.setChecked(one._i, one.hasAttribute("checked"));
@@ -466,8 +471,8 @@ function send(form, submitter, unchecked) {
   form._sending = true;
   try {
     if (!unchecked) {
-      const wrong = controls(form).filter((one) => !one.checkValidity());
-      if (wrong.length) { focusOn(wrong[0]); native.note(`the form wasn't sent: the browser says "${validationMessage(wrong[0])}" at ${nameOf(wrong[0])}`); return; }
+      const wrong = controls(form).filter((one) => !checkOf(one).checkValidity());
+      if (wrong.length) { focusOn(wrong[0]); native.note(`the form wasn't sent: the browser says "${checkOf(wrong[0]).validationMessage}" at ${nameOf(wrong[0])}`); return; }
     }
     if (!dispatch(form, trusted("SubmitEvent", "submit", { bubbles: true, cancelable: true, submitter }))) return;
     submitForm(form, submitter);
@@ -546,17 +551,34 @@ function validationMessage(element) {
 
 // Tells the styles which fields hold what they should, when a style asks.
 function showValidity() {
-  for (const element of document.querySelectorAll("input,select,textarea")) {
-    const can = element.willValidate, valid = can && validity(element).valid;
+  for (const element of pierced(document, controlNames)) {
+    if (element.localName === "fieldset" || element.localName === "output" || element.localName === "object") continue;
+    const own = checkOf(element), can = own.willValidate, valid = can && own.validity.valid;
     native.state(element._i, "valid", valid);
     native.state(element._i, "invalid", can && !valid);
     native.state(element._i, "user-valid", valid && !!element._typed);
     native.state(element._i, "user-invalid", can && !valid && !!element._typed);
   }
   for (const holder of document.querySelectorAll("form,fieldset")) {
-    const wrong = [...holder.elements].some((one) => one.willValidate && one.localName !== "fieldset" && !validity(one).valid);
+    const wrong = [...holder.elements].some((one) => one.localName !== "fieldset" && checkOf(one).willValidate && !checkOf(one).validity.valid);
     native.state(holder._i, "valid", !wrong);
     native.state(holder._i, "invalid", wrong);
+  }
+}
+
+// Tells the styles which fields hold a number in their range, and what a form has before a person changes it.
+function showRanges() {
+  for (const element of pierced(document, "input")) {
+    const hasRange = ["number", "range", "date", "month", "week", "time", "datetime-local"].includes(element.type) && (element.type === "range" || !!element.min || !!element.max) && element.willValidate;
+    const found = hasRange ? validity(element) : null, isOut = !!found && (found.rangeUnderflow || found.rangeOverflow);
+    native.state(element._i, "in-range", hasRange && !isOut);
+    native.state(element._i, "out-of-range", isOut);
+  }
+  const first = new Set();
+  for (const element of pierced(document, "button,input,option")) {
+    const sends = element.type === "submit" || element.type === "image", form = sends ? element.form : null;
+    native.state(element._i, "default", sends ? !!form && !first.has(form) : element.localName === "option" ? element.hasAttribute("selected") : (element.type === "checkbox" || element.type === "radio") && element.hasAttribute("checked"));
+    if (form) first.add(form);
   }
 }
 
@@ -597,6 +619,14 @@ define("HTMLTableCellElement", () => ({ get cellIndex() { return [...this.parent
 
 const modals = [], shown = [];
 const toggled = (element, open) => task(() => dispatch(element, trusted("ToggleEvent", "toggle", { oldState: open ? "closed" : "open", newState: open ? "open" : "closed" })));
+// What leaves the document leaves the top layer too, and tells nobody.
+function lower(isGone) {
+  for (const [all, state] of [[modals, "modal"], [shown, "popover-open"]]) for (const one of all.filter(isGone)) {
+    all.splice(all.indexOf(one), 1);
+    native.state(one._i, state, false);
+    native.top(one._i, false);
+  }
+}
 define("HTMLDialogElement", () => ({
   get returnValue() { return this._answer ?? ""; },
   set returnValue(value) { this._answer = String(value); },
@@ -716,7 +746,7 @@ function activate(path) {
     if (name === "label") {
       const target = element.control;
       const inside = path.slice(0, index).some((one) => /^(a|button|input|select|textarea)$/.test(one.localName));
-      if (target && !inside && !isDisabled(target)) return unless((event) => { if (event.pointerId !== -1 && native.focusable(target._i, true)) focusOn(target); clickOn(target, event._trusted, event.detail); });
+      if (target && !inside && !isDisabled(target)) return unless((event) => { if ((event.pointerId !== -1 || isFormed(target)) && native.focusable(target._i, true)) focusOn(target); clickOn(target, event._trusted, event.detail); });
       return null;
     }
   }

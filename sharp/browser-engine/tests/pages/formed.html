@@ -1,0 +1,34 @@
+<!doctype html><title>Form controls that scripts make</title>
+<style>x-late:not(:defined) { color: red } x-late:defined { color: lime } x-field:state(busy) { color: blue } x-field:disabled { color: gray } x-field:invalid { outline: 1px solid red } x-field::part(no) { color: red }
+:lang(de) { quotes: "a" "b" } input:in-range { color: green } input:out-of-range { color: maroon } :default { font-weight: 900 } p:lang(en-US) { color: navy }</style>
+<form id="f"><label id="l">Name <x-field id="a" name="a"></x-field></label><label for="b">B</label><fieldset id="set"><x-field id="b" name="b"></x-field></fieldset><input name="i" value="1"><x-field id="c"></x-field><x-field id="d" name="d"></x-field><button id="go">Go</button><button>Other</button></form>
+<form id="g"></form><x-late id="late">late</x-late><x-plain id="plain"></x-plain>
+<input type="number" id="n" min="1" max="5" value="3"><input type="number" id="o" min="1" max="5" value="9"><input type="checkbox" id="k" checked><input type="checkbox" id="m"><select><option id="s1">1<option id="s2" selected>2</select>
+<section lang="de-AT"><p id="de">x</p><p id="us" lang="en-US">x</p><div id="ch" lang="fr-CH">x</div></section>
+<script>
+window.out = []; window.log = (...all) => out.push(all.map((one) => typeof one === "string" ? one : one === undefined ? "undefined" : JSON.stringify(one)).join(" "));
+const attempt = (run) => { try { const told = run(); if (told !== undefined) log(told); } catch (error) { log("!", error.name); } }, cs = (element, name) => getComputedStyle(element)[name];
+class Field extends HTMLElement {
+  static formAssociated = true; static observedAttributes = ["value"];
+  constructor() { super(); this.inner = this.attachInternals(); }
+  get form() { return this.inner.form; }
+  attributeChangedCallback(name, old, value) { log(this.id, "attribute", name, value); }
+  connectedCallback() { log(this.id, "connected"); } disconnectedCallback() { log(this.id, "gone"); }
+  formAssociatedCallback(form) { log(this.id, "form", form?.id ?? null); } formDisabledCallback(off) { log(this.id, "disabled", off); } formResetCallback() { log(this.id, "reset"); }
+}
+customElements.define("x-field", Field); customElements.define("x-plain", class extends HTMLElement { constructor() { super(); this.inner = this.attachInternals(); } });
+log("defined"); log([...f.elements].map((one) => one.id || one.name || one.textContent), f.length, f.a === a, f.elements.b === b, a.inner.form === f, [...a.inner.labels].map((one) => one.id), b.inner.labels.length, l.control === a);
+const data = (form) => [...new FormData(form)].map(([name, value]) => `${name}=${value instanceof File ? "file " + value.name : value}`).join("&");
+log(data(f)); a.inner.setFormValue("one"); b.inner.setFormValue("two"); c.inner.setFormValue("unnamed"); const more = new FormData(); more.append("x", "1"); more.append("y", "2"); d.inner.setFormValue(more); log(data(f)); d.inner.setFormValue(new File(["z"], "z.txt")); log(data(f)); d.inner.setFormValue(null); log(data(f));
+set.disabled = true; log(data(f), cs(b, "color"), b.matches(":disabled"), a.matches(":disabled"), a.matches(":enabled"), b.inner.willValidate, a.inner.willValidate); set.disabled = false; a.setAttribute("disabled", ""); log(data(f), cs(a, "color")); a.removeAttribute("disabled");
+log(f.checkValidity(), a.inner.validity.valid, a.inner.validationMessage, a.matches(":valid")); attempt(() => a.inner.setValidity({ valueMissing: true })); a.inner.setValidity({ valueMissing: true, customError: true }, "Say it"); log(f.checkValidity(), a.inner.validity.valid, a.inner.validity.valueMissing, a.inner.validity.customError, a.inner.validity.badInput, a.inner.validationMessage, a.matches(":invalid"), f.matches(":invalid"), cs(a, "outlineStyle"));
+a.addEventListener("invalid", (event) => log("invalid", event.cancelable, event.bubbles)); log(a.inner.checkValidity(), a.inner.reportValidity()); a.inner.setValidity({}); log(a.inner.checkValidity(), f.checkValidity(), a.matches(":invalid"));
+f.reset(); g.append(d); log(f.length, g.length); d.setAttribute("form", "f"); log(f.elements[f.length - 1] === d, g.length); d.remove(); const made = document.createElement("x-field"); made.id = "made"; log(made.inner.form, made.inner.willValidate); f.append(made); made.remove();
+attempt(() => a.attachInternals()); attempt(() => document.createElement("div").attachInternals()); attempt(() => plain.inner.setFormValue("x")); attempt(() => plain.inner.form); attempt(() => plain.inner.checkValidity()); log(plain.inner.constructor.name, plain.inner.shadowRoot, plain.inner.states.size, String(a.inner.validity), plain.inner.role);
+const { states } = a.inner; log(cs(a, "color"), states.constructor.name); states.add("busy"); log(cs(a, "color"), states.has("busy"), states.size, [...states], a.matches(":state(busy)"), a.matches(":state(other)"), document.querySelectorAll(":state(busy)").length); states.delete("busy"); log(cs(a, "color"), a.matches(":state(busy)"));
+log(cs(late, "color"), late.matches(":defined"), a.matches(":defined"), f.matches(":defined"), document.querySelectorAll(":not(:defined)").length); customElements.define("x-late", class extends HTMLElement {}); log(cs(late, "color"), late.matches(":defined"), document.querySelectorAll(":not(:defined)").length, document.createElement("x-never").matches(":defined"));
+log(n.matches(":in-range"), n.matches(":out-of-range"), o.matches(":in-range"), o.matches(":out-of-range"), cs(n, "color"), cs(o, "color"), m.matches(":in-range")); n.value = 7; log(cs(n, "color")); o.max = 10; log(cs(o, "color"));
+log([go, go.nextSibling, k, m, s1, s2].map((one) => one.matches(":default"))); m.checked = true; k.checked = false; log(k.matches(":default"), m.matches(":default"), cs(go, "fontWeight"));
+log(de.matches(":lang(de)"), de.matches(":lang(de-AT)"), de.matches(":lang(en)"), us.matches(":lang(en)"), us.matches(":lang(de)"), f.matches(":lang(de)"), cs(de, "quotes"), cs(us, "color"));
+l.click(); log(document.activeElement.localName); a.tabIndex = 0; l.click(); log(document.activeElement.id);
+</script>

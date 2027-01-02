@@ -141,6 +141,7 @@ function insert(parent, child, before) {
     const previous = observers.size ? node.previousSibling : null, next = observers.size ? node.nextSibling : null;
     const wasConnected = (registry.size > 0 || places.size > 0) && node._isIn;
     if (wasConnected && places.size) for (const [element, place] of places) if (node.contains(element)) { closeFrame(place); place.from = undefined; }
+    if ((modals.length || shown.length) && node._isIn) lower((one) => node.contains(one));
     if (followed.length) { const old = node.parentNode; if (old) beforeRemove(old, node); beforeInsert(parent, 1, before); }
     const holds = native.insert(parent._i, node._i, before ? before._i : -1);
     changes += 1;
@@ -161,7 +162,9 @@ function arrived(node, holds, wasConnected) {
   if (holds & SCRIPT) for (const script of within(node, "script")) runScript(script);
 }
 // Fields say whether they are valid, and options whether they are chosen, only when somebody asks.
-const ready = (selector) => { if (String(selector).includes("valid")) showValidity(); if (String(selector).includes("checked")) showChosen(); };
+const ready = (selector) => { if (String(selector).includes("valid")) showValidity(); if (/range|default/.test(selector)) showRanges(); if (String(selector).includes("checked")) showChosen(); };
+let statesTold = -1;
+function tellStates() { if (native.asksStates()) { showValidity(); showRanges(); } statesTold = native.version(); }
 const within = (node, selector) => node.nodeType === 1 || node.nodeType === 11 || node.nodeType === 9
   ? [...(node.nodeType === 1 && node.matches(selector) ? [node] : []), ...all(native.query(node._i, selector, true))] : [];
 
@@ -206,11 +209,13 @@ function left(element) {
   if (!element._connected) return;
   element._connected = false;
   react(element, "disconnectedCallback");
+  if (element._form) { element._form = null; react(element, "formAssociatedCallback", null); }
 }
 function connected(element) {
   if (element._connected || !element._custom || !element._isIn) return;
   element._connected = true;
   react(element, "connectedCallback");
+  placed(element);
 }
 function react(element, name, ...given) {
   if (!element._custom || typeof element[name] !== "function") return;
@@ -223,6 +228,8 @@ function upgrade(element) {
   try {
     new made.type();
     element._custom = made;
+    native.state(element._i, "defined", true);
+    if (made.isFormed) { native.formed(element._i); native.state(element._i, "enabled", true); }
   } catch (error) {
     report(error);
     return;
@@ -606,7 +613,7 @@ const COMPUTED = {
   text: () => "",
   names: () => native.styleNames(),
   put: () => { throw new DOMException("These styles are computed, and therefore read-only.", "NoModificationAllowedError"); },
-  get: ({ _of: element, _pseudo: pseudo }, name) => native.computed(element._i, name, pseudo),
+  get: ({ _of: element, _pseudo: pseudo }, name) => { if (statesTold !== native.version()) tellStates(); return native.computed(element._i, name, pseudo); },
 };
 
 class DOMRectReadOnly {
@@ -718,7 +725,7 @@ class Element extends Node {
     name = String(name);
     if (!name || /[\s/>=]/.test(name)) throw new DOMException(`'${name}' is not a valid attribute name.`, "InvalidCharacterError");
     value = String(value);
-    const watched = observers.size || this._custom;
+    const watched = observers.size || this._custom || hasFormed;
     const old = watched ? this.getAttribute(name) : null;
     native.setAttribute(this._i, name, value);
     changes += 1;
@@ -735,13 +742,14 @@ class Element extends Node {
     if (old === null) return;
     native.removeAttribute(this._i, name);
     changes += 1;
-    if (observers.size || this._custom) this._attributeChanged(name.toLowerCase(), old, null);
+    if (observers.size || this._custom || hasFormed) this._attributeChanged(name.toLowerCase(), old, null);
     if (shadowed && (name === "slot" || name === "name")) tellSlots();
   }
   removeAttributeNS(_space, name) { this.removeAttribute(name); }
   _attributeChanged(name, old, value) {
     if (observers.size) record("attributes", this, { attributeName: name, oldValue: old });
     if (this._custom?.watched.includes(name)) react(this, "attributeChangedCallback", name, old, value, null);
+    if (hasFormed && (name === "disabled" || name === "form" || name === "id")) placeAll(document);
   }
   toggleAttribute(name, force) { const on = force === undefined ? !this.hasAttribute(name) : !!force; if (!on) this.removeAttribute(name); else if (!this.hasAttribute(name)) this.setAttribute(name, ""); return on; }
   getAttributeNode(name) { return this.hasAttribute(name) ? new Attr(this, String(name)) : null; }
