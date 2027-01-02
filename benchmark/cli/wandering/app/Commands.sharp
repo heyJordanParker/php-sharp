@@ -1,0 +1,41 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        Set<string> seen = [];
+        Map<string, int> visits = [:];
+        let x = 0;
+        let y = 0;
+        let random = 41;
+        let again = 0;
+        for (let turn = 0; turn < 20000; turn++) {
+            random = random * 48271 % 2147483647;
+            const way = random / 64 % 4;
+            x += way == 0 ? 1 : way == 1 ? -1 : 0;
+            y += way == 2 ? 1 : way == 3 ? -1 : 0;
+            if (seen.contains(`${x},${y}`)) {
+                again++;
+            } else {
+                seen.add(`${x},${y}`);
+            }
+            const block = `${x / 10}:${y / 10}`;
+            visits[block] = (visits[block] ?? 0) + 1;
+        }
+        let most = 0;
+        for (const [block, count] of visits) {
+            most = count > most ? count : most;
+        }
+        this.console.writeLine(`${seen.count()} ${again} ${visits.count()} ${most}`);
+
+        return ExitCode.success;
+    }
+}

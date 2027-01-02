@@ -1,0 +1,35 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const names = "mia,leo,ann,tom,eva,max,zoe,ben".split(",");
+        List<Worker> workers = [];
+        let x = 13;
+        for (let at = 0; at < 3000; at++) {
+            x = x * 48271 % 2147483647;
+            workers.add(new Worker(`${names[x % 8]} ${x / 8 % 90}`, x / 800 % 50, x / 50000 % 9));
+        }
+        let sum = 0;
+        for (let round = 0; round < 3; round++) {
+            const sorted = workers.sortedWith((one, two) => one.team != two.team
+                ? one.team - two.team
+                : one.years != two.years ? two.years - one.years : one.name.compareTo(two.name));
+            for (let at = 0; at < sorted.count(); at += 100) {
+                sum = (sum * 31 + sorted[at].years * 7 + sorted[at].name.length()) % 1000003;
+            }
+            workers = sorted.reversed();
+        }
+        this.console.writeLine(`${sum} ${workers[0].name} ${workers[2999].name}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,40 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int fits(List<int> sizes, int room, Map<string, int> known, int at)
+    {
+        if (at == sizes.count() || room == 0) {
+            return room == 0 ? 1 : 0;
+        }
+        const key = `${at}/${room}`;
+        const before = known[key] ?? -1;
+        if (before >= 0) {
+            return before;
+        }
+
+        return Commands.fits(sizes, room, known, at + 1) + (room >= sizes[at] ? Commands.fits(sizes, room - sizes[at], known, at + 1) : 0);
+    }
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        for (let round = 0; round < 12; round++) {
+            List<int> sizes = [];
+            for (let at = 0; at < 14; at++) {
+                sizes.add((at * 7 + round) % 23 + 2);
+            }
+            sum += Commands.fits(sizes, 60 + round, [:], 0);
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

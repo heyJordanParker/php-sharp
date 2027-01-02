@@ -1,0 +1,46 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string chart(List<int> values, int width)
+    {
+        let most = 1;
+        for (const value of values) {
+            most = value > most ? value : most;
+        }
+        let chart = "";
+        for (let at = 0; at < values.count(); at++) {
+            const filled = values[at] * width / most;
+            chart += `${`${at}`.padStart(3)} ${"#".repeat(filled)}${".".repeat(width - filled)} ${values[at]}\n`;
+        }
+
+        return chart;
+    }
+
+    public ExitCode main()
+    {
+        let x = 29;
+        let length = 0;
+        let last = "";
+        for (let round = 0; round < 700; round++) {
+            List<int> values = [];
+            for (let at = 0; at < 12; at++) {
+                x = x * 48271 % 2147483647;
+                values.add(x % 1000);
+            }
+            last = Commands.chart(values, 40);
+            length += last.length();
+        }
+        this.console.writeLine(`${length}`);
+        this.console.writeLine(last);
+
+        return ExitCode.success;
+    }
+}
