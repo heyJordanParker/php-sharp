@@ -21,6 +21,7 @@ use mago_syntax::cst::Literal;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::NodeKind;
 use mago_syntax::cst::Program;
+use mago_syntax::cst::Variable;
 use mago_syntax::parser::parse_file;
 
 /// The number of a name in [`Names`]. 0 is no name.
@@ -365,6 +366,25 @@ impl<'arena> Reader<'_, 'arena> {
             let name = self.source(keyword);
             self.tables.reading.push(Row { kind: NodeKind::Keyword, name, end: row as u32 + 1 });
             self.tables.offsets.push((keyword.span.start.offset, keyword.span.end.offset));
+
+            return;
+        }
+
+        // A plain class writes its receiver as a variable, whose rows say `this`, as PHP#'s do.
+        if let Node::Variable(Variable::Direct(variable)) = node
+            && variable.name == b"$this"
+        {
+            let name = self.tables.names.intern(b"this");
+            let row = self.tables.reading.len() as u32;
+            let span = node.span();
+            for kind in [NodeKind::ConstantAccess, NodeKind::Identifier] {
+                self.tables.reading.push(Row {
+                    kind,
+                    name: if kind == NodeKind::Identifier { name } else { 0 },
+                    end: row + 2,
+                });
+                self.tables.offsets.push((span.start.offset, span.end.offset));
+            }
 
             return;
         }

@@ -429,3 +429,26 @@ fn the_rules_check_the_literal_a_lambda_or_a_get_hook_gives() {
         .collect();
     assert_eq!(lines, [2, 4, 7]);
 }
+
+/// A PHP class's private property that a method reads is no unused one, promoted or declared.
+#[test]
+fn a_php_property_a_method_reads_is_used() {
+    let source = "<?php\n\
+        final class Number\n\
+        {\n\
+            private int $declared = 0;\n\
+            public function __construct(private int $promoted) {}\n\
+            public function sum(): int { return $this->declared + $this->promoted; }\n\
+        }\n\
+        echo new Number(1)->sum();\n";
+    let mut tables = Tables::default();
+    let mut arena = LocalArena::new();
+    tables.read(&arena, &File::ephemeral(b"app/number.php".to_vec().into(), source.as_bytes().to_vec().into()));
+    arena.reset();
+    let plain = Planted(PathBuf::from("none"));
+
+    let report = mago_tables::check::check(&mut tables, &plain, &mut |_, _, _| {});
+
+    let found: Vec<&str> = report.found.iter().map(|found| found.code).collect();
+    assert_eq!(found, Vec::<&str>::new());
+}
