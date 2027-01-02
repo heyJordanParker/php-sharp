@@ -10799,16 +10799,20 @@ Declare the tables as `DbSet<T>` properties of a `DbContext`, and query them wit
 ```csharp
 import Sharp.Data.DbContext;
 import Sharp.Data.DbSet;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
 
+[Table("members")]
 public class Member
 {
+    [Key]
     public late int id { get; private set; }
     public late string email { get; set; }
 }
 
 public class Accounts : DbContext
 {
-    public late DbSet<Member> members { get; set; }
+    public DbSet<Member> members => this.set<Member>();
 }
 
 public class Members
@@ -10830,12 +10834,14 @@ Declare each stored value as a property, and add an attribute where the database
 import Sharp.Data.ComputedColumnSql;
 import Sharp.Data.DbContext;
 import Sharp.Data.DbSet;
+import Sharp.Data.Key;
 import Sharp.Data.NotMapped;
 import Sharp.Data.Table;
 
 [Table("transfers")]
 public class Transfer
 {
+    [Key]
     public late int id { get; private set; }
     public late int amount { get; set; }
     public late int fee { get; set; }
@@ -10849,7 +10855,7 @@ public class Transfer
 
 public class Transfers : DbContext
 {
-    public late DbSet<Transfer> transfers { get; set; }
+    public DbSet<Transfer> transfers => this.set<Transfer>();
 }
 ```
 
@@ -10873,10 +10879,14 @@ public class Transfers : DbContext
 ```csharp
 import Sharp.Data.DbContext;
 import Sharp.Data.DbSet;
+import Sharp.Data.Key;
 import Sharp.Data.ModelBuilder;
+import Sharp.Data.Table;
 
+[Table("products")]
 public class Product
 {
+    [Key]
     public late int id { get; private set; }
     public late int tenantId { get; set; }
     public late int stock { get; set; }
@@ -10890,7 +10900,7 @@ public enum ShopFilter
 public class Warehouse : DbContext
 {
     public int tenantId { get; set; } = 1;
-    public late DbSet<Product> products { get; set; }
+    public DbSet<Product> products => this.set<Product>();
 
     protected override void onModelCreating(ModelBuilder model) =>
         model.entity<Product>().hasQueryFilter(ShopFilter.Tenant, product => product.tenantId == this.tenantId);
@@ -10918,16 +10928,20 @@ Write `executeUpsert` to add rows or change the ones that are there, and `fromSq
 ```csharp
 import Sharp.Data.DbContext;
 import Sharp.Data.DbSet;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
 
+[Table("visits")]
 public class Visit
 {
+    [Key]
     public late int id { get; private set; }
     public late int count { get; set; }
 }
 
 public class Site : DbContext
 {
-    public late DbSet<Visit> visits { get; set; }
+    public DbSet<Visit> visits => this.set<Visit>();
 }
 
 public class Visits
@@ -10987,11 +11001,13 @@ import Sharp.Data.DbContext;
 import Sharp.Data.DbSet;
 import Sharp.Data.EntityState;
 import Sharp.Data.InverseProperty;
+import Sharp.Data.Key;
 import Sharp.Data.Table;
 
 [Table("authors")]
 public class Author
 {
+    [Key]
     public late int id { get; private set; }
     public late string name { get; set; }
 
@@ -11002,14 +11018,15 @@ public class Author
 [Table("books")]
 public class Book
 {
+    [Key]
     public late int id { get; private set; }
     public late Author author { get; set; }
 }
 
 public class Catalog : DbContext
 {
-    public late DbSet<Author> authors { get; set; }
-    public late DbSet<Book> books { get; set; }
+    public DbSet<Author> authors => this.set<Author>();
+    public DbSet<Book> books => this.set<Book>();
 }
 
 public class Authors
