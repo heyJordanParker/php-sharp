@@ -27,8 +27,8 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
-use std::sync::LazyLock;
 use std::sync::Once;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use self::writers::Writer;
@@ -1531,9 +1531,47 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
     reading.chain(writing).chain(linked).chain(linked_writing)
 }
 
-/// Every function's row: those that only read their arguments, then those that write one.
-static ROWS: LazyLock<Vec<Row>> =
-    LazyLock::new(|| signatures().map(|(signature, function)| Row::read(signature, function)).collect());
+/// How many rows a program that links ICU has.
+const COUNT: usize = FUNCTIONS.len()
+    + multibyte::MULTIBYTE.len()
+    + program::PROGRAM.len()
+    + filtering::FILTERING.len()
+    + hashing::HASHING.len()
+    + curl::CURL.len()
+    + openssl::OPENSSL.len()
+    + standard::STANDARD.len()
+    + system::SYSTEM.len()
+    + signals::SIGNALS.len()
+    + contexts::CONTEXTS.len()
+    + traces::TRACES.len()
+    + dates::DATES.len()
+    + writers::WRITERS.len()
+    + intl::INTL.len()
+    + intl::WRITERS.len();
+
+/// The function's row: those that only read their arguments come first, then those that write one. Each is read from its
+/// signature as the first call of it asks, since a program calls a few of them.
+fn row_at(place: usize) -> Option<&'static Row> {
+    static READ: [OnceLock<Box<Row>>; COUNT] = [const { OnceLock::new() }; COUNT];
+    let held = READ.get(place)?;
+    if let Some(row) = held.get() {
+        return Some(row);
+    }
+    let (signature, function) = signatures().nth(place)?;
+
+    Some(held.get_or_init(|| Box::new(Row::read(signature, function))))
+}
+
+fn rows() -> impl Iterator<Item = &'static Row> {
+    (0..COUNT).map_while(row_at)
+}
+
+/// The place of the first row of the name that `takes` says yes to.
+fn place_of(name: &[u8], takes: impl Fn(Run) -> bool) -> Option<usize> {
+    signatures().position(|(signature, function)| {
+        signature.split('(').next().is_some_and(|held| held.as_bytes().eq_ignore_ascii_case(name)) && takes(function)
+    })
+}
 
 /// Each function's name in the order of its row.
 ///
@@ -1553,12 +1591,12 @@ pub fn row_table() -> String {
     let icu: Vec<&str> = intl::INTL.iter().map(|(of, _)| *of).chain(intl::WRITERS.iter().map(|(of, _)| *of)).collect();
     let linked_always = |row: &&Row| !icu.iter().any(|of| of.split('(').next() == Some(row.name));
 
-    ROWS.iter().filter(linked_always).map(line).collect()
+    rows().filter(linked_always).map(line).collect()
 }
 
 /// The name and the parameters of PHP's function of the name.
 pub(crate) fn parameters(name: &[u8]) -> Option<(Vec<u8>, Parameters)> {
-    let row = ROWS.iter().find(|row| row.name.as_bytes().eq_ignore_ascii_case(name))?;
+    let row = row_at(place_of(name, |_| true)?)?;
     let variadic = row.most == usize::MAX;
     let count = row.parameters.len();
 
@@ -1573,7 +1611,7 @@ const WRITING: &str = "&";
 pub fn declare() {
     static DECLARED: Once = Once::new();
     DECLARED.call_once(|| {
-        for row in ROWS.iter() {
+        for row in rows() {
             let context = std::ptr::from_ref(row).cast();
             names::declare_function(row.name.as_bytes(), run, context);
             if matches!(row.function, Run::Writes(_)) {
@@ -1591,21 +1629,25 @@ pub fn row(name: &[u8]) -> Option<u32> {
         Some(name) => (name, true),
         None => (name, false),
     };
-    let place = ROWS.iter().position(|row| {
-        row.name.as_bytes().eq_ignore_ascii_case(name) && (!writing || matches!(row.function, Run::Writes(_)))
-    })?;
+    let place = place_of(name, |function| !writing || matches!(function, Run::Writes(_)))?;
 
     u32::try_from(place).ok().map(|place| place * 2 + u32::from(writing))
 }
 
 /// Runs the function of a number [`row`] gave, for compiled code that names it, with no lookup by name.
 ///
+/// # Panics
+///
+/// When no function has the number, which [`row`] gives of none.
+///
 /// # Safety
 ///
 /// `arguments` points at `count` values, one holder of each, which this takes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words, count: usize) -> Words {
-    let row = &ROWS[(number / 2) as usize];
+    let Some(row) = row_at((number / 2) as usize) else {
+        panic!("no function has the number {number}");
+    };
 
     // SAFETY: the caller's contract.
     unsafe { ran(row, arguments, count, number % 2 == 1) }

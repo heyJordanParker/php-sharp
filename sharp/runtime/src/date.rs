@@ -298,15 +298,19 @@ const SPANS: usize = 4;
 /// A zone this thread has asked of.
 struct Kept {
     named: Named,
+    /// Whether the name is one of [`ALL_WITH_BC`], and the zone has the database's rules.
+    listed: bool,
     /// The offsets it had last, so a time near another one costs no search of the rules, which write out the
     /// transitions of three years for a time past the last one the database lists.
     spans: Cell<[Span; SPANS]>,
 }
 
 impl Kept {
-    fn new(named: Named) -> Self {
+    fn new(name: &[u8], named: Named) -> Self {
+        let listed = matches!(named, Named::Rules { .. }) && ALL_WITH_BC.iter().any(|one| one.as_bytes() == name);
+
         // A span that ends before it starts holds no time.
-        Self { named, spans: Cell::new([Span { from: 1, to: 0, offset: 0 }; SPANS]) }
+        Self { named, listed, spans: Cell::new([Span { from: 1, to: 0, offset: 0 }; SPANS]) }
     }
 
     /// The offset of a zone with the rules at the time.
@@ -362,14 +366,24 @@ pub fn zone_of(name: &[u8], timestamp: i64) -> Option<ZoneAt> {
     if name == b"UTC" {
         return Some(ZoneAt { offset: 0, rules: true, changes: false });
     }
-    let at = |kept: &Kept| match kept.named {
+
+    kept(name, |kept| match kept.named {
         Named::Rules { rules, changes } => ZoneAt { offset: kept.offset(rules, timestamp), rules: true, changes },
         Named::Fixed(offset) => ZoneAt { offset, rules: false, changes: false },
-    };
+    })
+}
 
-    NAMED.with_borrow(|kept| kept.get(name).map(at)).or_else(|| {
-        let kept = Kept::new(read(name)?);
-        let answer = at(&kept);
+/// Whether the time zone database has the name as it is written, with rules of its own.
+#[must_use]
+pub fn is_in_database(name: &[u8]) -> bool {
+    name == b"UTC" || kept(name, |kept| kept.listed) == Some(true)
+}
+
+/// What `of` gives of the zone, which this thread keeps from its first use on, or none where the name says no zone.
+fn kept<R>(name: &[u8], of: impl Fn(&Kept) -> R) -> Option<R> {
+    NAMED.with_borrow(|kept| kept.get(name).map(&of)).or_else(|| {
+        let kept = Kept::new(name, read(name)?);
+        let answer = of(&kept);
         NAMED.with_borrow_mut(|named| named.insert(name.into(), kept));
 
         Some(answer)

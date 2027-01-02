@@ -1,6 +1,6 @@
 //! The memory a web program holds, counted against its `heap-hard-limit`.
 //!
-//! Rust's allocations count through [`Counted`], and compiled code's objects through [`sharp_budget_calloc`] and
+//! Rust's allocations count through [`Counted`], and compiled code's objects through [`sharp_budget_malloc`] and
 //! [`sharp_budget_free`].
 
 use std::alloc::{GlobalAlloc, Layout};
@@ -9,10 +9,10 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
-use mimalloc::MiMalloc;
+use crate::heap::Heap;
 
 unsafe extern "C" {
-    fn mi_calloc(count: usize, size: usize) -> *mut c_void;
+    fn mi_malloc(size: usize) -> *mut c_void;
     fn mi_free(memory: *mut c_void);
     fn mi_usable_size(memory: *const c_void) -> usize;
 }
@@ -84,33 +84,33 @@ unsafe impl GlobalAlloc for Counted {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count(signed(layout.size()));
         // SAFETY: the caller's contract.
-        unsafe { MiMalloc.alloc(layout) }
+        unsafe { Heap.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         count(signed(layout.size()));
         // SAFETY: the caller's contract.
-        unsafe { MiMalloc.alloc_zeroed(layout) }
+        unsafe { Heap.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
         count(-signed(layout.size()));
         // SAFETY: the caller's contract.
-        unsafe { MiMalloc.dealloc(memory, layout) }
+        unsafe { Heap.dealloc(memory, layout) }
     }
 
     unsafe fn realloc(&self, memory: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         count(signed(size) - signed(layout.size()));
         // SAFETY: the caller's contract.
-        unsafe { MiMalloc.realloc(memory, layout, size) }
+        unsafe { Heap.realloc(memory, layout, size) }
     }
 }
 
-/// `calloc` for an object of a web program's compiled code.
+/// `malloc` for an object of a web program's compiled code.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_budget_calloc(number: usize, size: usize) -> *mut c_void {
+pub extern "C" fn sharp_budget_malloc(size: usize) -> *mut c_void {
     // SAFETY: mimalloc gives null for what it can't hold.
-    let memory = unsafe { mi_calloc(number, size) };
+    let memory = unsafe { mi_malloc(size) };
     if !memory.is_null() {
         // SAFETY: mimalloc just gave it.
         count(signed(unsafe { mi_usable_size(memory) }));
@@ -119,11 +119,11 @@ pub extern "C" fn sharp_budget_calloc(number: usize, size: usize) -> *mut c_void
     memory
 }
 
-/// Frees what [`sharp_budget_calloc`] gave.
+/// Frees what [`sharp_budget_malloc`] gave.
 ///
 /// # Safety
 ///
-/// `memory` is null, or [`sharp_budget_calloc`] gave it and nothing freed it since.
+/// `memory` is null, or [`sharp_budget_malloc`] gave it and nothing freed it since.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_budget_free(memory: *mut c_void) {
     if !memory.is_null() {

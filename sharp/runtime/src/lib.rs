@@ -42,6 +42,7 @@ pub mod functions;
 pub mod grapheme;
 pub mod handlers;
 pub mod hash;
+mod heap;
 pub mod html;
 pub mod iconv;
 pub mod icu;
@@ -105,7 +106,7 @@ pub mod wide;
 
 #[cfg(not(feature = "budget"))]
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: heap::Heap = heap::Heap;
 
 #[cfg(feature = "budget")]
 #[global_allocator]

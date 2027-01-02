@@ -17,8 +17,7 @@ public struct TimeZone : string
 
     public static TimeZone utc => new TimeZone("UTC");
 
-    public static List<string> names() =>
-        TimeZone.listed(false).filter((string name) => TimeZone.databaseNames.contains(name));
+    public static List<string> names() => TimeZone.listed(false).filter((string name) => TimeZone.isInDatabase(name));
 
     public static Result<TimeZone, ParseError> parse(string name) =>
         TimeZone.problem(name, "TimeZone.parse") is string problem
@@ -28,7 +27,7 @@ public struct TimeZone : string
     private static string? problem(string name, string subject)
     {
         if (
-            TimeZone.databaseNames.contains(name)
+            TimeZone.isInDatabase(name)
             || global.preg_match("/\\A[+-](?:(?:0[0-9]|1[0-7]):[0-5][0-9]|18:00)\\z/", name) == 1
         ) {
             return null;
@@ -65,17 +64,16 @@ public struct TimeZone : string
         return new Instant(localSeconds - before);
     }
 
-    private static Set<string> databaseNames = TimeZone
-        .listed(true)
-        .filter((string name) => TimeZone.hasRules(name))
-        .toSet();
+    private static Set<string> listedNames = TimeZone.listed(true).toSet();
 
     // What PHP answers of a zone. A native program answers each from timelib.
 
     private static List<string> listed(bool oldNames) =>
         global.array_values(global.timezone_identifiers_list(oldNames ? DateTimeZone.ALL_WITH_BC : DateTimeZone.ALL));
 
-    private static bool hasRules(string name) => new DateTimeZone(name).getTransitions(0, 0) is List<Any>;
+    private static bool isInDatabase(string name) =>
+        name == "UTC"
+            || TimeZone.listedNames.contains(name) && new DateTimeZone(name).getTransitions(0, 0) is List<Any>;
 
     private static bool changes(string name) =>
         new DateTimeZone(name).getTransitions() is List<Any> changes && changes.count() > 1;

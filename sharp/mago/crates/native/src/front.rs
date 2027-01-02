@@ -8625,7 +8625,7 @@ impl<'program, 'check> Front<'program, 'check> {
             b"listed" => Some(("sharp_zone_names", Type::List(mir::Element::Counted))),
             b"offsetSeconds" => Some(("sharp_zone_offset", Type::Int)),
             b"changes" => Some(("sharp_zone_changes", Type::Bool)),
-            b"hasRules" => Some(("sharp_zone_has_rules", Type::Bool)),
+            b"isInDatabase" => Some(("sharp_zone_in_database", Type::Bool)),
             _ => None,
         };
         let zone = zone.filter(|_| owner == b"TimeZone");

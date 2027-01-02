@@ -64,6 +64,31 @@ fn preg_match_answers_an_error_where_php_returns_false() {
     assert_eq!(run(b"/(?:a+)+$/", &subject), (Err(PregError::BacktrackLimit), Vec::new()));
 }
 
+/// PCRE2's interpreter takes the first matches of a pattern, and its JIT the later ones.
+#[test]
+fn a_pattern_answers_the_same_on_its_first_match_and_on_every_later_one() {
+    // More steps than the interpreter may take, and fewer than the JIT may.
+    let steps = [b"a".repeat(20), b"b".to_vec()].concat();
+    let nested = [b"(".repeat(120), b")".repeat(120)].concat();
+    let cases: [(&[u8], &[u8]); 6] = [
+        (b"/^(?:a+)+$/", &steps),
+        (b"/^(\\((?1)*\\))$/", &nested),
+        (b"/(?<year>[0-9]{4})-(?<month>[0-9]{2})(x)?/", b"on 2024-05."),
+        (b"/^\\p{L}+$/u", "\u{e9}t\u{e9}".as_bytes()),
+        (b"/^.$/u", b"\xff"),
+        (b"/a*?$/", b""),
+    ];
+    for (pattern, subject) in cases {
+        let first = run(pattern, subject);
+        for _ in 0..40 {
+            assert_eq!(run(pattern, subject), first, "{}", String::from_utf8_lossy(pattern));
+        }
+        // One longer than the interpreter takes has the JIT compile the pattern.
+        let _ = run(pattern, &b" ".repeat(300));
+        assert_eq!(run(pattern, subject), first, "{}", String::from_utf8_lossy(pattern));
+    }
+}
+
 #[test]
 fn preg_match_warns_about_a_pattern_it_cannot_read() {
     let cases = [

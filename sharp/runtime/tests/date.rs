@@ -1,4 +1,5 @@
 use sharp_runtime::date::gmdate;
+use sharp_runtime::date::is_in_database;
 use sharp_runtime::date::timezone_identifiers_list;
 use sharp_runtime::date::zone_of;
 
@@ -115,6 +116,16 @@ fn a_zone_answers_as_php_does() {
         assert_eq!(zone, Some((offset, rules, changes)), "{name}");
     }
     assert_eq!(zone_of(b"Nowhere", 0), None);
+}
+
+#[test]
+fn the_database_has_a_name_as_it_is_written_and_with_rules() {
+    for name in ["UTC", "Europe/Sofia", "EST5EDT", "US/Eastern"] {
+        assert!(is_in_database(name.as_bytes()), "{name}");
+    }
+    for name in ["europe/sofia", "EST", "CEST", "+03:00", "Nowhere", "", "UTC\0"] {
+        assert!(!is_in_database(name.as_bytes()), "{name}");
+    }
 }
 
 #[test]

@@ -574,8 +574,8 @@ pub(crate) mod text {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn sharp_zone_has_rules(name: Taken) -> bool {
-        crate::date::zone_of(&name, 0).is_some_and(|zone| zone.rules)
+    pub extern "C" fn sharp_zone_in_database(name: Taken) -> bool {
+        crate::date::is_in_database(&name)
     }
 
     #[unsafe(no_mangle)]

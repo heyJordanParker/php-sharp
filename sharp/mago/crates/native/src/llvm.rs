@@ -391,8 +391,11 @@ fn emit<'context>(
         module.add_function(name, nothing.fn_type(&[pointer.into(), integer.into(), value], false), None)
     });
     // A web program counts what it holds against its heap-hard-limit.
-    let (calloc, free) =
-        if settings.is_some() { ("sharp_budget_calloc", "sharp_budget_free") } else { ("calloc", "free") };
+    let [allocate, free] = allocator(
+        context,
+        module,
+        if settings.is_some() { ["sharp_budget_malloc", "sharp_budget_free"] } else { ["mi_malloc", "mi_free"] },
+    );
     let slots = |name| module.add_function(name, nothing.fn_type(&[pointer.into()], false), None);
     let runtime = Runtime {
         statics_read: slots("sharp_statics_read"),
@@ -430,8 +433,8 @@ fn emit<'context>(
         pending_take: module.add_function("sharp_pending_take", pointer.fn_type(&[], false), None),
         paused_end: module.add_function("sharp_paused_end", nothing.fn_type(&[], false), None),
         out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
-        allocate: module.add_function(calloc, pointer.fn_type(&[integer.into(), integer.into()], false), None),
-        free: module.add_function(free, nothing.fn_type(&[pointer.into()], false), None),
+        allocate,
+        free,
         join: module.add_function("sharp_text_join", pointer.fn_type(&text, false), None),
         int_to_text: module.add_function("sharp_text_int", pointer.fn_type(&[integer.into()], false), None),
         exception_class: module.add_function("sharp_exception_class", pointer.fn_type(&[pointer.into()], false), None),
@@ -1500,6 +1503,9 @@ struct Layout<'context> {
 /// The bit of an object's count that says it is app state, as sharp/runtime lays the count out.
 const APP: u64 = 1 << 59;
 
+/// The bit of an object's count that says the collector holds it as a root.
+const BUFFERED: u64 = 1 << 60;
+
 /// What the word of a `string`'s hash says of an ASCII one, as sharp/runtime lays it out.
 pub const KNOWN_ASCII: u64 = (1 << 55) | (1 << 54);
 
@@ -1530,6 +1536,33 @@ fn adds_to<'body>(expression: &'body Expression, local: Local, added: &mut Vec<(
 /// The object of a place, where no other holder keeps it.
 fn owned(object: Option<Lent<'_>>) -> impl Iterator<Item = BasicValueEnum<'_>> {
     object.into_iter().filter(|(_, lent)| !lent).map(|(object, _)| object)
+}
+
+/// The functions that give as many bytes as they are asked for, and take them back. LLVM knows them for what they are,
+/// so it leaves both out for an object that nothing reads.
+fn allocator<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    [allocate, free]: [&str; 2],
+) -> [FunctionValue<'context>; 2] {
+    // LLVM's `AllocFnKind`: `Alloc` with `Uninitialized`, and `Free`.
+    const ALLOCATES: u64 = 1 | 8;
+    const FREES: u64 = 4;
+    let pointer = context.ptr_type(AddressSpace::default());
+    let taken = module.add_function(allocate, pointer.fn_type(&[context.i64_type().into()], false), None);
+    let given = module.add_function(free, context.void_type().fn_type(&[pointer.into()], false), None);
+    let named = |name: &str, value| context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), value);
+    for (function, kind) in [(taken, ALLOCATES), (given, FREES)] {
+        function.add_attribute(AttributeLoc::Function, named("allockind", kind));
+        function.add_attribute(AttributeLoc::Function, context.create_string_attribute("alloc-family", allocate));
+        for always in ["nounwind", "willreturn"] {
+            function.add_attribute(AttributeLoc::Function, named(always, 0));
+        }
+    }
+    taken.add_attribute(AttributeLoc::Return, named("noalias", 0));
+    given.add_attribute(AttributeLoc::Param(0), named("allocptr", 0));
+
+    [taken, given]
 }
 
 /// The runtime's `sharp_alone`, whether one thread holds every object.
@@ -1633,7 +1666,7 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let entries = layouts::table(context);
                 // Bit 60 says the collector holds the object as a root, and bit 59 that it is app state, as
                 // sharp/runtime lays the count out.
-                let holders = builder.build_and(count, integer.const_int(!((1 << 60) | APP), false), "")?;
+                let holders = builder.build_and(count, integer.const_int(!(BUFFERED | APP), false), "")?;
                 let last = builder.build_int_compare(IntPredicate::EQ, holders, integer.const_zero(), "")?;
                 builder.build_conditional_branch(last, dies, lives)?;
                 builder.position_at_end(dies);
@@ -1664,6 +1697,28 @@ impl<'context, 'module> Counting<'context, 'module> {
         let (take, give) = numbers(context, module, shared)?;
 
         Ok(Self { context, module, retain, release, free: runtime.free, forget: runtime.cycle_forget, take, give })
+    }
+
+    /// Writes what tells the collector that the object at `held` goes, where it holds the object as a root.
+    fn forget_root(
+        &self,
+        builder: &Builder<'context>,
+        drop: FunctionValue<'context>,
+        held: PointerValue<'context>,
+    ) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let count = builder.build_load(integer, held, "")?;
+        relaxed(count)?;
+        let marked = builder.build_and(count.into_int_value(), integer.const_int(BUFFERED, false), "")?;
+        let root = builder.build_int_compare(IntPredicate::NE, marked, integer.const_zero(), "")?;
+        let [forgets, goes_on] = ["forgets", "goes_on"].map(|name| self.context.append_basic_block(drop, name));
+        builder.build_conditional_branch(root, forgets, goes_on)?;
+        builder.position_at_end(forgets);
+        builder.build_call(self.forget, &[held.into()], "")?;
+        builder.build_unconditional_branch(goes_on)?;
+        builder.position_at_end(goes_on);
+
+        Ok(())
     }
 
     /// Writes what gives the number of the object at `held` back, once what it held is released.
@@ -1741,11 +1796,11 @@ impl<'context, 'module> Counting<'context, 'module> {
         let exception = before == EXCEPTION_HEADER;
         // An exception's cause can lead back to it, so its visit starts at the cause, the slot before its fields.
         let visit = if exception {
-            builder.build_call(self.forget, &[held.into()], "")?;
+            self.forget_root(&builder, drop, held)?;
             let visited: Vec<Type> = std::iter::once(Type::Object).chain(fields.iter().copied()).collect();
             self.visit(name, object, ExceptionLayout::PREVIOUS, &visited)?
         } else if cyclic {
-            builder.build_call(self.forget, &[held.into()], "")?;
+            self.forget_root(&builder, drop, held)?;
             self.visit(name, object, before, fields)?
         } else {
             pointer.const_null()
@@ -3706,10 +3761,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// `size` bytes of zeroed memory.
     fn memory(&self, size: IntValue<'context>) -> Result<PointerValue<'context>, Failure> {
-        let one = self.context.i64_type().const_int(1, false);
         let memory = self
             .builder
-            .build_call(self.runtime.allocate, &[one.into(), size.into()], "")?
+            .build_call(self.runtime.allocate, &[size.into()], "")?
             .try_as_basic_value()
             .unwrap_basic()
             .into_pointer_value();
@@ -3720,6 +3774,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_call(self.runtime.out_of_memory, &[], "")?;
         self.builder.build_unreachable()?;
         self.builder.position_at_end(goes_on);
+        // LLVM leaves out the zeros that the object's own fields are then written over.
+        self.builder.build_memset(memory, 8, self.context.i8_type().const_zero(), size)?;
 
         Ok(memory)
     }

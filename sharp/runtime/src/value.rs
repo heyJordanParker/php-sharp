@@ -2884,14 +2884,19 @@ impl Keyed {
         entries.listed[entries.gaps..].iter().filter_map(Entry::pair)
     }
 
-    /// The entry at `index` in the order they were added.
-    fn at(&self, index: usize) -> impl Iterator<Item = (KeyRef<'_>, &Slot)> {
+    /// What `read` gives of each entry in the order they were added, or of the one at the index `only`.
+    fn read<T>(&self, only: Option<usize>, read: impl Fn(&Entry) -> T) -> Vec<T> {
         let entries = self.entries();
         let listed = &entries.listed[entries.gaps..];
         // Where no gap stands between the entries, each is at its own index.
-        let (from, skipped) = if listed.len() == entries.length { (index.min(listed.len()), 0) } else { (0, index) };
+        if listed.len() == entries.length {
+            return only.map_or(listed, |index| &listed[index..=index]).iter().map(read).collect();
+        }
+        let (skipped, count) = only.map_or((0, entries.length), |index| (index, 1));
+        let mut given = Vec::with_capacity(count);
+        given.extend(listed.iter().filter(|entry| !entry.is_gone()).skip(skipped).take(count).map(read));
 
-        listed[from..].iter().filter_map(Entry::pair).skip(skipped).take(1)
+        given
     }
 
     /// Makes room for `entries` in an empty table.
@@ -3153,47 +3158,37 @@ pub extern "C" fn sharp_table_clear(table: &mut Keyed) {
 /// The `List` of the keys, in the order they were added.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, kind: u8) -> Reference {
-    keys_of(table.iter(), table.len(), kind)
+    keys_of(&table, None, kind)
 }
 
 /// The `List` of the one key at an index the table has.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_key_at(table: ManuallyDrop<Keyed>, kind: u8, index: usize) -> Reference {
-    keys_of(table.at(index), 1, kind)
+    keys_of(&table, Some(index), kind)
 }
 
-/// The `List` of the keys of at most `count` entries.
-fn keys_of<'table>(entries: impl Iterator<Item = (KeyRef<'table>, &'table Slot)>, count: usize, kind: u8) -> Reference {
+/// The `List` of every key, or of the one at an index. A table's keys are all of one kind.
+fn keys_of(table: &Keyed, only: Option<usize>, kind: u8) -> Reference {
+    // A `string` and an object are counted, and a case needs no count.
     if kind == TEXT {
-        let keys = entries.filter_map(|(key, _)| match &*key {
-            Key::Text(text) => Some(text.0.clone()),
-            Key::Word(_) => None,
-            Key::Object(_) => None,
+        let keys = table.read(only, |entry| match Key::clone(&entry.key()) {
+            Key::Text(text) => text.0,
+            Key::Object(object) => object,
+            Key::Word(_) => panic!("a key of a table of texts is a number"),
         });
 
-        return List::new(gathered(keys, count)).0;
+        return List::new(keys).0;
     }
-    let keys = entries.filter_map(|(key, _)| match &*key {
-        Key::Word(word) => Some(*word),
-        Key::Text(_) => None,
-        Key::Object(object) => Some(ManuallyDrop::new(object.clone()).0.as_ptr() as i64),
-    });
-    // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
-    List::new(gathered(keys, count)).0
-}
+    let key = |entry: &Entry| {
+        if entry.mark != 0 {
+            // The list is another holder of an object.
+            std::mem::forget(Key::clone(&entry.key()));
+        }
 
-/// The values the walk gives, `count` of them at most.
-fn gathered<T>(values: impl Iterator<Item = T>, count: usize) -> Vec<T> {
-    let mut held = Vec::with_capacity(count);
-    let mut given = 0;
-    for (room, value) in held.spare_capacity_mut().iter_mut().zip(values) {
-        room.write(value);
-        given += 1;
-    }
-    // SAFETY: the loop wrote this many places from the start.
-    unsafe { held.set_len(given) };
+        entry.word.cast_signed()
+    };
 
-    held
+    List::new(table.read(only, key)).0
 }
 
 /// The `List` of the keys of a `Map` whose keys are of both kinds, each as a value of any type, in the order they were
@@ -3254,39 +3249,43 @@ pub extern "C" fn sharp_map_equals(one: ManuallyDrop<Keyed>, two: ManuallyDrop<K
 /// The `List` of the values, in the order their keys were added, each of `size` bytes: 1 for a `bool`, else 8.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) -> Reference {
-    values_of(table.entries(), table.iter(), table.len(), size)
+    values_of(&table, None, size)
 }
 
 /// The `List` of the one value at an index the table has, of `size` bytes as in [`sharp_table_values`].
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_value_at(table: ManuallyDrop<Keyed>, size: usize, index: usize) -> Reference {
-    values_of(table.entries(), table.at(index), 1, size)
+    values_of(&table, Some(index), size)
 }
 
-/// The `List` of the values of at most `count` entries of the table.
-fn values_of<'table>(
-    table: &Entries,
-    entries: impl Iterator<Item = (KeyRef<'table>, &'table Slot)>,
-    count: usize,
-    size: usize,
-) -> Reference {
-    let values = entries.map(|(_, value)| *value);
-    if table.mixed {
-        return List::new(gathered(values.map(Held::taking), count)).0;
+/// The `List` of every value, or of the one at an index. A null of a `T?` of an object is left out.
+fn values_of(table: &Keyed, only: Option<usize>, size: usize) -> Reference {
+    let entries = table.entries();
+    if entries.mixed {
+        return List::new(table.read(only, |entry| Held::taking(entry.value))).0;
     }
-    if table.counted {
-        let values = values.filter_map(|value| {
-            retain(value);
-            ManuallyDrop::into_inner(held(value))
-        });
+    if entries.counted {
+        let whole = Cell::new(true);
+        let values = table.read(only, |entry| {
+            let value = Option::<Reference>::clone(&held(entry.value));
+            whole.set(whole.get() & value.is_some());
 
-        return List::new(gathered(values, count)).0;
+            value
+        });
+        if !whole.get() {
+            return List::new(values.into_iter().flatten().collect()).0;
+        }
+        let mut values = ManuallyDrop::new(values);
+        let (first, length, room) = (values.as_mut_ptr(), values.len(), values.capacity());
+
+        // SAFETY: each value is some, and a `Reference` is one pointer, as is an `Option` that holds one.
+        return List::new(unsafe { Vec::from_raw_parts(first.cast::<Reference>(), length, room) }).0;
     }
     if size == 1 {
-        return List::new(gathered(values.map(|value| value[0] & 0xff != 0), count)).0;
+        return List::new(table.read(only, |entry| entry.value[0] & 0xff != 0)).0;
     }
 
-    List::new(gathered(values.map(|value| value[0].cast_signed()), count)).0
+    List::new(table.read(only, |entry| entry.value[0].cast_signed())).0
 }
 
 /// The message of a read or a write of a `List` at an index it does not have.

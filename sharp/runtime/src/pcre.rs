@@ -519,8 +519,20 @@ struct Regex {
     /// Each group's name by its number, or empty when the pattern names none.
     names: Vec<Option<Rc<[u8]>>>,
     /// Whether the JIT compiled the pattern.
-    jit: bool,
+    jit: Cell<bool>,
+    /// What PCRE2's interpreter may still read before the JIT compiles the pattern, as [`Search::is_short`] counts it.
+    /// To compile one takes as long as to interpret it on a hundred short texts, and most patterns of a program that
+    /// runs once meet a few.
+    interprets: Cell<usize>,
 }
+
+/// What the interpreter may read for each pattern: about 30 short texts.
+const INTERPRETS: usize = 4096;
+
+/// The longest text the interpreter reads, and the most groups of a pattern it runs, so what the JIT's stack has no room
+/// for is refused on the first match as on any later one.
+const INTERPRETED: usize = 256;
+const INTERPRETED_GROUPS: usize = 16;
 
 impl Drop for Regex {
     fn drop(&mut self) {
@@ -560,7 +572,14 @@ impl Regex {
             warn(&format!("Compilation failed: {message} at offset {offset}"));
             return None;
         };
-        let mut regex = Self { code, utf: parsed.options & ffi::UTF != 0, groups: 0, names: Vec::new(), jit: false };
+        let mut regex = Self {
+            code,
+            utf: parsed.options & ffi::UTF != 0,
+            groups: 0,
+            names: Vec::new(),
+            jit: Cell::new(false),
+            interprets: Cell::new(INTERPRETS),
+        };
         // A pattern can turn UTF on itself, with (*UTF), where \C would cut a character.
         if !regex.utf
             && regex.number(ffi::INFO_HASBACKSLASHC) != 0
@@ -569,13 +588,18 @@ impl Regex {
             warn("Compilation failed: using \\C is incompatible with UTF-8 mode");
             return None;
         }
-        // A pattern the JIT can't compile runs in PCRE2's interpreter.
-        // SAFETY: `code` is a compiled pattern.
-        regex.jit = unsafe { ffi::pcre2_jit_compile_8(code.as_ptr(), ffi::JIT_COMPLETE) } == 0;
         regex.groups = regex.number(ffi::INFO_CAPTURECOUNT) as usize + 1;
         regex.names = regex.names();
 
         Some(regex)
+    }
+
+    /// Has the JIT compile the pattern. One it can't compile goes on in the interpreter.
+    #[cold]
+    fn compile_for_speed(&self) {
+        self.interprets.set(0);
+        // SAFETY: `code` is a compiled pattern, which this thread alone holds and no match reads now.
+        self.jit.set(unsafe { ffi::pcre2_jit_compile_8(self.code.as_ptr(), ffi::JIT_COMPLETE) } == 0);
     }
 
     fn number(&self, what: u32) -> u32 {
@@ -913,13 +937,40 @@ impl Search<'_> {
         // nowhere, is given a byte.
         let start = if self.subject.is_empty() { c"".as_ptr().cast() } else { self.subject.as_ptr() };
 
+        let interpreted = self.regex.interprets.get() > 0 && self.is_short();
         // As PHP does, a match with no check left to make goes straight to the JIT's code.
-        let matching =
-            if self.regex.jit && options == ffi::NO_UTF_CHECK { ffi::pcre2_jit_match_8 } else { ffi::pcre2_match_8 };
+        let matching = if self.regex.jit.get() && options == ffi::NO_UTF_CHECK {
+            ffi::pcre2_jit_match_8
+        } else {
+            ffi::pcre2_match_8
+        };
         // SAFETY: `start` is `subject`, read for its length, and `data` and the context live through the call.
-        unsafe {
+        let count = unsafe {
             matching(self.regex.code.as_ptr(), start, self.subject.len(), offset, options, self.data, self.context)
+        };
+        if interpreted && count < ffi::ERROR_PARTIAL {
+            // The interpreter reaches a limit that the JIT may not.
+            self.regex.compile_for_speed();
+
+            // SAFETY: the caller's contract.
+            return unsafe { self.run(offset, options) };
         }
+
+        count
+    }
+
+    /// Whether the interpreter takes this match. The JIT compiles the pattern otherwise.
+    fn is_short(&self) -> bool {
+        // Each match costs as much as a few dozen bytes before it reads any.
+        let cost = self.subject.len() + INTERPRETS / 32;
+        let left = self.regex.interprets.get();
+        if self.subject.len() > INTERPRETED || self.regex.groups > INTERPRETED_GROUPS || left < cost {
+            self.regex.compile_for_speed();
+            return false;
+        }
+        self.regex.interprets.set(left - cost);
+
+        true
     }
 
     /// Matches from `offset`, and answers the two ends of the match and of each group up to the last that matched.
@@ -1118,6 +1169,7 @@ mod ffi {
     pub const ERROR_UTF8_ERR21: c_int = -23;
     pub const ERROR_BADUTFOFFSET: c_int = -36;
     pub const ERROR_JIT_STACKLIMIT: c_int = -46;
+    pub const ERROR_PARTIAL: c_int = -2;
     pub const ERROR_MATCHLIMIT: c_int = -47;
     pub const ERROR_DEPTHLIMIT: c_int = -53;
     pub const ERROR_BACKSLASH_C_CALLER_DISABLED: c_int = 183;
