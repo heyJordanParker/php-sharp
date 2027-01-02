@@ -37,6 +37,7 @@ foreach (is_file($report) ? file($report) : [] as $line) {
 $platform = strtolower(PHP_OS) . '-' . php_uname('m');
 $mago = "$root/sharp/build/$platform/mago";
 $archive = "$mago/release/libmago_native.a";
+$compiler = "$mago/release/examples/phpt_host";
 $for = '';
 if (PHP_OS === 'Linux') {
     // The program links musl whole, as sharp/bin/native-program builds it, with a toolchain of the build folder.
@@ -70,7 +71,7 @@ if ($done === [] || count($done) >= count($tests)) {
         }
     }
     $commands[] = 'cargo build -q --release -p mago-native --features llvm,interpret --example phpt_host';
-    $commands[] = "SHARP_SYSTEM_LIBRARIES=$libraries " . escapeshellarg("$mago/release/examples/phpt_host") . ' '
+    $commands[] = "SHARP_SYSTEM_LIBRARIES=$libraries " . escapeshellarg($compiler) . ' '
         . escapeshellarg($host);
     foreach ($commands as $command) {
         passthru('cd ' . escapeshellarg("$root/sharp/mago") . " && $command", $failed);
@@ -198,7 +199,7 @@ $running = [];
 $start = hrtime(true);
 $in_time = fn (): bool => hrtime(true) - $start < RUN_SECONDS * 1e9;
 // Starts a worker's program on one section of the test, its `SKIPIF` or its file.
-$begin = function (int $worker, string $test, string $text, string $section) use ($host, $build, $name, $compiled): array {
+$begin = function (int $worker, string $test, string $text, string $section) use ($host, $compiler, $build, $name, $compiled): array {
     $cwd = dirname("$build/$worker/$name/$test");
     $alone = $compiled && $section === 'FILE';
     $settings = settings($text, $cwd);
@@ -217,7 +218,7 @@ $begin = function (int $worker, string $test, string $text, string $section) use
     if ($alone) {
         // The program is made beside the worker's tests, and runs once it is.
         $made = "$build/$worker/program";
-        $capped = ['sh', '-c', $limits . ' "$1" "$2" "$PWD/zc.php" || exit; shift; shift; exec "$0" "$@"', $made, $host, $made];
+        $capped = ['sh', '-c', $limits . ' "$1" "$2" "$PWD/zc.php" || exit; shift; shift; exec "$0" "$@"', $made, $compiler, $made];
     }
     $command = [...$capped, ...($section === 'FILE' ? arguments($text) : [])];
     $process = proc_open($command, $streams, $pipes, $cwd, environment($text));

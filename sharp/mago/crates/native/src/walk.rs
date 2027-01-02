@@ -164,6 +164,7 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Call(_, values)
         | Expression::Runtime(_, _, values)
         | Expression::Given(_, _, values)
+        | Expression::Foreign(_, _, _, values)
         | Expression::List(_, values) => {
             for value in values {
                 each(value, found);
@@ -175,6 +176,7 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Unary(_, value)
         | Expression::Copy(_, value)
         | Expression::Field(value, ..)
+        | Expression::Load(_, value)
         | Expression::Part(value, _)
         | Expression::Small(_, value)
         | Expression::Whole(_, value)
@@ -223,6 +225,7 @@ pub(crate) fn each<'body>(expression: &'body Expression, found: &mut dyn FnMut(N
         | Expression::Locked(one, _, two)
         | Expression::Binary(_, _, one, two)
         | Expression::And(one, two)
+        | Expression::Store(_, one, two)
         | Expression::Or(one, two)
         | Expression::Caused(one, two)
         | Expression::Kept(one, two)
@@ -399,6 +402,7 @@ pub(crate) fn children(expression: &mut Expression, found: &mut dyn FnMut(Child<
         | Expression::Call(_, values)
         | Expression::Runtime(_, _, values)
         | Expression::Given(_, _, values)
+        | Expression::Foreign(_, _, _, values)
         | Expression::List(_, values) => {
             for value in values {
                 found(Child::Expression(value));
@@ -410,6 +414,7 @@ pub(crate) fn children(expression: &mut Expression, found: &mut dyn FnMut(Child<
         | Expression::Unary(_, value)
         | Expression::Copy(_, value)
         | Expression::Field(value, ..)
+        | Expression::Load(_, value)
         | Expression::Part(value, _)
         | Expression::Small(_, value)
         | Expression::Whole(_, value)
@@ -458,6 +463,7 @@ pub(crate) fn children(expression: &mut Expression, found: &mut dyn FnMut(Child<
         | Expression::Locked(one, _, two)
         | Expression::Binary(_, _, one, two)
         | Expression::And(one, two)
+        | Expression::Store(_, one, two)
         | Expression::Or(one, two)
         | Expression::Caused(one, two)
         | Expression::Kept(one, two)

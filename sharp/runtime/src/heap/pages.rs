@@ -320,18 +320,48 @@ pub(super) fn keep_within(more: usize) {
     }
 }
 
+/// The bytes of the kernel's own pages, which are 16 KiB on a Mac with Apple silicon, and may be more than [`PAGE`] on
+/// other computers too.
+fn kernel_page() -> usize {
+    static KNOWN: AtomicUsize = AtomicUsize::new(0);
+
+    let known = KNOWN.load(Ordering::Relaxed);
+    if known != 0 {
+        return known;
+    }
+    // SAFETY: `sysconf` reads a setting of the system.
+    let size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(PAGE).max(PAGE);
+    KNOWN.store(size, Ordering::Relaxed);
+
+    size
+}
+
+/// The start and the size of the kernel's pages that the memory covers whole.
+const fn whole_pages(start: usize, size: usize, page: usize) -> (usize, usize) {
+    let first = start.next_multiple_of(page);
+
+    (first, ((start + size) / page * page).saturating_sub(first))
+}
+
 /// Has the kernel take the memory of free pages back, and says whether they are zeros then.
+///
+/// The kernel takes its own pages alone, and rounds what it is asked for up to them. So it is asked for those the
+/// memory covers whole, as what stands beside it in the first and the last may be in use.
 ///
 /// # Safety
 ///
 /// Nothing reads what the pages hold.
 pub(super) unsafe fn give_to_kernel(start: usize, size: usize) -> bool {
+    let (first, whole) = whole_pages(start, size, kernel_page());
+    if whole == 0 {
+        return false;
+    }
     let zeros = cfg!(target_os = "linux");
     let advice = if zeros { libc::MADV_DONTNEED } else { libc::MADV_FREE };
     // SAFETY: the caller's contract above.
-    let done = unsafe { libc::madvise(start as *mut libc::c_void, size, advice) } == 0;
+    let done = unsafe { libc::madvise(first as *mut libc::c_void, whole, advice) } == 0;
 
-    done && zeros
+    done && zeros && whole == size
 }
 
 fn free<T>(with: impl FnOnce(&mut Free) -> T) -> T {
@@ -439,6 +469,61 @@ mod tests {
     use super::give;
     use super::resize;
     use super::take;
+    use super::whole_pages;
+
+    #[test]
+    fn the_kernel_gets_only_its_own_pages_that_are_free_whole() {
+        let page = 16 * 1024;
+        let base = 64 * page;
+
+        assert_eq!(whole_pages(base, 3 * page, page), (base, 3 * page));
+        assert_eq!(whole_pages(base + PAGE, 3 * page, page), (base + page, 2 * page));
+        assert_eq!(whole_pages(base, page + PAGE, page), (base, page));
+        assert_eq!(whole_pages(base + PAGE, page, page).1, 0);
+        assert_eq!(whole_pages(base + PAGE, PAGE, PAGE), (base + PAGE, PAGE));
+    }
+
+    /// A free `PAGE` at the start of a kernel page whose other bytes are in use: the kernel page keeps what it holds, as
+    /// the kernel rounds what it is asked for up to the whole page. On macOS the page stays resident after `MADV_FREE`
+    /// until memory runs short, so the test reads the bit of `mincore` that the advice clears at once, which says the
+    /// page was written since it was last given back.
+    #[test]
+    fn a_free_page_beside_memory_in_use_leaves_the_kernel_page_as_it_is() {
+        // SAFETY: `sysconf` reads a setting of the system.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(PAGE).max(PAGE);
+        // SAFETY: an anonymous mapping of its own, which nothing else reads.
+        let mapped = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                2 * page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(mapped, libc::MAP_FAILED);
+        let start = (mapped as usize).next_multiple_of(page);
+        // SAFETY: the kernel page at `start` lies within the mapping.
+        unsafe { std::ptr::write_bytes(start as *mut u8, 0xAB, page) };
+
+        // SAFETY: the test reads the rest of the page after this call, and the first `PAGE` not at all.
+        unsafe { super::give_to_kernel(start, PAGE) };
+
+        // SAFETY: as above.
+        let beside = unsafe { std::slice::from_raw_parts((start + PAGE) as *const u8, page - PAGE) };
+        assert!(beside.iter().all(|byte| *byte == 0xAB));
+        if page > PAGE {
+            // The page was written, so the system says so until the advice takes the page.
+            let mut resident = [0_u8; 1];
+            // SAFETY: the page is mapped, and `resident` holds the one byte a page of the range needs.
+            let asked = unsafe { libc::mincore(start as *mut libc::c_void, page, resident.as_mut_ptr().cast()) };
+            let written = if cfg!(target_os = "macos") { 4 } else { 1 };
+            assert_eq!((asked, resident[0] & written), (0, written));
+        }
+        // SAFETY: the mapping made above, which nothing holds any more.
+        unsafe { libc::munmap(mapped, 2 * page) };
+    }
 
     #[test]
     fn runs_keep_what_is_written_and_never_overlap() {

@@ -284,6 +284,12 @@ impl<'analysis> Types<'analysis> {
         self.artifacts.named_arguments.get(&(span.start.offset, span.end.offset)).copied()
     }
 
+    /// The type the analysis gave `expression`, or none for a class name, which it gives no type.
+    #[must_use]
+    pub fn found_expression_type(&self, expression: &Expression) -> Option<&'analysis TUnion> {
+        self.artifacts.get_expression_type(expression)
+    }
+
     /// The type the analysis gave `expression`.
     #[must_use]
     pub fn expression_type(&self, expression: &Expression) -> &'analysis TUnion {

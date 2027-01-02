@@ -7375,6 +7375,49 @@ public class Layout
 
 **An import never carries `uses`,** because a library's effect lives in its one `extern` declaration (section 29).
 
+### Functions of C
+
+Write `extern "C"` on a body-less `public`, `internal` or `private` `static` method of a class to call the C function of its name, with no wrapper:
+
+<!-- example c-function: ignore a call of C needs the native build, which plain PHP's engine lacks -->
+```csharp
+import Sharp.Interop.Int32;
+
+internal static class Libc
+{
+    internal static extern "C" Int32 abs(Int32 value);   // compiles: calls C's abs
+}
+```
+
+**The method's signature states the C ABI.** Each parameter and the result is a number type of `Sharp.Interop` (`Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `ISize`, `USize`, `Float32` or `Float64`), or `void` for a result. These are library structs that wrap `value`, and no checker primitives. An `int` or a `float` passes to one with no cast, and an `int` that its width doesn't hold throws `ArgumentOutOfRangeException`, as `Libc.abs(3000000000)` does. A C result arrives as its struct, and `.value` gives the `int` or `float`. This differs from the `extern` modifier without a string, which declares a plain PHP member (section 29), and from `extern Class.method uses …;`, which states the effects of a method.
+
+**A `Pointer<T>` is a machine address of values of the C type `T`,** as C's `T*`, and the native build holds it as that address. Nothing tracks it and no index is checked, so the app frees what it allocates and reads only what C gave it. A C function takes and gives one, as `memcmp` does:
+
+<!-- example c-pointer: ignore a pointer of C needs the native build, which plain PHP's engine lacks -->
+```csharp
+import Sharp.Interop.Int32;
+import Sharp.Interop.Pointer;
+import Sharp.Interop.USize;
+
+internal static class Libc
+{
+    internal static extern "C" Int32 memcmp(Pointer<Int32> left, Pointer<Int32> right, USize count);
+}
+
+const numbers = Pointer<Int32>.allocateZeroed(4);   // compiles: calloc of 4 Int32
+numbers[1] = 7;                                      // writes the Int32 at the second place
+const copy = Pointer<Int32>.allocate(4);
+copy[1] = 7;
+const differs = Libc.memcmp(numbers, copy, 8).value;   // 0 when the first two places match
+copy.free();
+numbers.free();
+```
+
+- **`p[i]` reads and writes the element as C holds it:** `Pointer<Int32>` gives an `Int32`, and `p[i] = 5` writes an `Int32`.
+- **`offset(n)` counts elements of `T`,** as C's `p + n` does, so `cast<UInt8>().offset(n)` steps by bytes.
+- **`Pointer<T>.allocate(count)` and `Pointer<T>.allocateZeroed(count)` allocate `count` elements,** one with no `count`, by `malloc` and `calloc` of `count` times the size of `T`. They throw `InvalidOperationException` when C gives no memory. `free()` is C's `free`.
+- **`Pointer<T>.fromAddress(address)` makes a pointer of an `int`,** and `address` gives it back. `cast<U>()` reads the same memory as another type.
+
 ### Standard library namespaces
 
 Import a standard library class from its domain under `Sharp`, as `import Sharp.Encoding.Json;`.

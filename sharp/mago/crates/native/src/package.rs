@@ -332,6 +332,7 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
         Expression::Join(values)
         | Expression::Runtime(_, _, values)
         | Expression::Given(_, _, values)
+        | Expression::Foreign(_, _, _, values)
         | Expression::List(_, values) => each(values, offsets),
         Expression::Invoke(slot, _, values) => {
             *slot += offsets.slots;
@@ -439,11 +440,13 @@ fn expression(found: &mut Expression, offsets: Offsets<'_>) {
         | Expression::ArrayCount(value)
         | Expression::TextLength(value)
         | Expression::Cast(_, value)
+        | Expression::Load(_, value)
         | Expression::Checked(_, value, ..)
         | Expression::FloatToInt(value) => expression(value, offsets),
         Expression::Then(one, two)
         | Expression::Binary(_, _, one, two)
         | Expression::And(one, two)
+        | Expression::Store(_, one, two)
         | Expression::Or(one, two)
         | Expression::Caused(one, two)
         | Expression::Kept(one, two)

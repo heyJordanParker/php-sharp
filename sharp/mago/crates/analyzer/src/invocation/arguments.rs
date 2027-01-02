@@ -35,8 +35,10 @@ use mago_codex::ttype::takes_bytes;
 use mago_codex::ttype::template::TemplateResult;
 use mago_codex::ttype::template::inferred_type_replacer;
 use mago_codex::ttype::union::TUnion;
+use mago_names::CBacking;
 use mago_names::ResolvedNames;
 use mago_names::TAKES_EVENT;
+use mago_names::c_backing;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
@@ -489,6 +491,17 @@ pub fn refuses_async_for_any_value<'arena>(
     true
 }
 
+/// Whether `declared` is a C number or string type of `Sharp.Interop` that a `given` value of the kind it holds fills
+/// with no cast.
+pub fn takes_c_value(declared: &TUnion, given: &TUnion) -> bool {
+    match declared.get_single_named_object().and_then(|named| c_backing(named.name.as_bytes())) {
+        Some(CBacking::Int) => given.is_int(),
+        Some(CBacking::Float) => given.is_float(),
+        Some(CBacking::String) => given.is_string(),
+        None => false,
+    }
+}
+
 pub fn verify_argument_type<'arena>(
     context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,
@@ -577,6 +590,11 @@ pub fn verify_argument_type<'arena>(
     // A refused parameter type, as a type parameter whose bound the checker refused, takes any value, null too, and its
     // one error is the refusal's.
     if is_refused_type(parameter_type) {
+        return true;
+    }
+
+    // Spec section 23: a C number or string type of `Sharp.Interop` takes a value of the kind it holds, with no cast.
+    if context.dialect.is_sharp() && takes_c_value(parameter_type, input_type) {
         return true;
     }
 

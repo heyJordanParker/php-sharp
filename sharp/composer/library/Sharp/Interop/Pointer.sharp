@@ -1,0 +1,30 @@
+namespace Sharp.Interop;
+
+// A raw machine address of values of C type `T`, as C's `T*`. It is not tracked, and no index is checked.
+public final class Pointer<T>
+{
+    public T this[int index]
+    {
+        get => throw new InvalidOperationException("A `Pointer` is read by the native build.");
+        set => throw new InvalidOperationException("A `Pointer` is written by the native build.");
+    }
+
+    public int address => throw new InvalidOperationException("A `Pointer` is read by the native build.");
+
+    public static Pointer<T> fromAddress(int address) =>
+        throw new InvalidOperationException("A `Pointer` is made by the native build.");
+
+    public static Pointer<T> allocate(int count = 1) =>
+        throw new InvalidOperationException("A `Pointer` is made by the native build.");
+
+    public static Pointer<T> allocateZeroed(int count = 1) =>
+        throw new InvalidOperationException("A `Pointer` is made by the native build.");
+
+    public Pointer<T> offset(int count) =>
+        throw new InvalidOperationException("A `Pointer` is moved by the native build.");
+
+    public Pointer<TTarget> cast<TTarget>() =>
+        throw new InvalidOperationException("A `Pointer` is cast by the native build.");
+
+    public void free() => throw new InvalidOperationException("A `Pointer` is freed by the native build.");
+}

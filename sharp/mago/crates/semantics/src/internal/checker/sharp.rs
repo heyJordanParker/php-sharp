@@ -1591,7 +1591,8 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
                 // Spec section 34: a method is `async`, and the analyzer checks its return type.
                 | Modifier::Async(_)
                 // `check_extern` decides where an `extern` method goes.
-                | Modifier::Extern(_),
+                | Modifier::Extern(_)
+                | Modifier::ExternC(..),
             )
             | Node::FunctionLikeReturnTypeHint(_)
             // The analyzer's `check_listener` decides which methods listen.
@@ -3453,7 +3454,7 @@ fn check_extension(extension: &Extension, context: &mut Context<'_, '_, '_>) {
 
 /// Whether a method is `extern`: its body is native, compiled into the engine, as spec section 29 writes it.
 fn is_extern(method: &Method) -> bool {
-    method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Extern(_)))
+    method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Extern(_) | Modifier::ExternC(..)))
 }
 
 /// Refuses every effect in the `uses` of a method with a body, spec section 29: the checker works a body's effects out

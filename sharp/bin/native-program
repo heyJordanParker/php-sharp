@@ -62,7 +62,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams console_questions child_processes command_lines kinds parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places console_streams console_questions child_processes command_lines kinds parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept c_calls c_pointers)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -10563,6 +10563,21 @@ public class Later
     public string told() => `${this.after == null} ${this.log.count()}`;
 }
 SHARP
+# A closure of plain PHP runs where a `Function` is taken.
+cat > app/Runs.sharp <<'SHARP'
+namespace App;
+
+public class Runs
+{
+    public string told(Function<string(int, string)> make) => make(2, "boxes");
+
+    public float halved(Function<float(int)> by) => by(9);
+
+    public string named(Function<string?(int)> by) => by(1) ?? "none";
+
+    public void listed(Function<void(List<string>)> seen) => seen(["a", "b"]);
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -10681,8 +10696,22 @@ echo (new App\Tally(5, 1.5, true))->told(), "\n";
 echo (new App\Tally(null))->told(), "\n";
 echo (new App\Later())->told(), "\n";
 echo (new App\Later(null))->told(), "\n";
+echo (new App\Later(fn () => 1))->told(), "\n";
+$times = 3;
+$runs = new App\Runs();
+echo $runs->told(fn (int $count, string $what) => $count * $times . " " . $what), "\n";
+echo $runs->halved(fn (int $number) => intdiv($number, 2)), "\n";
+echo $runs->named(fn () => null), "\n";
+$runs->listed(function (array $items) {
+    echo implode(",", $items), "\n";
+});
 try {
-    new App\Later(fn () => 1);
+    $runs->told(fn () => 5);
+} catch (TypeError $error) {
+    echo "another\n";
+}
+try {
+    new App\Later("strlen");
 } catch (TypeError $error) {
     echo "refused\n";
 }
@@ -10734,6 +10763,12 @@ true 0
 -1 0.5 false 0
 true 0
 true 0
+false 0
+6 boxes
+4
+none
+a,b
+another
 refused
 hello shoes
 hello back
@@ -10755,6 +10790,15 @@ cd "$project"
 "$sharp" new console hosts-app
 cd hosts-app
 mkdir app/Checks
+# A closure of compiled plain PHP runs where a `Function` is taken.
+cat > app/Runs.sharp <<'SHARP'
+namespace App;
+
+public class Runs
+{
+    public string named(Function<string?(int)> by) => by(1) ?? "none";
+}
+SHARP
 cat > app/Checks/host.php <<'PHP'
 <?php
 
@@ -10783,9 +10827,18 @@ final class Probe implements Plugin, BeforeAnalysisHook
     public function beforeAnalysis(BeforeAnalysisContext $context): void {}
 }
 
+final class Passes
+{
+    public function show(): string
+    {
+        return (new App\Runs())->named(fn () => null);
+    }
+}
+
 echo (new Probe())->definition->name, "\n";
 echo get_class(new Probe()), "\n";
 var_dump((new Probe()) instanceof Plugin);
+echo (new Passes())->show(), "\n";
 
 // The library's constructors take a list of objects, a named argument and any number of extensions.
 $extension = new Extension('app/probe', 'Probe', '1', analyzerPlugins: [new Probe()]);
@@ -10808,6 +10861,7 @@ diff <(printf '%s\n' "$output") - <<'OUTPUT'
 Probe
 Probe
 bool(true)
+none
 app/probe
 bool(true)
 registered
@@ -17572,6 +17626,122 @@ if [[ $output != *"<h1>shop</h1>"* || $after != *"<h1>shop two</h1>"* ]]; then
   exit 1
 fi
 echo "sharp watch served the page again after a save."
+}
+
+c_calls() {
+# Spec section 23: a body-less `static extern "C"` method calls the C function of its name, and the C number types of
+# `Sharp.Interop` take an `int` of the width they hold.
+cd "$project"
+"$sharp" new console c-calls
+cd c-calls
+cat > app/Libc.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Interop.Int32;
+import Sharp.Interop.Int8;
+import Sharp.Interop.Float64;
+
+internal static class Libc
+{
+    internal static extern "C" Int32 abs(Int32 value);
+
+    internal static extern "C" Int32 labs(Int8 value);
+
+    internal static extern "C" Float64 fabs(Float64 value);
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(`${Libc.abs(-5).value} ${Libc.abs(7).value} ${Libc.fabs(-2.5).value}`);
+        try {
+            Libc.labs(300);
+        } catch (ArgumentOutOfRangeException error) {
+            this.console.writeLine(error.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/c-calls.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+local output expected
+output="$("$project/c-calls.out")"
+expected='5 7 2.5
+`Int8` holds a number from -128 to 127, and the number is outside it.'
+if [[ $output != "$expected" ]]; then
+  echo "The native program's C calls printed: $output" >&2
+  exit 1
+fi
+echo "The native program called C functions and refused a number too wide for its C type."
+}
+
+c_pointers() {
+# Spec section 23: a `Pointer<T>` is a machine address. `p[i]` reads and writes the element as C holds it, `offset`
+# counts elements, and C functions take and give pointers.
+cd "$project"
+"$sharp" new console c-pointers
+cd c-pointers
+cat > app/Libc.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Interop.Int32;
+import Sharp.Interop.Pointer;
+import Sharp.Interop.USize;
+
+internal static class Libc
+{
+    internal static extern "C" Int32 memcmp(Pointer<Int32> left, Pointer<Int32> right, USize count);
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Interop.Int32;
+import Sharp.Interop.Pointer;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const numbers = Pointer<Int32>.allocateZeroed(4);
+        numbers[1] = 7;
+        numbers[3] = -2;
+        Pointer<Int32> copy = Pointer.allocate(4);
+        copy[0] = 0;
+        copy[1] = 7;
+        copy[2] = 0;
+        copy[3] = -2;
+        const same = Libc.memcmp(numbers, copy, 16).value;
+        copy[2] = 5;
+        const different = Libc.memcmp(numbers, copy, 16).value != 0;
+        this.console.writeLine(`${numbers[1].value} ${numbers.offset(3)[0].value} ${same} ${different}`);
+        const one = Pointer<Int32>.allocateZeroed();
+        one[0] = 9;
+        this.console.writeLine(`${one[0].value}`);
+        one.free();
+        numbers.free();
+        copy.free();
+    }
+}
+SHARP
+"$sharp" debug native "$project/c-pointers.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+local output
+output="$("$project/c-pointers.out")"
+if [[ $output != $'7 -2 0 true\n9' ]]; then
+  echo "The native program's pointers printed: $output" >&2
+  exit 1
+fi
+echo "The native program read and wrote C memory through pointers."
 }
 
 # An example that yields calls the interpreter's generator, so the spec links the interpreter with the runtime, which
