@@ -11,7 +11,10 @@ use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 
 use mago_allocator::LocalArena;
+use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::reference::SymbolReferences;
 use mago_database::file::File;
+use mago_database::file::FileId;
 use mago_reporting::Issue;
 use mago_tables::Tables;
 use mago_tables::check::load::Plain;
@@ -35,6 +38,20 @@ impl Plain for Alone {
     fn project_files(&self) -> Vec<File> {
         Vec::new()
     }
+}
+
+/// What a build adds to `issues` once it has analyzed every file: the too-wide and the unused-class errors, as its
+/// analysis service runs them.
+pub fn with_use_rules(
+    mut issues: Vec<Issue>,
+    codebase: &CodebaseMetadata,
+    references: &SymbolReferences,
+    test_files: &[FileId],
+) -> Vec<Issue> {
+    issues.extend(mago_analyzer::too_wide_members(codebase, references.into(), test_files).issues(codebase));
+    issues.extend(mago_analyzer::unused_classes(codebase, references.into(), test_files).issues(codebase));
+
+    issues
 }
 
 /// Writes how the new check differs from `issues`, today's, on the first file of `files`.

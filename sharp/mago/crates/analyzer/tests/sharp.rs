@@ -384,7 +384,7 @@ fn analyze_refined(
     let (file, program, names) = &programs[0];
     let semantic_issues = SemanticsChecker::new(settings.version).check(file, program, names);
     let mut result = AnalysisResult::new(symbol_references);
-    let artifacts = Analyzer::new(&arena, file, names, &metadata, registry, settings)
+    let artifacts = Analyzer::new(&arena, file, names, &metadata, registry, settings.clone())
         .analyze_with_artifacts(program, &mut result)
         .expect("analysis succeeds");
     let analyzer_issues = drop_follow_on_issues(file, program.errors, &semantic_issues, result.issues);
@@ -394,6 +394,25 @@ fn analyze_refined(
         .filter(|issue| issue.primary_span().is_some_and(|span| span.file_id == file.id))
         .collect();
     let today: Vec<Issue> = analyzer_issues.iter().chain(&codebase_issues).cloned().collect();
+    let today = if std::env::var_os("MAGO_NEW_CHECK").is_some() {
+        // A build analyzes every file before it reads the uses.
+        let mut all = AnalysisResult::new(result.symbol_references.clone());
+        for (file, program, names) in &programs[1..] {
+            if !program.has_errors() {
+                let _ = Analyzer::new(&arena, file, names, &metadata, registry, settings.clone())
+                    .analyze(program, &mut all);
+            }
+        }
+        let test_files: Vec<_> = programs
+            .iter()
+            .filter(|(file, _, _)| file.folder_namespace == Some(FolderNamespace::Test))
+            .map(|(file, _, _)| file.id)
+            .collect();
+
+        crate::new_check::with_use_rules(today, &metadata, &all.symbol_references, &test_files)
+    } else {
+        today
+    };
     let beside = programs.iter().map(|(file, _, _)| *file);
     let library_files: Vec<File> = library.files.iter().map(|(name, code)| loaded_file(name, code)).collect();
     crate::new_check::compare(&beside.chain(&library_files).collect::<Vec<_>>(), &today);
