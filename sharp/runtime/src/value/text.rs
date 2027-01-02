@@ -595,7 +595,7 @@ impl Text {
         }
 
         // SAFETY: the bytes take the room this counted.
-        unsafe { Self::written(length, |room| _ = html::write_escaped(text, room)) }
+        unsafe { Self::written(length, |room| _ = html::write_escaped(text, false, room)) }
     }
 
     /// A text of `length` bytes, which `write` writes.
@@ -1109,6 +1109,32 @@ impl Text {
         (held.capacity >= total).then_some((held, total))
     }
 
+    /// As [`Self::buffer_with_room`], once the buffer grew for `more` bytes, where it is large enough for twice as much to
+    /// hold them, and nothing that is added is part of it, as `within` says.
+    ///
+    /// # Safety
+    ///
+    /// As there.
+    unsafe fn buffer_with_more<'held>(
+        &self,
+        more: usize,
+        within: impl FnOnce() -> bool,
+    ) -> Option<(&'held mut Buffered, usize)> {
+        // SAFETY: the caller's contract above.
+        let (held, length) = unsafe { self.buffer_with_room(0) }?;
+        if more > held.capacity || within() {
+            return None;
+        }
+        // SAFETY: the buffer is a vector's, which nobody else holds.
+        let mut bytes =
+            ManuallyDrop::new(unsafe { Vec::from_raw_parts(held.apart.start.as_ptr(), length, held.capacity) });
+        bytes.reserve(more);
+        held.apart.start = NonNull::new(bytes.as_mut_ptr())?;
+        held.capacity = bytes.capacity();
+
+        Some((held, length + more))
+    }
+
     /// The text with as many bytes as `total` says, of which `write` writes those behind its own.
     ///
     /// # Safety
@@ -1304,21 +1330,27 @@ fn digits_of(value: i64) -> usize {
 #[inline]
 unsafe fn write_parts(parts: &[Part], mut to: *mut u8) -> *mut u8 {
     for &part in parts {
-        if part[1] < INT - PADDED && part[1] & ESCAPED != 0 {
-            // SAFETY: the caller's contract above.
-            to = unsafe { to.add(html::write_escaped(bytes_of(part), to)) };
-            continue;
-        }
-        let length = length_of(part);
         // SAFETY: the caller's contract above.
         unsafe {
-            if part[1] == INT {
-                write_int(part[0].cast_signed(), length, to);
-            } else if part[1] >= INT - PADDED {
-                write_padded(part[0].cast_signed(), length, to);
+            let length = if part[1] < INT - PADDED {
+                let bytes = bytes_of(part);
+                if part[1] & ESCAPED != 0 {
+                    html::write_escaped(bytes, part[1] & UTF8_VALID != 0, to)
+                } else {
+                    copy(bytes.as_ptr(), to, bytes.len());
+
+                    bytes.len()
+                }
             } else {
-                copy(part[0] as *const u8, to, length);
-            }
+                let length = number_length(part[0].cast_signed(), INT - part[1]);
+                if part[1] == INT {
+                    write_int(part[0].cast_signed(), length, to);
+                } else {
+                    write_padded(part[0].cast_signed(), length, to);
+                }
+
+                length
+            };
             to = to.add(length);
         }
     }
@@ -1326,12 +1358,18 @@ unsafe fn write_parts(parts: &[Part], mut to: *mut u8) -> *mut u8 {
     to
 }
 
-/// At least as many bytes as the part takes, which asks nothing of its bytes.
+/// At least as many bytes as the part takes, which asks nothing of its bytes or its number.
 #[inline]
 fn most_of(part: Part) -> usize {
-    let length = length_of([part[0], if part[1] < INT - PADDED { part[1] & !ESCAPED } else { part[1] }]);
+    /// The longest `int`, which is longer than any width one is written with zeros up to.
+    const LONGEST_INT: usize = "-9223372036854775808".len();
 
-    if part[1] < INT - PADDED && part[1] & ESCAPED != 0 { length * html::LONGEST_ESCAPE } else { length }
+    if part[1] >= INT - PADDED {
+        return LONGEST_INT;
+    }
+    let length = (part[1] & LENGTH) as usize;
+
+    if part[1] & ESCAPED != 0 { length * html::LONGEST_ESCAPE } else { length }
 }
 
 /// Each number below 100, in two digits.
@@ -1460,8 +1498,11 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
     // SAFETY: the caller's contract above.
     let parts = unsafe { std::slice::from_raw_parts(parts, count) };
     let most: usize = parts.iter().map(|part| most_of(*part)).sum();
+    let own = text.as_ptr_range();
+    let within = || parts.iter().any(|part| part[1] < INT - PADDED && own.contains(&(part[0] as *const u8)));
     // SAFETY: nobody else holds the text, and the parts that are bytes of it stand before its room.
-    if let Some((held, total)) = unsafe { text.buffer_with_room(most) } {
+    let roomy = unsafe { text.buffer_with_room(most).or_else(|| text.buffer_with_more(most, within)) };
+    if let Some((held, total)) = roomy {
         let known = known_of(parts) & held.apart.bytes.known();
         let start = held.apart.start;
         // SAFETY: there is room for the parts behind the text's own bytes.
@@ -1471,10 +1512,8 @@ pub unsafe extern "C" fn sharp_text_append(text: Text, parts: *const Part, count
 
         return text;
     }
-    let own = text.as_ptr_range();
-    let within = parts.iter().any(|part| part[1] < INT - PADDED && own.contains(&(part[0] as *const u8)));
     // A text added to itself is read as it grows, so another holder keeps it as it is.
-    let _kept = within.then(|| text.clone());
+    let _kept = within().then(|| text.clone());
     let length = parts.iter().map(|part| length_of(*part)).sum();
 
     // SAFETY: the parts take as many bytes as this counted.

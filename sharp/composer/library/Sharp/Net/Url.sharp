@@ -95,6 +95,9 @@ public struct Url : string
 
     public string toString()
     {
+        if (this.user == null && this.port == null && this.query == null && this.fragment == null) {
+            return `${this.scheme}://${this.host}${this.path}`;
+        }
         const credentials =
             this.user is string user ? user + (this.password is string password ? ":" + password : "") + "@" : "";
         const port = this.port is int number ? `:${number}` : "";

@@ -53,6 +53,8 @@ pub mod php;
 #[cfg(feature = "llvm")]
 mod presence;
 #[cfg(feature = "llvm")]
+mod printed;
+#[cfg(feature = "llvm")]
 mod range;
 #[cfg(feature = "llvm")]
 mod ranges;

@@ -442,27 +442,71 @@ const fn named_in(word: u64) -> u64 {
         & (ONES << 7)
 }
 
-/// Writes `text` escaped as [`htmlspecialchars`] does by default, and gives how many bytes that are.
+/// The place of the first of the bytes that an entity stands for, or 16 where none does.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "every one of them takes SSE2 and no more")]
+#[expect(clippy::cast_ptr_alignment, reason = "the read asks for no alignment")]
+fn first_named(bytes: &[u8; 16]) -> usize {
+    use std::arch::x86_64::__m128i;
+    use std::arch::x86_64::_mm_cmpeq_epi8;
+    use std::arch::x86_64::_mm_loadu_si128;
+    use std::arch::x86_64::_mm_movemask_epi8;
+    use std::arch::x86_64::_mm_or_si128;
+    use std::arch::x86_64::_mm_set1_epi8;
+
+    // SAFETY: every such processor has SSE2, and there are 16 bytes to read.
+    let named = unsafe {
+        let bytes = _mm_loadu_si128(bytes.as_ptr().cast::<__m128i>());
+        let is = |bytes, byte: u8| _mm_cmpeq_epi8(bytes, _mm_set1_epi8(byte.cast_signed()));
+        // `&` and `'` are one bit apart, and so are `<` and `>`.
+        let and = is(_mm_or_si128(bytes, _mm_set1_epi8(1)), b'\'');
+        let angle = is(_mm_or_si128(bytes, _mm_set1_epi8(2)), b'>');
+
+        _mm_movemask_epi8(_mm_or_si128(is(bytes, b'"'), _mm_or_si128(and, angle)))
+    };
+
+    (named | (1 << 16)).trailing_zeros() as usize
+}
+
+/// The place of the first of the bytes that an entity stands for, or 16 where none does.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+#[expect(clippy::little_endian_bytes, reason = "the first byte is the lowest, whose bit is found first")]
+fn first_named(bytes: &[u8; 16]) -> usize {
+    let [first, last] = [0, 64].map(|from| named_in((u128::from_le_bytes(*bytes) >> from) as u64));
+
+    (if first == 0 { 64 + last.trailing_zeros() } else { first.trailing_zeros() }) as usize / 8
+}
+
+/// Writes `text` escaped as [`htmlspecialchars`] does by default, and gives how many bytes that are. `is_utf8` says that
+/// it is known to be UTF-8, and else it is looked at.
 ///
 /// # Safety
 ///
 /// There is room for as many bytes as [`escaped_length`] gives from `to`, and none of them is `text`'s.
 #[expect(clippy::multiple_unsafe_ops_per_block, reason = "the writes of one text are safe for one reason")]
 #[expect(clippy::little_endian_bytes, reason = "the first byte is the lowest, whose bit is found first")]
-pub(crate) unsafe fn write_escaped(text: &[u8], to: *mut u8) -> usize {
-    if !text.is_ascii() && std::str::from_utf8(text).is_err() {
-        let escaped = escaped_anew(text);
-        // SAFETY: the caller's contract above.
-        unsafe { to.copy_from_nonoverlapping(escaped.as_ptr(), escaped.len()) };
-
-        return escaped.len();
-    }
-    let (mut at, mut end) = (0, to);
+pub(crate) unsafe fn write_escaped(text: &[u8], is_utf8: bool, to: *mut u8) -> usize {
+    let (mut at, mut end, mut high) = (0, to, 0);
     // SAFETY: what is left of the text takes as many bytes at least as it has, and each entity was counted.
     unsafe {
+        while let Some(bytes) = text[at..].first_chunk::<16>() {
+            end.cast::<[u8; 16]>().write_unaligned(*bytes);
+            high |= u128::from_le_bytes(*bytes);
+            let plain = first_named(bytes);
+            if plain == 16 {
+                (at, end) = (at + 16, end.add(16));
+                continue;
+            }
+            end = ENTITIES[usize::from(bytes[plain])].write(end.add(plain));
+            at += plain + 1;
+        }
         while let Some(bytes) = text[at..].first_chunk::<8>() {
             end.cast::<[u8; 8]>().write_unaligned(*bytes);
-            let named = named_in(u64::from_le_bytes(*bytes));
+            let word = u64::from_le_bytes(*bytes);
+            high |= u128::from(word);
+            let named = named_in(word);
             if named == 0 {
                 (at, end) = (at + 8, end.add(8));
                 continue;
@@ -471,7 +515,18 @@ pub(crate) unsafe fn write_escaped(text: &[u8], to: *mut u8) -> usize {
             end = ENTITIES[usize::from(bytes[plain])].write(end.add(plain));
             at += plain + 1;
         }
+        let rest = &text[at..];
+        if let (Some(first), Some(last)) = (rest.first_chunk::<4>(), rest.last_chunk::<4>()) {
+            let word = u64::from(u32::from_le_bytes(*first)) | (u64::from(u32::from_le_bytes(*last)) << 32);
+            if named_in(word) == 0 {
+                high |= u128::from(word);
+                end.cast::<[u8; 4]>().write_unaligned(*first);
+                end.add(rest.len() - 4).cast::<[u8; 4]>().write_unaligned(*last);
+                (at, end) = (text.len(), end.add(rest.len()));
+            }
+        }
         for &byte in &text[at..] {
+            high |= u128::from(byte);
             let entity = ENTITIES[usize::from(byte)];
             if entity.length == 0 {
                 end.write(byte);
@@ -480,6 +535,14 @@ pub(crate) unsafe fn write_escaped(text: &[u8], to: *mut u8) -> usize {
                 end = entity.write(end);
             }
         }
+    }
+    const HIGH: u128 = u128::MAX / 0xFF * 0x80;
+    if high & HIGH != 0 && !is_utf8 && std::str::from_utf8(text).is_err() {
+        let escaped = escaped_anew(text);
+        // SAFETY: the caller's contract above.
+        unsafe { to.copy_from_nonoverlapping(escaped.as_ptr(), escaped.len()) };
+
+        return escaped.len();
     }
 
     end.addr() - to.addr()
@@ -771,5 +834,43 @@ fn from_unicode(code: u32, charset: Charset) -> Option<u8> {
             (0x20..=0x7D).contains(&code).then_some(code as u8).filter(|&b| b != 0x5C)
         }
         Charset::Big5 | Charset::Big5Hkscs | Charset::Gb2312 => (0x20..=0x7D).contains(&code).then_some(code as u8),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn written(text: &[u8], is_utf8: bool) -> Vec<u8> {
+        let mut escaped = Vec::with_capacity(escaped_length(text));
+        // SAFETY: there is room for as many bytes as the text takes.
+        let length = unsafe { write_escaped(text, is_utf8, escaped.as_mut_ptr()) };
+        // SAFETY: each of them is written.
+        unsafe { escaped.set_len(length) };
+
+        escaped
+    }
+
+    #[test]
+    fn a_text_is_written_as_htmlspecialchars_gives_it() {
+        let by_default =
+            |text: &[u8]| htmlspecialchars(text, ENT_QUOTES | ENT_SUBSTITUTE, None, true, &mut |_| {}).into_owned();
+        let words: [&[u8]; 9] =
+            [b"&", b"<", b">", b"\"", b"'", b"%=?#!", "\u{e9}".as_bytes(), "\u{20ac}".as_bytes(), b""];
+        for length in 0..40 {
+            for at in 0..=length {
+                for word in words {
+                    let mut text = vec![b'a'; length];
+                    text.splice(at..at, [word, &b"b"[..at % 2], word].concat());
+
+                    assert_eq!(written(&text, true), by_default(&text));
+                    assert_eq!(written(&text, false), by_default(&text));
+                    assert_eq!(escaped_length(&text), by_default(&text).len());
+                }
+                let mut text = vec![b'<'; length];
+                text.insert(at, 0xC3);
+                assert_eq!(written(&text, false), by_default(&text));
+            }
+        }
     }
 }

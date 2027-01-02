@@ -95,6 +95,7 @@ use crate::numbers;
 use crate::paused;
 use crate::php::library::row_alone;
 use crate::presence::Presence;
+use crate::printed;
 use crate::ranges::Ranges;
 use crate::ranges::Sure;
 use crate::settled;
@@ -301,6 +302,7 @@ pub fn write_program(
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     let mut program = program.clone();
+    printed::print(&mut program);
     numbers::hold(&mut program);
     greatest::compare(&mut program);
     let shows = shows_fields(&program);

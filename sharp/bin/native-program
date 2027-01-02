@@ -61,7 +61,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web routes statics lazy_properties shared waits postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels views database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web routes statics lazy_properties shared waits postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -12652,6 +12652,111 @@ diff - labels.out <<'OUTPUT'
 24 Commands
 OUTPUT
 echo "The native program's labelled loops ran as expected."
+}
+
+# A view prints each piece in its order, escaped where it is a text, whatever the pieces beside it do.
+views() {
+cd "$project"
+"$sharp" new console views-app
+cd views-app
+cat > app/Frame.sharphtml <<'SHARP'
+<main title=@this.title>@this.content</main>
+
+@code {
+    [Parameter] public string title { get; init; }
+    [Parameter] public Html content { get; init; }
+}
+SHARP
+cat > app/Sheet.sharphtml <<'SHARP'
+<Frame title=@(this.next() + "&")><p class=@this.next() id=@this.count>@this.next() @this.seen @this.next()</p></Frame><hr>@this.half @(-7) @this.raw<input disabled=@this.isOn required=@this.isOff value=@this.half>@for (const link of this.links) {<a href=@link>@link.host</a>}@if (this.isOff) {<b>off</b>} else {<i>é & "on"</i>}@this.mixed(true)@this.mixed(false)
+
+@code {
+    private int count = 0;
+    private string seen = "<none>";
+    private float half => 0.5;
+    private Html raw => Html.raw("<br>");
+    [Parameter] public bool isOn { get; init; }
+    private bool isOff => !this.isOn;
+    [Parameter] public List<Url> links { get; init; }
+
+    private string next()
+    {
+        this.count++;
+        this.seen = `'${this.count}'`;
+
+        return `<${this.count}é>`;
+    }
+
+    private string|int mixed(bool isText) => isText ? "<t>" : 12;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.Url;
+import Sharp.Text.Html;
+import Sharp.Text.Markup;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const links = [
+            new Url("https", "one.example", path: "/a'b"),
+            new Url("http", "two.example", port: 81, query: "a=1&b=2", user: "me"),
+            new Url("http", "three.example", fragment: "<end>"),
+        ];
+        this.console.writeLine(new Sheet(isOn: true, links: links).render().markup);
+
+        // A page that other code reads as it is written has each piece as soon as it is printed.
+        const page = new Markup();
+        const length = () => page.build().markup.length();
+        page.text("<");
+        page.text(length());
+        page.text(length());
+        this.console.writeLine(page.build().markup);
+
+        const cut = new Markup();
+        try {
+            cut.text("before ");
+            cut.text(this.fail());
+        } catch (InvalidOperationException e) {
+            cut.text("<caught>");
+        }
+        this.console.writeLine(cut.build().markup);
+
+        const long = new Markup();
+        for (let at = 0; at < 300; at++) {
+            long.text("<\"é\">");
+            long.attribute(Html.raw("n"), at);
+        }
+        const whole = long.build().markup;
+        this.console.writeLine(`${whole.length()} ${whole.substring(0, 40)}`);
+    }
+
+    private string fail() => throw new InvalidOperationException("<failed>");
+}
+SHARP
+"$sharp" debug native "$project/views" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/views" > views.out
+diff - views.out <<'OUTPUT'
+<main title="&lt;4é&gt;&amp;"><p class="&lt;1é&gt;" id="1">&lt;2é&gt; &#039;2&#039; &lt;3é&gt;</p></main>
+
+
+<hr>0.5 -7 <br><input disabled value="0.5"><a href="https://one.example/a&#039;b">one.example</a><a href="http://me@two.example:81?a=1&amp;b=2">two.example</a><a href="http://three.example#&lt;end&gt;">three.example</a><i>é & "on"</i>&lt;t&gt;12
+
+
+
+&lt;45
+before &lt;caught&gt;
+8590 &lt;&quot;é&quot;&gt; n="0"&lt;&quot;é&q
+OUTPUT
+echo "The native program's views printed each piece in its order."
 }
 
 # `Database.transaction` commits what its body did, runs a transaction inside it as part of it, and rolls back what
