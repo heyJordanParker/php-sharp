@@ -436,7 +436,7 @@ fn main() {
         );
     }
     for (size, list) in [("short", &[b"a".as_slice(), b"b", b"c"][..]), ("long", pieces.as_slice())] {
-        answered!("implode", size, |v| v, string::implode(b",", black_box(list)));
+        answered!("implode", size, |v| v, string::implode(b",", black_box(list).iter().copied()));
     }
     for (size, data) in [("short", &b"a,b,c"[..]), ("long", commas.as_slice())] {
         answered!("explode", size, |v| joined(&v.unwrap()), string::explode(b",", black_box(data), i64::MAX));

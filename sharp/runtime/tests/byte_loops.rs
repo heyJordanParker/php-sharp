@@ -128,7 +128,7 @@ fn byte_loops_answer_random_inputs_as_php_does() {
         .collect();
         let pieces: Vec<&[u8]> = pieces.iter().map(Vec::as_slice).collect();
         let length = inputs.below(4);
-        let joined = string::implode(&inputs.bytes(length), &pieces);
+        let joined = string::implode(&inputs.bytes(length), pieces.iter().copied());
         answers[5].update(format!("s{}:", joined.len()));
         answers[5].update(joined);
         answers[6].update(format!("i{};", u8::from(filter::hostname(&inputs.name()))));
@@ -146,6 +146,6 @@ fn implode_joins_pieces_and_separators_of_each_length() {
         let pieces: Vec<&[u8]> = (0..=40).map(|length| &bytes[40 - length..]).collect();
         let separator = &bytes[..separator];
 
-        assert_eq!(string::implode(separator, &pieces), pieces.join(separator));
+        assert_eq!(string::implode(separator, pieces.iter().copied()), pieces.join(separator));
     }
 }

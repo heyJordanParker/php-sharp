@@ -1,0 +1,16 @@
+namespace Sharp.Net;
+
+import Sharp.Field;
+import Sharp.Text.Regex;
+
+/// The `{name}` of a `RoutePath`, and what fills it.
+internal final class RouteCapture
+{
+    public RouteCapture(
+        public string name { get; },
+        public Field field { get; },
+        public bool optional { get; },
+        public bool rest { get; },
+        public Regex? pattern { get; },
+    ) {}
+}

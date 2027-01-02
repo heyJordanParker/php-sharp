@@ -8631,7 +8631,15 @@ impl<'program, 'check> Front<'program, 'check> {
         let zone = zone.filter(|_| owner == b"TimeZone");
         // What `Query` asks PHP's `parse_str`.
         let query = returns.filter(|_| owner == b"Query" && method.name == b"values");
-        let native = zone.or(query.map(|returns| ("sharp_parse_query", returns)));
+        let texts = match (owner, method.name) {
+            (b"StringMembers", b"lines") => Some(("sharp_text_lines", Type::List(mir::Element::Counted))),
+            (b"ListMembers", b"toCsv") => Some(("sharp_csv_of", Type::Text)),
+            // The disk answers at once.
+            (b"SystemFiles", b"ask") => Some(("sharp_files_answer", Type::Text)),
+            (b"SystemFiles", b"nextLine") => Some(("sharp_next_line", Type::Text)),
+            _ => None,
+        };
+        let native = zone.or(query.map(|returns| ("sharp_parse_query", returns))).or(texts);
         let native = native.filter(|_| self.checked.file().is_standard_library);
         let statements = match method.body {
             _ if let Some((symbol, gives)) = native => {

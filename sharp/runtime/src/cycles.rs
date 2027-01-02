@@ -65,8 +65,7 @@ thread_local! {
     static RUNS: Cell<i64> = const { Cell::new(0) };
     static COLLECTED: Cell<i64> = const { Cell::new(0) };
     static SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-    /// The paused bodies whose release runs a `finally`, each with when it paused and what closes it.
-    static PAUSED: RefCell<HashMap<NonNull<Header>, (u64, Close)>> = RefCell::new(HashMap::new());
+    static PAUSED: RefCell<Paused> = const { RefCell::new(Paused { last: Vec::new(), before: None }) };
     static PAUSES: Cell<u64> = const { Cell::new(0) };
     /// What a `finally` threw as a body was closed, until the program's next statement throws it on.
     static PENDING: Cell<Option<Reference>> = const { Cell::new(None) };
@@ -86,6 +85,56 @@ thread_local! {
         "free_time",
     ]
     .map(|name| Text::new(name.as_bytes().to_vec()));
+}
+
+/// How many threads hold something in [`PENDING`], which compiled code reads after each statement that can close a body.
+#[unsafe(export_name = "sharp_pending")]
+pub static SHARP_PENDING: AtomicI64 = AtomicI64::new(0);
+
+/// A body paused inside a `try` with a `finally`, when it paused, and what closes it.
+type PausedBody = (NonNull<Header>, u64, Close);
+
+/// The paused bodies whose release runs a `finally`.
+struct Paused {
+    /// Those that paused last, in their order. A body that reads another one pauses after it and goes on before it, so
+    /// the one that goes on is nearly always the last.
+    last: Vec<PausedBody>,
+    /// Those from before, so no number of them makes one long to find.
+    before: Option<HashMap<NonNull<Header>, (u64, Close)>>,
+}
+
+impl Paused {
+    /// How many [`Self::last`] holds.
+    const LAST: usize = 16;
+
+    fn insert(&mut self, object: NonNull<Header>, order: u64, close: Close) {
+        if self.last.len() == Self::LAST {
+            let past = self.last.drain(..Self::LAST / 2).map(|(object, order, close)| (object, (order, close)));
+            self.before.get_or_insert_default().extend(past);
+        }
+        self.last.push((object, order, close));
+    }
+
+    fn remove(&mut self, object: NonNull<Header>) -> Option<Close> {
+        if let Some(at) = self.last.iter().rposition(|(held, _, _)| *held == object) {
+            return Some(self.last.remove(at).2);
+        }
+
+        self.before.as_mut()?.remove(&object).map(|(_, close)| close)
+    }
+
+    fn get(&self, object: NonNull<Header>) -> Option<Close> {
+        let last = self.last.iter().find(|(held, _, _)| *held == object).map(|(_, _, close)| *close);
+
+        last.or_else(|| self.before.as_ref()?.get(&object).map(|(_, close)| *close))
+    }
+
+    /// The one that paused before every other one.
+    fn first(&self) -> Option<NonNull<Header>> {
+        let before = self.before.iter().flatten().min_by_key(|(_, (order, _))| *order).map(|(object, _)| *object);
+
+        before.or_else(|| self.last.first().map(|(object, _, _)| *object))
+    }
 }
 
 /// Keeps `object`, which lost a holder and has others left, to look at later.
@@ -279,34 +328,41 @@ pub unsafe extern "C" fn sharp_cycle_forget(object: NonNull<Header>) {
 pub extern "C" fn sharp_paused(object: NonNull<Header>, close: Close) {
     let order = PAUSES.get();
     PAUSES.set(order + 1);
-    let _ = PAUSED.try_with(|paused| paused.borrow_mut().insert(object, (order, close)));
+    let _ = PAUSED.try_with(|paused| paused.borrow_mut().insert(object, order, close));
 }
 
 /// Forgets `object`, whose body goes on or is being closed.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_resumed(object: NonNull<Header>) {
-    let _ = PAUSED.try_with(|paused| paused.borrow_mut().remove(&object));
+    let _ = PAUSED.try_with(|paused| paused.borrow_mut().remove(object));
 }
 
 /// Keeps what a `finally` threw as its body was closed. The first one is thrown on, and the rest are released.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_pending_throw(exception: Reference) {
-    PENDING.set(PENDING.take().or(Some(exception)));
+    let held = PENDING.take();
+    if held.is_none() {
+        SHARP_PENDING.fetch_add(1, Ordering::Relaxed);
+    }
+    PENDING.set(held.or(Some(exception)));
 }
 
 /// What to throw on, or null.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_pending_take() -> Option<Reference> {
-    PENDING.take()
+    let held = PENDING.take();
+    if held.is_some() {
+        SHARP_PENDING.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    held
 }
 
 /// Closes what is still paused, in the order each paused, as the program or the request ends.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_paused_end() {
-    let first =
-        || PAUSED.with_borrow(|paused| paused.iter().min_by_key(|(_, (order, _))| *order).map(|(object, _)| *object));
-    while let Some(object) = first() {
-        let Some((_, close)) = PAUSED.with_borrow_mut(|paused| paused.remove(&object)) else {
+    while let Some(object) = PAUSED.with_borrow(Paused::first) {
+        let Some(close) = PAUSED.with_borrow_mut(|paused| paused.remove(object)) else {
             break;
         };
         // SAFETY: a paused body is live, since it is forgotten as it is closed.
@@ -394,7 +450,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usiz
         return None;
     }
     let closing: Vec<(NonNull<Header>, Close)> = PAUSED.with_borrow(|paused| {
-        garbage.iter().filter_map(|object| paused.get(object).map(|(_, close)| (*object, *close))).collect()
+        garbage.iter().filter_map(|object| paused.get(*object).map(|close| (*object, close))).collect()
     });
     if !closing.is_empty() {
         // The blocks read the garbage, so each object takes its holders back, or only what they reach when this run

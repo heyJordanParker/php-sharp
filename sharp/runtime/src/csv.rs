@@ -2,6 +2,8 @@
 
 use memchr::memchr;
 
+use crate::string::find_any;
+
 /// PHP's `str_getcsv`: the fields of one record, `escape` being `None` for PHP's `""`. An empty record is one field
 /// that is `None`, as PHP answers `[null]`.
 #[must_use]
@@ -19,6 +21,32 @@ pub fn plain_fields(text: &[u8], delimiter: u8, enclosure: u8) -> Option<Vec<&[u
     let record = &text[..text.len() - line_end(text)];
 
     Some(record.split(|&byte| byte == delimiter).map(|field| &field[..field.len() - line_end(field)]).collect())
+}
+
+/// The fields as one record with no line end: one that holds a comma, a quote or the end of a line is quoted.
+#[must_use]
+pub fn row<'field>(fields: impl Iterator<Item = &'field [u8]> + Clone) -> Vec<u8> {
+    let length = fields.clone().map(|field| field.len() + 1).sum();
+    let mut record = Vec::with_capacity(length);
+    for (place, field) in fields.enumerate() {
+        if place > 0 {
+            record.push(b',');
+        }
+        if find_any(field, *b",\"\r\n").is_none() {
+            record.extend_from_slice(field);
+            continue;
+        }
+        record.push(b'"');
+        for (place, part) in field.split(|&byte| byte == b'"').enumerate() {
+            if place > 0 {
+                record.extend_from_slice(b"\"\"");
+            }
+            record.extend_from_slice(part);
+        }
+        record.push(b'"');
+    }
+
+    record
 }
 
 /// PHP's `fgetcsv` of the line a stream gave, as [`str_getcsv`], where `more` gives the stream's next line to a field

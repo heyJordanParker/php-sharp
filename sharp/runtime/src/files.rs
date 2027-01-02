@@ -1,11 +1,12 @@
 //! What `SystemFiles` asks of the disk in a native build.
 //!
-//! A request is one operation line and its `<length>:<bytes>` fields, answered at once. The answer starts with `+` and the result, is `-` for a file or folder
-//! that doesn't exist, or starts with `!` and the reason it failed.
+//! A request is an operation and its fields, answered at once. The answer starts with `+` and the result, is `-` for a file
+//! or folder that doesn't exist, or starts with `!` and the reason it failed.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
+use std::io::Read as _;
 use std::io::Write as _;
 use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStrExt as _;
@@ -16,18 +17,22 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use crate::value::List;
 use crate::value::Text;
 
 enum Answer {
     Value(Vec<u8>),
+    /// The `+` and what a file holds.
+    Contents(Vec<u8>),
     Missing,
 }
 
-/// The answer to the request `request` of `SystemFiles`.
+/// What the disk answers `SystemFiles`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_files_call(request: ManuallyDrop<Text>) -> Text {
-    let answer = match call(&request) {
+pub extern "C" fn sharp_files_answer(operation: ManuallyDrop<Text>, fields: ManuallyDrop<List<Text>>) -> Text {
+    let answer = match call(&operation, &mut fields.iter().map(|field| &**field)) {
         Ok(Answer::Value(result)) => [b"+".as_slice(), &result].concat(),
+        Ok(Answer::Contents(answer)) => answer,
         Ok(Answer::Missing) => b"-".to_vec(),
         Err(reason) => format!("!{reason}").into_bytes(),
     };
@@ -35,39 +40,28 @@ pub extern "C" fn sharp_files_call(request: ManuallyDrop<Text>) -> Text {
     Text::new(answer)
 }
 
-fn line<'bytes>(rest: &mut &'bytes [u8]) -> Result<&'bytes [u8], String> {
-    let end = rest.iter().position(|byte| *byte == b'\n').ok_or("a request without its line")?;
-    let (found, after) = rest.split_at(end);
-    *rest = &after[1..];
-
-    Ok(found)
-}
-
-fn field<'bytes>(rest: &mut &'bytes [u8]) -> Result<&'bytes [u8], String> {
-    let colon = rest.iter().position(|byte| *byte == b':').ok_or("a field without its length")?;
-    let length: usize = String::from_utf8_lossy(&rest[..colon]).parse().map_err(|_| "a field of no length")?;
-    let end = colon + 1 + length;
-    let found = rest.get(colon + 1..end).ok_or("a field cut short")?;
-    *rest = &rest[end..];
-
-    Ok(found)
-}
-
-fn call(payload: &[u8]) -> Result<Answer, String> {
-    let mut rest = payload.strip_prefix(b"files\n").ok_or("a request of no driver")?;
-    let operation = line(&mut rest)?;
-    let path = text(field(&mut rest)?);
+#[allow(clippy::verbose_file_reads, reason = "the answer starts with its `+`, so its room is taken before the read")]
+fn call(operation: &[u8], fields: &mut dyn Iterator<Item = &[u8]>) -> Result<Answer, String> {
+    let mut field = || fields.next().ok_or("an operation without its field");
+    let path = text(field()?);
     let value =
         |result: std::io::Result<()>| result.map(|()| Answer::Value(Vec::new())).map_err(|error| error.to_string());
     let flag = |yes: bool| Answer::Value(if yes { b"1".to_vec() } else { b"0".to_vec() });
 
     match operation {
         b"read" => match fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => fs::read(&path).map(Answer::Value).map_err(|error| error.to_string()),
+            Ok(metadata) if metadata.is_file() => {
+                // One byte more says to the last read that the file ends there.
+                let mut answer = Vec::with_capacity(metadata.len() as usize + 2);
+                answer.push(b'+');
+                let read = fs::File::open(&path).and_then(|mut file| file.read_to_end(&mut answer));
+
+                read.map(|_| Answer::Contents(answer)).map_err(|error| error.to_string())
+            }
             _ => Ok(Answer::Missing),
         },
         b"write" | b"append" => {
-            let contents = field(&mut rest)?;
+            let contents = field()?;
             let mut file = fs::OpenOptions::new()
                 .create(true)
                 .write(true)
@@ -88,12 +82,12 @@ fn call(payload: &[u8]) -> Result<Answer, String> {
             Ok(Answer::Value(Vec::new()))
         }
         b"copy" => {
-            let to = text(field(&mut rest)?);
+            let to = text(field()?);
 
             fs::copy(&path, &to).map(|_| Answer::Value(Vec::new())).map_err(|error| error.to_string())
         }
         b"move" => {
-            let to = text(field(&mut rest)?);
+            let to = text(field()?);
             match fs::rename(&path, &to) {
                 Err(error) if error.kind() == ErrorKind::CrossesDevices => {
                     fs::copy(&path, &to).map_err(|error| error.to_string())?;

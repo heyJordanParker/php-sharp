@@ -1,4 +1,5 @@
 use sharp_runtime::csv::plain_fields;
+use sharp_runtime::csv::row;
 use sharp_runtime::csv::str_getcsv;
 
 /// Each field, joined by `|`, a `null` field as `null`.
@@ -51,4 +52,15 @@ fn str_getcsv_reads_the_escape_and_enclosure_it_is_given() {
     assert_eq!(escaped, [Some(b"a\\\"b".to_vec()), Some(b"c".to_vec())]);
     let quoted = str_getcsv(b"a;'b;c'", b';', b'\'', None);
     assert_eq!(quoted, [Some(b"a".to_vec()), Some(b"b;c".to_vec())]);
+}
+
+#[test]
+fn a_row_quotes_what_would_end_a_field() {
+    let fields: [&[u8]; 5] = [b"a", b"", b"b,c", b"say \"hi\"", b"two\nlines"];
+    let record = row(fields.into_iter());
+
+    assert_eq!(record, b"a,,\"b,c\",\"say \"\"hi\"\"\",\"two\nlines\"");
+    let read: Vec<_> = str_getcsv(&record, b',', b'"', None).into_iter().flatten().collect();
+    assert_eq!(read, fields);
+    assert_eq!(row(std::iter::empty()), b"");
 }

@@ -1069,9 +1069,19 @@ pub(crate) mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_implode(separator: Taken, pieces: ManuallyDrop<List<Text>>) -> Text {
-        let pieces: Vec<&[u8]> = pieces.iter().map(|piece| &**piece).collect();
+        Text::new(string::implode(&separator, pieces.iter().map(|piece| &**piece)))
+    }
 
-        Text::new(string::implode(&separator, &pieces))
+    /// `List.toCsv`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_csv_of(fields: ManuallyDrop<List<Text>>) -> Text {
+        Text::new(crate::csv::row(fields.iter().map(|field| &**field)))
+    }
+
+    /// `string.lines`: the texts between each `\r\n`, `\n` and `\r`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_text_lines(text: Taken) -> List<Text> {
+        List::new(string::lines(&text).map(|line| text.part(line)).collect())
     }
 
     #[unsafe(no_mangle)]
@@ -1763,8 +1773,38 @@ pub extern "C" fn sharp_list_remove_text(list: &mut List<Text>, value: ManuallyD
     found.map(|at| list.remove(at)).is_some()
 }
 
+/// The next line of the open file as UTF-8, with no line end, or null at the end.
+///
+/// # Safety
+///
+/// `handle` points at a value of any type as compiled code holds it, which keeps its holder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_next_line(handle: *const crate::value::Slot) -> Option<Text> {
+    // SAFETY: the caller's contract above.
+    let handle = Mixed::of_slot(unsafe { &*handle });
+    let Mixed::Resource(file) = handle else {
+        return None;
+    };
+    let read = |file: &mut crate::stream::Stream| {
+        let line = file.next_line()?;
+        let ending = line.iter().rev().take_while(|&&byte| matches!(byte, b'\r' | b'\n')).count();
+
+        Some(Text::of_part(&line[..line.len() - ending]))
+    };
+
+    Some(utf8(&file.with(read)??))
+}
+
 /// `Internal.text`: `bytes` as UTF-8, each maximal sequence that is not UTF-8 replaced by U+FFFD.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_of_bytes(bytes: ManuallyDrop<Text>) -> Text {
-    Text::new(String::from_utf8_lossy(&bytes).into_owned().into_bytes())
+    utf8(&bytes)
+}
+
+fn utf8(bytes: &Text) -> Text {
+    if crate::value::Chars::utf8(bytes).is_some() {
+        return bytes.clone();
+    }
+
+    Text::new(String::from_utf8_lossy(bytes).into_owned().into_bytes())
 }

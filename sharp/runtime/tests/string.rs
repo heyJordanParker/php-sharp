@@ -13,6 +13,7 @@ use sharp_runtime::string::crc32;
 use sharp_runtime::string::dirname;
 use sharp_runtime::string::explode;
 use sharp_runtime::string::implode;
+use sharp_runtime::string::lines;
 use sharp_runtime::string::ltrim;
 use sharp_runtime::string::ord;
 use sharp_runtime::string::rtrim;
@@ -165,8 +166,8 @@ fn trim_str_ends_with_ord_bin2hex_and_implode_answer_on_bytes() {
     assert!(!str_ends_with(b"abc", b"ab"));
     assert_eq!((ord(b""), ord(b"A"), ord("é".as_bytes())), (0, 65, 195));
     assert_eq!(bin2hex(b"\x00\x7f\xffa"), b"007fff61");
-    assert_eq!(implode(b", ", &[b"a", b"", b"c"]), b"a, , c");
-    assert_eq!(implode(b", ", &[]), b"");
+    assert_eq!(implode(b", ", [b"a".as_slice(), b"", b"c"].into_iter()), b"a, , c");
+    assert_eq!(implode(b", ", std::iter::empty()), b"");
 }
 
 #[test]
@@ -428,4 +429,34 @@ fn str_ireplace_matches_in_either_case_and_keeps_the_rest() {
     let replaced = string::str_ireplace_counting(&[b"ab"], &[b"x"], b"AB-cAbD", &mut count);
 
     assert_eq!((replaced, count), (b"x-cxD".to_vec(), 2));
+}
+
+#[test]
+fn strpbrk_finds_the_first_of_any_number_of_characters() {
+    let text = [b"x".repeat(37), b"\n,\"".to_vec()].concat();
+    for (characters, at) in [(b",".as_slice(), 38), (b"\",", 38), (b"\",;", 38), (b"\"\r\n,", 37), (b"\"\xff;\0,", 38)]
+    {
+        assert_eq!(strpbrk(&text, characters), Ok(Some(&text[at..])), "{characters:?}");
+    }
+    for at in 0..50 {
+        let mut text = [b'x'; 50];
+        text[at] = b'\r';
+        assert_eq!(strpbrk(&text, b",\"\r\n"), Ok(Some(&text[at..])), "{at}");
+    }
+    assert_eq!(strpbrk(&text, b"\r;ab"), Ok(None));
+    assert_eq!(strpbrk(&text, b"\r;ab\xe9"), Ok(None));
+}
+
+#[test]
+fn lines_stand_between_each_kind_of_line_end() {
+    let cases: [(&[u8], &[&[u8]]); 5] = [
+        (b"", &[b""]),
+        (b"a", &[b"a"]),
+        (b"a\n", &[b"a", b""]),
+        (b"a\r\nb\rc\n\nd", &[b"a", b"b", b"c", b"", b"d"]),
+        (b"\n\r", &[b"", b"", b""]),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(lines(text).collect::<Vec<_>>(), expected, "{text:?}");
+    }
 }

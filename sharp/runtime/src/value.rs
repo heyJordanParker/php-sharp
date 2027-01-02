@@ -97,6 +97,12 @@ impl Header {
 
     /// Says whether the collector holds the object as a root.
     pub(crate) fn buffer(&self, buffered: bool) {
+        if SHARP_ALONE.load(Ordering::Relaxed) {
+            let held = self.holders.load(Ordering::Relaxed);
+            self.holders.store(if buffered { held | BUFFERED } else { held & !BUFFERED }, Ordering::Relaxed);
+
+            return;
+        }
         // Other threads may count its holders now, so the bit alone changes.
         if buffered {
             self.holders.fetch_or(BUFFERED, Ordering::Relaxed);
@@ -1024,7 +1030,7 @@ impl Text {
             return hash;
         }
         let hash = TEXT_HASHER.hash_one(&**self) & !CHARS;
-        kept.fetch_or(hash, Ordering::Relaxed);
+        self.keep(hash);
 
         hash
     }
@@ -1037,14 +1043,26 @@ impl Text {
         if known != 0 {
             return known;
         }
-        let found = match std::str::from_utf8(self) {
-            Ok(text) if text.is_ascii() => UTF8_VALID | ASCII,
-            Ok(_) => UTF8_VALID,
-            Err(_) => UTF8_INVALID,
+        let found = if is_ascii(self) {
+            KNOWN_ASCII
+        } else if std::str::from_utf8(self).is_ok() {
+            UTF8_VALID
+        } else {
+            UTF8_INVALID
         };
-        kept.fetch_or(found, Ordering::Relaxed);
+        self.keep(found);
 
         found
+    }
+
+    /// Adds the bits to the word that keeps the hash and what the bytes are.
+    fn keep(&self, bits: u64) {
+        let kept = &self.bytes().hash;
+        if SHARP_ALONE.load(Ordering::Relaxed) {
+            kept.store(kept.load(Ordering::Relaxed) | bits, Ordering::Relaxed);
+        } else {
+            kept.fetch_or(bits, Ordering::Relaxed);
+        }
     }
 
     /// Where the text's object is, which no other text that lives has.
@@ -1054,14 +1072,17 @@ impl Text {
 
     /// Whether this was called before.
     pub(crate) fn asked(&self) -> bool {
-        let kept = &self.bytes().hash;
+        let asked = self.bytes().hash.load(Ordering::Relaxed) & ASKED != 0;
+        if !asked {
+            self.keep(ASKED);
+        }
 
-        kept.load(Ordering::Relaxed) & ASKED != 0 || kept.fetch_or(ASKED, Ordering::Relaxed) & ASKED != 0
+        asked
     }
 
     /// Says that a thread has an index of the text.
     pub(crate) fn index(&self) {
-        self.bytes().hash.fetch_or(INDEXED, Ordering::Relaxed);
+        self.keep(INDEXED);
     }
 
     /// A text of its own of a part of another.
@@ -1145,6 +1166,18 @@ pub(crate) fn alike(left: &[u8], right: &[u8]) -> bool {
 #[allow(clippy::big_endian_bytes, reason = "the first byte weighs the most")]
 pub(crate) fn bytes_rank(bytes: [u8; 8]) -> u64 {
     u64::from_be_bytes(bytes)
+}
+
+/// Whether each byte is ASCII. A short text is read as two numbers that overlap.
+#[inline]
+fn is_ascii(text: &[u8]) -> bool {
+    if text.len() <= 16
+        && let (Some(first), Some(last)) = (text.first_chunk::<8>(), text.last_chunk::<8>())
+    {
+        return first.iter().chain(last).fold(0, |bits, byte| bits | byte) < 0x80;
+    }
+
+    text.is_ascii()
 }
 
 /// The order of two `string`s by their bytes: -1, 0 or 1. The caller stays the holder of each.

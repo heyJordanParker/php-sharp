@@ -2188,6 +2188,26 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// Throws on what a `finally` threw as the statement before closed its body. Hardly any does, which one count says.
+    fn throw_pending(&self) -> Result<(), Failure> {
+        const NAME: &str = "sharp_pending";
+        let integer = self.context.i64_type();
+        let held = self.module.get_global(NAME).unwrap_or_else(|| self.module.add_global(integer, None, NAME));
+        let count = self.builder.build_load(integer, held.as_pointer_value(), "")?;
+        relaxed(count)?;
+        let count = count.into_int_value();
+        let some = self.builder.build_int_compare(IntPredicate::NE, count, integer.const_zero(), "")?;
+        let (takes, goes_on) = (self.block("takes"), self.block("goes_on"));
+        self.builder.build_conditional_branch(some, takes, goes_on)?;
+        self.builder.position_at_end(takes);
+        let thrown = self.called(self.runtime.pending_take, &[])?.into_pointer_value();
+        self.rethrow(thrown)?;
+        self.builder.build_unconditional_branch(goes_on)?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
     fn current(&self) -> Result<BasicBlock<'context>, Failure> {
         self.builder.get_insert_block().ok_or(Failure::new("no block is being written"))
     }
@@ -2204,8 +2224,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             goes_on = self.statement(statement)?;
             self.mark = outer;
             if goes_on && self.closes && !self.closing {
-                let thrown = self.called(self.runtime.pending_take, &[])?.into_pointer_value();
-                self.rethrow(thrown)?;
+                self.throw_pending()?;
             }
         }
 

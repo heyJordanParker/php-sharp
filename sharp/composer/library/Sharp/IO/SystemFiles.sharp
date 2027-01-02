@@ -21,7 +21,7 @@ public effect class SystemFiles : Files
             return [];
         }
 
-        return global.preg_split("/\\r\\n|\\n|\\r/", global.rtrim(contents, "\r\n")) is List<string> lines ? lines : [];
+        return global.rtrim(contents, "\r\n").lines();
     }
 
     public override async Iterable<string>? readLinesLazily(string path)
@@ -127,12 +127,21 @@ public effect class SystemFiles : Files
             throw new IOException(`Files.readLinesLazily: "${path}" cannot be read`);
         }
         try {
-            while (global.fgets(handle) is string line) {
-                yield Bytes.held(global.rtrim(line, "\r\n")).toText();
+            while (SystemFiles.nextLine(handle) is string line) {
+                yield line;
             }
         } finally {
             global.fclose(handle);
         }
+    }
+
+    private static string? nextLine(Any handle)
+    {
+        if (!global.is_resource(handle) || global.fgets(handle) is not string line) {
+            return null;
+        }
+
+        return Bytes.held(global.rtrim(line, "\r\n")).toText();
     }
 
     private static Iterable<string> entries(string directory)
@@ -159,10 +168,7 @@ public effect class SystemFiles : Files
 
     private static async string? call(string operation, List<string> fields, string failure)
     {
-        const answer =
-            Internal.suspend(
-                `files\n${operation}\n` + fields.map(field => `${global.strlen(field)}:${field}`).join(""),
-            );
+        const answer = SystemFiles.ask(operation, fields);
         if (global.str_starts_with(answer, "+")) {
             return global.substr(answer, 1);
         }
@@ -172,6 +178,11 @@ public effect class SystemFiles : Files
 
         throw new IOException(failure);
     }
+
+    private static string ask(string operation, List<string> fields) =>
+        Internal.suspend(
+            `files\n${operation}\n` + fields.map(field => `${global.strlen(field)}:${field}`).join(""),
+        );
 
     private static void local(string path, string member)
     {

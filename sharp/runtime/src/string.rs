@@ -184,11 +184,12 @@ pub fn bin2hex(data: &[u8]) -> Vec<u8> {
 
 /// PHP's `implode` of strings.
 #[must_use]
-pub fn implode(separator: &[u8], pieces: &[&[u8]]) -> Vec<u8> {
-    let Some((first, rest)) = pieces.split_first() else {
+pub fn implode<'piece>(separator: &[u8], pieces: impl Iterator<Item = &'piece [u8]> + Clone) -> Vec<u8> {
+    let mut rest = pieces.clone();
+    let Some(first) = rest.next() else {
         return Vec::new();
     };
-    let length = pieces.iter().map(|piece| piece.len()).sum::<usize>() + separator.len() * rest.len();
+    let length = pieces.map(|piece| piece.len() + separator.len()).sum::<usize>() - separator.len();
     let mut text = vec![0; length];
     let mut rest_of_text = text.as_mut_slice();
     rest_of_text = put(rest_of_text, first);
@@ -343,16 +344,47 @@ pub fn strpbrk<'text>(text: &'text [u8], characters: &[u8]) -> Result<Option<&'t
         [one] => memchr(one, text),
         [one, two] => memchr2(one, two, text),
         [one, two, three] => memchr3(one, two, three, text),
+        [one, two, three, four] => find_any(text, [one, two, three, four]),
         _ => {
-            let mut wanted = [false; 256];
+            let mut wanted = [0u64; 4];
             for &character in characters {
-                wanted[usize::from(character)] = true;
+                wanted[usize::from(character / 64)] |= 1 << (character % 64);
             }
-            text.iter().position(|&byte| wanted[usize::from(byte)])
+            text.iter().position(|&byte| (wanted[usize::from(byte / 64)] >> (byte % 64)) & 1 != 0)
         }
     };
 
     Ok(at.map(|at| &text[at..]))
+}
+
+/// Where the first of the four bytes stands in `text`.
+#[must_use]
+pub fn find_any(text: &[u8], wanted: [u8; 4]) -> Option<usize> {
+    const BLOCK: usize = 16;
+    let is_wanted = |byte: u8| wanted.iter().fold(0, |found, &one| found | u8::from(byte == one));
+    let (blocks, _) = text.as_chunks::<BLOCK>();
+    let clear = blocks.iter().take_while(|block| block.iter().fold(0, |found, &byte| found | is_wanted(byte)) == 0);
+    let from = clear.count() * BLOCK;
+
+    text[from..].iter().position(|&byte| is_wanted(byte) != 0).map(|at| from + at)
+}
+
+/// The parts of `text` between each `\r\n`, `\n` and `\r`.
+pub fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut from = Some(0);
+
+    std::iter::from_fn(move || {
+        let start = from?;
+        let rest = &text[start..];
+        let Some(length) = memchr2(b'\r', b'\n', rest) else {
+            from = None;
+            return Some(rest);
+        };
+        let ending = if rest[length..].starts_with(b"\r\n") { 2 } else { 1 };
+        from = Some(start + length + ending);
+
+        Some(&rest[..length])
+    })
 }
 
 /// PHP's `strrpos`: where `needle` last starts in `text`, at `offset` or after it, or no further than a negative
