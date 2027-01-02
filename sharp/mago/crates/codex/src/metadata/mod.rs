@@ -3898,107 +3898,115 @@ impl CodebaseMetadata {
     /// were taken from.
     pub fn join(&mut self, parts: impl IntoIterator<Item = CodebaseMetadata>) {
         let mut parts: Vec<CodebaseMetadata> = parts.into_iter().collect();
-        // The maps that hold most of the entries are joined at once, then the rest.
+        // The maps that hold most of the entries are joined beside the rest.
         let function_likes: Vec<_> = parts.iter_mut().map(|part| std::mem::take(&mut part.function_likes)).collect();
         let class_likes: Vec<_> = parts.iter_mut().map(|part| std::mem::take(&mut part.class_likes)).collect();
         let scanned: Vec<_> = parts.iter_mut().map(|part| std::mem::take(&mut part.scanned_class_likes)).collect();
-        let Self { function_likes: functions, class_likes: classes, scanned_class_likes: scans, .. } = &mut *self;
-        rayon::join(
-            || {
-                functions.reserve(function_likes.iter().map(|part| part.len()).sum());
-                for part in function_likes {
-                    functions.extend(part);
+        let join_function_likes = || {
+            self.function_likes.reserve(function_likes.iter().map(|part| part.len()).sum());
+            for part in function_likes {
+                self.function_likes.extend(part);
+            }
+        };
+        let join_class_likes = || {
+            self.class_likes.reserve(class_likes.iter().map(|part| part.len()).sum());
+            self.scanned_class_likes.reserve(scanned.iter().map(|part| part.len()).sum());
+            for part in class_likes {
+                self.class_likes.extend(part);
+            }
+            for part in scanned {
+                self.scanned_class_likes.extend(part);
+            }
+        };
+        let join_the_rest = || {
+            for part in parts {
+                let CodebaseMetadata {
+                    infer_types_from_usage: _,
+                    class_likes: _,
+                    short_names: _,
+                    interop_names: _,
+                    methods_by_attribute: _,
+                    class_like_rows: _,
+                    listener_rows: _,
+                    conditional_function_likes: _,
+                    class_like_parents: _,
+                    written_class_likes: _,
+                    written_function_likes: _,
+                    class_like_aliases: _,
+                    class_like_alias_declarations,
+                    class_like_aliases_dirty: _,
+                    function_likes: _,
+                    symbols,
+                    constants,
+                    externs,
+                    extern_signatures: _,
+                    modules,
+                    extern_namespaces,
+                    namespace_imports,
+                    import_cycles: _,
+                    extensions,
+                    all_class_like_descendants: _,
+                    direct_classlike_descendants: _,
+                    safe_symbols: _,
+                    safe_symbol_members: _,
+                    extern_attribute_targets: _,
+                    file_signatures,
+                    patch_class_likes,
+                    patch_function_likes,
+                    patch_constants,
+                    file_names,
+                    standard_library_files,
+                    uses_only_files,
+                    test_files,
+                    application_files,
+                    dev_packages,
+                    scanned_class_likes: _,
+                } = part;
+                self.class_like_alias_declarations.extend(class_like_alias_declarations);
+                self.symbols.extend(symbols.into_inner());
+                if !constants.is_empty() {
+                    self.constants.extend(constants);
                 }
-            },
-            || {
-                classes.reserve(class_likes.iter().map(|part| part.len()).sum());
-                scans.reserve(scanned.iter().map(|part| part.len()).sum());
-                for part in class_likes {
-                    classes.extend(part);
+                for (target, declarations) in externs {
+                    let joined = self.externs.entry(target).or_default();
+                    joined.extend(declarations);
+                    joined.sort_unstable();
                 }
-                for part in scanned {
-                    scans.extend(part);
+                self.modules.extend(modules);
+                self.extern_namespaces.extend(extern_namespaces);
+                self.namespace_imports.extend(namespace_imports);
+                for (name, members) in extensions {
+                    self.extensions.entry(name).or_default().extend(members);
                 }
-            },
-        );
-        for part in parts {
-            let CodebaseMetadata {
-                infer_types_from_usage: _,
-                class_likes: _,
-                short_names: _,
-                interop_names: _,
-                methods_by_attribute: _,
-                class_like_rows: _,
-                listener_rows: _,
-                conditional_function_likes: _,
-                class_like_parents: _,
-                written_class_likes: _,
-                written_function_likes: _,
-                class_like_aliases: _,
-                class_like_alias_declarations,
-                class_like_aliases_dirty: _,
-                function_likes: _,
-                symbols,
-                constants,
-                externs,
-                extern_signatures: _,
-                modules,
-                extern_namespaces,
-                namespace_imports,
-                import_cycles: _,
-                extensions,
-                all_class_like_descendants: _,
-                direct_classlike_descendants: _,
-                safe_symbols: _,
-                safe_symbol_members: _,
-                extern_attribute_targets: _,
-                file_signatures,
-                patch_class_likes,
-                patch_function_likes,
-                patch_constants,
-                file_names,
-                standard_library_files,
-                uses_only_files,
-                test_files,
-                application_files,
-                dev_packages,
-                scanned_class_likes: _,
-            } = part;
-            self.class_like_alias_declarations.extend(class_like_alias_declarations);
-            self.symbols.extend(symbols.into_inner());
-            if !constants.is_empty() {
-                self.constants.extend(constants);
+                if !file_signatures.is_empty() {
+                    self.file_signatures.extend(file_signatures);
+                }
+                self.patch_class_likes.extend(patch_class_likes);
+                self.patch_function_likes.extend(patch_function_likes);
+                self.patch_constants.extend(patch_constants);
+                self.file_names.extend(file_names);
+                self.standard_library_files.extend(standard_library_files);
+                self.uses_only_files.extend(uses_only_files);
+                self.test_files.extend(test_files);
+                self.application_files.extend(application_files);
+                self.dev_packages.extend(dev_packages);
             }
-            for (target, declarations) in externs {
-                let joined = self.externs.entry(target).or_default();
-                joined.extend(declarations);
-                joined.sort_unstable();
+            self.modules.sort_by_key(|module| (module.file, module.span.start.offset));
+            self.extern_namespaces.sort_unstable();
+            self.namespace_imports.sort_unstable();
+            for members in self.extensions.values_mut() {
+                members.sort_unstable();
             }
-            self.modules.extend(modules);
-            self.extern_namespaces.extend(extern_namespaces);
-            self.namespace_imports.extend(namespace_imports);
-            for (name, members) in extensions {
-                self.extensions.entry(name).or_default().extend(members);
-            }
-            if !file_signatures.is_empty() {
-                self.file_signatures.extend(file_signatures);
-            }
-            self.patch_class_likes.extend(patch_class_likes);
-            self.patch_function_likes.extend(patch_function_likes);
-            self.patch_constants.extend(patch_constants);
-            self.file_names.extend(file_names);
-            self.standard_library_files.extend(standard_library_files);
-            self.uses_only_files.extend(uses_only_files);
-            self.test_files.extend(test_files);
-            self.application_files.extend(application_files);
-            self.dev_packages.extend(dev_packages);
-        }
-        self.modules.sort_by_key(|module| (module.file, module.span.start.offset));
-        self.extern_namespaces.sort_unstable();
-        self.namespace_imports.sort_unstable();
-        for members in self.extensions.values_mut() {
-            members.sort_unstable();
-        }
+        };
+        rayon::join(join_the_rest, || rayon::join(join_function_likes, join_class_likes));
+    }
+
+    /// Decodes the maps [`Self::join`] reads of a stored part, so a thread that reads the part does it.
+    pub fn decode_joined_maps(&self) {
+        self.symbols.decode();
+        self.constants.decode();
+        self.externs.decode();
+        self.file_signatures.decode();
     }
 
     /// Takes the issues of each entry written since they were last taken, and of each constant and patch.

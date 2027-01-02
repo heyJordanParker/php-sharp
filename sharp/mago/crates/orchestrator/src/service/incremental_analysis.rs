@@ -967,6 +967,7 @@ impl StoredAnalysis {
                     if let Some((_, call_targets, state, _)) = &mut blob.0 {
                         state.call_targets = std::mem::take(call_targets);
                     }
+                    blob.1.decode_joined_maps();
 
                     Some((name, id, blob))
                 })
