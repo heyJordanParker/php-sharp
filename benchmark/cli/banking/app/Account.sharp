@@ -1,0 +1,27 @@
+namespace App;
+
+internal class Account
+{
+    internal int balance { get; private set; } = 0;
+
+    internal int moves { get; private set; } = 0;
+
+    internal Account(
+        internal string name { get; },
+    ) {}
+
+    internal void put(int amount)
+    {
+        this.balance += amount;
+        this.moves++;
+    }
+
+    internal void take(int amount)
+    {
+        if (amount > this.balance) {
+            throw new TooLittleException("The account holds too little.");
+        }
+        this.balance -= amount;
+        this.moves++;
+    }
+}

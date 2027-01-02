@@ -1,0 +1,57 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string swapped(string text)
+    {
+        let made = "";
+        for (const letter of text.characters()) {
+            made += letter >= "a" && letter <= "z" ? letter.uppercase() : letter.lowercase();
+        }
+
+        return made;
+    }
+
+    private static bool isPangram(string text)
+    {
+        Set<string> seen = [];
+        for (const letter of text.lowercase().characters()) {
+            if (letter.isLetter()) {
+                seen.add(letter);
+            }
+        }
+
+        return seen.count() == 26;
+    }
+
+    public ExitCode main()
+    {
+        const texts = [
+            "The Quick Brown Fox Jumps Over The Lazy Dog",
+            "Pack my box with five dozen liquor jugs",
+            "Hello World, this is NOT one of them",
+            "Sphinx of black quartz, judge my vow",
+        ];
+        let pangrams = 0;
+        let length = 0;
+        let last = "";
+        for (let turn = 0; turn < 3000; turn++) {
+            const text = texts[turn % texts.count()];
+            if (Commands.isPangram(text)) {
+                pangrams++;
+            }
+            last = Commands.swapped(text);
+            length += last.length();
+        }
+        this.console.writeLine(`${pangrams} ${length} ${last}`);
+
+        return ExitCode.success;
+    }
+}

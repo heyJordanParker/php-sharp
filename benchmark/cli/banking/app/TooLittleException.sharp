@@ -1,0 +1,8 @@
+namespace App;
+
+import Sharp.InvalidOperationException;
+
+internal class TooLittleException : InvalidOperationException
+{
+    internal TooLittleException(string said) : super(said) {}
+}

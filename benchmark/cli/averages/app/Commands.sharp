@@ -1,0 +1,40 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Math;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static float deviation(List<float> values)
+    {
+        const mean = values.sumOf((value) => value) / values.count();
+
+        return Math.sqrt(values.sumOf((value) => (value - mean) * (value - mean)) / values.count());
+    }
+
+    public ExitCode main()
+    {
+        let x = 23;
+        let sum = 0.0;
+        let least = 1000.0;
+        for (let round = 0; round < 800; round++) {
+            List<float> values = [];
+            for (let at = 0; at < 50; at++) {
+                x = x * 48271 % 2147483647;
+                values.add(x % 10000 / 100.0);
+            }
+            const deviation = Commands.deviation(values);
+            const sorted = values.sortedBy((value) => value);
+            sum += deviation + (sorted[24] + sorted[25]) / 2.0;
+            least = deviation < least ? deviation : least;
+        }
+        this.console.writeLine(`${sum.round(4)} ${least.round(4)}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,47 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        Map<string, Account> accounts = [:];
+        for (const name of "ann,bob,cid,dee,eve".split(",")) {
+            accounts[name] = new Account(name);
+        }
+        const names = accounts.keys();
+        let refused = 0;
+        let x = 17;
+        for (let turn = 0; turn < 40000; turn++) {
+            x = x * 48271 % 2147483647;
+            const from = accounts.get(names[x % 5]);
+            const to = accounts.get(names[x / 5 % 5]);
+            if (from == null || to == null) {
+                continue;
+            }
+            const amount = x / 25 % 500;
+            if (turn % 4 == 0) {
+                to.put(amount * 2);
+            } else {
+                try {
+                    from.take(amount);
+                    to.put(amount);
+                } catch (TooLittleException) {
+                    refused++;
+                }
+            }
+        }
+        for (const account of accounts.values()) {
+            this.console.writeLine(`${account.name.padEnd(5)}${account.balance} ${account.moves}`);
+        }
+        this.console.writeLine(`${refused}`);
+
+        return ExitCode.success;
+    }
+}

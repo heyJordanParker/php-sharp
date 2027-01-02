@@ -1,0 +1,79 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<string> lines(List<string> old, List<string> fresh)
+    {
+        const width = fresh.count() + 1;
+        List<int> lengths = [];
+        for (let at = 0; at < (old.count() + 1) * width; at++) {
+            lengths.add(0);
+        }
+        for (let left = old.count() - 1; left >= 0; left--) {
+            for (let right = fresh.count() - 1; right >= 0; right--) {
+                const below = lengths[(left + 1) * width + right];
+                const beside = lengths[left * width + right + 1];
+                lengths[left * width + right] = old[left] == fresh[right]
+                    ? lengths[(left + 1) * width + right + 1] + 1
+                    : (below > beside ? below : beside);
+            }
+        }
+        List<string> made = [];
+        let left = 0;
+        let right = 0;
+        while (left < old.count() && right < fresh.count()) {
+            if (old[left] == fresh[right]) {
+                made.add(` ${old[left]}`);
+                left++;
+                right++;
+            } else if (lengths[(left + 1) * width + right] >= lengths[left * width + right + 1]) {
+                made.add(`-${old[left]}`);
+                left++;
+            } else {
+                made.add(`+${fresh[right]}`);
+                right++;
+            }
+        }
+        while (left < old.count()) {
+            made.add(`-${old[left]}`);
+            left++;
+        }
+        while (right < fresh.count()) {
+            made.add(`+${fresh[right]}`);
+            right++;
+        }
+
+        return made;
+    }
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        for (let round = 0; round < 12; round++) {
+            List<string> old = [];
+            List<string> fresh = [];
+            for (let at = 0; at < 130; at++) {
+                old.add(`line ${at * 7 % 50} of the file`);
+                if (at % (round + 3) != 0) {
+                    fresh.add(`line ${at * 7 % 50} of the file`);
+                }
+                if (at % 11 == round) {
+                    fresh.add(`added ${at}`);
+                }
+            }
+            const made = Commands.lines(old, fresh);
+            sum += made.filter((line) => line.startsWith("+")).count() * 1000
+                + made.filter((line) => line.startsWith("-")).count();
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

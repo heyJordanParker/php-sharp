@@ -1,0 +1,59 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string escaped(string text, Map<string, string> escapes)
+    {
+        let made = "";
+        for (const letter of text.characters()) {
+            made += escapes[letter] ?? letter;
+        }
+
+        return made;
+    }
+
+    private static string slug(string title)
+    {
+        let made = "";
+        let waits = false;
+        for (const letter of title.lowercase().characters()) {
+            if (letter.isLetterOrDigit()) {
+                made += waits && made.isNotEmpty() ? `-${letter}` : letter;
+                waits = false;
+            } else {
+                waits = true;
+            }
+        }
+
+        return made;
+    }
+
+    public ExitCode main()
+    {
+        const escapes = ["&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;"];
+        const titles = [
+            "Ten <b>Great</b> Ways & Means",
+            "What's New: The '27 Edition!",
+            "  Plain title with nothing special in it  ",
+            "a < b && c > d",
+        ];
+        let length = 0;
+        let last = "";
+        for (let turn = 0; turn < 5000; turn++) {
+            const title = `${titles[turn % titles.count()]} ${turn}`;
+            length += Commands.escaped(title, escapes).length();
+            last = Commands.slug(title);
+            length += last.length();
+        }
+        this.console.writeLine(`${length} ${last}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,35 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Commit> commits = [];
+        for (let at = 0; at < 2500; at++) {
+            commits.add(new Commit(at == 0 ? null : commits[at - 1 - at % (at < 7 ? at : 7)], `author${at % 9}`));
+        }
+        let depth = 0;
+        Map<string, int> counts = [:];
+        for (const commit of commits) {
+            let above = commit.parent;
+            let steps = 0;
+            while (above != null && steps < 40) {
+                steps++;
+                above = above.parent;
+            }
+            depth += steps;
+            counts[commit.author] = (counts[commit.author] ?? 0) + 1;
+        }
+        const most = counts.toList().sortedBy((pair) => pair[0]).map((pair) => `${pair[0]}:${pair[1]}`);
+        this.console.writeLine(`${depth} ${most.join(" ")}`);
+
+        return ExitCode.success;
+    }
+}

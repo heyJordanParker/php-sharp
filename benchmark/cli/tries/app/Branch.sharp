@@ -1,0 +1,37 @@
+namespace App;
+
+internal class Branch
+{
+    private Map<string, Branch> below = [:];
+
+    private int words = 0;
+
+    internal void add(string word)
+    {
+        Branch at = this;
+        at.words++;
+        for (const letter of word.characters()) {
+            const known = at.below.get(letter);
+            const next = known ?? new Branch();
+            if (known == null) {
+                at.below[letter] = next;
+            }
+            at = next;
+            at.words++;
+        }
+    }
+
+    internal int countOf(string start)
+    {
+        Branch at = this;
+        for (const letter of start.characters()) {
+            const next = at.below.get(letter);
+            if (next == null) {
+                return 0;
+            }
+            at = next;
+        }
+
+        return at.words;
+    }
+}

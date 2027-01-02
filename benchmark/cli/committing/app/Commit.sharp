@@ -1,0 +1,9 @@
+namespace App;
+
+internal class Commit
+{
+    internal Commit(
+        internal Commit? parent { get; },
+        internal string author { get; },
+    ) {}
+}

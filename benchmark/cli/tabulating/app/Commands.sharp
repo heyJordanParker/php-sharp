@@ -1,0 +1,57 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<string> table(List<List<string>> rows)
+    {
+        List<int> widths = [];
+        for (const row of rows) {
+            for (let at = 0; at < row.count(); at++) {
+                if (at == widths.count()) {
+                    widths.add(0);
+                }
+                const length = row[at].length();
+                widths[at] = length > widths[at] ? length : widths[at];
+            }
+        }
+        List<string> lines = [];
+        for (const row of rows) {
+            let line = "|";
+            for (let at = 0; at < row.count(); at++) {
+                line += ` ${at == 0 ? row[at].padEnd(widths[at]) : row[at].padStart(widths[at])} |`;
+            }
+            lines.add(line);
+        }
+        lines.insert(1, `|${widths.map((width) => "-".repeat(width + 2)).join("|")}|`);
+
+        return lines;
+    }
+
+    public ExitCode main()
+    {
+        let length = 0;
+        let last = "";
+        for (let round = 0; round < 150; round++) {
+            List<List<string>> rows = [["name", "count", "price", "total"]];
+            for (let at = 0; at < 30; at++) {
+                const count = (at * 31 + round) % 90;
+                const price = (at * 977 + round * 13) % 5000;
+                rows.add([`article ${at * round % 1000}`, `${count}`, `${price}`, `${count * price}`]);
+            }
+            for (const line of Commands.table(rows)) {
+                length += line.length();
+                last = line;
+            }
+        }
+        this.console.writeLine(`${length} ${last}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const root = new Branch();
+        const syllables = ["ba", "co", "di", "fu", "ga", "ho"];
+        for (let at = 0; at < 900; at++) {
+            root.add(`${syllables[at % 6]}${syllables[at / 6 % 6]}${syllables[at / 36 % 6]}${at % 5}`);
+        }
+        let found = 0;
+        let matches = 0;
+        for (let at = 0; at < 6000; at++) {
+            const word = `${syllables[at % 6]}${syllables[at / 5 % 6]}${at % 3 == 0 ? syllables[at % 4] : ""}`;
+            matches += root.countOf(word);
+            if (root.countOf(`${word}ba1`) > 0) {
+                found++;
+            }
+        }
+        this.console.writeLine(`${found} ${matches}`);
+
+        return ExitCode.success;
+    }
+}
