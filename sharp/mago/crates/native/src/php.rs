@@ -380,6 +380,7 @@ fn lower_reached(
         reference_call: false,
         unsets,
         rewritten,
+        leaves_unset: std::cell::RefCell::default(),
         constants,
         bound_in,
         celled: std::cell::OnceCell::new(),
@@ -688,6 +689,7 @@ fn is_closure(name: &[u8]) -> bool {
 /// A value's type, and for an object the class it is, which is one of `Front::classes`.
 type Kind = (Type, Option<usize>);
 
+#[derive(Clone)]
 struct Field<'program> {
     /// Without its `$`.
     name: &'program [u8],
@@ -857,6 +859,8 @@ struct Front<'program> {
     unsets: HashSet<Vec<u8>>,
     /// The properties a method other than a constructor writes, by name. A `readonly` one may be written by then.
     rewritten: HashSet<Vec<u8>>,
+    /// Whether each property asked about may hold nothing, by where its class's name and its own are.
+    leaves_unset: std::cell::RefCell<HashMap<(usize, usize), bool>>,
     /// The constants the files declare.
     constants: constant::Declared,
     /// The names of the properties some `$object->name = &$value` binds, which hold a shared value.
@@ -3546,7 +3550,8 @@ impl<'program> Front<'program> {
                 Err(_) if self.stubs => continue,
                 Err(unsupported) => return Err(unsupported),
             };
-            let value = Box::new(self.checked(property.check, value, UNTOLD));
+            let value = self.checked(property.check, value, UNTOLD);
+            let value = Box::new(self.stored(&property, value));
             let object = Box::new(mir::Expression::Local(this));
             statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, value)));
         }

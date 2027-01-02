@@ -1703,6 +1703,87 @@ Error: Cannot access protected property Named::$name
 }
 
 #[test]
+fn a_class_declares_its_parents_property_again() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+class Counted
+{
+    public function __construct(protected int $count, protected ?array $held = null) {}
+
+    public function shown(): string
+    {
+        return $this->count . ' ' . json_encode($this->held);
+    }
+}
+
+final class Fixed extends Counted
+{
+    protected int $count = 4;
+    protected ?array $held = [1];
+
+    public function __construct() {}
+}
+
+class Late extends Counted
+{
+    protected float|int $wide = 1;
+    protected int $count;
+
+    public function __construct()
+    {
+        $this->look();
+        parent::__construct(3);
+    }
+
+    private function look(): void
+    {
+        echo isset($this->count) ? 'set' : 'unset', "\n";
+    }
+}
+
+abstract class Reader
+{
+    protected array $table;
+    protected int $wrong;
+
+    public function read(int $at): string
+    {
+        $found = $this->table[$at];
+
+        return $found === $this->wrong ? 'wrong' : "found $found";
+    }
+}
+
+final class Numbers extends Reader
+{
+    protected array $table = [5, 9, 7];
+    protected int $wrong = 9;
+}
+
+final class Main
+{
+    public static function run(): int
+    {
+        echo (new Fixed())->shown(), "\n", (new Counted(2, [3]))->shown(), "\n", (new Late())->shown(), "\n";
+        $numbers = new Numbers();
+        echo $numbers->read(0), ', ', $numbers->read(1), "\n";
+
+        return 0;
+    }
+}
+"#;
+    let expected = "4 [1]
+2 [3]
+unset
+3 null
+found 5, wrong
+";
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+#[test]
 fn a_copy_of_an_object_keeps_what_its_built_in_parent_holds() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 class Day extends DateTime

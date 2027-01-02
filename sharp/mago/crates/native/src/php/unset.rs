@@ -9,10 +9,14 @@ use mago_hash::HashSet;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Call;
+use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::MethodBody;
+use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::Property;
+use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Statement;
 
 use super::Body;
@@ -95,9 +99,61 @@ impl<'program> Front<'program> {
         if field.written.is_empty() {
             return self.removed(field);
         }
-        if field.default.is_some() {
-            return false;
+        let key = (field.declared_by.as_ptr() as usize, field.name.as_ptr() as usize);
+        if let Some(&known) = self.leaves_unset.borrow().get(&key) {
+            return known;
         }
+        // A class below may declare the property again, which both hold in one place, so what one says holds for both.
+        let again = || {
+            let class = self.class_named(field.declared_by)?;
+            let related = self.below(class).into_iter().chain(self.closure(class)).filter(|&held| held != class);
+
+            related.filter(|_| !field.private).find(|&held| {
+                self.declares(held, field.name).is_some_and(|(default, once)| {
+                    let writers = if once { ONCE } else { 0 };
+                    let declared_by = self.classes[held].full;
+
+                    !default && self.starts_unset(&Field { declared_by, default: None, writers, ..field.clone() })
+                })
+            })
+        };
+        let unset = field.default.is_none() && self.starts_unset(field) || again().is_some();
+        self.leaves_unset.borrow_mut().insert(key, unset);
+
+        unset
+    }
+
+    /// Whether the class itself declares a typed property of the name that a class below shares, and then whether it
+    /// has a default, and is `readonly`.
+    fn declares(&self, class: usize, name: &[u8]) -> Option<(bool, bool)> {
+        let shared = |modifiers: &[Modifier<'_>]| {
+            !modifiers.iter().any(|modifier| matches!(modifier, Modifier::Private(_) | Modifier::Static(_)))
+        };
+        let once = |modifiers: &[Modifier<'_>]| self.writers(class, modifiers) == ONCE;
+        let named = |written: &[u8]| written.strip_prefix(b"$") == Some(name);
+        self.members_of(class).into_iter().find_map(|(_, member)| match member {
+            ClassLikeMember::Property(Property::Plain(property)) => {
+                let modifiers = property.modifiers.as_slice();
+                let item = property.items.iter().find(|item| named(item.variable().name))?;
+                let default = matches!(item, PropertyItem::Concrete(_));
+
+                (property.hint.is_some() && shared(modifiers)).then(|| (default, once(modifiers)))
+            }
+            ClassLikeMember::Method(method) if method.name.value.eq_ignore_ascii_case(CONSTRUCTOR) => {
+                let parameter =
+                    method.parameter_list.parameters.iter().find(|parameter| {
+                        parameter.modifiers.iter().next().is_some() && named(parameter.variable.name)
+                    })?;
+                let modifiers = parameter.modifiers.as_slice();
+
+                (parameter.hint.is_some() && shared(modifiers)).then(|| (false, once(modifiers)))
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether an object may reach code before its constructor wrote the property, which has a type and no default.
+    fn starts_unset(&self, field: &Field<'_>) -> bool {
         if self.makes_bare || (field.writers == ONCE && self.rewritten.contains(field.name)) {
             return true;
         }
@@ -210,7 +266,12 @@ impl<'program> Front<'program> {
             for (name, binder) in binders {
                 // The binder's own property, or one its ancestors declare.
                 for above in self.closure(binder) {
-                    found.entry(name.clone()).or_default().insert(self.classes[above].full.to_vec());
+                    let classes = found.entry(name.clone()).or_default();
+                    classes.insert(self.classes[above].full.to_vec());
+                    // A class below that declares it again holds it in the same place.
+                    if self.declares(above, &name).is_some() {
+                        classes.extend(self.below(above).into_iter().map(|held| self.classes[held].full.to_vec()));
+                    }
                 }
             }
 
