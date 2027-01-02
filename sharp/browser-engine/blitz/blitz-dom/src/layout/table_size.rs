@@ -176,10 +176,12 @@ impl TableTreeWrapper<'_, '_> {
         let length = |one: taffy::Dimension| one.maybe_resolve(None, resolve_calc_value).map(|one| (one + more).max(sides));
         let own = length(cell.own.width);
         let (least, most) = (length(cell.least), length(cell.most));
-        let min = self.ask(cell, AvailableSpace::MinContent, None).size.width.max(least.unwrap_or_default());
+        // A cell that says how wide it is at most is no wider, also when a word in it is.
+        let most = most.unwrap_or(f32::INFINITY);
+        let min = self.ask(cell, AvailableSpace::MinContent, None).size.width.min(most).max(least.unwrap_or_default());
         let max = own.unwrap_or_else(|| self.ask(cell, AvailableSpace::MaxContent, None).size.width);
         let (min, max) = ((min * 64.0).ceil() / 64.0, (max * 64.0).ceil() / 64.0);
-        Column { min, max: max.min(most.unwrap_or(f32::INFINITY)).max(min), percent: cell.percent(), is_fixed: own.is_some() }
+        Column { min, max: max.min(most).max(min), percent: cell.percent(), is_fixed: own.is_some() }
     }
 
     fn columns(&mut self, between: f32) -> Vec<Column> {
@@ -220,7 +222,8 @@ impl TableTreeWrapper<'_, '_> {
             let (from, to) = cell.over_columns(columns.len());
             let (sides, over) = (cell.sides().horizontal_axis_sum(), (to - from) as f32);
             let extra = if cell.style.box_sizing == taffy::BoxSizing::ContentBox { sides } else { 0.0 };
-            let own = cell.own.width.maybe_resolve(None, resolve_calc_value).map(|width| (width + extra).max(sides));
+            let length = |one: taffy::Dimension| one.maybe_resolve(None, resolve_calc_value).map(|width| (width + extra).max(sides));
+            let own = length(cell.own.width).map(|own| own.min(length(cell.most).unwrap_or(f32::INFINITY)));
             for at in from..to {
                 let column = &mut columns[at];
                 if column.is_fixed || column.percent.is_some() {
@@ -362,6 +365,8 @@ impl TableTreeWrapper<'_, '_> {
                     }
                 }
                 if percents > 0.0 && percents < 1.0 { by_percent = by_percent.max(others / (1.0 - percents)); }
+                // Beside a column that takes the whole, nothing is wide enough for the others, so the table takes all its room.
+                if percents >= 1.0 && others > 0.0 { by_percent = by_percent.max(1_000_000.0); }
                 by_percent.max(columns.iter().map(|one| one.max).sum())
             };
             let around = edges.width + gaps.width;

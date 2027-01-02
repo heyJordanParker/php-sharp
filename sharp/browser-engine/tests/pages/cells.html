@@ -1,0 +1,8 @@
+<!doctype html><title>Cells that say how wide they are at least and at most</title>
+<style>body{margin:0;width:400px;font:16px/20px "Liberation Sans"}table{border-spacing:2px}td{padding:0}.t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+const L="some words that wrap when the box is narrow";
+for(const w of ["","float:left","width:100%","width:200px","table-layout:fixed;width:100%"])for(const c of ["max-width:80px","max-width:80px;padding:5px","max-width:80px;box-sizing:border-box;padding:5px","max-width:0","max-width:0;width:100%","width:100%","width:60%","min-width:120px","min-width:120px;padding:5px","max-width:50%","max-width:80px;width:200px","min-width:50px;width:20px"])for(const t of [`<td class=t style='${c}'>${L}</td><td>b</td>`,`<td style='${c}'>x</td><td>${L}</td>`,`<td style='${c}'>Unbreakablelongword</td><td>b c</td>`]){const d=document.createElement("div");d.innerHTML=`<table style='${w}'><tr>${t}</tr></table>`;document.body.append(d);log(w,c,t.length,[...d.querySelectorAll("table,td")].map(e=>{const r=e.getBoundingClientRect();return [r.width,r.height].map(x=>Math.round(x*10)/10).join()}).join("|"))}
+</script>
+
