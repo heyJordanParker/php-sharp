@@ -12002,6 +12002,97 @@ registered
 OUTPUT
 [[ $(< "$project/sent") == *$'22\na:1:{i:0;s:5:"ready";}' ]]
 echo "The native program compiled an extension host, which ran its worker and was ready for requests."
+
+# A host stands wherever sharp.toml names it, also outside app/.
+mkdir tools
+cat > tools/host.php <<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
+
+final class Tool
+{
+    public function name(): string
+    {
+        return "tool";
+    }
+}
+
+require __DIR__ . '/../app/Checks/Named.sharp';
+
+echo (new Tool())->name(), " ", (new App\Checks\Named())->name(), "\n";
+new Worker(new Extension('app/tool', 'Tool', '1'))->run();
+PHP
+cat > app/Checks/Named.sharp <<'SHARP'
+namespace App.Checks;
+
+public class Named
+{
+    public string name() => "named";
+}
+SHARP
+printf '\n[extension-hosts.tool]\nfile = "tools/host.php"\n' >> sharp.toml
+"$sharp" debug native "$project/tool" --host tools/host.php --runtime "$SHARP_EVAL_ARCHIVE" \
+    --system "$SHARP_SYSTEM_LIBRARIES"
+output=$("$project/tool" tool tools/host.php 3</dev/null 4>"$project/sent-tool" 2>&1) || true
+diff <(printf '%s\n' "$output") - <<< "tool named"
+echo "The native program compiled a host outside app/."
+
+# The app's own program compiles beside a host's file, whose classes of the analysis SDK it never runs.
+"$sharp" debug native "$project/app-program" --runtime "$SHARP_EVAL_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/app-program"
+echo "The native program compiled an app that keeps its host's file in app/."
+
+# `sharp build` compiles each host, starts it and runs its hooks, from an install with no engine.
+cd "$project"
+"$sharp" new console checked-app
+cd checked-app
+mkdir app/Checks
+cat > app/Checks/host.php <<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
+
+final class Probe implements Plugin, BeforeAnalysisHook
+{
+    public PluginDefinition $definition { get => new PluginDefinition('probe', 'Probe', 'Probes.'); }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerBeforeAnalysisHook($this);
+    }
+
+    public function beforeAnalysis(BeforeAnalysisContext $context): void
+    {
+        file_put_contents('reached', 'the hook');
+    }
+}
+
+new Worker(new Extension('app/probe', 'Probe', '1', analyzerPlugins: [new Probe()]))->run();
+PHP
+printf '\n[extension-hosts.probe]\nfile = "app/Checks/host.php"\n' >> sharp.toml
+local install="$project/checked-install"
+mkdir -p "$install/bin" "$install/libexec/sharp/native"
+cp "$sharp" "$install/bin/sharp"
+: > "$install/libexec/sharp/php-http"
+: > "$install/libexec/sharp/composer.phar"
+ln -s "$(dirname "$sharp")/library" "$install/libexec/sharp/library"
+ln -s "$SHARP_EVAL_ARCHIVE" "$install/libexec/sharp/native/libmago_native.a"
+ln -s "$SHARP_SYSTEM_LIBRARIES" "$install/libexec/sharp/native/system"
+"$install/bin/sharp" build
+[[ $(< reached) == 'the hook' ]]
+echo "The native sharp build compiled an extension host and ran its hook."
 }
 
 getters() {

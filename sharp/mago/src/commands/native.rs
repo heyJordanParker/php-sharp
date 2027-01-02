@@ -145,14 +145,14 @@ impl NativeCommand {
             None if self.fresh => project_server(&configuration, &orchestrator)?,
             None => restored_server(&configuration, &orchestrator, None)?.0,
         };
-        let replaces = compile_library(server.database_mut(), self.tests, self.host.is_some());
+        let replaces = compile_library(server.database_mut(), self.tests, self.host.is_some(), &configuration.host_files);
         let database = server.database();
         // A host's file declares the classes its program runs, so they compile ahead though no PHP# code names them,
         // with each method and property hook the file's statements may run by name.
         let mut hosted = Vec::new();
         if let Some(host) = &self.host {
             let Some(file) = database.files().find(|file| file.name.as_ref() == host.as_bytes()) else {
-                return Ok(refuse(&format!("{host} is no file of the project's `app/`.")));
+                return Ok(refuse(&format!("{host} is no file of the project's code.")));
             };
             hosted = hosted_calls(&file);
             let entry = database.files().find(|file| file.is_standard_library && file.name.ends_with(HOST_PROGRAM));
@@ -165,11 +165,13 @@ impl NativeCommand {
             .filter(|&library| library == Library::Intl || cfg!(target_os = "linux"))
             .filter(|library| names_one_of(database, library.functions()))
             .collect();
-        // The packages the project installs, which the PHP compiler writes for each class the program names.
+        // The plain PHP of the packages the project installs and of its own code, its extension hosts' included, which the
+        // PHP compiler writes for each class the program names.
         let packages: Vec<(String, Vec<u8>)> = database
             .files()
             .filter(|file| {
-                file.name.ends_with(b".php") && (file.file_type == FileType::Vendored || file.name.starts_with(b"app/"))
+                file.name.ends_with(b".php")
+                    && (file.file_type == FileType::Vendored || is_compiled(file, false, &configuration.host_files))
             })
             .map(|file| (String::from_utf8_lossy(&file.name).into_owned(), file.contents().to_vec()))
             .collect();
@@ -180,8 +182,10 @@ impl NativeCommand {
         } else {
             server.analyze_changed()?;
         }
-        let sources =
-            |file: &File| is_compiled(file, self.tests) || file.is_standard_library && file.file_type == FileType::Host;
+        let sources = |file: &File| {
+            is_compiled(file, self.tests, &configuration.host_files)
+                || file.is_standard_library && file.file_type == FileType::Host
+        };
         let mut declared = Vec::new();
         let mut bindings = Vec::new();
         let effects = server.effects();
@@ -754,6 +758,22 @@ impl Named {
             _ => None,
         });
         self.made.extend(narrowed);
+        // The program holds each field of a library class it compiles, so it compiles the class the field's type names.
+        if !members {
+            let fields = Node::Program(program).filter_map(|node| {
+                let hint = match node {
+                    Node::PlainProperty(property) => property.hint.as_ref(),
+                    Node::HookedProperty(property) => property.hint.as_ref(),
+                    Node::FunctionLikeParameter(parameter) if parameter.is_promoted_property() => parameter.hint.as_ref(),
+                    _ => None,
+                }?;
+                match hint {
+                    Hint::Nullable(nullable) => named(&names, nullable.hint),
+                    _ => named(&names, hint),
+                }
+            });
+            self.made.extend(fields);
+        }
         // A library class that holds what reflection gives names its class in a type, whose template it needs. So does
         // one that takes a query's lambda, which the compiler makes an `Expression`.
         if !members {
@@ -876,8 +896,10 @@ impl Named {
 }
 
 /// Whether the program holds the project's file: each under `app/`, and in a test program each under `tests/`.
-fn is_compiled(file: &File, tests: bool) -> bool {
-    file.name.starts_with(b"app/") || tests && file.name.starts_with(b"tests/")
+fn is_compiled(file: &File, tests: bool, host_files: &[String]) -> bool {
+    file.name.starts_with(b"app/")
+        || tests && file.name.starts_with(b"tests/")
+        || host_files.iter().any(|host| host.as_bytes() == file.name.as_ref())
 }
 
 /// The library's file `name` with `contents`, beside `child_process` in its `CommandLine` folder.
@@ -908,7 +930,7 @@ fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
 
 /// Makes each file of the standard library whose class the program names a source file, so it compiles into the
 /// program as the app's own do. Returns whether one of them is the program's own version of a library file.
-fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> bool {
+fn compile_library(database: &mut Database<'_>, tests: bool, host: bool, host_files: &[String]) -> bool {
     let module = database
         .files()
         .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/sharp/module.sharp"))
@@ -922,7 +944,7 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> bool
         .map(|name| (name, true))
         .collect();
     let app = NamespaceClasses::new(declared);
-    for file in database.files().filter(|file| is_compiled(file, tests)) {
+    for file in database.files().filter(|file| is_compiled(file, tests, host_files)) {
         named.read(&file, true, &app);
     }
     if tests {
