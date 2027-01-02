@@ -295,7 +295,12 @@ pub fn ord(text: &[u8]) -> i64 {
 pub fn bin2hex(data: &[u8]) -> Vec<u8> {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
 
-    data.iter().flat_map(|&byte| [DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]]).collect()
+    let mut text = vec![0; data.len() * 2];
+    for (pair, &byte) in text.as_chunks_mut::<2>().0.iter_mut().zip(data) {
+        *pair = [DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]];
+    }
+
+    text
 }
 
 /// PHP's `implode` of strings.

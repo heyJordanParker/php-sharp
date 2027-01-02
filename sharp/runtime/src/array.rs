@@ -3,6 +3,7 @@
 use crate::value::no_object_key;
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::iter::repeat_with;
 use std::ops::Range;
 
 use crate::DEPRECATION;
@@ -621,7 +622,14 @@ pub fn array_fill(start: i64, count: i64, value: &Mixed) -> Result<Array, ValueE
         return Err(ValueError("array_fill(): Argument #2 ($count) is too large"));
     }
     if start == 0 {
-        return Ok(Array::from(vec![value.clone(); count as usize]));
+        let count = count as usize;
+        // A value that holds nothing is written as it is, which a list of a thousand shows.
+        return Ok(match *value {
+            Mixed::Int(value) => Array::of_list(repeat_with(|| Mixed::Int(value)).take(count).collect(), false),
+            Mixed::Float(value) => Array::of_list(repeat_with(|| Mixed::Float(value)).take(count).collect(), false),
+            Mixed::Bool(value) => Array::of_list(repeat_with(|| Mixed::Bool(value)).take(count).collect(), false),
+            _ => Array::from(vec![value.clone(); count]),
+        });
     }
     let mut filled = Array::new();
     for at in 0..count {

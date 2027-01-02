@@ -626,7 +626,7 @@ fn main() {
         answered!("substr", size, |v| v.to_vec(), &black_box(data)[7..data.len() - 1]);
         answered!("str_starts_with", size, |v| flag(v).to_vec(), black_box(data).starts_with(b"Hello"));
         answered!("str_ends_with", size, |v| flag(v).to_vec(), black_box(data).ends_with(b"world!"));
-        answered!("ord", size, |v| text(v), black_box(data).first().copied().unwrap_or(0));
+        answered!("ord", size, |v| text(v), black_box(data).first().copied().map_or(0, i64::from));
         answered!("bin2hex", size, |v| v.into_bytes(), hex::encode(black_box(data)));
         answered!("strtolower", size, |v| v, black_box(data).to_ascii_lowercase());
         answered!("str_replace", size, |v| v.into_bytes(), black_box(string).replace('o', "00"));
