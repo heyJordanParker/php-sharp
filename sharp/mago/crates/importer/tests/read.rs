@@ -32,9 +32,11 @@ fn it_shows_a_typedef_of_a_struct_by_its_own_name() {
     let open = &library.functions[0];
 
     assert_eq!(open.result, Kind::Pointer { to: Box::new(Kind::Record("Shop".to_owned())), constant: false });
+    // C's plain `char` is unsigned on arm64 Linux and signed everywhere else.
+    let signed = !cfg!(all(target_os = "linux", target_arch = "aarch64"));
     assert_eq!(
         open.parameters[0].kind,
-        Kind::Pointer { to: Box::new(Kind::Integer { bytes: 1, signed: true }), constant: true }
+        Kind::Pointer { to: Box::new(Kind::Integer { bytes: 1, signed }), constant: true }
     );
     assert_eq!(open.parameters[1].kind, Kind::Enum("Mode".to_owned()));
 }

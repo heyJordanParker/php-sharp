@@ -16,8 +16,6 @@ use mago_native::mir::FunctionId;
 use mago_native::mir::Program;
 use mago_native::mir::Statement;
 use mago_native::mir::Type;
-use mago_native::php::Compiled;
-use sharp_runtime::library;
 
 const SOURCE: &[u8] = b"<?php class Host { public static function run(int $n): int {
     require 'zc.ini.php';
@@ -43,34 +41,43 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
 /// The program that runs the folder's files as text.
 fn host() -> Result<Program, Box<dyn std::error::Error>> {
     let ran = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
-    let main = Function {
-        name: b"App\\Commands::main".to_vec(),
-        parameters: 0,
-        locals: Vec::new(),
-        returns: Some(Type::Int),
-        asynchronous: false,
-        yields: None,
-        body: vec![
-            // The test's file is the script, as when PHP runs it.
-            Statement::Evaluate(Expression::Runtime("sharp_script_scope", Type::Bool, Vec::new())),
-            // What a shutdown function prints comes after this, so the program prints nothing of its own.
-            Statement::Evaluate(ran),
-            Statement::Return(Some(Expression::Int(0))),
-        ],
-    };
+    let main = main_of(vec![
+        // The test's file is the script, as when PHP runs it.
+        Statement::Evaluate(Expression::Runtime("sharp_script_scope", Type::Bool, Vec::new())),
+        // What a shutdown function prints comes after this, so the program prints nothing of its own.
+        Statement::Evaluate(ran),
+    ]);
     let (classes, mut functions) = mago_native::php::lower(&[("Host.php", SOURCE)], b"Host", b"run", 1)?;
     functions.insert(0, main);
 
     Ok(Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false })
 }
 
+/// The function that runs `statements` and ends the program.
+fn main_of(mut statements: Vec<Statement>) -> Function {
+    statements.push(Statement::Return(Some(Expression::Int(0))));
+
+    Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: statements,
+    }
+}
+
 /// The program that is the file compiled, or `None` once it printed the error the engine gives as it compiles it.
 fn compiled(file: &str) -> Result<Option<Program>, Box<dyn std::error::Error>> {
     let source = std::fs::read(file)?;
-    // Nothing is compiled before the file runs, so each class and declaration is the file's own.
-    let asked = Compiled { class: |_| false, interface: |_| false, writes: library::writes, declares: |_| false };
-    let script = match mago_native::php::lower_file(file, &source, asked) {
-        Ok(script) => script,
+    let ran = Expression::Call(FunctionId(1), Vec::new());
+    let main = main_of(vec![
+        Statement::Evaluate(Expression::Runtime("sharp_script_scope", Type::Bool, Vec::new())),
+        Statement::Evaluate(ran),
+    ]);
+    let (classes, mut functions) = match mago_native::php::lower_main(file, &source, 1) {
+        Ok(lowered) => lowered,
         Err(refused) => {
             if let Some((message, line)) = mago_native::php::parse_error(file, &source) {
                 writeln!(std::io::stdout(), "\nParse error: {message} in {file} on line {line}")?;
@@ -85,24 +92,9 @@ fn compiled(file: &str) -> Result<Option<Program>, Box<dyn std::error::Error>> {
             return Ok(None);
         }
     };
-    let mut functions = script.functions;
-    let main = FunctionId(functions.len());
-    functions.push(Function {
-        name: b"App\\Commands::main".to_vec(),
-        parameters: 0,
-        locals: Vec::new(),
-        returns: Some(Type::Int),
-        asynchronous: false,
-        yields: None,
-        body: vec![
-            Statement::Evaluate(Expression::Runtime("sharp_script_scope", Type::Bool, Vec::new())),
-            // The first function runs the file's top-level statements.
-            Statement::Evaluate(Expression::Call(FunctionId(0), Vec::new())),
-            Statement::Return(Some(Expression::Int(0))),
-        ],
-    });
+    functions.insert(0, main);
 
-    Ok(Some(Program { classes: script.classes, functions, main, worker: None, facts: Vec::new(), acyclic: false }))
+    Ok(Some(Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false }))
 }
 
 fn written_as(program: &Program, written: &Path) -> Result<(), Box<dyn std::error::Error>> {
