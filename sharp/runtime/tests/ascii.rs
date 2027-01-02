@@ -88,7 +88,19 @@ fn a_text_changes_its_case_as_the_tables_of_unicode_say() {
 /// An ASCII text in title case by the rule of each character, which PHP's own table decides for a longer text.
 #[test]
 fn a_word_goes_on_past_what_unicode_ignores_in_it() {
-    for text in texts() {
+    // Every order of letters, blanks and ignored characters, a few of each after another.
+    let mixed = (0..4000usize).map(|seed| {
+        let bytes = b"abXYz Z'.-:@[`{^/0";
+        let mut state = seed * 7919 + 1;
+        let next = |_| {
+            state = state * 75 % 0x1_0001;
+
+            bytes[state % bytes.len()]
+        };
+
+        (0..seed % 41).map(next).collect::<Vec<u8>>()
+    });
+    for text in texts().into_iter().chain(mixed) {
         let longer = [text.as_slice(), "é".as_bytes()].concat();
         let changed =
             quiet(|warn| mbstring::mb_convert_case(longer.as_slice(), mbstring::MB_CASE_TITLE, Some(b"UTF-8"), warn));
@@ -139,7 +151,7 @@ fn a_text_is_escaped_for_html_and_read_back_as_php_does() {
         // A name no fast path reads makes the whole text go the long way.
         let escaped = html::htmlspecialchars(text, 11, Some(b"UTF-8"), true, &mut |_| {});
         if std::str::from_utf8(text).is_ok() {
-            assert_eq!(html::escaped(text).unwrap_or_else(|| text.to_vec()), *escaped, "{text:?}");
+            assert_eq!(html::escaped(text), *escaped, "{text:?}");
         }
         let back = html::htmlspecialchars_decode(&escaped, 11);
         assert!(std::str::from_utf8(text).is_err() || *back == *text, "{text:?}");

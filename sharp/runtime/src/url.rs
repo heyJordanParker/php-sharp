@@ -7,10 +7,12 @@ use memchr::memchr;
 use crate::Warn;
 use crate::ctype::is_alpha;
 use crate::ctype::is_cntrl;
+use crate::escapes::Escapes;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::mixed::text_of;
+use crate::number::append_int;
 use crate::value::Key;
 use crate::value::Text;
 use crate::value::no_object_key;
@@ -218,139 +220,114 @@ const UNRESERVED: [bool; 256] = {
     unreserved
 };
 
+/// Each byte that is not reserved as it is, and every other as `%` and its two digits.
+const PERCENT: Escapes = {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+
+    let mut escapes = Escapes::PLAIN;
+    let mut byte = 0;
+    while byte < 256 {
+        if !UNRESERVED[byte] {
+            escapes = escapes.with(byte as u8, &[b'%', DIGITS[byte >> 4], DIGITS[byte & 15]]);
+        }
+        byte += 1;
+    }
+
+    escapes
+};
+
 /// PHP's `rawurlencode`, of RFC 3986.
 #[must_use]
 pub fn rawurlencode(text: &[u8]) -> Vec<u8> {
-    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-
-    let mut encoded = vec![0; text.len() * 3];
-    let mut end = 0;
-    for &byte in text {
-        if UNRESERVED[usize::from(byte)] {
-            encoded[end] = byte;
-            end += 1;
-        } else {
-            let escaped = [b'%', DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]];
-            encoded[end..end + 3].copy_from_slice(&escaped);
-            end += 3;
-        }
-    }
-    encoded.truncate(end);
+    let mut encoded = Vec::with_capacity(text.len() + text.len() / 2 + 16);
+    PERCENT.write(text, &mut encoded, |_, _| None);
 
     encoded
+}
+
+/// Each byte's value as a hex digit, and 16 for any other.
+pub(crate) const HEX: [u8; 256] = {
+    let mut values = [16; 256];
+    let mut value = 0;
+    while value < 16 {
+        values[b"0123456789abcdef"[value] as usize] = value as u8;
+        values[b"0123456789ABCDEF"[value] as usize] = value as u8;
+        value += 1;
+    }
+
+    values
+};
+
+/// Adds the byte that a `%` and two hex digits at the start of `text` stand for, or the `%` where they are none, and gives
+/// how many bytes that took.
+#[inline]
+fn percent(text: &[u8], decoded: &mut Vec<u8>) -> Option<usize> {
+    if let [_, high, low, ..] = *text
+        && let (high, low) = (HEX[usize::from(high)], HEX[usize::from(low)])
+        && high | low < 16
+    {
+        decoded.push((high << 4) | low);
+
+        return Some(3);
+    }
+    decoded.push(b'%');
+
+    Some(1)
+}
+
+/// The text with what its `%` stand for, and with `plus` for each `+`, as `encoded` says too.
+fn decoded(text: &[u8], encoded: &Escapes, plus: u8) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(text.len());
+    if text.len() >= 32 {
+        encoded.write(text, &mut decoded, |at, decoded| percent(&text[at..], decoded));
+
+        return decoded;
+    }
+    // A name or a value is a few bytes, read one by one.
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        at += match byte {
+            b'%' => percent(&text[at..], &mut decoded).unwrap_or(1),
+            _ => {
+                decoded.push(if byte == b'+' { plus } else { byte });
+
+                1
+            }
+        };
+    }
+
+    decoded
 }
 
 /// PHP's `rawurldecode`: a `%` that two hex digits don't follow stays.
 #[must_use]
 pub fn rawurldecode(text: &[u8]) -> Vec<u8> {
-    // Each byte's value as a hex digit, and 16 for any other.
-    const HEX: [u8; 256] = {
-        let mut values = [16; 256];
-        let mut value = 0;
-        while value < 16 {
-            values[b"0123456789abcdef"[value] as usize] = value as u8;
-            values[b"0123456789ABCDEF"[value] as usize] = value as u8;
-            value += 1;
-        }
+    const ENCODED: Escapes = Escapes::PLAIN.left(b'%');
 
-        values
-    };
-    let mut decoded: Vec<u8> = Vec::with_capacity(text.len());
-    let start = decoded.as_mut_ptr();
-    let mut end = start;
-    let mut at = 0;
-    while at < text.len() {
-        let byte = if let [b'%', high, low, ..] = text[at..]
-            && let (high, low) = (HEX[usize::from(high)], HEX[usize::from(low)])
-            && high | low < 16
-        {
-            at += 3;
-            (high << 4) | low
-        } else {
-            at += 1;
-            text[at - 1]
-        };
-        // SAFETY: each byte written takes one of `text` or more, so `end` stays inside the capacity.
-        unsafe { end.write(byte) };
-        // SAFETY: as above.
-        end = unsafe { end.add(1) };
-    }
-    // SAFETY: the loop wrote every byte up to `end`.
-    let length = unsafe { end.offset_from_unsigned(start) };
-    // SAFETY: as above.
-    unsafe { decoded.set_len(length) };
-
-    decoded
+    decoded(text, &ENCODED, b'+')
 }
 
 /// PHP's `urlencode`: [`rawurlencode`] of a form, where a space is `+` and `~` is escaped.
 #[must_use]
 pub fn urlencode(text: &[u8]) -> Vec<u8> {
-    let mut encoded = Vec::with_capacity(text.len() * 3);
+    let mut encoded = Vec::with_capacity(text.len() + text.len() / 2 + 16);
     push_form(&mut encoded, text);
 
     encoded
 }
 
-const FORM: [u8; 256] = {
-    let mut form = [0; 256];
-    let mut at = 0;
-    while at < 256 {
-        if UNRESERVED[at] && at != b'~' as usize {
-            form[at] = at as u8;
-        }
-        at += 1;
-    }
-    form[b' ' as usize] = b'+';
-    form
-};
-
 fn push_form(encoded: &mut Vec<u8>, text: &[u8]) {
-    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    const FORM: Escapes = PERCENT.with(b' ', b"+").with(b'~', b"%7E");
 
-    encoded.reserve(text.len() * 3);
-    let spare = encoded.spare_capacity_mut();
-    let mut end = 0;
-    let mut put = |byte: u8| {
-        // SAFETY: there is room for three bytes for each of the text's, and each writes at most three.
-        unsafe { spare.get_unchecked_mut(end) }.write(byte);
-        end += 1;
-    };
-    for &byte in text {
-        let form = FORM[usize::from(byte)];
-        if form != 0 {
-            put(form);
-        } else {
-            put(b'%');
-            put(DIGITS[usize::from(byte >> 4)]);
-            put(DIGITS[usize::from(byte & 15)]);
-        }
-    }
-    let length = encoded.len() + end;
-    // SAFETY: the loop wrote the `end` bytes past the text there was.
-    unsafe { encoded.set_len(length) };
+    FORM.write(text, encoded, |_, _| None);
 }
 
 /// PHP's `urldecode`: [`rawurldecode`], where `+` is a space.
 #[must_use]
 pub fn urldecode(text: &[u8]) -> Vec<u8> {
-    let mut decoded = Vec::with_capacity(text.len());
-    let mut at = 0;
-    while at < text.len() {
-        let digit = |ahead: usize| text.get(at + ahead).and_then(|&byte| char::from(byte).to_digit(16));
-        let byte = text[at];
-        if byte == b'%'
-            && let (Some(high), Some(low)) = (digit(1), digit(2))
-        {
-            decoded.push((high * 16 + low) as u8);
-            at += 3;
-        } else {
-            decoded.push(if byte == b'+' { b' ' } else { byte });
-            at += 1;
-        }
-    }
+    const ENCODED: Escapes = Escapes::PLAIN.left(b'%').with(b'+', b" ");
 
-    decoded
+    decoded(text, &ENCODED, b' ')
 }
 
 /// `PHP_QUERY_RFC1738`, which writes a space as `+`.
@@ -413,7 +390,7 @@ impl Query<'_, '_> {
                 Key::Text(text) => self.encode(&text),
                 Key::Word(word) => {
                     self.text.extend_from_slice(numeric_prefix);
-                    self.text.extend_from_slice(itoa::Buffer::new().format(word).as_bytes());
+                    append_int(&mut self.text, word);
                 }
                 Key::Object(_) => no_object_key(),
             }
@@ -607,4 +584,54 @@ fn descend(table: &mut Array, key: Option<&[u8]>, path: &[Option<&[u8]>], given:
     };
     descend(&mut child, next, path, given, value);
     table.insert(key, Mixed::Array(child));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rawurldecode;
+    use super::rawurlencode;
+    use super::urldecode;
+    use super::urlencode;
+
+    #[test]
+    fn each_byte_of_a_short_and_of_a_long_text_reads_back() {
+        for byte in 0..=255u8 {
+            for length in [1, 2, 3, 15, 31, 32, 33, 63, 64, 65, 100] {
+                for at in [0, length / 2, length - 1] {
+                    let mut text = vec![b'a'; length];
+                    text[at] = byte;
+                    let one = |form: bool| match byte {
+                        b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'_' => char::from(byte).to_string(),
+                        b'~' if !form => "~".to_owned(),
+                        b' ' if form => "+".to_owned(),
+                        _ => format!("%{byte:02X}"),
+                    };
+                    let whole = |form| format!("{}{}{}", "a".repeat(at), one(form), "a".repeat(length - 1 - at));
+                    assert_eq!(rawurlencode(&text), whole(false).as_bytes());
+                    assert_eq!(urlencode(&text), whole(true).as_bytes());
+                    assert_eq!(rawurldecode(whole(false).as_bytes()), text);
+                    assert_eq!(urldecode(whole(true).as_bytes()), text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_percent_with_no_two_digits_stays() {
+        for before in [0, 5, 29, 30, 31, 32, 60, 90] {
+            for (written, raw, form) in [
+                ("%", "%", "%"),
+                ("%4", "%4", "%4"),
+                ("%4g+", "%4g+", "%4g "),
+                ("%%41", "%A", "%A"),
+                ("%2b+", "++", "+ "),
+                ("%C3%bc", "\u{fc}", "\u{fc}"),
+            ] {
+                let start = "b".repeat(before);
+                let text = format!("{start}{written}");
+                assert_eq!(rawurldecode(text.as_bytes()), format!("{start}{raw}").as_bytes());
+                assert_eq!(urldecode(text.as_bytes()), format!("{start}{form}").as_bytes());
+            }
+        }
+    }
 }

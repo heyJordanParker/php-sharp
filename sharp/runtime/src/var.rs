@@ -18,8 +18,10 @@ use crate::names;
 use crate::names::Form;
 use crate::names::Shape;
 use crate::names::Visibility;
+use crate::number::append_int;
 use crate::number::float_text;
 use crate::shared::Shared;
+use crate::string::append;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Text;
@@ -310,14 +312,9 @@ fn store_int(value: i64, written: &mut Vec<u8>) {
         }
         _ => {}
     }
-    let mut digits = itoa::Buffer::new();
-    let digits = digits.format(value).as_bytes();
-    let mut text = [0; 24];
-    let end = digits.len() + 2;
-    text[..2].copy_from_slice(b"i:");
-    text[2..end].copy_from_slice(digits);
-    text[end] = b';';
-    written.extend_from_slice(&text[..=end]);
+    written.extend_from_slice(b"i:");
+    append_int(written, value);
+    written.push(b';');
 }
 
 fn store_text(text: &[u8], written: &mut Vec<u8>) {
@@ -329,11 +326,11 @@ fn store_text(text: &[u8], written: &mut Vec<u8>) {
         }
         _ => {
             written.extend_from_slice(b"s:");
-            written.extend_from_slice(itoa::Buffer::new().format(text.len()).as_bytes());
+            append_int(written, text.len() as i64);
             written.extend_from_slice(b":\"");
         }
     }
-    written.extend_from_slice(text);
+    append(written, text);
     written.extend_from_slice(b"\";");
 }
 

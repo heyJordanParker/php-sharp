@@ -14,6 +14,11 @@ public static class StringMembers
             ? matches == 1
             : throw new ArgumentException(`\`${member}\` reads UTF-8 text, and the text is not.`);
 
+    private static bool isCsvRecord(string text) =>
+        // A field is read one way only, so a long record keeps no step to come back to.
+        global.preg_match("/\\A(?:\"(?:[^\"]++|\"\")*+\"|[^\",]*+)(?:,(?:\"(?:[^\"]++|\"\")*+\"|[^\",]*+))*+\\z/", text)
+            == 1;
+
     extension(string text)
     {
         public string slug() => StringMembers.slugOf(text);
@@ -186,15 +191,11 @@ public static class StringMembers
         public Bytes toBytes() => Bytes.held(text);
 
         public Result<List<string>, ParseError> parseCsv() =>
-            global.preg_match(
-                // A field is read one way only, so a long record keeps no step to come back to.
-                "/\\A(?:\"(?:[^\"]++|\"\")*+\"|[^\",]*+)(?:,(?:\"(?:[^\"]++|\"\")*+\"|[^\",]*+))*+\\z/",
-                text,
-            ) == 1
-                    ? Result.Ok(global.str_getcsv(text, ",", "\"", "") as List<string> ?? [""])
-                    : Result.Err(new ParseError([
-                        "": `\`string.parseCsv\` reads one CSV record, such as "a,\\"b, c\\"", and "${text}" is not one.`,
-                    ]));
+            StringMembers.isCsvRecord(text)
+                ? Result.Ok(global.str_getcsv(text, ",", "\"", "") as List<string> ?? [""])
+                : Result.Err(new ParseError([
+                    "": `\`string.parseCsv\` reads one CSV record, such as "a,\\"b, c\\"", and "${text}" is not one.`,
+                ]));
 
         public bool isLetter() =>
             global.ctype_alpha(text) || StringMembers.isEach(global.preg_match("/\\A[\\p{L}]+\\z/u", text), "isLetter");

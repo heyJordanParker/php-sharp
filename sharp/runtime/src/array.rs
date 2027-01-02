@@ -15,6 +15,7 @@ use crate::mixed::key_of;
 use crate::mixed::text_of;
 use crate::mt;
 use crate::names;
+use crate::number::append_int;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
 use crate::sort;
@@ -218,7 +219,7 @@ pub fn implode(separator: &[u8], pieces: &Array, warn: &mut Warn<'_>) -> Vec<u8>
         }
         match &piece {
             Mixed::String(text) => string::append(&mut joined, text),
-            Mixed::Int(int) => string::append(&mut joined, itoa::Buffer::new().format(*int).as_bytes()),
+            Mixed::Int(int) => append_int(&mut joined, *int),
             _ => string::append(&mut joined, &text_of(&piece, warn)),
         }
     }

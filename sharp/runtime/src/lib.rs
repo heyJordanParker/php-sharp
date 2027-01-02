@@ -34,6 +34,7 @@ pub mod destructors;
 pub mod document;
 mod email;
 pub mod ending;
+mod escapes;
 pub mod file;
 pub mod files;
 pub mod filter;
@@ -103,6 +104,7 @@ pub mod var;
 pub mod version;
 pub mod waits;
 pub mod wide;
+mod wide_loops;
 
 #[cfg(not(feature = "budget"))]
 #[global_allocator]

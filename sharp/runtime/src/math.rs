@@ -4,6 +4,7 @@ use crate::Scalar;
 use crate::ValueError;
 use crate::Warn;
 use crate::ctype::is_space;
+use crate::wide_loops;
 
 /// PHP's functions of one float that its C library answers.
 macro_rules! of_the_c_library {
@@ -500,12 +501,8 @@ pub fn is_infinite(value: f64) -> bool {
 #[inline]
 pub fn max(values: &[i64]) -> Result<i64, ValueError> {
     let empty = ValueError("max(): Argument #1 ($value) must contain at least one element");
-    // A few values go one by one, which the groups of eight only delay.
-    if values.len() < 16 {
-        return values.iter().copied().max().ok_or(empty);
-    }
 
-    furthest(values, i64::max).ok_or(empty)
+    wide_loops::greatest(values).ok_or(empty)
 }
 
 /// PHP's `min` of an array of ints.
@@ -516,28 +513,8 @@ pub fn max(values: &[i64]) -> Result<i64, ValueError> {
 #[inline]
 pub fn min(values: &[i64]) -> Result<i64, ValueError> {
     let empty = ValueError("min(): Argument #1 ($value) must contain at least one element");
-    // A few values go one by one, which the groups of eight only delay.
-    if values.len() < 16 {
-        return values.iter().copied().min().ok_or(empty);
-    }
 
-    furthest(values, i64::min).ok_or(empty)
-}
-
-/// The one of `values` that `pick` keeps over every other. It keeps eight answers side by side, so no comparison waits
-/// on the one before it.
-#[inline(never)]
-fn furthest(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
-    let (rows, rest) = values.as_chunks::<8>();
-    let (first, rows) = rows.split_first()?;
-    let mut kept = *first;
-    for row in rows {
-        for (kept, &value) in kept.iter_mut().zip(row) {
-            *kept = pick(*kept, value);
-        }
-    }
-
-    kept.into_iter().chain(rest.iter().copied()).reduce(pick)
+    wide_loops::least(values).ok_or(empty)
 }
 
 /// PHP's `octdec`: a `float` once the number passes an int.

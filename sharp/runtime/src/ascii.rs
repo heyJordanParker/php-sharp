@@ -3,6 +3,8 @@
 
 use crate::value::Chars;
 use crate::value::Text;
+use crate::value::bytes_rank;
+use crate::value::rank_bytes;
 
 /// What PHP's `mb_trim` takes off an ASCII text by default.
 const BLANK: u128 = 1 | (1 << 0x20) | (0b11111 << 9);
@@ -26,19 +28,50 @@ pub fn cased(text: &Text, upper: bool) -> Text {
 /// The text with each word's first letter in upper case and its others in lower case. Each byte of it is ASCII.
 #[must_use]
 pub fn titled(text: &Text) -> Text {
+    /// A byte's high bit, in each of eight bytes.
+    const HIGH: u64 = EACH * 0x80;
+    /// 1 in each of eight bytes.
+    const EACH: u64 = u64::MAX / 0xFF;
+
+    // Whether a byte is at least `from`. Each of them is ASCII, so no sum reaches the next byte.
+    let at_least = |bytes: u64, from: u8| (bytes + EACH * u64::from(0x80 - from)) & HIGH;
+    let is = |bytes: u64, one: u8| !((bytes ^ (EACH * u64::from(one))) + EACH * 0x7F) & HIGH;
+    let (words, _) = text.as_chunks::<8>();
     let mut inside = false;
 
     Text::written(text.len(), |place| {
-        for (place, &byte) in place.iter_mut().zip(text.iter()) {
-            *place = if inside { byte.to_ascii_lowercase() } else { byte.to_ascii_uppercase() };
+        let mut at = 0;
+        for word in words {
+            let bytes = bytes_rank(*word);
             // Unicode's `Case_Ignorable`, as the `'` of `it's`, leaves a word open.
-            inside = match byte {
-                b'\'' | b'.' | b':' | b'^' | b'`' => inside,
-                _ => byte.is_ascii_alphabetic(),
-            };
+            let open = b"'.:^`".iter().fold(0, |found, &one| found | is(bytes, one));
+            if open == 0 {
+                let small = bytes | (EACH * 0x20);
+                let letters = at_least(small, b'a') & !at_least(small, b'{');
+                // A letter starts a word where the byte before it, which stands above it, is none.
+                let starts = letters & !((letters >> 8) | (u64::from(inside) << 63));
+                let titled = (bytes | (letters >> 2)) ^ (starts >> 2);
+                place[at..at + 8].copy_from_slice(&rank_bytes(titled));
+                inside = letters & 0x80 != 0;
+            } else {
+                titled_slowly(word, &mut place[at..at + 8], &mut inside);
+            }
+            at += 8;
         }
+        titled_slowly(&text[at..], &mut place[at..], &mut inside);
     })
     .known_ascii()
+}
+
+/// [`titled`] of bytes that `inside` says go on with a word.
+fn titled_slowly(bytes: &[u8], place: &mut [u8], inside: &mut bool) {
+    for (place, &byte) in place.iter_mut().zip(bytes) {
+        *place = if *inside { byte.to_ascii_lowercase() } else { byte.to_ascii_uppercase() };
+        *inside = match byte {
+            b'\'' | b'.' | b':' | b'^' | b'`' => *inside,
+            _ => byte.is_ascii_alphabetic(),
+        };
+    }
 }
 
 /// The text with its first character in upper case or in lower case, or none where that character is not ASCII.

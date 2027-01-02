@@ -4,6 +4,7 @@ use std::io::Write;
 
 use crate::Scalar;
 use crate::Warn;
+use crate::value::rank_bytes;
 
 /// PHP's `strval`.
 #[must_use]
@@ -171,6 +172,38 @@ pub(crate) fn short_decimal(value: f64, out: &mut [u8; 24]) -> Option<&[u8]> {
     }
 
     Some(&out[..end])
+}
+
+/// The decimal digits of a number below 100,000,000, and how many bytes of the eight they are.
+#[inline]
+fn few_digits(value: u32) -> ([u8; 8], usize) {
+    let value = u64::from(value);
+    // The digits are split by halves: two lanes of four digits, then four of two, then eight of one. The quotients come
+    // from products that are exact for so few digits, and no lane reaches the next one.
+    let fours = ((value / 10_000) << 32) | (value % 10_000);
+    let hundreds = ((fours * 5243) >> 19) & 0x0000_007F_0000_007F;
+    let twos = (hundreds << 16) | (fours - hundreds * 100);
+    let tens = ((twos * 103) >> 10) & 0x000F_000F_000F_000F;
+    let ones = (tens << 8) | (twos - tens * 10);
+    let zeros = (ones.leading_zeros() / 8).min(7);
+    let text = (ones | (u64::MAX / 0xFF * u64::from(b'0'))) << (zeros * 8);
+
+    (rank_bytes(text), 8 - zeros as usize)
+}
+
+/// Appends the number as decimal digits, a negative one after a `-`.
+#[inline]
+pub(crate) fn append_int(out: &mut Vec<u8>, value: i64) {
+    let Ok(size @ 0..100_000_000) = u32::try_from(value.unsigned_abs()) else {
+        return out.extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
+    };
+    if value < 0 {
+        out.push(b'-');
+    }
+    let (digits, count) = few_digits(size);
+    let end = out.len() + count;
+    out.extend_from_slice(&digits);
+    out.truncate(end);
 }
 
 /// zend_gcvt: `value` in `precision` digits, or in the fewest that read back as it.
@@ -372,4 +405,27 @@ fn strtoll(text: &[u8], base: i64) -> i64 {
     }
 
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_int;
+
+    #[test]
+    fn a_number_is_appended_as_its_decimal_digits() {
+        let edges = (0..=18).flat_map(|power| {
+            let ten = 10i64.pow(power);
+
+            [ten - 1, ten, ten + 1, 9 * ten, 5 * ten + 7]
+        });
+        let spread = (0..200_000i64).map(|step| step * 499 + (step & 7));
+        let numbers = (0..20_000).chain(edges).chain(spread).chain([i64::MAX, i64::MIN, i64::MIN + 1]);
+        for number in numbers {
+            for number in [number, number.wrapping_neg()] {
+                let mut out = b"n=".to_vec();
+                append_int(&mut out, number);
+                assert_eq!(out, format!("n={number}").as_bytes());
+            }
+        }
+    }
 }

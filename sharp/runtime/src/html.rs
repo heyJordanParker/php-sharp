@@ -9,6 +9,7 @@ use std::ffi::c_ulong;
 use memchr::memchr;
 
 use crate::Warn;
+use crate::escapes::Escapes;
 
 pub const ENT_NOQUOTES: i64 = 0;
 pub const ENT_COMPAT: i64 = 2;
@@ -381,41 +382,33 @@ fn plain(byte: u8) -> bool {
     byte < 0x80 && !matches!(byte, b'&' | b'<' | b'>' | b'"' | b'\'')
 }
 
-/// The text with an entity for each `&`, `<`, `>`, `"` and `'` of it, as `htmlspecialchars` escapes UTF-8 by default,
-/// or none for a text with none of them.
-#[must_use]
-pub fn escaped(text: &[u8]) -> Option<Vec<u8>> {
-    let special = |&byte: &u8| matches!(byte, b'&' | b'<' | b'>' | b'"' | b'\'');
-    let first = text.iter().position(special)?;
-    let mut escaped = Vec::with_capacity(text.len() + text.len() / 2 + 16);
-    escaped.extend_from_slice(&text[..first]);
-    for run in text[first..].chunks(16) {
-        // Read without an early end, so the compiler reads the run at once.
-        if !run.iter().fold(false, |found, byte| found | special(byte)) {
-            escaped.extend_from_slice(run);
-            continue;
-        }
-        for &byte in run {
-            match byte {
-                b'&' => escaped.extend_from_slice(b"&amp;"),
-                b'<' => escaped.extend_from_slice(b"&lt;"),
-                b'>' => escaped.extend_from_slice(b"&gt;"),
-                b'"' => escaped.extend_from_slice(b"&quot;"),
-                b'\'' => escaped.extend_from_slice(b"&#039;"),
-                _ => escaped.push(byte),
-            }
-        }
-    }
+const ENTITIES: Escapes = Escapes::PLAIN
+    .with(b'&', b"&amp;")
+    .with(b'<', b"&lt;")
+    .with(b'>', b"&gt;")
+    .with(b'"', b"&quot;")
+    .with(b'\'', b"&#039;");
 
-    Some(escaped)
+/// The text with an entity for each `&`, `<`, `>`, `"` and `'` of it, as `htmlspecialchars` escapes UTF-8 by default.
+#[must_use]
+pub fn escaped(text: &[u8]) -> Vec<u8> {
+    let mut escaped = Vec::with_capacity(text.len() + text.len() / 2 + 16);
+    ENTITIES.write(text, &mut escaped, |_, _| None);
+
+    escaped
 }
 
 /// What the text starts with and stands for, where it is an entity as [`escaped`] writes them.
+#[inline]
 fn written_entity(text: &[u8]) -> Option<(u8, usize)> {
-    let entities: [(&[u8], u8); 5] =
-        [(b"&amp;", b'&'), (b"&quot;", b'"'), (b"&#039;", b'\''), (b"&lt;", b'<'), (b"&gt;", b'>')];
-
-    entities.iter().find(|(name, _)| text.starts_with(name)).map(|(name, byte)| (*byte, name.len()))
+    match text {
+        [b'&', b'l', b't', b';', ..] => Some((b'<', 4)),
+        [b'&', b'g', b't', b';', ..] => Some((b'>', 4)),
+        [b'&', b'a', b'm', b'p', b';', ..] => Some((b'&', 5)),
+        [b'&', b'q', b'u', b'o', b't', b';', ..] => Some((b'"', 6)),
+        [b'&', b'#', b'0', b'3', b'9', b';', ..] => Some((b'\'', 6)),
+        _ => None,
+    }
 }
 
 /// `php_escape_html_entities_ex`.
@@ -559,41 +552,33 @@ pub fn html_entity_decode<'text>(
 
 /// `traverse_for_entities`.
 fn unescape(text: &[u8], all: bool, flags: i64, charset: Charset) -> Cow<'_, [u8]> {
-    let Some(first) = memchr(b'&', text) else {
+    const ENTITY: Escapes = Escapes::PLAIN.left(b'&');
+
+    if memchr(b'&', text).is_none() {
         return Cow::Borrowed(text);
-    };
-    let mut decoded = Vec::with_capacity(text.len() + 16);
-    decoded.extend_from_slice(&text[..first]);
-    let mut at = first;
-    while at < text.len() {
-        let rest = &text[at..];
-        let Some(found) = memchr(b'&', rest) else {
-            decoded.extend_from_slice(rest);
-            break;
-        };
-        decoded.extend_from_slice(&rest[..found]);
-        at += found;
-        if text.len() - at < 4 {
-            decoded.extend_from_slice(&text[at..]);
-            break;
-        }
-        // Both kinds of quote are decoded, so each entity stands for its byte.
-        if !all
-            && flags & (SINGLE_QUOTE | DOUBLE_QUOTE) == SINGLE_QUOTE | DOUBLE_QUOTE
-            && let Some((byte, taken)) = written_entity(&text[at..])
-        {
-            decoded.push(byte);
-            at += taken;
-            continue;
-        }
-        match decode_entity(&text[at..], all, flags, charset, &mut decoded) {
-            Some(taken) => at += taken,
-            None => {
-                decoded.push(b'&');
-                at += 1;
-            }
-        }
     }
+    let mut decoded = Vec::with_capacity(text.len() + 16);
+    // Where both kinds of quote are decoded, each entity stands for its byte.
+    let written = !all && flags & ENT_QUOTES == ENT_QUOTES;
+    ENTITY.write(text, &mut decoded, |at, decoded| {
+        let rest = &text[at..];
+        if rest.len() < 4 {
+            decoded.extend_from_slice(rest);
+
+            return Some(rest.len());
+        }
+        if written && let Some((byte, taken)) = written_entity(rest) {
+            decoded.push(byte);
+
+            return Some(taken);
+        }
+
+        decode_entity(rest, all, flags, charset, decoded).or_else(|| {
+            decoded.push(b'&');
+
+            Some(1)
+        })
+    });
 
     Cow::Owned(decoded)
 }

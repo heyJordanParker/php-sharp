@@ -1,6 +1,8 @@
+use sharp_runtime::csv;
 use sharp_runtime::csv::plain_fields;
 use sharp_runtime::csv::row;
 use sharp_runtime::csv::str_getcsv;
+use sharp_runtime::pcre;
 
 /// Each field, joined by `|`, a `null` field as `null`.
 fn fields(record: &str) -> String {
@@ -63,4 +65,18 @@ fn a_row_quotes_what_would_end_a_field() {
     let read: Vec<_> = str_getcsv(&record, b',', b'"', None).into_iter().flatten().collect();
     assert_eq!(read, fields);
     assert_eq!(row(std::iter::empty()), b"");
+}
+
+/// Plain PHP asks this pattern, which the native program's walk stands for.
+#[test]
+fn a_record_is_what_the_librarys_pattern_takes() {
+    const PATTERN: &[u8] = br#"/\A(?:"(?:[^"]++|"")*+"|[^",]*+)(?:,(?:"(?:[^"]++|"")*+"|[^",]*+))*+\z/"#;
+
+    for length in 0..8 {
+        for number in 0..4usize.pow(length) {
+            let text: Vec<u8> = (0..length).map(|place| b"a\",\n"[number / 4usize.pow(place) % 4]).collect();
+            let matched = pcre::preg_test(PATTERN, text.as_slice(), &mut |_| {});
+            assert_eq!(matched.ok(), Some(csv::is_record(&text)), "{:?}", String::from_utf8_lossy(&text));
+        }
+    }
 }

@@ -17,7 +17,9 @@ use memchr::memrchr_iter;
 use crate::DEPRECATION;
 use crate::ValueError;
 use crate::Warn;
+use crate::escapes::Escapes;
 use crate::value::Text;
+use crate::wide_loops;
 
 /// PHP's `strlen`.
 #[must_use]
@@ -175,11 +177,7 @@ pub fn ord(text: &[u8]) -> i64 {
 /// PHP's `bin2hex`.
 #[must_use]
 pub fn bin2hex(data: &[u8]) -> Vec<u8> {
-    // `a` is 39 past the byte that follows `9`.
-    let digit = |half: u8| half + b'0' + u8::from(half > 9) * 39;
-    let pairs: Vec<[u8; 2]> = data.iter().map(|&byte| [digit(byte >> 4), digit(byte & 15)]).collect();
-
-    pairs.into_flattened()
+    wide_loops::hex(data).into_flattened()
 }
 
 /// PHP's `implode` of strings.
@@ -281,7 +279,15 @@ pub fn explode<'text>(separator: &[u8], text: &'text [u8], limit: i64) -> Result
     };
     // One byte needs no substring searcher.
     if let &[byte] = separator {
-        memchr::memchr_iter(byte, text).take(most - 1).for_each(&mut cut);
+        let mut left = most - 1;
+        if left > 0 {
+            wide_loops::each_place(text, byte, |at| {
+                cut(at);
+                left -= 1;
+
+                left > 0
+            });
+        }
     } else {
         memmem::find_iter(text, separator).take(most - 1).for_each(&mut cut);
     }
@@ -473,7 +479,7 @@ pub fn str_replace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8],
     for (at, needle) in search.iter().enumerate().filter(|(_, needle)| !needle.is_empty()) {
         let replacement = replace.get(at).copied().unwrap_or_default();
         let replaced = match **needle {
-            [byte] => replaced(&text, memchr_iter(byte, &text), 1, replacement, count),
+            [byte] => replaced_byte(&text, byte, replacement, count),
             _ => replaced(&text, memmem::find_iter(&text, needle), needle.len(), replacement, count),
         };
         if let Some(replaced) = replaced {
@@ -482,6 +488,27 @@ pub fn str_replace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8],
     }
 
     text.into_owned()
+}
+
+/// `text` with `replacement` for each `byte`, or `None` where there is none.
+fn replaced_byte(text: &[u8], byte: u8, replacement: &[u8], total: &mut usize) -> Option<Vec<u8>> {
+    let count = memchr_iter(byte, text).count();
+    *total += count;
+    if count == 0 {
+        return None;
+    }
+    let mut replaced = Vec::with_capacity(text.len() - count + count * replacement.len());
+    let mut start = 0;
+    wide_loops::each_place(text, byte, |at| {
+        append(&mut replaced, &text[start..at]);
+        append(&mut replaced, replacement);
+        start = at + 1;
+
+        true
+    });
+    append(&mut replaced, &text[start..]);
+
+    Some(replaced)
 }
 
 /// `text` with `replacement` for the `length` bytes at each place of `found`, or `None` where there is none.
@@ -1136,7 +1163,27 @@ enum State {
     Comment,
 }
 
+/// Where a text may go over to a tag.
+static TEXT: Escapes = Escapes::PLAIN.left(0).left(b'<').left(b'>');
+
+/// Where a tag may end, or hold something other than its name and attributes.
+static TAG: Escapes = Escapes::PLAIN.left(0).left(b'<').left(b'>').left(b'"').left(b'\'');
+
 impl Stripper<'_> {
+    /// How many bytes the tag takes that starts with `text`, where nobody keeps it and it has nothing but plain bytes.
+    fn plain_tag(&self, text: &[u8]) -> Option<usize> {
+        if self.allow.is_some() || self.depth > 0 || self.quote != 0 {
+            return None;
+        }
+        let inside = &text[1..];
+        if matches!(inside.first()?, b'!' | b'?' | 0x0B) || inside[0].is_ascii_whitespace() {
+            return None;
+        }
+        let run = TAG.run(inside);
+
+        (inside.get(run) == Some(&b'>')).then_some(run + 2)
+    }
+
     fn run(mut self) -> Vec<u8> {
         let text = self.text;
         let mut state = State::Text;
@@ -1152,6 +1199,10 @@ impl Stripper<'_> {
                     0 => {}
                     b'<' if self.quote != 0 => {}
                     b'<' if spaced() => self.kept.push(byte),
+                    b'<' if let Some(taken) = self.plain_tag(&text[at..]) => {
+                        last = b'>';
+                        at += taken - 1;
+                    }
                     b'<' => {
                         last = b'<';
                         state = State::Tag;
@@ -1163,8 +1214,8 @@ impl Stripper<'_> {
                     b'>' if self.quote != 0 => {}
                     _ => {
                         // A run of plain text is copied whole.
-                        let run = memchr3(0, b'<', b'>', &text[at + 1..]).unwrap_or(text.len() - at - 1);
-                        self.kept.extend_from_slice(&text[at..=at + run]);
+                        let run = TEXT.run(&text[at + 1..]);
+                        append(&mut self.kept, &text[at..=at + run]);
                         at += run;
                     }
                 },
@@ -1198,10 +1249,7 @@ impl Stripper<'_> {
                     }
                     _ if self.allow.is_some() => self.hold(byte),
                     // A run of bytes that change nothing in a tag nobody keeps.
-                    _ => {
-                        let plain = |&byte: &u8| !matches!(byte, 0 | b'<' | b'>' | b'"' | b'\'');
-                        at += text[at + 1..].iter().take_while(|byte| plain(byte)).count();
-                    }
+                    _ => at += TAG.run(&text[at + 1..]),
                 },
                 State::Code => match byte {
                     b'(' if last != b'"' && last != b'\'' => {
@@ -1763,14 +1811,7 @@ pub fn hex2bin(text: &[u8]) -> Result<Vec<u8>, NotHex> {
     if !text.len().is_multiple_of(2) {
         return Err(NotHex::OddLength);
     }
-    let digit = |byte: u8| match byte {
-        b'0'..=b'9' => Ok(byte - b'0'),
-        b'a'..=b'f' => Ok(byte - b'a' + 10),
-        b'A'..=b'F' => Ok(byte - b'A' + 10),
-        _ => Err(NotHex::Digit),
-    };
-
-    text.as_chunks::<2>().0.iter().map(|&[high, low]| Ok((digit(high)? << 4) | digit(low)?)).collect()
+    wide_loops::unhex(text.as_chunks::<2>().0).ok_or(NotHex::Digit)
 }
 
 /// PHP's `stristr`: [`strstr`], with ASCII letters lowered.

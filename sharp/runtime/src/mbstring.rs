@@ -2228,3 +2228,29 @@ pub fn mb_convert_encoding(
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::CASE_MODES;
+    use super::change_case;
+    use super::mb_convert_case;
+    use super::settings;
+    use super::utf8;
+
+    #[test]
+    fn a_letter_changes_its_case_as_in_the_tables_of_unicode() {
+        let characters: Vec<char> = (0..0x600).chain(0x1E90..0x1F60).filter_map(char::from_u32).collect();
+        let settings = settings();
+        let substitution = (settings.mode, settings.substitute);
+        for mode in 0..CASE_MODES {
+            for character in &characters {
+                let text = format!(
+                    "{character}B aZ{character}'{character}{character}c. ABCDEFGHIJKLMNOPqrstuvwxyz@[`{{{character}"
+                );
+                let changed = mb_convert_case(text.as_bytes(), mode, Some(b"UTF-8"), &mut |_| {});
+                let expected = change_case(mode, text.as_bytes(), utf8(), utf8(), substitution);
+                assert_eq!(changed, Ok(expected), "{text} by {mode}");
+            }
+        }
+    }
+}

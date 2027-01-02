@@ -960,6 +960,14 @@ impl Text {
         self.known(KNOWN_ASCII)
     }
 
+    /// A text made of the characters of `of`, which is UTF-8 where that is.
+    pub(crate) fn of_changed(of: &Self, changed: Vec<u8>) -> Self {
+        let known = of.utf8().is_some() && !changed.is_ascii();
+        let text = Self::new(changed);
+
+        if known { text.known(UTF8_VALID) } else { text }
+    }
+
     /// A string of a JSON document, which is UTF-8, and with `ascii` is ASCII.
     pub(crate) fn of_json(bytes: &[u8], ascii: bool) -> Self {
         match *bytes {
@@ -1171,6 +1179,12 @@ pub(crate) fn alike(left: &[u8], right: &[u8]) -> bool {
 #[allow(clippy::big_endian_bytes, reason = "the first byte weighs the most")]
 pub(crate) fn bytes_rank(bytes: [u8; 8]) -> u64 {
     u64::from_be_bytes(bytes)
+}
+
+/// The bytes whose [`bytes_rank`] is `rank`.
+#[allow(clippy::big_endian_bytes, reason = "the first byte weighs the most")]
+pub(crate) fn rank_bytes(rank: u64) -> [u8; 8] {
+    rank.to_be_bytes()
 }
 
 /// Whether each byte is ASCII. A short text is read as two numbers that overlap.

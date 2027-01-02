@@ -1,14 +1,48 @@
 //! ext/standard's CSV: `file.c`'s `php_fgetcsv` and `php_fputcsv`.
 
 use memchr::memchr;
+use memchr::memchr2;
 
-use crate::string::find_any;
+use crate::escapes::Escapes;
+use crate::string::append;
+use crate::value::bytes_rank;
+use crate::wide_loops;
 
 /// PHP's `str_getcsv`: the fields of one record, `escape` being `None` for PHP's `""`. An empty record is one field
 /// that is `None`, as PHP answers `[null]`.
 #[must_use]
 pub fn str_getcsv(text: &[u8], delimiter: u8, enclosure: u8, escape: Option<u8>) -> Vec<Option<Vec<u8>>> {
     record(text.to_vec(), delimiter, enclosure, escape, &mut || None)
+}
+
+/// Whether the text is one record: each of its fields, between two commas, is quoted whole with each quote inside it
+/// doubled, or has no quote.
+#[must_use]
+pub fn is_record(text: &[u8]) -> bool {
+    let mut at = 0;
+    loop {
+        if text.get(at) == Some(&b'"') {
+            at += 1;
+            loop {
+                let Some(quote) = memchr(b'"', &text[at..]) else {
+                    return false;
+                };
+                at += quote + 1;
+                if text.get(at) != Some(&b'"') {
+                    break;
+                }
+                at += 1;
+            }
+        } else if let Some(end) = memchr2(b'"', b',', &text[at..]) {
+            at += end;
+        } else {
+            return true;
+        }
+        match text.get(at) {
+            Some(b',') => at += 1,
+            left => return left.is_none(),
+        }
+    }
 }
 
 /// [`str_getcsv`] of a text with no enclosure in it, as parts of the text, or none where it has one. The one field of an
@@ -20,7 +54,19 @@ pub fn plain_fields(text: &[u8], delimiter: u8, enclosure: u8) -> Option<Vec<&[u
     }
     let record = &text[..text.len() - line_end(text)];
 
-    Some(record.split(|&byte| byte == delimiter).map(|field| &field[..field.len() - line_end(field)]).collect())
+    let mut fields = Vec::new();
+    let mut start = 0;
+    let mut cut = |end: usize| {
+        let field = &record[start..end];
+        fields.push(&field[..field.len() - line_end(field)]);
+        start = end + 1;
+
+        true
+    };
+    wide_loops::each_place(record, delimiter, &mut cut);
+    cut(record.len());
+
+    Some(fields)
 }
 
 /// The fields as one record with no line end: one that holds a comma, a quote or the end of a line is quoted.
@@ -32,8 +78,8 @@ pub fn row<'field>(fields: impl Iterator<Item = &'field [u8]> + Clone) -> Vec<u8
         if place > 0 {
             record.push(b',');
         }
-        if find_any(field, *b",\"\r\n").is_none() {
-            record.extend_from_slice(field);
+        if !is_split(field) {
+            append(&mut record, field);
             continue;
         }
         record.push(b'"');
@@ -47,6 +93,30 @@ pub fn row<'field>(fields: impl Iterator<Item = &'field [u8]> + Clone) -> Vec<u8
     }
 
     record
+}
+
+/// A record holds a field as it is that has none of these.
+static WHOLE: Escapes = Escapes::PLAIN.left(b',').left(b'"').left(b'\r').left(b'\n');
+
+/// Whether the field holds a comma, a quote or the end of a line.
+#[inline]
+fn is_split(field: &[u8]) -> bool {
+    let splits = |bytes: [u8; 8]| {
+        // The high bit of a byte that is 0 is set, and of one after it perhaps, which then changes nothing.
+        let zero = |word: u64| word.wrapping_sub(u64::MAX / 0xFF) & !word;
+        let word = bytes_rank(bytes);
+
+        b",\"\r\n".iter().fold(0, |found, &byte| found | zero(word ^ (u64::MAX / 0xFF * u64::from(byte))))
+            & (u64::MAX / 0xFF * 0x80)
+    };
+    match (field.first_chunk::<8>(), field.last_chunk::<8>()) {
+        (Some(first), Some(last)) if field.len() <= 16 => splits(*first) | splits(*last) != 0,
+        (Some(_), _) => WHOLE.run(field) < field.len(),
+        _ => match (field.first_chunk::<4>(), field.last_chunk::<4>()) {
+            (Some(&[a, b, c, d]), Some(&[e, f, g, h])) => splits([a, b, c, d, e, f, g, h]) != 0,
+            _ => field.iter().any(|byte| matches!(byte, b',' | b'"' | b'\r' | b'\n')),
+        },
+    }
 }
 
 /// PHP's `fgetcsv` of the line a stream gave, as [`str_getcsv`], where `more` gives the stream's next line to a field
@@ -233,4 +303,46 @@ pub fn line(fields: &[Vec<u8>], delimiter: u8, enclosure: u8, escape: Option<u8>
     line.extend_from_slice(end);
 
     line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_record;
+    use super::is_split;
+    use super::plain_fields;
+
+    #[test]
+    fn a_record_quotes_a_field_whole_or_not_at_all() {
+        for record in ["", "a", "a,b", ",", "\"\"", "\"a,b\"", "a,\"b \"\"c\"\" d\",e", "\"a\",", "a\nb,c", "\"\"\"\""]
+        {
+            assert!(is_record(record.as_bytes()), "{record}");
+        }
+        for broken in ["\"", "a\"b", "\"a", "\"a\"b", "a,\"b\"c", "\"\"\"", "a,\"", "a\"", "\"a\" ,b"] {
+            assert!(!is_record(broken.as_bytes()), "{broken}");
+        }
+    }
+
+    #[test]
+    fn a_field_that_splits_is_told_by_a_byte_at_any_place() {
+        for length in 0..40 {
+            let field = vec![b'a'; length];
+            assert!(!is_split(&field));
+            for at in 0..length {
+                for byte in 0..=255 {
+                    let mut field = field.clone();
+                    field[at] = byte;
+                    assert_eq!(is_split(&field), b",\"\r\n".contains(&byte), "{byte} at {at} of {length}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_fields_of_a_plain_record_stand_between_its_commas() {
+        let fields = |text: &'static str| plain_fields(text.as_bytes(), b',', b'"');
+        assert_eq!(fields("a,,bc,"), Some(vec![&b"a"[..], b"", b"bc", b""]));
+        assert_eq!(fields(""), Some(vec![&b""[..]]));
+        assert_eq!(fields("a\n,b\r\n"), Some(vec![&b"a"[..], b"b"]));
+        assert_eq!(fields("a,\"b\""), None);
+    }
 }

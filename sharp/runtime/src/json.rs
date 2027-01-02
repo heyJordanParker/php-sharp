@@ -8,6 +8,8 @@ use std::mem::ManuallyDrop;
 use crate::any::boxed;
 use crate::classes::date_time;
 use crate::classes::std_class;
+use crate::escapes::Escapes;
+use crate::html::utf8_char;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::borrowed;
@@ -15,16 +17,21 @@ use crate::mixed::key_of;
 use crate::names;
 use crate::names::Visibility;
 use crate::number;
+use crate::number::append_int;
 use crate::parallel;
 use crate::record::elements;
 use crate::record::read;
 use crate::secret;
 use crate::secret::Refusal;
+use crate::string::append;
+use crate::url::HEX;
+use crate::value::Chars;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
+use crate::value::bytes_rank;
 use crate::value::give_up;
 use crate::var;
 
@@ -573,9 +580,9 @@ impl Encoder {
             Mixed::Null => self.out.extend_from_slice(b"null"),
             Mixed::Bool(true) => self.out.extend_from_slice(b"true"),
             Mixed::Bool(false) => self.out.extend_from_slice(b"false"),
-            Mixed::Int(int) => self.out.extend_from_slice(itoa::Buffer::new().format(*int).as_bytes()),
+            Mixed::Int(int) => append_int(&mut self.out, *int),
             Mixed::Float(float) => self.float(*float)?,
-            Mixed::String(text) => self.string(text)?,
+            Mixed::String(text) => self.text(text)?,
             Mixed::Array(array) => {
                 let listed = self.flags & FORCE_OBJECT == 0;
                 // A list's values are read where they are, with no holder of their own.
@@ -630,12 +637,17 @@ impl Encoder {
             [b'i', ..] => {
                 // SAFETY: an `int` is an `i64`.
                 let int = unsafe { read::<i64>(value) };
-                self.out.extend_from_slice(itoa::Buffer::new().format(int).as_bytes());
+                append_int(&mut self.out, int);
             }
             // SAFETY: a `float` is an `f64`.
             [b'f', ..] => return self.float(unsafe { read::<f64>(value) }),
             // SAFETY: a `string` is a `Text`.
-            [b's', ..] => return self.string(&unsafe { read::<ManuallyDrop<Text>>(value) }),
+            [b's', ..] => {
+                // SAFETY: as said above.
+                let text = unsafe { read::<ManuallyDrop<Text>>(value) };
+
+                return self.text(&text);
+            }
             // A function of the program that an object's writing runs may write the field this is read from, so what holds
             // objects is held until it is written.
             // SAFETY: a value of any type is its two words.
@@ -860,7 +872,7 @@ impl Encoder {
             } else {
                 written
             };
-            self.out.extend_from_slice(kept);
+            append(&mut self.out, kept);
 
             return Ok(());
         }
@@ -940,10 +952,10 @@ impl Encoder {
         match key {
             Key::Word(word) => {
                 self.out.push(b'"');
-                self.out.extend_from_slice(itoa::Buffer::new().format(*word).as_bytes());
+                append_int(&mut self.out, *word);
                 self.out.push(b'"');
             }
-            Key::Text(text) => self.string(text)?,
+            Key::Text(text) => self.text(text)?,
             Key::Object(_) => no_object_key(),
         }
         self.out.push(b':');
@@ -961,129 +973,201 @@ impl Encoder {
         }
     }
 
-    /// Writes `text` in quotes where it is short and every byte stands as it is, and says whether it did.
-    fn short(&mut self, text: &[u8]) -> bool {
-        if text.len() > SHORT {
+    /// Writes a `text` of `PART` to twice `PART` bytes in quotes where every byte stands as it is, and says whether it
+    /// did. Its first and its last `PART` bytes, which may overlap, are checked and copied as they are.
+    #[inline]
+    fn short<const PART: usize>(&mut self, text: &[u8]) -> bool {
+        let (Some(first), Some(last)) = (text.first_chunk::<PART>(), text.last_chunk::<PART>()) else { return false };
+        let (words, rest) = first.as_chunks::<8>();
+        let marks = words.iter().chain(last.as_chunks::<8>().0).fold(0, |found, word| found | escaped(*word));
+        let ends = match (rest.first_chunk::<4>(), last.first_chunk::<4>()) {
+            (Some(&[a, b, c, d]), Some(&[e, f, g, h])) => escaped([a, b, c, d, e, f, g, h]),
+            _ => 0,
+        };
+        if marks | ends != 0 {
             return false;
         }
-        self.out.reserve(SHORT + 2);
-        let Some(room) = self.out.spare_capacity_mut().first_chunk_mut::<{ SHORT + 2 }>() else { return false };
+        self.out.reserve(2 * PART + 2);
+        let end = text.len() + 1;
+        let Some(room) = self.out.spare_capacity_mut().get_mut(..=end) else { return false };
         room[0].write(b'"');
-        let mut plain = true;
-        let (held, rest) = room[1..].split_at_mut(text.len());
-        for (at, &byte) in held.iter_mut().zip(text) {
-            at.write(byte);
-            plain &= PLAIN[usize::from(byte)];
-        }
-        rest[0].write(b'"');
-        if plain {
-            // SAFETY: both quotes and each byte between them are written above.
-            unsafe { self.out.set_len(self.out.len() + text.len() + 2) };
-        }
+        room[1..=PART].write_copy_of_slice(first);
+        room[end - PART..end].write_copy_of_slice(last);
+        room[end].write(b'"');
+        // SAFETY: both quotes and each byte between them are written above.
+        unsafe { self.out.set_len(self.out.len() + end + 1) };
 
-        plain
+        true
     }
 
     fn string(&mut self, text: &[u8]) -> Result<(), JsonError> {
-        if self.short(text) {
-            return Ok(());
-        }
-        if is_plain(text) {
-            self.out.push(b'"');
-            self.out.extend_from_slice(text);
-            self.out.push(b'"');
-
-            return Ok(());
-        }
-        let text = std::str::from_utf8(text).map_err(|_| JsonError::Utf8)?.as_bytes();
-        self.out.push(b'"');
-        let mut written = 0;
-        let mut at = 0;
-        while at < text.len() {
-            let byte = text[at];
-            if PLAIN[usize::from(byte)] {
-                at += 1;
-                continue;
-            }
-            let size = match byte {
-                0x00..=0x7F => 1,
-                0xC0..=0xDF => 2,
-                0xE0..=0xEF => 3,
-                _ => 4,
-            };
-            let terminator = matches!(text.get(at..at + 3), Some([0xE2, 0x80, 0xA8 | 0xA9]));
-            let kept = match byte {
-                b'/' => self.flags & UNESCAPED_SLASHES != 0,
-                b'<' | b'>' => self.flags & HEX_TAG == 0,
-                b'&' => self.flags & HEX_AMP == 0,
-                b'\'' => self.flags & HEX_APOS == 0,
-                0x80.. => {
-                    self.flags & UNESCAPED_UNICODE != 0 && (!terminator || self.flags & UNESCAPED_LINE_TERMINATORS != 0)
+        let short = match text.len() {
+            0..=3 if text.iter().all(|&byte| PLAIN[usize::from(byte)]) => {
+                self.out.push(b'"');
+                for &byte in text {
+                    self.out.push(byte);
                 }
-                _ => false,
-            };
-            if !kept {
-                self.out.extend_from_slice(&text[written..at]);
-                self.escape(&text[at..at + size]);
-                written = at + size;
+                self.out.push(b'"');
+
+                true
             }
-            at += size;
+            4..=7 => self.short::<4>(text),
+            8..=16 => self.short::<8>(text),
+            17..=32 => self.short::<16>(text),
+            _ => false,
+        };
+        if short {
+            return Ok(());
         }
-        self.out.extend_from_slice(&text[written..]);
-        self.out.push(b'"');
+        if std::str::from_utf8(text).is_err() {
+            return Err(JsonError::Utf8);
+        }
+        self.characters(text);
 
         Ok(())
     }
 
-    /// Writes the escape of the one character `bytes` holds.
-    fn escape(&mut self, bytes: &[u8]) {
-        match bytes {
-            [b'"'] if self.flags & HEX_QUOT == 0 => self.out.extend_from_slice(b"\\\""),
-            [b'\\'] => self.out.extend_from_slice(b"\\\\"),
-            [b'/'] => self.out.extend_from_slice(b"\\/"),
-            [0x08] => self.out.extend_from_slice(b"\\b"),
-            [0x0C] => self.out.extend_from_slice(b"\\f"),
-            [b'\n'] => self.out.extend_from_slice(b"\\n"),
-            [b'\r'] => self.out.extend_from_slice(b"\\r"),
-            [b'\t'] => self.out.extend_from_slice(b"\\t"),
-            [byte @ 0..=0x7F] => {
-                // PHP writes the flags' escapes in capital hex and the control characters' in small.
-                let digits = if *byte < 0x20 { b"0123456789abcdef" } else { b"0123456789ABCDEF" };
-                self.unit(u16::from(*byte), digits);
-            }
-            _ => {
-                for unit in std::str::from_utf8(bytes).unwrap_or_default().encode_utf16() {
-                    self.unit(unit, b"0123456789abcdef");
-                }
-            }
+    /// [`Encoder::string`] of a text that keeps whether it is UTF-8.
+    fn text(&mut self, text: &Text) -> Result<(), JsonError> {
+        if text.len() <= 32 {
+            return self.string(text);
         }
+        if text.utf8().is_none() {
+            return Err(JsonError::Utf8);
+        }
+        self.characters(text);
+
+        Ok(())
     }
 
-    fn unit(&mut self, unit: u16, digits: &[u8; 16]) {
-        self.out.extend_from_slice(b"\\u");
-        for shift in [12, 8, 4, 0] {
-            self.out.push(digits[usize::from((unit >> shift) & 0xF)]);
-        }
+    /// Writes the characters of `text`, which is UTF-8, in quotes.
+    fn characters(&mut self, text: &[u8]) {
+        self.out.reserve(text.len() + text.len() / 8 + 2);
+        self.out.push(b'"');
+        let flags = self.flags;
+        ESCAPES[escapes_of(flags)].write(text, &mut self.out, |at, out| {
+            let size = match text[at] {
+                0xC0..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                _ => 4,
+            };
+            let character = &text[at..at + size];
+            let terminator = matches!(character, [0xE2, 0x80, 0xA8 | 0xA9]);
+            if flags & UNESCAPED_UNICODE != 0 && (!terminator || flags & UNESCAPED_LINE_TERMINATORS != 0) {
+                out.extend_from_slice(character);
+            } else {
+                let (Some(code), _) = utf8_char(text, at) else { return None };
+                for unit in char::from_u32(code)?.encode_utf16(&mut [0; 2]) {
+                    out.extend_from_slice(&unit_escape(*unit, b"0123456789abcdef"));
+                }
+            }
+
+            Some(size)
+        });
+        self.out.push(b'"');
     }
 }
 
-/// The bytes of a text that is written as it is checked.
-const SHORT: usize = 30;
+/// The escape of one UTF-16 unit.
+const fn unit_escape(unit: u16, digits: &[u8; 16]) -> [u8; 6] {
+    let (high, low) = (unit >> 8, unit & 0xFF);
 
-/// Whether a JSON string holds every byte of `text` as it is. It reads the bytes 16 at a time, with no branch in them.
-fn is_plain(text: &[u8]) -> bool {
-    let (runs, rest) = text.as_chunks::<16>();
-    let kept = |byte: u8| {
-        (0x20..0x80).contains(&byte)
-            && !matches!(byte, b'&' | b'\'')
-            && !matches!(byte, b'<' | b'>')
-            && byte != b'"'
-            && byte != b'/'
-            && byte != b'\\'
-    };
+    [
+        b'\\',
+        b'u',
+        digits[(high >> 4) as usize],
+        digits[(high & 15) as usize],
+        digits[(low >> 4) as usize],
+        digits[(low & 15) as usize],
+    ]
+}
 
-    runs.iter().all(|run| run.iter().fold(true, |plain, &byte| plain & kept(byte)))
-        && rest.iter().all(|&byte| PLAIN[usize::from(byte)])
+/// The flags that change how an ASCII byte is written.
+const ASCII_FLAGS: [u32; 5] = [HEX_TAG, HEX_AMP, HEX_APOS, HEX_QUOT, UNESCAPED_SLASHES];
+
+/// Where the escapes of these flags stand in [`ESCAPES`].
+fn escapes_of(flags: u32) -> usize {
+    ASCII_FLAGS.iter().enumerate().map(|(bit, flag)| usize::from(flags & flag != 0) << bit).sum()
+}
+
+/// What a string's bytes are written as, for each of the [`ASCII_FLAGS`] set or not. The bytes past ASCII are left to the
+/// caller, which reads a whole character.
+static ESCAPES: [Escapes; 32] = {
+    let mut every = [const { Escapes::PLAIN }; 32];
+    let mut at = 0;
+    while at < every.len() {
+        let mut flags = 0;
+        let mut bit = 0;
+        while bit < ASCII_FLAGS.len() {
+            if (at >> bit) & 1 != 0 {
+                flags |= ASCII_FLAGS[bit];
+            }
+            bit += 1;
+        }
+        every[at] = escapes(flags);
+        at += 1;
+    }
+
+    every
+};
+
+const fn escapes(flags: u32) -> Escapes {
+    let mut escapes = Escapes::PLAIN;
+    // PHP writes the control characters' escapes in small hex and the flags' in capital.
+    let mut byte = 0;
+    while byte < 0x20 {
+        escapes = escapes.with(byte, &unit_escape(byte as u16, b"0123456789abcdef"));
+        byte += 1;
+    }
+    escapes = escapes
+        .with(0x08, b"\\b")
+        .with(0x0C, b"\\f")
+        .with(b'\n', b"\\n")
+        .with(b'\r', b"\\r")
+        .with(b'\t', b"\\t")
+        .with(b'\\', b"\\\\");
+    let quote: &[u8] = if flags & HEX_QUOT == 0 { b"\\\"" } else { b"\\u0022" };
+    escapes = escapes.with(b'"', quote);
+    if flags & UNESCAPED_SLASHES == 0 {
+        escapes = escapes.with(b'/', b"\\/");
+    }
+    if flags & HEX_TAG != 0 {
+        escapes = escapes.with(b'<', b"\\u003C").with(b'>', b"\\u003E");
+    }
+    if flags & HEX_AMP != 0 {
+        escapes = escapes.with(b'&', b"\\u0026");
+    }
+    if flags & HEX_APOS != 0 {
+        escapes = escapes.with(b'\'', b"\\u0027");
+    }
+    let mut byte = 0x80;
+    while byte < 0x100 {
+        escapes = escapes.left(byte as u8);
+        byte += 1;
+    }
+
+    escapes
+}
+
+/// Not 0 where one of the eight bytes is one a JSON string may hold only as an escape. It looks at them all at once.
+#[inline]
+fn escaped(bytes: [u8; 8]) -> u64 {
+    const fn each(byte: u8) -> u64 {
+        u64::MAX / 0xFF * byte as u64
+    }
+
+    let word = bytes_rank(bytes);
+    // The high bit of a byte that is 0 is set, and of one after it perhaps, which then changes nothing.
+    let zero = |word: u64| word.wrapping_sub(each(1)) & !word;
+    let found = word
+        | word.wrapping_sub(each(0x20))
+        | zero(word ^ each(b'"'))
+        | zero(word ^ each(b'/'))
+        | zero(word ^ each(b'\\'))
+        | zero((word | each(b'&' ^ b'\'')) ^ each(b'\''))
+        | zero((word | each(b'<' ^ b'>')) ^ each(b'>'));
+
+    found & each(0x80)
 }
 
 /// The bytes a JSON string holds as they are under every flag.
@@ -1098,17 +1182,62 @@ const PLAIN: [bool; 256] = {
     plain
 };
 
-/// The bytes of a string a decoder passes over.
-const UNREAD: [bool; 256] = {
-    let mut unread = [false; 256];
-    let mut byte = 0x20;
-    while byte < 0x80 {
-        unread[byte] = !matches!(byte as u8, b'"' | b'\\');
+/// Where a JSON string ends, goes on with an escape or holds a byte it may not.
+static STRING: Escapes = {
+    let mut escapes = Escapes::PLAIN.left(b'"').left(b'\\');
+    let mut byte = 0;
+    while byte < 0x20 {
+        escapes = escapes.left(byte);
         byte += 1;
     }
 
-    unread
+    escapes
 };
+
+/// The UTF-16 unit of the four hex digits at `from`.
+#[inline]
+fn unit(text: &[u8], from: usize) -> Option<u32> {
+    let digits = text.get(from..)?.first_chunk::<4>()?.map(|digit| u32::from(HEX[usize::from(digit)]));
+    let [a, b, c, d] = digits;
+
+    (a | b | c | d < 16).then_some((a << 12) | (b << 8) | (c << 4) | d)
+}
+
+/// Adds what the escape `text` starts with stands for, and gives how many bytes it is.
+fn escape(text: &[u8], out: &mut Vec<u8>) -> Result<usize, JsonError> {
+    let byte = match text.get(1) {
+        Some(&byte @ (b'"' | b'\\' | b'/')) => byte,
+        Some(b'b') => 0x08,
+        Some(b'f') => 0x0C,
+        Some(b'n') => b'\n',
+        Some(b'r') => b'\r',
+        Some(b't') => b'\t',
+        Some(b'u') => {
+            let mut code = unit(text, 2).ok_or(JsonError::Syntax)?;
+            let mut taken = 6;
+            if let Ok(byte @ 0..0x80) = u8::try_from(code) {
+                out.push(byte);
+
+                return Ok(taken);
+            }
+            if (0xD800..0xDC00).contains(&code) && text[taken..].starts_with(b"\\u") {
+                let low = unit(text, taken + 2).ok_or(JsonError::Syntax)?;
+                if (0xDC00..0xE000).contains(&low) {
+                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    taken += 6;
+                }
+            }
+            let character = char::from_u32(code).ok_or(JsonError::Utf16)?;
+            out.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
+
+            return Ok(taken);
+        }
+        _ => return Err(JsonError::Syntax),
+    };
+    out.push(byte);
+
+    Ok(2)
+}
 
 /// The float of `number` with its last `decimals` digits after the point.
 #[allow(clippy::float_arithmetic, reason = "the division rounds as reading the decimal does")]
@@ -1444,78 +1573,133 @@ impl<'json, const KEEP: bool> Decoder<'json, KEEP> {
 
     /// The bytes of the string that starts at `at`.
     fn string(&mut self) -> Result<Spelled<'json>, JsonError> {
-        self.at += 1;
-        let mut out = Vec::new();
-        let mut ascii = true;
-        let mut written = self.at;
-        loop {
-            let Some(&byte) = self.json.get(self.at) else {
-                return Err(JsonError::ControlCharacter);
-            };
-            match byte {
-                b'"' => break,
-                b'\\' => {
-                    out.extend_from_slice(&self.json[written..self.at]);
-                    self.escape(&mut out)?;
-                    written = self.at;
-                }
-                0..0x20 => return Err(JsonError::ControlCharacter),
-                0x20..0x80 => {
-                    // The run of bytes that need no look of their own.
-                    let rest = &self.json[self.at..];
-                    let run = rest.iter().position(|&byte| !UNREAD[usize::from(byte)]);
-                    self.at += run.unwrap_or(rest.len());
-                }
-                _ => {
-                    ascii = false;
-                    self.at += self.character().ok_or(JsonError::Utf8)?;
-                }
+        let json = self.json;
+        let rest = &json[self.at + 1..];
+        let run = STRING.run(rest);
+        if rest.get(run) == Some(&b'"') {
+            let bytes = &rest[..run];
+            let ascii = bytes.is_ascii();
+            if !ascii && std::str::from_utf8(bytes).is_err() {
+                return Err(JsonError::Utf8);
             }
-        }
-        let bytes = &self.json[written..self.at];
-        self.at += 1;
-        if !KEEP || out.is_empty() {
+            self.at += run + 2;
+
             return Ok(Spelled::Same { bytes, ascii });
         }
-        out.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        // Where the string ends, or why it is none. A string with no end is none for its last byte.
+        let mut end = Err((rest.len(), JsonError::ControlCharacter));
+        STRING.write(rest, &mut out, |at, out| {
+            match rest[at] {
+                b'"' => end = Ok(at),
+                b'\\' => match escape(&rest[at..], out) {
+                    Ok(taken) => return Some(taken),
+                    Err(error) => end = Err((at, error)),
+                },
+                _ => end = Err((at, JsonError::ControlCharacter)),
+            }
+
+            None
+        });
+        let read = match &end {
+            Ok(at) | Err((at, _)) => *at,
+        };
+        // A broken character before the end is the first thing wrong.
+        if std::str::from_utf8(&rest[..read]).is_err() {
+            return Err(JsonError::Utf8);
+        }
+        self.at += end.map_err(|(_, error)| error)? + 2;
 
         Ok(Spelled::Changed(out))
     }
+}
 
-    fn hex(&self, from: usize) -> Option<u32> {
-        let digits = self.json.get(from..from + 4)?;
+#[cfg(test)]
+mod tests {
+    use super::PLAIN;
+    use super::escaped;
+    use super::json_encode;
+    use crate::mixed::Mixed;
 
-        digits.iter().try_fold(0, |unit, &digit| Some(unit * 16 + char::from(digit).to_digit(16)?))
+    #[test]
+    fn a_byte_that_stands_as_it_is_is_told_from_every_other() {
+        for first in 0..=255 {
+            for second in 0..=255 {
+                let text = [b'a', first, second, b'a', b'a', b'a', b'a', b'a'];
+                let plain = PLAIN[usize::from(first)] && PLAIN[usize::from(second)];
+                assert_eq!(escaped(text) == 0, plain, "{first} then {second}");
+            }
+        }
     }
 
-    fn escape(&mut self, out: &mut Vec<u8>) -> Result<(), JsonError> {
-        let byte = match self.json.get(self.at + 1) {
-            Some(&byte @ (b'"' | b'\\' | b'/')) => byte,
-            Some(b'b') => 0x08,
-            Some(b'f') => 0x0C,
-            Some(b'n') => b'\n',
-            Some(b'r') => b'\r',
-            Some(b't') => b'\t',
-            Some(b'u') => {
-                let mut code = self.hex(self.at + 2).ok_or(JsonError::Syntax)?;
-                self.at += 6;
-                if (0xD800..0xDC00).contains(&code) && self.json[self.at..].starts_with(b"\\u") {
-                    let low = self.hex(self.at + 2).ok_or(JsonError::Syntax)?;
-                    if (0xDC00..0xE000).contains(&low) {
-                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                        self.at += 6;
-                    }
-                }
-                let character = char::from_u32(code).ok_or(JsonError::Utf16)?;
-                out.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
-
-                return Ok(());
+    /// What a string of `character` is written as, which is slow and plain.
+    fn written(character: char, flags: u32) -> String {
+        let capital = |byte: u8| format!("\\u{byte:04X}");
+        match character {
+            '"' if flags & super::HEX_QUOT == 0 => "\\\"".to_owned(),
+            '"' => capital(b'"'),
+            '\\' => "\\\\".to_owned(),
+            '/' if flags & super::UNESCAPED_SLASHES == 0 => "\\/".to_owned(),
+            '<' | '>' if flags & super::HEX_TAG != 0 => capital(character as u8),
+            '&' if flags & super::HEX_AMP != 0 => capital(b'&'),
+            '\'' if flags & super::HEX_APOS != 0 => capital(b'\''),
+            '\u{8}' => "\\b".to_owned(),
+            '\u{c}' => "\\f".to_owned(),
+            '\n' => "\\n".to_owned(),
+            '\r' => "\\r".to_owned(),
+            '\t' => "\\t".to_owned(),
+            '\0'..' ' => format!("\\u{:04x}", character as u32),
+            ' '..='\u{7f}' => character.to_string(),
+            '\u{2028}' | '\u{2029}' if flags & super::UNESCAPED_LINE_TERMINATORS == 0 => {
+                format!("\\u{:04x}", character as u32)
             }
-            _ => return Err(JsonError::Syntax),
-        };
-        out.push(byte);
-        self.at += 2;
+            _ if flags & super::UNESCAPED_UNICODE != 0 => character.to_string(),
+            _ => {
+                let mut units = [0; 2];
+                let units = character.encode_utf16(&mut units);
 
-        Ok(())
+                units.iter().map(|unit| format!("\\u{unit:04x}")).collect::<Vec<_>>().concat()
+            }
+        }
+    }
+
+    #[test]
+    fn each_character_is_written_as_the_flags_say_and_reads_back() {
+        let hex = super::HEX_TAG | super::HEX_AMP | super::HEX_APOS | super::HEX_QUOT;
+        let kept = super::UNESCAPED_SLASHES | super::UNESCAPED_UNICODE;
+        let ascii = (0..0x80).filter_map(char::from_u32);
+        let characters = ascii.chain(['ü', '€', '\u{2028}', '\u{2029}', '\u{FFFF}', '😀']);
+        for character in characters {
+            for flags in [0, hex, kept, hex | kept, kept | super::UNESCAPED_LINE_TERMINATORS, super::HEX_QUOT] {
+                for before in (0..70).step_by(3) {
+                    let (start, end) = ("a".repeat(before), "b".repeat(70 - before));
+                    let text = format!("{start}{character}{character}{end}");
+                    let one = written(character, flags);
+                    let expected = format!("\"{start}{one}{one}{end}\"");
+                    let found = json_encode(&Mixed::text(text.as_bytes()), flags, 512);
+                    assert_eq!(found.as_deref(), Ok(expected.as_bytes()), "{character:?} {flags} {before}");
+                    let read = super::json_decode(expected.as_bytes(), 512);
+                    assert!(matches!(read, Ok(Mixed::String(read)) if *read == *text.as_bytes()), "{character:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_thing_wrong_with_a_string_is_told() {
+        let told = |json: &[u8]| format!("{:?}", super::json_decode(json, 512).err());
+        for before in 0..70 {
+            let start = [b"\"".as_slice(), &vec![b'a'; before]].concat();
+            let with = |rest: &[u8]| told(&[&start, rest].concat());
+            assert_eq!(with(b""), "Some(ControlCharacter)");
+            assert_eq!(with(b"\n\""), "Some(ControlCharacter)");
+            assert_eq!(with(b"\xFF\n\""), "Some(Utf8)");
+            assert_eq!(with(b"\\x\xFF\""), "Some(Syntax)");
+            assert_eq!(with(b"\xC3\\x\""), "Some(Utf8)");
+            assert_eq!(with(b"\xC3\""), "Some(Utf8)");
+            assert_eq!(with(b"\\ud800\""), "Some(Utf16)");
+            assert_eq!(with(b"\\u12\""), "Some(Syntax)");
+            assert_eq!(with(b"\\"), "Some(Syntax)");
+        }
     }
 }

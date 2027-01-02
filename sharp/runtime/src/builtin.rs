@@ -28,6 +28,7 @@ use crate::value::List;
 use crate::value::Reference;
 use crate::value::Text;
 use crate::value::alike;
+use crate::wide_loops;
 
 /// The functions of one float that give one.
 macro_rules! of_one_float {
@@ -298,6 +299,7 @@ pub(crate) mod text {
     use crate::value::Slot;
     use crate::value::Text;
     use crate::wide;
+    use crate::wide_loops;
 
     type Taken = ManuallyDrop<Text>;
 
@@ -638,7 +640,10 @@ pub(crate) mod text {
             }
         }
 
-        Text::new(quietly(|warn| mbstring::mb_convert_case(&*text, mode, Some(&encoding), warn)).unwrap_or_default())
+        let changed =
+            quietly(|warn| mbstring::mb_convert_case(&*text, mode, Some(&encoding), warn)).unwrap_or_default();
+
+        if is_utf8(&encoding) { Text::of_changed(&text, changed) } else { Text::new(changed) }
     }
 
     macro_rules! trims {
@@ -674,7 +679,9 @@ pub(crate) mod text {
                     return changed;
                 }
 
-                Text::new(quietly(|warn| mbstring::$function(&*text, Some(&encoding), warn)).unwrap_or_default())
+                let changed = quietly(|warn| mbstring::$function(&*text, Some(&encoding), warn)).unwrap_or_default();
+
+                if is_utf8(&encoding) { Text::of_changed(&text, changed) } else { Text::new(changed) }
             }
         )* };
     }
@@ -981,7 +988,10 @@ pub(crate) mod text {
     pub extern "C" fn sharp_html_escape(text: Taken) -> Text {
         // What is UTF-8 has no byte to put another in place of.
         if text.utf8().is_some() {
-            return html::escaped(&text).map_or_else(|| Text::clone(&text), Text::new);
+            let escaped = html::escaped(&text);
+
+            // Each entity is longer than its byte, so a text as long as before has none.
+            return if escaped.len() == text.len() { Text::clone(&text) } else { Text::new(escaped) };
         }
 
         Text::new(quietly(|warn| html::htmlspecialchars(&text, 11, None, true, warn).into_owned()))
@@ -1027,7 +1037,7 @@ pub(crate) mod text {
     /// PHP's `unpack("C*", …)`: each byte of the data.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_byte_values(data: Taken) -> List<i64> {
-        List::new(data.iter().map(|&byte| i64::from(byte)).collect())
+        List::new(wide_loops::widened(&data))
     }
 
     #[unsafe(no_mangle)]
@@ -1070,6 +1080,12 @@ pub(crate) mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_implode(separator: Taken, pieces: ManuallyDrop<List<Text>>) -> Text {
         Text::new(string::implode(&separator, pieces.iter().map(|piece| &**piece)))
+    }
+
+    /// What `string.parseCsv` takes.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_csv_is_record(text: Taken) -> bool {
+        csv::is_record(&text)
     }
 
     /// `List.toCsv`.
@@ -1522,18 +1538,18 @@ pub extern "C" fn sharp_min(values: ManuallyDrop<List<i64>>) -> i64 {
 
 /// The functions of a `List` and a value that say whether it holds one that equals it, as `==` does.
 macro_rules! list_has {
-    ($($symbol:ident $element:ty,)*) => { $(
+    ($($symbol:ident $element:ty: $has:expr,)*) => { $(
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol(values: ManuallyDrop<List<$element>>, value: $element) -> bool {
-            values.contains(&value)
+            $has(&values, value)
         }
     )* };
 }
 
 list_has! {
-    sharp_list_has_int i64,
-    sharp_list_has_float f64,
-    sharp_list_has_bool bool,
+    sharp_list_has_int i64: wide_loops::has_int,
+    sharp_list_has_float f64: wide_loops::has_float,
+    sharp_list_has_bool bool: |values: &[bool], value| values.contains(&value),
 }
 
 #[unsafe(no_mangle)]
@@ -1541,20 +1557,28 @@ pub extern "C" fn sharp_list_has_text(values: ManuallyDrop<List<Text>>, value: M
     values.iter().any(|held| alike(held, &value))
 }
 
+/// A clone of each of `values`, last first.
+fn backwards<T>(values: &[T]) -> Vec<T>
+where
+    T: Clone,
+{
+    values.iter().rev().cloned().collect()
+}
+
 /// The functions that give a `List`'s values in a new `List`, last first.
 macro_rules! list_reversed {
-    ($($symbol:ident $element:ty,)*) => { $(
+    ($($symbol:ident $element:ty: $reversed:expr,)*) => { $(
         #[unsafe(no_mangle)]
         pub extern "C" fn $symbol(values: ManuallyDrop<List<$element>>) -> List<$element> {
-            List::new(values.iter().rev().cloned().collect())
+            List::new($reversed(&values))
         }
     )* };
 }
 
 list_reversed! {
-    sharp_list_reversed_words i64,
-    sharp_list_reversed_bytes bool,
-    sharp_list_reversed_references Reference,
+    sharp_list_reversed_words i64: wide_loops::reversed,
+    sharp_list_reversed_bytes bool: backwards,
+    sharp_list_reversed_references Reference: backwards,
 }
 
 /// `values` in the order of `keys`, one key each, as `compare` orders them. Values of equal keys keep their order.

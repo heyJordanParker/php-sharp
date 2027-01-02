@@ -8633,6 +8633,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let query = returns.filter(|_| owner == b"Query" && method.name == b"values");
         let texts = match (owner, method.name) {
             (b"StringMembers", b"lines") => Some(("sharp_text_lines", Type::List(mir::Element::Counted))),
+            (b"StringMembers", b"isCsvRecord") => Some(("sharp_csv_is_record", Type::Bool)),
             (b"ListMembers", b"toCsv") => Some(("sharp_csv_of", Type::Text)),
             // The disk answers at once.
             (b"SystemFiles", b"ask") => Some(("sharp_files_answer", Type::Text)),
