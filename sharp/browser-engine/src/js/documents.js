@@ -1,9 +1,8 @@
 // Documents that no person sees, such as one a script parses text into.
 
 class InertDocument extends DocumentFragment {
-  get nodeType() { return 9; }
-  get nodeName() { return "#document"; }
-  get ownerDocument() { return null; }
+  get _nodeType() { return 9; }
+  get _nodeName() { return "#document"; }
   get contentType() { return this._kind ?? "text/html"; }
   get documentElement() { return this.firstElementChild; }
   get doctype() { return this._type ?? null; }
@@ -61,8 +60,8 @@ class InertDocument extends DocumentFragment {
 }
 mix(InertDocument, globalNamed, byName);
 class CDATASection extends Text {
-  get nodeType() { return 4; }
-  get nodeName() { return "#cdata-section"; }
+  get _nodeType() { return 4; }
+  get _nodeName() { return "#cdata-section"; }
 }
 const rawText = (text) => Object.setPrototypeOf(document.createTextNode(text), CDATASection.prototype);
 class DocumentType {

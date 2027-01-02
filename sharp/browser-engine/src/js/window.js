@@ -4,8 +4,7 @@ class Document extends Node {
   evaluate(text, node, resolver, kind) { return new (pathing().XPathEvaluator)().evaluate(text, node, resolver, kind); }
   createExpression(text, resolver) { return new (pathing().XPathEvaluator)().createExpression(text, resolver); }
   createNSResolver(node) { return node; }
-  get nodeName() { return "#document"; }
-  get ownerDocument() { return null; }
+  get _nodeName() { return "#document"; }
   get documentElement() { return at(native.root()); }
   get _sections() { return [...this.documentElement?.childNodes ?? []].filter(isElement); }
   get head() { return this._sections.find((one) => one.localName === "head") ?? null; }

@@ -57,7 +57,7 @@ function live(read, type = HTMLCollection) {
     if (seen !== changes) { seen = changes; items = read(); }
     return items;
   };
-  const list = Object.create(type.prototype, { _items: { get: fresh } });
+  const list = Object.create(type.prototype, { _items: { get: fresh, configurable: true } });
   return new Proxy(list, {
     get(target, key, receiver) {
       if (typeof key === "string") {
@@ -269,10 +269,11 @@ class Node extends EventTarget {
     }
     throw new TypeError("Illegal constructor");
   }
-  get nodeType() { return native.kind(this._i); }
-  get nodeName() { return ""; }
-  get nodeValue() { return null; }
-  set nodeValue(_) {}
+  // These stand here as the standard has it, since a sanitizer reads them by the getters of this class alone.
+  get nodeType() { return this._nodeType ?? native.kind(this._i); }
+  get nodeName() { return this._nodeName; }
+  get nodeValue() { return this instanceof CharacterData ? this.data : null; }
+  set nodeValue(value) { if (this instanceof CharacterData) this.data = value; }
   get baseURI() { return document.baseURI; }
   get parentNode() { return at(native.parent(this._i)); }
   get parentElement() { const parent = this.parentNode; return parent?.nodeType === 1 ? parent : null; }
@@ -282,10 +283,10 @@ class Node extends EventTarget {
   get previousSibling() { return at(native.previous(this._i)); }
   get childNodes() { return this._childNodes ??= live(() => all(native.children(this._i)), NodeList); }
   get ownerDocument() {
-    if (this._isIn) return document;
+    if (this._isIn) return this === document ? null : document;
     let root = this;
     for (let up; (up = root.parentNode);) root = up;
-    return root.nodeType === 9 ? root : root._owner ?? document;
+    return root.nodeType === 9 ? root === this ? null : root : root._owner ?? document;
   }
   // Whether the page holds the node. A script also calls one connected that another document holds.
   get _isIn() { return native.connected(this._i); }
@@ -313,6 +314,7 @@ class Node extends EventTarget {
   }
   get textContent() { return this.nodeType === 9 ? null : native.text(this._i); }
   set textContent(value) {
+    if (this instanceof CharacterData) { this.data = value; return; }
     const text = value == null ? "" : String(value);
     for (const child of all(native.children(this._i))) remove(child);
     if (text) insert(this, document.createTextNode(text), null);
@@ -385,10 +387,6 @@ class CharacterData extends Node {
     changes += 1;
     if (observers.size) record("characterData", this, { oldValue: old });
   }
-  get nodeValue() { return this.data; }
-  set nodeValue(value) { this.data = value; }
-  get textContent() { return this.data; }
-  set textContent(value) { this.data = value; }
   get length() { return this.data.length; }
   appendData(text) { this.data += text; }
   deleteData(from, count) { const data = this.data; this.data = data.slice(0, from) + data.slice(from + count); }
@@ -399,18 +397,20 @@ class CharacterData extends Node {
 mix(CharacterData, childNode, sibling);
 class Text extends CharacterData {
   constructor(text = "") { return document.createTextNode(text); }
-  get nodeName() { return "#text"; }
+  get _nodeType() { return 3; }
+  get _nodeName() { return "#text"; }
   get assignedSlot() { const slot = at(native.slotOf(this._i)); return slot && rootOf(slot).mode === "open" ? slot : null; }
   get wholeText() { let node = this, text = ""; while (node.previousSibling?.nodeType === 3) node = node.previousSibling; while (node?.nodeType === 3) { text += node.data; node = node.nextSibling; } return text; }
   splitText(from) { const rest = document.createTextNode(this.data.slice(from)); this.data = this.data.slice(0, from); if (this.parentNode) insert(this.parentNode, rest, this.nextSibling); return rest; }
 }
 class Comment extends CharacterData {
   constructor(text = "") { return document.createComment(text); }
-  get nodeName() { return "#comment"; }
+  get _nodeType() { return 8; }
+  get _nodeName() { return "#comment"; }
 }
 class DocumentFragment extends Node {
   constructor() { return at(native.fragment()); }
-  get nodeName() { return "#document-fragment"; }
+  get _nodeName() { return "#document-fragment"; }
   getElementById(id) { return this.querySelector("#" + CSS.escape(String(id))); }
 }
 mix(DocumentFragment, parentNode);
@@ -662,7 +662,8 @@ class Element extends Node {
   get namespaceURI() { if (this._space) return this._space; const space = native.space(this._i); return space === 0 ? HTML : space === 1 ? SVG : space === 2 ? MATHML : null; }
   get prefix() { return this._prefix ?? null; }
   get tagName() { return this._tag ??= native.space(this._i) === 0 && !this._isXml ? this.localName.toUpperCase() : this._prefix ? `${this._prefix}:${this.localName}` : this.localName; }
-  get nodeName() { return this.tagName; }
+  get _nodeType() { return 1; }
+  get _nodeName() { return this.tagName; }
   getAttribute(name) { return native.attribute(this._i, String(name)); }
   getAttributeNS(_space, name) { return native.attribute(this._i, String(name)); }
   hasAttribute(name) { return native.attribute(this._i, String(name)) !== null; }
