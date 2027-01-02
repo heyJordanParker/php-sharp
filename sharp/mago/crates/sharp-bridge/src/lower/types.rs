@@ -287,12 +287,18 @@ impl<'analysis> Types<'analysis> {
     /// The type the analysis gave `expression`.
     #[must_use]
     pub fn expression_type(&self, expression: &Expression) -> &'analysis TUnion {
-        self.artifacts.get_expression_type(expression).unwrap_or_else(|| {
+        self.known_type(expression).unwrap_or_else(|| {
             unreachable!(
                 "the analysis types every expression of a file the checker accepted, not {:?}",
                 expression.span()
             )
         })
+    }
+
+    /// The type the analysis gave `expression`, or none where it gave none, as in code it found never runs.
+    #[must_use]
+    pub fn known_type(&self, expression: &Expression) -> Option<&'analysis TUnion> {
+        self.artifacts.get_expression_type(expression)
     }
 
     /// Whether a class `value_type` holds declares and inherits no `toString()`, so PHP# shows it by its plain PHP

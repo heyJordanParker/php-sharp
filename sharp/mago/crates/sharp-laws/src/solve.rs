@@ -138,30 +138,20 @@ impl<'translation> Declarations<'translation> {
 
     /// The names `uses` and `cases` reach, each declaration after those it uses, and the names no declaration has.
     fn reached(&mut self, uses: &[String], cases: &str) -> (Vec<String>, Vec<String>) {
-        let mut first = uses.to_vec();
-        first.extend(barred(cases));
-        let mut seen: HashSet<String> = HashSet::new();
-        let (mut order, mut missing) = (Vec::new(), Vec::new());
-        let mut stack: Vec<(String, bool)> = first.into_iter().rev().map(|key| (key, false)).collect();
-        while let Some((key, ready)) = stack.pop() {
-            if ready {
-                order.push(key);
-                continue;
-            }
-            if !seen.insert(key.clone()) {
-                continue;
-            }
-            self.make(&key);
-            let Some(held) = self.made.get(&key) else {
-                missing.push(key);
-                continue;
-            };
-            let next: Vec<(String, bool)> = held.uses.iter().rev().map(|used| (used.clone(), false)).collect();
-            stack.push((key, true));
-            stack.extend(next);
-        }
+        in_order(uses, cases, |key| {
+            self.make(key);
+            self.uses(key)
+        })
+    }
 
-        (order, missing)
+    /// What [`Declarations::reached`] gives, of names it was asked for before.
+    fn reached_again(&self, uses: &[String], cases: &str) -> (Vec<String>, Vec<String>) {
+        in_order(uses, cases, |key| self.uses(key))
+    }
+
+    /// The names the declaration of `key` uses, and none where there is no such declaration.
+    fn uses(&self, key: &str) -> Option<Vec<String>> {
+        self.made.get(key).map(|held| held.uses.clone())
     }
 
     /// Whether the question calls a method that calls itself, directly or through another.
@@ -207,6 +197,36 @@ impl<'translation> Declarations<'translation> {
 
         hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<Vec<_>>().concat()
     }
+}
+
+/// The names `uses` and `cases` reach, each after the names `read_by` gives of it, and the names it gives none of.
+fn in_order(
+    uses: &[String],
+    cases: &str,
+    mut read_by: impl FnMut(&str) -> Option<Vec<String>>,
+) -> (Vec<String>, Vec<String>) {
+    let mut first = uses.to_vec();
+    first.extend(barred(cases));
+    let mut seen: HashSet<String> = HashSet::new();
+    let (mut order, mut missing) = (Vec::new(), Vec::new());
+    let mut stack: Vec<(String, bool)> = first.into_iter().rev().map(|key| (key, false)).collect();
+    while let Some((key, ready)) = stack.pop() {
+        if ready {
+            order.push(key);
+            continue;
+        }
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let Some(next) = read_by(&key) else {
+            missing.push(key);
+            continue;
+        };
+        stack.push((key, true));
+        stack.extend(next.into_iter().rev().map(|used| (used, false)));
+    }
+
+    (order, missing)
 }
 
 /// Some laws of one file, asked of one solver.
@@ -549,14 +569,14 @@ pub(crate) fn check<'asked>(
 
     let mut refused: HashMap<&str, String> = HashMap::new();
     for (job, outcomes) in outcomes(&declarations, &jobs, &traces, threads) {
-        for (at, asking) in job.laws.iter().enumerate() {
-            match &outcomes {
-                Ok(outcomes) => {
-                    let recorded = Recorded { question: asking.digest.clone(), outcome: outcomes[at].clone() };
+        for (asking, outcome) in job.laws.iter().zip(outcomes) {
+            match outcome {
+                Ok(outcome) => {
+                    let recorded = Recorded { question: asking.digest.clone(), outcome };
                     kept.insert(asking.law.statement.clone(), recorded);
                 }
                 Err(why) => {
-                    refused.insert(asking.law.statement.as_str(), why.clone());
+                    refused.insert(asking.law.statement.as_str(), why);
                 }
             }
         }
@@ -598,13 +618,13 @@ pub(crate) fn check<'asked>(
 /// The names of laws.
 type HashSetOf<'laws> = mago_hash::HashSet<&'laws str>;
 
-/// How the laws of each of `jobs` ended, asked on `threads` threads, or why the solver refused a question of the job.
+/// How each law of each of `jobs` ended, asked on `threads` threads, or why the solver refused a question of it.
 fn outcomes<'job, 'asked>(
     declarations: &Declarations<'_>,
     jobs: &'job [Job<'asked>],
     traces: &HashMap<&str, Job<'asked>>,
     threads: usize,
-) -> Vec<(&'job Job<'asked>, Result<Vec<Outcome>, String>)> {
+) -> Vec<(&'job Job<'asked>, Vec<Result<Outcome, String>>)> {
     let next = AtomicUsize::new(0);
     let ended = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
@@ -621,13 +641,18 @@ fn outcomes<'job, 'asked>(
     ended.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// How each law of `job` ended.
+/// How each law of `job` ended. Where the solver refuses a question of the job, each of its laws is asked alone, so only
+/// the one it refuses is not proven for it.
 fn outcomes_of<'asked>(
     declarations: &Declarations<'_>,
     job: &Job<'asked>,
     traces: &HashMap<&str, Job<'asked>>,
-) -> Result<Vec<Outcome>, String> {
-    let solved = solve(declarations, job)?;
+) -> Vec<Result<Outcome, String>> {
+    let solved = match solve(declarations, job) {
+        Ok(solved) => solved,
+        Err(why) if job.laws.len() == 1 => return vec![Err(why)],
+        Err(_) => return job.laws.iter().flat_map(|asking| alone(declarations, job, asking, traces)).collect(),
+    };
 
     job.laws
         .iter()
@@ -651,6 +676,20 @@ fn outcomes_of<'asked>(
             Ok(Outcome::Open { cases: solved.failing, trace: trace.flatten() })
         })
         .collect()
+}
+
+/// How the law `asking` asks for ended, one of `job`, asked with no other law of it.
+fn alone<'asked>(
+    declarations: &Declarations<'_>,
+    job: &Job<'asked>,
+    asking: &Asking<'asked>,
+    traces: &HashMap<&str, Job<'asked>>,
+) -> Vec<Result<Outcome, String>> {
+    let questions: String = std::iter::once(&asking.question).chain(&asking.split).map(String::as_str).collect();
+    let (order, missing) = declarations.reached_again(&smt::used(asking.law), &questions);
+    let alone = Job { laws: vec![asking.clone()], order, missing, cases: job.cases, proofs: job.proofs };
+
+    outcomes_of(declarations, &alone, traces)
 }
 
 /// The issues of `law`, whose `cases` are not proven: the moves `trace` that break a machine's invariant, or each case

@@ -205,15 +205,16 @@ fn parameters(rows: &Term) -> Vec<Arc<str>> {
         .collect()
 }
 
-/// `term` with each let, match of a result and definition that does not recurse written out.
-fn inline(term: &Term, scope: &HashMap<Arc<str>, Term>, defines: &Defines) -> Term {
+/// `term` with each let, match of a result and definition that does not recurse written out, but what a quantifier
+/// counts over only where `inside`.
+fn inline(term: &Term, scope: &HashMap<Arc<str>, Term>, defines: &Defines, inside: bool) -> Term {
     let items = match term {
         Term::Atom(name) => {
             if let Some(value) = scope.get(name) {
                 return value.clone();
             }
             return match defines.get(name) {
-                Some((params, body)) if params.is_empty() => inline(body, &HashMap::new(), defines),
+                Some((params, body)) if params.is_empty() => inline(body, &HashMap::new(), defines, inside),
                 _ => term.clone(),
             };
         }
@@ -224,53 +225,145 @@ fn inline(term: &Term, scope: &HashMap<Arc<str>, Term>, defines: &Defines) -> Te
             let mut inner = scope.clone();
             for row in items[1].items().into_iter().flatten() {
                 if let Some([Term::Atom(name), value]) = row.items() {
-                    inner.insert(Arc::clone(name), inline(value, scope, defines));
+                    inner.insert(Arc::clone(name), inline(value, scope, defines, inside));
                 }
             }
-            return inline(&items[2], &inner, defines);
+            return inline(&items[2], &inner, defines, inside);
         }
-        Some("match") if items.len() == 3 => return result_match(&items[1], &items[2], term, scope, defines),
+        Some("match") if items.len() == 3 => {
+            return match result_match(&items[1], &items[2], scope, defines, inside) {
+                Some(chosen) => chosen,
+                None if inside => constructor_match(&items[1], &items[2], scope, defines),
+                None => term.clone(),
+            };
+        }
+        Some("forall" | "exists") if inside && items.len() == 3 => {
+            let mut inner = scope.clone();
+            inner.retain(|name, _| !binds(&items[1], name));
+            return Term::list(vec![items[0].clone(), items[1].clone(), inline(&items[2], &inner, defines, inside)]);
+        }
         Some("as" | "_" | "forall" | "exists" | "!") => return term.clone(),
         _ => {}
     }
-    let parts: Vec<Term> = items.iter().map(|part| inline(part, scope, defines)).collect();
+    let parts: Vec<Term> = items.iter().map(|part| inline(part, scope, defines, inside)).collect();
     if let Some(Term::Atom(head)) = parts.first()
         && !scope.contains_key(head)
         && let Some((params, body)) = defines.get(head)
     {
         let inner = params.iter().cloned().zip(parts[1..].iter().cloned()).collect();
 
-        return inline(body, &inner, defines);
+        return inline(body, &inner, defines, inside);
     }
 
     Term::list(parts)
 }
 
-/// A match of a result, its value or the throw, as an `ite`. Any other match stays as written.
-fn result_match(subject: &Term, arms: &Term, whole: &Term, scope: &HashMap<Arc<str>, Term>, defines: &Defines) -> Term {
-    let Some([ok, otherwise]) = arms.items() else {
-        return whole.clone();
+/// Whether the quantifier that counts over `rows` names `name`.
+fn binds(rows: &Term, name: &str) -> bool {
+    rows.items().into_iter().flatten().any(|row| row.head() == Some(name))
+}
+
+/// The names `term` gives inside it: each a quantifier counts over, with its sort, and each a match gives a part of its
+/// subject, with none.
+fn named_inside(term: &Term, into: &mut HashMap<Arc<str>, Option<Term>>, seen: &mut HashSet<Term>) {
+    let Some(items) = term.items().filter(|_| seen.insert(term.clone())) else {
+        return;
     };
-    let (Some([pattern, then]), Some([thrown, last])) = (ok.items(), otherwise.items()) else {
-        return whole.clone();
+    match (term.head(), items) {
+        (Some("forall" | "exists"), [_, rows, ..]) => {
+            for row in rows.items().into_iter().flatten() {
+                if let Some([Term::Atom(name), sort]) = row.items() {
+                    into.insert(Arc::clone(name), Some(sort.clone()));
+                }
+            }
+        }
+        (Some("match"), [_, _, arms]) => {
+            for pattern in arms.items().into_iter().flatten().filter_map(|arm| arm.items()?.first()?.items()) {
+                for part in &pattern[1..] {
+                    if let Term::Atom(name) = part {
+                        into.insert(Arc::clone(name), None);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    for item in items {
+        named_inside(item, into, seen);
+    }
+}
+
+/// The names of `names` that `term` reads.
+fn named_by(
+    term: &Term,
+    names: &HashMap<Arc<str>, Option<Term>>,
+    into: &mut HashMap<Arc<str>, Option<Term>>,
+    seen: &mut HashSet<Term>,
+) {
+    match term {
+        Term::Atom(name) => {
+            if let Some(sort) = names.get(name) {
+                into.insert(Arc::clone(name), sort.clone());
+            }
+        }
+        Term::List(items) => {
+            if seen.insert(term.clone()) {
+                items.iter().for_each(|item| named_by(item, names, into, seen));
+            }
+        }
+    }
+}
+
+/// A match of a result, its value or the throw, as an `ite`, or none for any other match.
+fn result_match(
+    subject: &Term,
+    arms: &Term,
+    scope: &HashMap<Arc<str>, Term>,
+    defines: &Defines,
+    inside: bool,
+) -> Option<Term> {
+    let [ok, otherwise] = arms.items()? else {
+        return None;
     };
-    let Some([constructor, Term::Atom(bound)]) = pattern.items() else {
-        return whole.clone();
+    let ([pattern, then], [thrown, last]) = (ok.items()?, otherwise.items()?) else {
+        return None;
+    };
+    let [constructor, Term::Atom(bound)] = pattern.items()? else {
+        return None;
     };
     if thrown.name() != Some("thrown") || constructor.name() != Some("ok") {
-        return whole.clone();
+        return None;
     }
-    let subject = inline(subject, scope, defines);
+    let subject = inline(subject, scope, defines, inside);
     let mut inner = scope.clone();
     inner.insert(Arc::clone(bound), Term::list(vec![Term::atom("got"), subject.clone()]));
     let test = Term::list(vec![Term::atom("_"), Term::atom("is"), Term::atom("ok")]);
 
-    Term::list(vec![
+    Some(Term::list(vec![
         Term::atom("ite"),
         Term::list(vec![test, subject]),
-        inline(then, &inner, defines),
-        inline(last, scope, defines),
-    ])
+        inline(then, &inner, defines, inside),
+        inline(last, scope, defines, inside),
+    ]))
+}
+
+/// A match of a value by its constructor, with what it chooses between written out.
+fn constructor_match(subject: &Term, arms: &Term, scope: &HashMap<Arc<str>, Term>, defines: &Defines) -> Term {
+    let arm = |arm: &Term| {
+        let Some([pattern, chosen]) = arm.items() else {
+            return arm.clone();
+        };
+        let mut inner = scope.clone();
+        for part in pattern.items().into_iter().flatten().skip(1) {
+            if let Term::Atom(name) = part {
+                inner.remove(name);
+            }
+        }
+        Term::list(vec![pattern.clone(), inline(chosen, &inner, defines, true)])
+    };
+    let arms = arms.items().into_iter().flatten().map(arm).collect();
+
+    Term::list(vec![Term::atom("match"), inline(subject, scope, defines, true), Term::list(arms)])
 }
 
 /// Each call of a function of `recursive` that `term` makes, in the order met, inner calls first.
@@ -322,7 +415,7 @@ fn joined(join: &Term) -> Option<Term> {
     let heads = call("=", vec![first(join), first(left)]);
     let tails = call("list.same", vec![rest(join), call("seq.++", vec![rest(left), right])]);
 
-    Some(call("assert", vec![call("or", vec![empty, call("and", vec![heads, tails])])]))
+    Some(call("or", vec![empty, call("and", vec![heads, tails])]))
 }
 
 /// A fact of a method that calls itself on the next place of its list, `(f list at captured)`, which a solver finds
@@ -387,7 +480,7 @@ fn induced(call: &Term, rows: &Term, sort: &Term, body: &Term) -> Option<(Term, 
         scope.insert(Arc::clone(&params[0]), list.clone());
         scope.insert(Arc::clone(&params[1]), at.clone());
         scope.extend(params[2..].iter().cloned().zip(captured.iter().cloned()));
-        let value = inline(body, &scope, &Defines::new());
+        let value = inline(body, &scope, &Defines::new(), false);
 
         call_of("assert", vec![call_of("=", vec![of(list, at), value])])
     };
@@ -487,7 +580,7 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
             if let Some([assert, claim]) = command.items()
                 && assert.name() == Some("assert")
             {
-                let claim = inline(claim, &HashMap::new(), &defines);
+                let claim = inline(claim, &HashMap::new(), &defines, false);
                 calls(&claim, &is_recursive, &mut found, &mut HashSet::new());
             }
             found
@@ -534,7 +627,7 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
     let mut pending: Vec<Arc<str>> = open.iter().cloned().collect();
     while let Some(name) = pending.pop() {
         if let Some((_, body)) = recursive.get(&name) {
-            let body = inline(body, &HashMap::new(), &defines);
+            let body = inline(body, &HashMap::new(), &defines, false);
             let mut named = HashSet::new();
             body.atoms(&mut named);
             let named = named.into_iter().filter(|name| overs.contains_key(name));
@@ -550,7 +643,7 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
     };
 
     let mut out = Vec::new();
-    for (command, found) in commands.iter().zip(&named) {
+    for command in &commands {
         if let (Some("declare-fun-rec"), Some([_, Term::Atom(name), rows, sort])) = (command.head(), command.items())
             && open.contains(name)
         {
@@ -572,7 +665,16 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
             out.push(Term::list(vec![Term::atom("define-fun"), step(name), rows.clone(), sort.clone(), body.clone()]));
             continue;
         }
-        let mut pending: Vec<Term> = found.iter().filter(|call| call.head().is_some_and(is_open)).cloned().collect();
+        let mut inside = HashMap::new();
+        let mut pending: Vec<Term> = Vec::new();
+        if let Some([assert, claim]) = command.items()
+            && assert.name() == Some("assert")
+            && !open.is_empty()
+        {
+            let claim = inline(claim, &HashMap::new(), &defines, true);
+            named_inside(&claim, &mut inside, &mut HashSet::new());
+            calls(&claim, &is_open, &mut pending, &mut HashSet::new());
+        }
         let mut done: HashSet<Term> = HashSet::new();
         for _ in 0..DEPTH {
             let (mut deeper, mut seen) = (Vec::new(), HashSet::new());
@@ -591,11 +693,30 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
                     let mut unfolded = vec![step(head)];
                     unfolded.extend_from_slice(&items[1..]);
                     let equal = Term::list(vec![Term::atom("="), call.clone(), Term::list(unfolded)]);
-                    out.push(Term::list(vec![Term::atom("assert"), equal]));
-                    out.extend(
-                        items[1..].iter().filter(|argument| argument.head() == Some("seq.++")).filter_map(joined),
-                    );
-                    if let Some((rows, sort, body)) = written.get(head)
+                    let mut of = HashMap::new();
+                    named_by(call, &inside, &mut of, &mut HashSet::new());
+                    let mut of: Vec<(Arc<str>, Option<Term>)> = of.into_iter().collect();
+                    of.sort_by_key(|(name, _)| Arc::clone(name));
+                    // A fact of a call on what a quantifier counts over holds for each value of it, and a call on a part
+                    // a match names is left as it is.
+                    let rows = of
+                        .iter()
+                        .map(|(name, sort)| Some(Term::list(vec![Term::Atom(Arc::clone(name)), sort.clone()?])));
+                    let Some(rows) = rows.collect::<Option<Vec<Term>>>() else {
+                        continue;
+                    };
+                    let every = |fact: Term| {
+                        let fact = match rows.as_slice() {
+                            [] => fact,
+                            rows => Term::list(vec![Term::atom("forall"), Term::list(rows.to_vec()), fact]),
+                        };
+                        Term::list(vec![Term::atom("assert"), fact])
+                    };
+                    out.push(every(equal));
+                    let joins = items[1..].iter().filter(|argument| argument.head() == Some("seq.++"));
+                    out.extend(joins.filter_map(joined).map(every));
+                    if rows.is_empty()
+                        && let Some((rows, sort, body)) = written.get(head)
                         && let Some((lemma, parts)) = induced(call, rows, sort, body)
                     {
                         out.push(lemma);
@@ -604,7 +725,9 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
                 }
                 if let Some((params, body)) = recursive.get(head) {
                     let scope = params.iter().cloned().zip(items[1..].iter().cloned()).collect();
-                    calls(&inline(body, &scope, &defines), &is_open, &mut deeper, &mut seen);
+                    let body = inline(body, &scope, &defines, true);
+                    named_inside(&body, &mut inside, &mut HashSet::new());
+                    calls(&body, &is_open, &mut deeper, &mut seen);
                 }
             }
             pending = deeper;

@@ -5386,3 +5386,114 @@ fn an_edit_of_a_law_and_a_declaration_a_law_named_build_as_a_first_build_does() 
         (vec![("app/Proves.sharp", proves.to_owned())], vec![vec![("app/Proved.sharp", Some(proved.to_owned()))]]),
     ]);
 }
+
+/// A project of one class, `App.Shared.Held`, with `members`.
+fn held(members: &str) -> tempfile::TempDir {
+    lawful_project(&[(
+        "app/Shared/Held.sharp",
+        &format!("namespace App.Shared;\n\npublic final class Held\n{{\n{members}}}\n"),
+    )])
+}
+
+/// A lambda inside a lambda reads the outer one's item beside its own, also where that item is of the type of the list
+/// the inner one goes over. Read as that list, each of these false laws was proven.
+#[test]
+fn a_lambda_inside_a_lambda_reads_the_outer_item_and_not_its_own_list() {
+    let fails = [
+        "anyOne(List<List<int>> ls, List<int> m) when m.count() > 0 => ls.all(x => m.any((int y) => x == [y]) == (x.count() == 1));",
+        "filterOne(List<List<int>> ls, List<int> m) when m.count() > 0 => ls.filter(x => m.any((int y) => x == [y])).count() == ls.filter(x => x.count() == 1).count();",
+        "anyOther(List<int> a, List<List<int>> ls) when a.count() > 0 && ls.count() == 1 => ls.all(x => x.count() != 1 || a.any((int y) => x == [y]));",
+    ];
+    let holds = [
+        "keptAreThere(List<int> l, List<int> m) => l.filter(x => m.any(y => y == x)).all(x => m.any(z => z == x));",
+        "noneOfNone(List<List<int>> ls, List<int> m) when m.isEmpty() => ls.all(x => !m.any((int y) => x.any((int z) => z == y)));",
+        "itself(List<List<int>> ls, List<int> m) when m.count() > 0 => ls.all(x => m.any((int y) => x == x));",
+    ];
+    let directory = held(&fails.iter().chain(&holds).map(|law| format!("    law {law}\n")).collect::<String>());
+
+    let output = compile(directory.path());
+
+    let printed = printed(&output);
+    for law in fails {
+        let name = law.split('(').next().unwrap();
+        assert!(printed.contains(&format!("law {name} is not proven\n")), "{law}: {printed}");
+    }
+    assert!(printed.contains("error: found 3 issues"), "{printed}");
+}
+
+/// `[]`, `[:]` and `null` take the type of the list or the map they stand in, as an item, an entry or a spread, and two
+/// maps that hold the same entries have as many.
+#[test]
+fn a_law_over_an_empty_list_an_empty_map_or_a_null_inside_another_is_proven() {
+    let laws = [
+        "listOfMaps(List<Map<string, int>> l) => [...l, [:]].count() == l.count() + 1;",
+        "listOfLists(List<List<int>> l) => [[], ...l].count() == l.count() + 1;",
+        "mapOfLists(Map<string, List<int>> m, string k) => [...m, k: []].has(k);",
+        "mapOfMaps(Map<string, Map<string, int>> m, string k) => [...m, k: [:]].has(k);",
+        "nullEntry(Map<string, int?> m, string k) => [...m, k: null].has(k) && [...m, k: null].get(k) == null;",
+        "nullItem(List<int?> l) => [...l, null].count() == l.count() + 1;",
+        "spreadNone(Map<string, int> m, string k) => [...m, ...[:]].get(k) == m.get(k);",
+        "spreadOfNone(Map<string, int> m, string k) => [...[:], ...m].get(k) == m.get(k);",
+        "sameCount(Map<string, int> m, Map<string, int> n) when m == n => m.count() == n.count();",
+    ];
+    let directory = held(&laws.map(|law| format!("    law {law}\n")).concat());
+
+    let output = compile(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
+/// A `? :` that computes an int is compared as the int it gives, also where a branch can throw.
+#[test]
+fn a_law_that_compares_a_choice_with_a_count_in_it_is_read() {
+    let directory = held(
+        "    law itself(int b, bool c, List<int> m) => (c ? m.count() : b) == (c ? m.count() : b);\n    law after(int b, bool c, List<int> m) => c || b == (c ? m.count() : b);\n    law nested(int a, int b, bool c) => c || b == (c ? a : (a == b ? a : b));\n    law wrong(int b, bool c, List<int> m) => b == (c ? m.count() : b);\n",
+    );
+
+    let output = compile(directory.path());
+
+    let printed = printed(&output);
+    assert!(printed.contains("law wrong is not proven\n"), "{printed}");
+    assert!(printed.contains("error: found 1 issues"), "{printed}");
+}
+
+/// A method that calls itself is unfolded where a law calls it, and where a lambda of the law calls it on its own item.
+#[test]
+fn a_law_calls_a_recursive_method_beside_a_lambda_and_inside_it() {
+    let directory = held(
+        "    public static int sum(List<int> l) => match (l) {\n        [] => 0,\n        [int first, ...List<int> rest] => first + Held.sum(rest),\n    };\n\n    law pushed(int b, List<int> l, List<int> m) => Held.sum(l) != 0 || m.all(v => Held.sum([b, ...l]) == b);\n    law items(int b, List<int> l, List<int> m) => Held.sum(l) != 0 || m.all(v => Held.sum([v, ...l]) == v);\n    law wrong(int b, List<int> l, List<int> m) => Held.sum(l) != 0 || m.all(v => Held.sum([b, ...l]) == v);\n",
+    );
+
+    let output = compile(directory.path());
+
+    let printed = printed(&output);
+    assert!(printed.contains("law wrong is not proven\n"), "{printed}");
+    assert!(printed.contains("error: found 1 issues"), "{printed}");
+}
+
+/// A value found for a false law is checked against the filter of a `Map` as it is written.
+#[test]
+fn a_false_law_over_a_filter_of_a_map_is_not_proven() {
+    let directory = held(
+        "    law filtered(int a, int b, string s, List<int> m, Map<string, int> d) => (m.map(v => v).isEmpty() && [...d, s: a].has(`${b}`)) == [...d, s: a].filter((int w) => m.all((int x) => x == b)).has(`${b}`);\n",
+    );
+
+    let output = compile(directory.path());
+
+    assert!(printed(&output).contains("law filtered is not proven\n"), "{}", printed(&output));
+}
+
+/// A question the solver refuses fails its own law, and the laws asked with it are still proven. A `null` after the
+/// items of a `List<int>` is such a question.
+#[test]
+fn a_law_the_solver_refuses_leaves_the_laws_beside_it_proven() {
+    let directory = held(
+        "    law refused(List<int> m) => [...m, null].count() == m.count() + 1;\n    law beside(List<int> m) => m.count() >= 0;\n",
+    );
+
+    let output = compile(directory.path());
+
+    let printed = printed(&output);
+    assert!(printed.contains("Law refused is not proven"), "{printed}");
+    assert!(printed.contains("error: found 1 issues"), "{printed}");
+}

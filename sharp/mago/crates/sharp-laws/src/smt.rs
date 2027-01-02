@@ -123,6 +123,19 @@ pub(crate) fn empty_map(key: &str, value: &str) -> String {
     )
 }
 
+/// The sorts of the keys and the values of the `Map` sort `sort`, or none for any other sort.
+pub(crate) fn map_sorts(sort: &str) -> Option<(&str, &str)> {
+    let sorts = sort.strip_prefix("(Map ")?.strip_suffix(')')?;
+    let mut open = 0;
+    let between = sorts.char_indices().find(|(_, character)| {
+        open += i32::from(*character == '(') - i32::from(*character == ')');
+
+        *character == ' ' && open == 0
+    });
+
+    between.map(|(at, _)| (&sorts[..at], &sorts[at + 1..]))
+}
+
 /// That each value the `Map` `map` holds, of keys of the sort `key`, passes `valid`, as `held`.
 pub(crate) fn all_values(held: &str, map: &str, key: &str, valid: &str) -> String {
     format!(

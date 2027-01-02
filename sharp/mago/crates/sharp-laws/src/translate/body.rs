@@ -129,14 +129,16 @@ fn all_elements(held: &str, value: &str, valid: &str) -> String {
 
 /// The body of a list function with its element and each value it reads from outside named by their place, so two
 /// lambdas that compute the same are one function: the body, the element's name, the function's parameters with their
-/// sorts, and the value passed for each. A field read of a local the body reads in no other way is passed itself.
+/// sorts, and the value passed for each. A field read of a local the body reads in no other way is passed itself. Each
+/// name ends in `level`, so the name of a lambda never stands for that of a lambda it holds.
 fn lifted_arguments(
     mut body: String,
+    level: usize,
     parameter: &str,
     locals: &[(String, String)],
     reads: &[(String, String)],
 ) -> (String, String, Vec<(String, String)>, Vec<String>) {
-    let element = "«$element»".to_owned();
+    let element = format!("«$element{level}»");
     body = renamed(&body, parameter, &element);
     let mut reads: Vec<&(String, String)> =
         reads.iter().filter(|(term, _)| renamed(term, parameter, "") == *term).collect();
@@ -154,7 +156,7 @@ fn lifted_arguments(
     let mut parameters = Vec::new();
     let mut passed = Vec::new();
     for (place, (value, sort)) in values.into_iter().enumerate() {
-        let name = format!("«$captured{place}»");
+        let name = format!("«$captured{level}.{place}»");
         let held = if value.starts_with('(') { format!("«$read{place}»") } else { value.clone() };
         body = if value.starts_with('(') { body.replace(held.as_str(), &name) } else { renamed(&body, &held, &name) };
         parameters.push((name, sort));
@@ -860,7 +862,7 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The pure term of `expression`, of the sort of its own type, after binding each effect it has.
     pub(crate) fn value(&mut self, expression: &Expression) -> String {
-        let sort = self.sort_of(self.checked.types().expression_type(expression));
+        let sort = self.sort_read(expression);
         let outer = std::mem::replace(&mut self.sort, sort);
         let term = self.value_of(expression);
         self.sort = outer;
@@ -870,10 +872,16 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The term of `expression` as a value of `sort`, the sort of the place that takes it.
     pub(crate) fn value_for(&mut self, expression: &Expression, sort: &str) -> String {
-        let from = self.sort_of(self.checked.types().expression_type(expression));
+        let from = self.sort_read(expression);
         let term = self.value(expression);
 
         self.coerce(term, &from, sort)
+    }
+
+    /// The sort of `expression`'s own type, or [`UNKNOWN`] for one the analysis gives no type, as a call on a list its
+    /// law's `when` says is empty.
+    fn sort_read(&self, expression: &Expression) -> String {
+        self.checked.types().known_type(expression).map_or_else(|| UNKNOWN.to_owned(), |r#type| self.sort_of(r#type))
     }
 
     /// `term`, a value of the sort `from`, as a value of the sort `to`: the one step between the sort a value has and
@@ -886,11 +894,14 @@ impl<'body, 'program> Body<'body, 'program> {
         if from == NULL {
             return if option_of(to).is_some() { format!("(as none {to})") } else { term };
         }
-        if term.starts_with("(as seq.empty ") {
-            return match option_of(to) {
-                Some(held) => format!("(some (as seq.empty {held}))"),
-                None => format!("(as seq.empty {to})"),
+        if term.starts_with("(as seq.empty ") || term == smt::empty_map(UNKNOWN, UNKNOWN) {
+            let held = option_of(to).unwrap_or(to);
+            let empty = match smt::map_sorts(held) {
+                Some((key, value)) => smt::empty_map(key, value),
+                None => format!("(as seq.empty {held})"),
             };
+
+            return if option_of(to).is_some() { format!("(some {empty})") } else { empty };
         }
         match (option_of(from), option_of(to)) {
             (Some(from_held), Some(to_held)) => {
@@ -1086,9 +1097,11 @@ impl<'body, 'program> Body<'body, 'program> {
             Expression::Array(array) if array.elements.is_empty() || self.is_list(expression) => {
                 let mut parts: Vec<String> = Vec::new();
                 let mut elements: Vec<String> = Vec::new();
+                let held = self.sort.strip_prefix("(Seq ").and_then(|held| held.strip_suffix(')'));
+                let held = held.unwrap_or(UNKNOWN).to_owned();
                 for element in &array.elements {
                     match element {
-                        ArrayElement::Value(element) => elements.push(self.value(element.value)),
+                        ArrayElement::Value(element) => elements.push(self.value_for(element.value, &held)),
                         ArrayElement::Variadic(spread) => {
                             if !elements.is_empty() {
                                 parts.push(smt::list(&elements, &self.sort));
@@ -1700,6 +1713,14 @@ impl<'body, 'program> Body<'body, 'program> {
     /// `expression`, an int, as the exact `Int` it computes. A `? :` and a `??` choose an exact `Int` of each branch, so
     /// the automatic steps read the value each branch gives as they read any other `Int`.
     fn exact_int(&mut self, expression: &Expression) -> String {
+        let outer = std::mem::replace(&mut self.sort, "Int".to_owned());
+        let term = self.exact_int_of(expression);
+        self.sort = outer;
+
+        term
+    }
+
+    fn exact_int_of(&mut self, expression: &Expression) -> String {
         match expression {
             Expression::Parenthesized(parenthesized) => self.exact_int(parenthesized.expression),
             Expression::Conditional(conditional) => self.conditional(expression, conditional, true),
@@ -2674,8 +2695,11 @@ impl<'body, 'program> Body<'body, 'program> {
             lines.push(smt::ret(&value));
             smt::fold(&lines, &result)
         };
-        let (body, parameter, captured, passed) = lifted_arguments(body, &parameter, &locals, &reads);
-        let at = "«$at»";
+        // One more than the lambdas the body holds one inside the other.
+        let place = |level: usize| format!("«$at{level}»");
+        let level = (0..body.len()).find(|&level| !body.contains(&place(level))).unwrap_or_default();
+        let at = place(level);
+        let (body, parameter, captured, passed) = lifted_arguments(body, level, &parameter, &locals, &reads);
         let within = format!("(<= 0 {at}) (< {at} (seq.len {list}))");
         let held = |term: &str| format!("(let (({parameter} (seq.nth {list} {at}))) {term})");
         if name == "any" || name == "all" {
@@ -2805,15 +2829,21 @@ impl<'body, 'program> Body<'body, 'program> {
     }
 
     /// A `Map` literal, spec section 12: each entry set in order into the `Map` it starts from, a first spread or the
-    /// empty one.
+    /// empty one. A spread of `[:]` adds no entry and says no type, so it is left out.
     fn map_literal(&mut self, expression: &Expression, array: &Array) -> String {
+        let adds = |element: &&ArrayElement| match element {
+            ArrayElement::Variadic(spread) => {
+                !matches!(spread.value, Expression::Array(held) if held.elements.is_empty())
+            }
+            _ => true,
+        };
         let r#type = self.checked.types().expression_type(expression);
         let (key, value) = map_types(r#type);
         let (mut key, mut value) = (self.sort_of(&key), self.sort_of(&value));
         // A literal the analysis types by its entries takes its sorts from the first one.
         if key == UNKNOWN || value == UNKNOWN {
             let of = |held: &Expression| self.sort_of(self.checked.types().expression_type(held));
-            (key, value) = match array.elements.iter().next() {
+            (key, value) = match array.elements.iter().find(adds) {
                 Some(ArrayElement::KeyValue(entry)) => (of(entry.key), of(entry.value)),
                 Some(ArrayElement::Variadic(spread)) => {
                     let (key, value) = map_types(self.checked.types().expression_type(spread.value));
@@ -2823,12 +2853,12 @@ impl<'body, 'program> Body<'body, 'program> {
             };
         }
         let mut map: Option<String> = None;
-        for element in &array.elements {
+        for element in array.elements.iter().filter(adds) {
             let empty = || smt::empty_map(&key, &value);
             match element {
                 ArrayElement::KeyValue(entry) => {
-                    let key = self.value(entry.key);
-                    let value = self.value(entry.value);
+                    let key = self.value_for(entry.key, &key);
+                    let value = self.value_for(entry.value, &value);
                     map = Some(smt::map_set(&map.unwrap_or_else(empty), &key, &value));
                 }
                 ArrayElement::Variadic(spread) if map.is_none() => map = Some(self.value(spread.value)),

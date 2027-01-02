@@ -1241,6 +1241,7 @@ impl Builder {
         let (zero, one) = (self.numeral(0), self.numeral(1));
         // SAFETY: an array, a place and an element of this context.
         let array = unsafe { Z3_mk_store(self.c, junk, zero, item) };
+        self.made(array, "a list of one item")?;
         let list = self.list_make(sort, array, one)?;
         self.made_of.insert(list, Made::Unit(item));
 
@@ -1252,11 +1253,10 @@ impl Builder {
         let (array, length) = (self.list_array(list)?, self.list_length(list)?);
         let one = self.numeral(1);
         // SAFETY: arrays and places of this context.
-        let (written, total) = unsafe {
-            let sizes = [length, one];
-
-            (Z3_mk_store(self.c, array, length, item), Z3_mk_add(self.c, 2, sizes.as_ptr()))
-        };
+        let written = unsafe { Z3_mk_store(self.c, array, length, item) };
+        self.made(written, "a list with one more item")?;
+        // SAFETY: two places of this context.
+        let total = unsafe { Z3_mk_add(self.c, 2, [length, one].as_ptr()) };
         let sort = self.sort_of(list);
         self.list_make(sort, written, total)
     }
@@ -1548,6 +1548,15 @@ impl Builder {
             // SAFETY: claims of this context.
             let told = unsafe { Z3_mk_and(self.c, 2, [Z3_mk_eq(self.c, back, found), listed].as_ptr()) };
             self.state(&keyed, held, told)?;
+
+            // How many keys a map has follows from what it holds, so two maps that hold the same have as many.
+            let size = self.symbol("map.size");
+            // SAFETY: an array of this context, its sort, and a name of it.
+            let size = unsafe { Z3_mk_func_decl(self.c, size, 1, [self.sort_of(at)].as_ptr(), int) };
+            let size = self.app(size, &[at])?;
+            // SAFETY: two numbers of this context.
+            let sized = unsafe { Z3_mk_eq(self.c, length, size) };
+            self.state(names, at, holds(self, known, sized))?;
 
             let place = self.fresh("map.at", int);
             let item = select(self, array, place);
@@ -2225,6 +2234,7 @@ impl Builder {
             let globals = self.globals.clone();
             let written = self.written.clone();
             let tied = self.tied.clone();
+            let overs = std::mem::take(&mut self.overs);
             self.fulls += 1;
             self.full = self.fulls;
             self.within = within;
@@ -2248,6 +2258,7 @@ impl Builder {
             self.globals = globals;
             self.written = written;
             self.tied = tied;
+            self.overs = overs;
             match answer? {
                 Answer::Broken(_) => confirmed = true,
                 Answer::Proven => {}
