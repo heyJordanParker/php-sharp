@@ -1453,7 +1453,8 @@ impl Text {
                 object.body.length = length;
                 return;
             }
-            if length <= VIEWED {
+            // More goes to a text that something was added to before, so that one gets room for it.
+            if length <= VIEWED && self.len() <= UNKEPT {
                 let held: &[u8] = self;
                 let both = |room: *mut u8| {
                     for from in (0..held.len()).step_by(WORD) {
