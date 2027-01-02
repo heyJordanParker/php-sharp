@@ -444,9 +444,7 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
     // Before the walk, which goes up each header until it ends.
     checker.cycles();
     // Before the walk, which passes over each body the rules take.
-    if wanted.is_none() {
-        checker.written_rules();
-    }
+    checker.written_rules(wanted);
     for class in 1..declared {
         let file = checker.declarations.classes[class as usize].at.file;
         if skipped(file) {

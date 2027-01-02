@@ -97,11 +97,16 @@ thread_local! {
 }
 
 impl Checker<'_> {
-    pub(super) fn written_rules(&mut self) {
+    /// Runs the rules over each file, or each `wanted` one, as compiling asks: that run reports nothing, and walks
+    /// every body itself for the answers, so what the rules say of them is dropped.
+    pub(super) fn written_rules(&mut self, wanted: Option<&[bool]>) {
         let words: HashMap<Name, i64> =
             (1..).zip(WORDS).map(|(number, word)| (self.tables.names.intern(word.as_bytes()), number)).collect();
         CHECKED.with_borrow_mut(|checked| checked.words = words);
         for file in 0..self.tables.files.len() as u32 {
+            if wanted.is_some_and(|wanted| !wanted[file as usize]) {
+                continue;
+            }
             let library = self.library(file);
             CHECKED.with_borrow_mut(|checked| {
                 checked.library = library;
@@ -118,6 +123,9 @@ impl Checker<'_> {
                 (std::mem::take(&mut checked.found), std::mem::take(&mut checked.walked))
             });
             assert!(code == 0, "the rules of sharp/mago/rules ended with {code}");
+            if wanted.is_some() {
+                continue;
+            }
             self.report.walked += walked.len();
             self.walked.extend(walked.into_iter().map(|row| (file, row)));
             for (row, code) in found {
