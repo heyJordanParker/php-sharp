@@ -515,7 +515,7 @@ mod tests {
         assert!(beside.iter().all(|byte| *byte == 0xAB));
         if page > PAGE {
             // The page was written, so the system says so until the advice takes the page.
-            let mut resident = [0_u8; 1];
+            let mut resident = [0u8; 1];
             // SAFETY: the page is mapped, and `resident` holds the one byte a page of the range needs.
             let asked = unsafe { libc::mincore(start as *mut libc::c_void, page, resident.as_mut_ptr().cast()) };
             let written = if cfg!(target_os = "macos") { 4 } else { 1 };
