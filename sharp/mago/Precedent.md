@@ -3,6 +3,7 @@
 - A page that runs in the browser: SvelteKit. The server sends its HTML, its code takes that over, and a link between two pages loads no page again.
 - What a page's code is compiled to: Blazor's `InteractiveWebAssembly`, as its first line says.
 - What a page is sent with: SvelteKit's `load`. The server reads a page's data, sends it in the HTML, and the browser doesn't ask for it again.
+- Which links a build refuses: Next.js's typed routes.
 - When an `@await` asks again: Remix's revalidation. Each call that may change the server's data is followed by the page's reads.
 - A component of another library in the app: shadcn's `add`. The component is the app's own file.
 - The commands: Bun's command line. A command is a verb, its options, then what it acts on, as `sharp add npm:zod`. An action that Bun has takes Bun's word and option. (not built)

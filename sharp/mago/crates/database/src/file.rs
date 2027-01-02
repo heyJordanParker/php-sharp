@@ -401,6 +401,20 @@ impl File {
             .flatten()
     }
 
+    /// The file with a place in the PHP# its parser reads for what its author wrote from `start` to `end`, and that
+    /// place. Markup that becomes no code of its own has none else, and an issue names a place of that PHP#.
+    #[must_use]
+    pub fn quoting(&self, start: usize, end: usize) -> (Self, usize) {
+        match self.lowered() {
+            Some(lowered) => {
+                let (lowered, at) = lowered.quoting(self.contents(), start, end);
+
+                (self.lowered_as(lowered), at)
+            }
+            None => (self.clone(), start),
+        }
+    }
+
     #[allow(clippy::big_endian_bytes)]
     fn lowered_as(&self, lowered: Lowered) -> Self {
         let mut file = self.clone();

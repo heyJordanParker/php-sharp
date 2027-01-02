@@ -804,6 +804,17 @@ impl Named {
             });
             self.made.extend(hints);
         }
+        // A property of the app's may hold what the library reads from a text, as the `Date` of a field that is bound.
+        let held = Node::Program(program).filter_map(|node| match node {
+            Node::Property(property) if members => property.hint().map(|hint| {
+                Node::Hint(hint).filter_map(|node| match node {
+                    Node::Hint(Hint::Identifier(name)) => names.resolve(name).map(<[u8]>::to_ascii_lowercase),
+                    _ => None,
+                })
+            }),
+            _ => None,
+        });
+        self.made.extend(held.into_iter().flatten());
         // An attribute of the app's is made where reflection reads it, which may be in the library alone.
         let attributes = Node::Program(program).filter_map(|node| match node {
             Node::Attribute(attribute) if members => names.resolve(&attribute.name).map(<[u8]>::to_ascii_lowercase),

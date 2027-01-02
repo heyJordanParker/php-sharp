@@ -23,6 +23,9 @@ const fields = (form) => {
   return JSON.stringify(given)
 }
 
+// What a block of an `<svg>` starts with, which is an element of SVG's only inside one.
+const SVG = /^(?:[^<]|<!--.*?-->)*<(?:circle|clipPath|defs|ellipse|g|image|line|linearGradient|marker|mask|path|pattern|polygon|polyline|radialGradient|rect|stop|symbol|text|tspan|use)[\s>]/
+
 export async function start(source, root = document, more = {}) {
   let page, memory, bytes, fixed
   const nodes = [], free = [], plans = new Map(), known = new Map(), heard = new Set(), answers = new Map()
@@ -65,9 +68,10 @@ export async function start(source, root = document, more = {}) {
       top = new DOMParser().parseFromString(html, 'text/html')
       top = { childNodes: [top.documentElement], firstChild: top.documentElement, document: true }
     } else {
-      const template = document.createElement('template')
-      template.innerHTML = html
+      const template = document.createElement('template'), svg = SVG.test(html)
+      template.innerHTML = svg ? `<svg>${html}</svg>` : html
       top = template.content
+      if (svg) top.replaceChildren(...top.firstChild.childNodes)
     }
     const steps = []
     const visit = (node) => {
@@ -114,7 +118,7 @@ export async function start(source, root = document, more = {}) {
       if (top.firstChild !== null && steps.length && top.firstChild.data === '' && !top.firstChild.kind) steps.unshift(NEXT)
       document.adoptNode(top)
     }
-    const one = top.childNodes.length === 1 && !top.document
+    const one = top.childNodes.length === 1
     const made = { top, steps, copied: one ? top.firstChild : top, one }
     plans.set(at, made)
     return made
@@ -162,6 +166,8 @@ export async function start(source, root = document, more = {}) {
         } else if (wanted.nodeType === 3 && wanted.data === '') {
           continue
         } else {
+          // What an extension of the browser's put among them is no node of the page's.
+          while (node?.nodeType === 1 && node.nodeName !== wanted.nodeName) node = node.nextSibling
           if (node?.nodeName !== wanted.nodeName) return false
           if (wanted.kept) nodes[at++] = node
           if (wanted.changes && match(node, wanted.childNodes, node.firstChild) === false) return false
@@ -196,7 +202,7 @@ export async function start(source, root = document, more = {}) {
     open(at, length, count, before) {
       const made = plans.get(at) ?? plan(at, length)
       const place = take(count)
-      const end = nodes[before]
+      let end = nodes[before]
       if (end?.sent) {
         const sent = claim(made, end.sent, place)
         if (sent) {
@@ -207,7 +213,15 @@ export async function start(source, root = document, more = {}) {
           return (place | SENT) >>> 0
         }
         console.warn('The server sent another page than its code draws, so it is drawn again.')
-        from(end.sent, end.previousSibling, (node) => node.remove())
+        if (!end.nodeType) {
+          // The whole document: what the server alone wrote in its head goes into the new one.
+          const head = document.querySelectorAll('head link, head script')
+          queueMicrotask(() => document.head.append(...head))
+          const { sent } = end
+          nodes[before] = end = document.appendChild(document.createComment(''))
+          end.sent = sent
+        }
+        from(end.sent, end.previousSibling, (node) => { if (node.nodeType !== 10) node.remove() })
         end.sent = null
       }
       let node = made.copied.cloneNode(true)
@@ -231,7 +245,13 @@ export async function start(source, root = document, more = {}) {
     attribute(node, name, nameLength, at, length) {
       const element = nodes[node], called = text(name, nameLength), value = text(at, length)
       if (called === 'class' && typeof element.className === 'string') element.className = value
-      else if (called === 'value' && 'value' in element) { if (element.value !== value) element.value = value }
+      else if (called === 'value' && 'value' in element) {
+        // A number may be written in several ways, and the one the visitor types stays.
+        const same = element.value === value || element.type === 'number' && element.value !== '' && +element.value === +value
+        if (!same) element.value = value
+        // The options may be drawn after it.
+        if (element.options && element.value !== value) queueMicrotask(() => { element.value = value })
+      }
       else element.setAttribute(called, value)
     },
     flag(node, name, length, on) {

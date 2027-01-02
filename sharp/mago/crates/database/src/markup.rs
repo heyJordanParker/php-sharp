@@ -21,7 +21,7 @@ pub use drawn::script_tags;
 pub use drawn::shown_components;
 
 mod drawn;
-mod elements;
+pub(crate) mod elements;
 
 /// Whether the file named `name` is markup, a view that lowers to a PHP# class.
 #[inline]
@@ -87,6 +87,18 @@ pub struct Lowered {
 }
 
 impl Lowered {
+    /// As `self` with what the file holds from `start` to `end` once more at its end, and where it stands there. What is
+    /// found in the file after it was lowered is said at that place.
+    #[must_use]
+    pub fn quoting(&self, source: &[u8], start: usize, end: usize) -> (Self, usize) {
+        let mut lowered = self.clone();
+        let at = lowered.text.len();
+        lowered.text.extend_from_slice(&source[start..end]);
+        lowered.segments.push(Segment::new(at, start, end - start, true));
+
+        (lowered, at)
+    }
+
     /// The offset in the file of `generated`, an offset in the lowered source. `end` says the offset ends a span, which
     /// belongs to the run before it when the offset starts the next.
     #[must_use]
@@ -116,6 +128,44 @@ pub fn lower(source: &[u8], class_name: &str, namespace: Option<&str>) -> Lowere
     emitter.file(class_name, namespace, &nodes, &parser.problems);
 
     Lowered { text: emitter.text, segments: emitter.segments, errors: emitter.errors, tags: emitter.tags }
+}
+
+/// Where each `href` and `action` of the markup holds its value, and whether it is text or an expression.
+#[must_use]
+pub fn links(source: &[u8]) -> Vec<(usize, usize, bool)> {
+    let mut parser = Parser { source, position: 0, block_depth: 0, problems: Vec::new() };
+    let nodes = parser.nodes(&mut Vec::new());
+    let mut links = Vec::new();
+    let mut left: Vec<&Node> = nodes.iter().collect();
+    while let Some(node) = left.pop() {
+        match node {
+            Node::If { branches, otherwise, .. } => {
+                left.extend(branches.iter().flat_map(|(_, body)| body));
+                left.extend(otherwise.iter().flatten());
+            }
+            Node::For { body, .. } => left.extend(body),
+            Node::Match { arms, .. } => left.extend(arms.iter().flat_map(|(_, body)| body)),
+            Node::Await { body, loading, failed, .. } => {
+                left.extend(body.iter().chain(loading.iter().flatten()).chain(failed.iter().flatten()));
+            }
+            Node::Element(element) => {
+                left.extend(&element.children);
+                let held = element.attributes.iter().filter(|attribute| {
+                    matches!(&source[attribute.name.0..attribute.name.1], b"href" | b"action")
+                        && source[element.name.0..element.name.1] != *b"link"
+                });
+                links.extend(held.filter_map(|attribute| match attribute.value {
+                    Value::Literal((start, end)) => Some((start, end, true)),
+                    Value::Expression((start, end)) => Some((start, end, false)),
+                    Value::None => None,
+                }));
+            }
+            _ => {}
+        }
+    }
+    links.sort_unstable();
+
+    links
 }
 
 type Range = (usize, usize);
@@ -919,7 +969,8 @@ impl<'source> Emitter<'source> {
 
     fn error(&mut self, anchor: usize, message: String) {
         let start = self.text.len() as u32;
-        self.scaffold(anchor, " ");
+        // The text says the mistake too, so a file with another one is another file to what keeps its answers.
+        self.scaffold(anchor, &format!(" /* {} */", message.replace("*/", "* /")));
         self.errors.push(LoweringError { start, end: start + 1, message });
     }
 
@@ -1107,12 +1158,8 @@ impl<'source> Emitter<'source> {
         }
 
         let known = self::elements::element(name.as_bytes());
-        if known.is_none() {
-            let suggestion = capitalized(&name);
-            self.error(
-                element.at,
-                format!("`<{name}>` is not an HTML element: write a component's name with a capital letter, as `<{suggestion}>`."),
-            );
+        if let Some(wrong) = elements::wrong_element(&name) {
+            self.error(element.at, wrong);
         }
 
         self.literal(element.at, format!("<{name}").as_bytes());
@@ -1139,12 +1186,7 @@ impl<'source> Emitter<'source> {
         }
 
         let Some(kind) = attribute_kind(element, &name) else {
-            self.error(
-                at,
-                format!(
-                    "`<{element}>` has no attribute `{name}` in the HTML standard: write one it lists, or `data-{name}` for your own data."
-                ),
-            );
+            self.error(at, elements::wrong_attribute(element, &name));
             return;
         };
 

@@ -55,6 +55,8 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::file::FolderNamespace;
+use mago_database::links::Paths;
+use mago_database::links::links_of;
 use mago_database::loader::mark_sharp_file;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
@@ -66,12 +68,14 @@ use mago_orchestrator::OrchestratorError;
 use mago_orchestrator::service::incremental_analysis::Scans;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
+use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_server::Server;
 use mago_server::Settings as ServerSettings;
 use mago_sharp_lean::Lean;
+use mago_span::Position;
 use mago_span::Span;
 use mago_word::Word;
 use mago_word::word;
@@ -187,6 +191,42 @@ pub struct AnalyzeCommand {
     /// Hands each test's hash to the `sharp test` that runs after.
     #[arg(skip)]
     pub hashes_tests: bool,
+}
+
+/// The error of each link of the app to a path that neither a route of the app takes nor a file of `public/` has.
+fn links_to_nothing(database: &mut Database<'_>, workspace: &Path) -> Vec<Issue> {
+    let of_the_app = |file: &File| !file.is_standard_library && !file.name.starts_with(b"tests/");
+    let files: Vec<_> = database.files().filter(|file| of_the_app(file)).collect();
+    let Some(paths) = Paths::of(files.iter().map(AsRef::as_ref)) else {
+        return Vec::new();
+    };
+    let links = files.iter().filter(|file| file.name.starts_with(b"app/")).flat_map(|file| {
+        let links = links_of(&file.as_written()).into_iter();
+
+        links.map(|link| (file.name.clone(), link)).collect::<Vec<_>>()
+    });
+    let wrong = links.filter(|(_, link)| !paths.take(link));
+    let wrong: Vec<_> = wrong
+        .filter(|(_, link)| !workspace.join("public").join(link.shown().trim_start_matches('/')).is_file())
+        .collect();
+
+    wrong
+        .into_iter()
+        .filter_map(|(name, link)| {
+            let (file, at) = database.get_by_name(&name).ok()?.quoting(link.start, link.end);
+            let end = at + link.end - link.start;
+            let span = Span::new(file.id, Position::new(at as u32), Position::new(end as u32));
+            database.add(file);
+            let meant = paths.nearest(&link).map(|near| format!(" Did you mean `{near}`?")).unwrap_or_default();
+
+            Some(
+                Issue::error(format!("No route of the app takes `{}`.{meant}", link.shown()))
+                    .with_code("no-such-route")
+                    .with_annotation(Annotation::primary(span).with_message("This opens no page."))
+                    .with_help("Write the path of a `RoutePath` of the app, or put the file it names in `public/`."),
+            )
+        })
+        .collect()
 }
 
 impl AnalyzeCommand {
@@ -518,6 +558,7 @@ impl AnalyzeCommand {
         issues.extend(packages_on_the_server(server.codebase(), server.symbol_references(), |file| {
             server.database().get_ref(&file).is_ok_and(|file| is_of_a_package(&file.name))
         }));
+        issues.extend(links_to_nothing(server.database_mut(), &configuration.source.workspace));
         issues.extend(failed_host);
         // The runner runs the tests that a PHP# file of the project's test folders declares.
         let mut tests = walked.tests;

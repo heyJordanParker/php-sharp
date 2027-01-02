@@ -2,6 +2,7 @@ namespace Sharp.Web;
 
 import Sharp.Encoding.Json;
 import Sharp.Internal;
+import Sharp.Internal.Encoded;
 import Sharp.Internal.ParsesTypeArgument;
 
 extern Internal.pageOpen uses none;
@@ -116,6 +117,27 @@ public static class Drawing
     }
 
     public static string event(string name) => Internal.pageEvent(name);
+
+    // What a field that holds the value shows.
+    public static string shown<T>([Encoded] T value)
+    {
+        const json = Json.encode(value);
+
+        return json == "null" ? "" : Json.parse<string>(json).ok() ?? json;
+    }
+
+    // What was typed into the field as a `T`, or the value before where it is none.
+    [ParsesTypeArgument]
+    public static T typed<T>(T before)
+    {
+        const text = Internal.pageEvent("value");
+        const Result<T, ParseError> read = Internal.parseAs(typeof(T), text == "" ? null : text, true);
+
+        return match (read) {
+            Result.Ok(T value) => value,
+            Result.Err => before,
+        };
+    }
 
     // What the form that was sent holds, read as `Form.parse` reads one, or null once its fields say what is wrong.
     [ParsesTypeArgument]

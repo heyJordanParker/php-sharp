@@ -20,6 +20,10 @@ use super::elements::Attribute;
 use super::elements::attribute_kind;
 use super::elements::element;
 use super::elements::kind_taking;
+use super::elements::misplaced;
+use super::elements::wrong_attribute;
+use super::elements::wrong_element;
+use super::elements::wrong_event;
 use super::escape;
 use crate::script;
 use crate::script::Given;
@@ -120,6 +124,8 @@ enum Step<'nodes> {
     Bind {
         value: Range,
         checked: bool,
+        /// Whether it is a `<select>`.
+        chosen: bool,
         cell: usize,
         node: usize,
     },
@@ -392,8 +398,10 @@ impl Emitter<'_> {
         let imported = self.text.len();
         let kind = if self.has_packages { "Drawn" } else { "Component" };
         self.scaffold(0, &format!("\n[View]\npublic final class {class_name} : {kind}\n{{\n"));
-        for (at, message) in problems {
-            self.error(*at, message.clone());
+        let mut wrong = problems.to_vec();
+        self.misuses(nodes, &mut Vec::new(), &mut wrong);
+        for (at, message) in wrong {
+            self.error(at, message);
         }
         let mut parameters = Vec::new();
         let code = nodes.iter().find_map(|node| match node {
@@ -816,6 +824,59 @@ impl Emitter<'_> {
         }
     }
 
+    /// Adds what is wrong with each element of `nodes`, which stand in the elements of `above`, and with its attributes.
+    fn misuses(&self, nodes: &[Node], above: &mut Vec<String>, wrong: &mut Vec<(usize, String)>) {
+        for node in nodes {
+            let element = match node {
+                Node::If { branches, otherwise, .. } => {
+                    branches.iter().for_each(|(_, body)| self.misuses(body, above, wrong));
+                    self.misuses(otherwise.as_deref().unwrap_or_default(), above, wrong);
+                    continue;
+                }
+                Node::For { body, .. } => {
+                    self.misuses(body, above, wrong);
+                    continue;
+                }
+                Node::Match { arms, .. } => {
+                    arms.iter().for_each(|(_, body)| self.misuses(body, above, wrong));
+                    continue;
+                }
+                Node::Await { body, loading, failed, .. } => {
+                    for body in [Some(body), loading.as_ref(), failed.as_ref()].into_iter().flatten() {
+                        self.misuses(body, above, wrong);
+                    }
+                    continue;
+                }
+                Node::Element(element) => element,
+                _ => continue,
+            };
+            let name = String::from_utf8_lossy(&self.source[element.name.0..element.name.1]).into_owned();
+            // A component shows its content where its own view says.
+            if name.starts_with(|first: char| first.is_ascii_uppercase()) {
+                self.misuses(&element.children, &mut Vec::new(), wrong);
+                continue;
+            }
+            if let Some(told) = wrong_element(&name) {
+                wrong.push((element.at, told));
+            } else {
+                wrong.extend(misplaced(&name, above).map(|told| (element.at, told)));
+                for attribute in &element.attributes {
+                    let written =
+                        String::from_utf8_lossy(&self.source[attribute.name.0..attribute.name.1]).into_owned();
+                    let told = match written.strip_prefix("@on") {
+                        Some(event) => wrong_event(&name, event),
+                        None if matches!(&*written, "@key" | "@bind" | "@attach") => None,
+                        None => attribute_kind(&name, &written).is_none().then(|| wrong_attribute(&name, &written)),
+                    };
+                    wrong.extend(told.map(|told| (attribute.name.0, told)));
+                }
+            }
+            above.push(name);
+            self.misuses(&element.children, above, wrong);
+            above.pop();
+        }
+    }
+
     /// Whether code changes the attribute, or hears through it.
     fn changes(&self, attribute: &Attr) -> bool {
         matches!(attribute.value, Value::Expression(_)) && self.source[attribute.name.0..attribute.name.1] != *b"@key"
@@ -846,7 +907,7 @@ impl Emitter<'_> {
             };
             let cell = block.cell();
             block.cells += 1;
-            block.steps.push(Step::Bind { value, checked, cell, node });
+            block.steps.push(Step::Bind { value, checked, chosen: element == "select", cell, node });
             return;
         }
         if name == "@attach" {
@@ -862,7 +923,7 @@ impl Emitter<'_> {
         if name == "@key" {
             return;
         }
-        // The server's class of the view says what is wrong with an attribute, so this one only leaves it out.
+        // [`Self::misuses`] says what is wrong with it.
         let Some(kind) = attribute_kind(element, &name) else {
             return;
         };
@@ -968,16 +1029,31 @@ impl Emitter<'_> {
                 }
                 self.scaffold(end, "(Packages.argument<JsValue>(0)); });\n");
             }
-            Step::Bind { value: (start, end), checked, cell, node } => {
-                let (call, name, event) =
-                    if checked { ("flag", "checked", "change") } else { ("attribute", "value", "input") };
-                self.scaffold(start, &format!("        Drawing.{call}(sharpB{number}, {cell}, {node}, \"{name}\", "));
+            Step::Bind { value: (start, end), checked, chosen, cell, node } => {
+                let (call, name) = if checked { ("flag", "checked") } else { ("attribute", "value") };
+                let event = if checked || chosen { "change" } else { "input" };
+                // A field holds text, so a member of another type is shown as it and read from it.
+                let typed = !checked && !self.is_text(start, end);
+                let (shown, close) = if typed { ("Drawing.shown(", ")") } else { ("", "") };
+                self.scaffold(
+                    start,
+                    &format!("        Drawing.{call}(sharpB{number}, {cell}, {node}, \"{name}\", {shown}"),
+                );
                 self.value(start, end);
                 self.scaffold(
                     end,
-                    &format!(");\n        Drawing.listen(sharpB{number}, {}, {node}, \"{event}\", () => {{ ", cell + 1),
+                    &format!(
+                        "{close});\n        Drawing.listen(sharpB{number}, {}, {node}, \"{event}\", () => {{ ",
+                        cell + 1
+                    ),
                 );
                 self.copy(start, end);
+                if typed {
+                    self.scaffold(end, " = Drawing.typed(");
+                    self.copy(start, end);
+                    self.scaffold(end, "); });\n");
+                    return;
+                }
                 let read = if checked { "Drawing.event(\"checked\") == \"true\"" } else { "Drawing.event(\"value\")" };
                 self.scaffold(end, &format!(" = {read}; }});\n"));
             }
@@ -1023,6 +1099,19 @@ impl Emitter<'_> {
             Step::Script { element, import, cell, node } => self.script(element, import, (number, cell, node)),
             Step::Problem { at, message } => self.error(at, message),
         }
+    }
+
+    /// Whether the expression names a member that the view's `@code` declares a `string`.
+    fn is_text(&self, start: usize, end: usize) -> bool {
+        let Some(name) = self.source[start..end].trim_ascii().strip_prefix(b"this.") else { return false };
+        let declared = [b"string ", name].concat();
+        let code = &self.source[self.code.0..self.code.1];
+
+        code.windows(declared.len()).enumerate().any(|(at, word)| {
+            *word == *declared
+                && !code.get(at + declared.len()).is_some_and(|&byte| super::is_name_part(byte))
+                && !at.checked_sub(1).is_some_and(|before| super::is_name_part(code[before]))
+        })
     }
 
     /// Opens the block of a place, and gives the number of the local that holds it.
@@ -1641,6 +1730,19 @@ mod tests {
 
         assert!(lowered.errors.is_empty());
         assert_eq!(imports, ["RadixUi.Tabs.List", "RadixUi.Tabs.Root"]);
+    }
+
+    #[test]
+    fn a_field_shows_and_reads_a_member_of_any_type() {
+        let text = text(&drawn(
+            "<input @bind=@this.name /><input @bind=@this.age />\n\n@code {\n    private string name = \"\";\n    private int age = 1;\n}",
+            &[],
+        ));
+
+        assert!(text.contains("\"value\", this.name);"), "{text}");
+        assert!(text.contains("this.name = Drawing.event(\"value\");"), "{text}");
+        assert!(text.contains("\"value\", Drawing.shown(this.age));"), "{text}");
+        assert!(text.contains("this.age = Drawing.typed(this.age);"), "{text}");
     }
 
     #[test]

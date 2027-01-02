@@ -12557,6 +12557,8 @@ Write `@if`, `@for` and `@match` around markup.
 ```
 
 - **A response sends a view.** `HttpResponse.html(view, status)` builds the response, and `HttpResponseWriter.write` takes a `string` or a `Component`. Both send `content-type: text/html; charset=utf-8`.
+- **A wrong name is a compile error that names the right one:** an element HTML doesn't have, an attribute its element doesn't take, and in a page that runs in the browser an event the browser doesn't send. So is an element where the browser would move it, as a `<div>` in a `<p>`.
+- **A link to a path that no route takes is a compile error:** `href` and `action` of any tag, and the path given to `navigateTo` and `HttpResponse.redirect`, as text or as a template. The path of a file in `public/` is right too. An app with a `fallback`, or one that reads `request.url` itself, may answer any path, so its links aren't checked. Nor is one given as a `Url`.
 - **Every error points at the line and the column of the `.sharphtml` file.**
 
 ### Pages that run in the browser
@@ -12604,7 +12606,7 @@ internal struct Line
 
 - **A field of the page is its state,** and so is a parameter, which the page may set after it began with what the server gave. After each event the page is drawn again, and only what shows another value than before changes in the browser. A property the markup reads at several places is worked out once for each drawing.
 - **`@on…` takes the method or the lambda the event runs,** under the browser's name of the event: `@onclick`, `@oninput`, `@onsubmit`, `@onkeydown`. An `async` one goes on after each `await`, and the page is drawn again each time.
-- **`@bind` shows a member in a field and writes what is typed to it.** On a checkbox it is a `bool`. What a visitor typed before the page's code came is written to it once the code is there.
+- **`@bind` shows a member in a field and writes what is typed to it.** On a checkbox it is a `bool`. A member may be of any type that `parse` reads from text, as an `int`, a `Date` or an enum's case in a `<select>`. It keeps its value while what stands in the field is none of its type, and a nullable one is `null` while the field is empty. What a visitor typed before the page's code came is written to it once the code is there.
 - **A form gives its `@onsubmit` function what its fields hold.** The function takes a struct, as `private async void add(NewOrder order)`, each field is read by its `name` as `Form.parse` reads one on the server, and a checkbox is a `bool`. Where a field holds something else, the function isn't run, and the browser shows at the field what its type's `parse` says of it.
 - **`@inject Picked picked` gives a class of the app's own, one object for as long as the tab is open.** Every page and component that injects it shares it, so what it holds stays while the visitor goes from page to page. The server draws the page with a new one.
 - **`@inject NavigationManager navigation` opens another page from code,** as `this.navigation.navigateTo("/orders")` after an order is deleted. With `replace: true` the page that shows now leaves the browser's history. It is `Sharp.Web.NavigationManager`.
