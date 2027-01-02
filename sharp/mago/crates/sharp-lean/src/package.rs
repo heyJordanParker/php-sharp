@@ -59,6 +59,8 @@ pub(crate) struct Program<'program> {
 /// name.
 struct Reached<'program> {
     key: &'program str,
+    /// The type that declares it, of a member.
+    owner: Option<usize>,
     /// Each declaration it uses that a translation holds, and whether the use only names the type.
     uses: Vec<(usize, bool)>,
     /// Each it uses that no translation holds.
@@ -103,7 +105,8 @@ impl<'program> Program<'program> {
         let reached: Vec<Reached<'program>> = keys
             .iter()
             .map(|key| {
-                let mut reached = Reached { key, uses: Vec::new(), missing: Vec::new() };
+                let owner = key.rsplit_once('.').and_then(|(owner, _)| positions.get(owner).copied());
+                let mut reached = Reached { key, owner, uses: Vec::new(), missing: Vec::new() };
                 for used in &declarations[key].1.uses {
                     match positions.get(used.key.as_str()) {
                         Some(position) => reached.uses.push((*position, used.names_only)),
@@ -208,15 +211,15 @@ impl<'program> Program<'program> {
     /// result name without using it.
     pub(crate) fn reached(&self, key: &str) -> Vec<&'program str> {
         let mut reached = Vec::new();
-        let mut seen: HashSet<&str> = HashSet::default();
-        let mut pending = vec![key];
+        let mut seen = vec![false; self.reached.len()];
+        let mut pending: Vec<usize> = self.positions.get(key).copied().into_iter().collect();
         while let Some(next) = pending.pop() {
-            for found in self.closure(next, false).0 {
-                if seen.insert(found) {
-                    reached.push(found);
-                    pending.extend(found.rsplit_once('.').map(|(owner, _)| owner));
-                }
+            if std::mem::replace(&mut seen[next], true) {
+                continue;
             }
+            let declaration = &self.reached[next];
+            reached.push(declaration.key);
+            pending.extend(declaration.uses.iter().map(|(used, _)| *used).chain(declaration.owner));
         }
 
         reached

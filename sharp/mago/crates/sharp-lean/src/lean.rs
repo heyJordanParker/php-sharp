@@ -398,6 +398,9 @@ impl Lean {
         if work.is_empty() {
             record.write(&record_path)?;
             claimed.report(&mut issues);
+            // Freeing what the translations hold takes longer than starting a thread does.
+            let freed = translations.clone();
+            std::thread::spawn(move || drop(freed));
 
             return Ok(Checked { issues, outcomes_kept: true });
         }

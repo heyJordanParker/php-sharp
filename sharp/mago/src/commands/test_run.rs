@@ -204,11 +204,23 @@ pub(crate) struct Waiting {
     told: ChildStdin,
 }
 
+/// The first process of a run, which starts while the project builds. It ends by itself when the run tells it nothing.
+pub(crate) struct Ahead(Option<Waiting>);
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        if let Some(Waiting { mut group, told, .. }) = self.0.take() {
+            drop(told);
+            std::thread::spawn(move || group.leader().wait());
+        }
+    }
+}
+
 impl TestRun<'_> {
-    /// Starts the engine of a run's first process, which takes as long as the tests most edits reach. None when the
-    /// project has no build yet, or when the process can't start, so the run starts one of its own.
-    pub(crate) fn ahead(&self) -> Option<Waiting> {
-        self.root.join(".sharp/autoload.php").is_file().then(|| self.process().ok()).flatten()
+    /// Starts the engine of a run's first process, which takes as long as the tests most edits reach. None starts when
+    /// the project has no build yet, and the run starts one of its own where it can't.
+    pub(crate) fn ahead(&self) -> Ahead {
+        Ahead(self.root.join(".sharp/autoload.php").is_file().then(|| self.process().ok()).flatten())
     }
 
     /// The script each process runs.
@@ -253,7 +265,7 @@ impl TestRun<'_> {
     /// `passed` what each test of `tests` did, and succeeds when every case did.
     pub(crate) fn methods(
         &self,
-        ahead: Option<Waiting>,
+        ahead: Ahead,
         filter: Option<&str>,
         tests: &[TestHash],
         skipped: &BTreeMap<String, usize>,
@@ -368,7 +380,7 @@ impl TestRun<'_> {
 /// One run as it goes.
 struct Run<'run> {
     run: &'run TestRun<'run>,
-    ahead: Option<Waiting>,
+    ahead: Ahead,
     next: PathBuf,
     workers: Vec<Worker>,
     /// Each case that has not run, by its position among all of them. None until a process named them.
@@ -393,7 +405,7 @@ impl Run<'_> {
         if share == self.workers.len() {
             self.workers.push(Worker::default());
         }
-        let ahead = self.ahead.take().and_then(|mut ahead| ahead.told.write_all(b"\n").is_ok().then_some(ahead));
+        let ahead = self.ahead.0.take().and_then(|mut ahead| ahead.told.write_all(b"\n").is_ok().then_some(ahead));
         let Waiting { group, reader, .. } = match ahead {
             Some(ahead) => ahead,
             None => {
