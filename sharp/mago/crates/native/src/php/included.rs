@@ -25,6 +25,11 @@ pub(super) fn declare_assigned(body: &mut Body, statements: &[Statement<'_>]) {
     {
         return;
     }
+    declare_each(body, statements);
+}
+
+/// Gives each variable of the statements, and those they never name, a local of any type.
+pub(super) fn declare_each(body: &mut Body, statements: &[Statement<'_>]) {
     let mut variables = Vec::new();
     for statement in statements {
         scope::variables(Node::Statement(statement), &mut variables);

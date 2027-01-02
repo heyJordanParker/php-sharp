@@ -52,6 +52,7 @@ use super::extended;
 use super::find;
 use super::full_name;
 use super::included::declare_assigned;
+use super::included::declare_each;
 use super::lambda;
 use super::parameters::names_one;
 use super::reference::declare_shared;
@@ -297,21 +298,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     super::traits::adapt(&arena, &mut classes)?;
     // The class the top-level statements are written in, which no name finds.
     let top = classes.len();
-    classes.push(Declared {
-        file: name,
-        strict: 0,
-        name: b"",
-        full: b"",
-        unit: 0,
-        members: &[],
-        implements: Vec::new(),
-        class: None,
-        anonymous: None,
-        parent: None,
-        enumeration: None,
-        traits: Vec::new(),
-        is_trait: false,
-    });
+    classes.push(Declared::top_level(name));
 
     let built_in = classes.iter().enumerate().filter(|(_, held)| held.file == BUILT_IN && (compiled.class)(held.full));
     // A declaration the program compiled is made by its name, as a built-in class is.
@@ -399,27 +386,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         outside,
     };
     front.find_functions_within(statements)?;
-    let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
-    let mut written = Vec::new();
-    declare_assigned(&mut body, statements);
-    body.lent = front.lent(statements);
-    let shared = declare_shared_at_top(&mut body, statements, &mut written);
-    super::reference::declare_superglobals(&mut body, statements.iter().map(Node::Statement), &mut written);
-    front.top_level(&mut body, statements, &mut written)?;
-    let globals = body.names.iter().filter(|(name, local)| {
-        name.starts_with(b"$") && name.as_slice() != b"$this" && body.locals.get(local.0) == Some(&mir::Type::Mixed)
-    });
-    let globals: Vec<_> = globals.map(|(name, local)| (name[1..].to_vec(), *local)).collect();
-    // The array holds each global, so a register of its own would be a second holder of it.
-    if let Some(first) = statements.first()
-        && globals.len() > 1
-        && body.names.contains_key(GLOBALS)
-    {
-        return front.refuse(first, "`$GLOBALS` beside a variable of the script");
-    }
-    if !globals.is_empty() {
-        written.insert(0, mir::Statement::Global(globals));
-    }
+    let (body, written, shared) = front.top_body(statements)?;
     let variables = body.names.iter();
     let variables = variables.map(|(name, local)| (name.strip_prefix(b"$").unwrap_or(name).to_vec(), *local));
     let mut variables: Vec<_> = variables.collect();
@@ -878,6 +845,41 @@ impl<'program> Front<'program> {
     }
 
     /// Writes the statements at a file's top, those in its namespaces among them.
+    /// The top-level statements of a file or a text as the body of the function that runs them.
+    pub(super) fn top_body(
+        &mut self,
+        statements: &'program [Statement<'program>],
+    ) -> Result<(Body, Vec<mir::Statement>, Vec<super::reference::TopLevel>), Unsupported> {
+        let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
+        let mut written = Vec::new();
+        if self.script {
+            declare_assigned(&mut body, statements);
+        } else {
+            // A file's variables are the program's globals, each of any type.
+            declare_each(&mut body, statements);
+        }
+        body.lent = self.lent(statements);
+        let shared = declare_shared_at_top(&mut body, statements, &mut written);
+        super::reference::declare_superglobals(&mut body, statements.iter().map(Node::Statement), &mut written);
+        self.top_level(&mut body, statements, &mut written)?;
+        let globals = body.names.iter().filter(|(name, local)| {
+            name.starts_with(b"$") && name.as_slice() != b"$this" && body.locals.get(local.0) == Some(&mir::Type::Mixed)
+        });
+        let globals: Vec<_> = globals.map(|(name, local)| (name[1..].to_vec(), *local)).collect();
+        // The array holds each global, so a register of its own would be a second holder of it.
+        if let Some(first) = statements.first()
+            && globals.len() > 1
+            && body.names.contains_key(GLOBALS)
+        {
+            return self.refuse(first, "`$GLOBALS` beside a variable of the script");
+        }
+        if !globals.is_empty() {
+            written.insert(0, mir::Statement::Global(globals));
+        }
+
+        Ok((body, written, shared))
+    }
+
     fn top_level(
         &mut self,
         body: &mut Body,

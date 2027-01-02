@@ -168,6 +168,31 @@ pub fn lower_package(
     }
 }
 
+/// The classes and functions of the PHP file `file` compiled, with the classes it declares among them.
+///
+/// The first function, at `first`, runs the top-level statements as a file that is included does, and gives 1 where they
+/// end with no `return`.
+///
+/// # Errors
+///
+/// Returns the first construct that is not compiled yet.
+pub fn lower_main(
+    file: &str,
+    source: &[u8],
+    first: usize,
+) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
+    let sources = [(file, source)];
+    let mut reached = HashSet::default();
+    loop {
+        let mut asked = Vec::new();
+        let lowered = lower_reached(&sources, &[file], &Entry::File, &Outside::default(), first, &reached, &mut asked);
+        if asked.is_empty() {
+            return lowered.map(|linked| (linked.classes, linked.functions));
+        }
+        reached.extend(asked);
+    }
+}
+
 /// What the classes of a program of PHP# that extend a class of a package declare again.
 ///
 /// Each method and property is by the lowercase full name of the package's class they extend and its own name.
@@ -237,6 +262,8 @@ enum Entry<'entry> {
     /// The classes a program of PHP# makes, and the methods of each that it calls, which is all it asks of a class it
     /// calls none of.
     Calls(&'entry [(&'entry [u8], &'entry [u8])]),
+    /// The top-level statements of the first file.
+    File,
 }
 
 fn lower_reached(
@@ -264,6 +291,7 @@ fn lower_reached(
     // For each file, whether it does more than declare.
     let mut runs = Vec::new();
     let mut included = Vec::new();
+    let mut statements: &[Statement<'_>] = &[];
     while let Some((file, source)) = read.get(place).copied() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
@@ -274,7 +302,12 @@ fn lower_reached(
         let resolved = NameResolver::new(&arena).resolve(program);
         let unit = Unit { place, file, strict: if strict { STRICT } else { 0 }, names: &resolved };
         find(program.statements.as_slice(), &unit, &mut classes);
-        runs.push(guarded::runs_more(program.statements.as_slice()));
+        let entered = place == 0 && matches!(entry, Entry::File);
+        if entered {
+            statements = program.statements.as_slice();
+        }
+        // The file the program starts from has run by the time its statements use a class of it.
+        runs.push(!entered && guarded::runs_more(program.statements.as_slice()));
         loaded::included(Node::Program(program), false, &mut included);
         guarded::find_guarded(Node::Program(program), false, &unit, &mut classes, &mut places);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
@@ -311,6 +344,12 @@ fn lower_reached(
             bound_in.entry(name).or_default().insert(declared.full.to_vec());
         }
     }
+    // The class the file's top-level statements are written in, which no name finds.
+    let top = matches!(entry, Entry::File).then(|| {
+        classes.push(Declared::top_level(sources[0].0));
+
+        classes.len() - 1
+    });
     let mut front = Front {
         file: "",
         class: 0,
@@ -387,7 +426,20 @@ fn lower_reached(
             || front.classes.iter().position(|declared| guarded::shown(declared.full).eq_ignore_ascii_case(class));
         front.class_named(class).or_else(by_shown).or_else(by_last)
     };
+    let mut statements_run = None;
     match entry {
+        Entry::File => {
+            let top = top.unwrap_or_default();
+            (front.file, front.class, front.text, front.bound) = (sources[0].0, top, top, top);
+            // The function of the statements comes first, and those they call follow it.
+            front.first = first + 1;
+            let (body, written, _) = front.top_body(statements)?;
+            let one = mir::Expression::Boxed(mir::Type::Int, Box::new(mir::Expression::Int(1)));
+            let mut run = script::scripted(sources[0].0.as_bytes(), 0, body, written, one);
+            run.parameters = 0;
+            run.body.splice(0..0, std::mem::take(&mut front.static_starts));
+            statements_run = Some(run);
+        }
         Entry::Method(class, method) => {
             let Some(class) = find(&front, class) else {
                 return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
@@ -437,7 +489,13 @@ fn lower_reached(
             }
         }
     }
-    let lowered = front.program(Vec::new());
+    let lowered = front.program(Vec::new()).map(|(classes, mut functions)| {
+        if let Some(run) = statements_run {
+            functions.insert(0, run);
+        }
+
+        (classes, functions)
+    });
     asked.append(&mut front.asked);
     let slots = front
         .slots
@@ -481,7 +539,26 @@ struct Declared<'program> {
     is_trait: bool,
 }
 
-impl Declared<'_> {
+impl<'program> Declared<'program> {
+    /// The class of no name that the top-level statements of the file are written in.
+    fn top_level(file: &'program str) -> Self {
+        Declared {
+            file,
+            strict: 0,
+            name: b"",
+            full: b"",
+            unit: 0,
+            members: &[],
+            implements: Vec::new(),
+            class: None,
+            anonymous: None,
+            parent: None,
+            enumeration: None,
+            traits: Vec::new(),
+            is_trait: false,
+        }
+    }
+
     fn is_class(&self) -> bool {
         self.class.is_some() || self.anonymous.is_some()
     }
@@ -3906,11 +3983,10 @@ impl<'program> Front<'program> {
             }
             Statement::Foreach(each) => self.each(body, each, written)?,
             Statement::Switch(switch) => self.switched(body, switch, written)?,
-            // Only the interpreter runs a script, so only it calls `sharp_echo`.
             Statement::Echo(echo) => self.echo(body, echo.values.iter(), written)?,
-            Statement::EchoTag(echo) if self.script => self.echo(body, echo.values.iter(), written)?,
-            Statement::OpeningTag(_) | Statement::ClosingTag(_) if self.script => {}
-            Statement::Inline(inline) if self.script => {
+            Statement::EchoTag(echo) => self.echo(body, echo.values.iter(), written)?,
+            Statement::OpeningTag(_) | Statement::ClosingTag(_) => {}
+            Statement::Inline(inline) => {
                 let mut text = inline.value;
                 // Text past the file's start follows a `?>`, which takes the newline after it.
                 if inline.span.start.offset > 0 {
