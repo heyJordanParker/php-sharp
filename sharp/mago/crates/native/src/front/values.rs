@@ -715,7 +715,7 @@ fn boxed_initial(default: &Fallback, written: Option<&Written>) -> Option<mir::E
 }
 
 /// The value `field` holds, of the type `held`, as a value of any type.
-fn boxed(held: Type, field: mir::Expression) -> mir::Expression {
+pub(super) fn boxed(held: Type, field: mir::Expression) -> mir::Expression {
     match held {
         Type::Mixed => field,
         _ if held.is_maybe() => mir::Expression::Conditional(

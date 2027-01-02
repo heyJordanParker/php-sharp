@@ -10543,6 +10543,21 @@ public class Later
     public string told() => `${this.after == null} ${this.log.count()}`;
 }
 SHARP
+# A closure of plain PHP runs where a `Function` is taken.
+cat > app/Runs.sharp <<'SHARP'
+namespace App;
+
+public class Runs
+{
+    public string told(Function<string(int, string)> make) => make(2, "boxes");
+
+    public float halved(Function<float(int)> by) => by(9);
+
+    public string named(Function<string?(int)> by) => by(1) ?? "none";
+
+    public void listed(Function<void(List<string>)> seen) => seen(["a", "b"]);
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -10661,8 +10676,22 @@ echo (new App\Tally(5, 1.5, true))->told(), "\n";
 echo (new App\Tally(null))->told(), "\n";
 echo (new App\Later())->told(), "\n";
 echo (new App\Later(null))->told(), "\n";
+echo (new App\Later(fn () => 1))->told(), "\n";
+$times = 3;
+$runs = new App\Runs();
+echo $runs->told(fn (int $count, string $what) => $count * $times . " " . $what), "\n";
+echo $runs->halved(fn (int $number) => intdiv($number, 2)), "\n";
+echo $runs->named(fn () => null), "\n";
+$runs->listed(function (array $items) {
+    echo implode(",", $items), "\n";
+});
 try {
-    new App\Later(fn () => 1);
+    $runs->told(fn () => 5);
+} catch (TypeError $error) {
+    echo "another\n";
+}
+try {
+    new App\Later("strlen");
 } catch (TypeError $error) {
     echo "refused\n";
 }
@@ -10714,6 +10743,12 @@ true 0
 -1 0.5 false 0
 true 0
 true 0
+false 0
+6 boxes
+4
+none
+a,b
+another
 refused
 hello shoes
 hello back
