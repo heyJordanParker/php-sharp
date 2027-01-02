@@ -2288,7 +2288,7 @@ fn a_host_starts_on_the_first_analyze_after_composer_lock_changes() {
 
     write(root, "composer.lock", "{\"packages\": [], \"packages-dev\": []}\n");
     let upgraded = analyze_with_cache(root, cache.path());
-    let recorded = || std::fs::metadata(kept_folder(root).join("inputs.json")).unwrap().modified().unwrap();
+    let recorded = || std::fs::metadata(kept_folder(root).join("inputs.bin")).unwrap().modified().unwrap();
     let written = recorded();
     let unchanged = analyze_with_cache(root, cache.path());
 
@@ -3580,7 +3580,7 @@ fn the_hosts_compile_keeps_its_record_whatever_its_worker_threads_log() {
         .map(|entry| entry.unwrap().path())
         .find(|path| path.is_dir())
         .expect("the hosts' compile wrote its folder");
-    let record = folder.join("inputs.json");
+    let record = folder.join("inputs.bin");
     assert!(record.exists(), "the hosts' compile kept its record");
     let recorded = std::fs::metadata(&record).unwrap().modified().unwrap();
 
@@ -4772,7 +4772,7 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("sources/*/analysis"),
             Path::new("sources/*/compiled.bin"),
             Path::new("sources/*/generation"),
-            Path::new("sources/*/inputs.json"),
+            Path::new("sources/*/inputs.bin"),
             Path::new("write.lock")
         ]
     );
@@ -4832,7 +4832,7 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("sources/*/analysis"),
             Path::new("sources/*/compiled.bin"),
             Path::new("sources/*/generation"),
-            Path::new("sources/*/inputs.json"),
+            Path::new("sources/*/inputs.bin"),
             Path::new("write.lock")
         ]
     );
@@ -5925,16 +5925,17 @@ fn compile_runs_again_after_another_build_of_the_checker_compiled() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     compile_succeeds(root);
-    let record = kept_folder(root).join("inputs.json");
-    let inputs = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&record).unwrap()).unwrap();
-    let mut written = inputs();
-    let build = written["build"].clone();
-    written["build"][0] = serde_json::json!(build[0].as_u64().unwrap() ^ 1);
-    std::fs::write(&record, serde_json::to_vec(&written).unwrap()).unwrap();
+    let record = kept_folder(root).join("inputs.bin");
+    // A record starts with the ID of the build that wrote it.
+    let build = || std::fs::read(&record).unwrap()[..16].to_vec();
+    let this = build();
+    let mut written = std::fs::read(&record).unwrap();
+    written[0] ^= 1;
+    std::fs::write(&record, written).unwrap();
 
     compile_succeeds(root);
 
-    assert_eq!(inputs()["build"], build);
+    assert_eq!(build(), this);
 }
 
 #[test]
@@ -6060,7 +6061,7 @@ fn a_compile_after_a_failed_one_with_nothing_changed_prints_each_error_again() {
 
     assert_eq!(again.status.code(), Some(1), "{}", printed(&again));
     assert_eq!(logged(&again), logged(&failed));
-    assert!(kept_folder(root).join("inputs.json").exists(), "the compile kept the record");
+    assert!(kept_folder(root).join("inputs.bin").exists(), "the compile kept the record");
 }
 
 /// The engine holds the lock of `.sharp/compile.lock` while it compiles on demand, so the compile keeps that file, as
@@ -6120,7 +6121,7 @@ fn compile_warns_again_until_the_cause_of_its_warning_is_gone() {
     assert_eq!(logged(&second), logged(&first));
     std::fs::remove_file(root.join("app/Loop")).unwrap();
     compile_succeeds(root);
-    assert!(kept_folder(root).join("inputs.json").exists(), "a compile with no warning keeps its record");
+    assert!(kept_folder(root).join("inputs.bin").exists(), "a compile with no warning keeps its record");
 }
 
 /// `app/OrderNotices.sharp`, whose two listeners run in their place in the class, not in name order.

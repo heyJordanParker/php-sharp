@@ -190,7 +190,7 @@ pub(crate) const EXPORTS: &str = "exports.php";
 /// next compile checks before any analysis: when every input and output is as it was, the compile has nothing to do. A
 /// compile that was interrupted or had a file refused by the law checker leaves none, and so does one whose
 /// output changed while it ran.
-const INPUTS: &str = "inputs.json";
+const INPUTS: &str = "inputs.bin";
 
 /// The record of what the last compile kept of each PHP# file it accepted, in the `.sharp` folder and in the hosts'
 /// folder, as `CompiledFiles::encode` writes it, so the next compile keeps the compiled file of each file whose key
@@ -837,7 +837,6 @@ impl HostsCompile {
             }
         }
         let RecordFile { record, hash: recorded, .. } = file;
-        let record = record.filter(|record| record.build == BUILD_ID);
 
         Ok(Locked { lock, held, exclusive: !current, stale: !current && !reused, record, recorded })
     }
@@ -4275,8 +4274,6 @@ impl Hosted {
 /// status of each file it wrote or kept right after, with the hash of its bytes.
 #[derive(Serialize, Deserialize)]
 struct Record {
-    /// The build ID of the checker that wrote it.
-    build: [u8; 16],
     /// The root of the project this compile runs in, which no record stores, so a project moved with its `.sharp`
     /// folder finds its record current.
     #[serde(skip)]
@@ -4313,9 +4310,9 @@ impl Record {
 }
 
 impl Record {
-    /// Whether this checker build wrote it for `configuration`.
+    /// Whether a compile with `configuration` wrote it.
     fn is_of(&self, configuration: &Configuration) -> bool {
-        self.build == BUILD_ID && self.configuration == configuration_hash(configuration)
+        self.configuration == configuration_hash(configuration)
     }
 
     /// The record with `marker` as its marker, the start of an earlier compile whose analysis this one restored, so a
@@ -4327,9 +4324,22 @@ impl Record {
         self
     }
 
-    /// The record `bytes` hold, or none when they hold no record the compile reads.
+    /// The record `bytes` hold, or none when they hold no record this checker build wrote.
     fn decode(bytes: &[u8]) -> Option<Self> {
-        serde_json::from_slice(bytes).ok()
+        let record = bytes.strip_prefix(&BUILD_ID)?;
+
+        bincode::serde::decode_from_slice(record, bincode::config::standard()).ok().map(|(record, _)| record)
+    }
+
+    /// The record's bytes: the build ID of this checker, then the record as [`Self::decode`] reads it.
+    fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut bytes = BUILD_ID.to_vec();
+        bytes.extend(
+            bincode::serde::encode_to_vec(self, bincode::config::standard())
+                .map_err(|error| OrchestratorError::General(format!("The record can't be encoded: {error}.")))?,
+        );
+
+        Ok(bytes)
     }
 
     /// Starts the record of a compile of the project at `root` with `configuration` in `folder`, before the compile
@@ -4407,7 +4417,6 @@ impl Record {
         }
 
         Some(Self {
-            build: BUILD_ID,
             root: root.to_path_buf(),
             configuration: configuration_hash(configuration),
             outcome: Outcome::default(),
@@ -4512,7 +4521,7 @@ impl Record {
         let Some(file) = self.marker_file.take() else {
             return Ok(None);
         };
-        let bytes = serde_json::to_vec(&self)?;
+        let bytes = self.encode()?;
 
         match rename_into(path, file, &bytes) {
             // A compile that ran at once deleted the record's temp file with the other files it didn't write, so the
@@ -4659,12 +4668,7 @@ fn the_source_is_current(
 /// The marker of the record `sources_folder` holds, which keys the analysis it stores, or none when
 /// it holds no record the compile reads.
 fn stored_marker(sources_folder: &Path) -> Option<i64> {
-    #[derive(Deserialize)]
-    struct Marked {
-        marker: i64,
-    }
-
-    serde_json::from_slice::<Marked>(&std::fs::read(sources_folder.join(INPUTS)).ok()?).ok().map(|marked| marked.marker)
+    RecordFile::read(sources_folder.join(INPUTS)).record.map(|record| record.marker)
 }
 
 /// The key of the analysis a compile with `configuration` writes beside its record, whose marker is `marker`: this
