@@ -1065,8 +1065,7 @@ impl Tables {
                 Box::new(instance),
             ));
         }
-        if matches!(kind, Type::List(_) | Type::Table { .. } | Type::Function(_))
-            || matches!(found, Concrete::Tuple(_))
+        if matches!(kind, Type::List(_) | Type::Table { .. } | Type::Function(_)) || matches!(found, Concrete::Tuple(_))
         {
             return Some(mir::Expression::Call(self.collection_taken(found, told)?, vec![read]));
         }
