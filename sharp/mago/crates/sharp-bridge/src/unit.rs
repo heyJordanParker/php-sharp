@@ -32,6 +32,7 @@ use mago_database::file::nanos_since_epoch;
 use mago_database::loader::EntryKind;
 use mago_database::loader::ListedFolder;
 use mago_database::loader::ListedFolders;
+use mago_database::loader::Status;
 use mago_database::markup::is_sharp_name;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -649,6 +650,8 @@ pub struct Stamps {
     listed: OnceLock<ListedFolders>,
     /// The stamp of each other input path the run asked for, taken from the disk.
     taken: Mutex<HashMap<Vec<u8>, Option<Input>>>,
+    /// The status each of those files had before the run read it.
+    statuses: Mutex<HashMap<Vec<u8>, Status>>,
     /// The declarations hash the compiled file of each input path the run asked for names.
     declarations: Mutex<HashMap<Vec<u8>, [u8; 16]>>,
     /// The names in each folder the run looked in, or none for a folder that is not there.
@@ -666,6 +669,7 @@ impl Stamps {
             loaded: OnceLock::new(),
             listed: OnceLock::new(),
             taken: Mutex::default(),
+            statuses: Mutex::default(),
             declarations: Mutex::default(),
             folders: Mutex::default(),
         }
@@ -764,12 +768,43 @@ impl Stamps {
         if let Some(stamped) = self.taken.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
             return Ok(stamped.clone());
         }
-        let stamped =
-            stamp_in(&self.root, path, &|folder| self.listed_folder(folder), &|full| self.folder_holds_name(full))?
-                .map(|input| self.kept(input));
+        let mut status = None;
+        let stamped = stamp_in(
+            &self.root,
+            path,
+            &|folder| self.listed_folder(folder),
+            &|full| self.folder_holds_name(full),
+            &mut status,
+        )?
+        .map(|input| self.kept(input));
+        if let Some(status) = status {
+            self.statuses.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), status);
+        }
         self.taken.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), stamped.clone());
 
         Ok(stamped)
+    }
+
+    /// The status each file the run stamped from the disk had before it was read, by its path, for a later run's
+    /// [`Self::take_unchanged`].
+    #[must_use]
+    pub fn statuses(&self) -> HashMap<Vec<u8>, Status> {
+        self.statuses.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Takes the hash an earlier run read of the file at `path`, whose status was `status` before, as its stamp in this
+    /// run, when the file still has that status. The run then reads it only when something needs its bytes, as git reads
+    /// a file only when its status differs from the one in its index.
+    pub fn take_unchanged(&self, path: &[u8], status: Status, hash: [u8; 16]) {
+        let full = self.root.join(String::from_utf8_lossy(path).as_ref());
+        let is_unchanged = std::fs::metadata(&full).is_ok_and(|now| now.is_file() && Status::of(&now) == status);
+        if !is_unchanged || !self.folder_holds_name(&full).unwrap_or(false) {
+            return;
+        }
+        let Status(size, modified, ..) = status;
+        let input = self.kept(file_stamp(path, size, hash, modified));
+        self.taken.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), Some(input));
+        self.statuses.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), status);
     }
 
     /// The `declarations_hash` the compiled file of the input at `path` names, as [`compiled_declarations`] reads it,
@@ -806,14 +841,15 @@ impl Stamps {
     }
 }
 
-/// The [`Stamps::stamp`] of the input at `path` under `root`, with `listed_folder` giving each folder the run's walk
-/// listed, and `folder_holds_name` saying whether the folder of a file
-/// holds a file of exactly its name.
+/// The [`Stamps::stamp`] of the input at `path` under `root`, and the status of its file before it was read in `status`,
+/// with `listed_folder` giving each folder the run's walk listed, and `folder_holds_name` saying whether the folder of a
+/// file holds a file of exactly its name.
 fn stamp_in<'listed>(
     root: &Path,
     path: &[u8],
     listed_folder: &dyn Fn(&Path) -> Option<&'listed ListedFolder>,
     folder_holds_name: &dyn Fn(&Path) -> Result<bool, DatabaseError>,
+    status: &mut Option<Status>,
 ) -> Result<Option<Input>, DatabaseError> {
     if let Some(folder) = path.strip_suffix(SOURCE_LISTING.as_bytes())
         && (folder.is_empty() || folder.ends_with(b"/"))
@@ -851,6 +887,7 @@ fn stamp_in<'listed>(
 
         return Ok(Some(file_stamp(path, listing.len() as u64, source_hash(&listing), 0)));
     }
+    *status = metadata.as_ref().ok().filter(|metadata| metadata.is_file()).map(Status::of);
     let read =
         metadata.and_then(|metadata| metadata.modified()).and_then(|modified| Ok((std::fs::read(&full)?, modified)));
     let (contents, modified) = match read {

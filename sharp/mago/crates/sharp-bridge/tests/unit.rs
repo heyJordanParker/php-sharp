@@ -701,6 +701,30 @@ fn a_loaded_file_s_stamp_needs_no_disk_read() {
     assert!(inputs_changed(&Stamps::new(root), &bytes).unwrap(), "the disk holds the new bytes");
 }
 
+/// A run takes the hash an earlier one read of an input only while the file has the status it had then.
+#[test]
+fn a_stamp_of_an_earlier_run_holds_until_its_file_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "sharp.toml", "name = 'shop'\n");
+    let earlier = Stamps::new(root);
+    let read = earlier.stamp(b"sharp.toml").unwrap().expect("a file is there");
+    let status = earlier.statuses()[&b"sharp.toml".to_vec()];
+    let taken = |hash| {
+        let stamps = Stamps::new(root);
+        stamps.take_unchanged(b"sharp.toml", status, hash);
+
+        stamps.stamp(b"sharp.toml").unwrap().map(|input| input.hash)
+    };
+
+    assert_eq!(taken([7; 16]), Some([7; 16]), "the file is not read again");
+    write(root, "sharp.toml", "name = 'store'\n");
+    assert_ne!(taken([7; 16]), Some([7; 16]), "the changed file is read");
+    assert_ne!(taken([7; 16]), Some(read.hash), "the changed file has another hash");
+    fs::remove_file(root.join("sharp.toml")).unwrap();
+    assert_eq!(taken([7; 16]), None, "the file is gone");
+}
+
 /// A run stamps an input once for every compiled file that names it, so two compiled files that read one changed input
 /// both report it changed, and one that doesn't read it stays current.
 #[test]

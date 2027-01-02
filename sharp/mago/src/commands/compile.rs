@@ -189,7 +189,7 @@ const INPUTS: &str = "inputs.bin";
 
 /// What a record's file starts with, before the marker and the record. A change to what a [`Record`] holds changes it, so
 /// a compile reads no record of another layout.
-const INPUTS_START: &[u8; 16] = b"sharp inputs v1\n";
+const INPUTS_START: &[u8; 16] = b"sharp inputs v2\n";
 
 /// The record of what the last compile kept of each PHP# file it accepted, in the `.sharp` folder and in the hosts'
 /// folder, as `CompiledFiles::encode` writes it, so the next compile keeps the compiled file of each file whose key
@@ -3075,6 +3075,9 @@ fn compiled_unless_overtaken(
     file.read_again();
     stamps.read_generation_again();
     let mut last = file.record;
+    if let Some(record) = &last {
+        record.give_unchanged(&stamps);
+    }
     // As git takes the hash its index holds for a file whose status matches, the load takes the last compile's hash of
     // each source file whose status that compile recorded, and reads the file only when something needs its bytes.
     if let Some(record) = &last {
@@ -3633,6 +3636,7 @@ fn compiled_unless_overtaken(
             let report = || -> Result<Option<Reported>, Error> {
                 let mut refused = refused;
                 if let Some(record) = record.as_mut() {
+                    record.read = stamps.statuses();
                     record.generation(&unit::newest_generation(&compiled_folder), &published);
                 }
                 let mut written = BTreeSet::new();
@@ -4380,6 +4384,11 @@ struct Record {
     folders: ListedFolders,
     /// Each other input, as [`recorded`] holds it.
     inputs: Vec<Stamp>,
+    /// The status of the file of some of `inputs`, by its place there, before the compile or one before it read it.
+    statuses: Vec<(usize, Status)>,
+    /// The [`unit::Stamps::statuses`] of the compile, which `statuses` is made from.
+    #[serde(skip)]
+    read: HashMap<Vec<u8>, Status>,
     /// Each file the compile wrote or kept, by name.
     #[serde(deserialize_with = "sorted_map")]
     outputs: Outputs,
@@ -4400,6 +4409,16 @@ impl Record {
 }
 
 impl Record {
+    /// Gives `stamps` the hash the record holds of each input whose file has the status the record holds, so the run
+    /// doesn't read it again to find it current.
+    fn give_unchanged(&self, stamps: &unit::Stamps) {
+        self.statuses.par_iter().filter(|(_, status)| status.is_older_than(self.marker)).for_each(|(at, status)| {
+            if let Some((path, _, hash)) = self.inputs.get(*at) {
+                stamps.take_unchanged(path.as_bytes(), *status, *hash);
+            }
+        });
+    }
+
     /// The record with `marker` as its marker, the start of an earlier compile whose analysis this one restored, so a
     /// later compile restores that analysis under the same key. A marker older than the compile only makes the next
     /// walk read again the folders that changed since it.
@@ -4529,6 +4548,8 @@ impl Record {
             files: sources.iter().map(|(name, found)| (name.clone(), (found.clone(), [0; 16]))).collect(),
             folders: listed,
             inputs,
+            statuses: Vec::new(),
+            read: HashMap::default(),
             outputs: BTreeMap::new(),
             marker_file: Some(marker_file),
             lost: false,
@@ -4639,6 +4660,10 @@ impl Record {
         self.inputs.retain(|(path, ..)| !files.contains_key(path));
         self.inputs.sort_unstable();
         self.inputs.dedup();
+        let read = std::mem::take(&mut self.read);
+        let status = |path: &String| read.get(path.as_bytes()).copied();
+        self.statuses =
+            self.inputs.iter().enumerate().filter_map(|(at, (path, ..))| Some((at, status(path)?))).collect();
         self.files = files;
         self.outcome = outcome;
 
