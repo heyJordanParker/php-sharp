@@ -1019,7 +1019,7 @@ public class DbContext
             return false;
         }
         return model.isRow(entry.entity, answer, entry.at)
-            || model.valuesIn(entry.entity) == DbContext.valuesAt(answer, entry.at, model.width);
+        || model.valuesIn(entry.entity) == DbContext.valuesAt(answer, entry.at, model.width);
     }
 
     private void detect(TrackedEntry entry, Dialect dialect)

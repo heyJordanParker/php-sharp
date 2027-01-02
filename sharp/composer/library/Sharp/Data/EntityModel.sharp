@@ -121,7 +121,9 @@ internal final class EntityModel
     {
         const values = this.isFamily ? null : EntityCode.values(this.read, entity);
 
-        return values ?? this.columns.map(column => column.property.isInitialized(entity) ? column.property.read(entity) : null);
+        return values ?? this.columns.map(column => column.property.isInitialized(entity)
+            ? column.property.read(entity)
+            : null);
     }
 
     /// An object of the class, from the value of each column, by its place.
