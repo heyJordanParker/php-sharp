@@ -978,8 +978,7 @@ impl Array {
 
     /// The array of entries whose keys all differ and are not a list's.
     pub(crate) fn keyed(entries: impl ExactSizeIterator<Item = (Key, Mixed)>) -> Self {
-        let mut table = Keyed::of_mixed();
-        table.fill(entries.map(|(key, value)| (key, value.into_slot())));
+        let table = Keyed::filled(entries.map(|(key, value)| (key, value.into_slot())));
 
         Self(Reference::new(Held { store: Store::Table(table), cursor: 0 }))
     }

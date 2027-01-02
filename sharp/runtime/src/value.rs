@@ -1940,6 +1940,45 @@ const fn room_of(heads: usize) -> usize {
 }
 
 impl Entries {
+    /// A table with no entry.
+    fn new(counted: bool) -> Self {
+        Self {
+            length: 0,
+            listed: Elements::new(Vec::new()),
+            heads: Vec::new(),
+            counted,
+            mixed: false,
+            next: i64::MIN,
+            cursor: 0,
+        }
+    }
+
+    /// Fills a table with no entry with entries whose keys all differ, and gives whether a value can be in a cycle.
+    #[inline]
+    fn fill(&mut self, entries: impl ExactSizeIterator<Item = (Key, Slot)>) -> bool {
+        debug_assert!(self.listed.is_empty(), "only an empty table is filled");
+        let mut cyclic = false;
+        let room = entries.len().next_power_of_two().max(LEAST);
+        self.heads = vec![END; heads_of(room)];
+        // The list is empty, so a new one takes its place, with no room to move.
+        self.listed.change(|listed| *listed = Vec::with_capacity(room));
+        for (key, value) in entries {
+            // Past the tag of a `string` come an array and an object.
+            cyclic |= value[1] > COUNTED_TAG;
+            if let Key::Word(word) = key {
+                self.next = self.next.max(word.saturating_add(1));
+            }
+            let hash = Self::hash(&key);
+            let chain = self.chain(hash);
+            let place = self.listed.len() as u32;
+            self.listed.push(Entry::new(hash, key, value, self.heads[chain]));
+            self.heads[chain] = place;
+        }
+        self.length = self.listed.len();
+
+        cyclic
+    }
+
     /// What an entry keeps of its key's hash: an int as it is, and a `string`'s as its mark.
     #[inline]
     fn hash(key: &Key) -> u64 {
@@ -2586,15 +2625,7 @@ impl Keyed {
 
     #[must_use]
     pub fn new(counted: bool) -> Self {
-        Self(Reference::new(Entries {
-            length: 0,
-            listed: Elements::new(Vec::new()),
-            heads: Vec::new(),
-            counted,
-            mixed: false,
-            next: i64::MIN,
-            cursor: 0,
-        }))
+        Self(Reference::new(Entries::new(counted)))
     }
 
     /// A table whose slots hold PHP values of any type, as `mixed` writes them.
@@ -2750,29 +2781,26 @@ impl Keyed {
         Some(&mut entries.listed[place].value)
     }
 
+    /// A table of PHP values of any type, whose keys all differ. It is made before its object is, so no holder of the
+    /// object is counted to fill it.
+    pub(crate) fn filled(entries: impl ExactSizeIterator<Item = (Key, Slot)>) -> Self {
+        let mut body = Entries::new(false);
+        body.mixed = true;
+        let cyclic = body.fill(entries);
+        let table = Self(Reference::new(body));
+        table.0.header().table.set(&ENTRIES.green);
+        if cyclic {
+            table.colour();
+        }
+
+        table
+    }
+
     /// Fills an empty table with entries whose keys all differ, at their whole size, so no key is looked up. The table
     /// takes the keys and the values.
     pub(crate) fn fill(&mut self, entries: impl ExactSizeIterator<Item = (Key, Slot)>) {
-        let mut cyclic = false;
         let table = self.own();
-        debug_assert!(table.listed.is_empty(), "only an empty table is filled");
-        let room = entries.len().next_power_of_two().max(LEAST);
-        table.heads = vec![END; heads_of(room)];
-        // The list is empty, so a new one takes its place, with no room to move.
-        table.listed.change(|listed| *listed = Vec::with_capacity(room));
-        for (key, value) in entries {
-            // Past the tag of a `string` come an array and an object.
-            cyclic |= value[1] > COUNTED_TAG;
-            if let Key::Word(word) = key {
-                table.next = table.next.max(word.saturating_add(1));
-            }
-            let hash = Entries::hash(&key);
-            let chain = table.chain(hash);
-            let place = table.listed.len() as u32;
-            table.listed.push(Entry::new(hash, key, value, table.heads[chain]));
-            table.heads[chain] = place;
-        }
-        table.length = table.listed.len();
+        let cyclic = table.fill(entries);
         if table.mixed && cyclic {
             self.0.colour_as(&ENTRIES);
         }
