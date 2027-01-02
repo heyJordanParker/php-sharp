@@ -1,0 +1,8 @@
+namespace App.Events;
+
+public class Opened // expect: too-wide-member
+{
+    public Opened() { }
+
+    public void ping() on Placed { } // expect: too-wide-member
+}

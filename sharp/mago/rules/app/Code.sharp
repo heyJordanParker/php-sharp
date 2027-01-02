@@ -9,4 +9,5 @@ public class Code
     public const int PHP_EXCEPTION_NAME = 4;
     public const int TEST_EARLY_RETURN = 5;
     public const int TEST_WITHOUT_EXPECT = 6;
+    public const int INVALID_EVENT = 7;
 }

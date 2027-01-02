@@ -18,6 +18,8 @@ function sharp_rules_imported(int $row): int {}
 
 function sharp_rules_of_sharp(int $row): int {}
 
+function sharp_rules_named(int $row, int $other): int {}
+
 function sharp_rules_library(): int {}
 
 function sharp_rules_plain(): int {}

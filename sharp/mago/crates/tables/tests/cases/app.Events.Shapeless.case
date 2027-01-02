@@ -1,0 +1,6 @@
+namespace App.Events;
+
+public abstract class Shapeless // expect: too-wide-member
+{
+    public void ping() on Placed { } // expect: invalid-event, too-wide-member
+}

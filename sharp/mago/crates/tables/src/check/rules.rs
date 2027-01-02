@@ -16,17 +16,18 @@ use crate::Tables;
 use super::Checker;
 
 /// The codes the rules report, as `Code.sharp` numbers them from 1.
-pub const CODES: [&str; 6] = [
+pub const CODES: [&str; 7] = [
     "constant-expectation",
     "imprecise-type",
     "native-body-outside-library",
     "php-exception-name",
     "test-early-return",
     "test-without-expect",
+    "invalid-event",
 ];
 
 /// The names a rule looks for, as `Word.sharp` numbers them from 1. PHP's exception names stand together at the end.
-pub const WORDS: [&str; 22] = [
+pub const WORDS: [&str; 27] = [
     "Any",
     "Object",
     "public",
@@ -38,6 +39,11 @@ pub const WORDS: [&str; 22] = [
     "true",
     "Test",
     "Sharp\\Testing\\Expect",
+    "void",
+    "static",
+    "abstract",
+    "private",
+    "protected",
     "ArithmeticError",
     "DivisionByZeroError",
     "Exception",
@@ -206,6 +212,14 @@ pub extern "C" fn sharp_rules_of_sharp(at: i64) -> i64 {
 
         i64::from(checked.tables.names.text(full).starts_with(b"Sharp\\"))
     })
+}
+
+/// 1 when the rows `one` and `other` hold the same name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rules_named(one: i64, other: i64) -> i64 {
+    let held = row(other, None, |_, row| Some(row.name));
+
+    row(one, 0, |_, row| i64::from(held == Some(row.name)))
 }
 
 /// 1 when the file is one of the standard library's, and 0 when it is not.

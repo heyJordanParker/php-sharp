@@ -9,6 +9,7 @@ extern global.sharp_rules_short uses none;
 extern global.sharp_rules_qualified uses none;
 extern global.sharp_rules_imported uses none;
 extern global.sharp_rules_of_sharp uses none;
+extern global.sharp_rules_named uses none;
 extern global.sharp_rules_library uses none;
 extern global.sharp_rules_plain uses none;
 extern global.sharp_rules_declared uses none;
@@ -34,7 +35,79 @@ public class Commands
                 || kind == Kind.USE_ITEM || kind == Kind.EXTERN)) {
                 this.exceptionName(row);
             }
+            if (kind == Kind.CLASS_NODE || kind == Kind.INTERFACE || kind == Kind.STRUCT || kind == Kind.ENUM
+                || kind == Kind.EVENT) {
+                this.listeners(row);
+            }
         }
+    }
+
+    // A listener, a method with an `on` clause, runs on a new object for every event, spec section 15.
+    private void listeners(int of)
+    {
+        const kind = global.sharp_rules_kind(of);
+        const built = kind != Kind.INTERFACE && kind != Kind.ENUM && !this.modified(of, Word.ABSTRACT);
+        const called = this.child(of, Kind.LOCAL_IDENTIFIER);
+        const end = global.sharp_rules_end(of);
+        let first = -1;
+        let hidden = false;
+        for (let part = of + 1; part < end; part = global.sharp_rules_end(part)) {
+            if (global.sharp_rules_kind(part) != Kind.METHOD) {
+                continue;
+            }
+            const named = this.child(part, Kind.LOCAL_IDENTIFIER);
+            if (called >= 0 && named >= 0 && global.sharp_rules_named(named, called) == 1) {
+                hidden = this.modified(part, Word.PRIVATE) || this.modified(part, Word.PROTECTED);
+            }
+            const on = this.child(part, Kind.ON);
+            if (on >= 0) {
+                if (first < 0) {
+                    first = on;
+                }
+                this.listener(part, on, built);
+            }
+        }
+        if (first >= 0 && hidden) {
+            global.sharp_rules_report(first, Code.INVALID_EVENT);
+        }
+    }
+
+    // It is no `static` method, returns nothing, and takes at most its event.
+    private void listener(int method, int on, bool built)
+    {
+        const end = global.sharp_rules_end(method);
+        for (let one = method + 1; one < end; one = global.sharp_rules_end(one)) {
+            if (global.sharp_rules_kind(one) == Kind.MODIFIER && global.sharp_rules_word(one) == Word.STATIC) {
+                global.sharp_rules_report(one, Code.INVALID_EVENT);
+            }
+        }
+        const returned = this.child(method, Kind.FUNCTION_LIKE_RETURN_TYPE_HINT);
+        if (returned >= 0 && !this.writes(returned, Word.VOID)) {
+            global.sharp_rules_report(returned, Code.INVALID_EVENT);
+        }
+        if (!built) {
+            global.sharp_rules_report(on, Code.INVALID_EVENT);
+        }
+        const list = this.child(method, Kind.FUNCTION_LIKE_PARAMETER_LIST);
+        if (list >= 0 && list + 1 < global.sharp_rules_end(list)) {
+            const second = global.sharp_rules_end(list + 1);
+            if (second < global.sharp_rules_end(list)) {
+                global.sharp_rules_report(second, Code.INVALID_EVENT);
+            }
+        }
+    }
+
+    // Whether a row of the node `at` is the word `word`.
+    private bool writes(int at, int word)
+    {
+        const end = global.sharp_rules_end(at);
+        for (let row = at; row < end; row++) {
+            if (global.sharp_rules_word(row) == word) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // A public member whose type names `Any` or `Object` says nothing of what it holds.

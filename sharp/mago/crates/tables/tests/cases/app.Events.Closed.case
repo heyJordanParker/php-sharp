@@ -1,0 +1,8 @@
+namespace App.Events;
+
+public class Closed // expect: too-wide-member
+{
+    private Closed() { }
+
+    public void ping() on Placed { } // expect: invalid-event, too-wide-member
+}

@@ -1,0 +1,15 @@
+namespace App.Events;
+
+public class Heard // expect: too-wide-member
+{
+    public void fine() on Placed { } // expect: too-wide-member
+
+    public static void shared() on Placed { } // expect: invalid-event, too-wide-member
+
+    public int counted() on Placed // expect: invalid-event, too-wide-member
+    {
+        return 1;
+    }
+
+    public void twice(Placed placed, int other) on Placed { } // expect: invalid-event, too-wide-member
+}
