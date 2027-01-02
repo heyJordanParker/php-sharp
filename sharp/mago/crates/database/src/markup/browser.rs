@@ -31,7 +31,27 @@ pub(super) struct Row {
 const SCOPE: &str = "scope";
 
 /// The elements that hold text alone, where a browser reads no comment.
-const TEXT_ELEMENTS: &[&str] = &["option", "script", "style", "textarea", "title"];
+const TEXT_ELEMENTS: &[&str] = &["script", "style", "textarea", "title"];
+
+/// What stands inside an element: what no value takes away, one text, or parts of their own.
+enum Holds {
+    Still,
+    Text,
+    Parts,
+}
+
+/// The HTML of an element with all within it that no value takes away, and the elements of it that something changes, in
+/// the order of the file.
+#[derive(Default)]
+struct Stamp<'element> {
+    html: Vec<u8>,
+    changing: Vec<&'element Element>,
+}
+
+/// Whether the element is one each page has, which the page takes as it is.
+fn is_frame(name: &[u8]) -> bool {
+    matches!(name, b"html" | b"head" | b"body")
+}
 
 impl Emitter<'_> {
     /// The methods that draw the view and that take what it is given anew.
@@ -64,7 +84,7 @@ impl Emitter<'_> {
             self.scaffold(0, &format!("const dom = {SCOPE}.dom;\n"));
         }
         self.reads_parameters = !parameters.is_empty() || passes;
-        self.drawn(nodes, SCOPE, false);
+        self.drawn(nodes, SCOPE);
         if mounts {
             let mount = self.mount();
             self.scaffold(0, &format!("{SCOPE}.mounted({mount});\n"));
@@ -72,10 +92,9 @@ impl Emitter<'_> {
         self.scaffold(0, "    }\n");
     }
 
-    /// Writes the statements that draw `nodes` into `scope`. `alone` says that they are all an element holds.
-    fn drawn(&mut self, nodes: &[Node], scope: &str, alone: bool) {
+    /// Writes the statements that draw `nodes` into `scope`.
+    fn drawn(&mut self, nodes: &[Node], scope: &str) {
         let nodes: Vec<&Node> = self.printed(nodes);
-        let alone = alone && nodes.len() == 1;
         let mut still: Option<(usize, Vec<u8>)> = None;
 
         for node in nodes {
@@ -84,7 +103,7 @@ impl Emitter<'_> {
                 continue;
             }
             self.still(still.take(), scope);
-            self.part(node, scope, alone);
+            self.part(node, scope);
         }
         self.still(still.take(), scope);
     }
@@ -104,7 +123,7 @@ impl Emitter<'_> {
             _ => return None,
         };
         let name = &self.source[element.name.0..element.name.1];
-        if name[0].is_ascii_uppercase() || matches!(name, b"html" | b"head" | b"body") {
+        if name[0].is_ascii_uppercase() || is_frame(name) {
             return None;
         }
 
@@ -195,17 +214,17 @@ impl Emitter<'_> {
     fn drawing(&mut self, at: usize, nodes: &[Node]) {
         let scope = self.block_name();
         self.scaffold(at, &format!("(ViewPart {scope}) => {{\n"));
-        self.drawn(nodes, &scope, false);
+        self.drawn(nodes, &scope);
         self.scaffold(at, "}");
     }
 
-    fn part(&mut self, node: &Node, scope: &str, alone: bool) {
+    fn part(&mut self, node: &Node, scope: &str) {
         match node {
             Node::Text(_) | Node::Code(_) | Node::Import(_) | Node::Problem { .. } => {}
             Node::Expression((start, end)) => {
                 self.scaffold(*start, &format!("{scope}.print("));
                 self.function(*start, &[(*start, *end)], |this| this.copy(*start, *end));
-                self.scaffold(*end, &format!(", {alone});\n"));
+                self.scaffold(*end, ");\n");
             }
             Node::If { at, branches, otherwise } => {
                 let reads: Vec<Range> = branches.iter().map(|(condition, _)| *condition).collect();
@@ -264,7 +283,7 @@ impl Emitter<'_> {
                         None => self.scaffold(*at, "Throwable thrown"),
                     }
                     self.scaffold(*at, ") => {\n");
-                    self.drawn(body, &inner, false);
+                    self.drawn(body, &inner);
                     self.scaffold(*at, "}");
                 }
                 self.scaffold(*at, ");\n");
@@ -288,28 +307,130 @@ impl Emitter<'_> {
             .collect()
     }
 
+    /// Draws an element: its tag and all within it that stands there whatever a value is, as one stamp of HTML, and then
+    /// what changes each of its elements.
     fn element_part(&mut self, element: &Element, scope: &str) {
         let at = element.at;
-        let name = String::from_utf8_lossy(&self.source[element.name.0..element.name.1]).into_owned();
-        let still: Vec<u8> =
-            element.attributes.iter().filter_map(|attribute| self.written(attribute)).flatten().collect();
-        self.scaffold(at, &format!("{scope}.open(\"{name}\", \"{}\");\n", escape(&still)));
+        let name = &self.source[element.name.0..element.name.1];
+        self.lists += 1;
+        let part = format!("part{}", self.lists);
+        if is_frame(name) {
+            let name = String::from_utf8_lossy(name).into_owned();
+            let still: Vec<u8> =
+                element.attributes.iter().filter_map(|attribute| self.written(attribute)).flatten().collect();
+            self.scaffold(at, &format!("const {part} = {scope}.open(\"{name}\", \"{}\");\n", escape(&still)));
+            self.changes(element, scope, &part);
+            match self.holds(element) {
+                Holds::Text => self.text_part(element, scope, &part),
+                _ => self.drawn(&element.children, scope),
+            }
+            self.scaffold(at, &format!("{scope}.close();\n"));
+            return;
+        }
 
+        let mut stamp = Stamp::default();
+        self.stamped(element, &mut stamp, true);
+        let (html, count) = (escape(&stamp.html), stamp.changing.len());
+        self.scaffold(at, &format!("const {part} = {scope}.stamp(\"{html}\", {count});\n"));
+        for (place, element) in stamp.changing.into_iter().enumerate() {
+            let number = if place == 0 { part.clone() } else { format!("{part} + {place}") };
+            self.changes(element, scope, &number);
+            match self.holds(element) {
+                Holds::Still => {}
+                Holds::Text => self.text_part(element, scope, &number),
+                Holds::Parts => {
+                    self.scaffold(element.at, &format!("{scope}.into({number});\n"));
+                    self.drawn(&element.children, scope);
+                    self.scaffold(element.at, &format!("{scope}.close();\n"));
+                }
+            }
+        }
+    }
+
+    /// Adds the element to the stamp, and each within it. A `#` marks one that something changes, and names its events.
+    fn stamped<'element>(&self, element: &'element Element, stamp: &mut Stamp<'element>, root: bool) {
+        let name = &self.source[element.name.0..element.name.1];
+        let holds = self.holds(element);
+        let changing = element.attributes.iter().filter(|attribute| self.written(attribute).is_none());
+        let changing: Vec<&[u8]> = changing
+            .map(|attribute| &self.source[attribute.name.0..attribute.name.1])
+            .filter(|name| *name != b"@key")
+            .collect();
+
+        stamp.html.extend_from_slice(&[b"<", name].concat());
+        if root || !changing.is_empty() || !matches!(holds, Holds::Still) {
+            let events: Vec<&[u8]> = changing.iter().filter_map(|name| name.strip_prefix(b"@on")).collect();
+            stamp.html.extend_from_slice(&[b" #=\"", events.join(&b' ').as_slice(), b"\""].concat());
+            stamp.changing.push(element);
+        }
+        for html in element.attributes.iter().filter_map(|attribute| self.written(attribute)) {
+            stamp.html.extend_from_slice(&html);
+        }
+        stamp.html.push(b'>');
+        if super::element_is_void(name) {
+            return;
+        }
+        match holds {
+            Holds::Parts => {}
+            // The text it shows takes the place of this one.
+            Holds::Text => stamp.html.push(b' '),
+            Holds::Still => {
+                for child in self.printed(&element.children) {
+                    match child {
+                        Node::Element(element) => self.stamped(element, stamp, false),
+                        Node::Text((start, end)) => stamp.html.extend_from_slice(&self.source[*start..*end]),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        stamp.html.extend_from_slice(&[b"</", name, b">"].concat());
+    }
+
+    /// What stands inside the element.
+    fn holds(&self, element: &Element) -> Holds {
+        let name = &self.source[element.name.0..element.name.1];
+        let children = self.printed(&element.children);
+        let prints = children.iter().any(|child| matches!(child, Node::Expression(_)));
+        if prints && (children.len() == 1 || TEXT_ELEMENTS.iter().any(|known| known.as_bytes() == name)) {
+            return Holds::Text;
+        }
+        let still = children.iter().all(|child| match child {
+            Node::Text(_) => true,
+            Node::Element(element) => {
+                let name = &self.source[element.name.0..element.name.1];
+
+                !name[0].is_ascii_uppercase() && !is_frame(name)
+            }
+            _ => false,
+        });
+        // A choice stands only once its options do, so it is drawn around them.
+        let chooses = name == b"select" && element.attributes.iter().any(|attribute| self.written(attribute).is_none());
+
+        if still && !chooses { Holds::Still } else { Holds::Parts }
+    }
+
+    /// Writes what each attribute of the element that is no literal does to the element of the number `part`.
+    fn changes(&mut self, element: &Element, scope: &str, part: &str) {
+        let at = element.at;
         let source = self.source;
+        let name = String::from_utf8_lossy(&source[element.name.0..element.name.1]).into_owned();
         for attribute in &element.attributes {
-            if self.written(attribute).is_some() {
-                continue;
-            }
             let directive = &source[attribute.name.0..attribute.name.1];
-            if directive == b"@key" {
+            if self.written(attribute).is_some() || directive == b"@key" {
                 continue;
             }
-            let many = matches!(directive, b"@bind" | b"@attributes");
             let reads = match attribute.value {
                 Value::Expression(range) => vec![range],
                 _ => vec![],
             };
-            self.scaffold(at, &format!("{scope}.{}(", if many { "attributes" } else { "attribute" }));
+            let event = directive.strip_prefix(b"@on").map(|event| String::from_utf8_lossy(event).into_owned());
+            match (directive, event) {
+                (b"@bind" | b"@attributes", _) => self.scaffold(at, &format!("{scope}.attributes({part}, ")),
+                (b"@attach", _) => self.scaffold(at, &format!("{scope}.attach({part}, ")),
+                (_, Some(event)) => self.scaffold(at, &format!("{scope}.handle({part}, \"{event}\", ")),
+                _ => self.scaffold(at, &format!("{scope}.attribute({part}, ")),
+            }
             if directive == b"@attributes" {
                 let reads = if self.reads_parameters { "this.parameters.read();\n" } else { "" };
                 self.scaffold(at, &format!("() => {{\n{reads}return this.attributes;\n}}"));
@@ -322,17 +443,22 @@ impl Emitter<'_> {
             }
             self.scaffold(at, ");\n");
         }
+    }
 
-        if element.children.len() > 1 && TEXT_ELEMENTS.contains(&name.as_str()) {
-            self.joined(element, scope);
+    /// The one text the element shows.
+    fn text_part(&mut self, element: &Element, scope: &str, part: &str) {
+        if let [Node::Expression((start, end))] = self.printed(&element.children)[..] {
+            let (start, end) = (*start, *end);
+            self.scaffold(start, &format!("{scope}.text({part}, "));
+            self.function(start, &[(start, end)], |this| this.copy(start, end));
+            self.scaffold(end, ");\n");
         } else {
-            self.drawn(&element.children, scope, true);
+            self.joined(element, scope, part);
         }
-        self.scaffold(at, &format!("{scope}.close();\n"));
     }
 
     /// The one text of an element that holds no markup.
-    fn joined(&mut self, element: &Element, scope: &str) {
+    fn joined(&mut self, element: &Element, scope: &str, part: &str) {
         let at = element.at;
         let source = self.source;
         let reads: Vec<Range> = element
@@ -340,7 +466,7 @@ impl Emitter<'_> {
             .iter()
             .filter_map(|child| if let Node::Expression(range) = child { Some(*range) } else { None })
             .collect();
-        self.scaffold(at, &format!("{scope}.print("));
+        self.scaffold(at, &format!("{scope}.text({part}, "));
         self.function(at, &reads, |this| {
             this.scaffold(at, "ViewText.join([");
             for child in &element.children {
@@ -357,7 +483,7 @@ impl Emitter<'_> {
             }
             this.scaffold(at, "])");
         });
-        self.scaffold(at, ", true);\n");
+        self.scaffold(at, ");\n");
     }
 
     fn component_part(&mut self, element: &Element, scope: &str) {
@@ -447,7 +573,7 @@ impl Emitter<'_> {
         self.rows.push(Row { pattern, names, held });
         match row {
             Some(node) => self.part_or_still(node, &inner),
-            None => self.drawn(body, &inner, false),
+            None => self.drawn(body, &inner),
         }
         self.rows.pop();
         self.scaffold(at, "});\n");
@@ -479,7 +605,7 @@ impl Emitter<'_> {
     fn printed<'nodes>(&self, nodes: &'nodes [Node]) -> Vec<&'nodes Node> {
         let frames = nodes.iter().any(|node| {
             matches!(node, Node::Element(element)
-                if matches!(&self.source[element.name.0..element.name.1], b"html" | b"head" | b"body"))
+                if is_frame(&self.source[element.name.0..element.name.1]))
         });
 
         nodes
@@ -620,10 +746,9 @@ mod tests {
             drawn(
                 "<p id=\"a\" title=@this.name>@this.count.value</p>\n@code {\n    private State<int> count = State.of(0);\n}"
             ),
-            "scope.open(\"p\", \" id=\\\"a\\\"\");\n\
-             scope.attribute(() => ViewAttribute.of(\"title\", this.name));\n\
-             scope.print(() => this.count.value, true);\n\
-             scope.close();\n\
+            "const part1 = scope.stamp(\"<p #=\\\"\\\" id=\\\"a\\\"> </p>\", 1);\n\
+             scope.attribute(part1, () => ViewAttribute.of(\"title\", this.name));\n\
+             scope.text(part1, () => this.count.value);\n\
              scope.html(\"\\n\", 1);"
         );
     }
@@ -634,13 +759,29 @@ mod tests {
             drawn(
                 "<ul>@for (const order of this.orders) {\n  <li @key=@order.id @onclick=@(() => this.pick(order.id))>@order.name</li>\n}</ul>"
             ),
-            "scope.open(\"ul\", \"\");\n\
-             scope.each(() => ViewPart.listed( this.orders), (order) => ViewElement.keyOf(order.id), true, (scope1, row1) => {\n\
-             scope1.open(\"li\", \"\");\n\
-             scope1.attribute(() => {\nconst order = row1.value;\nreturn ViewAttribute.on(\"click\", () => this.pick(order.id));\n});\n\
-             scope1.print(() => {\nconst order = row1.value;\nreturn order.name;\n}, true);\n\
-             scope1.close();\n\
+            "const part1 = scope.stamp(\"<ul #=\\\"\\\"></ul>\", 1);\n\
+             scope.into(part1);\n\
+             scope.each(() => ViewPart.listed( this.orders), (order) => ViewElement.keyOf(order.id), true, (scope2, row2) => {\n\
+             const part3 = scope2.stamp(\"<li #=\\\"click\\\"> </li>\", 1);\n\
+             scope2.handle(part3, \"click\", () => {\nconst order = row2.value;\nreturn ViewAttribute.on(\"click\", () => this.pick(order.id));\n});\n\
+             scope2.text(part3, () => {\nconst order = row2.value;\nreturn order.name;\n});\n\
              });\n\
+             scope.close();"
+        );
+    }
+
+    /// An element within another is a part of its stamp, and takes the number of its place among those something changes.
+    /// What an element holds beside other things is drawn into it.
+    #[test]
+    fn an_element_is_drawn_with_all_that_stands_in_it_whatever_a_value_is() {
+        assert_eq!(
+            drawn("<tr><td>@this.id</td><td><b>x</b><i title=@this.name>y</i></td><td>No. @this.id</td></tr>"),
+            "const part1 = scope.stamp(\"<tr #=\\\"\\\"><td #=\\\"\\\"> </td><td><b>x</b><i #=\\\"\\\">y</i></td><td #=\\\"\\\"></td></tr>\", 4);\n\
+             scope.text(part1 + 1, () => this.id);\n\
+             scope.attribute(part1 + 2, () => ViewAttribute.of(\"title\", this.name));\n\
+             scope.into(part1 + 3);\n\
+             scope.html(\"No. \", 1);\n\
+             scope.print(() => this.id);\n\
              scope.close();"
         );
     }
@@ -652,11 +793,11 @@ mod tests {
 
         assert!(
             drawn.contains(
-                "scope1.branch(() => {\nconst order = row1.value;\nreturn (order.paid ? new ViewBranch(0, true, (ViewPart scope2) => {\n"
+                "scope1.branch(() => {\nconst order = row1.value;\nreturn (order.paid ? new ViewBranch(0, true, (ViewPart scope3) => {\n"
             ),
             "{drawn}"
         );
-        assert!(drawn.contains("scope2.print(() => order.name, false);"), "{drawn}");
+        assert!(drawn.contains("scope3.print(() => order.name);"), "{drawn}");
     }
 
     #[test]
@@ -666,7 +807,7 @@ mod tests {
                 "<Row order=@this.order @onclick=@this.pick>@this.name</Row>\n@code {\n    [Parameter] public Order order { get; init; }\n}"
             ),
             "const content1 = Html.drawn(1, (ViewPart scope2) => {\n\
-             scope2.print(() => {\nthis.parameters.read();\nreturn this.name;\n}, false);\n\
+             scope2.print(() => {\nthis.parameters.read();\nreturn this.name;\n});\n\
              });\n\
              scope.component(() => {\nthis.parameters.read();\nreturn new Row(order: this.order, attributes: [ViewAttribute.on(\"click\", this.pick), ], content: content1);\n}, \
              (Row view, ViewPart inner) => view.draw(inner), (Row view, Row next) => view.take(next));\n\

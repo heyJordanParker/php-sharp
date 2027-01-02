@@ -9,6 +9,9 @@ internal final class Shown
 
     internal int place { get; set; } = -1;
 
+    // The place of the markup it shows.
+    internal int number { get; set; } = 0;
+
     internal PagePart? scope { get; set; } = null;
 
     internal Shown() {}

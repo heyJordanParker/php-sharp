@@ -12,12 +12,14 @@ public final class PagePart
     private Map<int, PagePart> inner = [:];
     private List<int> listening = [];
     private List<Function<void() uses Clock, Console, Dom, Random>> cleanups = [];
-    private int element = 0;
     private bool ended = false;
 
     internal int first { get; private set; } = 0;
 
+    // The numbers of all that was drawn with it: from this one to `last`.
     private int number;
+
+    private int last = 0;
 
     internal PagePart(private Page page, public Dom dom { get; })
     {
@@ -35,23 +37,60 @@ public final class PagePart
     // Shows content the server sent, wherever it stood in the page before.
     public void sent(string island, int place) => this.page.say("s", [island, place]);
 
-    public void open(string tag, string attributes)
+    // Opens an element each page has: `html`, `head` or `body`. What is drawn until `close` stands in it.
+    public int open(string tag, string attributes)
     {
-        this.element = this.page.next();
-        if (this.first == 0) {
-            this.first = this.element;
-        }
-        this.page.say("o", [this.element, tag, attributes]);
+        const element = this.page.next();
+        this.page.say("o", [element, tag, attributes]);
+
+        return element;
     }
 
     public void close() => this.page.say("c", []);
 
-    public void attribute(Function<ElementAttribute() uses Clock, Console, Dom, Random> attribute) =>
-        this.attributes(() => [attribute()]);
-
-    public void attributes(Function<List<ElementAttribute>() uses Clock, Console, Dom, Random> attributes)
+    // Draws an element with all within it that no value takes away. Each of the `count` elements something changes has a
+    // number, from the one this gives on, in the order of the page.
+    public int stamp(string markup, int count)
     {
-        const element = this.element;
+        const element = this.page.take(count);
+        if (this.first == 0) {
+            this.first = element;
+        }
+        this.page.stamp(element, markup);
+
+        return element;
+    }
+
+    // What is drawn until `close` stands in the element.
+    public void into(int element) => this.page.say("i", [element, 0]);
+
+    public void attribute(int element, Function<ElementAttribute() uses Clock, Console, Dom, Random> attribute)
+    {
+        const shown = new Shown();
+        this.react(() => {
+            const now = attribute();
+            if (now.value is string value) {
+                if (shown.text != value) {
+                    this.page.say("a", [element, now.name, value]);
+                }
+            } else if (shown.text is not null) {
+                this.page.say("r", [element, now.name]);
+            }
+            shown.text = now.value;
+        });
+    }
+
+    public void handle(int element, string name, Function<ElementAttribute?() uses Clock, Console, Dom, Random> handler)
+    {
+        this.page.hear(element, name, handler);
+        this.listening.add(element);
+    }
+
+    public void attach(int element, Function<ElementAttribute() uses Clock, Console, Dom, Random> attach) =>
+        this.attributes(element, () => [attach()]);
+
+    public void attributes(int element, Function<List<ElementAttribute>() uses Clock, Console, Dom, Random> attributes)
+    {
         const shown = new State<List<ElementAttribute>>([]);
         this.react(() => {
             const before = shown.held;
@@ -63,7 +102,7 @@ public final class PagePart
         });
     }
 
-    public void print(Function<string|int|float|Html() uses Clock, Console, Dom, Random> value, bool alone)
+    public void print(Function<string|int|float|Html() uses Clock, Console, Dom, Random> value)
     {
         const place = this.page.next();
         const shown = new Shown();
@@ -75,9 +114,35 @@ public final class PagePart
             }
             const text = Text.textOf(now);
             if (shown.text is null) {
-                this.page.say("t", [place, alone ? 1 : 0, text]);
+                this.page.say("t", [place, text]);
             } else if (shown.text != text) {
                 this.page.say("=", [place, text]);
+            }
+            shown.text = text;
+        });
+    }
+
+    // Shows a value that is all the element holds.
+    public void text(int element, Function<string|int|float|Html() uses Clock, Console, Dom, Random> value)
+    {
+        const shown = new Shown();
+        this.react(() => {
+            string|int|float|Html now = value();
+            if (now is Html html) {
+                if (shown.drawn) {
+                    this.markup(shown.number, html, shown);
+                    return;
+                }
+                shown.drawn = true;
+                shown.number = this.page.next();
+                this.page.say("i", [element, 1]);
+                this.markup(shown.number, html, shown);
+                this.page.say("c", []);
+                return;
+            }
+            const text = Text.textOf(now);
+            if (shown.text != text) {
+                this.page.say("v", [element, text]);
             }
             shown.text = text;
         });
@@ -186,6 +251,12 @@ public final class PagePart
     // Runs `onMount` once the view stands in the page.
     public void mounted(Function<Async<void>(Dom) uses Clock, Console, Dom, Random> onMount) => this.page.later(onMount);
 
+    // All of it is drawn. What a change draws later is a part of its own.
+    internal void stand()
+    {
+        this.last = this.page.last;
+    }
+
     internal void end()
     {
         this.ended = true;
@@ -202,6 +273,7 @@ public final class PagePart
         for (const element of this.listening) {
             this.page.forget(element);
         }
+        this.page.drop(this.number, this.last);
         this.reactions = [];
         this.inner = [:];
         this.listening = [];
@@ -214,12 +286,13 @@ public final class PagePart
         if (old is PagePart gone) {
             this.leave(gone);
             this.page.say("~", [place]);
-            this.page.say("@", [place]);
+            this.page.say("<", [place, 0]);
         } else {
             this.page.say("[", [place]);
         }
         const scope = this.within();
         this.unread(() => draw(scope));
+        scope.stand();
         this.page.say(old is null ? "]" : "^", [place]);
         shown.scope = scope;
     }
@@ -293,8 +366,8 @@ public final class PagePart
             if (before?.handles == name) {
                 return;
             }
-            this.page.listen(element, name, read);
-            this.listening.add(element);
+            this.page.say("e", [element, name]);
+            this.handle(element, name, read);
             return;
         }
         if (before is ElementAttribute same && same.name == now.name && same.value == now.value) {
@@ -315,6 +388,22 @@ public final class PagePart
         bool single,
         Function<void(PagePart, State<T>) uses Clock, Console, Dom, Random> draw,
     ) {
+        Map<string, Row<T>> after = [:];
+        if (keys.all((string name) => !before.has(name))) {
+            for (const row of before.values()) {
+                this.leave(row.scope);
+            }
+            if (before.isNotEmpty()) {
+                this.page.say("~", [place]);
+            }
+            this.page.say("<", [place, 0]);
+            for (const [at, value] of now.entries()) {
+                after[keys[at]] = this.row(value, at, single, draw);
+            }
+            this.page.say("^", [place]);
+
+            return after;
+        }
         const kept = keys.toSet();
         for (const [name, row] of before) {
             if (!kept.contains(name)) {
@@ -323,9 +412,9 @@ public final class PagePart
             }
         }
         const staying = Moves.staying(keys.map((string name) => before.get(name)?.place ?? -1));
-        Map<string, Row<T>> after = [:];
         int next = 0;
-        for (int at = now.count() - 1; at >= 0; at--) {
+        int at = now.count() - 1;
+        while (at >= 0) {
             const old = before.get(keys[at]);
             if (old is not null) {
                 if (!Internal.contains([old.value.held], now[at])) {
@@ -334,15 +423,26 @@ public final class PagePart
                 if (!staying.contains(old.place)) {
                     this.page.say(">", [old.number, place, next]);
                 }
-                after[keys[at]] = new Row<T>(old.number, at, old.value, old.scope);
+                old.place = at;
+                after[keys[at]] = old;
                 next = old.number;
-            } else {
-                this.page.say("<", [place, next]);
-                const made = this.row(now[at], at, single, draw);
-                this.page.say("^", [place]);
-                after[keys[at]] = made;
-                next = made.number;
+                at--;
+                continue;
             }
+            // The new rows beside each other, in their order.
+            int from = at;
+            while (from > 0 && !before.has(keys[from - 1])) {
+                from--;
+            }
+            this.page.say("<", [place, next]);
+            next = 0;
+            for (int each = from; each <= at; each++) {
+                const made = this.row(now[each], each, single, draw);
+                after[keys[each]] = made;
+                next = next == 0 ? made.number : next;
+            }
+            this.page.say("^", [place]);
+            at = from - 1;
         }
 
         return after;
@@ -352,17 +452,18 @@ public final class PagePart
     {
         const scope = this.within();
         const held = new State<T>(value);
-        if (single) {
-            this.unread(() => draw(scope, held));
-
-            return new Row<T>(scope.first, place, held, scope);
+        int number = 0;
+        if (!single) {
+            number = this.page.next();
+            this.page.say("[", [number]);
         }
-        const number = this.page.next();
-        this.page.say("[", [number]);
         this.unread(() => draw(scope, held));
-        this.page.say("]", [number]);
+        if (!single) {
+            this.page.say("]", [number]);
+        }
+        scope.stand();
 
-        return new Row<T>(number, place, held, scope);
+        return new Row<T>(single ? scope.first : number, place, held, scope);
     }
 
     private PagePart within()

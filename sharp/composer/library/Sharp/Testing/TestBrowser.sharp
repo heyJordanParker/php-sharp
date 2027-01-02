@@ -267,6 +267,11 @@ public synchronized class TestBrowser<TFront : Object>
             const exception = BrowserMessage.field(details, "exception");
             const described = BrowserMessage.text(exception, "description");
             this.thrown.add(described == "" ? BrowserMessage.text(details, "text") : described);
+        } else if (BrowserMessage.field(message, "method") == "Runtime.consoleAPICalled") {
+            const warned = BrowserMessage.warned(new JsonValue(parameters));
+            if (warned.startsWith("The server sent ")) {
+                this.thrown.add(warned);
+            }
         } else if (BrowserMessage.field(message, "method") == "Fetch.requestPaused") {
             await this.answer(new JsonValue(parameters));
         }

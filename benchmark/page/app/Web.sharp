@@ -1,0 +1,18 @@
+namespace App;
+
+import App.Table.TablePage;
+import App.Table.TableRoute;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    private static RoutePath<TableRoute> table { get; } = new RoutePath<TableRoute>("/");
+
+    public void main(HttpContext context)
+    {
+        new Routes(context).get(Web.table, (HttpContext c, TableRoute route) => HttpResponse.html(new TablePage()));
+    }
+}

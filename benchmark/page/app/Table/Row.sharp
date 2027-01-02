@@ -1,0 +1,9 @@
+namespace App.Table;
+
+public struct Row
+{
+    public Row(
+        internal int id { get; },
+        internal string label { get; },
+    ) {}
+}

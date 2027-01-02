@@ -6,7 +6,7 @@ public final class Element : Node
         "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr",
     ];
 
-    private static Set<string> textElements { get; } = ["option", "script", "style", "textarea", "title"];
+    private static Set<string> textElements { get; } = ["script", "style", "textarea", "title"];
 
     public Element(
         public string name { get; },

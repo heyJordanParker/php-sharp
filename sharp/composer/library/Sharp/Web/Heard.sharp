@@ -1,0 +1,13 @@
+namespace Sharp.Web;
+
+import Sharp.Dom;
+
+// What an element does at an event, and what it does at another.
+internal final class Heard
+{
+    internal Heard(
+        internal string name { get; },
+        internal Function<ElementAttribute?() uses Clock, Console, Dom, Random> handler { get; },
+        internal Heard? other { get; },
+    ) {}
+}

@@ -1,0 +1,6 @@
+namespace App.Table;
+
+public struct TableRoute
+{
+    public TableRoute() {}
+}

@@ -13,8 +13,8 @@ const reach = (id, path) => {
   return [names.reduce((object, name) => object[name], named(id)), last];
 };
 
-const view = page((id, name, event) => {
-  const { value, checked } = event.currentTarget;
+const view = page((id, name, event, element) => {
+  const { value, checked } = element;
   after(() => {
     happening = event;
     return program.happened(id, name, typeof value === 'string' ? value : '', checked === true, event.key ?? '');
@@ -99,6 +99,7 @@ const begin = ({ script, start }) => {
   const draw = (...place) => {
     view.stand(...place);
     view.run(program.start(id, script.dataset.island, script.textContent));
+    view.stand();
   };
   if (!start) {
     const given = [document, document.documentElement];
@@ -107,6 +108,7 @@ const begin = ({ script, start }) => {
       return draw(...given, document.body.contains(script) && document.body.firstElementChild !== script);
     } catch (error) {
       if (!(error instanceof Mismatch)) throw error;
+      console.warn(`The server sent ${script.dataset.island} as the browser doesn't draw it, so it is drawn anew.`);
     }
     document.head.replaceChildren();
     document.body.replaceChildren(script);
@@ -135,6 +137,7 @@ const begin = ({ script, start }) => {
     draw(parent, sent ? start.nextSibling : script, sent);
   } catch (error) {
     if (!(error instanceof Mismatch)) throw error;
+    console.warn(`The server sent ${script.dataset.island} as the browser doesn't draw it, so it is drawn anew.`);
     while (start.nextSibling !== script) start.nextSibling.remove();
     draw(parent, script, false);
   }

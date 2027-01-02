@@ -5,7 +5,7 @@ internal final class Row<T>
 {
     internal Row(
         internal int number { get; },
-        internal int place { get; },
+        internal int place { get; set; },
         internal State<T> value { get; },
         internal PagePart scope { get; },
     ) {}

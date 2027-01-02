@@ -20,6 +20,7 @@ public final synchronized class Client
         const scope = new PagePart(this.page, this.dom);
         this.islands[island] = scope;
         draw(scope);
+        scope.stand();
 
         return this.done();
     }
@@ -51,23 +52,24 @@ public final synchronized class Client
 
     public string received(int socket, string message)
     {
-        this.page.start(this.hear(socket, message));
+        this.page.start(Client.hear(this.dom, socket, message));
 
         return this.done();
     }
 
     public string rang(int timer)
     {
-        this.page.start(this.ring(timer));
+        this.page.start(Client.ring(this.dom, timer));
 
         return this.done();
     }
 
     public string turn() => this.done();
 
-    private async void hear(int socket, string message) => this.dom.receive(socket, message);
+    private static async void hear(PageDom dom, int socket, string message) =>
+        dom.receive(socket, message);
 
-    private async void ring(int timer) => this.dom.ring(timer);
+    private static async void ring(PageDom dom, int timer) => dom.ring(timer);
 
     private string done()
     {
@@ -77,6 +79,6 @@ public final synchronized class Client
         }
         this.page.turn();
 
-        return this.page.take();
+        return this.page.said();
     }
 }

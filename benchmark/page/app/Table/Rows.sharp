@@ -1,0 +1,23 @@
+namespace App.Table;
+
+// The rows of js-framework-benchmark, with its words, taken in turn so each run makes the same ones.
+internal static class Rows
+{
+    private static List<string> adjectives { get; } = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome"];
+
+    private static List<string> colors { get; } = ["red", "yellow", "blue", "green", "pink", "brown", "purple"];
+
+    private static List<string> nouns { get; } = ["table", "chair", "house", "bbq", "desk", "car", "pony", "cookie", "sandwich"];
+
+    internal static List<Row> from(int first, int count)
+    {
+        List<Row> rows = [];
+        for (int id = first; id < first + count; id++) {
+            const adjective = Rows.adjectives[id % 8];
+            const color = Rows.colors[id % 7];
+            rows.add(new Row(id, `${adjective} ${color} ${Rows.nouns[id % 9]}`));
+        }
+
+        return rows;
+    }
+}

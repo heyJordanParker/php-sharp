@@ -42,6 +42,7 @@ use super::declared::Wrapper;
 use super::emit;
 use super::finds_by_name;
 use super::shows_fields;
+use crate::alone;
 use crate::asked;
 use crate::extend;
 use crate::fixed;
@@ -620,6 +621,7 @@ pub fn write_module(program: &Program, exports: &[Export], runtime: &Path, objec
             function.yields = Some(Type::Mixed);
         }
     }
+    alone::enter(&mut program);
     numbers::hold(&mut program);
     let shows = shows_fields(&program);
     letters::hold(&mut program, shows);

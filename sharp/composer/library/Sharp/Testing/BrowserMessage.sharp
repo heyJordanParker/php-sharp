@@ -1,5 +1,7 @@
 namespace Sharp.Testing;
 
+import Sharp.Encoding.JsonValue;
+
 // What a message of Chrome's protocol holds, read by name.
 internal static class BrowserMessage
 {
@@ -26,6 +28,18 @@ internal static class BrowserMessage
 
     internal static Map<string, Any?> fields(Any? message, string name) =>
         BrowserMessage.field(message, name) is Map<string, Any?> fields ? fields : [:];
+
+    // The text of a warning the page wrote to its console, or none.
+    internal static string warned(JsonValue written)
+    {
+        if (BrowserMessage.text(written.value, "type") != "warning") {
+            return "";
+        }
+
+        return BrowserMessage.field(written.value, "args") is List<Any?> values && values.isNotEmpty()
+            ? BrowserMessage.text(values[0], "value")
+            : "";
+    }
 
     // The number Chrome knows a key by. It presses a button or moves the focus only for a key that has one.
     internal static int keyCode(string key) => match (key) {
