@@ -459,6 +459,59 @@ pub(crate) fn speaks(node: &Node, asked: &str) -> bool {
     false
 }
 
+/// Whether nothing but the padding or the border of an element stands after this text on its line. The space that the
+/// text ends with is not shown then, as at the end of any line.
+pub(crate) fn ends_its_line(text: &Node) -> bool {
+    use style::properties::longhands::white_space_collapse::computed_value::T as WhiteSpaceCollapse;
+    let (mut at, mut has_edge) = (text, false);
+    loop {
+        let Some(up) = at.parent.map(|id| at.with(id)) else { return false };
+        for id in up.children.iter().rev().take_while(|id| **id != at.id) {
+            let next = at.with(*id);
+            match &next.data {
+                NodeData::Text(text) if text.content.trim_ascii().is_empty() => {}
+                NodeData::Comment { .. } => {}
+                _ => return false,
+            }
+        }
+        let is_collapsed = up.primary_styles().is_some_and(|styles| styles.get_inherited_text().white_space_collapse == WhiteSpaceCollapse::Collapse);
+        if !is_collapsed || up.after().is_some() || !up.places.is_empty() {
+            return false;
+        }
+        if !up.is_non_atomic_inline() {
+            return has_edge;
+        }
+        has_edge |= edges(up).1 != 0.0;
+        at = up;
+    }
+}
+
+/// How far `position: relative` moves what stands in a line, by itself and by the elements around it up to the box of the
+/// lines.
+pub(crate) fn line_shift(node: &Node, root: &Node) -> (f32, f32) {
+    use style::values::generics::position::GenericInset;
+    let (mut x, mut y) = (0.0, 0.0);
+    let mut at = Some(node);
+    while let Some(one) = at.filter(|one| one.id != root.id) {
+        if one.is_non_atomic_inline()
+            && let Some(styles) = one.primary_styles()
+            && styles.get_box().position == style::values::computed::PositionProperty::Relative
+        {
+            let inside = root.unrounded_layout();
+            let room = inside.size - (inside.padding + inside.border).sum_axes();
+            let side = |inset: &style::values::computed::Inset, room: f32| match inset {
+                GenericInset::LengthPercentage(length) => Some(length.resolve(style::values::computed::Length::new(room)).px()),
+                _ => None,
+            };
+            let inset = styles.get_position();
+            x += side(&inset.left, room.width).or_else(|| side(&inset.right, room.width).map(|right| -right)).unwrap_or(0.0);
+            y += side(&inset.top, room.height).or_else(|| side(&inset.bottom, room.height).map(|bottom| -bottom)).unwrap_or(0.0);
+        }
+        at = one.parent.map(|id| one.with(id));
+    }
+    (x, y)
+}
+
 /// How far the text in the place of a picture starts to the right, where the sign of a lost picture stands.
 pub(crate) fn sign_room(node: &Node) -> f32 {
     if node.lost_image_text().is_some_and(|text| !text.is_empty()) { 16.0 } else { 0.0 }
@@ -777,7 +830,8 @@ impl BaseDocument {
         let cursor = |at, side| parley::Cursor::from_byte_index(&layout.layout, at, side);
         let scale = f64::from(layout.layout.scale());
         let size = holder.primary_styles()?.get_font().font_size.used_size().px();
-        let (x, y) = self.text_origin(root, layout);
+        let ((x, y), shift) = (self.text_origin(root, layout), line_shift(holder, root));
+        let (x, y) = (x + f64::from(shift.0), y + f64::from(shift.1));
         let boxed = |left: f64, right: f64, line: usize| {
             let baseline = crate::carets::baseline_at(&layout.layout, line, start);
             let (up, down) = crate::carets::letters(&layout.layout, line, start, size);

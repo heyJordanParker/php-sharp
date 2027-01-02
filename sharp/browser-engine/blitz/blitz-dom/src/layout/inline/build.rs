@@ -361,7 +361,10 @@ pub(crate) fn build_inline_layout_into(
             }
             NodeData::Text(data) => {
                 crate::held::lays_out(&data.content);
-                builder.push_text(node_id.as_u64(), &data.content);
+                let is_last = || crate::held::ends_its_line(node);
+                let trimmed = data.content.trim_end_matches([' ', '\n', '\t', '\r', '\x0c']);
+                let text = if trimmed.len() < data.content.len() && is_last() { trimmed } else { &data.content };
+                builder.push_text(node_id.as_u64(), text);
             }
             NodeData::Comment { .. } => {
                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);

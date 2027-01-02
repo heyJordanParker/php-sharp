@@ -2110,8 +2110,9 @@ impl Node {
 
         let root_layout = inline_root.unrounded_layout();
         let content_box_inset = root_layout.padding + root_layout.border;
-        let origin_x = content_box_inset.left;
-        let origin_y = content_box_inset.top + inline_layout.block_offset;
+        let shift = crate::held::line_shift(self, inline_root);
+        let origin_x = content_box_inset.left + shift.0;
+        let origin_y = content_box_inset.top + inline_layout.block_offset + shift.1;
 
         fn union(acc: &mut Option<taffy::Rect<f32>>, left: f32, top: f32, right: f32, bottom: f32) {
             *acc = Some(match *acc {

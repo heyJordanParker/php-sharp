@@ -1266,7 +1266,6 @@ impl LayoutPassState<'_> {
                         let mut output =
                             self.lay_out_line_box(ibox.id, box_inputs, fits);
                         let size = output.size;
-                        let node = &mut self.nodes[NodeId::from_u64(ibox.id)];
 
                         let is_relative = position == taffy::Position::Relative;
                         let inset_offset = if is_relative {
@@ -1281,6 +1280,10 @@ impl LayoutPassState<'_> {
                         } else {
                             taffy::Point::ZERO
                         };
+                        let id = NodeId::from_u64(ibox.id);
+                        let around = self.nodes[id].parent.map_or((0.0, 0.0), |up| crate::held::line_shift(&self.nodes[up], &self.nodes[node_id]));
+                        let inset_offset = inset_offset + taffy::Point { x: around.0, y: around.1 };
+                        let node = &mut self.nodes[id];
 
                         let layout = node.unrounded_layout_mut();
                         layout.size = size;

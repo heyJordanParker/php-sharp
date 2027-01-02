@@ -1,0 +1,33 @@
+300px <span>a </span> 20 0,1,8.9,17
+300px <span> a </span> 20 0,1,8.9,17
+300px <span style='padding:3px'>a </span> 20 0,-2,14.9,23
+300px <span><b>a</b> </span> 20 0,1,8.9,17 | 0,1,8.9,17
+300px <span><b>a </b></span> 20 0,1,8.9,17 | 0,1,8.9,17
+300px <span><b>a </b> </span> 20 0,1,8.9,17 | 0,1,8.9,17
+300px <span>a </span>  20 0,1,8.9,17
+300px <span>a </span>b 20 0,1,13.3,17
+300px b <span>a word that wraps </span> 20 13.3,1,126.3,17
+300px <span><input size=1> </span> 21 0,1,33,17
+300px <span>a </span><br>c 40 0,1,8.9,17
+300px <span style='border:1px solid'>a <br>b </span> 40 0,0,9.9,19 / 0,20,9.9,19
+300px <span><b style='display:inline-block'>a</b> </span> 20 0,1,8.9,17 | 0,0,8.9,20
+300px <span><b style='font-size:30px'>a</b> </span> 25 0,6,16.7,17 | 0,-7,16.7,33
+60px <span>a </span> 20 0,1,8.9,17
+60px <span> a </span> 20 0,1,8.9,17
+60px <span style='padding:3px'>a </span> 20 0,-2,14.9,23
+60px <span><b>a</b> </span> 20 0,1,8.9,17 | 0,1,8.9,17
+60px <span><b>a </b></span> 20 0,1,8.9,17 | 0,1,8.9,17
+60px <span><b>a </b> </span> 20 0,1,8.9,17 | 0,1,8.9,17
+60px <span>a </span>  20 0,1,8.9,17
+60px <span>a </span>b 20 0,1,13.3,17
+60px b <span>a word that wraps </span> 80 13.3,1,8.9,17 / 0,21,34.7,17 / 0,41,26.7,17 / 0,61,42.7,17
+60px <span><input size=1> </span> 21 0,1,33,17
+60px <span>a </span><br>c 40 0,1,8.9,17
+60px <span style='border:1px solid'>a <br>b </span> 40 0,0,9.9,19 / 0,20,9.9,19
+60px <span><b style='display:inline-block'>a</b> </span> 20 0,1,8.9,17 | 0,0,8.9,20
+60px <span><b style='font-size:30px'>a</b> </span> 25 0,6,16.7,17 | 0,-7,16.7,33
+<span class=r>a</span> 20 span3,3,8.90625,17,T,3,3,8.90625 
+b <span class=r>a</span> c 20 span16.34375,3,8.90625,17,T,16.34375,3,8.90625 
+<span class=r><input size=5></span> 21 span3,3,65,17,T,3,3,65 | input3,2,65,21,T,3,2,65 
+<div>b <span class=r>a</span></div> 20 div0,0,300,20,T,0,1,25.25 | span16.34375,3,8.90625,17,T,16.34375,3,8.90625 
+<span style='margin:2px'><span class=r style='padding:2px 10px'><span style='padding:1px'>of</span></span>z</span> 20 span2,1,43.34375,17,T,5,1,40.34375 | span5,1,35.34375,21,T,15,2,15.34375 | span15,2,15.34375,19,T,16,3,13.34375 
