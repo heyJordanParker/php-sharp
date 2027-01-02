@@ -4898,6 +4898,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_include_global"
                         | "sharp_load_class"
                         | "sharp_clone_object"
+                        | "sharp_clone_with"
                         | "sharp_extract"
                         | "sharp_fgets"
                         | "sharp_generator"

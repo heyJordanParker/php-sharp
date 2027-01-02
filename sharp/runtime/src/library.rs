@@ -854,6 +854,11 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(array::array_column(&rows, column.as_ref(), index.as_ref(), &mut names::warn)))
     }),
+    ("clone(object $object, array $withProperties=)", |a| {
+        let properties = a.get(1).cloned().unwrap_or_else(|| Mixed::Array(Array::default()));
+
+        unthrown(names::caller(|from, _| names::cloned_with(at(a, 0), &properties, from)))
+    }),
     ("get_object_vars(object $object)", |a| Ok(Mixed::Array(names::caller(|from, _| object_vars(at(a, 0), from))))),
     ("get_mangled_object_vars(object $object)", |a| {
         let mut held = Array::default();
@@ -1440,6 +1445,7 @@ const READ_CALLER: &[&str] = &[
     "array_uintersect_uassoc",
     "call_user_func",
     "call_user_func_array",
+    "clone",
     "curl_exec",
     "constant",
     "defined",

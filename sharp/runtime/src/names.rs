@@ -1680,17 +1680,21 @@ pub(crate) fn refused_unset(object: &Reference, name: &[u8], from: &[u8]) -> boo
 /// PHP's `$object->name = $value` from code of the class `from`, or of none, where the object's class is a compiled
 /// one. Gives the value back where it is not.
 pub(crate) fn write_field(object: &Reference, name: &[u8], value: Mixed, from: &[u8]) -> Option<Mixed> {
-    write_field_by(object, name, value, from, false)
+    write_field_by(object, name, value, from, Write::Plain)
 }
 
-/// [`write_field`], for a write through a reference the property holds, whose `TypeError` says so.
-pub(crate) fn write_field_by(
-    object: &Reference,
-    name: &[u8],
-    value: Mixed,
-    from: &[u8],
-    reference: bool,
-) -> Option<Mixed> {
+/// What makes a write of a property by its name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Write {
+    Plain,
+    /// A reference the property holds, whose `TypeError` says so.
+    Reference,
+    /// `clone()` with properties, which gives a `readonly` one of the copy a new value.
+    Copy,
+}
+
+/// [`write_field`], made by something else than a plain write.
+pub(crate) fn write_field_by(object: &Reference, name: &[u8], value: Mixed, from: &[u8], by: Write) -> Option<Mixed> {
     let value = date_time::set_interval_property(object, name, value)?;
     let Some((class, places)) = places(object) else {
         return Some(value);
@@ -1715,16 +1719,20 @@ pub(crate) fn write_field_by(
         Writers::Readers => None,
         Writers::Protected => (!reaches(Visibility::Protected, &place.declared_by, from)).then_some("protected(set)"),
         Writers::Private => (!reaches(Visibility::Private, &place.declared_by, from)).then_some("private(set)"),
+        Writers::Once if by == Write::Copy => {
+            (!reaches(Visibility::Protected, &place.declared_by, from)).then_some("protected(set) readonly")
+        }
         Writers::Once => Some("readonly"),
     };
     if let Some(narrowed) = narrowed {
-        // A `readonly` property's message names no scope.
+        // A `readonly` property's message names no scope, but where a copy's may be written from one.
         let scope = match place.writers {
-            Writers::Once => String::new(),
+            Writers::Once if by != Write::Copy => String::new(),
             _ if from.is_empty() => " from global scope".to_owned(),
             _ => format!(" from scope {}", shown(from)),
         };
-        let message = format!("Cannot modify {narrowed} property {}::${}{scope}", shown(&class), shown(name));
+        let holder = shown(&place.declared_by);
+        let message = format!("Cannot modify {narrowed} property {holder}::${}{scope}", shown(name));
         assert!(raise(b"error", &message), "{message}");
 
         return None;
@@ -1743,7 +1751,7 @@ pub(crate) fn write_field_by(
         return None;
     }
     if let Some(value) = write_hooked(object, name, value) {
-        put(object, &class, place, value, reference);
+        put(object, &class, place, value, by == Write::Reference);
     }
 
     None
@@ -2338,30 +2346,83 @@ pub unsafe extern "C" fn sharp_clone_object(value: *const Words, from: Text) -> 
     let from = std::mem::ManuallyDrop::new(from);
     // SAFETY: the caller's contract above.
     let value = (*unsafe { &*value }.lent()).clone();
-    let class = class_of(&value, b"");
-    let copy = if matches!(value, Mixed::Object(_)) && has_method(&class, COPIES) {
-        Some(invoke_static(&class, COPIES, vec![value], &class))
-    } else if matches!(value, Mixed::Object(_)) {
-        copied(&value)
-    } else {
-        let message = format!("clone(): Argument #1 ($object) must be of type object, {} given", type_name(&value));
-        assert!(raise(b"Error", &message), "{message}");
 
-        return Words::default();
+    Words::new(cloned(&value, &from))
+}
+
+/// `clone($object, $properties)` by code of the class `from`: a copy, with the properties written as that code may.
+///
+/// # Panics
+///
+/// As [`sharp_clone_object`].
+///
+/// # Safety
+///
+/// `value` and `properties` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_clone_with(value: *const Words, properties: *const Words, from: Text) -> Words {
+    let from = std::mem::ManuallyDrop::new(from);
+    // SAFETY: the caller's contract above.
+    let [value, properties] = [value, properties].map(|held| (*unsafe { &*held }.lent()).clone());
+
+    Words::new(cloned_with(&value, &properties, &from))
+}
+
+/// The copy `clone()` makes, each of the properties then written in order by code of the class `from`.
+pub(crate) fn cloned_with(value: &Mixed, properties: &Mixed, from: &[u8]) -> Mixed {
+    let Mixed::Array(properties) = properties else {
+        let given = type_name(properties);
+        let message = format!("clone(): Argument #2 ($withProperties) must be of type array, {given} given");
+        assert!(raise(b"TypeError", &message), "{message}");
+
+        return Mixed::Null;
+    };
+    let copy = cloned(value, from);
+    let (Mixed::Object(object), false) = (&copy, crate::throw::throwing()) else {
+        return Mixed::Null;
+    };
+    for (key, value) in properties.iter() {
+        let name = match key {
+            Key::Word(number) => Text::new(number.to_string().into_bytes()),
+            Key::Text(name) => name,
+            Key::Object(_) => continue,
+        };
+        if let Some(value) = write_field_by(object, &name, value, from, Write::Copy) {
+            crate::classes::std_class::set_property(&copy, &name, value);
+        }
+        if crate::throw::throwing() {
+            return Mixed::Null;
+        }
+    }
+
+    copy
+}
+
+fn cloned(value: &Mixed, from: &[u8]) -> Mixed {
+    let class = class_of(value, b"");
+    let copy = if matches!(value, Mixed::Object(_)) && has_method(&class, COPIES) {
+        Some(invoke_static(&class, COPIES, vec![value.clone()], &class))
+    } else if matches!(value, Mixed::Object(_)) {
+        copied(value)
+    } else {
+        let message = format!("clone(): Argument #1 ($object) must be of type object, {} given", type_name(value));
+        assert!(raise(b"TypeError", &message), "{message}");
+
+        return Mixed::Null;
     };
     let Some(copy) = copy else {
         let message = "Trying to clone an uncloneable object";
         assert!(raise(b"Error", message), "{message}");
 
-        return Words::default();
+        return Mixed::Null;
     };
     if has_method(&class, b"__clone") {
         let held = Words::new(copy.clone());
         // SAFETY: a declared method gives one holder of its result.
-        drop(unsafe { call_method(b"__clone", &[held], &from).take() });
+        drop(unsafe { call_method(b"__clone", &[held], from).take() });
     }
 
-    Words::new(copy)
+    copy
 }
 
 /// The name under which a compiled class registers how its objects are copied.

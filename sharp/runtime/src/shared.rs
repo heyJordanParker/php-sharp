@@ -83,7 +83,9 @@ impl Shared {
 
     pub fn set(&self, value: Mixed) {
         if let Some((object, name, declared_by)) = self.property() {
-            if let Some(value) = crate::names::write_field_by(object, name, value, declared_by, true) {
+            if let Some(value) =
+                crate::names::write_field_by(object, name, value, declared_by, crate::names::Write::Reference)
+            {
                 drop(crate::names::set_field(object, name, value));
             }
 

@@ -1,5 +1,6 @@
 //! `clone`, which copies the object and then runs the copy's `__clone`.
 
+use mago_syntax::cst::Argument;
 use mago_syntax::cst::Clone;
 use mago_syntax::cst::Expression;
 
@@ -75,6 +76,33 @@ impl Front<'_> {
         ran.insert(0, mir::Statement::Set(held, value));
 
         Ok((mir::Expression::Around(ran, Box::new(mir::Expression::Local(made)), Vec::new()), Type::Object))
+    }
+
+    /// `clone($object, $properties)`, which writes each property of the copy as code of this class may.
+    pub(super) fn copied_with(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        written: &[Argument<'_>],
+    ) -> Result<Value, Unsupported> {
+        let named = |argument: &Argument<'_>, at: usize| match argument {
+            Argument::Positional(one) => one.ellipsis.is_none(),
+            Argument::Named(one) => one.name.value == [b"object".as_slice(), b"withProperties"][at],
+        };
+        match written {
+            [object] if named(object, 0) => self.copied(body, object.value()),
+            [object, properties] if named(object, 0) && named(properties, 1) => {
+                let object = self.value_of(body, object.value(), Type::Mixed)?;
+                let properties = self.value_of(body, properties.value(), Type::Mixed)?;
+                (self.clones_any, self.raises, self.computed) = (true, true, true);
+                self.named.insert(b"__clone".to_vec());
+                let from = mir::Expression::Text(guarded::shown(self.classes[self.class].full).to_vec());
+                let passed = vec![object, properties, from];
+
+                Ok((mir::Expression::Runtime("sharp_clone_with", Type::Mixed, passed), Type::Mixed))
+            }
+            _ => self.refuse(expression, "A `clone` with these arguments"),
+        }
     }
 
     /// The function that copies an object of each class that can have one, which a `clone` of a value of no known class

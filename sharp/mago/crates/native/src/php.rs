@@ -6323,6 +6323,9 @@ impl<'program> Front<'program> {
             return self.value_call(body, call.function, &arguments);
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
+        if name == b"clone" && !self.script {
+            return self.copied_with(body, expression, written);
+        }
         // `call_user_func` hands names and spreads on, as the call of the value itself does.
         if name == b"call_user_func"
             && let Some((Argument::Positional(callee), rest)) = written.split_first()

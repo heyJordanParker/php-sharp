@@ -279,6 +279,7 @@ levenshtein 0 0
 preg_quote 0 0
 gethostname 0 0
 array_column 0 0
+clone 0 0 caller
 get_object_vars 0 0 caller
 get_mangled_object_vars 0 0
 get_class_methods 0 0 caller

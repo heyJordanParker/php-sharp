@@ -235,6 +235,10 @@ fn signatures_php_holds_each_library_function_as_php_declares_it() -> Result<(),
     let signatures = std::fs::read_to_string(root.join("sharp/runtime/signatures.php"))?;
     for row in std::fs::read_to_string(root.join("sharp/runtime/rows.txt"))?.lines() {
         let name = row.split(' ').next().unwrap_or(row);
+        // No file can declare a function of this name, so the compiler reads its arguments itself.
+        if name == "clone" {
+            continue;
+        }
         let declared = |text: &str| {
             let found = [format!("\nfunction {name}("), format!("\n    function {name}(")];
             let list = found.iter().find_map(|start| Some(text.split_once(start.as_str())?.1))?;
@@ -1092,6 +1096,77 @@ string s 2 Hearts
   ?int $many optional nullable = null
 readonly unset
 "#;
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+#[test]
+fn clone_gives_a_copy_new_properties() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+class Point
+{
+    public int $copies = 0;
+
+    public function __construct(
+        public readonly int $x = 0,
+        protected string $name = 'point',
+        private array $tags = [],
+    ) {
+    }
+
+    public function __clone()
+    {
+        $this->copies++;
+    }
+
+    public function with(int $x): static
+    {
+        return clone($this, ['x' => $x, 'tags' => ['moved']]);
+    }
+
+    public function told(): string
+    {
+        return $this->x . $this->name . implode(',', $this->tags) . $this->copies;
+    }
+}
+final class Named extends Point
+{
+    public function named(string $name): static
+    {
+        return clone($this, withProperties: ['name' => $name]);
+    }
+}
+final class Main
+{
+    public static function run(): int
+    {
+        $point = new Named(1);
+        echo $point->told(), ' ', $point->with(5)->told(), ' ', $point->named('n')->told(), ' ';
+        echo (clone($point))->told(), ' ', array_map('clone', [$point])[0]->told(), ' ', $point->told(), "\n";
+        $tries = [
+            fn () => clone($point, ['x' => 2]),
+            fn () => clone($point, ['name' => 'x']),
+            fn () => clone($point, ['copies' => 7]),
+        ];
+        foreach ($tries as $try) {
+            try {
+                echo $try()->told(), "\n";
+            } catch (Error $error) {
+                echo $error::class, ': ', $error->getMessage(), "\n";
+            }
+        }
+
+        return 0;
+    }
+}
+"#;
+    let expected = "1point0 5pointmoved1 1n1 1point1 1point1 1point0
+Error: Cannot modify protected(set) readonly property Point::$x from scope Main
+Error: Cannot access protected property Named::$name
+1point7
+";
 
     assert_eq!(printed(&[("Main.php", source)])?, expected);
 
