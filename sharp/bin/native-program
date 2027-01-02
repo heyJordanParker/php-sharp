@@ -5353,6 +5353,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
+import Sharp.Encoding.Json;
 import Sharp.IO.Console;
 
 public class Commands
@@ -5391,6 +5392,30 @@ public class Commands
         this.console.writeLine(`${Renewal.parse(payload).unwrap().customer}`);
         Map<string, Any?> wrong = ["customer": "x"];
         this.console.writeLine(Renewal.parse(wrong).ok() == null ? "none" : "some");
+        match (Json.parse<Map<int, Renewal>>("{\"x\":{\"customer\":\"a\"},\"7\":{\"customer\":\"b\"},\"8\":3,\"y\":{\"customer\":1}}")) {
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+            Result.Ok => this.console.writeLine("fits"),
+        }
+        match (Json.parse<Map<int, Map<int, Renewal>>>("{\"1\":{\"x\":{\"customer\":\"a\"},\"2\":{\"customer\":\"b\"}}}")) {
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+            Result.Ok => this.console.writeLine("fits"),
+        }
+        match (Json.parse<Map<int, List<Renewal>>>("{\"7\":[{\"customer\":1},{\"customer\":\"a\"}]}")) {
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+            Result.Ok => this.console.writeLine("fits"),
+        }
+        match (Json.parse<Map<string, Map<int, Renewal>>>("{\"a\":{\"7\":{\"customer\":\"b\"}}}")) {
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+            Result.Ok => this.console.writeLine("fits"),
+        }
+        match (Json.parse<List<Renewal>>("[{\"customer\":\"a\"}]")) {
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+            Result.Ok => this.console.writeLine("fits"),
+        }
+        match (Json.parse<Map<int, [Renewal, int]>>("{\"7\":[{\"customer\":\"a\"},\"b\"]}")) {
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+            Result.Ok => this.console.writeLine("fits"),
+        }
     }
 }
 SHARP
@@ -5406,6 +5431,12 @@ n 7
 300000
 3
 none
+["x"].customer: expected int, got string 'a'; ["7"].customer: expected int, got string 'b'; [7]: expected App.Renewal, got Map; [8]: expected App.Renewal, got int 3; ["y"]: key expected int, got string 'y'
+["1"]["x"].customer: expected int, got string 'a'; ["1"]["2"].customer: expected int, got string 'b'; [1]["x"]: expected App.Renewal, got Map; [1][2]: expected App.Renewal, got Map
+["7"][1].customer: expected int, got string 'a'; [7][1]: expected App.Renewal, got Map
+["a"]["7"].customer: expected int, got string 'b'; ["a"][7]: expected App.Renewal, got Map
+[0].customer: expected int, got string 'a'
+["7"][0].customer: expected int, got string 'a'; [7][0]: expected App.Renewal, got Map; [7][1]: expected int, got string 'b'
 OUTPUT
 echo "The native program's parsed collections ran as expected."
 }
