@@ -45,6 +45,10 @@ struct HttpResponse {
 unsafe extern "C" {
     fn php_embed_init(argc: c_int, argv: *mut *mut c_char) -> c_int;
     fn php_embed_shutdown();
+    fn php_request_shutdown(dummy: *mut c_void);
+    fn php_module_shutdown();
+    fn sapi_shutdown();
+    fn tsrm_shutdown();
     fn http_sapi_init(script: *const c_char) -> c_int;
     fn http_program_init(compiled: *const c_char);
     fn http_program_run(file: *const c_char) -> c_int;
@@ -63,6 +67,7 @@ unsafe extern "C" {
     fn http_take_build(r#ref: *const c_char, length: usize);
     fn zend_accel_restart_pending() -> bool;
     fn sharp_io_drain(milliseconds: u64);
+    fn sharp_check_library();
 }
 
 /// The bytes http_sapi.c passes as `pointer` and `length`.
@@ -243,7 +248,7 @@ const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
 `php-http run` runs <file>, a PHP# program or a PHP script, with its arguments, on the same engine and functions as the
 web host, and exits with its exit code. The program's output goes to standard output. With `--when-told` the engine
 starts at once, and runs <file> from the project's newest build once a line comes on standard input, which the program
-then finds empty. It runs nothing when its input ends first.
+then finds empty. It runs nothing when its input ends first, and its output ends as soon as the program does.
 
 Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, else on the listen of
 composer.json's extra.sharp.server, 127.0.0.1:8080 by default, and over HTTPS alone with the certificate of its
@@ -288,13 +293,27 @@ impl Project {
 /// of a caller that has nothing to run ends without one.
 fn is_told_to_run() -> std::io::Result<bool> {
     let told = std::io::stdin().read_line(&mut String::new())? > 0;
-    let empty = std::fs::File::open("/dev/null")?;
-    // SAFETY: both descriptors are open, and nothing reads standard input meanwhile.
-    if unsafe { libc::dup2(empty.as_raw_fd(), 0) } < 0 {
+    replace(0, &std::fs::File::open("/dev/null")?)?;
+
+    Ok(told)
+}
+
+/// Ends standard output and standard error, which the program is done with, so a caller that reads them to their end
+/// needn't wait for the engine to free what it holds.
+fn end_output() -> std::io::Result<()> {
+    let nowhere = std::fs::File::options().write(true).open("/dev/null")?;
+    replace(1, &nowhere)?;
+    replace(2, &nowhere)
+}
+
+/// Makes the standard stream `descriptor` the open file `by`.
+fn replace(descriptor: c_int, by: &std::fs::File) -> std::io::Result<()> {
+    // SAFETY: both descriptors are open, and no other thread uses a standard stream meanwhile.
+    if unsafe { libc::dup2(by.as_raw_fd(), descriptor) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
 
-    Ok(told)
+    Ok(())
 }
 
 /// `php-http run <file> [argument...]`: runs the file as the engine's one request, with the program's arguments, and
@@ -343,6 +362,8 @@ fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
         http_fetch_init();
     }
     if waits {
+        // SAFETY: the engine started on this thread, and nothing else runs on it.
+        unsafe { sharp_check_library() };
         match is_told_to_run() {
             Ok(true) => {}
             Ok(false) => std::process::exit(0),
@@ -370,8 +391,18 @@ fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
     let status = unsafe { http_program_run(file.as_ptr()) };
     // SAFETY: the engine's I/O thread takes the call from any thread, and waits for nothing past the milliseconds.
     unsafe { sharp_io_drain(10_000) };
-    // SAFETY: php_embed_init started the engine on this thread, and the request has ended.
-    unsafe { php_embed_shutdown() };
+    // SAFETY: php_embed_init started the engine and its one request on this thread, which ends each once, in the order
+    // php_embed_shutdown does.
+    unsafe { php_request_shutdown(null_mut()) };
+    if waits && let Err(error) = end_output() {
+        eprintln!("php-http: standard output: {error}");
+    }
+    // SAFETY: as above.
+    unsafe {
+        php_module_shutdown();
+        sapi_shutdown();
+        tsrm_shutdown();
+    }
 
     std::process::exit(status)
 }

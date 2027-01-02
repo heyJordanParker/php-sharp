@@ -1725,6 +1725,28 @@ static void sharp_resolve_library_folder(void)
 	}
 }
 
+ZEND_API void sharp_check_library(void)
+{
+	zend_string *compiled, *newest;
+	sharp_generation *generation;
+
+	if (sharp_library_folder_length == 0) {
+		return;
+	}
+	compiled = zend_strpprintf(0, "%s/" SHARP_COMPILED_FOLDER, sharp_library_folder_path);
+	newest = sharp_newest_generation(compiled);
+	zend_string_release(compiled);
+	if (!newest) {
+		return;
+	}
+	generation = sharp_hold_generation(newest);
+	zend_string_release(newest);
+	if (generation) {
+		sharp_generation_verdict_of(generation, sharp_library_folder_path, sharp_library_folder_length);
+		sharp_let_generation_go(generation);
+	}
+}
+
 /* Whether the folder of the standard library's code is missing, which is the one refusal that names the path it read. */
 static bool sharp_library_code_missing(void)
 {

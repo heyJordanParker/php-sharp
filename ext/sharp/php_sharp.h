@@ -634,4 +634,8 @@ ZEND_API bool sharp_included_global(void);
  * server calls it for the build it runs, which a compile wrote whole. */
 ZEND_API void sharp_trust_generation(const char *ref, size_t length);
 
+/* Checks the standard library's newest generation against its sources, as the first file the process loads from it does,
+ * so a process that waits for its program has its answer. */
+ZEND_API void sharp_check_library(void);
+
 #endif

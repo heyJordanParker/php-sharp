@@ -12,7 +12,6 @@ use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ChildStdin;
-use std::process::Command;
 use std::process::ExitCode;
 use std::process::ExitStatus;
 use std::process::Stdio;
@@ -196,8 +195,8 @@ impl Drop for RunFile {
     }
 }
 
-/// A test process that starts its engine while the project builds, and waits to be told that the tests are there.
-pub(crate) struct Ahead {
+/// A test process that starts its engine, and waits to be told that the tests are there.
+pub(crate) struct Waiting {
     group: ProcessGroup,
     /// What it prints.
     reader: PipeReader,
@@ -208,15 +207,8 @@ pub(crate) struct Ahead {
 impl TestRun<'_> {
     /// Starts the engine of a run's first process, which takes as long as the tests most edits reach. None when the
     /// project has no build yet, or when the process can't start, so the run starts one of its own.
-    pub(crate) fn ahead(&self) -> Option<Ahead> {
-        if !self.root.join(".sharp/autoload.php").is_file() {
-            return None;
-        }
-        let (reader, mut command) = self.process(&["--when-told"]).ok()?;
-        let mut group = ProcessGroup::spawn(command.stdin(Stdio::piped())).ok()?;
-        let told = group.leader().stdin.take()?;
-
-        Some(Ahead { group, reader, told })
+    pub(crate) fn ahead(&self) -> Option<Waiting> {
+        self.root.join(".sharp/autoload.php").is_file().then(|| self.process().ok()).flatten()
     }
 
     /// The script each process runs.
@@ -230,27 +222,29 @@ impl TestRun<'_> {
         ["json", "next"].map(|kind| self.root.join(format!(".sharp/tests-{}.{kind}", std::process::id())))
     }
 
-    /// A process of the run, which the engine host starts with `options`, and the one pipe it writes both its outputs
-    /// to.
-    fn process(&self, options: &[&str]) -> std::io::Result<(PipeReader, Command)> {
+    /// Starts a process of the run, in a group of its own, so stopping `sharp` ends it and every process it started in
+    /// the group. It writes both its outputs to one pipe.
+    fn process(&self) -> std::io::Result<Waiting> {
         let (reader, writer) = std::io::pipe()?;
         let [list, next] = self.files();
         let mut command = self.install.program();
         command
-            .args(options)
+            .arg("--when-told")
             .arg(self.runner())
             .arg("run")
             .current_dir(self.root)
             .env(TEST_LIST, list)
             .env(TEST_NEXT, next)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(writer.try_clone()?)
             .stderr(writer);
         if self.detailed {
             command.env(TEST_DETAILED, "1");
         }
+        let mut group = ProcessGroup::spawn(&mut command)?;
+        let told = group.leader().stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
 
-        Ok((reader, command))
+        Ok(Waiting { group, reader, told })
     }
 
     /// Runs each test of `tests` that `skipped` does not name, on a fresh object for each case, in processes of the
@@ -259,7 +253,7 @@ impl TestRun<'_> {
     /// `passed` what each test of `tests` did, and succeeds when every case did.
     pub(crate) fn methods(
         &self,
-        ahead: Option<Ahead>,
+        ahead: Option<Waiting>,
         filter: Option<&str>,
         tests: &[TestHash],
         skipped: &BTreeMap<String, usize>,
@@ -374,7 +368,7 @@ impl TestRun<'_> {
 /// One run as it goes.
 struct Run<'run> {
     run: &'run TestRun<'run>,
-    ahead: Option<Ahead>,
+    ahead: Option<Waiting>,
     next: PathBuf,
     workers: Vec<Worker>,
     /// Each case that has not run, by its position among all of them. None until a process named them.
@@ -394,22 +388,23 @@ struct Run<'run> {
 }
 
 impl Run<'_> {
-    /// Starts the process of `share`, in a group of its own, so stopping `sharp` ends it and every process it started
-    /// in the group, and returns the one pipe it writes both its outputs to.
+    /// Has a process run the cases of `share`, and returns the pipe it writes to.
     fn start(&mut self, share: usize) -> std::io::Result<PipeReader> {
         if share == self.workers.len() {
             self.workers.push(Worker::default());
         }
-        if let Some(Ahead { group, reader, mut told }) = self.ahead.take()
-            && told.write_all(b"\n").is_ok()
-        {
-            self.workers[share] = Worker { group: Some(group), ..Worker::default() };
+        let ahead = self.ahead.take().and_then(|mut ahead| ahead.told.write_all(b"\n").is_ok().then_some(ahead));
+        let Waiting { group, reader, .. } = match ahead {
+            Some(ahead) => ahead,
+            None => {
+                let mut process = self.run.process()?;
+                // One that ended before it read this is read to its end, which says why.
+                let _ = process.told.write_all(b"\n");
 
-            return Ok(reader);
-        }
-        let (reader, mut command) = self.run.process(&[])?;
-        let group = Some(ProcessGroup::spawn(&mut command)?);
-        self.workers[share] = Worker { group, ..Worker::default() };
+                process
+            }
+        };
+        self.workers[share] = Worker { group: Some(group), ..Worker::default() };
 
         Ok(reader)
     }
@@ -566,8 +561,16 @@ impl Run<'_> {
     /// left.
     fn ended(&mut self, share: usize, now: Instant) -> bool {
         let worker = &mut self.workers[share];
-        let status = worker.group.take().and_then(|mut group| group.leader().wait().ok());
         let took_one = worker.took_one;
+        let mut group = worker.group.take();
+        let status = if took_one && worker.running.is_none() {
+            // It ran what it took, so nothing waits until the engine freed what it held.
+            std::thread::spawn(move || group.as_mut().map(|group| group.leader().wait()));
+
+            None
+        } else {
+            group.as_mut().and_then(|group| group.leader().wait().ok())
+        };
         if let Some((at, limit)) = worker.running {
             let failure = if limit.asked.is_some() {
                 self.ran_past()
