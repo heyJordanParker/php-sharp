@@ -62,7 +62,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept c_calls c_pointers)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program web_project hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres timeouts budgets closed kept c_calls c_pointers orders_of_sorted_keys lists_of_floats)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -8754,6 +8754,131 @@ true blue,green,red,red
 red 5 true
 OUTPUT
 echo "enums as numbers compare, print and are missing as their objects do"
+}
+
+orders_of_sorted_keys() {
+# A sorted map calls its one order by its function, and a program with two orders for a type of key keeps both.
+cd "$project"
+"$sharp" new console orders-of-sorted-keys-app
+cd orders-of-sorted-keys-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Collections.SortedMap;
+import Sharp.Collections.SortedSet;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string shown(SortedSet<int> numbers) => numbers.toList().map(number => `${number}`).join(" ");
+
+    public ExitCode main()
+    {
+        // One order alone for each type of key, two for int.
+        const up = new SortedSet<int>();
+        const down = new SortedSet<int>((a, b) => b <=> a);
+        const names = new SortedMap<string, int>((a, b) => a.length() == b.length() ? a.compareTo(b) : a.length() - b.length());
+        const prices = new SortedMap<float, string>();
+        for (let i = 0; i < 12; i++) {
+            up.add(i * 7 % 12);
+            down.add(i * 5 % 12);
+            names[`${"x".repeat(i % 4)}${i}`] = i;
+            prices[(i * 5 % 12) / 4.0] = `p${i}`;
+        }
+        this.console.writeLine(Commands.shown(up));
+        this.console.writeLine(Commands.shown(down));
+        this.console.writeLine(names.keys().join(" "));
+        this.console.writeLine(prices.values().join(" "));
+        this.console.writeLine(`${up.ceiling(5) ?? -1} ${down.ceiling(5) ?? -1} ${names["xx2"] ?? -1}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/orders-of-sorted-keys" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/orders-of-sorted-keys" > orders-of-sorted-keys.out
+diff - orders-of-sorted-keys.out <<'OUTPUT'
+0 1 2 3 4 5 6 7 8 9 10 11
+11 10 9 8 7 6 5 4 3 2 1 0
+0 4 8 x1 x5 x9 xx2 xx6 xx10 xxx3 xxx7 xxx11
+p0 p5 p10 p3 p8 p1 p6 p11 p4 p9 p2 p7
+5 5 2
+OUTPUT
+echo "Keys come in the order the program gives, or in their own."
+}
+
+lists_of_floats() {
+# A list finds, takes and gives up a float at any place.
+cd "$project"
+"$sharp" new console lists-of-floats-app
+cd lists-of-floats-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string shown(List<float> numbers) => numbers.map(number => `${number}`).join(" ");
+
+    public ExitCode main()
+    {
+        List<float> numbers = [1.5, 2.5, 3.5, 2.5];
+        this.console.writeLine(`${numbers.contains(2.5)} ${numbers.indexOf(3.5) ?? -1} ${numbers.remove(2.5)}`);
+        this.console.writeLine(Commands.shown(numbers));
+        this.console.writeLine(`${numbers.set(0, 7.5)} ${numbers.removeAt(1)} ${numbers.removeLast()} ${Commands.shown(numbers)}`);
+        numbers.insert(1, 4.5);
+        numbers.removeAll(number => number > 7.0);
+        this.console.writeLine(`${Commands.shown(numbers)} ${numbers.last()} ${numbers.count()}`);
+        List<bool> flags = [true, false];
+        flags.insert(1, true);
+        flags.insert(3, false);
+        this.console.writeLine(`${flags.map(flag => flag ? "y" : "n").join("")} ${flags.indexOf(false) ?? -1} ${flags.remove(true)}`);
+        List<List<float>> rows = [[1.5], [2.5]];
+        rows[0].insert(0, 0.5);
+        rows[1].add(3.5);
+        this.console.writeLine(`${Commands.shown(rows[0])} | ${Commands.shown(rows[1])} ${rows[1].contains(3.5)}`);
+        const [low, high] = [3.5, 1.5, 2.5].sortedBy(number => number).partition(number => number < 2.0);
+        this.console.writeLine(`${Commands.shown(low)} | ${Commands.shown(high)} ${Commands.shown([2.0, 1.0].reversed())}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{}
+SHARP
+"$sharp" debug native "$project/lists-of-floats" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/lists-of-floats" > lists-of-floats.out
+diff - lists-of-floats.out <<'OUTPUT'
+true 2 true
+1.5 3.5 2.5
+1.5 3.5 2.5 7.5
+4.5 4.5 1
+yynn 2 true
+0.5 1.5 | 2.5 3.5 true
+1.5 | 2.5 3.5 1 2
+OUTPUT
+echo "A list holds floats as it holds ints."
 }
 
 cut_texts() {

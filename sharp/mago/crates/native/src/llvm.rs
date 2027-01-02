@@ -5096,8 +5096,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     }
                     return Ok(Some(value));
                 }
-                let passed: Vec<BasicValueEnum<'context>> =
-                    std::iter::once(slot.into()).chain(arguments.iter().copied()).collect();
+                let mut passed: Vec<BasicValueEnum<'context>> = vec![slot.into()];
+                for argument in &arguments {
+                    // A function that writes words takes the bits of a `float` as one.
+                    passed.push(match argument {
+                        BasicValueEnum::FloatValue(number) if symbol.ends_with("_words") => {
+                            self.builder.build_bit_cast(*number, integer, "")?
+                        }
+                        argument => *argument,
+                    });
+                }
                 let function = self.module.get_function(symbol).unwrap_or_else(|| {
                     let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                         passed.iter().map(|argument| argument.get_type().into()).collect();
