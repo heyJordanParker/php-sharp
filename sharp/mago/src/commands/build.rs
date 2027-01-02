@@ -64,6 +64,7 @@ pub struct BuildCommand {
     pub keeps_server: bool,
 
     /// Writes the project's one executable under `bin/` when the project is a console app or a web app with pages.
+    #[cfg_attr(not(feature = "native"), expect(dead_code, reason = "a build with no native compiler writes none"))]
     #[arg(skip = true)]
     pub writes_executable: bool,
 }
