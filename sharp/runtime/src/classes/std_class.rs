@@ -95,6 +95,21 @@ fn find(object: &Reference, name: &Text, kept: &AtomicUsize) -> Option<Mixed> {
     held.unwrap_or_else(|| names::field(object, name))
 }
 
+/// The value of the property the object holds, or gives through `__isset` and `__get`, where the code that makes the
+/// running call reaches it.
+pub(crate) fn held_under(object: &Reference, name: &Text) -> Option<Mixed> {
+    let class = names::class_of(&Mixed::Object(object.clone()), b"");
+    if let Some(declared) = names::property_declared(&class, Some(object), name) {
+        let reached = names::caller(|from, _| names::reaches(declared.visibility, &declared.declared_by, from));
+        if reached {
+            return names::property_value(object, name).filter(|_| names::never_written(object, name).is_none());
+        }
+    }
+    let set = overloaded::call(object, b"__isset", name, None).is_some_and(|set| set.to_bool());
+
+    set.then(|| overloaded::call(object, b"__get", name, None)).flatten()
+}
+
 /// Runs `$object->name = value`.
 ///
 /// # Panics

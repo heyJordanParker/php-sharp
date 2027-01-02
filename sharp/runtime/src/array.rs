@@ -830,10 +830,10 @@ pub fn array_diff_assoc(array: &Array, others: &[Array], warn: &mut Warn<'_>) ->
     })
 }
 
-/// PHP's `array_column` of rows that are arrays.
+/// PHP's `array_column` of rows that are arrays or objects.
 ///
 /// It takes the `column` of each row that has one, or each whole row when `column` is `None`, keyed by the row's `index`
-/// where it has one. An object's row is read by its class, and is left out.
+/// where it has one. An object's row gives its properties, and any other value is left out.
 #[must_use]
 pub fn array_column(rows: &Array, column: Option<&Key>, index: Option<&Key>, warn: &mut Warn<'_>) -> Array {
     // One column of a list of rows, with no index, is what a program asks most, and gets a loop of its own.
@@ -842,9 +842,11 @@ pub fn array_column(rows: &Array, column: Option<&Key>, index: Option<&Key>, war
         let mut values = Vec::with_capacity(rows.len());
         let mut cyclic = false;
         for row in rows {
-            if let Mixed::Array(row) = row
-                && let Some(value) = row.get_near(column, &mut at)
-            {
+            let value = match row {
+                Mixed::Array(row) => row.get_near(column, &mut at),
+                _ => property_of_row(row, column),
+            };
+            if let Some(value) = value {
                 cyclic |= matches!(value, Mixed::Array(_) | Mixed::Object(_));
                 values.push(value);
             }
@@ -858,18 +860,20 @@ pub fn array_column(rows: &Array, column: Option<&Key>, index: Option<&Key>, war
     let mut keyed = index.map(|_| Array::new());
     let (mut column_at, mut index_at) = (0, 0);
     let mut take = |row: &Mixed| {
-        let Mixed::Array(row) = row else {
-            return;
+        let cell = |key: &Key, at: &mut usize| match row {
+            Mixed::Array(row) => row.get_near(key, at),
+            _ => property_of_row(row, key),
         };
-        let value = match column {
-            Some(column) => match row.get_near(column, &mut column_at) {
+        let value = match (column, row) {
+            (Some(column), _) => match cell(column, &mut column_at) {
                 Some(value) => value,
                 None => return,
             },
-            None => Mixed::Array(row.clone()),
+            (None, Mixed::Array(_) | Mixed::Object(_)) => row.clone(),
+            (None, _) => return,
         };
         match (index, &mut keyed) {
-            (Some(index), Some(keyed)) => match row.get_near(index, &mut index_at) {
+            (Some(index), Some(keyed)) => match cell(index, &mut index_at) {
                 Some(key) => keyed.insert(offset_of(&key, warn), value),
                 None => keyed.push(value),
             },
@@ -882,6 +886,16 @@ pub fn array_column(rows: &Array, column: Option<&Key>, index: Option<&Key>, war
     }
 
     keyed.unwrap_or_else(|| Array::from(listed))
+}
+
+/// What an object in the rows of `array_column` has under the key, as the code that calls it reads the object.
+fn property_of_row(row: &Mixed, key: &Key) -> Option<Mixed> {
+    let Mixed::Object(object) = row else {
+        return None;
+    };
+    let name = Text::new(text_of(&key_value(key), &mut names::warn));
+
+    crate::classes::std_class::held_under(object, &name)
 }
 
 /// What `range` reads one of its ends as.

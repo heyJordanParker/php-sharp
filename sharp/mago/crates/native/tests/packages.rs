@@ -1703,6 +1703,71 @@ Error: Cannot access protected property Named::$name
 }
 
 #[test]
+fn an_enum_answers_what_every_enum_has_by_name() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+enum Suit: string
+{
+    case Hearts = 'h';
+    case Spades = 's';
+
+    public function shown(): string
+    {
+        return ucfirst(strtolower($this->name));
+    }
+}
+
+enum Level: int
+{
+    case Low = 1;
+    case High = 2;
+}
+
+enum Plain
+{
+    case One;
+    case Two;
+}
+
+final class Main
+{
+    public static function run(): int
+    {
+        $find = Suit::tryFrom(...);
+        foreach (['h', 's', 'x'] as $value) {
+            echo $find($value)?->name ?? 'none', ' ';
+        }
+        $suit = Suit::class;
+        echo count($suit::cases()), $suit::from('h')->shown(), $suit::tryFrom('q')?->name ?? 'none', "\n";
+        echo implode(',', array_map(fn (?Level $level): string => $level?->name ?? 'none', array_map([Level::class, 'tryFrom'], [1, 5]))), "\n";
+        echo implode(',', array_column(call_user_func('Plain::cases'), 'name')), ' ';
+        echo json_encode(array_column(Level::cases(), 'value', 'name')), "\n";
+        try {
+            $suit::from('zz');
+        } catch (ValueError $error) {
+            echo $error->getMessage(), "\n";
+        }
+        $plain = [Plain::class, 'from'];
+        echo is_callable([Plain::class, 'cases']) ? 'callable' : 'not callable', ' ', is_callable($plain) ? 'callable' : 'not callable', "\n";
+        echo json_encode(class_uses(Suit::Hearts)), "\n";
+
+        return 0;
+    }
+}
+"#;
+    let expected = r#"Hearts Spades none 2Heartsnone
+Low,none
+One,Two {"Low":1,"High":2}
+"zz" is not a valid backing value for enum Suit
+callable not callable
+[]
+"#;
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+#[test]
 fn code_reads_a_class_constant_by_a_name_it_makes() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 abstract class Table

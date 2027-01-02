@@ -34,6 +34,11 @@ const REFLECTION: &[u8] = include_bytes!("extended/reflection.php");
 const REGEX_ITERATOR: &[u8] = include_bytes!("extended/regex_iterator.php");
 const ROUNDING_MODE: &[u8] = include_bytes!("extended/rounding_mode.php");
 
+/// The traits that write PHP's methods of an enum, where the program has one.
+const CASES: &[u8] = include_bytes!("extended/cases.php");
+const CASES_OF: &[u8] = b"SharpCases";
+const BACKED_CASES: &[u8] = b"SharpBackedCases";
+
 type Names = &'static [&'static [u8]];
 
 /// The classes that are PHP code whole, by the last part of each name, and the files that write them. A file comes
@@ -122,7 +127,9 @@ pub(super) fn sources(classes: &[Declared<'_>], written: &[(&str, &[u8])]) -> Ve
             }
         }
     }
+    let enums = classes.iter().any(|class| class.enumeration.is_some()) || named.iter().any(|named| *named);
     let extended = WRITTEN.iter().filter(|(names, _)| extended(names)).map(|(_, source)| *source);
+    let extended = extended.chain(enums.then_some(CASES));
     let whole = WHOLE.iter().zip(named).filter(|(_, named)| *named).flat_map(|((_, sources), _)| *sources);
     let mut files: Vec<&'static [u8]> = Vec::new();
     for source in extended.chain(whole.copied()) {
@@ -132,6 +139,21 @@ pub(super) fn sources(classes: &[Declared<'_>], written: &[(&str, &[u8])]) -> Ve
     }
 
     files
+}
+
+/// Has each enum use the trait that writes PHP's methods of it.
+pub(super) fn give_cases(classes: &mut [Declared<'_>]) {
+    for class in classes {
+        let Some(node) = class.enumeration else {
+            continue;
+        };
+        class.traits.push(if node.backing_type_hint.is_some() { BACKED_CASES } else { CASES_OF });
+    }
+}
+
+/// Whether the trait is one of those, which no program names.
+pub(super) fn gives_cases(name: &[u8]) -> bool {
+    [CASES_OF, BACKED_CASES].contains(&super::guarded::shown(name))
 }
 
 /// Has each class that extends a built-in class extend the one written in its place, which is named `Sharp` before

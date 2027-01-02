@@ -313,6 +313,7 @@ fn lower_reached(
     let never = loaded::never(sources, loaded, &classes, &included);
     let late = guarded::expand(&arena, &read, &mut classes, &places, &runs);
     let running = guarded::running(&classes, &read, &runs);
+    extended::give_cases(&mut classes);
     extended::adopt(&mut classes);
     traits::adapt(&arena, &mut classes)?;
     // The classes whose methods bind a property by name, which the classes it may be declared by are found from.
@@ -1726,7 +1727,12 @@ impl<'program> Front<'program> {
             if !seen.insert(at) || held.traits.is_empty() {
                 continue;
             }
-            let names: Vec<Vec<u8>> = held.traits.iter().map(|name| guarded::shown(name).to_vec()).collect();
+            let names: Vec<Vec<u8>> = held
+                .traits
+                .iter()
+                .filter(|name| !extended::gives_cases(name))
+                .map(|name| guarded::shown(name).to_vec())
+                .collect();
             stack.extend(names.iter().filter_map(|name| self.class_named(name)));
             found.push((guarded::shown(held.full).to_vec(), names));
         }
@@ -1907,6 +1913,10 @@ impl<'program> Front<'program> {
             for declared in 0..self.classes.len() {
                 let described = self.reflects && self.classes[declared].file != BUILT_IN;
                 let Some(node) = self.classes[declared].class else {
+                    // A value may name an enum, and then call what every enum has.
+                    if described && self.classes[declared].enumeration.is_some() {
+                        self.use_class(declared)?;
+                    }
                     continue;
                 };
                 // PHP loads no class whose parent no file declares, so no name reaches one.

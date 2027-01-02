@@ -271,7 +271,8 @@ impl Front<'_> {
         let backing = held.enumeration.and_then(|node| node.backing_type_hint.as_ref());
         let parent = held.parent.map_or(&b""[..], |parent| parent.strip_prefix(b"\\").unwrap_or(parent));
         let bare = |names: &[&[u8]]| {
-            let names: Vec<&[u8]> = names.iter().map(|name| shown(name.strip_prefix(b"\\").unwrap_or(name))).collect();
+            let names = names.iter().filter(|name| !super::extended::gives_cases(name));
+            let names: Vec<&[u8]> = names.map(|name| shown(name.strip_prefix(b"\\").unwrap_or(name))).collect();
 
             names.join(&b'|')
         };
