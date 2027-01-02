@@ -62,6 +62,13 @@ impl TextLayout {
                 .any(|b| b.text_index == byte_index && b.kind == InlineLayoutBoxKind::Inline)
     }
 
+    /// Whether only elements are in the text that hold nothing and take no room.
+    pub fn holds_nothing(&self) -> bool {
+        self.text.starts_with(EDGE_JOINERS[0])
+            && self.text.chars().all(|one| one == INLINE_BOX_CHAR || EDGE_JOINERS.contains(&one))
+            && self.layout.inline_boxes().all(|one| crate::held::edge_of(one.id).is_some() && one.width == 0.0)
+    }
+
     /// Whether `byte_index` of `text` is a character that stands in for a box or for the space at an element's edge.
     pub fn is_stand_in(&self, byte_index: usize) -> bool {
         let Some(rest) = self.text.get(byte_index..) else { return false };

@@ -3205,7 +3205,7 @@ impl BaseDocument {
     /// The page scroll to take off a node's position to get client coordinates. Zero for a
     /// box anchored to the viewport (see [`Node::is_viewport_anchored`]), which does not move
     /// with the page.
-    fn client_scroll_offset(&self, node: &Node) -> crate::Point<f64> {
+    pub(crate) fn client_scroll_offset(&self, node: &Node) -> crate::Point<f64> {
         match node.is_viewport_anchored() {
             true => crate::Point::ZERO,
             false => self.viewport_scroll(),
@@ -3217,7 +3217,7 @@ impl BaseDocument {
         // Non-atomic inline elements have no layout box of their own: return
         // the union of their per-line-box fragment rects.
         if let Some(rects) = self.inline_fragment_rects(node_id) {
-            return rects.reduce(BoundingRect::union);
+            return rects.into_iter().reduce(BoundingRect::union);
         }
 
         let node = self.get_node(node_id)?;
@@ -3301,16 +3301,17 @@ impl BaseDocument {
             });
         };
 
-        // Union the per-line-box fragments into a single bounding box
-        let bounds = rects.reduce(BoundingRect::union)?;
+        // It is as large as all its fragments together, and lies where the first of them does.
+        let first = *rects.first()?;
+        let bounds = rects.into_iter().reduce(BoundingRect::union)?;
 
         // Resolve the offsetParent from the inline root (the root itself if it is positioned)
-        let inline_root = node.inline_root_ancestor()?;
+        let inline_root = if node.is_split() { self.get_node(node.layout_parent.get()?)? } else { node.inline_root_ancestor()? };
 
         // Fragment rects are viewport-relative; convert to document-relative
         let scroll = self.client_scroll_offset(inline_root);
-        let mut x = bounds.x + scroll.x;
-        let mut y = bounds.y + scroll.y;
+        let mut x = first.x + scroll.x;
+        let mut y = first.y + scroll.y;
         let offset_parent = if inline_root.is_offset_parent(node) {
             Some(inline_root)
         } else {
@@ -3338,7 +3339,7 @@ impl BaseDocument {
     /// spans within an inline root's text layout) return one rect per line box.
     pub fn node_client_rects(&self, node_id: NodeId) -> Vec<BoundingRect> {
         match self.inline_fragment_rects(node_id) {
-            Some(rects) => rects.collect(),
+            Some(rects) => rects,
             None => self.get_client_bounding_rect(node_id).into_iter().collect(),
         }
     }
@@ -3349,13 +3350,23 @@ impl BaseDocument {
     pub fn inline_fragment_rects(
         &self,
         node_id: NodeId,
-    ) -> Option<impl Iterator<Item = BoundingRect> + '_> {
+    ) -> Option<Vec<BoundingRect>> {
         let node = self.get_node(node_id)?;
+        if node.is_split() {
+            return Some(self.split_rects(node));
+        }
 
         // Only non-atomic inline elements lack their own layout box: they are
         // flattened into the containing inline root's text layout as style spans.
-        let fragments = node.inline_fragment_boxes()?;
-        let inline_root = node.inline_root_ancestor()?;
+        if !node.is_non_atomic_inline() {
+            return None;
+        }
+        Some(self.rects_in(node, node.inline_root_ancestor()?))
+    }
+
+    /// Where the part of an inline element lies that stands in one box of lines.
+    pub(crate) fn rects_in(&self, node: &Node, inline_root: &Node) -> Vec<BoundingRect> {
+        let Some(fragments) = node.boxes_in(inline_root) else { return Vec::new() };
 
         // Fragment boxes are relative to the inline root's border box.
         let (root_pos, _) = self.physical_unrounded_geometry(inline_root.id);
@@ -3363,15 +3374,16 @@ impl BaseDocument {
         let origin_x = root_pos.x as f64 - scroll.x;
         let origin_y = root_pos.y as f64 - scroll.y;
 
-        Some(fragments.map(move |rect| {
+        let rects = fragments.map(|rect| {
             let rect = BoundingRect {
                 x: snap_to_layout_unit(origin_x + rect.left as f64),
                 y: snap_to_layout_unit(origin_y + rect.top as f64),
                 width: snap_to_layout_unit((rect.right - rect.left) as f64),
                 height: snap_to_layout_unit((rect.bottom - rect.top) as f64),
             };
-            self.transformed(node_id, rect)
-        }))
+            self.transformed(node.id, rect)
+        });
+        rects.collect()
     }
 
     /// The first element in tree order with the given tag name. The root element and

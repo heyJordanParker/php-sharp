@@ -1106,7 +1106,7 @@ impl LayoutPassState<'_> {
         // but a line box containing no text, inline boxes or other in-flow content is a
         // zero-height line box in CSS (CSS2 §9.4.2).
         let has_inline_content =
-            !inline_layout.text.is_empty() || inline_layout.layout.inline_boxes().len() > 0;
+            (!inline_layout.text.is_empty() || inline_layout.layout.inline_boxes().len() > 0) && !inline_layout.holds_nothing();
 
         let mut height = if has_inline_content {
             inline_layout.layout.height()

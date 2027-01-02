@@ -45,6 +45,7 @@ mod reach;
 pub(crate) mod replaced;
 pub(crate) mod round;
 pub(crate) mod table;
+pub(crate) mod split;
 mod table_boxes;
 mod table_size;
 mod top_layer;

@@ -31,6 +31,7 @@ use crate::{
     traversal::iter_children_and_pseudos,
 };
 
+use super::split::{Mark, Place};
 use super::{
     damage::ALL_DAMAGE, list::collect_list_item_children, replaced::is_inline_box_element,
     table::build_table_context,
@@ -72,11 +73,16 @@ pub(crate) struct LayoutChildren {
     /// These are recorded on the container node so they can be deallocated the
     /// next time it is reconstructed.
     pub(crate) anonymous_blocks: ThinVec<NodeId>,
+    /// The inline elements being collected whose blocks stand between the lines.
+    pub(super) split: Vec<NodeId>,
+    /// Those that ended right after a block, whose last part is in the line that comes next, if there is one.
+    pub(super) ended: Vec<NodeId>,
 }
 
 impl LayoutChildren {
     /// Append a single layout child.
     fn push(&mut self, child_id: NodeId, doc: &mut BaseDocument) {
+        self.ended.clear();
         self.maybe_push_anon_block(doc);
         self.children.push(child_id);
     }
@@ -107,7 +113,7 @@ impl LayoutChildren {
     /// Whether an anonymous block is open that holds more than white space.
     fn has_line(&self, doc: &BaseDocument) -> bool {
         let Some(open) = self.anonymous_block_id else { return false };
-        doc.nodes[open].children.iter().any(|child| !doc.nodes[*child].is_collapsible_whitespace_node())
+        doc.nodes[open].children.iter().any(|child| !doc.nodes[*child].is_collapsible_whitespace_node()) || self.has_edge(doc, open)
     }
 
     fn push_wrapped(
@@ -116,12 +122,16 @@ impl LayoutChildren {
         child_id: NodeId,
         doc: &mut BaseDocument,
     ) {
-        if self.anonymous_block_id.is_none() {
-            self.create_anonymous_block(container_node_id, doc);
-        }
+        self.open_line(container_node_id, doc);
         doc.nodes[self.anonymous_block_id.unwrap()]
             .children
             .push(child_id);
+    }
+
+    pub(super) fn open_line(&mut self, container_node_id: NodeId, doc: &mut BaseDocument) {
+        if self.anonymous_block_id.is_none() {
+            self.create_anonymous_block(container_node_id, doc);
+        }
     }
 
     fn create_anonymous_block(&mut self, container_node_id: NodeId, doc: &mut BaseDocument) {
@@ -129,6 +139,9 @@ impl LayoutChildren {
         self.children.push(node_id);
         self.anonymous_block_id = Some(node_id);
         self.anonymous_blocks.push(node_id);
+        let ended = self.ended.drain(..).flat_map(|element| [(element, Mark::Again), (element, Mark::End)]);
+        let places = ended.chain(self.split.iter().map(|element| (*element, Mark::Again)));
+        doc.nodes[node_id].places = places.map(|(element, mark)| Place { at: 0, element, mark }).collect();
     }
 }
 
@@ -175,6 +188,9 @@ pub(super) fn make_anonymous(doc: &mut BaseDocument, container_node_id: NodeId, 
     node_id
 }
 
+/// Whether a child goes into a box of lines: by what it is, what it is outside, and whether such a box is open.
+pub(super) type NeedsWrap = fn(&Node, DisplayOutside, bool) -> bool;
+
 fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node) {
     if let Some(before) = node.before() {
         layout_children.push(before);
@@ -197,7 +213,7 @@ fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node)
 struct WrapContext {
     /// The container whose style anonymous blocks inherit from.
     container_node_id: NodeId,
-    needs_wrap: fn(&Node, DisplayOutside, bool) -> bool,
+    needs_wrap: NeedsWrap,
 }
 
 /// The wrap rules take the child, its outer display, and whether an anonymous
@@ -749,7 +765,7 @@ pub(crate) fn create_pseudo_box(doc: &mut BaseDocument, node_id: NodeId, pe_styl
     new_node_id
 }
 
-fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
+pub(super) fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
     let (before_style, after_style, before_node_id, after_node_id) = {
         let node = &doc.nodes[node_id];
 
@@ -856,7 +872,7 @@ fn contents_holds_only_inlines(doc: &BaseDocument, node_id: NodeId) -> bool {
 
 /// The kind of container whose children `collect_complex_layout_children` is collecting.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ChildFlow {
+pub(super) enum ChildFlow {
     /// A flow container: runs of text and inline-level children share an anonymous block.
     Block,
     /// A flex or grid container: every child is its own item and whitespace-only text is dropped.
@@ -869,75 +885,88 @@ fn collect_complex_layout_children(
     container_node_id: NodeId,
     out: &mut LayoutChildren,
     child_flow: ChildFlow,
-    needs_wrap: fn(&Node, DisplayOutside, bool) -> bool,
+    needs_wrap: NeedsWrap,
 ) {
-    doc.iter_children_and_pseudos_mut(container_node_id, |child_id, doc| {
-        if doc.nodes[child_id].flags.is_on_top() {
-            return;
-        }
-        // Get node kind (text, element, comment, etc)
-        let child_node_kind = doc.nodes[child_id].data.kind();
-
-        // Get Display style. Default to inline because nodes without styles are probably text nodes
-        let contains_block = doc.nodes[child_id].is_or_contains_block();
-        let child_display = &doc.nodes[child_id]
-            .display_style()
-            .unwrap_or(Display::inline());
-        let display_inside = child_display.inside();
-        let display_outside = if contains_block {
-            DisplayOutside::Block
-        } else {
-            child_display.outside()
-        };
-
-        let is_whitespace_node = doc.nodes[child_id].is_whitespace_node();
-
-        // Skip comment nodes. Note that we do *not* skip `Display::None` nodes as they may need to be hidden.
-        // Taffy knows how to deal with `Display::None` children.
-        //
-        // Also hide all-whitespace flexbox children as these should be ignored, unless they stand between other text
-        if child_node_kind == NodeKind::Comment
-            || (child_flow == ChildFlow::FlexOrGrid && is_whitespace_node && out.anonymous_block_id.is_none())
-        {
-            // return;
-        } else if display_inside == DisplayInside::Contents {
-            // A `display: contents` node in block flow that holds only inline
-            // content goes into the anonymous block whole, so that its text
-            // keeps the style it inherits from the node.
-            if child_flow == ChildFlow::Block && contents_holds_only_inlines(doc, child_id) {
-                out.push_wrapped(container_node_id, child_id, doc);
-            }
-            // Otherwise recurse into the node, wrapping hoisted text and inline
-            // children as if they were direct children of this container
-            else {
-                let wrap = Some(WrapContext {
-                    container_node_id,
-                    needs_wrap,
-                });
-                collect_layout_children_with_wrap(doc, child_id, out, wrap)
-            }
-        }
-        // Push nodes that need wrapping into the current "anonymous block container".
-        // If there is not an open one then we create one.
-        else if needs_wrap(
-            &doc.nodes[child_id],
-            display_outside,
-            out.anonymous_block_id.is_some(),
-        ) {
-            out.push_wrapped(container_node_id, child_id, doc);
-        }
-        // A box out of the flow doesn't end the line that it stands in.
-        else if child_flow == ChildFlow::Block && doc.nodes[child_id].is_out_of_line() && out.has_line(doc) {
-            out.push_wrapped(container_node_id, child_id, doc);
-        }
-        // Else push the child directly (and close any open "anonymous block container")
-        else {
-            out.push(child_id, doc);
-        }
-    });
+    doc.iter_children_and_pseudos_mut(container_node_id, |child_id, doc| collect_child(doc, child_id, container_node_id, out, child_flow, needs_wrap));
 
     // If anonymous block node only contains whitespace then delete it, else push it
     out.maybe_push_anon_block(doc);
+}
+
+/// Puts one child among the boxes of its container.
+pub(super) fn collect_child(
+    doc: &mut BaseDocument,
+    child_id: NodeId,
+    container_node_id: NodeId,
+    out: &mut LayoutChildren,
+    child_flow: ChildFlow,
+    needs_wrap: NeedsWrap,
+) {
+    if doc.nodes[child_id].flags.is_on_top() {
+        return;
+    }
+    // Get node kind (text, element, comment, etc)
+    let child_node_kind = doc.nodes[child_id].data.kind();
+
+    // Get Display style. Default to inline because nodes without styles are probably text nodes
+    let contains_block = doc.nodes[child_id].is_or_contains_block();
+    let child_display = &doc.nodes[child_id]
+        .display_style()
+        .unwrap_or(Display::inline());
+    let display_inside = child_display.inside();
+    let display_outside = if contains_block {
+        DisplayOutside::Block
+    } else {
+        child_display.outside()
+    };
+
+    let is_whitespace_node = doc.nodes[child_id].is_whitespace_node();
+
+    // Skip comment nodes. Note that we do *not* skip `Display::None` nodes as they may need to be hidden.
+    // Taffy knows how to deal with `Display::None` children.
+    //
+    // Also hide all-whitespace flexbox children as these should be ignored, unless they stand between other text
+    if child_node_kind == NodeKind::Comment
+        || (child_flow == ChildFlow::FlexOrGrid && is_whitespace_node && out.anonymous_block_id.is_none())
+    {
+        // return;
+    } else if display_inside == DisplayInside::Contents {
+        // A `display: contents` node in block flow that holds only inline
+        // content goes into the anonymous block whole, so that its text
+        // keeps the style it inherits from the node.
+        if child_flow == ChildFlow::Block && contents_holds_only_inlines(doc, child_id) {
+            out.push_wrapped(container_node_id, child_id, doc);
+        }
+        // Otherwise recurse into the node, wrapping hoisted text and inline
+        // children as if they were direct children of this container
+        else {
+            let wrap = Some(WrapContext {
+                container_node_id,
+                needs_wrap,
+            });
+            collect_layout_children_with_wrap(doc, child_id, out, wrap)
+        }
+    }
+    else if child_flow == ChildFlow::Block && contains_block && doc.nodes[child_id].can_split() {
+        out.push_split(doc, container_node_id, child_id, needs_wrap);
+    }
+    // Push nodes that need wrapping into the current "anonymous block container".
+    // If there is not an open one then we create one.
+    else if needs_wrap(
+        &doc.nodes[child_id],
+        display_outside,
+        out.anonymous_block_id.is_some(),
+    ) {
+        out.push_wrapped(container_node_id, child_id, doc);
+    }
+    // A box out of the flow doesn't end the line that it stands in.
+    else if child_flow == ChildFlow::Block && doc.nodes[child_id].is_out_of_line() && out.has_line(doc) {
+        out.push_wrapped(container_node_id, child_id, doc);
+    }
+    // Else push the child directly (and close any open "anonymous block container")
+    else {
+        out.push(child_id, doc);
+    }
 }
 
 fn create_text_editor(
@@ -1079,6 +1108,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
     ) {
         let node = &mut nodes[node_id];
 
+        node.flags.remove(NodeFlags::IS_SPLIT);
         // Set layout_parent for node.
         node.layout_parent.set(Some(parent_id));
 

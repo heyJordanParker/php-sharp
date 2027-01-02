@@ -213,7 +213,7 @@ impl Collapser {
         inline_box: InlineBox,
         is_end: bool,
     ) {
-        let after_space = self.pending.is_some() || self.ends_with_break;
+        let after_space = self.pending.is_some() || self.ends_with_break || self.text.is_empty();
         self.flush(runs);
         let [before, inner, after, after_break] = EDGE_JOINERS;
         let (left, right) = match is_end {

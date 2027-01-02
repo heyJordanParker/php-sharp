@@ -1,0 +1,24 @@
+<!doctype html><title>Blocks in elements of a line</title>
+<style>body{margin:0;width:300px;font:16px/20px "Liberation Sans"}.s{margin-bottom:5px}.big{font-size:20px;font-weight:400}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+const n=x=>Math.round(x*10)/10;
+const places=(d)=>{const o=d.getBoundingClientRect();const rs=[...d.querySelectorAll("*")].map(e=>{const r=e.getBoundingClientRect();return [n(r.x),n(r.y-o.y),n(r.width),n(r.height)].join()});
+const texts=[];const w=document.createTreeWalker(d,4);while(w.nextNode()){const r=document.createRange();r.selectNodeContents(w.currentNode);const b=r.getBoundingClientRect();texts.push([n(b.x),n(b.y-o.y)].join("/"))}
+return [n(o.height),rs.join(" "),"T",texts.join(" ")].join(" ")};
+const put=(h)=>{const d=document.createElement("div");d.className="s";d.innerHTML=h;document.body.append(d);log(h,places(d));return d};
+for(const s of ["","padding:5px","margin:7px","border:1px solid","padding:5px 0","width:50px;height:10px","background:red;font-size:20px"])for(const h of ["<div>block</div>","b<div>block</div>","<div>block</div>c","b<div>block</div>c","<div>x</div><div>y</div>","<b>t<div>block</div></b>"])for(const w of ["@","a@d"])put(w.replace("@",`<span style="${s}">${h}</span>`));
+put("<label>Name <input size=5><div>help</div></label> after");put("<a href=#><img width=20 height=10><h3 style='margin:5px 0'>Title</h3>text</a>");put("a <b>b <i>c <div>d</div> e</i> f</b> g");put("<span>a<div style='margin:10px'>b</div>c</span>");put("<span>a<ul style='margin:0'><li>b</ul></span><span>c<p style='margin:5px 0'>d</p></span>");put("<div style='display:inline-block'>x<span>a<div>b</div></span></div> y");put("<span>a <span style='float:right'>r</span><div>b</div></span>");
+for(const h of ["<b style='padding-left:1px'></b>d","d<b style='padding-left:1px'></b>","<b></b>d","d<b></b>","<b></b>","<b> </b>"])put(h.replace("<b","<b class=big"));
+const d=put("x<span>a<div>b</div>c</span>y"),span=d.querySelector("span"),block=d.querySelector("span div");
+const names=(e)=>[e.offsetLeft,e.offsetTop-d.offsetTop,e.offsetWidth,e.offsetHeight,e.getClientRects().length].join();
+log("offsets",names(span),names(block),span.offsetParent.localName,JSON.stringify(span.innerText),JSON.stringify(d.innerText));
+const at=(x,y)=>{const o=d.getBoundingClientRect(),e=document.elementFromPoint(o.x+x,o.y+y);return e.localName+(e===d?"!":"")};
+d.scrollIntoView();log("hits",at(4,10),at(12,10),at(100,10),at(4,30),at(4,50),at(12,50));
+span.style.fontSize="24px";log("size",places(d));span.style.color="red";log("color",places(d));span.style.fontSize="";log("back",places(d));
+span.firstChild.data="longer text";log("text",places(d));span.append(" more");log("append",places(d));
+block.style.display="none";log("no block",places(d));block.style.display="";log("block",places(d));
+block.remove();log("gone",places(d),names(span));span.insertBefore(block,span.lastChild);log("again",places(d));
+
+block.textContent="b2";log("inside",places(d));span.replaceWith(block);log("alone",places(d));
+</script>

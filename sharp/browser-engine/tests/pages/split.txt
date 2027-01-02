@@ -1,0 +1,111 @@
+<span style=""><div>block</div></span> 20 0,0,300,20 0,0,300,20 T 0/1
+a<span style=""><div>block</div></span>d 60 0,20,300,20 0,20,300,20 T 0/1 0/21 0/41
+<span style="">b<div>block</div></span> 40 0,1,300,39 0,20,300,20 T 0/1 0/21
+a<span style="">b<div>block</div></span>d 60 0,1,300,39 0,20,300,20 T 0/1 8.9/1 0/21 0/41
+<span style=""><div>block</div>c</span> 40 0,0,300,38 0,0,300,20 T 0/1 0/21
+a<span style=""><div>block</div>c</span>d 60 0,20,300,38 0,20,300,20 T 0/1 0/21 0/41 8/41
+<span style="">b<div>block</div>c</span> 60 0,1,300,57 0,20,300,20 T 0/1 0/21 0/41
+a<span style="">b<div>block</div>c</span>d 60 0,1,300,57 0,20,300,20 T 0/1 8.9/1 0/21 0/41 8/41
+<span style=""><div>x</div><div>y</div></span> 40 0,0,300,40 0,0,300,20 0,20,300,20 T 0/1 0/21
+a<span style=""><div>x</div><div>y</div></span>d 80 0,20,300,40 0,20,300,20 0,40,300,20 T 0/1 0/21 0/41 0/61
+<span style=""><b>t<div>block</div></b></span> 40 0,1,300,39 0,1,300,39 0,20,300,20 T 0/1 0/21
+a<span style=""><b>t<div>block</div></b></span>d 60 0,1,300,39 0,1,300,39 0,20,300,20 T 0/1 8.9/1 0/21 0/41
+<span style="padding:5px"><div>block</div></span> 60 0,-4,300,67 0,20,300,20 T 0/21
+a<span style="padding:5px"><div>block</div></span>d 60 0,-4,300,67 0,20,300,20 T 0/1 0/21 5/41
+<span style="padding:5px">b<div>block</div></span> 60 0,-4,300,67 0,20,300,20 T 5/1 0/21
+a<span style="padding:5px">b<div>block</div></span>d 60 0,-4,300,67 0,20,300,20 T 0/1 13.9/1 0/21 5/41
+<span style="padding:5px"><div>block</div>c</span> 60 0,-4,300,67 0,20,300,20 T 0/21 0/41
+a<span style="padding:5px"><div>block</div>c</span>d 60 0,-4,300,67 0,20,300,20 T 0/1 0/21 0/41 13/41
+<span style="padding:5px">b<div>block</div>c</span> 60 0,-4,300,67 0,20,300,20 T 5/1 0/21 0/41
+a<span style="padding:5px">b<div>block</div>c</span>d 60 0,-4,300,67 0,20,300,20 T 0/1 13.9/1 0/21 0/41 13/41
+<span style="padding:5px"><div>x</div><div>y</div></span> 80 0,-4,300,87 0,20,300,20 0,40,300,20 T 0/21 0/41
+a<span style="padding:5px"><div>x</div><div>y</div></span>d 80 0,-4,300,87 0,20,300,20 0,40,300,20 T 0/1 0/21 0/41 5/61
+<span style="padding:5px"><b>t<div>block</div></b></span> 60 0,-4,300,67 0,1,300,39 0,20,300,20 T 5/1 0/21
+a<span style="padding:5px"><b>t<div>block</div></b></span>d 60 0,-4,300,67 0,1,300,39 0,20,300,20 T 0/1 13.9/1 0/21 5/41
+<span style="margin:7px"><div>block</div></span> 60 0,20,300,20 0,20,300,20 T 0/21
+a<span style="margin:7px"><div>block</div></span>d 60 0,20,300,20 0,20,300,20 T 0/1 0/21 7/41
+<span style="margin:7px">b<div>block</div></span> 60 0,1,300,39 0,20,300,20 T 7/1 0/21
+a<span style="margin:7px">b<div>block</div></span>d 60 0,1,300,39 0,20,300,20 T 0/1 15.9/1 0/21 7/41
+<span style="margin:7px"><div>block</div>c</span> 60 0,20,300,38 0,20,300,20 T 0/21 0/41
+a<span style="margin:7px"><div>block</div>c</span>d 60 0,20,300,38 0,20,300,20 T 0/1 0/21 0/41 15/41
+<span style="margin:7px">b<div>block</div>c</span> 60 0,1,300,57 0,20,300,20 T 7/1 0/21 0/41
+a<span style="margin:7px">b<div>block</div>c</span>d 60 0,1,300,57 0,20,300,20 T 0/1 15.9/1 0/21 0/41 15/41
+<span style="margin:7px"><div>x</div><div>y</div></span> 80 0,20,300,40 0,20,300,20 0,40,300,20 T 0/21 0/41
+a<span style="margin:7px"><div>x</div><div>y</div></span>d 80 0,20,300,40 0,20,300,20 0,40,300,20 T 0/1 0/21 0/41 7/61
+<span style="margin:7px"><b>t<div>block</div></b></span> 60 0,1,300,39 0,1,300,39 0,20,300,20 T 7/1 0/21
+a<span style="margin:7px"><b>t<div>block</div></b></span>d 60 0,1,300,39 0,1,300,39 0,20,300,20 T 0/1 15.9/1 0/21 7/41
+<span style="border:1px solid"><div>block</div></span> 60 0,0,300,59 0,20,300,20 T 0/21
+a<span style="border:1px solid"><div>block</div></span>d 60 0,0,300,59 0,20,300,20 T 0/1 0/21 1/41
+<span style="border:1px solid">b<div>block</div></span> 60 0,0,300,59 0,20,300,20 T 1/1 0/21
+a<span style="border:1px solid">b<div>block</div></span>d 60 0,0,300,59 0,20,300,20 T 0/1 9.9/1 0/21 1/41
+<span style="border:1px solid"><div>block</div>c</span> 60 0,0,300,59 0,20,300,20 T 0/21 0/41
+a<span style="border:1px solid"><div>block</div>c</span>d 60 0,0,300,59 0,20,300,20 T 0/1 0/21 0/41 9/41
+<span style="border:1px solid">b<div>block</div>c</span> 60 0,0,300,59 0,20,300,20 T 1/1 0/21 0/41
+a<span style="border:1px solid">b<div>block</div>c</span>d 60 0,0,300,59 0,20,300,20 T 0/1 9.9/1 0/21 0/41 9/41
+<span style="border:1px solid"><div>x</div><div>y</div></span> 80 0,0,300,79 0,20,300,20 0,40,300,20 T 0/21 0/41
+a<span style="border:1px solid"><div>x</div><div>y</div></span>d 80 0,0,300,79 0,20,300,20 0,40,300,20 T 0/1 0/21 0/41 1/61
+<span style="border:1px solid"><b>t<div>block</div></b></span> 60 0,0,300,59 0,1,300,39 0,20,300,20 T 1/1 0/21
+a<span style="border:1px solid"><b>t<div>block</div></b></span>d 60 0,0,300,59 0,1,300,39 0,20,300,20 T 0/1 9.9/1 0/21 1/41
+<span style="padding:5px 0"><div>block</div></span> 20 0,0,300,20 0,0,300,20 T 0/1
+a<span style="padding:5px 0"><div>block</div></span>d 60 0,20,300,20 0,20,300,20 T 0/1 0/21 0/41
+<span style="padding:5px 0">b<div>block</div></span> 40 0,-4,300,44 0,20,300,20 T 0/1 0/21
+a<span style="padding:5px 0">b<div>block</div></span>d 60 0,-4,300,44 0,20,300,20 T 0/1 8.9/1 0/21 0/41
+<span style="padding:5px 0"><div>block</div>c</span> 40 0,0,300,43 0,0,300,20 T 0/1 0/21
+a<span style="padding:5px 0"><div>block</div>c</span>d 60 0,20,300,43 0,20,300,20 T 0/1 0/21 0/41 8/41
+<span style="padding:5px 0">b<div>block</div>c</span> 60 0,-4,300,67 0,20,300,20 T 0/1 0/21 0/41
+a<span style="padding:5px 0">b<div>block</div>c</span>d 60 0,-4,300,67 0,20,300,20 T 0/1 8.9/1 0/21 0/41 8/41
+<span style="padding:5px 0"><div>x</div><div>y</div></span> 40 0,0,300,40 0,0,300,20 0,20,300,20 T 0/1 0/21
+a<span style="padding:5px 0"><div>x</div><div>y</div></span>d 80 0,20,300,40 0,20,300,20 0,40,300,20 T 0/1 0/21 0/41 0/61
+<span style="padding:5px 0"><b>t<div>block</div></b></span> 40 0,-4,300,44 0,1,300,39 0,20,300,20 T 0/1 0/21
+a<span style="padding:5px 0"><b>t<div>block</div></b></span>d 60 0,-4,300,44 0,1,300,39 0,20,300,20 T 0/1 8.9/1 0/21 0/41
+<span style="width:50px;height:10px"><div>block</div></span> 20 0,0,300,20 0,0,300,20 T 0/1
+a<span style="width:50px;height:10px"><div>block</div></span>d 60 0,20,300,20 0,20,300,20 T 0/1 0/21 0/41
+<span style="width:50px;height:10px">b<div>block</div></span> 40 0,1,300,39 0,20,300,20 T 0/1 0/21
+a<span style="width:50px;height:10px">b<div>block</div></span>d 60 0,1,300,39 0,20,300,20 T 0/1 8.9/1 0/21 0/41
+<span style="width:50px;height:10px"><div>block</div>c</span> 40 0,0,300,38 0,0,300,20 T 0/1 0/21
+a<span style="width:50px;height:10px"><div>block</div>c</span>d 60 0,20,300,38 0,20,300,20 T 0/1 0/21 0/41 8/41
+<span style="width:50px;height:10px">b<div>block</div>c</span> 60 0,1,300,57 0,20,300,20 T 0/1 0/21 0/41
+a<span style="width:50px;height:10px">b<div>block</div>c</span>d 60 0,1,300,57 0,20,300,20 T 0/1 8.9/1 0/21 0/41 8/41
+<span style="width:50px;height:10px"><div>x</div><div>y</div></span> 40 0,0,300,40 0,0,300,20 0,20,300,20 T 0/1 0/21
+a<span style="width:50px;height:10px"><div>x</div><div>y</div></span>d 80 0,20,300,40 0,20,300,20 0,40,300,20 T 0/1 0/21 0/41 0/61
+<span style="width:50px;height:10px"><b>t<div>block</div></b></span> 40 0,1,300,39 0,1,300,39 0,20,300,20 T 0/1 0/21
+a<span style="width:50px;height:10px"><b>t<div>block</div></b></span>d 60 0,1,300,39 0,1,300,39 0,20,300,20 T 0/1 8.9/1 0/21 0/41
+<span style="background:red;font-size:20px"><div>block</div></span> 20 0,0,300,20 0,0,300,20 T 0/-1
+a<span style="background:red;font-size:20px"><div>block</div></span>d 64 0,22,300,20 0,22,300,20 T 0/3 0/21 0/45
+<span style="background:red;font-size:20px">b<div>block</div></span> 42 0,-1,300,43 0,22,300,20 T 0/-1 0/21
+a<span style="background:red;font-size:20px">b<div>block</div></span>d 64 0,-1,300,43 0,22,300,20 T 0/3 8.9/-1 0/21 0/45
+<span style="background:red;font-size:20px"><div>block</div>c</span> 42 0,0,300,41 0,0,300,20 T 0/-1 0/19
+a<span style="background:red;font-size:20px"><div>block</div>c</span>d 64 0,22,300,41 0,22,300,20 T 0/3 0/21 0/41 10/45
+<span style="background:red;font-size:20px">b<div>block</div>c</span> 64 0,-1,300,64 0,22,300,20 T 0/-1 0/21 0/41
+a<span style="background:red;font-size:20px">b<div>block</div>c</span>d 64 0,-1,300,64 0,22,300,20 T 0/3 8.9/-1 0/21 0/41 10/45
+<span style="background:red;font-size:20px"><div>x</div><div>y</div></span> 40 0,0,300,40 0,0,300,20 0,20,300,20 T 0/-1 0/19
+a<span style="background:red;font-size:20px"><div>x</div><div>y</div></span>d 84 0,22,300,40 0,22,300,20 0,42,300,20 T 0/3 0/21 0/41 0/65
+<span style="background:red;font-size:20px"><b>t<div>block</div></b></span> 42 0,-1,300,43 0,-1,300,43 0,22,300,20 T 0/-1 0/21
+a<span style="background:red;font-size:20px"><b>t<div>block</div></b></span>d 64 0,-1,300,43 0,-1,300,43 0,22,300,20 T 0/3 8.9/-1 0/21 0/45
+<label>Name <input size=5><div>help</div></label> after 61 0,1,300,40 47.1,0,65,21 0,21,300,20 T 0/1 0/22 0/42
+<a href=#><img width=20 height=10><h3 style='margin:5px 0'>Title</h3>text</a> 70 0,1,300,67 0,5,20,10 0,25,300,20 T 0/24 0/51
+a <b>b <i>c <div>d</div> e</i> f</b> g 60 0,1,300,57 0,1,300,57 0,20,300,20 T 0/1 13.3/1 27.6/1 0/21 0/41 8.9/41 18.7/41
+<span>a<div style='margin:10px'>b</div>c</span> 80 0,1,300,77 10,30,280,20 T 0/1 10/31 0/61
+<span>a<ul style='margin:0'><li>b</ul></span><span>c<p style='margin:5px 0'>d</p></span> 85 0,1,300,39 0,20,300,20 40,20,260,20 0,41,300,44 0,65,300,20 T 0/1 40/21 0/41 0/66
+<div style='display:inline-block'>x<span>a<div>b</div></span></div> y 40 0,0,16.9,40 0,1,16.9,39 0,20,16.9,20 T 0/1 8/1 0/21 16.9/21
+<span>a <span style='float:right'>r</span><div>b</div></span> 40 0,1,300,39 294.7,0,5.3,20 0,20,300,20 T 0/1 294.7/1 0/21
+<b class=big style='padding-left:1px'></b>d 22 0,-1,1,22 T 1/3
+d<b class=big style='padding-left:1px'></b> 22 8.9,-1,1,22 T 0/3
+<b class=big></b>d 22 0,-1,0,22 T 0/3
+d<b class=big></b> 22 8.9,-1,0,22 T 0/3
+<b class=big></b> 0 0,0,0,0 T 
+<b class=big> </b> 0 0,0,0,0 T 0/-5793
+x<span>a<div>b</div>c</span>y 60 0,1,300,57 0,20,300,20 T 0/1 8/1 0/21 0/41 8/41
+offsets 8,1,300,57,3 0,20,300,20,1 body "a\nb\nc" "xa\nb\ncy"
+hits div! span div! div span div!
+size 66 0,-4,300,70 0,23,300,20 T 0/4 8/-4 0/19 0/39 12/47
+color 66 0,-4,300,70 0,23,300,20 T 0/4 8/-4 0/19 0/39 12/47
+back 60 0,1,300,57 0,20,300,20 T 0/1 8/1 0/21 0/41 8/41
+text 60 0,1,300,57 0,20,300,20 T 0/1 8/1 0/21 0/41 8/41
+append 60 0,1,300,57 0,20,300,20 T 0/1 8/1 0/21 0/41 8/41 48.9/41
+no block 20 8,1,123.6,17 0,-695,0,0 T 0/1 8/1 0/-695 82.7/1 90.7/1 131.6/1
+block 60 0,1,300,57 0,20,300,20 T 0/1 8/1 0/21 0/41 8/41 48.9/41
+gone 20 8,1,123.6,17 T 0/1 8/1 82.7/1 90.7/1 131.6/1 8,1,124,17,1
+again 60 0,1,300,57 0,20,300,20 T 0/1 8/1 82.7/1 0/21 0/41 36.5/41
+inside 60 0,1,300,57 0,20,300,20 T 0/1 8/1 82.7/1 0/21 0/41 36.5/41
+alone 60 0,20,300,20 T 0/1 0/21 0/41

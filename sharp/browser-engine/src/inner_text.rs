@@ -24,6 +24,9 @@ pub(crate) fn inner_text(element: &Node) -> String {
     // anonymous inline roots. (An inline containing blocks has its own layout children.)
     let mut start = element;
     let mut filter = None;
+    if let Some(holder) = element.layout_parent.get().filter(|_| element.is_split()) {
+        (start, filter) = (element.with(holder), Some(element.id));
+    }
     if let Some(mut root) = element
         .is_non_atomic_inline()
         .then(|| element.inline_root_ancestor())

@@ -64,6 +64,8 @@ bitflags! {
         const IS_ON_TOP = 0b00010000;
         /// Whether a box is painted in the node whose containing block lies outside of it
         const HOLDS_LEAVING = 0b00100000;
+        /// Whether the node is an inline element whose parts stand in lines before, between and after its blocks
+        const IS_SPLIT = 0b01000000;
     }
 }
 
@@ -98,6 +100,7 @@ impl NodeFlags {
         self.remove(Self::IS_INLINE_ROOT);
         self.remove(Self::IS_TABLE_ROOT);
         self.remove(Self::IS_INLINE_WITH_ONLY_BLOCK_CHILDREN);
+        self.remove(Self::IS_SPLIT);
     }
 }
 
@@ -131,6 +134,8 @@ pub struct Node {
     /// deallocate them when this node is reconstructed.
     pub anonymous_blocks: ThinVec<NodeId>,
     pub collapsed_border: Cell<Option<[f32; 4]>>,
+    /// Where the inline elements that blocks split start, go on and end among the children of this box of lines.
+    pub places: ThinVec<crate::layout::split::Place>,
     /// The least and the most width, when its own content says them.
     pub limits: Cell<(Option<f32>, Option<f32>)>,
     /// Whether its last layout stood beside a float, or left one for what comes after it.
@@ -535,6 +540,7 @@ impl Node {
             hoisted_children: RefCell::new(ThinVec::new()),
             anonymous_blocks: ThinVec::new(),
             collapsed_border: Cell::new(None),
+            places: ThinVec::new(),
             limits: Cell::new((None, None)),
             meets_floats: Cell::new(false),
             paint_children: RefCell::new(None),
@@ -1867,24 +1873,29 @@ impl Node {
     fn inline_at(&self, x: f32, y: f32) -> Option<NodeId> {
         use style::computed_values::pointer_events::T as PointerEvents;
         use style::computed_values::visibility::T as Visibility;
-        self.children.iter().rev().map(|id| self.with(*id)).filter(|node| node.is_non_atomic_inline()).find_map(|node| {
+        let root = self.inline_root_ancestor()?;
+        let split = self.places.iter().rev().filter(|place| place.mark != crate::layout::split::Mark::End).map(|place| place.element);
+        self.children.iter().rev().copied().chain(split).map(|id| self.with(id)).filter(|node| node.is_non_atomic_inline()).find_map(|node| {
             let takes_hits = || {
                 node.primary_styles().is_some_and(|style| {
                     style.clone_pointer_events() != PointerEvents::None && style.clone_visibility() == Visibility::Visible
                 })
             };
             let holds = || {
-                node.inline_fragment_boxes().is_some_and(|mut boxes| {
+                node.boxes_in(root).is_some_and(|mut boxes| {
                     boxes.any(|one| (one.left..one.right).contains(&x) && (one.top..one.bottom).contains(&y))
                 })
             };
-            node.inline_at(x, y).or_else(|| (takes_hits() && holds()).then_some(node.id))
+            (!node.is_split()).then(|| node.inline_at(x, y)).flatten().or_else(|| (takes_hits() && holds()).then_some(node.id))
         })
     }
 
     /// Find the inline root ancestor of this node (or self if this is an inline root).
     /// Returns None if no inline root ancestor exists.
     pub fn inline_root_ancestor(&self) -> Option<&Node> {
+        if self.is_split() {
+            return None;
+        }
         let mut node = self;
         loop {
             if node.flags.is_inline_root() {
@@ -2022,13 +2033,16 @@ impl Node {
     ///
     /// Returns `None` for nodes that have their own layout box.
     pub fn inline_fragment_boxes(&self) -> Option<impl Iterator<Item = taffy::Rect<f32>> + '_> {
-        use parley::PositionedLayoutItem;
-
         if !self.is_non_atomic_inline() {
             return None;
         }
+        self.boxes_in(self.inline_root_ancestor()?)
+    }
 
-        let inline_root = self.inline_root_ancestor()?;
+    /// The same for the part of this element that stands in one box of lines.
+    pub fn boxes_in<'a>(&'a self, inline_root: &'a Node) -> Option<impl Iterator<Item = taffy::Rect<f32>> + 'a> {
+        use parley::PositionedLayoutItem;
+
         let inline_layout = inline_root.element_data()?.inline_layout_data.as_ref()?;
         let layout = &inline_layout.layout;
         let scale = layout.scale();
@@ -2135,6 +2149,14 @@ impl Node {
                             continue;
                         }
                         let (mut x0, mut x1) = (inline_box.x, inline_box.x + inline_box.width);
+                        // A part of a split element with no letter and no border or padding is nowhere.
+                        let is_nowhere = |id| {
+                            let node = self.with(id);
+                            node.is_split() && crate::held::margins(node) == crate::held::edges(node)
+                        };
+                        if self.is_split() && edge.is_some_and(|(id, _)| is_nowhere(id)) {
+                            continue;
+                        }
                         match edge {
                             Some((id, false)) if id == self.id => x0 += margins.0 * scale,
                             Some((id, true)) if id == self.id => x1 -= margins.1 * scale,
@@ -2157,9 +2179,10 @@ impl Node {
                 bottom: origin_y + rect.bottom / scale,
             })
         });
-        let mut rects = rects.peekable();
-        let empty = rects.peek().is_none().then(|| {
-            let at = crate::held::place_of_empty(self, inline_root, inline_layout);
+        let holds_nothing = inline_layout.holds_nothing();
+        let mut rects = rects.filter(move |_| !holds_nothing).peekable();
+        let empty = (rects.peek().is_none() && !self.is_split()).then(|| {
+            let at = crate::held::place_of_empty(self, inline_root, inline_layout).filter(|_| !holds_nothing);
             let (x, baseline) = at.unwrap_or_else(|| (crate::held::start_of_line(inline_root), f32::NAN));
             let (up, down) = ((size * 0.905).round(), (size * 0.212).round());
             let (top, bottom) = if baseline.is_nan() { (0.0, 0.0) } else { (baseline - up - above / scale, baseline + down + below / scale) };

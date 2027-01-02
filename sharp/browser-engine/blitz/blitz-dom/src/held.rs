@@ -461,7 +461,7 @@ pub(crate) fn sign_room(node: &Node) -> f32 {
 
 /// Whether this box has a line also when nothing stands in it.
 pub(crate) fn has_own_line(node: &Node) -> bool {
-    is_editing_host(node) || node.lost_image_text().is_some_and(|text| !text.is_empty())
+    is_editing_host(node) || !node.places.is_empty() || node.lost_image_text().is_some_and(|text| !text.is_empty())
 }
 
 /// Whether a person edits this box as a whole. It has a line to write in, also when nothing stands in it yet.

@@ -29,12 +29,20 @@ pub(crate) fn draw_inline_backgrounds(
     inset: (f64, f64),
     inline_root_id: NodeId,
 ) {
-    let mut left: Vec<NodeId> = doc.get_node(inline_root_id).map_or_else(Vec::new, |node| node.children.to_vec());
+    let Some(root) = doc.get_node(inline_root_id) else { return };
+    // Parts of the elements that blocks split lie behind what stands in them.
+    let mut left: Vec<NodeId> = root.split_elements().collect();
+    left.extend(root.children.iter());
     left.reverse();
     while let Some(id) = left.pop() {
         let Some(node) = doc.get_node(id) else { continue };
-        let Some(boxes) = node.inline_fragment_boxes() else { continue };
-        left.extend(node.children.iter().rev());
+        if !node.is_non_atomic_inline() {
+            continue;
+        }
+        let Some(boxes) = node.boxes_in(root) else { continue };
+        if !node.is_split() {
+            left.extend(node.children.iter().rev());
+        }
         let Some(styles) = node.primary_styles().filter(|styles| is_visible(styles)) else { continue };
         let ink = styles.clone_color();
         let fill = styles.get_background().background_color.resolve_to_absolute(&ink).as_srgb_color();

@@ -1,3 +1,4 @@
+use crate::layout::split::Mark;
 use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, WhiteSpaceCollapse};
@@ -33,6 +34,13 @@ fn raised(align: parley::VerticalAlign, nodes: &crate::NodeTree, node: &crate::N
     };
     let size = node.parent.and_then(|id| nodes[id].primary_styles()).map_or(16.0, |styles| styles.get_font().font_size.used_size().px());
     parley::VerticalAlign::new(align.alignment, parley::BaselineShift::Length((size / parts + f32::signum(parts)) * scale))
+}
+
+/// Whether nothing is in an element whose lines are of another height than those around it.
+fn is_bare(nodes: &crate::NodeTree, node: &crate::Node) -> bool {
+    let has_none = node.children.is_empty() && node.before().is_none() && node.after().is_none();
+    let size = |node: &crate::Node| node.primary_styles().map(|styles| (styles.get_font().font_size.used_size(), styles.get_font().line_height.clone()));
+    has_none && node.parent.is_some_and(|parent| size(&nodes[parent]) != size(node))
 }
 
 /// Whether a line breaks beside an element's edge: not between the edge and what it is the edge of, and outside of it
@@ -154,7 +162,7 @@ pub(crate) fn build_inline_layout_into(
     build_inline_children(&mut builder, boxes, nodes, root_node, scale);
     if let Some(text) = root_node.lost_image_text() {
         builder.push_generated_text(inline_context_root_node_id.as_u64(), text);
-    } else if builder.text().is_empty() && crate::held::has_own_line(root_node) {
+    } else if builder.text().is_empty() && root_node.places.is_empty() && crate::held::has_own_line(root_node) {
         builder.push_line_break(inline_context_root_node_id.as_u64());
     }
 
@@ -169,6 +177,46 @@ pub(crate) fn build_inline_layout_into(
     text_layout.offset_map = offset_map;
     return;
 
+    fn edge(node: &crate::Node, width: f32, at: u64, scale: f32) -> InlineBox {
+        InlineBox {
+            id: node.id.as_u64() | at,
+            index: 0,
+            width: width * scale,
+            height: 0.0,
+            baseline: None,
+            vertical_align: Default::default(),
+        }
+    }
+
+    /// Starts the letters of an inline element, with the room at its start when it `starts` here.
+    fn open_element(builder: &mut Builder, nodes: &crate::NodeTree, node: &crate::Node, scale: f32, starts: bool) {
+        let styles = node.primary_styles();
+        let styles = styles.as_ref();
+        let mut style = styles.map(|s| stylo_to_parley::style(node.id, s)).unwrap_or_else(|| parley::TextStyle {
+            white_space_collapse: WhiteSpaceCollapse::Collapse,
+            ..Default::default()
+        });
+        style.vertical_align = raised(style.vertical_align, nodes, node, scale);
+        if has_breaks_in_words(&style) {
+            builder.set_line_break_override(Some(BREAKS_IN_WORDS));
+        }
+        builder.push_span(style, styles.map(|s| stylo_to_parley::case_transform(s)).unwrap_or(CaseTransform::NONE));
+        let (start, _) = crate::held::edges(node);
+        // An element gives its line its own height, also when it holds no letter.
+        if starts && start != 0.0 || node.is_split() || is_bare(nodes, node) {
+            builder.push_edge(edge(node, if starts { start } else { 0.0 }, crate::held::START, scale), false);
+        }
+    }
+
+    /// Ends the letters of an inline element, with the room at its end.
+    fn close_element(builder: &mut Builder, node: &crate::Node, scale: f32) {
+        let (_, end) = crate::held::edges(node);
+        if end != 0.0 {
+            builder.push_edge(edge(node, end, crate::held::END, scale), true);
+        }
+        builder.pop_span();
+    }
+
     fn build_inline_children(
         builder: &mut Builder,
         boxes: &mut Vec<InlineLayoutBox>,
@@ -179,8 +227,28 @@ pub(crate) fn build_inline_layout_into(
         if let Some(before_id) = node.before() {
             build_inline_layout_recursive(builder, boxes, nodes, before_id, builder_scale);
         }
-        for &child_id in node.children.iter() {
+        let mut places = node.places.iter().peekable();
+        let mut open = 0;
+        let mut pass = |builder: &mut Builder, at: usize| {
+            while let Some(place) = places.next_if(|place| place.at <= at) {
+                let element = &nodes[place.element];
+                if place.mark == Mark::End {
+                    close_element(builder, element, builder_scale);
+                    open -= 1;
+                } else {
+                    open_element(builder, nodes, element, builder_scale, place.mark == Mark::Start);
+                    open += 1;
+                }
+            }
+            open
+        };
+        for (at, &child_id) in node.children.iter().enumerate() {
+            pass(builder, at);
             build_inline_layout_recursive(builder, boxes, nodes, child_id, builder_scale);
+        }
+        // What a block interrupts has no end here.
+        for _ in 0..pass(builder, usize::MAX) {
+            builder.pop_span();
         }
         if let Some(after_id) = node.after() {
             build_inline_layout_recursive(builder, boxes, nodes, after_id, builder_scale);
@@ -244,35 +312,9 @@ pub(crate) fn build_inline_layout_into(
                             // TODO: update span id for br spans
                             builder.push_line_break(node_id.as_u64());
                         } else {
-                            let (start, end) = crate::held::edges(node);
-                            let edge = |width: f32, at: u64| InlineBox {
-                                id: node_id.as_u64() | at,
-                                index: 0,
-                                width: width * builder_scale,
-                                height: 0.0,
-                                baseline: None,
-                                vertical_align: Default::default(),
-                            };
-                            let style = style
-                                .map(|s| stylo_to_parley::style(node.id, s))
-                                .unwrap_or_else(|| parley::TextStyle {
-                                    white_space_collapse: WhiteSpaceCollapse::Collapse,
-                                    ..Default::default()
-                                });
-                            let mut style = style;
-                            style.vertical_align = raised(style.vertical_align, nodes, node, builder_scale);
-                            if has_breaks_in_words(&style) {
-                                builder.set_line_break_override(Some(BREAKS_IN_WORDS));
-                            }
-                            builder.push_span(style, text_transform);
-                            if start != 0.0 {
-                                builder.push_edge(edge(start, crate::held::START), false);
-                            }
+                            open_element(builder, nodes, node, builder_scale, true);
                             build_inline_children(builder, boxes, nodes, node, builder_scale);
-                            if end != 0.0 {
-                                builder.push_edge(edge(end, crate::held::END), true);
-                            }
-                            builder.pop_span();
+                            close_element(builder, node, builder_scale);
                         }
                     }
                     (_, _) => {
