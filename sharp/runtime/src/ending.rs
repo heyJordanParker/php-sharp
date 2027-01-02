@@ -21,7 +21,7 @@ static SERVING: AtomicBool = AtomicBool::new(false);
 /// Says that the program answers requests from here on.
 pub fn serve() {
     SERVING.store(true, Ordering::Relaxed);
-    parallel::thread(true);
+    parallel::thread_starts();
 }
 
 #[must_use]

@@ -72,6 +72,25 @@ pub(super) fn run<const WINDOW: usize>(
                 }
             }};
         }
+        // An answer skips the instructions that answer any value. A branch on how many the processor predicts, so the
+        // next instruction waits for no read of where it is.
+        macro_rules! skip_to {
+            ($done:expr) => {{
+                let done = instructions.as_ptr().wrapping_add($done as usize);
+                if done == next.wrapping_add(1) {
+                    next = next.wrapping_add(1);
+                } else if done == next.wrapping_add(2) {
+                    std::hint::cold_path();
+                    next = next.wrapping_add(2);
+                } else if done == next.wrapping_add(3) {
+                    std::hint::cold_path();
+                    next = next.wrapping_add(3);
+                } else {
+                    std::hint::cold_path();
+                    next = done;
+                }
+            }};
+        }
         // Each goes on at the instructions after it, which do the same for any value, where this one has no answer.
         macro_rules! arithmetic {
             ($checked:ident, $to:expr, $one:expr, $two:expr, $done:expr) => {{
@@ -80,7 +99,7 @@ pub(super) fn run<const WINDOW: usize>(
                     && let Some(result) = one.$checked(two)
                 {
                     v[usize::from($to)] = Mixed::Int(result);
-                    go!($done as usize);
+                    skip_to!($done);
                 }
             }};
         }
@@ -91,19 +110,30 @@ pub(super) fn run<const WINDOW: usize>(
                     && let Some(result) = of_ints($operator, one, two)
                 {
                     v[usize::from($to)] = result;
-                    go!($done as usize);
+                    skip_to!($done);
                 }
             }};
         }
         macro_rules! jump_ints {
             ($holds:tt, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
                 if let (Some(one), Some(two)) = ($one, $two) {
-                    let target = if one $holds two { $yes } else { $no } as usize;
-                    // Only a loop jumps back.
-                    if target < here!() && ending::asked() {
-                        return (next, Err(Fault::Ended));
+                    macro_rules! taken {
+                        ($target:expr) => {{
+                            let target = $target as usize;
+                            // Only a loop jumps back.
+                            if instructions.as_ptr().wrapping_add(target) < next && ending::asked() {
+                                return (next, Err(Fault::Ended));
+                            }
+                            go!(target);
+                        }};
                     }
-                    go!(target);
+                    // A branch for each way, which the processor predicts, as `jump_unless` has.
+                    if one $holds two {
+                        taken!($yes);
+                    } else {
+                        std::hint::cold_path();
+                        taken!($no);
+                    }
                 }
             }};
         }
