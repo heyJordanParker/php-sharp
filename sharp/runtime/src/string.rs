@@ -293,11 +293,11 @@ pub fn ord(text: &[u8]) -> i64 {
 /// PHP's `bin2hex`.
 #[must_use]
 pub fn bin2hex(data: &[u8]) -> Vec<u8> {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-
+    // Arithmetic, not a table, so the compiler writes many digits at a time.
+    let digit = |nibble: u8| nibble + b'0' + u8::from(nibble > 9) * (b'a' - b'0' - 10);
     let mut text = vec![0; data.len() * 2];
     for (pair, &byte) in text.as_chunks_mut::<2>().0.iter_mut().zip(data) {
-        *pair = [DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]];
+        *pair = [digit(byte >> 4), digit(byte & 15)];
     }
 
     text

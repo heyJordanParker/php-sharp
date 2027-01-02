@@ -486,6 +486,12 @@ fn length<T>(chars: &T, encoding: &Encoding) -> usize
 where
     T: Chars + ?Sized,
 {
+    // UTF-8 is what nearly every call counts, which its own mark answers.
+    if std::ptr::eq(encoding, utf8())
+        && let Some(count) = chars.characters()
+    {
+        return count;
+    }
     let text = chars.chars_bytes();
     if encoding.width() != 0 {
         return text.len() / encoding.width();

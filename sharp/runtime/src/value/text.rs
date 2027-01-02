@@ -72,6 +72,16 @@ pub trait Chars {
     fn utf8(&self) -> Option<&str> {
         std::str::from_utf8(self.chars_bytes()).ok()
     }
+
+    /// How many characters the text has as UTF-8, or `None` where it is none.
+    fn characters(&self) -> Option<usize> {
+        let text = self.chars_bytes();
+        if text.is_ascii() {
+            return Some(text.len());
+        }
+
+        self.utf8().map(|text| text.chars().count())
+    }
 }
 
 impl Chars for [u8] {
@@ -106,6 +116,15 @@ impl Chars for Text {
             // SAFETY: as above.
             _ => (self.checked() != UTF8_INVALID).then(|| unsafe { std::str::from_utf8_unchecked(self) }),
         }
+    }
+
+    #[inline]
+    fn characters(&self) -> Option<usize> {
+        if self.bytes().known() & UTF8_CHECKED == UTF8_ASCII {
+            return Some(self.len());
+        }
+
+        self.utf8().map(|text| text.chars().count())
     }
 }
 
