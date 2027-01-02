@@ -17,6 +17,8 @@ pub(crate) struct Escapes {
     words: [[u8; WORD]; 256],
     /// How many bytes of its word a byte is written as, and 0 for one the caller writes.
     lengths: [u8; 256],
+    /// Whether a byte stands for itself.
+    stays: [bool; 256],
     /// For each low half of an ASCII byte, a bit for each high half with which it is no plain byte.
     changed: [u8; 16],
     /// Whether the bytes past ASCII give way. Either all of them do or none does.
@@ -33,7 +35,7 @@ impl Escapes {
             byte += 1;
         }
 
-        Self { words, lengths: [1; 256], changed: [0; 16], beyond: false }
+        Self { words, lengths: [1; 256], stays: [true; 256], changed: [0; 16], beyond: false }
     };
 
     /// These, with `written` for the `byte`.
@@ -47,6 +49,7 @@ impl Escapes {
         }
         self.words[byte as usize] = word;
         self.lengths[byte as usize] = written.len() as u8;
+        self.stays[byte as usize] = false;
         if byte < 0x80 {
             self.changed[(byte & 15) as usize] |= 1 << (byte >> 4);
         } else {
@@ -73,14 +76,14 @@ impl Escapes {
         self.run_slowly(text)
     }
 
+    /// [`Escapes::run`] on any CPU.
     fn run_slowly(&self, text: &[u8]) -> usize {
-        let is_kept = |byte: u8| {
-            let at = usize::from(byte);
+        let stays = |byte: u8| self.stays[usize::from(byte)];
+        let (words, _) = text.as_chunks::<8>();
+        // Eight are looked up before the loop asks.
+        let whole = words.iter().take_while(|word| word.iter().fold(true, |all, &byte| all & stays(byte))).count() * 8;
 
-            self.lengths[at] == 1 && self.words[at][0] == byte
-        };
-
-        text.iter().take_while(|&&byte| is_kept(byte)).count()
+        whole + text[whole..].iter().take_while(|&&byte| stays(byte)).count()
     }
 
     /// Writes the bytes of a block or less to `words`, up to the first one left to the caller, and gives what was written
@@ -136,8 +139,26 @@ impl Escapes {
             // SAFETY: the CPU has AVX2.
             return unsafe { wide::write(self, text, out, &mut other) };
         }
+
+        self.write_slowly(text, out, other)
+    }
+
+    /// [`Escapes::write`] on any CPU.
+    fn write_slowly(
+        &self,
+        text: &[u8],
+        out: &mut Vec<u8>,
+        mut other: impl FnMut(usize, &mut Vec<u8>) -> Option<usize>,
+    ) -> bool {
+        let long = text.len() > BLOCK;
         let mut at = 0;
         while at < text.len() {
+            if long {
+                // Most of a long text stands for itself.
+                let kept = self.run_slowly(&text[at..]);
+                append(out, &text[at..at + kept]);
+                at += kept;
+            }
             let run = &text[at..text.len().min(at + BLOCK)];
             // The words of a run are written here first, so `out` grows by what they take and no more.
             let mut words = [MaybeUninit::uninit(); BLOCK * WORD];
@@ -371,12 +392,19 @@ mod tests {
                     let mut text: Vec<u8> = (0..length).map(|at| b'a' + (at % 26) as u8).collect();
                     text[at] = byte;
                     text[length - 1 - at / 2] = byte;
-                    let mut out = b"kept".to_vec();
-                    assert!(ESCAPES.write(&text, &mut out, |at, out| {
+                    let expected = [b"kept".as_slice(), &slowly(&text)].concat();
+                    let other = |at: usize, out: &mut Vec<u8>| {
                         out.push(b'!');
                         Some((text.len() - at).min(2))
-                    }));
-                    assert_eq!(out, [b"kept".as_slice(), &slowly(&text)].concat(), "{byte} at {at} of {length}");
+                    };
+                    let mut out = b"kept".to_vec();
+                    assert!(ESCAPES.write(&text, &mut out, other));
+                    assert_eq!(out, expected, "{byte} at {at} of {length}");
+                    let mut out = b"kept".to_vec();
+                    assert!(ESCAPES.write_slowly(&text, &mut out, other));
+                    assert_eq!(out, expected, "{byte} at {at} of {length} on any CPU");
+                    let kept = text.iter().take_while(|byte| !b"<\"%\x7F".contains(byte)).count();
+                    assert_eq!((ESCAPES.run(&text), ESCAPES.run_slowly(&text)), (kept, kept));
                 }
             }
         }

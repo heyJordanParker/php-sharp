@@ -103,9 +103,15 @@ loops! {
 #[inline]
 pub(crate) fn each_place(text: &[u8], byte: u8, mut found: impl FnMut(usize) -> bool) {
     #[cfg(target_arch = "x86_64")]
-    if text.len() >= 2 * FEW && is_x86_feature_detected!("avx2") {
-        // SAFETY: the CPU has AVX2.
+    if text.len() >= 2 * FEW && is_x86_feature_detected!("avx2") && is_x86_feature_detected!("bmi1") {
+        // SAFETY: the CPU has AVX2 and BMI1.
         unsafe { each_place_wide(text, byte, &mut found) };
+
+        return;
+    }
+    if text.len() >= 2 * FEW {
+        // Nothing is left to find once `found` wants no more.
+        let _ = memchr::memchr_iter(byte, text).all(found);
 
         return;
     }

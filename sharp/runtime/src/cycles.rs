@@ -115,7 +115,16 @@ impl Paused {
         self.last.push((object, order, close));
     }
 
+    #[inline]
     fn remove(&mut self, object: NonNull<Header>) -> Option<Close> {
+        if let Some((_, _, close)) = self.last.pop_if(|(held, _, _)| *held == object) {
+            return Some(close);
+        }
+
+        self.remove_earlier(object)
+    }
+
+    fn remove_earlier(&mut self, object: NonNull<Header>) -> Option<Close> {
         if let Some(at) = self.last.iter().rposition(|(held, _, _)| *held == object) {
             return Some(self.last.remove(at).2);
         }
