@@ -12582,7 +12582,7 @@ Write `@if`, `@for` and `@match` around markup.
 
 Write `@rendermode InteractiveWebAssembly` as a page's first line to run it in the browser too.
 
-The server draws every page, so each one shows before any program loads. A page with that line then goes on in the browser, where PHP# runs as WebAssembly. An event runs a method of the page, the page is drawn again, and only what changed in it is written. What somebody types, clicks or sends before the program has loaded runs once it has. A link to another such page shows it with no reload, and a link to a page without the line loads it from the server.
+The server draws every page, so each one shows before any program loads. A page with that line then goes on in the browser, where PHP# runs as WebAssembly. An event runs a method of the page, the page is drawn again, and only what changed in it is written. What somebody types, clicks or sends before the program has loaded runs once it has. A link to another such page shows it with no reload, Back shows the one before where it was scrolled to, and a link to a page without the line loads it from the server.
 
 <!-- example page-orders
 namespace App.Orders;

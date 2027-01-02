@@ -367,10 +367,37 @@ export const start = async (module, root = document, extend = undefined) => {
     shown = address();
     give(encoder.encode(shown));
     program.sharp_go();
+    settle();
+  };
+  // How far each page of the browser's history was scrolled, by the number its entry holds.
+  const scrolled = new Map();
+  let entry = history.state?.sharp ?? 0;
+  // Where the page that opens is scrolled to once it is long enough: how far, or the element an address names.
+  let wanted;
+  const settle = () => {
+    if (wanted === undefined) return;
+    if (typeof wanted === 'string') {
+      const named = document.getElementById(wanted);
+      if (!named) return;
+      named.scrollIntoView();
+    } else {
+      scrollTo(0, wanted);
+      if (Math.abs(scrollY - wanted) >= 1) return;
+    }
+    wanted = undefined;
   };
   // Opens the links of the app's own pages in the page that stands.
   const travel = () => {
-    addEventListener('popstate', go);
+    addEventListener('popstate', () => {
+      if (address() === shown) return;
+      entry = history.state?.sharp ?? 0;
+      wanted = scrolled.get(entry) ?? 0;
+      go();
+    });
+    addEventListener('scroll', () => wanted ?? scrolled.set(entry, scrollY), { passive: true });
+    for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+      addEventListener(type, () => (wanted = undefined), { capture: true, passive: true });
+    }
     // The app's own handlers of the click ran by then.
     addEventListener('click', (event) => {
       const link = event.target.closest?.('a[href]');
@@ -385,9 +412,16 @@ export const start = async (module, root = document, extend = undefined) => {
     const url = new URL(to, location);
     if (url.protocol === 'javascript:') throw new Error(`The page was sent to ${to}, which runs script in it.`);
     if (url.origin !== location.origin) return location.assign(url);
-    history[replaces ? 'replaceState' : 'pushState'](null, '', to);
+    if (replaces) {
+      history.replaceState(history.state, '', to);
+      return go();
+    }
+    scrolled.set(entry, scrollY);
+    entry = Date.now();
+    history.pushState({ sharp: entry }, '', to);
+    scrollTo(0, 0);
+    wanted = decoded(url.hash.slice(1)) || undefined;
     go();
-    if (!replaces) scrollTo(0, 0);
   };
   // Shows the server's page of the address, for one the program has none for.
   const leave = async () => {
@@ -395,11 +429,12 @@ export const start = async (module, root = document, extend = undefined) => {
     const answer = await fetch(wanted, { headers: { accept: 'text/html' } });
     const page = new DOMParser().parseFromString(await answer.text(), 'text/html');
     if (wanted !== shown) return;
-    if (answer.redirected) history.replaceState(null, '', answer.url);
+    if (answer.redirected) history.replaceState(history.state, '', answer.url);
     shown = address();
     page.querySelectorAll('script[src^="/_sharp/"], link[href^="/_sharp/app.wasm"], #sharp').forEach((node) => node.remove());
     program.sharp_left();
     turnTo(document.importNode(page.documentElement, true));
+    settle();
   };
 
   // A pattern with its delimiters and its modifiers, as PHP writes one, in JavaScript's own words.
@@ -558,7 +593,10 @@ export const start = async (module, root = document, extend = undefined) => {
   const zones = {};
   const fail = (at, length) => console.error(read(at, length));
   const imports = {
-    change,
+    change: (...given) => {
+      change(...given);
+      settle();
+    },
     adopt,
     fail,
     log: (at, length) => console.log(read(at, length)),
