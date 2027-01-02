@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
+use mago_database::Database;
 use mago_orchestrator::service::phase::Phase;
 use mago_server::Server;
 
+use super::Gathered;
 use super::NativeCommand;
 use super::Refused;
 use super::again;
@@ -23,7 +25,15 @@ pub(crate) struct Ahead {
     command: NativeCommand,
     configuration: Configuration,
     reading: Mutex<Option<Alongside<Result<Prepared, String>>>>,
+    gathering: Mutex<Option<Gathering>>,
     ended: Mutex<Option<Ended>>,
+}
+
+/// What a whole compile reads of the project, gathered from the files `of` the build.
+#[derive(Debug)]
+struct Gathering {
+    of: Database<'static>,
+    gathered: Alongside<Gathered>,
 }
 
 /// How the compile of a build's executable ended.
@@ -57,7 +67,7 @@ impl Drop for Done {
 
 impl Ahead {
     pub(super) const fn new(command: NativeCommand, configuration: Configuration) -> Self {
-        Self { command, configuration, reading: Mutex::new(None), ended: Mutex::new(None) }
+        Self { command, configuration, reading: Mutex::new(None), gathering: Mutex::new(None), ended: Mutex::new(None) }
     }
 
     /// How the compile ended. None when the build found nothing that changed.
@@ -79,10 +89,15 @@ impl Ahead {
             Err(why) => {
                 tracing::debug!("Compiles the whole program, since {why}.");
                 // It reads files of the library that the build does not, so it has its own copy of the analysis.
-                let (mut command, mut server) = (self.command.clone(), server.fork());
+                let (mut command, mut whole) = (self.command.clone(), server.fork());
                 let read = Phase::start("native read");
-                let written = command.compile_whole(&mut server, &self.configuration, read, Some(others), &objects);
-                server.leak();
+                let gathering = self.gathering.lock().unwrap_or_else(PoisonError::into_inner).take();
+                let gathered = gathering
+                    .filter(|gathering| gathering.of.shares_files_with(server.database()))
+                    .and_then(|gathering| gathering.gathered.end());
+                let written =
+                    command.compile_whole(&mut whole, gathered, &self.configuration, read, Some(others), &objects);
+                whole.leak();
                 match written.map_err(|error| error.to_string())? {
                     Ok((written, libraries)) => {
                         command.link_written(&written?, &libraries, &done.executable, &self.configuration)?;
@@ -109,6 +124,17 @@ impl Beside for Ahead {
         });
         // With no thread for it, the compile after the build reads it.
         *self.reading.lock().unwrap_or_else(PoisonError::into_inner) = reading;
+    }
+
+    fn loaded(&self, database: &Database<'static>) {
+        // The compile of an edit starts from the last one's record and gathers nothing.
+        if self.command.record.as_deref().is_none_or(again::has_record) {
+            return;
+        }
+        let (command, files) = (self.command.clone(), database.clone());
+        let gathered = Alongside::start("native-gather", &self.configuration, move || command.gather(files));
+        *self.gathering.lock().unwrap_or_else(PoisonError::into_inner) =
+            gathered.map(|gathered| Gathering { of: database.clone(), gathered });
     }
 
     fn compile(&self, server: &Server) {

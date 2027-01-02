@@ -2758,6 +2758,9 @@ pub(crate) trait Beside: std::fmt::Debug + Send + Sync {
     /// Reads what it needs of the last build, while the compile reads and checks what changed.
     fn read(&self);
 
+    /// Reads what it needs of the project's files, `database`, while the compile checks them.
+    fn loaded(&self, database: &Database<'static>);
+
     /// Takes what `server` holds of the project, in which the analysis found no error, while the compile, which may still
     /// refuse it, writes what it gives.
     fn compile(&self, server: &Server);
@@ -3226,6 +3229,9 @@ fn compiled_unless_overtaken(
         .with_library(codex.clone())
         .keeping_lowering_inputs()
         .with_included_files(included.clone());
+    if let Some(beside) = beside {
+        beside.loaded(server.database());
+    }
     // The analysis after this one, which reads the files this compile loaded or rechecks over this one, takes this
     // analysis's scan of each when it analyzes from scratch.
     let server = if loaded_files.is_some() || hosts_key.is_some() { server.keeping_scans() } else { server };

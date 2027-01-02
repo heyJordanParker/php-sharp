@@ -496,9 +496,7 @@ fn emit<'context>(
         ),
     };
     // Only what the parts share tells plain PHP of the program.
-    let wrappers = if shares_program { declared::wrappers(program) } else { Vec::new() };
     let classes_told = if shares_program { program.classes.len() } else { 0 };
-    let readers: Vec<_> = (0..classes_told).map(|class| declared::readers(program, class)).collect();
     let counting = if shares_program {
         let counting = Counting::new(context, module, &runtime, false)?;
         if symbols.is_some() {
@@ -561,8 +559,8 @@ fn emit<'context>(
         }
     };
     let functions = match holds {
-        Holds::Code { .. } => Each::new(program.functions.len(), declared),
-        _ => Each::of((0..program.functions.len()).map(declared).collect()),
+        Holds::Code { .. } | Holds::Shared { .. } => Each::new(program.functions.len(), declared),
+        Holds::All => Each::of((0..program.functions.len()).map(declared).collect()),
     };
     // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
     // part in no cycle, what `Json.encode` writes for it, or null, how it is compared as a key, or null, its class
@@ -714,6 +712,7 @@ fn emit<'context>(
     // constructors.
     let mut names_declared = None;
     if holds.calls_by_name() || calls_by_name(module) {
+        let wrappers = declared::wrappers(program);
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let mut declaring = Declarations::new(context);
         let names = writer(constructor);
@@ -804,7 +803,7 @@ fn emit<'context>(
                 declaring.call(context, module, declare_uses, &arguments)?;
             }
             let mut fields = Vec::new();
-            for (at, reader) in &readers[index] {
+            for (at, reader) in &declared::readers(program, index) {
                 let Some(property) = class.properties.get(*at).filter(|property| !property.name.is_empty()) else {
                     continue;
                 };

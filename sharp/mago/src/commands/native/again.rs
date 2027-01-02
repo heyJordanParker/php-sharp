@@ -36,6 +36,8 @@ use super::Lowering;
 use super::Named;
 use super::NamedByApp;
 use super::Question;
+use super::libraries;
+use super::libraries_of;
 use crate::config::Configuration;
 
 /// How many files an edit changes at the most for them to compile alone. A whole compile of more takes about as long.
@@ -51,18 +53,9 @@ fn paths(record: &Path) -> (PathBuf, PathBuf) {
     (record.with_extension("record"), record.with_extension("edits"))
 }
 
-/// A bit for each library that one of `files` names a function of.
-fn libraries<'file>(files: impl Iterator<Item = &'file File>) -> u8 {
-    let mut named = 0;
-    for file in files {
-        for (bit, library) in Library::ALL.into_iter().enumerate() {
-            if cfg!(target_os = "linux") && super::file_names_one_of(file, library.functions()) {
-                named |= 1 << bit;
-            }
-        }
-    }
-
-    named
+/// Whether the last compile of the program left what the next one starts from.
+pub(super) fn has_record(record: &Path) -> bool {
+    paths(record).0.is_file()
 }
 
 /// What the program of `server` is compiled from, with `others` the hash of all but the app's own text. None when a
@@ -75,19 +68,14 @@ pub(super) fn inputs(server: &Server, others: [u8; 16], named: NamedByApp) -> Op
         .iter()
         .zip(declarations)
         .map(|(file, declarations)| {
-            let named = named.files.iter().find(|(id, _)| *id == file.id)?.1;
+            let &(_, named, libraries) = named.files.iter().find(|(id, ..)| *id == file.id)?;
             let (name, hash) = (file.name.to_vec(), file.source_hash());
 
-            Some(Source { name, hash, declarations, named, libraries: libraries(std::iter::once(&**file)) })
+            Some(Source { name, hash, declarations, named, libraries })
         })
         .collect::<Option<_>>()?;
 
-    Some(Inputs {
-        others,
-        sources,
-        classes: named.classes,
-        libraries: libraries(others_files.iter().map(|file| &**file)),
-    })
+    Some(Inputs { others, sources, classes: named.classes, libraries: libraries(&others_files) })
 }
 
 /// Keeps what the next compile starts from. Without it that one compiles the whole program, and nothing else is lost.
@@ -122,11 +110,8 @@ pub(super) struct Prepared {
 }
 
 /// The libraries a program that is compiled from `inputs` links.
-fn linked(inputs: &Inputs) -> Vec<Library> {
-    let named = inputs.sources.iter().fold(inputs.libraries, |named, source| named | source.libraries);
-    let libraries = Library::ALL.into_iter().enumerate().filter(|(bit, _)| named & (1 << bit) != 0);
-
-    libraries.map(|(_, library)| library).collect()
+pub(super) fn linked(inputs: &Inputs) -> Vec<Library> {
+    libraries_of(inputs.sources.iter().fold(inputs.libraries, |named, source| named | source.libraries))
 }
 
 /// Reads what the last compile left beside `record` and in `objects`, of the program that starts in the file `entry`.
@@ -216,7 +201,7 @@ pub(super) fn compile(
             return Err(format!("{name} names something else"));
         }
         held.hash = file.source_hash();
-        held.libraries = libraries(std::iter::once(&**file));
+        held.libraries = libraries(std::slice::from_ref(file));
         edits.sources.insert(*place, held.clone());
     }
 

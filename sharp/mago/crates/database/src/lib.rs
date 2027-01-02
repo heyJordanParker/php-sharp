@@ -407,6 +407,14 @@ impl<'config> Database<'config> {
         Ok(())
     }
 
+    /// Whether this holds the same files as `other`, each the one a clone shares and none that changed since.
+    #[must_use]
+    pub fn shares_files_with(&self, other: &Self) -> bool {
+        let shares = |(name, file)| other.files.get(name).is_some_and(|held| Arc::ptr_eq(file, held));
+
+        self.files.len() == other.files.len() && self.files.iter().all(shares)
+    }
+
     /// Creates an independent, immutable snapshot of the database.
     ///
     /// This is a potentially expensive one-time operation as it **clones** all file
@@ -682,6 +690,22 @@ mod tests {
         let builtin = project.get_by_name(b"builtin.php").unwrap();
         assert_eq!(builtin.file_type, FileType::Builtin);
         assert_eq!(project.get(&builtin.id).unwrap().name.as_ref(), b"builtin.php");
+    }
+
+    #[test]
+    fn a_clone_shares_its_files_until_one_changes_is_added_or_goes() {
+        let mut database = Database::new(configuration());
+        let id = database.add(File::new(Cow::Borrowed(b"a.sharp"), FileType::Host, None, Cow::Borrowed(b"one")));
+        let (mut changed, mut longer, mut shorter) = (database.clone(), database.clone(), database.clone());
+
+        assert!(database.clone().shares_files_with(&database));
+        changed.update(id, Cow::Borrowed(b"two"));
+        longer.add(File::new(Cow::Borrowed(b"b.sharp"), FileType::Host, None, Cow::Borrowed(b"")));
+        shorter.delete(id);
+
+        assert!(!changed.shares_files_with(&database));
+        assert!(!longer.shares_files_with(&database));
+        assert!(!shorter.shares_files_with(&database));
     }
 
     #[test]

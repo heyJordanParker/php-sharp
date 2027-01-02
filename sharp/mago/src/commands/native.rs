@@ -258,7 +258,7 @@ impl NativeCommand {
 
                 (Ok(Compile::Parts(written)), libraries)
             }
-            None => match self.compile_whole(&mut server, &configuration, read, others, &objects)? {
+            None => match self.compile_whole(&mut server, None, &configuration, read, others, &objects)? {
                 Ok(written) => written,
                 Err(refused) => return Ok(refused.print()),
             },
@@ -291,21 +291,29 @@ impl NativeCommand {
         }
     }
 
+    /// The files of a whole compile of the program: those of `database`, with each of the standard library's that the
+    /// program compiles in.
+    fn gather(&self, mut database: Database<'static>) -> Gathered {
+        let named = compile_library(&mut database, self.tests, self.host.is_some());
+
+        Gathered { database, named }
+    }
+
     /// Compiles every file of the program, and gives its objects, which a build keeps in the folder `objects`, and the
-    /// libraries it links, or the code of a refusal that was printed.
+    /// libraries it links, or the code of a refusal that was printed. `gathered` is what was gathered of the files of
+    /// `server`, when anybody did before.
     fn compile_whole(
         &mut self,
         server: &mut Server,
+        gathered: Option<Gathered>,
         configuration: &Configuration,
         read: Phase,
         others: Option<[u8; 16]>,
         objects: &Path,
     ) -> Result<Result<Written, Refused>, Error> {
-        let mut recorded = None;
-        let named = compile_library(server.database_mut(), self.tests, self.host.is_some());
-        if let Some(others) = others {
-            recorded = again::inputs(server, others, named);
-        }
+        let Gathered { database, named } = gathered.unwrap_or_else(|| self.gather(server.database().clone()));
+        *server.database_mut() = database;
+        let recorded = others.and_then(|others| again::inputs(server, others, named));
         let database = server.database();
         // A host's file declares the classes its program runs, so they compile ahead though no PHP# code names them,
         // with each method and property hook the file's statements may run by name.
@@ -319,11 +327,9 @@ impl NativeCommand {
             self.program = entry.map(|file| String::from_utf8_lossy(&file.name).into_owned());
         }
         let has_packages = database.files().any(|file| file.file_type == FileType::Vendored);
-        // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
-        let libraries: Vec<Library> = Library::ALL
-            .into_iter()
-            .filter(|library| cfg!(target_os = "linux") && names_one_of(database, library.functions()))
-            .collect();
+        let libraries = recorded
+            .as_ref()
+            .map_or_else(|| libraries_of(libraries(&database.files().collect::<Vec<_>>())), again::linked);
         // The packages the project installs, which the PHP compiler writes for each class the program names.
         let packages: Vec<(String, Vec<u8>)> = database
             .files()
@@ -885,20 +891,39 @@ fn compile_of(
     }
 }
 
-/// Whether a file of the project or of its packages names one of `functions`, as code or in a string.
-fn names_one_of(database: &Database<'_>, functions: &str) -> bool {
-    database.files().any(|file| file_names_one_of(&file, functions))
+/// A bit for each library a function of which one of `files` names, as code or in a string, when it is a file of the
+/// project or of its packages. Only a musl program links these libraries yet, so elsewhere their functions are as PHP's
+/// without them.
+fn libraries(files: &[Arc<File>]) -> u8 {
+    if cfg!(not(target_os = "linux")) {
+        return 0;
+    }
+    let names: Vec<(&[u8], u8)> = Library::ALL
+        .into_iter()
+        .enumerate()
+        .flat_map(|(bit, library)| library.functions().lines().map(move |name| (name.as_bytes(), 1 << bit)))
+        .collect();
+
+    files
+        .par_iter()
+        .filter(|file| !file.is_standard_library && file.file_type != FileType::Builtin)
+        .map(|file| {
+            let words = file.contents().split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
+            let named = |word: &[u8]| names.iter().find(|(name, _)| word.eq_ignore_ascii_case(name));
+
+            words.filter_map(named).fold(0, |all, (_, library)| all | library)
+        })
+        .reduce(|| 0, |all, named| all | named)
 }
 
-/// Whether the file is one of the project or of its packages and names one of `functions`.
-fn file_names_one_of(file: &File, functions: &str) -> bool {
-    if file.is_standard_library || file.file_type == FileType::Builtin {
-        return false;
-    }
-    let names: Vec<&[u8]> = functions.lines().map(str::as_bytes).collect();
-    let mut words = file.contents().split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
-
-    words.any(|word| names.iter().any(|name| word.eq_ignore_ascii_case(name)))
+/// The libraries whose bits [`libraries`] set in `named`.
+fn libraries_of(named: u8) -> Vec<Library> {
+    Library::ALL
+        .into_iter()
+        .enumerate()
+        .filter(|(bit, _)| named & (1 << bit) != 0)
+        .map(|(_, library)| library)
+        .collect()
 }
 
 /// The standard library's classes the program names: each one the app calls a static method of or reads a member of,
@@ -1283,17 +1308,17 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> Name
         .map(|name| (name, true))
         .collect();
     let app = NamespaceClasses::new(declared.iter().cloned());
-    let by_file: Vec<([u8; 16], Named)> = sources
+    let by_file: Vec<([u8; 16], u8, Named)> = sources
         .par_iter()
         .map(|file| {
             let named = Named::of(file, &app);
 
-            (named.hash(), named)
+            (named.hash(), libraries(std::slice::from_ref(file)), named)
         })
         .collect();
     let mut by_app = NamedByApp { classes: declared.into_iter().map(|(name, _)| name).collect(), files: Vec::new() };
-    for (file, (hash, found)) in sources.iter().zip(by_file) {
-        by_app.files.push((file.id, hash));
+    for (file, (hash, libraries, found)) in sources.iter().zip(by_file) {
+        by_app.files.push((file.id, hash, libraries));
         named.extend(found);
     }
     if tests {
@@ -1380,10 +1405,19 @@ fn compile_library(database: &mut Database<'_>, tests: bool, host: bool) -> Name
     by_app
 }
 
-/// The full name of each class of the app, and the hash of what each file of the app names of the standard library.
+/// The full name of each class of the app, and of each file of the app the hash of what it names of the standard library
+/// and what [`libraries`] gives.
+#[derive(Debug)]
 struct NamedByApp {
     classes: Vec<Vec<u8>>,
-    files: Vec<(FileId, [u8; 16])>,
+    files: Vec<(FileId, [u8; 16], u8)>,
+}
+
+/// The files of a whole compile, and what the app's own name.
+#[derive(Debug)]
+struct Gathered {
+    database: Database<'static>,
+    named: NamedByApp,
 }
 
 /// Each class the host's file declares, as the program makes it, and each method and `get` hook it declares.
