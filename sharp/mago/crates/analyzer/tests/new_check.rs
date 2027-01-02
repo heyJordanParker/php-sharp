@@ -56,7 +56,10 @@ pub fn compare(files: &[&File], issues: &[Issue]) {
 
     let mut lines = String::new();
     match catch_unwind(AssertUnwindSafe(|| new(files))) {
-        Ok(new) => {
+        Ok((new, walked)) => {
+            if walked > 0 {
+                let _ = writeln!(lines, "walked\t{walked}\t{test}\t0");
+            }
             for (line, code) in today.difference(&new) {
                 let _ = writeln!(lines, "missed\t{code}\t{test}\t{line}");
             }
@@ -74,8 +77,8 @@ pub fn compare(files: &[&File], issues: &[Issue]) {
         .unwrap();
 }
 
-/// The lines and codes the new check reports in the first file of `files`.
-fn new(files: &[&File]) -> BTreeSet<(u32, String)> {
+/// The lines and codes the new check reports in the first file of `files`, and how many bodies the rules walked.
+fn new(files: &[&File]) -> (BTreeSet<(u32, String)>, usize) {
     let mut tables = Tables::default();
     let mut arena = LocalArena::new();
     for file in files {
@@ -90,7 +93,7 @@ fn new(files: &[&File]) -> BTreeSet<(u32, String)> {
     let mut one = Tables::default();
     one.read(&arena, file);
 
-    report
+    let found = report
         .found
         .iter()
         .filter(|found| found.file == 0)
@@ -101,5 +104,7 @@ fn new(files: &[&File]) -> BTreeSet<(u32, String)> {
 
             (line as u32, found.code.to_owned())
         })
-        .collect()
+        .collect();
+
+    (found, report.walked)
 }
