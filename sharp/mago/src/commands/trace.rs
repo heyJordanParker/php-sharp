@@ -446,8 +446,8 @@ fn places_matching(server: &Server, pattern: &str) -> Vec<Place> {
     places
 }
 
-/// A call that is given a text and the method to run for it, as `.get(Paths.order, this.order)` is for a route's path,
-/// with each call around it that is given a method too, as a group's is.
+/// A call that is given a text and the method or the lambda to run for it, as `.get(Paths.order, this.order)` is for a
+/// route's path, with each call around it that is given a method too, as a group's is.
 struct Registration {
     shown: String,
     file: FileId,
@@ -488,7 +488,9 @@ impl Registration {
             return None;
         }
 
-        let (mut spans, mut callees, mut is_given) = (Vec::new(), Vec::new(), false);
+        let lambda = regex::bytes::Regex::new(r"^[^,()]*,\s*(?:async\s+)?(?:\([^()]*\)|\w+)\s*=>").ok()?;
+        let mut is_given = lambda.is_match(&source[used.at as usize..innermost.1 as usize]);
+        let (mut spans, mut callees) = (Vec::new(), Vec::new());
         for call in around {
             let beside: Vec<_> = calls
                 .iter()
@@ -1357,9 +1359,13 @@ impl<'s> Trace<'s> {
         self.pages.iter().chain([&self.page])
     }
 
-    /// Whether a page holds the code at `span` of `file`.
+    /// Whether a page holds code at `span` of `file`, as the whole of a method or its call that registers a route.
     fn is_on_a_page(&self, file: FileId, span: Span) -> bool {
-        self.all_pages().any(|page| page.printed.get(&file).is_some_and(|spans| spans.contains(&span)))
+        self.all_pages().any(|page| {
+            page.printed.get(&file).is_some_and(|printed| {
+                printed.iter().any(|code| span.start.offset <= code.start.offset && code.start.offset < span.end.offset)
+            })
+        })
     }
 
     /// The parts on the pages after `page`. A class by its name is all of its methods, so one that has any is left out

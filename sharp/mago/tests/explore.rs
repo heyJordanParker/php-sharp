@@ -840,7 +840,7 @@ fn desk() -> tempfile::TempDir {
     write(
         project.path(),
         "app/Shop/Desk.sharp",
-        "namespace App.Shop;\n\npublic class Desk\n{\n    public Table map() =>\n        new Table()\n            .group(this.guard, (Table guarded) => guarded.on(Paths.order, this.order))\n            .on(Paths.refund, this.refund);\n\n    private int guard() => 1;\n\n    private int order() => 2;\n\n    private int refund() => 3;\n}\n",
+        "namespace App.Shop;\n\npublic class Desk\n{\n    public Table map() =>\n        new Table()\n            .group(this.guard, (Table guarded) => guarded.on(Paths.order, this.order))\n            .on(Paths.refund, this.refund)\n            .on(\"/health\", () => this.healthy());\n\n    private int guard() => 1;\n\n    private int order() => 2;\n\n    private int refund() => 3;\n\n    private int healthy() => 4;\n}\n",
     );
 
     project
@@ -852,6 +852,7 @@ fn trace_of_a_routes_path_prints_the_method_it_runs_with_the_one_that_guards_it(
 
     let order = stdout(&sharp(project.path(), &["trace", "/orders/{id}"]));
     let refund = stdout(&sharp(project.path(), &["trace", "/refunds"]));
+    let health = stdout(&sharp(project.path(), &["trace", "/health"]));
     let seventh = stdout(&sharp(project.path(), &["trace", "/orders/7?page=2"]));
 
     assert!(
@@ -859,12 +860,16 @@ fn trace_of_a_routes_path_prints_the_method_it_runs_with_the_one_that_guards_it(
         "{order}"
     );
     assert!(order.contains("guarded.on(Paths.order, this.order)"), "{order}");
-    assert!(order.contains("10\t    private int guard() => 1;\n"), "{order}");
-    assert!(order.contains("12\t    private int order() => 2;\n"), "{order}");
+    assert!(order.contains("11\t    private int guard() => 1;\n"), "{order}");
+    assert!(order.contains("13\t    private int order() => 2;\n"), "{order}");
     assert!(!order.contains("private int refund()"), "{order}");
-    assert!(refund.contains("14\t    private int refund() => 3;\n"), "{refund}");
+    assert!(refund.contains("15\t    private int refund() => 3;\n"), "{refund}");
     assert!(!refund.contains("private int guard()"), "{refund}");
-    assert!(seventh.contains("12\t    private int order() => 2;\n"), "{seventh}");
+    assert!(health.contains(".on(\"/health\", () => this.healthy())"), "{health}");
+    assert!(health.contains("private int healthy() => 4;\n"), "{health}");
+    assert!(!health.contains("private int refund()"), "{health}");
+    assert!(health.contains("  not run: guard, order, refund\n"), "{health}");
+    assert!(seventh.contains("13\t    private int order() => 2;\n"), "{seventh}");
     assert!(!seventh.contains("private int refund()"), "{seventh}");
 }
 
@@ -922,9 +927,9 @@ fn trace_prints_a_static_field_that_runs_code_of_the_project_when_its_class_is_f
 #[test]
 fn trace_of_a_file_and_a_line_prints_the_method_there() {
     let project = desk();
-    let absolute = project.path().join("app/Shop/Desk.sharp:14").display().to_string();
+    let absolute = project.path().join("app/Shop/Desk.sharp:15").display().to_string();
 
-    let guard = stdout(&sharp(project.path(), &["trace", "app/Shop/Desk.sharp:10"]));
+    let guard = stdout(&sharp(project.path(), &["trace", "app/Shop/Desk.sharp:11"]));
     let refund = stdout(&sharp(project.path(), &["trace", &absolute]));
     let nowhere = sharp(project.path(), &["trace", "app/Shop/Desk.sharp:900"]);
 
