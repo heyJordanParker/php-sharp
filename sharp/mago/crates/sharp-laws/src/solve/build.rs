@@ -2134,30 +2134,32 @@ impl Builder {
         Ok(self.open_within(case, length)?.then(|| self.check(Asked::Values, left)))
     }
 
-    /// The facts of `case`, whose scope is open, each with the one constant it is of, where they are all its question
-    /// states beside its claim: what the type of each constant says of its values. None where the question also states
-    /// what a method or a list holds.
-    pub(crate) fn types_alone<'case>(&mut self, case: &'case [Term]) -> Option<Vec<[&'case Term; 2]>> {
+    /// Each constant of `case`, whose scope is open, by its name and with the facts of it, where those are all its
+    /// question states beside its claim: what the type of each constant says of its values. None where the question also
+    /// states what a method or a list holds.
+    pub(crate) fn types_alone<'case>(&mut self, case: &'case [Term]) -> Option<Vec<(&'case str, Vec<&'case Term>)>> {
         let (_, facts) = case.split_last()?;
-        let declared: HashMap<&str, &Term> = facts
-            .iter()
-            .filter(|fact| fact.head() == Some("declare-const"))
-            .filter_map(|fact| Some((fact.declares()?, fact)))
-            .collect();
-        let mut types = Vec::new();
-        for fact in facts.iter().filter(|fact| fact.head() != Some("declare-const")) {
+        let mut types: Vec<(&str, Vec<&Term>)> = Vec::new();
+        let mut asserted = 0;
+        for fact in facts {
+            if let (Some("declare-const"), Some([_, name, _])) = (fact.head(), fact.items()) {
+                types.push((name.name()?, vec![fact]));
+                continue;
+            }
             let mut named = HashSet::new();
             fact.atoms(&mut named);
-            let mut of = named.iter().filter_map(|name| declared.get(name));
+            let mut of = types.iter_mut().filter(|(name, _)| named.contains(name));
             match (fact.head(), of.next(), of.next()) {
-                (Some("assert"), Some(constant), None) => types.push([*constant, fact]),
+                (Some("assert"), Some((_, facts)), None) => facts.push(fact),
                 _ => return None,
             }
+            asserted += 1;
         }
         let claims: Vec<Ptr> = self.claims.iter().flatten().copied().collect();
-        let alone = claims.len() == types.len() + 1
+        let alone = claims.len() == asserted + 1
             && self.tellings.iter().all(Vec::is_empty)
             && !claims.into_iter().any(|claim| self.reach(claim).recursion);
+        types.retain(|(_, facts)| facts.len() > 1);
 
         alone.then_some(types)
     }

@@ -194,21 +194,20 @@ fn names_one(term: &Term, of: &HashSet<&str>) -> bool {
     !named.is_disjoint(of)
 }
 
-/// Which types have no value, as a class whose constructor always throws, by what a fact says of a constant of each. Every
-/// law over a type states the same of it, so each type is asked once.
+/// Which types have no value, as a class whose constructor always throws, by what the facts of a constant of each say.
+/// Every law over a type states the same of it, so each type is asked once.
 #[derive(Default)]
 pub(crate) struct Empty(Mutex<HashMap<String, bool>>);
 
 impl Empty {
-    /// Whether no value is as `constant`'s type and the `fact` of it say.
-    fn is(&self, builder: &mut build::Builder, [constant, fact]: &[&Term; 2]) -> Result<bool, String> {
-        let name = constant.declares().unwrap_or_default();
-        let of = format!("{} {}", constant.named_as(name, "_"), fact.named_as(name, "_"));
+    /// Whether no value is as `facts` say of the constant `name`.
+    fn is(&self, builder: &mut build::Builder, name: &str, facts: &[&Term]) -> Result<bool, String> {
+        let of: String = facts.iter().map(|fact| fact.named_as(name, "_").to_string()).collect();
         let known = self.0.lock().unwrap_or_else(PoisonError::into_inner).get(&of).copied();
         if let Some(known) = known {
             return Ok(known);
         }
-        let facts = [(*constant).clone(), (*fact).clone()];
+        let facts: Vec<Term> = facts.iter().copied().cloned().collect();
         let empty = builder.refuses(&facts, &mut MOST_CONTRADICTION_STEPS.clone())?;
         self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(of, empty);
 
@@ -303,7 +302,9 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool, empty: &Empt
             if proofs && matches!(answer, Answer::Proven) && states(&asking.shared, case) {
                 let contradicts = match builder.types_alone(case) {
                     // Each constant has values of its own, so only a type with none contradicts.
-                    Some(types) => types.iter().try_fold(false, |no_value, of| Ok(no_value || empty.is(builder, of)?)),
+                    Some(types) => types
+                        .iter()
+                        .try_fold(false, |no_value, (name, facts)| Ok(no_value || empty.is(builder, name, facts)?)),
                     None => {
                         let mut left = MOST_CONTRADICTION_STEPS.min(CONTRADICTION_STEPS + taken);
                         builder.contradicts(case, &mut left)
@@ -374,4 +375,34 @@ fn written_out<'value>(printer: &Shown, values: impl Iterator<Item = (&'value st
         .collect();
 
     lines.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How a law ended whose one case is `claim`, over the int `name` for which `facts` hold.
+    fn ends(name: &str, facts: &str, claim: &str, empty: &Empty) -> Result<bool, String> {
+        let case = format!("(push 1) (declare-const {name} Int) {facts} (assert (not {claim})) (check-sat) (pop 1)");
+        let solved = ask(&term::parse(&case)?, &[1], true, empty)?;
+
+        Ok(solved[0].is_proven())
+    }
+
+    #[test]
+    fn each_type_is_asked_once_whether_it_has_a_value() {
+        let empty = Empty::default();
+        let asked = || empty.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
+
+        assert_eq!(ends("a", "(assert (<= 0 a)) (assert (<= a 9))", "(< a 10)", &empty), Ok(true));
+        assert_eq!(asked().len(), 1);
+        assert_eq!(ends("b", "(assert (<= 0 b)) (assert (<= b 9))", "(> b (- 1))", &empty), Ok(true));
+        assert_eq!(asked().len(), 1);
+
+        // Each fact alone has a value, and the two together have none.
+        assert_eq!(ends("c", "(assert (<= 9 c)) (assert (<= c 0))", "(= c 5)", &empty), Ok(false));
+        assert_eq!(ends("d", "(assert (<= 9 d)) (assert (<= d 0))", "(= d 6)", &empty), Ok(false));
+        assert_eq!(asked().into_values().filter(|empty| *empty).count(), 1);
+        assert_eq!(asked().len(), 2);
+    }
 }
