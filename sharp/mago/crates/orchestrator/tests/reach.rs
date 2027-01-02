@@ -13,7 +13,10 @@ use mago_codex::symbol::SymbolIdentifier;
 use mago_database::Database;
 use mago_database::DatabaseConfiguration;
 use mago_database::file::File;
+use mago_database::file::FileId;
 use mago_database::file::FileType;
+use mago_database::membership::CanonicalFolders;
+use mago_objects::Objects;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_syntax::settings::ParserSettings;
 use mago_word::word;
@@ -34,8 +37,8 @@ fn walked(code: &str, bindings: &str) -> (HashSet<SymbolIdentifier>, u64) {
     (graph.symbols(&reach).collect(), fingerprint)
 }
 
-fn analyzed(code: &str, bindings: &str) -> IncrementalAnalysisService {
-    let mut database = Database::new(DatabaseConfiguration {
+fn empty_database() -> Database<'static> {
+    Database::new(DatabaseConfiguration {
         workspace: Cow::Owned(Path::new("/test").to_path_buf()),
         paths: vec![Cow::Borrowed(b"src")],
         includes: vec![],
@@ -43,13 +46,28 @@ fn analyzed(code: &str, bindings: &str) -> IncrementalAnalysisService {
         excludes: vec![],
         extensions: vec![Cow::Borrowed(b"sharp")],
         glob: mago_database::GlobSettings::default(),
-    });
+    })
+}
+
+fn service_over(database: &Database<'_>) -> IncrementalAnalysisService {
+    IncrementalAnalysisService::new(
+        database.read_only(),
+        Default::default,
+        Settings::default(),
+        ParserSettings::default(),
+        Arc::new(PluginRegistry::with_library_providers()),
+    )
+}
+
+/// The standard library's attribute, which these files are analyzed without.
+const TEST_ATTRIBUTE: &str = "namespace Sharp.Testing;\n\n[\\Attribute]\npublic class Test {}\n";
+
+fn analyzed(code: &str, bindings: &str) -> IncrementalAnalysisService {
+    let mut database = empty_database();
     let code = format!("namespace App;\n\n{code}");
     database.add(File::new(Cow::Borrowed(b"src/App.sharp"), FileType::Host, None, Cow::Owned(code.into_bytes())));
-    // The standard library's attribute, which these files are analyzed without.
-    let attribute = "namespace Sharp.Testing;\n\n[\\Attribute]\npublic class Test {}\n";
     let name = Cow::Borrowed(&b"src/Test.sharp"[..]);
-    database.add(File::new(name, FileType::Host, None, Cow::Borrowed(attribute.as_bytes())));
+    database.add(File::new(name, FileType::Host, None, Cow::Borrowed(TEST_ATTRIBUTE.as_bytes())));
     // A plain PHP class, which only an `extern` line says anything about.
     let mailer = "<?php\n\nclass Mailer\n{\n    public function send(): void {}\n}\n";
     let name = Cow::Borrowed(&b"src/Mailer.php"[..]);
@@ -59,13 +77,7 @@ fn analyzed(code: &str, bindings: &str) -> IncrementalAnalysisService {
         let name = Cow::Borrowed(&b"src/Module.sharp"[..]);
         database.add(File::new(name, FileType::Host, None, Cow::Owned(module.into_bytes())));
     }
-    let mut service = IncrementalAnalysisService::new(
-        database.read_only(),
-        Default::default,
-        Settings::default(),
-        ParserSettings::default(),
-        Arc::new(PluginRegistry::with_library_providers()),
-    );
+    let mut service = service_over(&database);
     service.analyze().expect("the files analyze");
 
     service
@@ -237,4 +249,111 @@ fn a_program_a_test_constructs_takes_no_service_from_a_module() {
     assert!(reaches(&reach, "App\\Commands", "main"));
     assert!(reaches(&reach, "App\\FakeSender", "send"));
     assert!(!reaches(&reach, "App\\RealSender", "send"));
+}
+
+/// Small random numbers, the same in each run.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, count: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+
+        (self.0 >> 33) % count
+    }
+}
+
+const CLASSES: u64 = 12;
+const TEST_CLASSES: u64 = 10;
+
+/// A body that runs what a few of the project's classes do, each in one of the ways a test reaches code.
+fn random_body(numbers: &mut Numbers) -> String {
+    let calls: Vec<String> = (0..numbers.below(3))
+        .map(|_| {
+            let (class, method) = (numbers.below(CLASSES), numbers.below(3));
+            match numbers.below(6) {
+                0 => format!("new C{class}().shared()"),
+                1 => format!("Ways.deliver(new C{class}())"),
+                2 => "Ways.pay(new Paid())".to_owned(),
+                3 => format!("C{class}.LIMIT"),
+                4 => format!("Ways.map(x => x + new C{class}().m{method}())"),
+                _ => format!("new C{class}().m{method}()"),
+            }
+        })
+        .collect();
+
+    std::iter::once(numbers.below(100).to_string()).chain(calls).collect::<Vec<_>>().join(" + ")
+}
+
+/// The file of the class `C<place>` or, past [`CLASSES`], of a test class.
+fn random_file(place: u64, numbers: &mut Numbers) -> (String, String) {
+    let bodies: Vec<String> = (0..4).map(|_| random_body(numbers)).collect();
+    if place < CLASSES {
+        let base = if place % 3 == 1 { format!("C{}, Sender", place - 1) } else { "Sender".to_owned() };
+        let shared = if place % 3 == 1 { "" } else { "    public int shared() => 3;\n" };
+        let listens = if place == 5 { "    public void record(Paid paid) on Paid { this.m0(); }\n" } else { "" };
+        let over = if place % 3 == 1 { "override" } else { "virtual" };
+        let code = format!(
+            "namespace App;\n\npublic class C{place} : {base}\n{{\n    public const int LIMIT = {place};\n{shared}{listens}    public {over} int send() => {};\n    public {over} int m0() => {};\n    public {over} int m1() => {};\n    public {over} int m2() => {};\n}}\n",
+            bodies[0], bodies[1], bodies[2], bodies[3],
+        );
+
+        return (format!("src/C{place}.sharp"), code);
+    }
+    let code = format!(
+        "namespace App;\n\nimport Sharp.Testing.Test;\n\npublic class T{place}\n{{\n    private int start = {};\n\n    [Test]\n    public int first() => {};\n\n    [Test]\n    public int second() {{ const made = {}; return made + {}; }}\n}}\n",
+        place, bodies[1], bodies[2], bodies[3],
+    );
+
+    (format!("src/T{place}.sharp"), code)
+}
+
+#[test]
+fn a_walk_after_edits_of_bodies_finds_what_a_walk_of_every_test_finds() {
+    let mut numbers = Numbers(7);
+    let mut database = empty_database();
+    let mut add = |name: String, code: String| {
+        database.add(File::new(Cow::Owned(name.into_bytes()), FileType::Host, None, Cow::Owned(code.into_bytes())))
+    };
+    add("src/Test.sharp".to_owned(), TEST_ATTRIBUTE.to_owned());
+    add(
+        "src/Shared.sharp".to_owned(),
+        "namespace App;\n\npublic interface Sender\n{\n    int send();\n}\n\npublic class Paid {}\n\npublic class Ways\n{\n    public static int deliver(Sender sender) => sender.send();\n    public static int pay(Paid paid) => 1;\n    public static int map(Function<int(int)> step) => step(1);\n}\n".to_owned(),
+    );
+    let files: Vec<FileId> = (0..CLASSES + TEST_CLASSES)
+        .map(|place| {
+            let (name, code) = random_file(place, &mut numbers);
+
+            add(name, code)
+        })
+        .collect();
+    let mut service = service_over(&database);
+    service.analyze().expect("the files analyze");
+    assert_eq!(service.walked_tests().tests.len(), 2 * TEST_CLASSES as usize);
+
+    let folder = tempfile::tempdir().unwrap();
+    let objects = Objects::at(folder.path());
+    for round in 0..20 {
+        // Another run goes on from what this one stored, with its walk or with an earlier one.
+        let stored = (round % 3 != 0).then(|| service.persist(b"key", 0, &objects).expect("the analysis is stored"));
+        for _ in 0..=numbers.below(2) {
+            let place = numbers.below(CLASSES + TEST_CLASSES);
+            let (_, code) = random_file(place, &mut numbers);
+            database.update(files[place as usize], Cow::Owned(code.into_bytes()));
+        }
+        match stored {
+            Some(root) => {
+                service = service_over(&database);
+                let folders = CanonicalFolders::default();
+                assert!(service.restore(&objects, root, b"key", None, &folders).expect("the analysis is restored"));
+            }
+            None => service.update_database(database.read_only()),
+        }
+        service.analyze_incremental(None).expect("the files analyze again");
+        if round % 5 == 0 {
+            continue;
+        }
+
+        let walked = service.walked_tests().clone();
+        assert_eq!(walked.tests, walk_tests(service.codebase(), service.symbol_references()).tests);
+    }
 }

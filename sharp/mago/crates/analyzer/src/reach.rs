@@ -118,12 +118,20 @@ const TEST_SERVER: &str = "Sharp\\Testing\\TestServer";
 const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
 
 /// What the walk of each test of a codebase found.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Walked {
     pub tests: Vec<TestHash>,
     /// The `real-effect-in-test` error of each real effect a test reaches that its module doesn't bind.
     pub refusals: Vec<Issue>,
+    /// Each file a test reaches.
+    files: Vec<FileId>,
+    /// The files the tests of each class reach, by the class's name as it is declared.
+    classes: Vec<(Word, ReachedFiles)>,
 }
+
+/// The files what the tests of one class reach stands in, as their places in [`Walked::files`], or `None` when they reach
+/// code whose file isn't known, so an edit of any file may change what they reach.
+type ReachedFiles = Option<Vec<u32>>;
 
 /// One method marked `[Test]` of a test class the runner creates.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -141,12 +149,32 @@ pub struct TestHash {
 /// Walks every test of `codebase`.
 #[must_use]
 pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) -> Walked {
+    walk_where(codebase, parts, |_| true)
+}
+
+/// Walks the tests of each test class of `codebase` that `kept` doesn't hold, and takes the others from it, an earlier walk
+/// that [`Walked::forget_changed`] left only what still holds in.
+#[must_use]
+pub fn walk_other_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>, mut kept: Walked) -> Walked {
+    let classes: HashSet<Word> = kept.classes.iter().map(|(class, _)| *class).collect();
+    kept.tests.retain(|test| test.name.split_once("::").is_some_and(|(class, _)| classes.contains(&word(class))));
+    kept.add(walk_where(codebase, parts, |class| !classes.contains(&class.original_name)));
+
+    kept
+}
+
+/// Walks the tests of each test class of `codebase` that `walks` holds.
+fn walk_where(
+    codebase: &CodebaseMetadata,
+    parts: SymbolReferenceParts<'_>,
+    walks: impl Fn(&ClassLikeMetadata) -> bool,
+) -> Walked {
     // Only a class that declares a test or inherits one is a test class, so no other class-like is read.
     let classes: Vec<&ClassLikeMetadata> = codebase
         .class_likes_with_method_attribute(word(TEST_ATTRIBUTE))
         .iter()
         .filter_map(|class| codebase.get_class_like(*class))
-        .filter(|class| !class.flags.is_abstract() && codebase.is_test_class(class.name))
+        .filter(|class| !class.flags.is_abstract() && walks(class) && codebase.is_test_class(class.name))
         .collect();
     if classes.is_empty() {
         return Walked::default();
@@ -154,37 +182,96 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
     let graph = ReferenceGraph::new(codebase, parts);
     // Every build walks them all, so the walks share the threads. Each class is a job of its own, so a thread of the
     // build that takes one while it waits is soon back at the build.
-    let each: Vec<OnceLock<Vec<WalkedTest>>> = classes.iter().map(|_| OnceLock::new()).collect();
+    let each: Vec<OnceLock<WalkedClass>> = classes.iter().map(|_| OnceLock::new()).collect();
     rayon::in_place_scope(|scope| {
-        for (class, walked) in classes.into_iter().zip(&each) {
+        for (class, walked) in classes.iter().zip(&each) {
             let graph = &graph;
             scope.spawn(move |_| {
                 let _ = walked.set(tests_of(graph, class));
             });
         }
     });
-    let each = each.into_iter().filter_map(OnceLock::into_inner).flatten();
+    let each: Vec<WalkedClass> = each.into_iter().filter_map(OnceLock::into_inner).collect();
     let mut walked = Walked::default();
-    for (test, refusals) in each {
-        walked.tests.extend(test);
-        walked.refusals.extend(refusals);
+    let mut places: HashMap<FileId, u32> = HashMap::default();
+    for (class, (tests, reached)) in classes.iter().zip(each) {
+        let reached = reached.map(|files| files.into_iter().map(|file| walked.place(&mut places, file)).collect());
+        walked.classes.push((class.original_name, reached));
+        for (test, refusals) in tests {
+            walked.tests.extend(test);
+            walked.refusals.extend(refusals);
+        }
     }
-    walked.tests.sort_by(|left, right| left.name.cmp(&right.name));
-    walked.refusals.sort_by(|left, right| left.message.cmp(&right.message));
+    walked.sort();
 
     walked
+}
+
+impl Walked {
+    /// Forgets what the tests of each class reach that reached a file of `changed`, whose bodies changed since the walk
+    /// while no declaration did, and gives how many classes [`walk_other_tests`] then walks again.
+    ///
+    /// What a test reaches follows from the declarations and from what each body it reaches references, so a test that
+    /// reached no changed body reaches what it did.
+    pub fn forget_changed(&mut self, changed: &HashSet<FileId>) -> usize {
+        let count = self.classes.len();
+        // A refusal names where its test stands, which a class doesn't say.
+        if !self.refusals.is_empty() {
+            *self = Self::default();
+            return count;
+        }
+        let is_changed: Vec<bool> = self.files.iter().map(|file| changed.contains(file)).collect();
+        self.classes.retain(|(_, files)| {
+            files.as_ref().is_some_and(|files| !files.iter().any(|file| is_changed[*file as usize]))
+        });
+
+        count - self.classes.len()
+    }
+
+    /// Adds `other`, the walk of other classes.
+    fn add(&mut self, other: Self) {
+        let mut places: HashMap<FileId, u32> = self.files.iter().copied().zip(0u32..).collect();
+        for (class, reached) in other.classes {
+            let reached = reached.map(|files| {
+                files.into_iter().map(|file| self.place(&mut places, other.files[file as usize])).collect()
+            });
+            self.classes.push((class, reached));
+        }
+        self.tests.extend(other.tests);
+        self.refusals.extend(other.refusals);
+        self.sort();
+    }
+
+    /// The place of `file` among the files, which `places` gives of each that has one.
+    fn place(&mut self, places: &mut HashMap<FileId, u32>, file: FileId) -> u32 {
+        *places.entry(file).or_insert_with(|| {
+            self.files.push(file);
+
+            u32::try_from(self.files.len() - 1).unwrap_or(u32::MAX)
+        })
+    }
+
+    fn sort(&mut self) {
+        self.tests.sort_by(|left, right| left.name.cmp(&right.name));
+        self.refusals.sort_by(|left, right| left.message.cmp(&right.message));
+    }
 }
 
 /// A test the runner calls, when it does, and the refusals of its method.
 type WalkedTest = (Option<TestHash>, Vec<Issue>);
 
+/// The tests of a class, and each file what they reach stands in, or `None` when that of some of it isn't known.
+type WalkedClass = (Vec<WalkedTest>, Option<HashSet<FileId>>);
+
 /// Each test of `class`. They stand in one file, so they share its services, and what creating the class reaches.
-fn tests_of(graph: &ReferenceGraph<'_>, class: &ClassLikeMetadata) -> Vec<WalkedTest> {
+fn tests_of(graph: &ReferenceGraph<'_>, class: &ClassLikeMetadata) -> WalkedClass {
     let codebase = graph.codebase;
     let services = graph.services(class.span.file_id);
     let built = Built::of(graph.built(&services, codebase.class_key(class.name)));
+    let mut files = Some(HashSet::from_iter([class.span.file_id]));
+    graph.add_files(&mut files, built.reached.iter().copied());
 
-    class
+    let tests = class
         .declaring_method_ids
         .iter()
         .filter_map(|(method, declaring)| {
@@ -194,20 +281,25 @@ fn tests_of(graph: &ReferenceGraph<'_>, class: &ClassLikeMetadata) -> Vec<Walked
                 .iter()
                 .find(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE))?;
 
-            let (test, refusals) = test_of(graph, &built, class, *method, metadata, !test.arguments.is_empty());
+            let (test, refusals) =
+                test_of(graph, &built, class, *method, metadata, !test.arguments.is_empty(), &mut files);
             // The runner calls public methods alone, and a test that reaches what it can't get is refused whether it
             // runs or not.
             let runs = metadata.method_metadata.as_ref().is_some_and(|method| method.visibility.is_public());
 
             Some((runs.then_some(test), refusals))
         })
-        .collect()
+        .collect();
+
+    (tests, files)
 }
 
 /// The walk of what creating a test class reaches, with what each of its tests needs of that reach, so a test looks only
 /// at what it reaches beside it.
 struct Built<'graph, 'codebase> {
     walk: Walk<'graph, 'codebase>,
+    /// Each declaration it reaches.
+    reached: Vec<u32>,
     hashes: Hashes,
     real: bool,
 }
@@ -218,7 +310,7 @@ impl<'graph, 'codebase> Built<'graph, 'codebase> {
         let hashes = walk.graph.hashes(reached.iter().copied());
         let real = walk.graph.is_real(&walk.reach, &made, &reached);
 
-        Self { walk, hashes, real }
+        Self { walk, reached, hashes, real }
     }
 }
 
@@ -235,7 +327,8 @@ impl Hashes {
     }
 }
 
-/// The test `method` of `class`, which `metadata` declares, with the hash of what it reaches and its refusals.
+/// The test `method` of `class`, which `metadata` declares, with the hash of what it reaches and its refusals. Each file
+/// what it reaches stands in joins `files`.
 fn test_of<'codebase>(
     graph: &ReferenceGraph<'codebase>,
     built: &Built<'_, 'codebase>,
@@ -243,11 +336,16 @@ fn test_of<'codebase>(
     method: Word,
     metadata: &FunctionLikeMetadata,
     takes_arguments: bool,
+    files: &mut Option<HashSet<FileId>>,
 ) -> (TestHash, Vec<Issue>) {
     let codebase = graph.codebase;
     let declared = metadata.original_name;
     let Walk { reach, reached, made, .. } = built.walk.clone().to(codebase.class_key(class.name), method);
     let real = built.real || graph.is_real(&reach, &made, &reached);
+    graph.add_files(files, reached.iter().copied());
+    if let Some(files) = files {
+        files.extend(&reach.modules);
+    }
     let refusals = metadata.name_span.map_or_else(Vec::new, |at| {
         let test = format!("{}.{declared}", short_name(class.original_name));
 
@@ -312,6 +410,7 @@ fn namespace_as_written(codebase: &CodebaseMetadata, namespace: Word) -> String 
 /// It numbers each declaration and each class-like, so a walk marks what it reached with one bit each.
 pub struct ReferenceGraph<'codebase> {
     codebase: &'codebase CodebaseMetadata,
+    definitions: HashMap<SymbolIdentifier, Definition>,
     declarations: Vec<Declaration>,
     numbers: HashMap<SymbolIdentifier, u32>,
     references: References,
@@ -348,6 +447,9 @@ struct Declaration {
     references: OnceLock<Vec<Edge>>,
     /// The hash of its name and its hash, which every test that reaches it takes.
     named_hash: OnceLock<Option<u64>>,
+    /// Each file whose edit changes what it is or references: the one that declares it, and for a class-like those of
+    /// each one above it. `None` when two files declare it, or no file is known to hold what it references.
+    files: OnceLock<Option<Vec<FileId>>>,
 }
 
 impl Declaration {
@@ -480,7 +582,7 @@ impl<'codebase> ReferenceGraph<'codebase> {
 
                 (references, by_members)
             },
-            || (definition_hashes(codebase), listening_rows_of(codebase)),
+            || (definitions_of(codebase), listening_rows_of(codebase)),
         );
 
         let mut numbers = Numbers::default();
@@ -524,11 +626,12 @@ impl<'codebase> ReferenceGraph<'codebase> {
             .map(|name| Declaration {
                 name: *name,
                 class: class_numbers.get(&name.0).copied(),
-                hash: definitions.get(name).copied(),
+                hash: definitions.get(name).map(|definition| definition.hash),
                 any_effect: OnceLock::new(),
                 runs: OnceLock::new(),
                 references: OnceLock::new(),
                 named_hash: OnceLock::new(),
+                files: OnceLock::new(),
             })
             .collect();
 
@@ -545,6 +648,7 @@ impl<'codebase> ReferenceGraph<'codebase> {
 
         Self {
             codebase,
+            definitions,
             declarations,
             numbers,
             references,
@@ -581,6 +685,53 @@ impl<'codebase> ReferenceGraph<'codebase> {
 
             edges(self.codebase, declaration.name, references, &self.by_members, &self.numbers)
         })
+    }
+
+    /// Adds the files of each of `declarations` to `files`, and makes it `None` when those of one aren't known.
+    fn add_files(&self, files: &mut Option<HashSet<FileId>>, declarations: impl Iterator<Item = u32>) {
+        for declaration in declarations {
+            let Some(known) = files else {
+                return;
+            };
+            let declaration = &self.declarations[declaration as usize];
+            match declaration.files.get_or_init(|| self.files_of(declaration.name)) {
+                Some(declaring) => known.extend(declaring),
+                None => *files = None,
+            }
+        }
+    }
+
+    fn files_of(&self, name: SymbolIdentifier) -> Option<Vec<FileId>> {
+        let (class, member) = name;
+        let mut files: Vec<FileId> = self.file_of(name)?.into_iter().collect();
+        if class != empty_word() && member == empty_word() {
+            let above: Vec<Word> = match self.codebase.known_above(class) {
+                Some(above) => above.to_vec(),
+                None => self.codebase.get_class_ancestors(class).into_iter().collect(),
+            };
+            for class in above {
+                files.extend(self.file_of((self.codebase.class_key(class), empty_word()))?);
+            }
+        }
+
+        Some(files)
+    }
+
+    /// The file that declares `name`, when one does, or `None` when it isn't known.
+    fn file_of(&self, name: SymbolIdentifier) -> Option<Option<FileId>> {
+        let (class, _) = name;
+        // A constant or a property written beside another stands where its class-like does.
+        let class_like = || self.definitions.get(&(class, empty_word())).filter(|_| class != empty_word());
+        if let Some(definition) = self.definitions.get(&name).or_else(class_like) {
+            return definition.file.map(Some);
+        }
+        let file = if class == empty_word() {
+            self.codebase.function_likes.get(&name).map(|function| function.span.file_id)
+        } else {
+            self.codebase.class_like_row(class).map(|row| row.file_id)
+        };
+
+        (file.is_some() || !self.references.contains_key(&name)).then_some(file)
     }
 
     /// One hash of everything `reach` holds, the same as long as none of it changes, wherever it sits in its file.
@@ -1043,22 +1194,40 @@ fn is_of_the_library(name: Word) -> bool {
     name.as_bytes().get(..LIBRARY.len()).is_some_and(|start| start.eq_ignore_ascii_case(LIBRARY))
 }
 
-fn definition_hashes(codebase: &CodebaseMetadata) -> HashMap<SymbolIdentifier, u64> {
-    let mut hashes = HashMap::default();
-    for node in codebase.file_signatures.values().flat_map(|signature| &signature.ast_nodes) {
-        let class = codebase.class_key(node.name);
-        if node.is_function || codebase.class_like_row(class).is_none() {
-            hashes.insert((empty_word(), node.name), node.hash);
-            continue;
-        }
-        hashes.insert((class, empty_word()), node.signature_hash);
-        for member in &node.children {
-            let name = if member.is_function { codebase.method_key(class, member.name) } else { member.name };
-            hashes.insert((class, name), member.hash);
+/// What a file's signature says of a declaration.
+struct Definition {
+    hash: u64,
+    /// The file, or `None` when two files declare the name.
+    file: Option<FileId>,
+}
+
+fn definitions_of(codebase: &CodebaseMetadata) -> HashMap<SymbolIdentifier, Definition> {
+    let mut definitions: HashMap<SymbolIdentifier, Definition> = HashMap::default();
+    let mut define = |name: SymbolIdentifier, hash: u64, file: FileId| {
+        definitions
+            .entry(name)
+            .and_modify(|definition| {
+                definition.hash = hash;
+                definition.file = definition.file.filter(|first| *first == file);
+            })
+            .or_insert(Definition { hash, file: Some(file) });
+    };
+    for (file, signature) in &codebase.file_signatures {
+        for node in &signature.ast_nodes {
+            let class = codebase.class_key(node.name);
+            if node.is_function || codebase.class_like_row(class).is_none() {
+                define((empty_word(), node.name), node.hash, *file);
+                continue;
+            }
+            define((class, empty_word()), node.signature_hash, *file);
+            for member in &node.children {
+                let name = if member.is_function { codebase.method_key(class, member.name) } else { member.name };
+                define((class, name), member.hash, *file);
+            }
         }
     }
 
-    hashes
+    definitions
 }
 
 /// The classes `type` names, its type arguments' and elements' included.

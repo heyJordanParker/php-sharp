@@ -13,7 +13,6 @@ use mago_analyzer::artifacts::CallTarget;
 use mago_analyzer::effects::Effects;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::reach::Walked;
-use mago_analyzer::reach::walk_tests;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
@@ -62,8 +61,6 @@ pub struct Server {
     database: Database<'static>,
     service: IncrementalAnalysisService,
     scope: Option<Scope>,
-    /// What [`Self::walked_tests`] found in the last analysis, until another one.
-    walked: Arc<OnceLock<Walked>>,
 }
 
 /// Whether a file is one [`Server::scoped_to`] reports in.
@@ -98,7 +95,7 @@ impl Server {
             .with_progress_bars(use_progress_bars)
             .with_autoloader(autoloader);
 
-        Self { database, service, scope: None, walked: Arc::default() }
+        Self { database, service, scope: None }
     }
 
     /// Keep, from each analysis from scratch, what it gives the lowering of each PHP# file, so [`Server::compile`]
@@ -236,13 +233,13 @@ impl Server {
     /// What each test of the last analysis reaches, worked out by the first caller. A caller on one of rayon's threads
     /// would keep [`Self::walk_tests_ahead`] from that thread while it waits for it, so none calls it there.
     pub fn walked_tests(&self) -> &Walked {
-        self.walked.get_or_init(|| walk_tests(self.codebase(), self.symbol_references()))
+        self.service.walked_tests()
     }
 
     /// What gives [`Self::walked_tests`] to a thread that outlives this borrow, once [`Self::walk_tests_ahead`] has them.
     #[must_use]
     pub fn tests_ahead(&self) -> TestsAhead {
-        TestsAhead(Arc::clone(&self.walked))
+        TestsAhead(self.service.shared_walk())
     }
 
     /// Has the next [`Self::compile`] prepare for the [`Self::persist`] after it while it lowers the changed files.
@@ -250,26 +247,10 @@ impl Server {
         self.service.persist_after_compile();
     }
 
-    /// Starts to work out [`Self::walked_tests`] on threads of its own, with a stack of `stack_size` bytes each, while the
-    /// caller goes on. On the threads the caller uses, the caller would take tests to walk whenever it waits for one.
+    /// Starts to work out [`Self::walked_tests`] on threads of its own, with a stack of `stack_size` bytes each, as
+    /// [`IncrementalAnalysisService::walk_tests_ahead`] does.
     pub fn walk_tests_ahead(&self, stack_size: usize) {
-        let walked = Arc::clone(&self.walked);
-        let codebase = self.service.shared_codebase();
-        let references = self.service.shared_symbol_references();
-        // Without the thread, the first caller works it out.
-        let _ = std::thread::Builder::new().name("tests".to_owned()).stack_size(stack_size).spawn(move || {
-            let [native, external, late] = &references;
-            let walk = || walk_tests(&codebase, SymbolReferenceParts::new(native, external, late));
-            let threads = rayon::ThreadPoolBuilder::new()
-                .num_threads(rayon::current_num_threads())
-                .stack_size(stack_size)
-                .thread_name(|at| format!("tests {at}"))
-                .build();
-            walked.get_or_init(|| match threads {
-                Ok(threads) => threads.install(walk),
-                Err(_) => walk(),
-            });
-        });
+        self.service.walk_tests_ahead(stack_size);
     }
 
     /// The issues of `file_id` and what its analysis found in it, as the type of each expression, against the last
@@ -322,8 +303,6 @@ impl Server {
         hosts: Option<&[u8]>,
         folders: &CanonicalFolders,
     ) -> Result<bool, ServerError> {
-        self.walked = Arc::default();
-
         Ok(self.service.restore(objects, root, key, hosts, folders)?)
     }
 
@@ -338,8 +317,6 @@ impl Server {
         hosts: Option<&[u8]>,
         folders: &CanonicalFolders,
     ) -> Result<bool, ServerError> {
-        self.walked = Arc::default();
-
         Ok(self.service.take(stored, hosts, folders)?)
     }
 
@@ -610,8 +587,6 @@ impl Server {
             .as_ref()
             .map(|scope| self.database.files().filter(|file| scope(file)).map(|file| file.id).collect::<HashSet<_>>());
         self.service.set_node_analysis_files(files.clone());
-        self.walked = Arc::default();
-
         let result = analyze(&mut self.service)
             .inspect_err(|_| self.service.reset())
             .map(|result| reported_in(result, files.as_ref()))

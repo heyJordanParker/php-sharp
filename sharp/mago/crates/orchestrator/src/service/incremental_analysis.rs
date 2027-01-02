@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicU64;
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::Ordering::Relaxed;
 use std::thread::JoinHandle;
 #[cfg(not(target_arch = "wasm32"))]
@@ -51,6 +51,9 @@ use mago_analyzer::external::change_fingerprint;
 use mago_analyzer::external::read_answer;
 use mago_analyzer::is_collection_member;
 use mago_analyzer::plugin::PluginRegistry;
+use mago_analyzer::reach::Walked;
+use mago_analyzer::reach::walk_other_tests;
+use mago_analyzer::reach::walk_tests;
 use mago_analyzer::settings::Settings;
 use mago_analyzer::sharp_calls::is_gone_from_sharp;
 #[cfg(not(target_arch = "wasm32"))]
@@ -453,6 +456,8 @@ struct Persisted<'state> {
     reach: Option<[u8; 32]>,
     /// The name of the analysis whose use findings the [`USE_FINDINGS`] blob holds, when the tree holds them.
     use_findings: Option<[u8; 32]>,
+    /// Each file whose bodies changed since the walk the [`WALKED_TESTS`] blob holds.
+    changed_since_walk: Vec<FileId>,
     /// The name of the analysis whose reached files the [`REACHED_FILES`] tree holds, when the tree holds them.
     reached_files: Option<[u8; 32]>,
     /// The name of the reach one compile's laws phase made each law check of the [`CHECKED_LAWS`] blob over, when one
@@ -513,6 +518,10 @@ const REACH: &[u8] = b"reach";
 /// over the analysis named by the state's `use_findings`.
 const USE_FINDINGS: &[u8] = b"use-findings";
 
+/// The tree's entry for the last walk of the tests, of the analysis before the bodies of the state's `changed_since_walk`
+/// changed.
+const WALKED_TESTS: &[u8] = b"walked-tests";
+
 /// The name of the tree of an analysis's tree that holds the files the cascade walk reaches from each file, over the
 /// analysis named by the state's `reached_files`.
 const REACHED_FILES: &[u8] = b"reached-files";
@@ -526,7 +535,7 @@ const CHECKED_LAWS: &[u8] = b"checked-laws";
 const SHARED: &[u8] = b"shared";
 
 /// Each name in the analysis tree that names no codebase part.
-const TREE_NAMES: [&[u8]; 13] = [
+const TREE_NAMES: [&[u8]; 14] = [
     STATE,
     REST,
     MAPS,
@@ -538,6 +547,7 @@ const TREE_NAMES: [&[u8]; 13] = [
     EFFECT_GROUPS,
     REACH,
     USE_FINDINGS,
+    WALKED_TESTS,
     REACHED_FILES,
     CHECKED_LAWS,
 ];
@@ -870,7 +880,38 @@ impl StoredQueries {
     {
         let (_, id) = stored.filter(|(stored, _)| *stored == name)?;
 
+        self.read(id)
+    }
+
+    /// The answer the object `id` of the store holds, when it reads.
+    fn read<T>(&self, id: ObjectId) -> Option<T>
+    where
+        T: StoredAnswer + 'static,
+    {
         self.ahead.take(id).or_else(|| T::read(&self.objects, id))
+    }
+}
+
+/// The last walk of the tests before an analysis.
+struct WalkedBefore {
+    walk: LastWalk,
+    /// Each file whose bodies changed since it.
+    changed: HashSet<FileId>,
+}
+
+enum LastWalk {
+    Held(Box<Walked>),
+    /// The [`WALKED_TESTS`] blob of the store the analysis was restored from.
+    Stored(ObjectId),
+}
+
+impl StoredAnswer for Walked {
+    fn read(objects: &Objects, id: ObjectId) -> Option<Self> {
+        decoded(objects, id)
+    }
+
+    fn write(&self, batch: &Batch<'_>) -> Result<ObjectId, OrchestratorError> {
+        batch.write_blob(&encode(self)?).map_err(not_stored)
     }
 }
 
@@ -1030,6 +1071,7 @@ impl StoredAnalysis {
         let mut ahead = AnswersAhead::default();
         ahead.start::<Effects>(objects, &tree, EFFECTS);
         ahead.start::<(UseFindings, UseFindings)>(objects, &tree, USE_FINDINGS);
+        ahead.start::<Walked>(objects, &tree, WALKED_TESTS);
         #[cfg(not(target_arch = "wasm32"))]
         ahead.start::<Reach>(objects, &tree, REACH);
         // The maps an edit reads are decoded meanwhile too.
@@ -1573,6 +1615,12 @@ pub struct IncrementalAnalysisService {
     plain: Option<Box<PlainLayer>>,
     /// What the last pass changed, which [`Self::analyze_with_hosts`] rechecks with the hosts.
     last_change: Option<PassChange>,
+    /// What the tests of the last analysis reach, once a caller walked them.
+    walked: Arc<OnceLock<Walked>>,
+    /// Whether [`Self::walk_tests_ahead`] walks the tests of the last analysis.
+    walks_ahead: AtomicBool,
+    /// The last walk of the tests before that, while only bodies changed since.
+    walked_before: Mutex<Option<WalkedBefore>>,
     /// Whether [`Self::analyze_with_hosts`] analyzed with the hosts with no analysis without them under it, which
     /// [`Self::persist`] then never stores, since the analysis a compile lowers from never holds what the hosts gave.
     hosted_alone: Option<Vec<u8>>,
@@ -1848,6 +1896,9 @@ impl IncrementalAnalysisService {
             hosted: None,
             plain: None,
             last_change: None,
+            walked: Arc::default(),
+            walks_ahead: AtomicBool::new(false),
+            walked_before: Mutex::default(),
             hosted_alone: None,
             kept_hosted: Mutex::default(),
             stale_hosted: HashSet::default(),
@@ -1984,6 +2035,7 @@ impl IncrementalAnalysisService {
         self.hosted = None;
         self.plain = None;
         self.last_change = None;
+        self.forget_walk();
         self.hosted_alone = None;
         *self.kept_hosted.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
         self.stale_hosted.clear();
@@ -2296,6 +2348,26 @@ impl IncrementalAnalysisService {
             &batch,
         )?;
 
+        // A walk of the analysis with the extension hosts is none of the analysis the store restores first.
+        let of_this = self.plain.is_none() && self.hosted_alone.is_none();
+        let (walked_tests, changed_since_walk) = match self.finished_walk() {
+            _ if !of_this => (None, Vec::new()),
+            Some(walked) => (Some(walked.write(&batch)?), Vec::new()),
+            None => match &*self.walked_before.lock().unwrap_or_else(PoisonError::into_inner) {
+                Some(WalkedBefore { walk, changed }) => {
+                    let walk = match walk {
+                        LastWalk::Held(walked) => Some(walked.write(&batch)?),
+                        LastWalk::Stored(id) => same_store.map(|_| *id),
+                    };
+                    let mut changed: Vec<FileId> = changed.iter().copied().collect();
+                    changed.sort_unstable();
+
+                    (walk, changed)
+                }
+                None => (None, Vec::new()),
+            },
+        };
+
         let pass_reads = plain.map_or(&self.pass_reads, |plain| &plain.pass_reads);
         let codebase_issues = plain.map_or(&self.codebase_issues, |plain| &plain.codebase_issues);
         let lifecycle_issues = plain.map_or(&self.lifecycle_issues, |plain| &plain.lifecycle_issues);
@@ -2323,6 +2395,7 @@ impl IncrementalAnalysisService {
             effects: effects.map(|(name, _)| *name.as_bytes()),
             reach: reach.map(|(name, _)| *name.as_bytes()),
             use_findings: use_findings.map(|(name, _)| *name.as_bytes()),
+            changed_since_walk,
             reached_files: reached_files.map(|(name, _)| *name.as_bytes()),
             checked_laws: checked_laws.and_then(|(reach, _)| reach).map(|name| *name.as_bytes()),
             hosted_alone: self.hosted_alone.as_deref().map(Cow::Borrowed),
@@ -2423,6 +2496,9 @@ impl IncrementalAnalysisService {
         }
         if let Some((_, blob)) = use_findings {
             tree.insert(USE_FINDINGS, Kind::Blob, blob);
+        }
+        if let Some(blob) = walked_tests {
+            tree.insert(WALKED_TESTS, Kind::Blob, blob);
         }
         if let Some((_, reached)) = reached_files {
             tree.insert(REACHED_FILES, Kind::Tree, reached);
@@ -2630,6 +2706,12 @@ impl IncrementalAnalysisService {
         self.hosted = project.map(|project| HostedLayer { files: hosted_files, parts: hosted_parts, project });
         self.plain = None;
         self.last_change = None;
+        self.forget_walk();
+        *self.walked_before.get_mut().unwrap_or_else(PoisonError::into_inner) =
+            tree.get(WALKED_TESTS).map(|(_, id)| WalkedBefore {
+                walk: LastWalk::Stored(id),
+                changed: state.changed_since_walk.into_iter().collect(),
+            });
         self.hosted_alone = hosted_alone;
         self.file_states = file_states;
         self.prelude_entries = prelude_entries;
@@ -2726,6 +2808,7 @@ impl IncrementalAnalysisService {
     ) -> Result<AnalysisResult, OrchestratorError> {
         self.plugin_registry = plugin_registry;
         self.keeps_lowering_inputs = false;
+        self.forget_walk();
         if !self.initialized {
             self.hosted_alone = Some(hosts);
 
@@ -3038,6 +3121,93 @@ impl IncrementalAnalysisService {
     pub fn shared_symbol_references(&self) -> [Shared<SymbolReferences>; 3] {
         [&self.native_symbol_references, &self.external_symbol_references, &self.late_symbol_references]
             .map(Shared::clone)
+    }
+
+    /// What each test of the last analysis reaches, worked out by the first caller. A caller on one of rayon's threads
+    /// would keep [`Self::walk_tests_ahead`] from that thread while it waits for it, so none calls it there.
+    pub fn walked_tests(&self) -> &Walked {
+        self.walked.get_or_init(|| match self.walk_before() {
+            Some((walked, 0)) => walked,
+            Some((kept, _)) => walk_other_tests(&self.codebase, self.symbol_references(), kept),
+            None => walk_tests(&self.codebase, self.symbol_references()),
+        })
+    }
+
+    /// What holds [`Self::walked_tests`] once a caller worked them out, for a thread that outlives this borrow.
+    #[must_use]
+    pub fn shared_walk(&self) -> Arc<OnceLock<Walked>> {
+        Arc::clone(&self.walked)
+    }
+
+    /// Starts to work out [`Self::walked_tests`] on threads of its own, with a stack of `stack_size` bytes each, while the
+    /// caller goes on. On the threads the caller uses, the caller would take tests to walk whenever it waits for one.
+    pub fn walk_tests_ahead(&self, stack_size: usize) {
+        // An edit whose bodies no test reaches leaves each test what it reached.
+        let (kept, classes) = match self.walk_before() {
+            Some((walked, 0)) => {
+                self.walked.get_or_init(|| walked);
+                return;
+            }
+            Some((kept, classes)) => (kept, classes),
+            None => (Walked::default(), usize::MAX),
+        };
+        let walked = Arc::clone(&self.walked);
+        let codebase = self.shared_codebase();
+        let references = self.shared_symbol_references();
+        // Without the thread, the first caller works it out.
+        let started = std::thread::Builder::new().name("tests".to_owned()).stack_size(stack_size).spawn(move || {
+            let [native, external, late] = &references;
+            let walk = || walk_other_tests(&codebase, SymbolReferenceParts::new(native, external, late), kept);
+            let threads = rayon::ThreadPoolBuilder::new()
+                .num_threads(rayon::current_num_threads().min(classes.saturating_add(1)))
+                .stack_size(stack_size)
+                .thread_name(|at| format!("tests {at}"))
+                .build();
+            walked.get_or_init(|| match threads {
+                Ok(threads) => threads.install(walk),
+                Err(_) => walk(),
+            });
+        });
+        self.walks_ahead.store(started.is_ok(), Relaxed);
+    }
+
+    /// What the tests of the last analysis reach, when a caller asked for it.
+    fn finished_walk(&self) -> Option<&Walked> {
+        if self.walks_ahead.load(Relaxed) { Some(self.walked.wait()) } else { self.walked.get() }
+    }
+
+    /// What the last walk before the last analysis found that still holds, and how many test classes there are beside it.
+    fn walk_before(&self) -> Option<(Walked, usize)> {
+        let WalkedBefore { walk, changed } =
+            self.walked_before.lock().unwrap_or_else(PoisonError::into_inner).take()?;
+        let mut walked = match walk {
+            LastWalk::Held(walked) => *walked,
+            LastWalk::Stored(id) => {
+                let store = self.queries.lock().unwrap_or_else(PoisonError::into_inner);
+
+                store.as_ref()?.read(id)?
+            }
+        };
+        let forgotten = walked.forget_changed(&changed);
+
+        Some((walked, forgotten))
+    }
+
+    /// Makes the walk of the last analysis the one before, as another analysis starts.
+    fn leave_walk(&mut self) {
+        let walked = std::mem::take(&mut self.walked);
+        *self.walks_ahead.get_mut() = false;
+        if let Some(walked) = walked.get() {
+            *self.walked_before.get_mut().unwrap_or_else(PoisonError::into_inner) =
+                Some(WalkedBefore { walk: LastWalk::Held(Box::new(walked.clone())), changed: HashSet::default() });
+        }
+    }
+
+    /// Drops what earlier walks found, since more than bodies may have changed.
+    fn forget_walk(&mut self) {
+        self.walked = Arc::default();
+        *self.walks_ahead.get_mut() = false;
+        *self.walked_before.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Makes the recheck after a [`Self::restore`] that finds no changed file do no work, without extension hosts,
@@ -3628,6 +3798,7 @@ impl IncrementalAnalysisService {
 
     /// [`Self::analyze`] but the project-wide passes, which [`Self::check_project`] runs, and the issues it collects.
     fn analyze_files(&mut self) -> Result<Pass, OrchestratorError> {
+        self.forget_walk();
         let scan = Phase::start("scan");
         self.codebase_scan_unsent = false;
         self.codebase_scan_plan = self
@@ -4072,6 +4243,7 @@ impl IncrementalAnalysisService {
                 "analyze() must be called before analyze_incremental()".to_string(),
             ));
         }
+        self.leave_walk();
         let scan_phase = Phase::start("scan");
         // What the last analysis gave the lowering holds for the files it saw, and this one may change any of them.
         for state in self.file_states.values_mut() {
@@ -4652,6 +4824,7 @@ impl IncrementalAnalysisService {
             .collect();
         // An analysis with the extension hosts laid over the state the last pass left takes what that pass changed as
         // changed since its own last analysis, which that pass's writes already hold.
+        let carries = carried.is_some();
         if let Some(carried) = carried {
             diff.extend(carried.diff);
             changed_module_namespaces.extend(carried.modules);
@@ -4665,6 +4838,30 @@ impl IncrementalAnalysisService {
             && deleted_count == 0
             && changed_module_namespaces.is_empty()
             && changed_bindings.is_empty();
+        // A class-like no signature holds, as an event or a case that carries data, may have changed beside its bodies.
+        let in_signature = |(file_id, metadata): &(FileId, CodebaseMetadata)| {
+            let signature = metadata.file_signatures.get(file_id);
+            let is_declared = |name: &Word| {
+                signature.is_some_and(|signature| signature.ast_nodes.iter().any(|node| node.name == *name))
+            };
+
+            metadata.class_likes.keys().all(is_declared)
+        };
+        let is_patch = |(file_id, _): &(FileId, CodebaseMetadata)| {
+            self.database.get(file_id).is_ok_and(|file| file.file_type.is_patch())
+        };
+        if body_only
+            && !carries
+            && renamed.is_empty()
+            && refined.is_empty()
+            && new_file_scans.iter().all(|scan| in_signature(scan) && !is_patch(scan))
+        {
+            if let Some(before) = self.walked_before.get_mut().unwrap_or_else(PoisonError::into_inner) {
+                before.changed.extend(new_file_scans.iter().map(|(file_id, _)| *file_id));
+            }
+        } else {
+            self.forget_walk();
+        }
 
         if !body_only {
             for &file_id in &unchanged_file_ids {
