@@ -139,7 +139,8 @@ impl PartialOrd for Word {
 impl Ord for Word {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
-        self.as_bytes().cmp(other.as_bytes())
+        // Names in order share their first words, and a word's bytes stand in one place.
+        if self == other { Ordering::Equal } else { self.as_bytes().cmp(other.as_bytes()) }
     }
 }
 

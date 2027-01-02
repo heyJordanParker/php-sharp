@@ -1,5 +1,4 @@
 use std::hash::Hash;
-#[cfg(feature = "serde")]
 use std::sync::LazyLock;
 use std::sync::OnceLock;
 
@@ -20,6 +19,7 @@ use crate::context::ScopeContext;
 use crate::diff::CodebaseDiff;
 use crate::identifier::function_like::FunctionLikeIdentifier;
 use crate::identifier::method::MethodIdentifier;
+use crate::lists::Lists;
 use crate::metadata::CodebaseMetadata;
 use crate::symbol::SymbolIdentifier;
 
@@ -69,7 +69,7 @@ pub enum CascadeEdge {
 }
 
 /// What a recorded reference starts from: a symbol or member, which belongs to a class-like or to none, or a file.
-pub trait Referrer: Copy + Eq + Ord + std::hash::Hash + Send + Sync {
+pub trait Referrer: mago_word::lists::Name + Send + Sync {
     /// The class-like a member belongs to, or the symbol itself, for a symbol or member, and none for a file.
     fn class(self) -> Option<Word>;
 }
@@ -95,18 +95,18 @@ impl Referrer for Word {
 /// sorted list without repeats, since most hold a handful of members, and a list costs one allocation where a hash set
 /// costs a table.
 #[derive(Debug, Clone)]
-pub struct References<K: Referrer> {
+pub struct References<K> {
     /// Each source's targets.
-    to: StableMap<K, Vec<SymbolIdentifier>>,
+    to: Lists<K>,
     /// Each target's sources.
     referrers: OnceLock<HashMap<SymbolIdentifier, Vec<K>>>,
     /// The sources that are a class-like or one of its members, by the class-like.
     by_class: OnceLock<HashMap<Word, Vec<K>>>,
 }
 
-impl<K: Referrer> Default for References<K> {
+impl<K> Default for References<K> {
     fn default() -> Self {
-        Self { to: StableMap::default(), referrers: OnceLock::new(), by_class: OnceLock::new() }
+        Self { to: Lists::default(), referrers: OnceLock::new(), by_class: OnceLock::new() }
     }
 }
 
@@ -121,27 +121,27 @@ impl<K: Referrer> Eq for References<K> {}
 #[cfg(feature = "serde")]
 impl<K> serde::Serialize for References<K>
 where
-    K: Referrer + serde::Serialize + mago_word::lists::Name,
+    K: Referrer + serde::Serialize,
 {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        mago_word::lists::serialize(&self.to, serializer)
+        self.to.serialize(serializer)
     }
 }
 
 #[cfg(feature = "serde")]
 impl<'de, K> serde::Deserialize<'de> for References<K>
 where
-    K: Referrer + serde::Deserialize<'de> + mago_word::lists::Name,
+    K: Referrer + serde::Deserialize<'de>,
 {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         // Each list is written sorted, as it is held.
-        let to = mago_word::lists::deserialize(deserializer)?;
+        let to = Lists::deserialize(deserializer)?;
 
         Ok(Self { to, ..Self::default() })
     }
@@ -194,7 +194,7 @@ impl<K: Referrer> References<K> {
         self.referrers.get_or_init(|| {
             let mut referrers: HashMap<SymbolIdentifier, Vec<K>> =
                 HashMap::with_capacity_and_hasher(self.to.len(), FixedState::default());
-            for (source, targets) in &self.to {
+            for (source, targets) in self.to.iter() {
                 for target in targets {
                     referrers.entry(*target).or_default().push(*source);
                 }
@@ -207,7 +207,7 @@ impl<K: Referrer> References<K> {
     fn by_class(&self) -> &HashMap<Word, Vec<K>> {
         self.by_class.get_or_init(|| {
             let mut by_class: HashMap<Word, Vec<K>> = HashMap::default();
-            for source in self.to.keys() {
+            for (source, _) in self.to.iter() {
                 if let Some(class) = source.class() {
                     by_class.entry(class).or_default().push(*source);
                 }
@@ -219,9 +219,11 @@ impl<K: Referrer> References<K> {
 
     /// Records that `source` references `target`, and whether it was new.
     pub fn insert(&mut self, source: K, target: SymbolIdentifier) -> bool {
-        if !insert_sorted(self.to.entry(source).or_default(), target) {
+        // The list is copied from the last analysis's when it changes, so one that doesn't stays shared.
+        if self.to.get(&source).is_some_and(|targets| targets.binary_search(&target).is_ok()) {
             return false;
         }
+        insert_sorted(self.to.of(source), target);
         if let Some(referrers) = self.referrers.get_mut() {
             insert_sorted(referrers.entry(target).or_default(), source);
         }
@@ -250,7 +252,7 @@ impl<K: Referrer> References<K> {
     /// What `source` references, sorted.
     #[must_use]
     pub fn get(&self, source: &K) -> Option<&[SymbolIdentifier]> {
-        self.to.get(source).map(Vec::as_slice)
+        self.to.get(source)
     }
 
     #[must_use]
@@ -304,11 +306,15 @@ impl<K: Referrer> References<K> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&K, &[SymbolIdentifier])> {
-        self.to.iter().map(|(source, targets)| (source, targets.as_slice()))
+        self.to.iter()
     }
 
     pub fn values(&self) -> impl Iterator<Item = &[SymbolIdentifier]> {
-        self.to.values().map(Vec::as_slice)
+        self.to.iter().map(|(_, targets)| targets)
+    }
+
+    fn settle(&mut self) {
+        self.to.settle();
     }
 
     #[must_use]
@@ -330,21 +336,9 @@ impl<K: Referrer> std::ops::Index<&K> for References<K> {
     }
 }
 
-impl<'references, K: Referrer> IntoIterator for &'references References<K> {
-    type Item = (&'references K, &'references [SymbolIdentifier]);
-    type IntoIter = std::iter::Map<
-        std::collections::hash_map::Iter<'references, K, Vec<SymbolIdentifier>>,
-        fn((&'references K, &'references Vec<SymbolIdentifier>)) -> (&'references K, &'references [SymbolIdentifier]),
-    >;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.to.iter().map(|(source, targets)| (source, targets.as_slice()))
-    }
-}
-
 impl<K: Referrer> IntoIterator for References<K> {
     type Item = (K, Vec<SymbolIdentifier>);
-    type IntoIter = std::collections::hash_map::IntoIter<K, Vec<SymbolIdentifier>>;
+    type IntoIter = std::vec::IntoIter<Self::Item>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.to.into_iter()
@@ -373,7 +367,7 @@ pub enum SymbolReferenceKind {
 ///
 /// This is primarily used for dependency analysis, understanding code structure,
 /// and potentially for tasks like dead code detection or impact analysis.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[allow(clippy::struct_field_names)]
 pub struct SymbolReferences {
@@ -396,7 +390,7 @@ pub struct SymbolReferences {
 
     /// Maps a referencing symbol/member `(RefSymbol, RefMember)` to a set of *overridden* members `(ParentSymbol, Member)`
     /// that it directly references (e.g., via `parent::method()`).
-    symbol_references_to_overridden_members: StableMap<SymbolIdentifier, StableSet<SymbolIdentifier>>,
+    symbol_references_to_overridden_members: References<SymbolIdentifier>,
 
     /// The members each symbol/member read the signature of, as [`crate::member_reads`] records them. They say what a
     /// change sends to analysis again, and no check of what code uses reads them.
@@ -419,153 +413,64 @@ pub struct SymbolReferences {
     /// Maps a referencing symbol/member to a set of properties that are *written* (assigned to).
     /// This is separate from read references to enable detection of write-only properties.
     /// The key is the referencing symbol/member, the value is the set of properties being written.
-    property_write_references: StableMap<SymbolIdentifier, StableSet<SymbolIdentifier>>,
+    property_write_references: References<SymbolIdentifier>,
 
     /// Maps a referencing symbol/member to a set of properties that are *read* (accessed for value).
     /// This is separate from write references to enable accurate read/write tracking.
     /// The key is the referencing symbol/member, the value is the set of properties being read.
-    property_read_references: StableMap<SymbolIdentifier, StableSet<SymbolIdentifier>>,
+    property_read_references: References<SymbolIdentifier>,
 
     /// Maps a logical file name to properties written from top-level code or a file-scoped closure.
-    file_property_write_references: StableMap<Word, StableSet<SymbolIdentifier>>,
+    file_property_write_references: References<Word>,
 
     /// Maps a logical file name to properties read from top-level code or a file-scoped closure.
-    file_property_read_references: StableMap<Word, StableSet<SymbolIdentifier>>,
+    file_property_read_references: References<Word>,
 
     /// The parents each class-like inherits from, its direct parent class, its direct parent interfaces and its used
     /// traits, by the class-like, under the logical name of the file that declares it, as population records them.
     class_like_parents: StableMap<Word, SmallVec<[(Word, ClassLikeParents); 1]>>,
 }
 
-impl Clone for SymbolReferences {
-    /// Each edit's analysis starts from a copy of the last one's references, so the large maps are copied at once.
-    fn clone(&self) -> Self {
-        let Self {
-            symbol_references_to_symbols,
-            symbol_references_to_symbols_in_signature,
-            attribute_references,
-            attribute_references_in_signature,
-            symbol_references_to_overridden_members,
-            member_reads,
-            functionlike_references_to_functionlike_returns,
-            file_references_to_symbols,
-            file_references_to_symbols_in_signature,
-            property_write_references,
-            property_read_references,
-            file_property_write_references,
-            file_property_read_references,
-            class_like_parents,
-        } = self;
-        let (
-            symbol_references_to_symbols,
-            (symbol_references_to_symbols_in_signature, attribute_references, attribute_references_in_signature),
-            rest,
-        ) = at_once(
-            symbol_references_to_symbols.to.len() >= MANY,
-            || symbol_references_to_symbols.clone(),
-            || {
-                (
-                    symbol_references_to_symbols_in_signature.clone(),
-                    attribute_references.clone(),
-                    attribute_references_in_signature.clone(),
-                )
-            },
-            || Self {
-                symbol_references_to_overridden_members: symbol_references_to_overridden_members.clone(),
-                member_reads: member_reads.clone(),
-                functionlike_references_to_functionlike_returns: functionlike_references_to_functionlike_returns
-                    .clone(),
-                file_references_to_symbols: file_references_to_symbols.clone(),
-                file_references_to_symbols_in_signature: file_references_to_symbols_in_signature.clone(),
-                property_write_references: property_write_references.clone(),
-                property_read_references: property_read_references.clone(),
-                file_property_write_references: file_property_write_references.clone(),
-                file_property_read_references: file_property_read_references.clone(),
-                class_like_parents: class_like_parents.clone(),
-                ..Self::default()
-            },
-        );
-
-        Self {
-            symbol_references_to_symbols,
-            symbol_references_to_symbols_in_signature,
-            attribute_references,
-            attribute_references_in_signature,
-            ..rest
-        }
-    }
-}
-
-impl PartialEq for SymbolReferences {
-    fn eq(&self, other: &Self) -> bool {
-        let Self {
-            symbol_references_to_symbols,
-            symbol_references_to_symbols_in_signature,
-            attribute_references,
-            attribute_references_in_signature,
-            symbol_references_to_overridden_members,
-            member_reads,
-            functionlike_references_to_functionlike_returns,
-            file_references_to_symbols,
-            file_references_to_symbols_in_signature,
-            property_write_references,
-            property_read_references,
-            file_property_write_references,
-            file_property_read_references,
-            class_like_parents,
-        } = self;
-        let (bodies, signatures, rest) = at_once(
-            symbol_references_to_symbols.to.len() >= MANY,
-            || *symbol_references_to_symbols == other.symbol_references_to_symbols,
-            || {
-                *symbol_references_to_symbols_in_signature == other.symbol_references_to_symbols_in_signature
-                    && *attribute_references == other.attribute_references
-                    && *attribute_references_in_signature == other.attribute_references_in_signature
-            },
-            || {
-                *symbol_references_to_overridden_members == other.symbol_references_to_overridden_members
-                    && *member_reads == other.member_reads
-                    && *functionlike_references_to_functionlike_returns
-                        == other.functionlike_references_to_functionlike_returns
-                    && *file_references_to_symbols == other.file_references_to_symbols
-                    && *file_references_to_symbols_in_signature == other.file_references_to_symbols_in_signature
-                    && *property_write_references == other.property_write_references
-                    && *property_read_references == other.property_read_references
-                    && *file_property_write_references == other.file_property_write_references
-                    && *file_property_read_references == other.file_property_read_references
-                    && *class_like_parents == other.class_like_parents
-            },
-        );
-
-        bodies && signatures && rest
-    }
-}
-
-impl Eq for SymbolReferences {}
-
-/// The references from which on a copy or a comparison of them is worth more than one thread. One file's are fewer.
-const MANY: usize = 1024;
-
-/// The results of `first`, `second` and `third`, which run on the threads that are free when there are `many` references.
-fn at_once<A: Send, B: Send, C: Send>(
-    many: bool,
-    first: impl FnOnce() -> A + Send,
-    second: impl FnOnce() -> B + Send,
-    third: impl FnOnce() -> C + Send,
-) -> (A, B, C) {
-    if !many {
-        return (first(), second(), third());
-    }
-    let (first, (second, third)) = rayon::join(first, || rayon::join(second, third));
-
-    (first, second, third)
-}
-
 /// The parents one class-like inherits from, which a class-like with at most three holds inline.
 type ClassLikeParents = SmallVec<[Word; 3]>;
 
-/// Each source's targets, as every map of [`SymbolReferences`] holds them: a [`References`]'s sorted lists, or a set.
-type Targets<K, S> = StableMap<K, S>;
+/// What each source of one map of [`SymbolReferences`] references.
+trait Targets {
+    type Source: Eq + Hash;
+    type Target;
+    type Set: TargetSet<Self::Target> + ?Sized;
+
+    fn of(&self, source: &Self::Source) -> Option<&Self::Set>;
+    fn each(&self) -> impl Iterator<Item = (&Self::Source, &Self::Set)>;
+}
+
+impl<K: Referrer> Targets for References<K> {
+    type Source = K;
+    type Target = SymbolIdentifier;
+    type Set = [SymbolIdentifier];
+
+    fn of(&self, source: &K) -> Option<&Self::Set> {
+        self.get(source)
+    }
+
+    fn each(&self) -> impl Iterator<Item = (&K, &Self::Set)> {
+        self.iter()
+    }
+}
+
+impl<T: Eq + Hash> Targets for StableMap<T, StableSet<T>> {
+    type Source = T;
+    type Target = T;
+    type Set = StableSet<T>;
+
+    fn of(&self, source: &T) -> Option<&Self::Set> {
+        self.get(source)
+    }
+
+    fn each(&self) -> impl Iterator<Item = (&T, &Self::Set)> {
+        self.iter()
+    }
+}
 
 /// The targets one source references, as a sorted list or a set holds them.
 trait TargetSet<T> {
@@ -576,7 +481,7 @@ trait TargetSet<T> {
     fn count(&self) -> usize;
 }
 
-impl<T: Ord> TargetSet<T> for Vec<T> {
+impl<T: Ord> TargetSet<T> for [T] {
     fn contains_target(&self, target: &T) -> bool {
         self.binary_search(target).is_ok()
     }
@@ -636,32 +541,36 @@ impl<'references> SymbolReferenceParts<'references> {
     }
 
     /// The targets of `source` in `map` of each part before the `index`th.
-    fn held_before<K, S>(
+    fn held_before<M: Targets + 'references>(
         &self,
         index: usize,
-        map: &impl Fn(&SymbolReferences) -> &Targets<K, S>,
-        source: &K,
-    ) -> Vec<&'references S>
-    where
-        K: Eq + Hash + 'references,
-        S: 'references,
-    {
-        self.parts[..index].iter().filter_map(|part| map(part).get(source)).collect()
+        map: &impl Fn(&SymbolReferences) -> &M,
+        source: &M::Source,
+    ) -> Vec<&'references M::Set> {
+        self.parts[..index].iter().filter_map(|part| map(part).of(source)).collect()
     }
 
-    /// Visits each reference `map` holds in one of the parts once, from each source `from` keeps.
-    fn for_each_in<K, T, S>(
+    /// Visits each reference `map` holds in one of the parts once.
+    fn for_each_in<M: Targets + 'references>(
         &self,
-        map: impl Fn(&SymbolReferences) -> &Targets<K, S>,
-        from: impl Fn(&K) -> bool,
-        mut visit: impl FnMut(&K, &T),
+        map: impl Fn(&SymbolReferences) -> &M,
+        visit: impl FnMut(&M::Source, &M::Target),
+    ) {
+        self.for_each_of(&map, |map| map.each(), visit);
+    }
+
+    /// Visits each reference `map` holds in one of the parts once, of those `each` gives of it.
+    fn for_each_of<M: Targets + 'references, I>(
+        &self,
+        map: &impl Fn(&SymbolReferences) -> &M,
+        each: impl Fn(&'references M) -> I,
+        mut visit: impl FnMut(&M::Source, &M::Target),
     ) where
-        K: Eq + Hash + 'references,
-        S: TargetSet<T> + 'references,
+        I: Iterator<Item = (&'references M::Source, &'references M::Set)>,
     {
         for (index, part) in self.parts.iter().enumerate() {
-            for (source, targets) in map(part).iter().filter(|(source, _)| from(source)) {
-                let held = self.held_before(index, &map, source);
+            for (source, targets) in each(map(part)) {
+                let held = self.held_before(index, map, source);
                 for target in
                     targets.targets().filter(|target| !held.iter().any(|earlier| earlier.contains_target(target)))
                 {
@@ -672,14 +581,10 @@ impl<'references> SymbolReferenceParts<'references> {
     }
 
     /// How many references `map` holds in all the parts.
-    fn count_in<K, T, S>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, S>) -> usize
-    where
-        K: Eq + Hash + 'references,
-        S: TargetSet<T> + 'references,
-    {
+    fn count_in<M: Targets + 'references>(&self, map: impl Fn(&SymbolReferences) -> &M) -> usize {
         let mut count = 0;
         for (index, part) in self.parts.iter().enumerate() {
-            for (source, targets) in map(part).iter() {
+            for (source, targets) in map(part).each() {
                 let held = self.held_before(index, &map, source);
                 count += if held.is_empty() {
                     targets.count()
@@ -696,49 +601,43 @@ impl<'references> SymbolReferenceParts<'references> {
     }
 
     /// How many sources `map` holds in all the parts.
-    fn sources_in<K, S>(&self, map: impl Fn(&SymbolReferences) -> &Targets<K, S>) -> usize
-    where
-        K: Eq + Hash,
-    {
+    fn sources_in<M: Targets + 'references>(&self, map: impl Fn(&SymbolReferences) -> &M) -> usize {
+        let is_new = |index: usize, source: &M::Source| self.held_before(index, &map, source).is_empty();
+
         self.parts
             .iter()
             .enumerate()
-            .map(|(index, part)| {
-                map(part)
-                    .keys()
-                    .filter(|source| !self.parts[..index].iter().any(|earlier| map(earlier).contains_key(*source)))
-                    .count()
-            })
+            .map(|(index, part)| map(part).each().filter(|(source, _)| is_new(index, source)).count())
             .sum()
     }
 
     /// Counts the body references from symbols and files.
     #[must_use]
     pub fn count_body_references(&self) -> usize {
-        self.count_in(|part| &part.symbol_references_to_symbols.to)
-            + self.count_in(|part| &part.attribute_references.to)
-            + self.count_in(|part| &part.file_references_to_symbols.to)
+        self.count_in(|part| &part.symbol_references_to_symbols)
+            + self.count_in(|part| &part.attribute_references)
+            + self.count_in(|part| &part.file_references_to_symbols)
     }
 
     /// Counts the signature references from symbols and files.
     #[must_use]
     pub fn count_signature_references(&self) -> usize {
-        self.count_in(|part| &part.symbol_references_to_symbols_in_signature.to)
-            + self.count_in(|part| &part.attribute_references_in_signature.to)
-            + self.count_in(|part| &part.file_references_to_symbols_in_signature.to)
+        self.count_in(|part| &part.symbol_references_to_symbols_in_signature)
+            + self.count_in(|part| &part.attribute_references_in_signature)
+            + self.count_in(|part| &part.file_references_to_symbols_in_signature)
     }
 
     /// The number of sources across all reference maps, each map's counted once.
     #[must_use]
     pub fn total_map_entries(&self) -> usize {
-        self.sources_in(|part| &part.symbol_references_to_symbols.to)
-            + self.sources_in(|part| &part.symbol_references_to_symbols_in_signature.to)
-            + self.sources_in(|part| &part.attribute_references.to)
-            + self.sources_in(|part| &part.attribute_references_in_signature.to)
+        self.sources_in(|part| &part.symbol_references_to_symbols)
+            + self.sources_in(|part| &part.symbol_references_to_symbols_in_signature)
+            + self.sources_in(|part| &part.attribute_references)
+            + self.sources_in(|part| &part.attribute_references_in_signature)
             + self.sources_in(|part| &part.symbol_references_to_overridden_members)
             + self.sources_in(|part| &part.functionlike_references_to_functionlike_returns)
-            + self.sources_in(|part| &part.file_references_to_symbols.to)
-            + self.sources_in(|part| &part.file_references_to_symbols_in_signature.to)
+            + self.sources_in(|part| &part.file_references_to_symbols)
+            + self.sources_in(|part| &part.file_references_to_symbols_in_signature)
             + self.sources_in(|part| &part.property_write_references)
             + self.sources_in(|part| &part.property_read_references)
             + self.sources_in(|part| &part.file_property_write_references)
@@ -775,8 +674,14 @@ impl<'references> SymbolReferenceParts<'references> {
     }
 
     /// Visits every recorded reference without materializing a copy of the graph.
-    pub fn for_each_reference(&self, visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)) {
-        self.for_each_reference_where(|_| true, |_| true, visit);
+    pub fn for_each_reference(&self, mut visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)) {
+        for (map, kind) in SYMBOL_MAPS {
+            self.for_each_in(map, |source, target| visit(ReferenceOrigin::Symbol(*source), *target, kind));
+        }
+        self.for_each_return_of(|_| true, &mut visit);
+        for (map, kind) in FILE_MAPS {
+            self.for_each_in(map, |source, target| visit(ReferenceOrigin::File(*source), *target, kind));
+        }
     }
 
     /// Visits each recorded reference whose origin is one of `files`, or a symbol or member of one of `symbols`.
@@ -784,46 +689,38 @@ impl<'references> SymbolReferenceParts<'references> {
         &self,
         files: &WordSet,
         symbols: &WordSet,
-        visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind),
-    ) {
-        self.for_each_reference_where(|symbol| symbols.contains(&symbol.0), |file| files.contains(file), visit);
-    }
-
-    /// Visits each recorded reference whose origin `from_symbol` or `from_file` keeps.
-    fn for_each_reference_where(
-        &self,
-        from_symbol: impl Fn(&SymbolIdentifier) -> bool,
-        from_file: impl Fn(&Word) -> bool,
         mut visit: impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind),
     ) {
-        let symbols =
-            |map: fn(&SymbolReferences) -> &Targets<SymbolIdentifier, Vec<SymbolIdentifier>>,
-             kind,
-             visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
-                self.for_each_in(map, &from_symbol, |source, target| {
-                    visit(ReferenceOrigin::Symbol(*source), *target, kind);
-                });
-            };
-        let symbol_sets =
-            |map: fn(&SymbolReferences) -> &Targets<SymbolIdentifier, StableSet<SymbolIdentifier>>,
-             kind,
-             visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
-                self.for_each_in(map, &from_symbol, |source, target| {
-                    visit(ReferenceOrigin::Symbol(*source), *target, kind);
-                });
-            };
-        symbols(|part| &part.symbol_references_to_symbols.to, SymbolReferenceKind::Body, &mut visit);
-        symbols(|part| &part.attribute_references.to, SymbolReferenceKind::Body, &mut visit);
-        symbols(|part| &part.symbol_references_to_symbols_in_signature.to, SymbolReferenceKind::Signature, &mut visit);
-        symbols(|part| &part.attribute_references_in_signature.to, SymbolReferenceKind::Signature, &mut visit);
-        symbol_sets(
-            |part| &part.symbol_references_to_overridden_members,
-            SymbolReferenceKind::OverriddenMember,
-            &mut visit,
-        );
-        self.for_each_in(
-            |part| &part.functionlike_references_to_functionlike_returns,
-            |source| function_like_symbol_identifier(source).is_some_and(|source| from_symbol(&source)),
+        for (map, kind) in SYMBOL_MAPS {
+            for symbol in symbols {
+                self.for_each_of(
+                    &map,
+                    |map| map.to.range(|source| source.0.cmp(symbol)).into_iter(),
+                    |source, target| visit(ReferenceOrigin::Symbol(*source), *target, kind),
+                );
+            }
+        }
+        self.for_each_return_of(|source| symbols.contains(&source.0), &mut visit);
+        for (map, kind) in FILE_MAPS {
+            for file in files {
+                self.for_each_of(
+                    &map,
+                    |map| map.to.range(|source| source.cmp(file)).into_iter(),
+                    |source, target| visit(ReferenceOrigin::File(*source), *target, kind),
+                );
+            }
+        }
+    }
+
+    /// Visits each use of a function-like's return by a function-like whose symbol `from` keeps.
+    fn for_each_return_of(
+        &self,
+        from: impl Fn(&SymbolIdentifier) -> bool,
+        visit: &mut impl FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind),
+    ) {
+        self.for_each_of(
+            &|part: &SymbolReferences| &part.functionlike_references_to_functionlike_returns,
+            |map| map.iter().filter(|(source, _)| function_like_symbol_identifier(source).is_some_and(|it| from(&it))),
             |source, target| {
                 if let (Some(source), Some(target)) =
                     (function_like_symbol_identifier(source), function_like_symbol_identifier(target))
@@ -832,30 +729,30 @@ impl<'references> SymbolReferenceParts<'references> {
                 }
             },
         );
-        let files =
-            |map: fn(&SymbolReferences) -> &Targets<Word, Vec<SymbolIdentifier>>,
-             kind,
-             visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
-                self.for_each_in(map, &from_file, |source, target| {
-                    visit(ReferenceOrigin::File(*source), *target, kind);
-                });
-            };
-        let file_sets =
-            |map: fn(&SymbolReferences) -> &Targets<Word, StableSet<SymbolIdentifier>>,
-             kind,
-             visit: &mut dyn FnMut(ReferenceOrigin, SymbolIdentifier, SymbolReferenceKind)| {
-                self.for_each_in(map, &from_file, |source, target| {
-                    visit(ReferenceOrigin::File(*source), *target, kind);
-                });
-            };
-        files(|part| &part.file_references_to_symbols.to, SymbolReferenceKind::Body, &mut visit);
-        files(|part| &part.file_references_to_symbols_in_signature.to, SymbolReferenceKind::Signature, &mut visit);
-        symbol_sets(|part| &part.property_read_references, SymbolReferenceKind::PropertyRead, &mut visit);
-        symbol_sets(|part| &part.property_write_references, SymbolReferenceKind::PropertyWrite, &mut visit);
-        file_sets(|part| &part.file_property_read_references, SymbolReferenceKind::PropertyRead, &mut visit);
-        file_sets(|part| &part.file_property_write_references, SymbolReferenceKind::PropertyWrite, &mut visit);
     }
 }
+
+/// A map of [`SymbolReferences`] by what its references start from.
+type ReferenceMap<K> = fn(&SymbolReferences) -> &References<K>;
+
+/// The maps whose references start from a symbol or a member, with what each reference is.
+const SYMBOL_MAPS: [(ReferenceMap<SymbolIdentifier>, SymbolReferenceKind); 7] = [
+    (|part| &part.symbol_references_to_symbols, SymbolReferenceKind::Body),
+    (|part| &part.attribute_references, SymbolReferenceKind::Body),
+    (|part| &part.symbol_references_to_symbols_in_signature, SymbolReferenceKind::Signature),
+    (|part| &part.attribute_references_in_signature, SymbolReferenceKind::Signature),
+    (|part| &part.symbol_references_to_overridden_members, SymbolReferenceKind::OverriddenMember),
+    (|part| &part.property_read_references, SymbolReferenceKind::PropertyRead),
+    (|part| &part.property_write_references, SymbolReferenceKind::PropertyWrite),
+];
+
+/// The maps whose references start from a file's top-level code, with what each reference is.
+const FILE_MAPS: [(ReferenceMap<Word>, SymbolReferenceKind); 4] = [
+    (|part| &part.file_references_to_symbols, SymbolReferenceKind::Body),
+    (|part| &part.file_references_to_symbols_in_signature, SymbolReferenceKind::Signature),
+    (|part| &part.file_property_read_references, SymbolReferenceKind::PropertyRead),
+    (|part| &part.file_property_write_references, SymbolReferenceKind::PropertyWrite),
+];
 
 impl SymbolReferences {
     /// Creates a new, empty `SymbolReferences` collection.
@@ -863,6 +760,22 @@ impl SymbolReferences {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Readies the references for copies an edit changes, which then share all they don't change.
+    pub fn settle(&mut self) {
+        self.symbol_references_to_symbols.settle();
+        self.symbol_references_to_symbols_in_signature.settle();
+        self.attribute_references.settle();
+        self.attribute_references_in_signature.settle();
+        self.symbol_references_to_overridden_members.settle();
+        self.member_reads.settle();
+        self.file_references_to_symbols.settle();
+        self.file_references_to_symbols_in_signature.settle();
+        self.property_write_references.settle();
+        self.property_read_references.settle();
+        self.file_property_write_references.settle();
+        self.file_property_read_references.settle();
     }
 
     /// Returns whether no references of any kind are recorded.
@@ -1078,10 +991,10 @@ impl SymbolReferences {
         self.add_reference(referencing, property, false);
         match referencing {
             ReferenceOrigin::Symbol(symbol) => {
-                self.property_read_references.entry(symbol).or_default().insert(property);
+                self.property_read_references.insert(symbol, property);
             }
             ReferenceOrigin::File(file) => {
-                self.file_property_read_references.entry(file).or_default().insert(property);
+                self.file_property_read_references.insert(file, property);
             }
         }
     }
@@ -1092,10 +1005,10 @@ impl SymbolReferences {
         self.add_reference(referencing, property, false);
         match referencing {
             ReferenceOrigin::Symbol(symbol) => {
-                self.property_write_references.entry(symbol).or_default().insert(property);
+                self.property_write_references.insert(symbol, property);
             }
             ReferenceOrigin::File(file) => {
-                self.file_property_write_references.entry(file).or_default().insert(property);
+                self.file_property_write_references.insert(file, property);
             }
         }
     }
@@ -1103,7 +1016,7 @@ impl SymbolReferences {
     /// Records an explicit reference to an overridden class-like member.
     #[inline]
     pub fn add_overridden_member_reference(&mut self, referencing: SymbolIdentifier, overridden: SymbolIdentifier) {
-        self.symbol_references_to_overridden_members.entry(referencing).or_default().insert(overridden);
+        self.symbol_references_to_overridden_members.insert(referencing, overridden);
     }
 
     /// Records an explicit use of another function-like's return value.
@@ -1287,7 +1200,7 @@ impl SymbolReferences {
             return;
         };
 
-        self.symbol_references_to_overridden_members.entry(referencing).or_default().insert(class_member);
+        self.symbol_references_to_overridden_members.insert(referencing, class_member);
     }
 
     /// Convenience method to add a reference *from* the current function context *to* a top-level symbol.
@@ -1331,10 +1244,10 @@ impl SymbolReferences {
                 made.symbol_references_to_symbols.extend_from(*member, targets.iter().copied());
             }
             if let Some(properties) = self.property_write_references.get(member) {
-                made.property_write_references.insert(*member, properties.clone());
+                made.property_write_references.extend_from(*member, properties.iter().copied());
             }
             if let Some(properties) = self.property_read_references.get(member) {
-                made.property_read_references.insert(*member, properties.clone());
+                made.property_read_references.extend_from(*member, properties.iter().copied());
             }
         }
 
@@ -1359,7 +1272,7 @@ impl SymbolReferences {
         }
         self.member_reads.extend(other.member_reads);
         for (k, v) in other.symbol_references_to_overridden_members {
-            self.symbol_references_to_overridden_members.entry(k).or_default().extend(v);
+            self.symbol_references_to_overridden_members.extend_from(k, v);
         }
         for (k, v) in other.functionlike_references_to_functionlike_returns {
             self.functionlike_references_to_functionlike_returns.entry(k).or_default().extend(v);
@@ -1374,19 +1287,19 @@ impl SymbolReferences {
         }
 
         for (k, v) in other.property_write_references {
-            self.property_write_references.entry(k).or_default().extend(v);
+            self.property_write_references.extend_from(k, v);
         }
 
         for (k, v) in other.property_read_references {
-            self.property_read_references.entry(k).or_default().extend(v);
+            self.property_read_references.extend_from(k, v);
         }
 
         for (k, v) in other.file_property_write_references {
-            self.file_property_write_references.entry(k).or_default().extend(v);
+            self.file_property_write_references.extend_from(k, v);
         }
 
         for (k, v) in other.file_property_read_references {
-            self.file_property_read_references.entry(k).or_default().extend(v);
+            self.file_property_read_references.extend_from(k, v);
         }
 
         for (file, classes) in other.class_like_parents {
@@ -1490,9 +1403,9 @@ impl SymbolReferences {
         for (referencing_item, referenced_items) in self
             .symbol_references_to_symbols
             .iter()
-            .chain(&self.symbol_references_to_symbols_in_signature)
-            .chain(&self.attribute_references)
-            .chain(&self.attribute_references_in_signature)
+            .chain(self.symbol_references_to_symbols_in_signature.iter())
+            .chain(self.attribute_references.iter())
+            .chain(self.attribute_references_in_signature.iter())
         {
             if referenced_items.contains(&target_symbol) {
                 referencing_items.insert(referencing_item);
@@ -1511,7 +1424,7 @@ impl SymbolReferences {
         let symbols = self
             .symbol_references_to_symbols_in_signature
             .iter()
-            .chain(&self.attribute_references_in_signature)
+            .chain(self.attribute_references_in_signature.iter())
             .filter(|(_, references)| reaches_one(references))
             .map(|(referencing, _)| *referencing)
             .collect();
@@ -1557,7 +1470,7 @@ impl SymbolReferences {
                 references.iter().map(move |to| CascadeEdge::Attribute { from: *from, to: *to, signature })
             });
         let file =
-            self.file_references_to_symbols.iter().chain(&self.file_references_to_symbols_in_signature).flat_map(
+            self.file_references_to_symbols.iter().chain(self.file_references_to_symbols_in_signature.iter()).flat_map(
                 |(file, references)| references.iter().map(move |to| CascadeEdge::File { file: *file, to: *to }),
             );
         let inherits = self.class_like_parents.values().flatten().flat_map(|(class, parents)| {
@@ -1750,7 +1663,7 @@ impl SymbolReferences {
         };
 
         // Restore body references for safe symbols
-        for (key, refs) in &previous.symbol_references_to_symbols {
+        for (key, refs) in previous.symbol_references_to_symbols.iter() {
             if is_safe(key) && !self.symbol_references_to_symbols.contains_key(key) {
                 self.symbol_references_to_symbols.insert_set(*key, refs.iter().copied());
             }
@@ -1759,16 +1672,16 @@ impl SymbolReferences {
         self.member_reads.restore(&previous.member_reads, |reader| is_safe(reader));
 
         // Restore the body references of the attributes of safe symbols
-        for (key, refs) in &previous.attribute_references {
+        for (key, refs) in previous.attribute_references.iter() {
             if is_safe(key) && !self.attribute_references.contains_key(key) {
                 self.attribute_references.insert_set(*key, refs.iter().copied());
             }
         }
 
         // Restore overridden member references for safe symbols
-        for (key, refs) in &previous.symbol_references_to_overridden_members {
+        for (key, refs) in previous.symbol_references_to_overridden_members.iter() {
             if is_safe(key) && !self.symbol_references_to_overridden_members.contains_key(key) {
-                self.symbol_references_to_overridden_members.insert(*key, refs.clone());
+                self.symbol_references_to_overridden_members.insert_set(*key, refs.iter().copied());
             }
         }
 
@@ -1786,16 +1699,16 @@ impl SymbolReferences {
         }
 
         // Restore property write references for safe symbols
-        for (key, refs) in &previous.property_write_references {
+        for (key, refs) in previous.property_write_references.iter() {
             if is_safe(key) && !self.property_write_references.contains_key(key) {
-                self.property_write_references.insert(*key, refs.clone());
+                self.property_write_references.insert_set(*key, refs.iter().copied());
             }
         }
 
         // Restore property read references for safe symbols
-        for (key, refs) in &previous.property_read_references {
+        for (key, refs) in previous.property_read_references.iter() {
             if is_safe(key) && !self.property_read_references.contains_key(key) {
-                self.property_read_references.insert(*key, refs.clone());
+                self.property_read_references.insert_set(*key, refs.iter().copied());
             }
         }
     }

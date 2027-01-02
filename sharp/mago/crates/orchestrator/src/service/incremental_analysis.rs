@@ -980,8 +980,6 @@ pub struct StoredAnalysis {
     key: Vec<u8>,
     state: Persisted<'static>,
     references: (ObjectId, ReferenceGraphs<'static>),
-    /// A copy of the native graph, which the next analysis changes.
-    changing: SymbolReferences,
     codebase: CodebaseMetadata,
     prelude_entries: Arc<CodebaseEntries>,
     rest: StoredRest,
@@ -1035,12 +1033,7 @@ impl StoredAnalysis {
                         )
                     },
                     || {
-                        let references = || {
-                            let (id, graphs) = read_part::<ReferenceGraphs<'static>>(objects, &tree, REFERENCES)?;
-                            let changing = SymbolReferences::clone(&graphs.native);
-
-                            Some(((id, graphs), changing))
-                        };
+                        let references = || read_part::<ReferenceGraphs<'static>>(objects, &tree, REFERENCES);
 
                         rayon::join(references, maps)
                     },
@@ -1072,7 +1065,7 @@ impl StoredAnalysis {
                 )
             },
         );
-        let (Some(Ok(state)), Some((rest_id, rest)), Some((references, changing))) = (state, rest, references) else {
+        let (Some(Ok(state)), Some((rest_id, rest)), Some(references)) = (state, rest, references) else {
             return None;
         };
         let ((maps, map_ids), (prelude, prelude_entries), parts) = (maps?, prelude?, parts?);
@@ -1110,7 +1103,6 @@ impl StoredAnalysis {
             key: key.to_vec(),
             state,
             references,
-            changing,
             codebase,
             prelude_entries,
             rest: stored_rest,
@@ -1151,14 +1143,13 @@ impl StoredReferences {
 
 /// `references`, a pass's graph, as the copy `previous` when it equals that, so a store that holds the copy still holds
 /// the graph.
-fn kept_when_equal(previous: Shared<SymbolReferences>, references: SymbolReferences) -> Shared<SymbolReferences> {
-    if *previous != references {
-        return Shared::new(references);
+fn kept_when_equal(previous: Shared<SymbolReferences>, mut references: SymbolReferences) -> Shared<SymbolReferences> {
+    if *previous == references {
+        return previous;
     }
-    // Freeing a graph takes longer than comparing it.
-    rayon::spawn(move || drop(references));
+    references.settle();
 
-    previous
+    Shared::new(references)
 }
 
 /// What a codebase part's blob holds: the ID of the file that owns the part, the call targets and the state of the file,
@@ -1516,8 +1507,6 @@ pub struct IncrementalAnalysisService {
     native_symbol_references: Shared<SymbolReferences>,
     external_symbol_references: Shared<SymbolReferences>,
     late_symbol_references: Shared<SymbolReferences>,
-    /// The native graph a restore took, with a copy of it for the next pass to change.
-    changing_symbol_references: Option<(Shared<SymbolReferences>, SymbolReferences)>,
     prelude: fn() -> (CodebaseMetadata, SymbolReferences),
     settings: Settings,
     parser_settings: ParserSettings,
@@ -1811,7 +1800,6 @@ impl IncrementalAnalysisService {
             database,
             codebase: Arc::default(),
             native_symbol_references: Shared::default(),
-            changing_symbol_references: None,
             external_symbol_references: Shared::default(),
             late_symbol_references: Shared::default(),
             prelude,
@@ -2539,7 +2527,6 @@ impl IncrementalAnalysisService {
             key,
             state,
             references: (references_id, references),
-            changing,
             codebase,
             prelude_entries,
             rest: stored_rest,
@@ -2646,7 +2633,6 @@ impl IncrementalAnalysisService {
         }
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         self.native_symbol_references = Shared::new(references.native.into_owned());
-        self.changing_symbol_references = Some((Shared::clone(&self.native_symbol_references), changing));
         self.external_symbol_references = Shared::new(references.external.into_owned());
         self.late_symbol_references = Shared::new(references.late.into_owned());
         *self.stored_references.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredReferences {
@@ -4686,7 +4672,7 @@ impl IncrementalAnalysisService {
 
             let files_to_skip: HashSet<FileId> = unchanged_file_ids.iter().copied().collect();
             let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
-            let mut symbol_references = self.changing_copy(&previous_native_symbol_references);
+            let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
             symbol_references.retain_references_from_files(&current_file_names);
             self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
 
@@ -4923,7 +4909,7 @@ impl IncrementalAnalysisService {
         dirty_symbols.extend(declared);
 
         let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
-        let mut symbol_references = self.changing_copy(&previous_native_symbol_references);
+        let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
         symbol_references.retain_references_from_files(&current_file_names);
         self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
         symbol_references.remove_dirty_symbol_references(&dirty_symbols);
@@ -5766,15 +5752,6 @@ impl IncrementalAnalysisService {
                     .is_ok_and(|file| !invalid_files.contains(&mago_word::word(file.name.as_ref())))
             })
             .collect()
-    }
-
-    /// A copy of `references`, the last analysis's native graph, for this one to change: the one the restore of that
-    /// analysis made ahead, or else one made now.
-    fn changing_copy(&mut self, references: &Shared<SymbolReferences>) -> SymbolReferences {
-        match self.changing_symbol_references.take() {
-            Some((of, copy)) if Shared::ptr_eq(&of, references) => copy,
-            _ => SymbolReferences::clone(references),
-        }
     }
 
     /// Runs the analyzer on host files, and on each package's `.sharp` file for its effect summaries alone.

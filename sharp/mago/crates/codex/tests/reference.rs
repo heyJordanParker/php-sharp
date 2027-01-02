@@ -398,3 +398,65 @@ fn a_decoded_reference_graph_is_the_graph_it_encoded() {
         );
     }
 }
+
+/// A copy of a stored graph keeps what the store gave it until a source changes, and it and its original then answer
+/// each for itself, whatever was removed, added again or added new.
+#[test]
+fn a_changed_copy_of_a_stored_graph_is_the_graph_made_with_the_changes() {
+    let member = |class: &str, name: &str| (word(class), word(name));
+    let edges = |changed: &[SymbolIdentifier]| {
+        let mut entries = vec![
+            (member("a", "one"), vec![member("x", "run"), member("y", "run")]),
+            (member("b", "one"), vec![member("x", "run")]),
+            (member("b", "two"), vec![member("z", "run")]),
+        ];
+        if !changed.is_empty() {
+            entries[2].1 = changed.to_vec();
+        }
+
+        make_refs_with_body(entries)
+    };
+    let bytes = mago_codex::metadata::encode_part(&edges(&[])).unwrap();
+    let stored: SymbolReferences = mago_codex::metadata::decode_part(bytes).unwrap();
+    assert_eq!(stored, edges(&[]));
+
+    let sources = HashSet::from_iter([member("b", "two"), (word("b"), empty_word())]);
+    let rebuilt = |targets: &[SymbolIdentifier]| {
+        let mut copy = stored.clone();
+        copy.remove_body_references_for_symbols(&sources, &[]);
+        assert_ne!(copy, stored);
+        assert!(body_references_from(&copy, member("b", "two")).is_empty());
+        for (source, target) in [(member("b", "one"), member("x", "run"))]
+            .into_iter()
+            .chain(targets.iter().map(|target| (member("b", "two"), *target)))
+        {
+            copy.add_symbol_reference(source, target, false);
+        }
+
+        copy
+    };
+    assert_eq!(rebuilt(&[member("z", "run")]), stored);
+
+    let other = [member("w", "run"), member("x", "stop")];
+    let mut changed = rebuilt(&other);
+    for _ in 0..2 {
+        assert_ne!(changed, stored);
+        assert_eq!(changed, edges(&other));
+        assert_eq!(edges(&other), changed);
+        let of_b = WordSet::from_iter([word("b")]);
+        let mut visited = Vec::new();
+        changed.for_each_reference_from(&WordSet::default(), &of_b, |origin, target, _| visited.push((origin, target)));
+        let mut expected = Vec::new();
+        edges(&other).for_each_reference(|origin, target, _| {
+            if matches!(origin, ReferenceOrigin::Symbol((class, _)) if class == word("b")) {
+                expected.push((origin, target));
+            }
+        });
+        visited.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(visited, expected);
+        // What is laid among the stored lists is the same graph.
+        changed.settle();
+    }
+    assert_eq!(stored, edges(&[]));
+}

@@ -14,7 +14,6 @@
 mod bumpalloc;
 pub mod image;
 mod interner;
-#[cfg(feature = "serde")]
 pub mod lists;
 mod util;
 mod word;

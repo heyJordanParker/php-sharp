@@ -80,22 +80,17 @@ pub(crate) fn record(member: SymbolIdentifier) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
-pub struct MemberReads(
-    #[cfg_attr(feature = "serde", serde(with = "mago_word::lists"))]
-    mago_word::StableMap<SymbolIdentifier, Vec<SymbolIdentifier>>,
-);
+pub struct MemberReads(crate::lists::Lists<SymbolIdentifier>);
 
 impl MemberReads {
     /// Records that `reader` read each of `members`, none of them twice.
     pub(crate) fn add(&mut self, reader: SymbolIdentifier, members: Vec<SymbolIdentifier>) {
-        match self.0.get_mut(&reader) {
-            None => {
-                self.0.insert(reader, members);
-            }
+        match self.0.get(&reader) {
+            None => self.0.insert(reader, members),
             Some(held) if *held == members => {}
             Some(held) => {
                 let have: HashSet<SymbolIdentifier> = held.iter().copied().collect();
-                held.extend(members.into_iter().filter(|member| !have.contains(member)));
+                self.0.of(reader).extend(members.into_iter().filter(|member| !have.contains(member)));
             }
         }
     }
@@ -109,9 +104,9 @@ impl MemberReads {
 
     /// Takes the reads of each safe reader that holds none here from `previous`.
     pub(crate) fn restore(&mut self, previous: &Self, is_safe: impl Fn(&SymbolIdentifier) -> bool) {
-        for (reader, members) in &previous.0 {
+        for (reader, members) in previous.0.iter() {
             if is_safe(reader) && !self.0.contains_key(reader) {
-                self.0.insert(*reader, members.clone());
+                self.0.insert(*reader, members.to_vec());
             }
         }
     }
@@ -121,7 +116,11 @@ impl MemberReads {
     }
 
     pub(crate) fn retain(&mut self, keep: impl Fn(&SymbolIdentifier) -> bool) {
-        self.0.retain(|reader, _| keep(reader));
+        let left: Vec<SymbolIdentifier> =
+            self.0.iter().map(|(reader, _)| *reader).filter(|reader| !keep(reader)).collect();
+        for reader in left {
+            self.0.remove(&reader);
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -130,7 +129,11 @@ impl MemberReads {
 
     /// Each reader, with the members it read.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&SymbolIdentifier, &[SymbolIdentifier])> {
-        self.0.iter().map(|(reader, members)| (reader, members.as_slice()))
+        self.0.iter()
+    }
+
+    pub(crate) fn settle(&mut self) {
+        self.0.settle();
     }
 }
 
