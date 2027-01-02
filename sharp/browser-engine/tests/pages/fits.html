@@ -1,0 +1,8 @@
+<!doctype html><title>Flex boxes and grids that are as wide as their content, and no wider than their room</title>
+<style>body{margin:0;width:300px;font:16px/20px "Liberation Sans"}.s{position:relative;display:flow-root;margin-bottom:5px}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+const L="some words that wrap when the box is narrow and go on";
+for(const o of ["float:left","float:right","position:absolute","position:absolute;right:0;top:0","position:absolute;left:20px","position:absolute;left:20px;right:30px","align-self:center","position:absolute;max-width:200px","float:left;max-width:150px","display:inline-X"])for(const i of ["display:flex","display:flex;gap:4px;padding:3px;margin:0 5px","display:flex;flex-direction:column","display:flex;flex-wrap:wrap","display:grid","display:grid;grid-template-columns:1fr 1fr;border:1px solid","display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;margin-right:9px","display:grid;grid-template-columns:auto 1fr"])for(const c of o.startsWith("float:left;max")&&i.includes("column")?["ab","cd <b>e</b>"]:[`<b>a</b><span>${L}</span>`,`<span style="white-space:nowrap">${L}</span>x`,"<b>a</b><i>b c</i>"]){const d=document.createElement("div");d.className="s";const st=o==="display:inline-X"?i.replace("display:","display:inline-"):o+";"+i;const k=`<div style="${st}">${c}</div>`;d.innerHTML=o.startsWith("align")?`<div style="display:flex;flex-direction:column">${k}</div>`:k;document.body.append(d);const q=d.getBoundingClientRect(),n=x=>Math.round(x*10)/10;log(st,c.length,[...d.querySelectorAll("*")].map(e=>{const r=e.getBoundingClientRect();return [o[0]==="a"?"":r.x,r.y-q.y,r.width,r.height].map(x=>x===""?x:n(x)).join()}).join("|"))}
+</script>
+

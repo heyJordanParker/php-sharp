@@ -328,10 +328,33 @@ impl LayoutPassState<'_> {
         inputs.known_dimensions.width = contained.width.or(inputs.known_dimensions.width);
         inputs.known_dimensions.height = contained.height.or(inputs.known_dimensions.height);
         self.limits_of_children(node_id, &inputs);
+        if let Some(width) = self.fitting_width(node_id, &inputs, orthogonal_percent_basis) {
+            inputs.known_dimensions.width = Some(width);
+        }
         if let Some(lines) = self.nodes[dom_node_id(node_id)].most_lines() {
             return self.clamped_layout(node_id, lines, inputs);
         }
         self.lay_out_inside(node_id, inputs, orthogonal_percent_basis, block_ctx)
+    }
+
+    /// The width of a flex box or a grid that is as wide as its content, when that is more than its room. Taffy only
+    /// keeps other boxes in their room.
+    fn fitting_width(&mut self, node_id: NodeId, inputs: &taffy::tree::LayoutInput, basis: Option<f32>) -> Option<f32> {
+        let room = inputs.available_space.width.into_option().filter(|_| inputs.known_dimensions.width.is_none())?;
+        let node = self.node_from_id(node_id);
+        if !matches!(node.taffy_display(), Display::Flex | Display::Grid | Display::GridLanes) || !node.primary_styles()?.get_position().width.is_auto() {
+            return None;
+        }
+        let mut width = |space| {
+            let asks = taffy::tree::LayoutInput {
+                run_mode: RunMode::ComputeSize,
+                axis: taffy::RequestedAxis::Horizontal,
+                available_space: taffy::Size { width: space, ..inputs.available_space },
+                ..*inputs
+            };
+            self.lay_out_inside(node_id, asks, basis, None).size.width
+        };
+        (width(AvailableSpace::MaxContent) > room).then(|| width(AvailableSpace::MinContent).max(room))
     }
 
     /// Lays out what is in a box.
