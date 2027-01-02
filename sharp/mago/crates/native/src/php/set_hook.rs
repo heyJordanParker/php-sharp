@@ -20,7 +20,10 @@ use super::Front;
 use super::UNTOLD;
 use super::Unsupported;
 use super::boxed;
+use super::guarded::shown;
 use super::is_this;
+use super::unset::ONCE;
+use super::unset::named;
 use crate::mir;
 use crate::mir::Type;
 
@@ -146,6 +149,79 @@ impl<'program> Front<'program> {
             }
             PropertyHookBody::Abstract(_) => false,
         }
+    }
+
+    /// The statement that writes the property where the code may, and throws where a `readonly` or a narrower `set`
+    /// keeps it from that.
+    pub(super) fn property_changed(
+        &mut self,
+        body: &mut Body,
+        object: mir::Expression,
+        (id, index): (mir::ClassId, usize),
+        property: &Field<'program>,
+        value: mir::Expression,
+    ) -> mir::Statement {
+        let Some(why) = self.kept_from(property) else {
+            return self.property_written(object, id, index, property, value);
+        };
+        let Some(thrower) = self.class_named(super::unset::THROWER) else {
+            return self.property_written(object, id, index, property, value);
+        };
+        self.raises = true;
+        let held = body.temporary((Type::Object, Some(self.used[id.0].declared)));
+        let given = body.temporary(property.kind);
+        let thrown = mir::Expression::Call(self.function_of(thrower, b"write"), vec![mir::Expression::Text(why)]);
+        let thrown = vec![mir::Statement::Evaluate(thrown)];
+        let mut ran = vec![mir::Statement::Set(held, object), mir::Statement::Set(given, value)];
+        if property.writers == ONCE && self.may_be_unset(property) {
+            let write =
+                self.property_written(mir::Expression::Local(held), id, index, property, mir::Expression::Local(given));
+            let condition = self.is_written(mir::Expression::Local(held), (id, index), property);
+            ran.push(mir::Statement::If { condition, then: thrown, otherwise: vec![write] });
+        } else {
+            ran.extend(thrown);
+        }
+
+        mir::Statement::Evaluate(mir::Expression::Around(ran, Box::new(mir::Expression::Null(Type::Mixed)), Vec::new()))
+    }
+
+    /// Why this code may not write the property, or may not once something has written it, for a `readonly` one.
+    fn kept_from(&self, property: &Field<'_>) -> Option<Vec<u8>> {
+        // A text's writes are checked as they run.
+        if self.script || property.name.is_empty() {
+            return None;
+        }
+        let scope = self.enclosing.class.as_slice();
+        let related = || {
+            let holds = |above: &[u8], below: &[u8]| {
+                self.class_named(below).is_some_and(|below| {
+                    self.closure(below).into_iter().any(|class| self.classes[class].full.eq_ignore_ascii_case(above))
+                })
+            };
+
+            holds(property.declared_by, scope) || holds(scope, property.declared_by)
+        };
+        let word = match property.writers {
+            ONCE => {
+                let restores = [b"__construct()".as_slice(), b"__clone()", b"__unserialize()", b"__wakeup()"];
+                let method = self.enclosing.written.rsplit(|byte| *byte == b':').next().unwrap_or_default();
+                let starts = restores.iter().any(|name| method.eq_ignore_ascii_case(name));
+                if starts && related() {
+                    return None;
+                }
+                "readonly"
+            }
+            2 if !scope.eq_ignore_ascii_case(property.declared_by) => "private(set)",
+            1 if !related() => "protected(set)",
+            _ => return None,
+        };
+        let from = match (property.writers, scope) {
+            (ONCE, _) => Vec::new(),
+            (_, b"") => b" from global scope".to_vec(),
+            (_, scope) => [b" from scope ", shown(scope)].concat(),
+        };
+
+        Some([b"Cannot modify ", word.as_bytes(), b" property ", &named(property), &from].concat())
     }
 
     /// The statement that writes the property: through its `set` hook, where it has one.

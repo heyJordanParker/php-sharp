@@ -26,8 +26,11 @@ use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
 
+/// The writers of a `readonly` property, whose first write is its only one.
+pub(super) const ONCE: u8 = 3;
+
 /// The class of the runtime whose `of` throws what PHP does for a read of an unset property.
-const THROWER: &[u8] = b"SharpUninitialized";
+pub(super) const THROWER: &[u8] = b"SharpUninitialized";
 
 /// The methods `unserialize` runs on an object before it is whole.
 const RESTORERS: [&[u8]; 2] = [b"__unserialize", b"__wakeup"];
@@ -58,6 +61,22 @@ pub(super) fn names(node: Node<'_, '_>, found: &mut HashSet<Vec<u8>>) {
     node.visit_children(&mut |child| names(child, found));
 }
 
+/// Adds the name of each property that code outside a constructor assigns to.
+pub(super) fn rewritten(node: Node<'_, '_>, within: bool, found: &mut HashSet<Vec<u8>>) {
+    let within = match node {
+        Node::Method(method) => !method.name.value.eq_ignore_ascii_case(CONSTRUCTOR),
+        _ => within,
+    };
+    if within
+        && let Node::Assignment(assignment) = node
+        && let Expression::Access(Access::Property(access)) = assignment.lhs
+        && let ClassLikeMemberSelector::Identifier(name) = &access.property
+    {
+        found.insert(name.value.to_vec());
+    }
+    node.visit_children(&mut |child| rewritten(child, within, found));
+}
+
 /// Whether the selector names the constructor.
 fn calls_constructor(method: &ClassLikeMemberSelector<'_>) -> bool {
     matches!(method, ClassLikeMemberSelector::Identifier(name) if name.value.eq_ignore_ascii_case(CONSTRUCTOR))
@@ -79,7 +98,7 @@ impl<'program> Front<'program> {
         if field.default.is_some() {
             return false;
         }
-        if self.makes_bare {
+        if self.makes_bare || (field.writers == ONCE && self.rewritten.contains(field.name)) {
             return true;
         }
         let Some(class) = self.class_named(field.declared_by) else {
@@ -318,6 +337,25 @@ impl<'program> Front<'program> {
         Ok(mir::Expression::Around(before, Box::new(value), Vec::new()))
     }
 
+    /// Whether something has written the property, which may hold nothing.
+    pub(super) fn is_written(
+        &self,
+        object: mir::Expression,
+        (class, index): (mir::ClassId, usize),
+        field: &Field<'_>,
+    ) -> mir::Expression {
+        let read = |object| mir::Expression::Field(Box::new(object), class, index);
+        if field.kind.0 == Type::Mixed {
+            mir::Expression::Runtime("sharp_is_written", Type::Bool, vec![read(object)])
+        } else if self.boxed_unset(field) && !self.script {
+            let empty = mir::Expression::IsNull(Box::new(read(object)));
+
+            mir::Expression::Unary(mir::Unary::Not, Box::new(empty))
+        } else {
+            mir::Expression::IsWritten(Box::new(object), class, index)
+        }
+    }
+
     /// The value of a property with no type that an `unset` may have removed, which is null with PHP's warning where
     /// nothing was written to it since.
     fn removed_read(
@@ -416,6 +454,6 @@ pub(super) fn unwritten() -> mir::Expression {
 }
 
 /// The property as PHP's messages write it, `Class::$name`.
-fn named(field: &Field<'_>) -> Vec<u8> {
-    [field.declared_by, b"::$", field.name].concat()
+pub(super) fn named(field: &Field<'_>) -> Vec<u8> {
+    [super::guarded::shown(field.declared_by), b"::$", field.name].concat()
 }

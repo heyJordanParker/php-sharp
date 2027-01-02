@@ -265,6 +265,7 @@ fn lower_reached(
     let mut place = 0;
     let mut traced = false;
     let mut unsets = HashSet::default();
+    let mut rewritten = HashSet::default();
     let mut names_arguments = false;
     let mut references = 0;
     let mut constants = constant::Declared::default();
@@ -292,6 +293,7 @@ fn lower_reached(
         names.push(resolved);
         traced = traced || arguments::reads_traces(Node::Program(program));
         unset::names(Node::Program(program), &mut unsets);
+        unset::rewritten(Node::Program(program), false, &mut rewritten);
         names_arguments = names_arguments || parameters::names_some(Node::Program(program));
         references |= parameters::references(Node::Program(program));
         constant::declared(Node::Program(program), &mut constants);
@@ -374,6 +376,7 @@ fn lower_reached(
         discarded: false,
         reference_call: false,
         unsets,
+        rewritten,
         constants,
         bound_in,
         celled: std::cell::OnceCell::new(),
@@ -849,6 +852,8 @@ struct Front<'program> {
     reference_call: bool,
     /// The names of the properties an `unset` somewhere in the program removes.
     unsets: HashSet<Vec<u8>>,
+    /// The properties a method other than a constructor writes, by name. A `readonly` one may be written by then.
+    rewritten: HashSet<Vec<u8>>,
     /// The constants the files declare.
     constants: constant::Declared,
     /// The names of the properties some `$object->name = &$value` binds, which hold a shared value.
@@ -2822,7 +2827,7 @@ impl<'program> Front<'program> {
                 written,
                 takes,
                 state: 0,
-                writers: 3,
+                writers: unset::ONCE,
                 nullable: false,
                 strict: false,
                 word,
@@ -2839,7 +2844,7 @@ impl<'program> Front<'program> {
         let readonly = |modifier: &Modifier<'_>| matches!(modifier, Modifier::Readonly(_));
         let class = self.classes[declared].class;
         if modifiers.iter().any(readonly) || class.is_some_and(|node| node.modifiers.iter().any(readonly)) {
-            return 3;
+            return unset::ONCE;
         }
 
         modifiers.iter().fold(0, |writers, modifier| match modifier {
@@ -5185,7 +5190,7 @@ impl<'program> Front<'program> {
                     body.unset.remove(&index);
                 }
 
-                Ok(self.property_written(object, class, index, &property, value))
+                Ok(self.property_changed(body, object, (class, index), &property, value))
             }
             _ => self.refuse(target, "A write to anything but a variable, a property or an array"),
         }

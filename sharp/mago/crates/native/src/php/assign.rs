@@ -336,7 +336,7 @@ impl Front<'_> {
                     body.unset.remove(&index);
                 }
 
-                self.property_written(object, class, index, &property, value)
+                self.property_changed(body, object, (class, index), &property, value)
             }
             Expression::List(list) => return self.taken_apart(body, target, list.elements.iter(), value, written),
             Expression::Array(array) => return self.taken_apart(body, target, array.elements.iter(), value, written),

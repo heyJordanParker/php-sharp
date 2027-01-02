@@ -1103,6 +1103,130 @@ readonly unset
 }
 
 #[test]
+fn a_readonly_property_keeps_its_first_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+class Shop
+{
+    public readonly string $name;
+    public readonly array $staff;
+    public private(set) int $sales = 1;
+    public protected(set) ?string $owner = null;
+
+    public function __construct(string $name)
+    {
+        $this->rename($name);
+    }
+
+    public function rename(string $name): void
+    {
+        $this->name = $name;
+        $this->staff = [$name];
+    }
+
+    public function sell(): static
+    {
+        $this->sales++;
+        $this->owner = 'seller';
+
+        return $this;
+    }
+
+    public function told(): string
+    {
+        return $this->name . count($this->staff) . $this->sales . $this->owner;
+    }
+}
+final class Branch extends Shop
+{
+    public function open(): void
+    {
+        $this->owner = 'branch';
+        $this->sales = 4;
+    }
+}
+final class Price
+{
+    public readonly int $amount;
+
+    public function __construct(public readonly int $cents)
+    {
+    }
+
+    public function amount(): int
+    {
+        if (!isset($this->amount)) {
+            $this->amount = $this->cents * 2;
+        }
+
+        return $this->amount;
+    }
+
+    public function change(): void
+    {
+        $this->amount = 1;
+    }
+
+    public function copied(): self
+    {
+        $copy = clone $this;
+        $copy->cents = 9;
+
+        return $copy;
+    }
+}
+final class Main
+{
+    public static function run(): int
+    {
+        $shop = new Shop('a');
+        $price = new Price(3);
+        echo $shop->sell()->told(), ' ', $price->amount(), $price->amount(), "\n";
+        $tries = [
+            fn () => $shop->rename('b'),
+            function () use ($shop) {
+                $shop->name = 'c';
+            },
+            function () use ($shop) {
+                $shop->sales = 2;
+            },
+            function () use ($shop) {
+                $shop->owner = 'me';
+            },
+            fn () => (new Branch('z'))->open(),
+            fn () => $price->change(),
+            fn () => $price->copied(),
+        ];
+        foreach ($tries as $try) {
+            try {
+                $try();
+                echo "written\n";
+            } catch (Error $error) {
+                echo $error->getMessage(), "\n";
+            }
+        }
+        echo $shop->told(), "\n";
+
+        return 0;
+    }
+}
+"#;
+    let expected = "a12seller 66
+Cannot modify readonly property Shop::$name
+Cannot modify readonly property Shop::$name
+Cannot modify private(set) property Shop::$sales from scope Main
+Cannot modify protected(set) property Shop::$owner from scope Main
+Cannot modify private(set) property Shop::$sales from scope Branch
+Cannot modify readonly property Price::$amount
+Cannot modify readonly property Price::$cents
+a12seller
+";
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+#[test]
 fn clone_gives_a_copy_new_properties() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 class Point
