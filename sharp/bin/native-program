@@ -11853,6 +11853,7 @@ class Ticket
     public function show(): void
     {
         echo get_class(new Ticket()), "\n";
+        new Tally();
     }
 }
 
