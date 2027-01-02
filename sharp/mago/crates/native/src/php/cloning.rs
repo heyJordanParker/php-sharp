@@ -17,6 +17,9 @@ use crate::mir::Type;
 /// The name no PHP method has, under which a class registers how its objects are copied.
 const COPIES: &[u8] = b"\x03copy";
 
+/// The property a class written in the place of a built-in one keeps the built-in object in.
+const KEPT: &[u8] = b"sharpHeld";
+
 impl Front<'_> {
     pub(super) fn cloned(
         &mut self,
@@ -38,7 +41,7 @@ impl Front<'_> {
             if self.classes[self.class].file == BUILT_IN {
                 let held = vec![boxed(kind, value)];
 
-                return Ok((mir::Expression::Runtime("sharp_date_copy", Type::Mixed, held), Type::Mixed));
+                return Ok((mir::Expression::Runtime("sharp_built_in_copy", Type::Mixed, held), Type::Mixed));
             }
             // Each class registers how its objects are copied, and the runtime finds the object's.
             (self.clones_any, self.raises) = (true, true);
@@ -118,21 +121,37 @@ impl Front<'_> {
                 && !self.is_abstract(declared)
                 && !self.thrown_class(declared)
                 && self.classes[declared].enumeration.is_none();
-            copied.then(|| mir::Function {
+            if !copied {
+                return None;
+            }
+            let local = mir::Local(0);
+            let copy = mir::Expression::Copy(mir::ClassId(id), Box::new(mir::Expression::Local(local)));
+            let mut body = vec![mir::Statement::Set(local, copy)];
+            body.extend(self.copied_within(mir::ClassId(id), local));
+            body.push(mir::Statement::Return(Some(mir::Expression::Local(local))));
+
+            Some(mir::Function {
                 name: [self.classes[declared].full, b"::", COPIES].concat(),
                 parameters: 1,
                 locals: vec![Type::Object],
                 returns: Some(Type::Object),
                 asynchronous: false,
                 yields: None,
-                body: vec![mir::Statement::Return(Some(mir::Expression::Copy(
-                    mir::ClassId(id),
-                    Box::new(mir::Expression::Local(mir::Local(0))),
-                )))],
+                body,
             })
         };
 
         self.used.iter().enumerate().filter_map(copier).collect()
+    }
+
+    /// Gives the copy of an object whose class extends a built-in one its own copy of the built-in object it keeps.
+    fn copied_within(&self, class: mir::ClassId, copy: mir::Local) -> Option<mir::Statement> {
+        let at = self.used[class.0].properties.iter().position(|held| held.name == KEPT)?;
+        let object = || Box::new(mir::Expression::Local(copy));
+        let held = mir::Expression::Field(object(), class, at);
+        let held = mir::Expression::Runtime("sharp_built_in_copy", Type::Mixed, vec![held]);
+
+        Some(mir::Statement::Evaluate(mir::Expression::SetField(object(), class, at, Box::new(held))))
     }
 
     /// Makes `made` a copy of `held`, an object of the class.
@@ -143,18 +162,18 @@ impl Front<'_> {
         held: mir::Local,
         made: mir::Local,
     ) -> Result<Vec<mir::Statement>, Unsupported> {
-        let copy = mir::Expression::Copy(self.use_class(class)?, Box::new(mir::Expression::Local(held)));
-        let Some((declared, _)) = self.method_of(class, b"__clone") else {
-            return Ok(vec![mir::Statement::Set(made, copy)]);
-        };
+        let id = self.use_class(class)?;
+        let copy = mir::Expression::Copy(id, Box::new(mir::Expression::Local(held)));
         let own = body.temporary((Type::Object, Some(class)));
-        let call = mir::Expression::Call(self.function_of(declared, b"__clone"), vec![mir::Expression::Local(own)]);
-        self.raises = true;
+        let mut ran = vec![mir::Statement::Set(own, copy)];
+        ran.extend(self.copied_within(id, own));
+        if let Some((declared, _)) = self.method_of(class, b"__clone") {
+            let call = self.function_of(declared, b"__clone");
+            ran.push(mir::Statement::Evaluate(mir::Expression::Call(call, vec![mir::Expression::Local(own)])));
+            self.raises = true;
+        }
+        ran.push(mir::Statement::Set(made, mir::Expression::Local(own)));
 
-        Ok(vec![
-            mir::Statement::Set(own, copy),
-            mir::Statement::Evaluate(call),
-            mir::Statement::Set(made, mir::Expression::Local(own)),
-        ])
+        Ok(ran)
     }
 }

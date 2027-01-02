@@ -43,11 +43,6 @@ class SharpDateInterval
         return \DateInterval::__set_state($array);
     }
 
-    public function __clone()
-    {
-        $this->sharpHeld = clone $this->sharpHeld;
-    }
-
     public function format(string $format)
     {
         $held = $this->sharpHeld;

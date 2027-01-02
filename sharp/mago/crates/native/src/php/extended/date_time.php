@@ -24,11 +24,6 @@ class SharpDateTime implements \DateTimeInterface
         return \DateTime::__set_state($array);
     }
 
-    public function __clone()
-    {
-        $this->sharpHeld = clone $this->sharpHeld;
-    }
-
     public function format(string $format)
     {
         return $this->sharpHeld->format($format);
@@ -71,6 +66,20 @@ class SharpDateTime implements \DateTimeInterface
         $done = $this->sharpHeld->setDate($year, $month, $day);
 
         return $done === false ? false : $this;
+    }
+
+    public function setISODate($year, $week, $dayOfWeek = 1)
+    {
+        $this->sharpHeld->setISODate($year, $week, $dayOfWeek);
+
+        return $this;
+    }
+
+    public function setMicrosecond($microsecond)
+    {
+        $this->sharpHeld->setMicrosecond($microsecond);
+
+        return $this;
     }
 
     public function setTime($hour, $minute, $second = 0, $microsecond = 0)
@@ -125,6 +134,11 @@ class SharpDateTime implements \DateTimeInterface
         return static::sharpMade(\DateTime::createFromInterface($object));
     }
 
+    public static function createFromTimestamp($timestamp)
+    {
+        return static::sharpMade(\DateTime::createFromTimestamp($timestamp));
+    }
+
     /** A new object of the class that asks, which holds the date and runs no constructor, as PHP's does. */
     private static function sharpMade($held)
     {
@@ -166,11 +180,6 @@ class SharpDateTimeImmutable implements \DateTimeInterface
     public static function __set_state($array): object
     {
         return \DateTimeImmutable::__set_state($array);
-    }
-
-    public function __clone()
-    {
-        $this->sharpHeld = clone $this->sharpHeld;
     }
 
     public function format(string $format)
@@ -223,6 +232,22 @@ class SharpDateTimeImmutable implements \DateTimeInterface
         }
         $changed = clone $this;
         $changed->sharpHeld = $held;
+
+        return $changed;
+    }
+
+    public function setISODate($year, $week, $dayOfWeek = 1)
+    {
+        $changed = clone $this;
+        $changed->sharpHeld = $this->sharpHeld->setISODate($year, $week, $dayOfWeek);
+
+        return $changed;
+    }
+
+    public function setMicrosecond($microsecond)
+    {
+        $changed = clone $this;
+        $changed->sharpHeld = $this->sharpHeld->setMicrosecond($microsecond);
 
         return $changed;
     }
@@ -302,6 +327,11 @@ class SharpDateTimeImmutable implements \DateTimeInterface
     public static function createFromInterface($object)
     {
         return static::sharpMade(\DateTimeImmutable::createFromInterface($object));
+    }
+
+    public static function createFromTimestamp($timestamp)
+    {
+        return static::sharpMade(\DateTimeImmutable::createFromTimestamp($timestamp));
     }
 
     /** A new object of the class that asks, which holds the date and runs no constructor, as PHP's does. */

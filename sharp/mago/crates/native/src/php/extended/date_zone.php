@@ -24,14 +24,19 @@ class SharpDateTimeZone
         return \DateTimeZone::__set_state($array);
     }
 
-    public function __clone()
-    {
-        $this->sharpHeld = clone $this->sharpHeld;
-    }
-
     public static function listAbbreviations()
     {
         return \timezone_abbreviations_list();
+    }
+
+    public function getOffset($datetime)
+    {
+        return $this->sharpHeld->getOffset($datetime);
+    }
+
+    public static function listIdentifiers($timezoneGroup = 2047, $countryCode = null)
+    {
+        return \timezone_identifiers_list($timezoneGroup, $countryCode);
     }
 
     public function getName()

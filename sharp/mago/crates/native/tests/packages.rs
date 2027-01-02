@@ -1701,3 +1701,83 @@ Error: Cannot access protected property Named::$name
 
     Ok(())
 }
+
+#[test]
+fn a_copy_of_an_object_keeps_what_its_built_in_parent_holds() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+class Day extends DateTime
+{
+    public array $tags = [];
+
+    public function __clone(): void
+    {
+        $this->tags[] = 'copied';
+    }
+}
+
+class FixedDay extends DateTimeImmutable {}
+
+class Bag extends ArrayObject
+{
+    public int $copies = 0;
+
+    public function __clone(): void
+    {
+        $this->copies++;
+    }
+}
+
+final class Main
+{
+    private static function copyOf(object $object): object
+    {
+        return clone $object;
+    }
+
+    public static function run(): int
+    {
+        $day = new Day('2025-01-31 10:00:00', new DateTimeZone('UTC'));
+        $next = clone $day;
+        $next->modify('+1 day');
+        $third = self::copyOf($day);
+        $third->modify('+2 days');
+        echo $day->format('m-d'), ' ', $next->format('m-d'), ' ', $third->format('m-d'), ' ', count($day->tags), count($third->tags), "\n";
+
+        $bag = new Bag([1]);
+        $more = clone $bag;
+        $more[] = 2;
+        echo count($bag), count($more), $more->copies, "\n";
+
+        $storage = new SplObjectStorage();
+        $storage[$bag] = 1;
+        $wider = clone $storage;
+        $wider[$more] = 2;
+        $stack = new SplStack();
+        $stack->push(1);
+        $taller = clone $stack;
+        $taller->push(2);
+        $heap = new SplMinHeap();
+        $heap->insert(3);
+        $lower = clone $heap;
+        $lower->insert(1);
+        echo count($storage), count($wider), count($stack), count($taller), count($heap), $lower->extract(), "\n";
+
+        $week = (new FixedDay('2024-12-30', new DateTimeZone('UTC')))->setISODate(2020, 53)->setMicrosecond(7);
+        echo $week->format('Y-m-d u'), ' ', $week::class, "\n";
+        echo FixedDay::createFromTimestamp(86401)->format('c'), ' ', DateTime::createFromTimestamp(1.25)->format('U.u'), "\n";
+
+        return 0;
+    }
+}
+"#;
+    let expected = "01-31 02-01 02-02 01
+121
+121211
+2020-12-28 000007 FixedDay
+1970-01-02T00:00:01+00:00 1.250000
+";
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}

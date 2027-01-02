@@ -82,6 +82,15 @@ static LIST: Table = Table::built_in::<Held>();
 static STACK: Table = Table::built_in::<Held>();
 static QUEUE: Table = Table::built_in::<Held>();
 
+/// A copy of the list, which holds the same values.
+pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
+    let table = [&LIST, &STACK, &QUEUE].into_iter().find(|table| object.held_by::<Held>(table).is_some())?;
+    let held = object.held_by::<Held>(table)?;
+    let copy = Held { values: held.values.clone(), at: held.at.clone(), mode: held.mode.clone() };
+
+    Some(Mixed::Object(Reference::built_in(table, copy)))
+}
+
 const METHODS: [(&[u8], Call); 22] = [
     (b"push", push),
     (b"pop", pop),

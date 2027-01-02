@@ -173,6 +173,21 @@ static MIN: Table = Table::built_in::<Held>();
 static MAX: Table = Table::built_in::<Held>();
 static QUEUE: Table = Table::built_in::<Held>();
 
+/// A copy of the heap or the queue, which holds the same entries.
+pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
+    let table = [&MIN, &MAX, &QUEUE].into_iter().find(|table| object.held_by::<Held>(table).is_some())?;
+    let held = object.held_by::<Held>(table)?;
+    let copy = Held {
+        kind: held.kind,
+        entries: held.entries.clone(),
+        flags: held.flags.clone(),
+        modifying: Cell::new(false),
+        corrupted: held.corrupted.clone(),
+    };
+
+    Some(Mixed::Object(Reference::built_in(table, copy)))
+}
+
 const HEAP_METHODS: [(&[u8], Call); 13] = [
     (b"insert", insert),
     (b"extract", extract),

@@ -22,6 +22,13 @@ struct Held {
 
 static TABLE: Table = Table::built_in::<Held>();
 
+/// A copy of the array, which holds the same values.
+pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
+    let held = object.held_by::<Held>(&TABLE)?;
+
+    Some(Mixed::Object(Reference::built_in(&TABLE, Held { values: held.values.clone() })))
+}
+
 pub(crate) static CLASS: BuiltIn = BuiltIn {
     name: b"SplFixedArray",
     table: &TABLE,

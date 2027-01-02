@@ -58,6 +58,14 @@ impl Held {
 
 static TABLE: Table = Table::built_in::<Box<Held>>();
 
+/// A copy of the storage, which holds the same objects.
+pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
+    let held = object.held_by::<Box<Held>>(&TABLE)?;
+    let copy = Held { objects: held.objects.clone(), values: held.values.clone(), at: held.at.clone() };
+
+    Some(Mixed::Object(Reference::built_in(&TABLE, Box::new(copy))))
+}
+
 pub(crate) static CLASS: BuiltIn = BuiltIn {
     name: b"SplObjectStorage",
     table: &TABLE,

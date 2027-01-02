@@ -281,6 +281,14 @@ final class SharpUninitialized
 
 class DateException extends Exception {}
 
+class DateInvalidOperationException extends DateException {}
+
+class DateError extends Error {}
+
+class DateObjectError extends DateError {}
+
+class DateRangeError extends DateError {}
+
 class DateMalformedStringException extends DateException {}
 
 class DateInvalidTimeZoneException extends DateException {}

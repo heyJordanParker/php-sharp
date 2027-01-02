@@ -111,6 +111,15 @@ pub(crate) fn walked(object: &Reference, from: usize) -> Option<Option<(usize, O
     Some(array.entry_from(from).map(|(next, key, value)| (next, Some(key), value)))
 }
 
+/// A copy of the object, whose array is its own.
+pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
+    let table = [&OBJECT, &ITERATOR, &RECURSIVE].into_iter().find(|table| object.held_by::<Held>(table).is_some())?;
+    let held = object.held_by::<Held>(table)?;
+    let array = Rc::new(RefCell::new(held.array.borrow().clone()));
+
+    Some(Mixed::Object(Reference::built_in(table, Held { array, at: Cell::new(held.at.get()) })))
+}
+
 /// The array the object holds, where it is an object of either class.
 pub(crate) fn array_of(object: &Reference) -> Option<Array> {
     held_of(object).map(|held| held.array.borrow().clone())

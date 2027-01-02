@@ -49,3 +49,29 @@ pub(crate) fn walked(
         .or_else(|| fixed_array::walked(object, from))
         .or_else(|| heap::walked(object, from))
 }
+
+/// A copy of an object of PHP's collections, or none for any other object.
+pub(crate) fn collected(object: &crate::value::Reference) -> Option<crate::mixed::Mixed> {
+    array_object::cloned(object)
+        .or_else(|| object_storage::cloned(object))
+        .or_else(|| linked_list::cloned(object))
+        .or_else(|| heap::cloned(object))
+        .or_else(|| fixed_array::cloned(object))
+}
+
+/// The methods reflection lists for the class, or none where the program says nothing of them.
+pub(crate) fn methods_described(class: &[u8]) -> Option<Vec<crate::names::Member>> {
+    let member = |held: reflection_function::Routine| crate::names::Member {
+        visibility: match held.modifiers & described::ACCESS {
+            described::PRIVATE => crate::names::Visibility::Private,
+            described::PROTECTED => crate::names::Visibility::Protected,
+            _ => crate::names::Visibility::Public,
+        },
+        name: held.name,
+        declared_by: held.class,
+    };
+
+    let methods: Vec<_> = reflection_method::all(class).into_iter().map(member).collect();
+
+    (described::of(class).is_some() || !methods.is_empty()).then_some(methods)
+}

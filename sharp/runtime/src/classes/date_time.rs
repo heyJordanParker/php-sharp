@@ -134,6 +134,8 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"getTimezone", get_timezone),
         (b"modify", modify),
         (b"setDate", set_date),
+        (b"setISODate", set_iso_date),
+        (b"setMicrosecond", set_microsecond),
         (b"setTime", set_time),
         (b"setTimestamp", set_timestamp),
         (b"setTimezone", set_timezone),
@@ -146,6 +148,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
     statics: &[
         (b"createFromFormat", from_format),
         (b"createFromImmutable", copy_of),
+        (b"createFromTimestamp", from_timestamp),
         (b"createFromInterface", copy_of),
         (b"getLastErrors", last_errors),
         (b"__set_state", state),
@@ -160,6 +163,7 @@ pub(crate) static IMMUTABLE_CLASS: BuiltIn = BuiltIn {
     statics: &[
         (b"createFromFormat", immutable_from_format),
         (b"createFromMutable", immutable_copy_of),
+        (b"createFromTimestamp", immutable_from_timestamp),
         (b"createFromInterface", immutable_copy_of),
         (b"getLastErrors", last_errors),
         (b"__set_state", immutable_state),
@@ -576,14 +580,14 @@ fn zone_object(zone: *mut c_void) -> Mixed {
 ///
 /// `value` points at the words of a value, which the call borrows.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_date_copy(value: *const Words) -> Words {
+pub unsafe extern "C" fn sharp_built_in_copy(value: *const Words) -> Words {
     // SAFETY: the caller's contract above.
     let value = unsafe { shared::read(value) };
     let Mixed::Object(object) = &value else {
         return Words::new(value);
     };
 
-    Words::new(cloned(object).unwrap_or(value))
+    Words::new(cloned(object).or_else(|| crate::names::copied(&value)).unwrap_or(value))
 }
 
 /// timelib's zone of a value that is a `DateTimeZone`, which lives as long as the value does.
@@ -928,6 +932,73 @@ unsafe extern "C" fn set_date(_: *const c_void, arguments: *const Words, count: 
 
         true
     })
+}
+
+/// `setISODate`: the day of the week's number in the year whose weeks start on Mondays, and whose first has 4 January.
+unsafe extern "C" fn set_iso_date(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    changed(unsafe { passed(arguments, count) }, |time, values, _| {
+        let (year, week) = (integer(values, 0), integer(values, 1));
+        let day = values.get(2).map_or(1, |_| integer(values, 2));
+        // The days 1 January is past a Monday, which a year of 365 days moves by one, and each leap day by one more.
+        let before = year - 1;
+        let past = (before + before.div_euclid(4) - before.div_euclid(100) + before.div_euclid(400)).rem_euclid(7);
+        let first = if past <= 3 { 1 - past } else { 8 - past };
+        // SAFETY: the time is timelib's.
+        unsafe { sharp_date_set_date(time.time(), year, 1, first + (week - 1) * 7 + day - 1) };
+
+        true
+    })
+}
+
+unsafe extern "C" fn set_microsecond(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    changed(unsafe { passed(arguments, count) }, |time, values, class| {
+        let microsecond = integer(values, 0);
+        if !(0..=999_999).contains(&microsecond) {
+            let message = format!(
+                "{class}::setMicrosecond(): Argument #1 ($microsecond) must be between 0 and 999999, {microsecond} given"
+            );
+            let _ = thrown(b"daterangeerror", &message);
+
+            return false;
+        }
+        let read = read(time.time());
+        let second = (read.timestamp + read.offset).rem_euclid(86_400);
+        // SAFETY: the time is timelib's.
+        unsafe {
+            sharp_date_set_time(
+                time.time(),
+                second / 3600,
+                (second / 60).rem_euclid(60),
+                second.rem_euclid(60),
+                microsecond,
+            )
+        };
+
+        true
+    })
+}
+
+/// `createFromTimestamp`: the date of the second and its part, in UTC.
+fn stamped(words: &[Words], table: &'static Table) -> Words {
+    let values = taken(words);
+    let stamp = match values.first() {
+        Some(Mixed::Float(stamp)) if stamp.is_finite() => format!("@{stamp:.6}"),
+        _ => format!("@{}", integer(&values, 0)),
+    };
+
+    made(&[Words::new(Mixed::String(Text::new(stamp.into_bytes())))], table)
+}
+
+unsafe extern "C" fn from_timestamp(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    stamped(unsafe { passed(arguments, count) }, &TABLE)
+}
+
+unsafe extern "C" fn immutable_from_timestamp(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    stamped(unsafe { passed(arguments, count) }, &IMMUTABLE_TABLE)
 }
 
 unsafe extern "C" fn set_time(_: *const c_void, arguments: *const Words, count: usize) -> Words {

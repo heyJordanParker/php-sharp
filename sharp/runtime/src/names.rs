@@ -2318,8 +2318,10 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
     let Mixed::Object(object) = value else {
         return None;
     };
-    if let Some(copy) =
-        date_time::cloned(object).or_else(|| hash_context::cloned(value)).or_else(|| curl::cloned(value))
+    if let Some(copy) = date_time::cloned(object)
+        .or_else(|| hash_context::cloned(value))
+        .or_else(|| curl::cloned(value))
+        .or_else(|| crate::classes::collected(object))
     {
         return Some(copy);
     }
@@ -2330,12 +2332,17 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
         return Some(Mixed::Object(copy));
     }
     let names = known();
-    let fields = names.interpreted_class(object)?.1.slots.len();
+    let slots = &names.interpreted_class(object)?.1.slots;
+    let fields = slots.len();
+    // A class written in the place of a built-in one keeps the built-in object in a property of this name.
+    let kept = slots.iter().position(|slot| slot.name == b"sharpHeld");
     drop(names);
     let copy = Reference::instance(object.class()?, object.declared()?, fields);
     for at in 0..fields {
         if object.field_is_written(at)? {
-            copy.set_field(at, object.field(at)?)?;
+            let value = object.field(at)?;
+            let value = if kept == Some(at) { copied(&value).unwrap_or(value) } else { value };
+            copy.set_field(at, value)?;
         } else {
             copy.unwrite_field(at)?;
         }
