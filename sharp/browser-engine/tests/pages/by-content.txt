@@ -1,0 +1,43 @@
+<input> 1 20 20 true
+<input value=abc> 25.8 20 20 true
+<input value=abc size=40> 25.8 20 20 true
+<input placeholder='some words'> 86.3 20 20 true
+<input value=abc placeholder='some words'> 25.8 20 20 true
+<input value=abc style='min-width:100px'> 100 20 20 true
+<input value='LONG'> 502.6 20 20 true
+<input value='LONG' style='max-width:100%'> 300 20 20 true
+<input type=number value=12> 32.8 20 20 true
+<input type=password value=abc> 16.8 20 20 true
+<textarea></textarea> 1 20 20 true
+<textarea>abc</textarea> 25.8 20 20 true
+<textarea>abc
+defgh</textarea> 40 40 40 true
+<textarea>abc
+</textarea> 25.8 40 40 true
+<textarea>LONG</textarea> 300 40 40 true
+<textarea style='width:100px'>LONG</textarea> 100 120 120 true
+<textarea style='width:100%'>LONG</textarea> 300 40 40 true
+<textarea style='max-width:100px'>LONG</textarea> 100 120 120 true
+<textarea placeholder='some words'></textarea> 86.3 20 20 true
+<textarea rows=5 cols=3>abc</textarea> 25.8 20 20 true
+<textarea class=p style='width:100%'>LONG</textarea> 312 48 48 true
+<textarea class=p style='min-height:64px;width:100%'>x</textarea> 312 72 72 true
+<input class=p value=abc> 37.8 28 28 true
+<select><option>a<option>long option</select> 28.9 19 19 true
+<select><option>a<option selected>long option</select> 98.3 19 19 true
+<textarea style='display:inline-block'>abc</textarea> 25.8 20 25 true
+<textarea style='overflow:hidden'>abc</textarea> 25.8 20 20 true
+set 100 60
+empty 100 20
+resize true | none | both | both
+scrollSnapType true | none | x mandatory | x mandatory
+scrollSnapAlign true | none | center | center
+fieldSizing true | fixed | content | content
+breakInside true | auto | avoid | avoid
+breakAfter true | auto | page | page
+borderRadius true | 0px | calc(infinity * 1px) | 3.35544e+07px
+scrollbarGutter true | auto | stable | stable
+backgroundAttachment true | scroll | local | local
+overflowAnchor true | auto | none | none
+contentVisibility true | visible | auto | auto
+printColorAdjust true | economy | exact | exact

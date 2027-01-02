@@ -389,6 +389,11 @@ impl BaseDocument {
 
     /// Shows a text in a field, in place of what its attribute says.
     pub fn hold_text(&mut self, node_id: NodeId, text: &str) {
+        let is_sized_by_text = |node: &Node| node.primary_styles().is_some_and(|styles| styles.get_ui().field_sizing == style::values::computed::FieldSizing::Content);
+        if let Some(node) = self.nodes.get_mut(node_id).filter(|node| is_sized_by_text(node)) {
+            node.insert_damage(crate::layout::damage::ONLY_RELAYOUT);
+            node.mark_damaged();
+        }
         let Some(element) = self.nodes.get_mut(node_id).and_then(|node| node.element_data_mut()) else { return };
         if &*element.name.local == "select" {
             self.held.texts.insert(node_id, text.to_owned());

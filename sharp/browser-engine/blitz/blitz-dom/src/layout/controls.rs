@@ -210,11 +210,56 @@ impl LayoutPassState<'_> {
         font
     }
 
+    /// The size of the text in a field that `field-sizing: content` makes as large as its text.
+    fn size_by_text(&mut self, id: NodeId, inputs: LayoutInput, size: f32, line: f32) -> Option<Size<f32>> {
+        use taffy::{CoreStyle, ResolveOrZero};
+        let node = &self.nodes[id];
+        if node.primary_styles()?.get_ui().field_sizing != style::values::computed::FieldSizing::Content {
+            return None;
+        }
+        let element = node.element_data()?;
+        if &*element.name.local == "select" {
+            let options = options(&self.nodes, id);
+            let marked = options.iter().rev().find(|option| self.nodes[**option].attr(local_name!("selected")).is_some()).or(options.first());
+            let chosen = self.doc.held.texts.get(&id).cloned().or_else(|| marked.map(|option| option_text(&self.nodes, *option))).unwrap_or_default();
+            return Some(Size { width: (self.width_of(id, size, &chosen) * 64.0 - 0.01).ceil() / 64.0 + 20.0, height: self.font_of(id).letter_line(size) + 2.0 });
+        }
+        let input = element.text_input_data()?;
+        let is_area = input.is_multiline;
+        let held = input.editor.displayed_text().to_owned();
+        let is_empty = held.is_empty();
+        let text = if is_empty { element.attr(local_name!("placeholder")).unwrap_or_default().to_owned() } else { held };
+        let arrows = if element.attr(local_name!("type")) == Some("number") { 15.0 } else { 0.0 };
+        let widest = text.split('\n').fold(1.0_f32, |widest, row| widest.max(self.width_of(id, size, row)));
+        let widest = (widest * 64.0 - 0.01).ceil() / 64.0 + arrows;
+        let mut wide = widest;
+        let mut rows = if is_area { text.split('\n').count() } else { 1 };
+        if is_area && !is_empty {
+            let style = self.nodes[id].layout_style();
+            let sides = style.padding().resolve_or_zero(inputs.parent_size.width, resolve_calc_value) + style.border().resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+            let room = compute_leaf_layout(inputs, &style, resolve_calc_value, |_, _| Size { width: widest, height: line }).size.width - sides.left - sides.right;
+            let is_open = inputs.known_dimensions.width.is_none() && style.size().width.is_auto();
+            drop(style);
+            let around = inputs.available_space.width.into_option().filter(|_| is_open).map_or(f32::INFINITY, |width| width - sides.left - sides.right);
+            let room = room.min(around);
+            if room < widest {
+                let document = &mut *self.doc;
+                let input = document.nodes[id].element_data_mut().and_then(ElementData::text_input_data_mut)?;
+                wide = room.max(0.0);
+                input.set_wrap_width(Some(wide));
+                let mut fonts = document.font_ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                input.editor.refresh_layout(&mut fonts, &mut document.layout_ctx);
+                rows = input.editor.try_layout().map_or(rows, parley::Layout::len);
+            }
+        }
+        Some(Size { width: wide, height: rows as f32 * line })
+    }
+
     /// Lays out a form control, when the node is one that has no boxes of its own inside.
     pub(super) fn control_layout(&mut self, id: NodeId, inputs: LayoutInput, font: Option<(f32, Option<f32>)>) -> Option<LayoutOutput> {
         let (size, line) = font?;
         let element = self.nodes[id].element_data()?;
-        if element.list_item_data.is_some() && self.nodes[id].children.is_empty() {
+        if element.list_item_data.is_some() && self.nodes[id].children.is_empty() && !super::replaced::is_control(&element.name.local) {
             // The marker alone makes a line.
             let line = line.unwrap_or_else(|| self.font_of(id).normal_line(size));
             let style = self.nodes[id].layout_style();
@@ -303,6 +348,7 @@ impl LayoutPassState<'_> {
             _ => return None,
         };
         let is_area = name == local_name!("textarea");
+        let content = self.size_by_text(id, inputs, size, if is_area { line } else { field }).unwrap_or(content);
         let style = self.nodes[id].layout_style();
         let mut output = compute_leaf_layout(inputs, &style, resolve_calc_value, |_, _| content);
         let inset = {

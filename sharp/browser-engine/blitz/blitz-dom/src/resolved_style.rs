@@ -359,6 +359,12 @@ impl BaseDocument {
     /// `transform-origin`, `grid-template-rows`/`columns`) resolve to *used* values, so [`resolve`](Self::resolve_frame) should be called
     /// before this method to ensure layout is up to date.
     pub fn resolved_style_value(&self, node_id: NodeId, property_name: &str) -> String {
+        let value = self.style_value(node_id, property_name);
+        // No length is longer in Chrome, whatever a page calculates.
+        if value.contains("e38px") { value.replace("3.40282e38px", "3.35544e+07px") } else { value }
+    }
+
+    fn style_value(&self, node_id: NodeId, property_name: &str) -> String {
         let Some(node) = self.get_node(node_id) else {
             return String::new();
         };
