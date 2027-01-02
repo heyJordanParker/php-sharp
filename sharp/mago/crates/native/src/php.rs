@@ -386,6 +386,8 @@ fn lower_reached(
         constants,
         bound_in,
         celled: std::cell::OnceCell::new(),
+        taking_references: std::cell::OnceCell::new(),
+        lets_go: std::cell::RefCell::default(),
         writes: |_| (0, 0),
         raises: false,
         unserializes: false,
@@ -872,6 +874,10 @@ struct Front<'program> {
     /// For each name, the classes that declare a property of it that holds a shared value: those some method of a class
     /// they are in binds by name.
     celled: std::cell::OnceCell<HashMap<Vec<u8>, HashSet<Vec<u8>>>>,
+    /// The class and the place there of each method that takes a parameter by reference, by its name in lower case.
+    taking_references: std::cell::OnceCell<HashMap<Vec<u8>, Vec<(usize, usize)>>>,
+    /// Each parameter by reference whose function is known to keep no reference to it, by where its list stands.
+    lets_go: std::cell::RefCell<HashSet<(usize, usize)>>,
     /// Which arguments PHP's functions write, which a text asks the program it runs in.
     writes: Writes,
     /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.

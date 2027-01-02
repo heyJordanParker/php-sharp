@@ -1,6 +1,7 @@
 //! Whether a parameter by reference keeps its reference after the call ends, so the variable the caller passes must be
 //! the value the reference holds, and not a copy written back once.
 
+use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
@@ -50,7 +51,8 @@ impl<'program> Front<'program> {
         let mut waiting: Vec<(Reached<'program>, usize)> = reached.into_iter().map(|one| (one, position)).collect();
         while let Some(((list, statements), position)) = waiting.pop() {
             let Some(parameter) = list.parameters.iter().nth(position) else { continue };
-            if parameter.ampersand.is_none() || !read.insert((std::ptr::from_ref(list) as usize, position)) {
+            let place = (std::ptr::from_ref(list) as usize, position);
+            if parameter.ampersand.is_none() || self.lets_go.borrow().contains(&place) || !read.insert(place) {
                 continue;
             }
             let name = parameter.variable.name;
@@ -61,6 +63,8 @@ impl<'program> Front<'program> {
                 }
             }
         }
+        // None of those keeps it, so no later question reads them again.
+        self.lets_go.borrow_mut().extend(read);
 
         false
     }
@@ -143,23 +147,36 @@ impl<'program> Front<'program> {
             .collect()
     }
 
-    /// Every method, or every plain function, of the name. A call's class isn't known before its function is written.
+    /// Every method of the name that takes a parameter by reference, or every plain function of the name. A call's class
+    /// isn't known before its function is written.
     fn named_functions(&self, name: &[u8], method: bool) -> Vec<Reached<'program>> {
         if !method {
             return self.free_reached(name);
         }
 
-        self.classes
-            .iter()
-            .flat_map(|declared| declared.members.iter())
-            .filter_map(|member| match member {
-                ClassLikeMember::Method(one) if one.name.value.eq_ignore_ascii_case(name) => match &one.body {
-                    MethodBody::Concrete(block) => Some((&one.parameter_list, block.statements.as_slice())),
-                    _ => None,
-                },
+        let methods = self.taking_references.get_or_init(|| {
+            let mut methods: HashMap<Vec<u8>, Vec<(usize, usize)>> = HashMap::default();
+            for (class, declared) in self.classes.iter().enumerate() {
+                for (place, member) in declared.members.iter().enumerate() {
+                    if let ClassLikeMember::Method(one) = member
+                        && one.parameter_list.parameters.iter().any(|parameter| parameter.ampersand.is_some())
+                    {
+                        methods.entry(one.name.value.to_ascii_lowercase()).or_default().push((class, place));
+                    }
+                }
+            }
+
+            methods
+        });
+        let reached = |&(class, place): &(usize, usize)| match self.classes[class].members.get(place)? {
+            ClassLikeMember::Method(one) => match &one.body {
+                MethodBody::Concrete(block) => Some((&one.parameter_list, block.statements.as_slice())),
                 _ => None,
-            })
-            .collect()
+            },
+            _ => None,
+        };
+
+        methods.get(&name.to_ascii_lowercase()).into_iter().flatten().filter_map(reached).collect()
     }
 }
 

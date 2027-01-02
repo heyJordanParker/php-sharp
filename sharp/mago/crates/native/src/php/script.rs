@@ -398,6 +398,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         constants: super::constant::Declared { computed: true, ..Default::default() },
         bound_in: HashMap::default(),
         celled: std::cell::OnceCell::new(),
+        taking_references: std::cell::OnceCell::new(),
+        lets_go: std::cell::RefCell::default(),
         raises: false,
         unserializes: false,
         writes: compiled.writes,
