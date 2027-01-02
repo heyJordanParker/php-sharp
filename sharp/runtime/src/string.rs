@@ -471,6 +471,51 @@ pub fn strpbrk<'text>(text: &'text [u8], characters: &[u8]) -> Result<Option<&'t
     Ok(at.map(|at| &text[at..]))
 }
 
+/// Whether a text of 8 to 32 bytes holds one of two bytes.
+#[inline(always)]
+pub(crate) fn holds_either(text: &[u8], one: u8, two: u8) -> bool {
+    if let (Some(first), Some(last)) = (text.first_chunk::<16>(), text.last_chunk::<16>()) {
+        return is_among(first, one, two) | is_among(last, one, two);
+    }
+    let (Some(first), Some(last)) = (text.first_chunk::<8>(), text.last_chunk::<8>()) else { return true };
+    let mut both = [0; 16];
+    both[..8].copy_from_slice(first);
+    both[8..].copy_from_slice(last);
+
+    is_among(&both, one, two)
+}
+
+/// Whether one of the two bytes is among the 16.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[expect(clippy::multiple_unsafe_ops_per_block, reason = "every one of them takes SSE2 and no more")]
+#[expect(clippy::cast_ptr_alignment, reason = "the read asks for no alignment")]
+fn is_among(bytes: &[u8; 16], one: u8, two: u8) -> bool {
+    use std::arch::x86_64::__m128i;
+    use std::arch::x86_64::_mm_cmpeq_epi8;
+    use std::arch::x86_64::_mm_loadu_si128;
+    use std::arch::x86_64::_mm_movemask_epi8;
+    use std::arch::x86_64::_mm_or_si128;
+    use std::arch::x86_64::_mm_set1_epi8;
+
+    // SAFETY: every such processor has SSE2, and there are 16 bytes to read.
+    let found = unsafe {
+        let bytes = _mm_loadu_si128(bytes.as_ptr().cast::<__m128i>());
+        let is = |byte: u8| _mm_cmpeq_epi8(bytes, _mm_set1_epi8(byte.cast_signed()));
+
+        _mm_movemask_epi8(_mm_or_si128(is(one), is(two)))
+    };
+
+    found != 0
+}
+
+/// Whether one of the two bytes is among the 16.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn is_among(bytes: &[u8; 16], one: u8, two: u8) -> bool {
+    bytes.iter().fold(false, |found, byte| found | (*byte == one) | (*byte == two))
+}
+
 /// PHP's `strrpos`: where `needle` last starts in `text`, at `offset` or after it, or no further than a negative
 /// `offset` from the end.
 ///

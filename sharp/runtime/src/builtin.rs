@@ -1343,6 +1343,13 @@ pub(crate) mod text {
     /// The text from the first of `characters` on, or null where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_strpbrk(text: Taken, characters: Taken) -> Option<Text> {
+        // Most header fields are short and hold no line break, which is found out sooner than where one stands.
+        if let [one, two] = **characters
+            && (8..=32).contains(&text.len())
+            && !string::holds_either(&text, one, two)
+        {
+            return None;
+        }
         let found = string::strpbrk(&text, &characters).ok().flatten();
 
         found.map(|found| Text::new(found.to_vec()))

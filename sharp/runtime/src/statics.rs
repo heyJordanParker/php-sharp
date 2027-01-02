@@ -324,6 +324,10 @@ pub fn put(statics: Statics) {
 /// Lets go of every value, as PHP does when a request ends.
 pub fn forget() {
     // Each table is empty before its values go, whose destructors may declare one again.
-    drop(HELD.take());
-    drop(GLOBALS.take());
+    if HELD.with_borrow(|held| held.capacity() > 0) {
+        drop(HELD.take());
+    }
+    if GLOBALS.with_borrow(|globals| globals.capacity() > 0) {
+        drop(GLOBALS.take());
+    }
 }
