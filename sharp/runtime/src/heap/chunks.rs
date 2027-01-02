@@ -235,7 +235,10 @@ fn look_at(index: usize) {
         let mut close = |list: *const Free| {
             let second = (*list).next.cast_mut();
             if std::ptr::eq(second, &raw const END) {
-                // One piece alone makes no list, so this thread keeps it.
+                // One piece alone makes no list, so this thread keeps it. What its chunk counts starts anew with the next
+                // look, as that of the listed pieces does below: a count left here would have that one take a chunk out
+                // of use while a piece of it is used.
+                (*head_of(list)).free = 0;
                 BINS.with(|bins| {
                     let next = bins[index].free.get();
                     list.cast_mut().write(Free { next, count: (*next).count + 1 });
@@ -294,5 +297,99 @@ unsafe fn each(lists: *const Free, found: &mut dyn FnMut(*const Free)) {
             piece = next;
         }
         list = after;
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test stops on an answer it does not get")]
+mod tests {
+    use super::super::BINS;
+    use super::super::END;
+    use super::super::Free;
+    use super::super::HANDED;
+    use super::super::LARGEST;
+    use super::super::bin_of;
+    use super::super::size_of_bin;
+    use super::AREA;
+    use super::CHUNK;
+    use super::EMPTY;
+    use super::HEAD;
+    use super::Head;
+    use super::LISTED;
+    use super::look_at;
+    use std::sync::atomic::Ordering;
+
+    /// Hands the two pieces on as a thread does, and looks at the chunks.
+    ///
+    /// # Safety
+    ///
+    /// The pieces are free, and no thread uses them or the list of their size.
+    unsafe fn hand_two_and_look(first: *mut Free, second: *mut Free, index: usize) {
+        // SAFETY: as the caller says.
+        unsafe {
+            second.write(Free { next: &raw const END, count: 0 });
+            first.write(Free { next: second, count: 2 });
+            LISTED.fetch_add(2 * size_of_bin(index), Ordering::Relaxed);
+            let mut handed = HANDED[index].lock();
+            (*second).count = handed.0 as usize;
+            handed.0 = first;
+        }
+        look_at(index);
+    }
+
+    /// Whether the chunk is one of those in no use.
+    fn is_empty(chunk: *mut Head) -> bool {
+        let empty = EMPTY.lock();
+        let mut at = empty.0;
+        // SAFETY: a chunk in no use is on the list, which this holds the lock of.
+        unsafe {
+            while !at.is_null() {
+                if at == chunk {
+                    return true;
+                }
+                at = (*at).next;
+            }
+        }
+
+        false
+    }
+
+    /// One piece of a chunk stays in a thread's list alone, with a chunk that is in no use beside it. What the chunk
+    /// counted then must not be there at the next look, or a chunk with a piece in use is taken for one in no use.
+    #[test]
+    fn a_chunk_with_a_piece_in_use_is_not_taken_after_one_of_its_pieces_stayed_alone() {
+        std::thread::spawn(|| {
+            let index = bin_of(LARGEST);
+            let size = size_of_bin(index);
+            let (used, alone, first_empty, second_empty);
+            {
+                let mut area = AREA.lock();
+                // The first chunk holds two pieces, one in use, and the others one piece each that is free.
+                used = area.chunk(2);
+                first_empty = area.chunk(1);
+                second_empty = area.chunk(1);
+            }
+            alone = used.wrapping_byte_add(HEAD + size).cast::<Free>();
+            let first_piece = first_empty.wrapping_byte_add(HEAD).cast::<Free>();
+            let second_piece = second_empty.wrapping_byte_add(HEAD).cast::<Free>();
+            assert!(HEAD + 2 * size <= CHUNK);
+            // SAFETY: the pieces are in chunks only this test holds, and no thread but this one takes the list of the
+            // largest size.
+            unsafe {
+                hand_two_and_look(alone, first_piece, index);
+                assert!(is_empty(first_empty), "a chunk none of whose pieces is in use is found");
+                assert!(!is_empty(used));
+                // The piece that stayed alone is in this thread's list. It is handed on again with another.
+                BINS.with(|bins| {
+                    assert!(std::ptr::eq(bins[index].free.get(), alone), "one piece alone stays in the thread's list");
+                    bins[index].free.set(&raw const END);
+                });
+                hand_two_and_look(alone, second_piece, index);
+            }
+            assert!(is_empty(second_empty), "a chunk none of whose pieces is in use is found");
+            assert!(!is_empty(used), "a chunk with a piece in use is not taken as one in no use");
+        })
+        .join()
+        .unwrap();
     }
 }
