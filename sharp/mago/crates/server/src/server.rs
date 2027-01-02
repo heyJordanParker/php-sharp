@@ -69,6 +69,17 @@ pub struct Server {
 /// Whether a file is one [`Server::scoped_to`] reports in.
 type Scope = Box<dyn Fn(&File) -> bool + Send + Sync>;
 
+/// The tests [`Server::walk_tests_ahead`] works out.
+pub struct TestsAhead(Arc<OnceLock<Walked>>);
+
+impl TestsAhead {
+    /// Waits for them.
+    #[must_use]
+    pub fn wait(&self) -> &Walked {
+        self.0.wait()
+    }
+}
+
 impl Server {
     /// Build a server for one workspace from an already-loaded file database,
     /// the function that decodes the prelude, and resolved [`Settings`].
@@ -226,6 +237,12 @@ impl Server {
     /// would keep [`Self::walk_tests_ahead`] from that thread while it waits for it, so none calls it there.
     pub fn walked_tests(&self) -> &Walked {
         self.walked.get_or_init(|| walk_tests(self.codebase(), self.symbol_references()))
+    }
+
+    /// What gives [`Self::walked_tests`] to a thread that outlives this borrow, once [`Self::walk_tests_ahead`] has them.
+    #[must_use]
+    pub fn tests_ahead(&self) -> TestsAhead {
+        TestsAhead(Arc::clone(&self.walked))
     }
 
     /// Starts to work out [`Self::walked_tests`] on a thread of its own, with a stack of `stack_size` bytes, while the

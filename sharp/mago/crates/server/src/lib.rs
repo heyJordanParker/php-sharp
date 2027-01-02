@@ -29,4 +29,5 @@ pub mod settings;
 
 pub use error::ServerError;
 pub use server::Server;
+pub use server::TestsAhead;
 pub use settings::Settings;

@@ -218,6 +218,15 @@ impl Drop for Installed {
     }
 }
 
+/// The index of `word` in `words`, which takes it when it is new.
+#[cfg(feature = "serde")]
+fn index_of(word: Word, indexes: &mut mago_hash::HashMap<Word, usize>, words: &mut Vec<Word>) -> usize {
+    *indexes.entry(word).or_insert_with(|| {
+        words.push(word);
+        words.len() - 1
+    })
+}
+
 #[cfg(feature = "serde")]
 impl Word {
     /// Runs `encode`, in which each `Word` serializes as its index in a table of the distinct words it met, in the
@@ -232,6 +241,15 @@ impl Word {
         };
 
         (value, words)
+    }
+
+    /// Runs `encode` with what gives each word its index in the table this thread encodes with, or nothing when it
+    /// encodes with none.
+    pub fn indexing<T>(encode: impl FnOnce(&mut dyn FnMut(Word) -> usize) -> T) -> Option<T> {
+        TABLE.with_borrow_mut(|table| match table {
+            Some(Table::Written { indexes, words }) => Some(encode(&mut |word| index_of(word, indexes, words))),
+            _ => None,
+        })
     }
 
     /// Runs `decode`, in which each `Word` deserializes from its index in `words`, the table
@@ -273,10 +291,7 @@ impl serde::Serialize for Word {
         S: serde::Serializer,
     {
         let index = TABLE.with_borrow_mut(|table| match table {
-            Some(Table::Written { indexes, words }) => Some(*indexes.entry(*self).or_insert_with(|| {
-                words.push(*self);
-                words.len() - 1
-            })),
+            Some(Table::Written { indexes, words }) => Some(index_of(*self, indexes, words)),
             _ => None,
         });
         match index {

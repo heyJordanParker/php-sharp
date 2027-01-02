@@ -80,7 +80,10 @@ pub(crate) fn record(member: SymbolIdentifier) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
-pub struct MemberReads(mago_word::StableMap<SymbolIdentifier, Vec<SymbolIdentifier>>);
+pub struct MemberReads(
+    #[cfg_attr(feature = "serde", serde(with = "mago_word::lists"))]
+    mago_word::StableMap<SymbolIdentifier, Vec<SymbolIdentifier>>,
+);
 
 impl MemberReads {
     /// Records that `reader` read each of `members`, none of them twice.

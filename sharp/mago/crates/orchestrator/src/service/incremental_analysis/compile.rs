@@ -1598,25 +1598,44 @@ impl IncrementalAnalysisService {
         self.reached_files = Some(held_cascade);
         let effects = self.effects_over(declarations);
         let reads = self.reads(effects);
-        // A library file inlines the forms whose body is one call of an engine function, which call no other form, so
-        // no library file's lowering is needed to take them. Whether it keeps its compiled file reads their
-        // fingerprints, and the files that keep theirs give the forms the others' lowering and keys read.
-        let engine_calls = self.engine_call_forms(&library, &first.errors, effects, session.as_ref())?;
-        let engine_fingerprints = Fingerprints::of(&engine_calls, None);
-        let engine_forms: InlineForms = engine_calls.into_iter().collect();
-        self.keep(&mut first, &library, &reads, &engine_fingerprints, effects)?;
-        self.lower_into(&mut first, &library, &[], &engine_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
-        let forms = first.library_forms(&library, &lowerings);
-        let codex = self.library.as_deref();
-        let fingerprints = Fingerprints::of(&forms, codex);
-        let forms = self.inline_forms(forms);
-        self.keep(&mut first, &rest, &reads, &fingerprints, effects)?;
-        let taken: Vec<Taken<'_>> = ahead
-            .iter()
-            .filter(|(.., forms)| *forms == fingerprints.own)
-            .map(|(errors, lowered, _)| (errors, lowered))
-            .collect();
-        self.lower_into(&mut first, &rest, &taken, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
+        // The files each file's inputs close over are worked out while the changed files are lowered.
+        let file_ids: Vec<FileId> = files.iter().map(|file| file.id).collect();
+        let service = &*self;
+        let (mut bodies, mut module_files) = (None, None);
+        let (forms, fingerprints) = rayon::in_place_scope(|scope| {
+            scope.spawn(|_| bodies = Some(Bodies::of(service, declarations, &file_ids, &reads.bodies)));
+            scope.spawn(|_| module_files = Some(service.module_files()));
+            // A library file inlines the forms whose body is one call of an engine function, which call no other form, so
+            // no library file's lowering is needed to take them. Whether it keeps its compiled file reads their
+            // fingerprints, and the files that keep theirs give the forms the others' lowering and keys read.
+            let engine_calls = self.engine_call_forms(&library, &first.errors, effects, session.as_ref())?;
+            let engine_fingerprints = Fingerprints::of(&engine_calls, None);
+            let engine_forms: InlineForms = engine_calls.into_iter().collect();
+            self.keep(&mut first, &library, &reads, &engine_fingerprints, effects)?;
+            self.lower_into(
+                &mut first,
+                &library,
+                &[],
+                &engine_forms,
+                &reach,
+                effects,
+                session.as_ref(),
+                &mut lowerings,
+            )?;
+            let forms = first.library_forms(&library, &lowerings);
+            let codex = self.library.as_deref();
+            let fingerprints = Fingerprints::of(&forms, codex);
+            let forms = self.inline_forms(forms);
+            self.keep(&mut first, &rest, &reads, &fingerprints, effects)?;
+            let taken: Vec<Taken<'_>> = ahead
+                .iter()
+                .filter(|(.., forms)| *forms == fingerprints.own)
+                .map(|(errors, lowered, _)| (errors, lowered))
+                .collect();
+            self.lower_into(&mut first, &rest, &taken, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
+
+            Ok::<_, OrchestratorError>((forms, fingerprints))
+        })?;
         // The laws of a file are checked again when it or a file they reach was lowered again, with each file they reach
         // that kept its compiled file translated beside them. A file that kept the refusal of a law checked again is
         // lowered for that check, which may reach the laws of more files.
@@ -1681,11 +1700,10 @@ impl IncrementalAnalysisService {
         let inputs = Phase::start("inputs");
         let read_by_every_file: HashSet<FileId> =
             self.database.files().filter(|file| file.file_type.is_patch()).map(|file| file.id).collect();
-        let mut dependencies = Dependencies::new(self, declarations);
         // A method whose return comes from its body can return another such method's return, and a body has the
         // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.
-        dependencies.follow_bodies(&files.iter().map(|file| file.id).collect::<Vec<FileId>>(), &reads.bodies);
-        let modules = self.module_files();
+        let dependencies = Dependencies { bodies: bodies.unwrap_or_default(), ..Dependencies::new(self, declarations) };
+        let modules = module_files.unwrap_or_else(|| self.module_files());
         let mut folder_files: HashMap<&[u8], Vec<&[u8]>> = HashMap::default();
         let mut holds_markup = false;
         for file in &files {
@@ -1985,19 +2003,20 @@ impl IncrementalAnalysisService {
         effects: &Effects,
     ) -> Result<(), OrchestratorError> {
         let now = KeyInputs { shared: reads.shared() };
-        let last = target.folder.last.key_inputs;
+        let folder = &target.folder.last;
+        let last = folder.key_inputs;
         let changed = |file: &File, record: &CompiledFile| {
             self.analyzed_files.contains(&file.id)
                 || now.shared != last.shared
                 || record.inlined.iter().any(|read| form_read(forms, read.name) != *read)
                 || record.function_types.iter().any(|read| self.function_type_read(effects, read.name) != *read)
         };
-        let recorded = |file: &File| match target.folder.last.refused.get(file.name.as_ref()) {
+        let recorded = |file: &File| match folder.refused.get(file.name.as_ref()) {
             Some(RefusedFile::Laws(record, _)) => Some(record.as_ref()),
-            _ => target.folder.last.files.get(file.name.as_ref()).map(|stored| &stored.file),
+            _ => folder.files.get(file.name.as_ref()).map(|stored| &stored.file),
         };
         let asked: Vec<&File> = files
-            .iter()
+            .par_iter()
             .map(|file| file.as_ref())
             .filter(|file| recorded(file).is_some_and(|record| changed(file, record)))
             .collect();
@@ -2179,7 +2198,7 @@ impl IncrementalAnalysisService {
                 })
                 .collect()
         });
-        let read_by_declarations: HashMap<FileId, [u8; 16]> = files
+        let read: Vec<&Arc<File>> = files
             .iter()
             .filter(|file| inputs.accepted(target, file, lowerings))
             .chain(
@@ -2187,6 +2206,9 @@ impl IncrementalAnalysisService {
                     .iter()
                     .filter(|file| !inputs.refused.contains_key(&file.id) && !target.errors.contains_key(&file.id)),
             )
+            .collect();
+        let read_by_declarations: HashMap<FileId, [u8; 16]> = read
+            .into_par_iter()
             .map(|file| (file.id, declarations_hash(&self.codebase, file, &stating_extern)))
             .filter(|(_, declarations_hash)| *declarations_hash != [0; 16])
             .collect();
@@ -2334,13 +2356,19 @@ impl IncrementalAnalysisService {
         let at = |place: PathId| recorded.get(place as usize).copied().flatten();
         // The hash of the declarations a file reads through each path, from the inputs this compile built, then from the
         // record of each file it carries, whose hashes held.
-        let mut declared: HashMap<PathId, [u8; 16]> = target
-            .kept
-            .iter()
-            .filter(|(file_id, _)| !input_paths.contains_key(file_id))
-            .flat_map(|(_, (_, record))| &record.inputs)
-            .filter(|(_, by_declarations)| *by_declarations)
-            .filter_map(|(place, _)| Some((at(*place)?, last.paths.get(*place as usize)?.declarations_hash)))
+        let mut by_declarations = vec![false; last.paths.len()];
+        let carried = target.kept.iter().filter(|(file_id, _)| !input_paths.contains_key(file_id));
+        for (place, read) in carried.flat_map(|(_, (_, record))| &record.inputs) {
+            if let Some(held) = by_declarations.get_mut(*place as usize) {
+                *held |= read;
+            }
+        }
+        let mut declared: HashMap<PathId, [u8; 16]> = by_declarations
+            .into_iter()
+            .zip(&last.paths)
+            .zip(0..)
+            .filter(|((read, _), _)| *read)
+            .filter_map(|((_, path), place)| Some((at(place)?, path.declarations_hash)))
             .collect();
         declared.extend(input_paths.values().flatten().filter(|(_, hash)| *hash != [0; 16]).copied());
         let named = |own: &[InputPath]| -> Vec<NamedInput> {
@@ -2759,29 +2787,39 @@ impl IncrementalAnalysisService {
             .iter()
             .map(|(_, signature)| signature.ast_nodes.iter().map(|node| 1 + node.children.len()).sum::<usize>())
             .sum();
-        let mut declarations: HashMap<SymbolIdentifier, (FileId, u64)> = HashMap::with_capacity(declared);
-        for (file_id, signature) in signatures {
-            for node in &signature.ast_nodes {
-                // Which file the codebase keeps matters only for a name an earlier file declared too.
-                let mut replaces: Option<bool> = None;
-                let mut declare = |symbol: SymbolIdentifier, hash: u64| match declarations.entry(symbol) {
-                    Entry::Vacant(slot) => {
-                        slot.insert((*file_id, hash));
-                    }
-                    Entry::Occupied(mut slot) => {
-                        if *replaces
-                            .get_or_insert_with(|| self.kept_file(node.name, node.is_function) == Some(*file_id))
-                        {
+        let read_declarations = || {
+            let mut declarations: HashMap<SymbolIdentifier, (FileId, u64)> = HashMap::with_capacity(declared);
+            for (file_id, signature) in signatures {
+                for node in &signature.ast_nodes {
+                    // Which file the codebase keeps matters only for a name an earlier file declared too.
+                    let mut replaces: Option<bool> = None;
+                    let mut declare = |symbol: SymbolIdentifier, hash: u64| match declarations.entry(symbol) {
+                        Entry::Vacant(slot) => {
                             slot.insert((*file_id, hash));
                         }
+                        Entry::Occupied(mut slot) => {
+                            if *replaces
+                                .get_or_insert_with(|| self.kept_file(node.name, node.is_function) == Some(*file_id))
+                            {
+                                slot.insert((*file_id, hash));
+                            }
+                        }
+                    };
+                    declare((node.name, empty_word()), node.signature_hash);
+                    for child in &node.children {
+                        declare((node.name, self.member_key(node.name, child)), child.signature_hash);
                     }
-                };
-                declare((node.name, empty_word()), node.signature_hash);
-                for child in &node.children {
-                    declare((node.name, self.member_key(node.name, child)), child.signature_hash);
                 }
             }
-        }
+
+            declarations
+        };
+        let (declarations, (callee_files, extension_reads)) = rayon::join(read_declarations, || {
+            rayon::join(
+                || effects.callee_files(&self.codebase),
+                || super::extension_reads(&self.file_states, &self.pass_reads),
+            )
+        });
 
         let mut bodies: HashMap<FileId, HashSet<FileId>> = HashMap::default();
         // The methods whose return comes from their body are the ones the service declared returns for.
@@ -2809,13 +2847,12 @@ impl IncrementalAnalysisService {
                 bodies.entry(origin).or_default().insert(method_file);
             }
         }
-        for (file_id, callee_files) in effects.callee_files(&self.codebase) {
+        for (file_id, callee_files) in callee_files {
             bodies.entry(file_id).or_default().extend(callee_files);
         }
 
         // Each PHP# file read what every file's hooks, issue filters and providers read, as `extension_reads` says, but
         // a declaration of its own, which `ProjectReads::of` leaves out of the one list every file shares.
-        let extension_reads = super::extension_reads(&self.file_states, &self.pass_reads);
         let mut shared_signatures: Vec<(Read, FileId)> = extension_reads
             .symbols
             .keys()
@@ -4229,18 +4266,47 @@ impl super::StoredAnswer for ReachedFiles {
 struct Dependencies<'service> {
     service: &'service IncrementalAnalysisService,
     reached: Arc<ReachedFiles>,
-    /// Each file a set of `bodies` holds, whose place here is its bit in the set.
-    files: Vec<FileId>,
-    /// The place of each file of `files`.
-    places: HashMap<FileId, usize>,
-    /// The sets of files [`Self::follow_bodies`] works out, one per strongly connected part of the files whose bodies
-    /// each file reads.
-    bodies: Vec<Vec<u64>>,
-    /// The set in `bodies` of each file [`Self::follow_bodies`] took.
-    body_sets: HashMap<FileId, usize>,
+    bodies: Bodies,
     /// The declarations each file's top-level code references, by file name, from the native graph's file edges, read
     /// the first time [`Self::top_level_references`] needs them.
     top_level: OnceLock<HashMap<Word, Vec<SymbolIdentifier>>>,
+}
+
+/// The files whose bodies each file reads, and what those reach, as [`Dependencies::follow_bodies`] works them out.
+#[derive(Default)]
+struct Bodies {
+    /// Each file a set of `sets` holds, whose place here is its bit in the set.
+    files: Vec<FileId>,
+    /// The place of each file of `files`.
+    places: HashMap<FileId, usize>,
+    /// The sets of files, one per strongly connected part of the files whose bodies each file reads.
+    sets: Vec<Vec<u64>>,
+    /// The set in `sets` of each file it was worked out for.
+    set_of: HashMap<FileId, usize>,
+}
+
+impl Bodies {
+    /// Those of each of `files` of the analysis `service` holds, whose declarations are named `declarations`, and of
+    /// each file whose bodies they read, as `read` lists them.
+    fn of(
+        service: &IncrementalAnalysisService,
+        declarations: ObjectId,
+        files: &[FileId],
+        read: &HashMap<FileId, HashSet<FileId>>,
+    ) -> Self {
+        let mut dependencies = Dependencies::new(service, declarations);
+        dependencies.follow_bodies(files, read);
+
+        dependencies.bodies
+    }
+
+    /// The place of `file_id` in a set of `sets`.
+    fn place(&mut self, file_id: FileId) -> usize {
+        *self.places.entry(file_id).or_insert_with(|| {
+            self.files.push(file_id);
+            self.files.len() - 1
+        })
+    }
 }
 
 impl<'service> Dependencies<'service> {
@@ -4250,10 +4316,7 @@ impl<'service> Dependencies<'service> {
         Self {
             service,
             reached: service.cascade(declarations).answer,
-            files: Vec::new(),
-            places: HashMap::default(),
-            bodies: Vec::new(),
-            body_sets: HashMap::default(),
+            bodies: Bodies::default(),
             top_level: OnceLock::new(),
         }
     }
@@ -4279,14 +4342,6 @@ impl<'service> Dependencies<'service> {
             .copied()
             .filter(|source| *source != file_id)
             .collect()
-    }
-
-    /// The place of `file_id` in a set of [`Self::bodies`].
-    fn place(&mut self, file_id: FileId) -> usize {
-        *self.places.entry(file_id).or_insert_with(|| {
-            self.files.push(file_id);
-            self.files.len() - 1
-        })
     }
 
     /// Works out, once for each of `files` and each file whose bodies they read, as `body_files` lists them by the
@@ -4318,7 +4373,7 @@ impl<'service> Dependencies<'service> {
         }
         let mut plugins = Vec::new();
         for file_id in Arc::clone(&self.reached.plugins).iter() {
-            let place = self.place(*file_id);
+            let place = self.bodies.place(*file_id);
             add_source(&mut plugins, place);
         }
         let mut bodies: Vec<Vec<u64>> = Vec::with_capacity(parts.len());
@@ -4326,10 +4381,10 @@ impl<'service> Dependencies<'service> {
             let mut sources = plugins.clone();
             for node in members {
                 let file_id = nodes[*node];
-                let place = self.place(file_id);
+                let place = self.bodies.place(file_id);
                 add_source(&mut sources, place);
                 for reached in self.reached_from(file_id).iter().flat_map(|set| set.iter()) {
-                    let place = self.place(*reached);
+                    let place = self.bodies.place(*reached);
                     add_source(&mut sources, place);
                 }
             }
@@ -4346,17 +4401,17 @@ impl<'service> Dependencies<'service> {
             }
             bodies.push(sources);
         }
-        self.body_sets = nodes.into_iter().zip(part_of).collect();
-        self.bodies = bodies;
+        self.bodies.set_of = nodes.into_iter().zip(part_of).collect();
+        self.bodies.sets = bodies;
     }
 
     /// The files whose edit can change `file_id`'s code, of the files [`Self::follow_bodies`] took: the files whose
     /// bodies it reads along every chain of such reads, the source files whose signature edit can change the analyzed
     /// code of any of them or of `file_id`, and `file_id` itself.
     fn reached_through_bodies(&self, file_id: FileId) -> impl Iterator<Item = FileId> {
-        let set = self.body_sets.get(&file_id).map_or(&[][..], |set| self.bodies[*set].as_slice());
+        let set = self.bodies.set_of.get(&file_id).map_or(&[][..], |set| self.bodies.sets[*set].as_slice());
 
-        places_of(set).map(|place| self.files[place])
+        places_of(set).map(|place| self.bodies.files[place])
     }
 
     /// The declarations the top-level code of the file named `name` references, from the native graph's file edges.

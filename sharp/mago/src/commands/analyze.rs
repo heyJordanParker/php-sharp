@@ -52,7 +52,6 @@ use mago_database::change::ChangeLog;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
-use mago_database::file::FolderNamespace;
 use mago_database::loader::mark_sharp_file;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
@@ -84,9 +83,10 @@ use crate::commands::compile::restore_checked_analysis;
 use crate::commands::compile::restored_server;
 use crate::commands::compile::restored_unchanged;
 use crate::commands::fix::host_failure;
+use crate::commands::outcome::BesideBuild;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::outcome::KeptServer;
-use crate::commands::outcome::OnChange;
+use crate::commands::outcome::runnable;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -189,7 +189,7 @@ pub struct AnalyzeCommand {
 
     /// What the compile of a whole project calls once it finds a change.
     #[arg(skip)]
-    pub on_change: OnChange,
+    pub beside: BesideBuild,
 }
 
 impl AnalyzeCommand {
@@ -327,7 +327,7 @@ impl AnalyzeCommand {
         } else {
             let analysis = !self.no_stubs;
             let (external_analyzer, outcome, loaded) =
-                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run, &self.on_change)?;
+                compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run, &self.beside)?;
             // A fix pass goes on without a host that failed, so the fix of what made it fail still runs.
             if let Some(host) = outcome.failed_host().filter(|_| self.reporting.fix) {
                 return Err(Error::FailedExtensionHost(host.to_owned()));
@@ -527,15 +527,7 @@ impl AnalyzeCommand {
         let walked = server.walked_tests().clone();
         issues.extend(walked.refusals);
         issues.extend(failed_host);
-        // The runner runs the tests that a PHP# file of the project's test folders declares.
-        let mut tests = walked.tests;
-        tests.retain(|test| {
-            server.database().get_ref(&test.file).is_ok_and(|file| {
-                file.file_type == FileType::Host
-                    && file.folder_namespace == Some(FolderNamespace::Test)
-                    && file.name.ends_with(b".sharp")
-            })
-        });
+        let tests = runnable(server.database(), walked.tests);
         let service_run_duration = service_run_start.map(|s| s.elapsed());
         if let Some(saved) = saved {
             issues = saved.added_elsewhere(issues);

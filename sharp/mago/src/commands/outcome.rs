@@ -9,14 +9,17 @@ use std::sync::Arc;
 use mago_analyzer::reach::TestHash;
 use mago_database::Database;
 use mago_database::DatabaseReader;
+use mago_database::ReadDatabase;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
+use mago_database::file::FolderNamespace;
 use mago_database::loader::Admits;
 use mago_database::loader::ListedFolders;
 use mago_orchestrator::Orchestrator;
 use mago_orchestrator::OrchestratorError;
 use mago_server::Server;
+use mago_server::TestsAhead;
 
 use crate::commands::compile::Built;
 use crate::error::Error;
@@ -31,22 +34,52 @@ pub struct CommandOutcome {
     pub(crate) carries: Carries,
 }
 
-/// What a run calls, once or more, as soon as it finds that something it reads changed since the last run.
-#[derive(Clone, Default)]
-pub struct OnChange(pub(crate) Option<Arc<dyn Fn() + Send + Sync>>);
+/// What goes on beside a build, as a `sharp test` does, which the build tells how far it is.
+pub(crate) trait Beside: Send + Sync {
+    /// The build found that something it reads changed since the last one. It may find that more than once.
+    fn changed(&self);
 
-impl OnChange {
-    pub(crate) fn call(&self) {
-        if let Self(Some(call)) = self {
-            call();
-        }
+    /// The build found no error in the code so far, and what the engine reads of it is written, so its tests can run. It
+    /// listed `folders`.
+    fn published(self: Arc<Self>, tests: PublishedTests, folders: &ListedFolders);
+}
+
+/// What a command runs beside its build, or nothing.
+#[derive(Clone, Default)]
+pub struct BesideBuild(pub(crate) Option<Arc<dyn Beside>>);
+
+impl std::fmt::Debug for BesideBuild {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("BesideBuild")
     }
 }
 
-impl std::fmt::Debug for OnChange {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("OnChange")
+/// The tests of a build that goes on.
+pub(crate) struct PublishedTests {
+    pub(crate) tests: TestsAhead,
+    pub(crate) database: ReadDatabase,
+}
+
+impl PublishedTests {
+    /// Waits for the tests, and gives those the runner runs, or none when one of them is refused, which fails the build.
+    pub(crate) fn wait(&self) -> Option<Vec<TestHash>> {
+        let walked = self.tests.wait();
+
+        walked.refusals.is_empty().then(|| runnable(&self.database, walked.tests.clone()))
     }
+}
+
+/// The tests of `tests` that the runner runs: those a PHP# file of the project's test folders declares.
+pub(crate) fn runnable(database: &impl DatabaseReader, mut tests: Vec<TestHash>) -> Vec<TestHash> {
+    tests.retain(|test| {
+        database.get_ref(&test.file).is_ok_and(|file| {
+            file.file_type == FileType::Host
+                && file.folder_namespace == Some(FolderNamespace::Test)
+                && file.name.ends_with(b".sharp")
+        })
+    });
+
+    tests
 }
 
 /// What an analysis hands the linter and the guard of its `build`, so the build reads the project once.

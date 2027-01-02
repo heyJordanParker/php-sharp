@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -17,14 +18,19 @@ use clap::ColorChoice;
 use clap::Parser;
 use clap::Subcommand;
 
+use mago_analyzer::reach::TestHash;
 use mago_database::clock::SystemClock;
+use mago_database::loader::ListedFolders;
 
 use crate::commands::build;
 use crate::commands::build::BuildCommand;
-use crate::commands::outcome::OnChange;
+use crate::commands::outcome::Beside;
+use crate::commands::outcome::BesideBuild;
+use crate::commands::outcome::PublishedTests;
 use crate::commands::restore::Install;
 use crate::commands::run::run_generated;
 use crate::commands::test_processes::FirstProcess;
+use crate::commands::test_run::Screen;
 use crate::commands::test_run::TestRun;
 use crate::commands::test_store::Passed;
 use crate::commands::test_store::project_key;
@@ -405,6 +411,65 @@ pub struct TestCommand {
     pub output: TestOutput,
 }
 
+/// The tests of a `sharp test`, which run beside its build as soon as the build allows.
+struct TestsBeside {
+    command: TestCommand,
+    install: Install,
+    root: PathBuf,
+    sources: Vec<String>,
+    threads: usize,
+    /// Whether the project was built before, so the engine finds what it starts with.
+    built_before: bool,
+    first: Mutex<Option<FirstProcess>>,
+    /// The run, once the build published the code, which gives none when the build is about to fail.
+    runs: Mutex<Option<JoinHandle<Option<(ExitCode, Passed)>>>>,
+    screen: Screen,
+}
+
+impl TestsBeside {
+    /// Runs those of `tests` that the edit can reach, in a project whose [`project_key`] is `key`, and gives the exit code
+    /// and what the store keeps of them.
+    fn run(&self, tests: &[TestHash], key: u64) -> (ExitCode, Passed) {
+        let Self { command, .. } = self;
+        let mut passed = Passed::read(&self.root, key);
+        // A developer who names a test wants it run.
+        let skipped = if command.all || command.filter.is_some() { BTreeMap::new() } else { passed.unchanged(tests) };
+        let run = TestRun {
+            install: &self.install,
+            root: &self.root,
+            threads: self.threads,
+            limit: Duration::from_secs(command.test_timeout),
+            maximum_failed: command.maximum_failed_tests,
+            detailed: command.output == TestOutput::Detailed,
+            screen: self.screen.clone(),
+        };
+        let first = self.first.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let exit_code = run.methods(command.filter.as_deref(), tests, &skipped, &mut passed, first, &SystemClock);
+
+        (exit_code, passed)
+    }
+}
+
+impl Beside for TestsBeside {
+    fn changed(&self) {
+        let mut first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
+        // One that can't start is started again once the run needs it, which tells why.
+        if self.built_before && first.is_none() {
+            let detailed = self.command.output == TestOutput::Detailed;
+            *first = FirstProcess::start(&self.install, &self.root, detailed).ok();
+        }
+    }
+
+    fn published(self: Arc<Self>, tests: PublishedTests, folders: &ListedFolders) {
+        let key = project_key(&self.root, &self.sources, folders);
+        let run = Arc::clone(&self);
+        // Without the thread, the run starts once the build ended.
+        let runs =
+            std::thread::Builder::new().name("runner".to_owned()).spawn(move || Some(run.run(&tests.wait()?, key)));
+        *self.runs.lock().unwrap_or_else(PoisonError::into_inner) = runs.ok();
+    }
+}
+
 /// The settings `sharp test --no-run` compiles under. The tests are sources of `sharp test` alone, as only `cargo test`
 /// builds a crate's tests.
 fn of_a_test_build(configuration: &mut Configuration) {
@@ -446,50 +511,38 @@ impl TestCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
+        let run = Arc::new(TestsBeside {
+            install,
+            sources: configuration.source.paths.clone(),
+            threads: configuration.threads.max(1),
+            built_before: root.join(".sharp/generations").is_dir(),
+            root,
+            first: Mutex::default(),
+            runs: Mutex::default(),
+            screen: Screen::closed(),
+            command: self,
+        });
         // The engine starts beside the build: at once for a run that runs tests whatever the build finds, and else once
         // the build finds a change, which most often reaches a test.
-        let detailed = self.output == TestOutput::Detailed;
-        let built_before = root.join(".sharp/generations").is_dir();
-        let first = Arc::new(Mutex::new(None));
-        let start = {
-            let (first, install, root) = (Arc::clone(&first), install.clone(), root.clone());
-
-            move || {
-                let mut first = first.lock().unwrap_or_else(PoisonError::into_inner);
-                // One that can't start is started again once the run needs it, which tells why.
-                if first.is_none() {
-                    *first = FirstProcess::start(&install, &root, detailed).ok();
-                }
-            }
-        };
-        if built_before && (self.all || self.filter.is_some()) {
-            start();
+        if run.command.all || run.command.filter.is_some() {
+            run.changed();
         }
-        let threads = configuration.threads.max(1);
-        let sources = configuration.source.paths.clone();
-        let on_change = OnChange(built_before.then(|| Arc::new(start) as Arc<_>));
-        let build = BuildCommand { on_change, ..BuildCommand::default() };
+        let beside = BesideBuild(Some(Arc::clone(&run) as Arc<dyn Beside>));
+        let build = BuildCommand { beside, ..BuildCommand::default() };
         let outcome = build.execute(configuration, color_choice)?;
+        // A failed build ends the process, and so the tests that run beside it.
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
         }
-        let tests = outcome.carries.tests.unwrap_or_default();
-        let folders = outcome.carries.folders.unwrap_or_default();
-        let mut passed = Passed::read(&root, project_key(&root, &sources, &folders));
-        // A developer who names a test wants it run.
-        let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };
-        let first = first.lock().unwrap_or_else(PoisonError::into_inner).take();
-        let run = TestRun {
-            install: &install,
-            root: &root,
-            threads,
-            limit: Duration::from_secs(self.test_timeout),
-            maximum_failed: self.maximum_failed_tests,
-            detailed,
-        };
+        run.screen.open();
+        let runs = run.runs.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let ran = runs.and_then(|runs| runs.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        let (exit_code, passed) = ran.unwrap_or_else(|| {
+            let folders = outcome.carries.folders.unwrap_or_default();
 
-        let exit_code = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed, first, &SystemClock);
-        if let Err(error) = passed.write(&root) {
+            run.run(&outcome.carries.tests.unwrap_or_default(), project_key(&run.root, &run.sources, &folders))
+        });
+        if let Err(error) = passed.write(&run.root) {
             tracing::warn!("sharp can't keep which tests passed, so the next run runs them again: {error}.");
         }
 

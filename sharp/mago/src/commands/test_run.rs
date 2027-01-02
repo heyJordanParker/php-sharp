@@ -14,6 +14,9 @@ use std::os::fd::RawFd;
 use std::path::Path;
 use std::process::ExitCode;
 use std::process::ExitStatus;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -378,6 +381,32 @@ impl Outcome {
     }
 }
 
+/// What a run prints. It keeps its lines while the build beside it goes on, which prints first.
+#[derive(Clone, Default)]
+pub(crate) struct Screen(Arc<Mutex<Option<Vec<String>>>>);
+
+impl Screen {
+    /// One that keeps each line until [`Self::open`].
+    pub(crate) fn closed() -> Self {
+        Self(Arc::new(Mutex::new(Some(Vec::new()))))
+    }
+
+    /// Prints the lines it kept, and each later one at once.
+    pub(crate) fn open(&self) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for line in kept.take().into_iter().flatten() {
+            println!("{line}");
+        }
+    }
+
+    fn print(&self, line: String) {
+        match &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            Some(kept) => kept.push(line),
+            None => println!("{line}"),
+        }
+    }
+}
+
 /// Where and how one `sharp test` runs its tests.
 pub(crate) struct TestRun<'run> {
     pub(crate) install: &'run Install,
@@ -386,6 +415,7 @@ pub(crate) struct TestRun<'run> {
     pub(crate) limit: Duration,
     pub(crate) maximum_failed: usize,
     pub(crate) detailed: bool,
+    pub(crate) screen: Screen,
 }
 
 impl TestRun<'_> {
@@ -405,7 +435,7 @@ impl TestRun<'_> {
         let cases: usize = skipped.values().sum();
         // With every test skipped, no engine process starts.
         if !tests.is_empty() && skipped.len() == tests.len() {
-            println!("No test to run. Skipped {} this edit can't reach.", count_of(cases, "test"));
+            self.screen.print(format!("No test to run. Skipped {} this edit can't reach.", count_of(cases, "test")));
 
             return ExitCode::SUCCESS;
         }
@@ -418,7 +448,7 @@ impl TestRun<'_> {
         let first = match first.map_or_else(|| FirstProcess::start(self.install, root, self.detailed), Ok) {
             Ok(first) => first,
             Err(error) => {
-                println!("✘ A test process could not start: {error}");
+                self.screen.print(format!("✘ A test process could not start: {error}"));
 
                 return ExitCode::FAILURE;
             }
@@ -529,7 +559,7 @@ impl Run<'_> {
     }
 
     fn could_not_start(&mut self, error: &std::io::Error) {
-        println!("✘ A test process could not start: {error}");
+        self.run.screen.print(format!("✘ A test process could not start: {error}"));
         self.unstarted += 1;
     }
 
@@ -802,7 +832,7 @@ impl Run<'_> {
     /// Ends the run when a job could not be written, since no process would run it.
     fn wrote(&mut self, written: std::io::Result<()>) {
         if let Err(error) = written {
-            println!("✘ A test could not be handed to its process: {error}");
+            self.run.screen.print(format!("✘ A test could not be handed to its process: {error}"));
             self.unstarted += 1;
             self.jobs.writer = None;
         }
@@ -866,7 +896,7 @@ impl Run<'_> {
         }
         // The block of a test with arguments counts its failed cases, so it waits for the last one.
         if outcome.failed > 0 && outcome.cases == Some(outcome.ran()) {
-            print_block(&self.listed[test].name, outcome);
+            print_block(&self.listed[test].name, outcome, &self.run.screen);
         }
         self.end_when_done(now);
     }
@@ -888,7 +918,7 @@ impl Run<'_> {
             }
             printed.extend(self.copied.printed.take());
             let printed = printed.join("\n");
-            println!("✘ A test process ended before it took a test. {printed}");
+            self.run.screen.print(format!("✘ A test process ended before it took a test. {printed}"));
 
             return false;
         }
@@ -918,7 +948,7 @@ impl Run<'_> {
 
     fn finish(mut self, tests: &[TestHash], passed: &mut Passed, took: Duration, skipped: usize) -> ExitCode {
         for (test, outcome) in self.listed.iter().zip(&mut self.outcomes) {
-            print_block(&test.name, outcome);
+            print_block(&test.name, outcome, &self.run.screen);
         }
         // A process that took no test says nothing of any, so each test passed by its own cases alone.
         let ran: BTreeMap<String, Option<usize>> = self
@@ -937,24 +967,25 @@ impl Run<'_> {
         };
         let not_run = self.cases + self.unnamed_tests - self.passed - self.failed;
         if self.failed + self.unstarted + not_run == 0 {
-            println!("✔ Test run with {count} passed after {:.3} seconds.{unreached}", took.as_secs_f64());
+            let seconds = took.as_secs_f64();
+            self.run.screen.print(format!("✔ Test run with {count} passed after {seconds:.3} seconds.{unreached}"));
 
             return ExitCode::SUCCESS;
         }
         let not_run = if not_run == 0 { String::new() } else { format!(", {} didn't run", grouped(not_run)) };
-        println!(
+        self.run.screen.print(format!(
             "✘ Test run with {count} failed after {:.1} seconds: {} failed, {} passed{not_run}.{unreached}",
             took.as_secs_f64(),
             grouped(self.failed),
             grouped(self.passed),
-        );
+        ));
 
         ExitCode::FAILURE
     }
 }
 
 /// Prints the block of the test `name`, `Class::method`, once, when a case of it failed.
-fn print_block(name: &str, outcome: &mut Outcome) {
+fn print_block(name: &str, outcome: &mut Outcome, screen: &Screen) {
     let Some(Failed { case, time, lines }) = outcome.first.as_ref().filter(|_| !outcome.printed) else {
         return;
     };
@@ -969,10 +1000,9 @@ fn print_block(name: &str, outcome: &mut Outcome) {
         0 => format!("{} ms", time.as_millis()),
         seconds => format!("{seconds} s"),
     };
-    println!("failed {class}.{method}{arguments}{others} ({time})");
-    for line in lines {
-        println!("{line}");
-    }
+    let header = format!("failed {class}.{method}{arguments}{others} ({time})");
+    let block: Vec<&str> = std::iter::once(&header).chain(lines).map(String::as_str).collect();
+    screen.print(block.join("\n"));
     outcome.printed = true;
 }
 

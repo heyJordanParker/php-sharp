@@ -1,7 +1,7 @@
 use std::hash::Hash;
 #[cfg(feature = "serde")]
-use std::marker::PhantomData;
 use std::sync::LazyLock;
+use std::sync::OnceLock;
 
 use mago_hash::FixedState;
 use mago_hash::HashMap;
@@ -69,7 +69,7 @@ pub enum CascadeEdge {
 }
 
 /// What a recorded reference starts from: a symbol or member, which belongs to a class-like or to none, or a file.
-pub trait Referrer: Copy + Eq + Ord + std::hash::Hash {
+pub trait Referrer: Copy + Eq + Ord + std::hash::Hash + Send + Sync {
     /// The class-like a member belongs to, or the symbol itself, for a symbol or member, and none for a file.
     fn class(self) -> Option<Word>;
 }
@@ -90,7 +90,8 @@ impl Referrer for Word {
 ///
 /// The invalidation cascade walks back from a change through the edges that reach it alone, in time that grows with
 /// what it invalidates, never with the whole graph. Every change goes through these methods, which keep the three in
-/// step. Only the references themselves are serialized: the indexes are made again from them on load. Each set is a
+/// step. Only the references themselves are serialized: each index is made from them when something first asks for it,
+/// or ahead by [`Self::index`], and is kept in step from then on. Each set is a
 /// sorted list without repeats, since most hold a handful of members, and a list costs one allocation where a hash set
 /// costs a table.
 #[derive(Debug, Clone)]
@@ -98,14 +99,14 @@ pub struct References<K: Referrer> {
     /// Each source's targets.
     to: StableMap<K, Vec<SymbolIdentifier>>,
     /// Each target's sources.
-    referrers: HashMap<SymbolIdentifier, Vec<K>>,
+    referrers: OnceLock<HashMap<SymbolIdentifier, Vec<K>>>,
     /// The sources that are a class-like or one of its members, by the class-like.
-    by_class: HashMap<Word, Vec<K>>,
+    by_class: OnceLock<HashMap<Word, Vec<K>>>,
 }
 
 impl<K: Referrer> Default for References<K> {
     fn default() -> Self {
-        Self { to: StableMap::default(), referrers: HashMap::default(), by_class: HashMap::default() }
+        Self { to: StableMap::default(), referrers: OnceLock::new(), by_class: OnceLock::new() }
     }
 }
 
@@ -120,81 +121,29 @@ impl<K: Referrer> Eq for References<K> {}
 #[cfg(feature = "serde")]
 impl<K> serde::Serialize for References<K>
 where
-    K: Referrer + serde::Serialize + Ord,
+    K: Referrer + serde::Serialize + mago_word::lists::Name,
 {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        self.to.serialize(serializer)
+        mago_word::lists::serialize(&self.to, serializer)
     }
 }
 
 #[cfg(feature = "serde")]
 impl<'de, K> serde::Deserialize<'de> for References<K>
 where
-    K: Referrer + serde::Deserialize<'de>,
+    K: Referrer + serde::Deserialize<'de> + mago_word::lists::Name,
 {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        struct Edges<K>(PhantomData<K>);
+        // Each list is written sorted, as it is held.
+        let to = mago_word::lists::deserialize(deserializer)?;
 
-        impl<'de, K> serde::de::Visitor<'de> for Edges<K>
-        where
-            K: Referrer + serde::Deserialize<'de>,
-        {
-            type Value = References<K>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("the targets of each source")
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: serde::de::MapAccess<'de>,
-            {
-                // A damaged store may name any size.
-                let size = map.size_hint().unwrap_or_default().min(1 << 16);
-                let mut to = HashMap::with_capacity_and_hasher(size, FixedState::default());
-                let mut referrers: HashMap<SymbolIdentifier, Vec<K>> =
-                    HashMap::with_capacity_and_hasher(size, FixedState::default());
-                let mut by_class: HashMap<Word, Vec<K>> =
-                    HashMap::with_capacity_and_hasher(size, FixedState::default());
-                // The sources and their targets are written in order, so each list is made in order.
-                let mut in_order = true;
-                let mut last: Option<K> = None;
-                while let Some((source, mut targets)) = map.next_entry::<K, Vec<SymbolIdentifier>>()? {
-                    in_order &= last.is_none_or(|last| last < source);
-                    last = Some(source);
-                    if targets.is_empty() {
-                        continue;
-                    }
-                    if !targets.is_sorted_by(|left, right| left < right) {
-                        targets.sort_unstable();
-                        targets.dedup();
-                    }
-                    for &target in &targets {
-                        referrers.entry(target).or_default().push(source);
-                    }
-                    if let Some(class) = source.class() {
-                        by_class.entry(class).or_default().push(source);
-                    }
-                    to.insert(source, targets);
-                }
-                for sources in referrers.values_mut().chain(by_class.values_mut()) {
-                    if !in_order {
-                        sources.sort_unstable();
-                    }
-                    sources.shrink_to_fit();
-                }
-
-                Ok(References { to: to.into(), referrers, by_class })
-            }
-        }
-
-        deserializer.deserialize_map(Edges(PhantomData))
+        Ok(Self { to, ..Self::default() })
     }
 }
 
@@ -222,15 +171,64 @@ where
     }
 }
 
+/// Each list of `lists`, sorted and with no spare room.
+fn in_order<I, K>(mut lists: HashMap<I, Vec<K>>) -> HashMap<I, Vec<K>>
+where
+    K: Ord,
+{
+    for sources in lists.values_mut() {
+        sources.sort_unstable();
+        sources.shrink_to_fit();
+    }
+
+    lists
+}
+
 impl<K: Referrer> References<K> {
+    /// Makes the indexes, both at once, on rayon's threads.
+    pub fn index(&self) {
+        rayon::join(|| self.by_target(), || self.by_class());
+    }
+
+    fn by_target(&self) -> &HashMap<SymbolIdentifier, Vec<K>> {
+        self.referrers.get_or_init(|| {
+            let mut referrers: HashMap<SymbolIdentifier, Vec<K>> =
+                HashMap::with_capacity_and_hasher(self.to.len(), FixedState::default());
+            for (source, targets) in &self.to {
+                for target in targets {
+                    referrers.entry(*target).or_default().push(*source);
+                }
+            }
+
+            in_order(referrers)
+        })
+    }
+
+    fn by_class(&self) -> &HashMap<Word, Vec<K>> {
+        self.by_class.get_or_init(|| {
+            let mut by_class: HashMap<Word, Vec<K>> = HashMap::default();
+            for source in self.to.keys() {
+                if let Some(class) = source.class() {
+                    by_class.entry(class).or_default().push(*source);
+                }
+            }
+
+            in_order(by_class)
+        })
+    }
+
     /// Records that `source` references `target`, and whether it was new.
     pub fn insert(&mut self, source: K, target: SymbolIdentifier) -> bool {
         if !insert_sorted(self.to.entry(source).or_default(), target) {
             return false;
         }
-        insert_sorted(self.referrers.entry(target).or_default(), source);
-        if let Some(class) = source.class() {
-            insert_sorted(self.by_class.entry(class).or_default(), source);
+        if let Some(referrers) = self.referrers.get_mut() {
+            insert_sorted(referrers.entry(target).or_default(), source);
+        }
+        if let Some(by_class) = self.by_class.get_mut()
+            && let Some(class) = source.class()
+        {
+            insert_sorted(by_class.entry(class).or_default(), source);
         }
 
         true
@@ -263,20 +261,23 @@ impl<K: Referrer> References<K> {
     /// Forgets every reference `source` makes, and gives them, sorted.
     pub fn remove(&mut self, source: &K) -> Option<Vec<SymbolIdentifier>> {
         let targets = self.to.remove(source)?;
-        for target in &targets {
-            if let Some(sources) = self.referrers.get_mut(target) {
-                remove_sorted(sources, source);
-                if sources.is_empty() {
-                    self.referrers.remove(target);
+        if let Some(referrers) = self.referrers.get_mut() {
+            for target in &targets {
+                if let Some(sources) = referrers.get_mut(target) {
+                    remove_sorted(sources, source);
+                    if sources.is_empty() {
+                        referrers.remove(target);
+                    }
                 }
             }
         }
-        if let Some(class) = source.class()
-            && let Some(sources) = self.by_class.get_mut(&class)
+        if let Some(by_class) = self.by_class.get_mut()
+            && let Some(class) = source.class()
+            && let Some(sources) = by_class.get_mut(&class)
         {
             remove_sorted(sources, source);
             if sources.is_empty() {
-                self.by_class.remove(&class);
+                by_class.remove(&class);
             }
         }
 
@@ -294,12 +295,12 @@ impl<K: Referrer> References<K> {
 
     /// The sources that reference `target`.
     pub fn referrers<'this>(&'this self, target: &SymbolIdentifier) -> impl Iterator<Item = &'this K> + use<'this, K> {
-        self.referrers.get(target).into_iter().flatten()
+        self.by_target().get(target).into_iter().flatten()
     }
 
     /// The sources that are the class-like `class` or one of its members.
     pub fn sources_of_class<'this>(&'this self, class: &Word) -> impl Iterator<Item = &'this K> + use<'this, K> {
-        self.by_class.get(class).into_iter().flatten()
+        self.by_class().get(class).into_iter().flatten()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&K, &[SymbolIdentifier])> {

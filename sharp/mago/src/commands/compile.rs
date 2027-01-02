@@ -134,8 +134,9 @@ use crate::commands::analyze::decode_prelude;
 use crate::commands::analyze::server_settings;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::extension_list;
+use crate::commands::outcome::BesideBuild;
 use crate::commands::outcome::CommandOutcome;
-use crate::commands::outcome::OnChange;
+use crate::commands::outcome::PublishedTests;
 use crate::commands::packages;
 use crate::commands::project_shape;
 use crate::commands::task;
@@ -2295,7 +2296,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let folders = CanonicalFolders::default();
     if !configuration.extension_hosts.values().any(|host| host.enabled) {
         let (outcome, database, ..) =
-            compiled(configuration, color_choice, None, Keeping::Nothing, &folders, &OnChange::default())?;
+            compiled(configuration, color_choice, None, Keeping::Nothing, &folders, &BesideBuild::default())?;
 
         return outcome.print(database, configuration, color_choice);
     }
@@ -2303,8 +2304,14 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let hosts = HostsCompile::new(configuration)?;
     let key = hosts_key(configuration);
     let keeping = Keeping::Hosts(key);
-    let (outcome, compiled_database, loaded, started, mut kept) =
-        compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders, &OnChange::default())?;
+    let (outcome, compiled_database, loaded, started, mut kept) = compiled(
+        &without_hosts(configuration),
+        color_choice,
+        Some(&hosts),
+        keeping,
+        &folders,
+        &BesideBuild::default(),
+    )?;
     if outcome.refused() {
         write_pending(configuration, kept)?;
 
@@ -2791,7 +2798,7 @@ pub(crate) fn compile_with_hosts(
     color_choice: ColorChoice,
     analysis: bool,
     keeps_hosts_run: bool,
-    on_change: &OnChange,
+    beside: &BesideBuild,
 ) -> Result<(Started, Outcome, Loaded), Error> {
     let hosts = HostsCompile::new(configuration)?;
     let keeping = match (analysis, hosts.enabled) {
@@ -2807,7 +2814,7 @@ pub(crate) fn compile_with_hosts(
         hosts.enabled.then_some(&hosts),
         keeping,
         &folders,
-        on_change,
+        beside,
     )?;
     if !(analysis && hosts.enabled) || outcome.refused {
         write_pending(configuration, kept)?;
@@ -2871,11 +2878,10 @@ fn compiled(
     hosts: Option<&HostsCompile>,
     keeping: Keeping,
     folders: &CanonicalFolders,
-    on_change: &OnChange,
+    beside: &BesideBuild,
 ) -> Result<CompiledProject, Error> {
     loop {
-        if let Some(compiled) =
-            compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders, on_change)?
+        if let Some(compiled) = compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders, beside)?
         {
             return Ok(compiled);
         }
@@ -2983,6 +2989,18 @@ struct Published {
     inputs: Vec<unit::Input>,
 }
 
+/// What a compile reports once its generation is published, while its analysis is stored.
+struct Reported {
+    /// The compile's record, with the bytes it is written as in `sealed` when nothing more goes into it.
+    record: Option<Record>,
+    outcome: Outcome,
+    /// The stamps of the record's other inputs, which `sealed` holds already.
+    inputs: Vec<Stamp>,
+    sealed: Option<Vec<u8>>,
+    /// Each file of the compiled folder that the compile wrote or kept.
+    written: BTreeSet<PathBuf>,
+}
+
 /// The compile [`compiled`] runs, or none when another publish overtook it.
 fn compiled_unless_overtaken(
     configuration: &Configuration,
@@ -2990,7 +3008,7 @@ fn compiled_unless_overtaken(
     hosts: Option<&HostsCompile>,
     keeping: Keeping,
     folders: &CanonicalFolders,
-    on_change: &OnChange,
+    beside: &BesideBuild,
 ) -> Result<Option<CompiledProject>, Error> {
     let start = || {
         hosts.and_then(|hosts| {
@@ -3130,7 +3148,9 @@ fn compiled_unless_overtaken(
             Some(Kept { marker, names, analysis, hosts_errors, pending: None }),
         )));
     }
-    on_change.call();
+    if let BesideBuild(Some(beside)) = beside {
+        beside.changed();
+    }
     // A record whose analysis is current names it, which this compile restores
     // and rechecks the changed files from, as watch mode does, with the analysis of the hosts after it when one follows.
     let analysis = last
@@ -3407,226 +3427,283 @@ fn compiled_unless_overtaken(
 
             store_analysis(&server, configuration, &hosts_folder, &root, &compiled_folder, marker, stored_tree)
         };
-        let publish = || -> Result<Option<Published>, Error> {
-            // A sharp.toml project lists no autoload folders, so its class map holds its plain PHP classes too.
-            let plain_classes = if configuration.is_sharp_toml_project {
-                plain_classes(database, server.codebase())
-            } else {
-                Vec::new()
-            };
-            let mut stamped = in_path_order(stamped);
-            stamped.extend(served_stamps(&stamps, database, autoloader.as_deref())?);
+        let report = || -> Result<Option<Reported>, Error> {
+            let publish = || -> Result<Option<Published>, Error> {
+                // A sharp.toml project lists no autoload folders, so its class map holds its plain PHP classes too.
+                let plain_classes = if configuration.is_sharp_toml_project {
+                    plain_classes(database, server.codebase())
+                } else {
+                    Vec::new()
+                };
+                let mut stamped = in_path_order(stamped);
+                stamped.extend(served_stamps(&stamps, database, autoloader.as_deref())?);
 
-            // Each file of the generation and the hash of its bytes, which the record keeps once the generation is current.
-            let mut published = Vec::new();
-            let mut accepted = HashSet::new();
-            let mut refused = IssueCollection::default();
-            let mut refused_files = 0;
-            let mut refused_php_files = 0;
-            let mut packaged_refusals = Vec::new();
-            for (file_id, compilation) in compilations {
-                let file = database.get_ref(&file_id)?;
-                let name = String::from_utf8_lossy(&file.name);
-                let Some(compiled) = compiled_path_of(&current, &root, &sources, file)? else {
-                    let source = source_path(&root, file);
-                    errors.push(format!(
+                // Each file of the generation and the hash of its bytes, which the record keeps once the generation is current.
+                let mut published = Vec::new();
+                let mut accepted = HashSet::new();
+                let mut refused = IssueCollection::default();
+                let mut refused_files = 0;
+                let mut refused_php_files = 0;
+                let mut packaged_refusals = Vec::new();
+                for (file_id, compilation) in compilations {
+                    let file = database.get_ref(&file_id)?;
+                    let name = String::from_utf8_lossy(&file.name);
+                    let Some(compiled) = compiled_path_of(&current, &root, &sources, file)? else {
+                        let source = source_path(&root, file);
+                        errors.push(format!(
                     "{name} is a link to {}, outside the project, so it was not compiled. Install the package as a copy instead of a link.",
                     source
                         .canonicalize()
                         .map_err(|error| DatabaseError::io(IOAction::ResolvePath, &source, error))?
                         .display()
                 ));
-                    continue;
-                };
+                        continue;
+                    };
 
-                match compilation {
-                    Compilation::Accepted(output) => {
-                        let Written { hash, .. } = output?;
-                        published.push((compiled, hash));
-                        accepted.insert(file_id);
-                    }
-                    Compilation::Kept => {
-                        let hash = outputs.get(&output_name(&root, &compiled)).map(|(_, hash)| *hash);
-                        if let Some(generation) = &generation {
-                            generation.keep(&compiled)?;
-                        }
-                        if let Some(hash) = hash {
+                    match compilation {
+                        Compilation::Accepted(output) => {
+                            let Written { hash, .. } = output?;
                             published.push((compiled, hash));
+                            accepted.insert(file_id);
                         }
-                        accepted.insert(file_id);
+                        Compilation::Kept => {
+                            let hash = outputs.get(&output_name(&root, &compiled)).map(|(_, hash)| *hash);
+                            if let Some(generation) = &generation {
+                                generation.keep(&compiled)?;
+                            }
+                            if let Some(hash) = hash {
+                                published.push((compiled, hash));
+                            }
+                            accepted.insert(file_id);
+                        }
+                        Compilation::Refused(issues) => {
+                            refused.extend(issues);
+                            if Dialect::of(file).is_sharp() {
+                                refused_files += 1;
+                            } else {
+                                refused_php_files += 1;
+                            }
+                            if let Some(package) = package_of(&file.name) {
+                                packaged_refusals.push(packaged_refusal(&root, &name, &package));
+                            }
+                        }
                     }
-                    Compilation::Refused(issues) => {
-                        refused.extend(issues);
-                        if Dialect::of(file).is_sharp() {
-                            refused_files += 1;
+                }
+
+                let listeners = server.listeners();
+                let inputs = listener_inputs(database, |path| stamps.stamp(path))?;
+                if !inputs.is_empty() {
+                    let externs = server.extern_attributes();
+                    let tabled = |file_id: &FileId| in_listener_table(&accepted, server.database(), file_id);
+                    let externs: Vec<&ExternAttributes> = externs.iter().filter(|line| tabled(&line.file_id)).collect();
+                    let families = server.families();
+                    let families: Vec<&Family> = families.iter().filter(|family| tabled(&family.file_id)).collect();
+                    let accepted: Vec<&Listener> =
+                        listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
+                    let servers = server.mcp_servers();
+                    let servers: Vec<&McpServer> = servers.iter().filter(|served| tabled(&served.file_id)).collect();
+                    let effects = server.extern_effects();
+                    let table = current.join(LISTENERS);
+                    let dispatcher = server.dispatcher_namespace();
+                    let modules = server.modules();
+                    let packages = package_folders(&root);
+                    let bytes = listener_table(
+                        &inputs,
+                        &accepted,
+                        dispatcher,
+                        &packages,
+                        &externs,
+                        &effects,
+                        &families,
+                        &servers,
+                        &modules,
+                        &compiled_files,
+                    );
+                    if let Some(generation) = &generation {
+                        generation.write(&table, &bytes)?;
+                        published.push((table, unit::source_hash(&bytes)));
+                    }
+                }
+                if let Some(generation) = generation {
+                    let settings = current.join(SERVER_SETTINGS);
+                    generation.write(&settings, &server_json(configuration)?)?;
+                    let scan_path = current.join(extension_list::SCAN);
+                    let last_scan = read_in_generation(&current, &scan_path)?;
+                    let extensions = extension_list::extensions_json(
+                        &root,
+                        listing.folders(),
+                        &|name| sources.get(name).map(|Found(status, _)| *status),
+                        last_scan.as_deref(),
+                        BUILD_ID,
+                    )?;
+                    generation.write(&current.join(extension_list::EXTENSIONS), &extensions.json)?;
+                    // The scan records each file of vendor/ as this checkout holds it, for the next compile to read, so a
+                    // publish holds none.
+                    if !configuration.publishing {
+                        if last_scan.as_deref() == Some(extensions.scan.as_slice()) {
+                            generation.keep(&scan_path)?;
                         } else {
-                            refused_php_files += 1;
-                        }
-                        if let Some(package) = package_of(&file.name) {
-                            packaged_refusals.push(packaged_refusal(&root, &name, &package));
+                            generation.write(&scan_path, &extensions.scan)?;
                         }
                     }
-                }
-            }
-
-            let listeners = server.listeners();
-            let inputs = listener_inputs(database, |path| stamps.stamp(path))?;
-            if !inputs.is_empty() {
-                let externs = server.extern_attributes();
-                let tabled = |file_id: &FileId| in_listener_table(&accepted, server.database(), file_id);
-                let externs: Vec<&ExternAttributes> = externs.iter().filter(|line| tabled(&line.file_id)).collect();
-                let families = server.families();
-                let families: Vec<&Family> = families.iter().filter(|family| tabled(&family.file_id)).collect();
-                let accepted: Vec<&Listener> = listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
-                let servers = server.mcp_servers();
-                let servers: Vec<&McpServer> = servers.iter().filter(|served| tabled(&served.file_id)).collect();
-                let effects = server.extern_effects();
-                let table = current.join(LISTENERS);
-                let dispatcher = server.dispatcher_namespace();
-                let modules = server.modules();
-                let packages = package_folders(&root);
-                let bytes = listener_table(
-                    &inputs,
-                    &accepted,
-                    dispatcher,
-                    &packages,
-                    &externs,
-                    &effects,
-                    &families,
-                    &servers,
-                    &modules,
-                    &compiled_files,
-                );
-                if let Some(generation) = &generation {
-                    generation.write(&table, &bytes)?;
-                    published.push((table, unit::source_hash(&bytes)));
-                }
-            }
-            if let Some(generation) = generation {
-                let settings = current.join(SERVER_SETTINGS);
-                generation.write(&settings, &server_json(configuration)?)?;
-                let scan_path = current.join(extension_list::SCAN);
-                let last_scan = read_in_generation(&current, &scan_path)?;
-                let extensions = extension_list::extensions_json(
-                    &root,
-                    listing.folders(),
-                    &|name| sources.get(name).map(|Found(status, _)| *status),
-                    last_scan.as_deref(),
-                    BUILD_ID,
-                )?;
-                generation.write(&current.join(extension_list::EXTENSIONS), &extensions.json)?;
-                // The scan records each file of vendor/ as this checkout holds it, for the next compile to read, so a
-                // publish holds none.
-                if !configuration.publishing {
-                    if last_scan.as_deref() == Some(extensions.scan.as_slice()) {
-                        generation.keep(&scan_path)?;
-                    } else {
-                        generation.write(&scan_path, &extensions.scan)?;
+                    if !refused.is_empty() {
+                        let report = current.join(REPORT);
+                        let bytes = refusal_report(read_database.clone(), refused.clone())?;
+                        generation.write(&report, &bytes)?;
+                        published.push((report, unit::source_hash(&bytes)));
+                    }
+                    generation.record_inputs(compiled_files.inputs());
+                    let Some(listed) =
+                        generation.publish(compiled_files.every_file_inputs(), &compiled_folder, checker, &library)?
+                    else {
+                        return Ok(None);
+                    };
+                    published.push(listed);
+                    if let Some(tree) = read_ref(&unit::newest_generation(&compiled_folder)) {
+                        let path = kept_folder.join(GENERATION);
+                        write_ref(&path, tree).map_err(|error| store_error(error, IOAction::WriteFile, &path))?;
                     }
                 }
-                if !refused.is_empty() {
-                    let report = current.join(REPORT);
-                    let bytes = refusal_report(read_database, refused.clone())?;
-                    generation.write(&report, &bytes)?;
-                    published.push((report, unit::source_hash(&bytes)));
+                if let Some(record) = record.as_mut() {
+                    let newest = unit::newest_generation(&compiled_folder);
+                    record.generation(&newest, &published);
                 }
-                generation.record_inputs(compiled_files.inputs());
-                let Some(listed) =
-                    generation.publish(compiled_files.every_file_inputs(), &compiled_folder, checker, &library)?
-                else {
-                    return Ok(None);
-                };
-                published.push(listed);
-                if let Some(tree) = read_ref(&unit::newest_generation(&compiled_folder)) {
-                    let path = kept_folder.join(GENERATION);
-                    write_ref(&path, tree).map_err(|error| store_error(error, IOAction::WriteFile, &path))?;
-                }
-            }
-            if let Some(record) = record.as_mut() {
-                let newest = unit::newest_generation(&compiled_folder);
-                record.generation(&newest, &published);
-            }
 
-            // The program a design-time build generates in the folder is a source of the compile, which it never wrote.
-            let generated = database
-                .files()
-                .map(|file| source_path(&root, &file))
-                .filter(|path| path.starts_with(&compiled_folder))
-                .collect();
+                // The program a design-time build generates in the folder is a source of the compile, which it never wrote.
+                let generated = database
+                    .files()
+                    .map(|file| source_path(&root, &file))
+                    .filter(|path| path.starts_with(&compiled_folder))
+                    .collect();
 
-            Ok(Some(Published {
-                class_map: class_map(&compiled_files, &library_classes, &plain_classes),
+                Ok(Some(Published {
+                    class_map: class_map(&compiled_files, &library_classes, &plain_classes),
+                    generated,
+                    stamped,
+                    accepted: accepted.len(),
+                    refused,
+                    refused_files,
+                    refused_php_files,
+                    packaged_refusals,
+                    inputs,
+                }))
+            };
+            let record_files = || {
+                let bytes = compiled_files.encode(BUILD_ID, configuration_hash(configuration))?;
+                let hash = unit::source_hash(&bytes);
+
+                Ok::<_, Error>((bytes, hash))
+            };
+            let (published, files_record) = rayon::join(publish, record_files);
+            let Some(Published {
+                class_map,
                 generated,
                 stamped,
-                accepted: accepted.len(),
+                accepted,
                 refused,
                 refused_files,
                 refused_php_files,
                 packaged_refusals,
                 inputs,
-            }))
-        };
-        let record_files = || {
-            let bytes = compiled_files.encode(BUILD_ID, configuration_hash(configuration))?;
-            let hash = unit::source_hash(&bytes);
+            }) = published?
+            else {
+                return Ok(None);
+            };
+            let mut refused = refused;
+            let mut written = BTreeSet::new();
+            if compiled_folder.is_dir() {
+                let (bytes, hash) = files_record?;
+                write_unless_held(&compiled_files_path, &bytes, hash, compiled_files_hash)?;
+                if let Some(record) = record.as_mut() {
+                    record.output(&compiled_files_path, hash);
+                }
+                written.insert(compiled_files_path);
+                written.insert(compiled_folder.join(PROOFS));
+                // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
+                for (name, bytes) in codex_bytes.map(|bytes| (LIBRARY_CODEX, bytes)).into_iter().chain([
+                    (AUTOLOAD, autoload_script(&root)?),
+                    (CLASSES, class_map),
+                    (EXPORTS, exports_script(&compiled_files)),
+                ]) {
+                    let path = compiled_folder.join(name);
+                    let hash = unit::source_hash(&bytes);
+                    write_unless_held(&path, &bytes, hash, recorded_hash(&root, &outputs, &path, &verdicts))?;
+                    if let Some(record) = record.as_mut() {
+                        record.output(&path, hash);
+                    }
+                    written.insert(path);
+                }
+                written.extend(generated);
+            }
 
-            Ok::<_, Error>((bytes, hash))
+            for folder in package_compiled_folders(&root, database) {
+                errors.push(format!(
+            "{folder} is a compiled folder inside a package, and the engine would read it instead of the project's .sharp folder. Delete {folder}."
+        ));
+            }
+            errors.extend(packaged_refusals);
+
+            let mut summary = match (accepted, refused_files) {
+                (0, 0) => "No PHP# files found to compile.".to_string(),
+                (compiled, _) => format!("Compiled {} into .sharp/.", files(compiled)),
+            };
+            let mut refusals = Vec::new();
+            match refused_files {
+                0 => {}
+                1 => refusals.push("1 PHP# file was refused".to_string()),
+                refused => refusals.push(format!("{refused} PHP# files were refused")),
+            }
+            match refused_php_files {
+                0 => {}
+                1 => refusals.push("1 plain PHP file was refused".to_string()),
+                refused => refusals.push(format!("{refused} plain PHP files were refused")),
+            }
+            if !refusals.is_empty() {
+                summary.push_str(&format!(" {}: fix the errors and run sharp build again.", refusals.join(", and ")));
+            }
+            let unreadable = read_errors(database);
+            let failed = !errors.is_empty() || !refusals.is_empty() || !unreadable.is_empty();
+            refused.extend(unreadable);
+            let outcome = Outcome::new(refused, database, std::mem::take(&mut errors), summary, failed);
+            let mut record = record.take().filter(|_| outcomes_kept);
+            let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
+            let mut inputs: Vec<Stamp> = stamped.into_iter().chain(listed).collect();
+            // The tests run while the analysis is stored. An extension host may still find an error.
+            if let BesideBuild(Some(beside)) = beside
+                && keeping == Keeping::Analysis
+                && !outcome.failed
+                && !issues.iter().any(|issue| issue.level == Level::Error)
+            {
+                let tests = PublishedTests { tests: server.tests_ahead(), database: read_database.clone() };
+                Arc::clone(beside).published(tests, listing.folders());
+            }
+            // A record no hosts' analysis follows holds all it will, so its bytes are made before the analysis is stored.
+            let sealed = match record.as_mut() {
+                Some(record) if stores_now => record.seal(outcome.clone(), database, std::mem::take(&mut inputs))?,
+                _ => None,
+            };
+
+            Ok(Some(Reported { record, outcome, inputs, sealed, written }))
         };
-        let (published, (stored_now, files_record)) =
-            rayon::join(publish, || rayon::join(|| marker.map(&store).transpose(), record_files));
-        let Some(Published {
-            class_map,
-            generated,
-            stamped,
-            accepted,
-            refused,
-            refused_files,
-            refused_php_files,
-            packaged_refusals,
-            inputs,
-        }) = published?
-        else {
+        let (reported, stored_now) = rayon::join(report, || marker.map(&store).transpose());
+        let Some(Reported { record, outcome, inputs, sealed, mut written }) = reported? else {
             return Ok(None);
         };
-        let mut refused = refused;
-        let mut written = BTreeSet::new();
+        // A run that passes its analysis on stores none, and neither does one the hosts' analysis follows, which keeps
+        // both, unless a host failed to load, which refuses the run before that analysis, so the next edit restores this
+        // one.
+        let stored = match record.as_ref() {
+            Some(_) if stores_now => stored_now?.unwrap_or(false),
+            Some(record) if hosts_failed() => store(record.marker)?,
+            Some(_) => hosts_key.is_some(),
+            None => false,
+        };
         if compiled_folder.is_dir() {
-            let (bytes, hash) = files_record?;
-            write_unless_held(&compiled_files_path, &bytes, hash, compiled_files_hash)?;
-            if let Some(record) = record.as_mut() {
-                record.output(&compiled_files_path, hash);
-            }
-            written.insert(compiled_files_path);
-            // A run that passes its analysis on stores none, and neither does one the hosts' analysis follows, which keeps
-            // both, unless a host failed to load, which refuses the run before that analysis, so the next edit restores this
-            // one.
-            let stored = match record.as_ref() {
-                Some(_) if stores_now => stored_now?.unwrap_or(false),
-                Some(record) if outcomes_kept && hosts_failed() => store(record.marker)?,
-                Some(_) => outcomes_kept && hosts_key.is_some(),
-                None => false,
-            };
             if stored {
                 written.insert(compiled_folder.join(ANALYSIS_OBJECTS));
             }
-            written.insert(compiled_folder.join(PROOFS));
-            // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
-            for (name, bytes) in codex_bytes.map(|bytes| (LIBRARY_CODEX, bytes)).into_iter().chain([
-                (AUTOLOAD, autoload_script(&root)?),
-                (CLASSES, class_map),
-                (EXPORTS, exports_script(&compiled_files)),
-            ]) {
-                let path = compiled_folder.join(name);
-                let hash = unit::source_hash(&bytes);
-                write_unless_held(&path, &bytes, hash, recorded_hash(&root, &outputs, &path, &verdicts))?;
-                if let Some(record) = record.as_mut() {
-                    record.output(&path, hash);
-                }
-                written.insert(path);
-            }
             let kept: BTreeSet<PathBuf> = written
-                .iter()
-                .cloned()
+                .into_iter()
                 .chain(record.as_ref().and_then(Record::marker_path))
                 .chain([
                     compiled_folder.join(COMPILE_LOCK),
@@ -3639,50 +3716,15 @@ fn compiled_unless_overtaken(
                     compiled_folder.join(test_processes::RUNNER),
                 ])
                 .chain(old_generations(&compiled_folder)?)
-                .chain(generated)
                 .collect();
             clean_sources(&compiled_folder, SystemTime::now());
             delete_all_but(&compiled_folder, &kept, Some(&compiled_folder.join(PACKAGE_FOLDER)), SystemTime::now())?;
         }
-
-        for folder in package_compiled_folders(&root, database) {
-            errors.push(format!(
-            "{folder} is a compiled folder inside a package, and the engine would read it instead of the project's .sharp folder. Delete {folder}."
-        ));
-        }
-        errors.extend(packaged_refusals);
-
-        let mut summary = match (accepted, refused_files) {
-            (0, 0) => "No PHP# files found to compile.".to_string(),
-            (compiled, _) => format!("Compiled {} into .sharp/.", files(compiled)),
-        };
-        let mut refusals = Vec::new();
-        match refused_files {
-            0 => {}
-            1 => refusals.push("1 PHP# file was refused".to_string()),
-            refused => refusals.push(format!("{refused} PHP# files were refused")),
-        }
-        match refused_php_files {
-            0 => {}
-            1 => refusals.push("1 plain PHP file was refused".to_string()),
-            refused => refusals.push(format!("{refused} plain PHP files were refused")),
-        }
-        if !refusals.is_empty() {
-            summary.push_str(&format!(" {}: fix the errors and run sharp build again.", refusals.join(", and ")));
-        }
-        let unreadable = read_errors(database);
-        let failed = !errors.is_empty() || !refusals.is_empty() || !unreadable.is_empty();
-        refused.extend(unreadable);
-        let outcome = Outcome::new(refused, database, errors, summary, failed);
-        let record = record.filter(|_| outcomes_kept);
-        let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
         // The record is the compile's commit point, written once the analysis it names is stored. A compile the hosts'
         // analysis follows stores that analysis there, after the hosts ran, so the record waits for it.
-        let inputs = stamped.into_iter().chain(listed);
         let (outcome, database, kept, pending) = match record {
             Some(record) if !hosts_failed() && matches!(keeping, Keeping::Hosts(_)) => {
                 let marker = record.marker;
-                let inputs = inputs.collect();
                 let pending = Pending {
                     record,
                     path: record_path,
@@ -3692,6 +3734,13 @@ fn compiled_unless_overtaken(
                 };
 
                 (outcome, database.read_only(), Some((marker, Held::default())), Some(pending))
+            }
+            Some(record) if sealed.is_some() => {
+                let marker = record.marker;
+                let written = sealed.map(|bytes| record.keep(&record_path, &bytes)).transpose()?.flatten();
+                let outcome = Outcome { record: written.as_ref().map(|(hash, _)| *hash), ..outcome };
+
+                (outcome, database.read_only(), written.map(|(_, names)| (marker, names)), None)
             }
             record => {
                 let (outcome, database, kept) = finish(record, &record_path, outcome, database, inputs)?;
@@ -4237,6 +4286,41 @@ impl Hosted {
     }
 }
 
+/// The map `deserializer` holds, whose keys are written in order, so it is built whole in place of key by key.
+fn sorted_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    struct Entries<V>(std::marker::PhantomData<V>);
+
+    impl<'de, V> serde::de::Visitor<'de> for Entries<V>
+    where
+        V: Deserialize<'de>,
+    {
+        type Value = BTreeMap<String, V>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a map")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            // A damaged record may name any size.
+            let mut entries = Vec::with_capacity(map.size_hint().unwrap_or_default().min(1 << 16));
+            while let Some(entry) = map.next_entry()? {
+                entries.push(entry);
+            }
+
+            Ok(entries.into_iter().collect())
+        }
+    }
+
+    deserializer.deserialize_map(Entries(std::marker::PhantomData))
+}
+
 /// What a compile read and wrote, as [`INPUTS`] holds it: the header the compile ran under, each source file as the
 /// compile found it before it read it, with the hash of the bytes it read, the stamp of each other input, and the
 /// status of each file it wrote or kept right after, with the hash of its bytes.
@@ -4256,12 +4340,14 @@ struct Record {
     /// since the epoch, as the filesystem's clock gave it.
     marker: i64,
     /// Each file [`source_files`] found other than an output, by name.
+    #[serde(deserialize_with = "sorted_map")]
     files: BTreeMap<String, (Found, [u8; 16])>,
     /// Each folder the compile's walk read, with its status and entries, which the next compile's walk keeps.
     folders: ListedFolders,
     /// Each other input, as [`recorded`] holds it.
     inputs: Vec<Stamp>,
     /// Each file the compile wrote or kept, by name.
+    #[serde(deserialize_with = "sorted_map")]
     outputs: Outputs,
     /// The record's own temp file, whose modification time is the marker, which the compile keeps until it is done.
     #[serde(skip)]
@@ -4481,6 +4567,24 @@ impl Record {
         database: &impl DatabaseReader,
         inputs: impl IntoIterator<Item = Stamp>,
     ) -> Result<Option<Sealed>, Error> {
+        match self.seal(outcome, database, inputs)? {
+            Some(bytes) => self.keep(path, &bytes),
+            None => Ok(None),
+        }
+    }
+
+    /// The first half of [`Self::write`]: completes the record and gives its bytes, or none when it can't stand for the
+    /// compile.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading a file or of encoding the record.
+    fn seal(
+        &mut self,
+        outcome: Outcome,
+        database: &impl DatabaseReader,
+        inputs: impl IntoIterator<Item = Stamp>,
+    ) -> Result<Option<Vec<u8>>, Error> {
         if self.lost {
             return Ok(None);
         }
@@ -4503,12 +4607,21 @@ impl Record {
         self.inputs.dedup();
         self.files = files;
         self.outcome = outcome;
+
+        self.encode().map(Some)
+    }
+
+    /// The other half of [`Self::write`]: writes `bytes`, which [`Self::seal`] gave, to `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of writing the record.
+    fn keep(mut self, path: &Path, bytes: &[u8]) -> Result<Option<Sealed>, Error> {
         let Some(file) = self.marker_file.take() else {
             return Ok(None);
         };
-        let bytes = self.encode()?;
 
-        match rename_into(path, file, &bytes) {
+        match rename_into(path, file, bytes) {
             // A compile that ran at once deleted the record's temp file with the other files it didn't write, so the
             // folder may hold its outputs, and this compile keeps no record.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -4517,7 +4630,7 @@ impl Record {
 
                 let names = Held { files: std::mem::take(&mut self.files), inputs: std::mem::take(&mut self.inputs) };
 
-                Ok(Some((unit::source_hash(&bytes), names)))
+                Ok(Some((unit::source_hash(bytes), names)))
             }
         }
     }
@@ -5796,7 +5909,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             compile(&configuration, ColorChoice::Never).unwrap();
         };
         let whole_analyze = || {
-            compile_with_hosts(&configuration, ColorChoice::Never, true, false, &OnChange::default()).unwrap();
+            compile_with_hosts(&configuration, ColorChoice::Never, true, false, &BesideBuild::default()).unwrap();
         };
 
         mago_compile();
@@ -5812,10 +5925,10 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (_directory, root, configuration) = boxed_project();
         let hosted = sources_folder(&configuration, &root.join(unit::COMPILED_FOLDER)).join(HOSTED);
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, false, &OnChange::default()).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, false, &BesideBuild::default()).unwrap();
         assert!(!hosted.exists(), "the analyze that keeps nothing");
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, true, &OnChange::default()).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, true, &BesideBuild::default()).unwrap();
         assert!(hosted.exists(), "the analyze that keeps the hosts' run");
     }
 
