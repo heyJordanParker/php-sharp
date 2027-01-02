@@ -65,6 +65,7 @@ Replace the extension host and 233-file SDK with an in-process zero-copy handle 
 - **New:** Drop a `[Analyzer]` class in `checks/`; `sharp build` discovers and runs it automatically with full PHP# symbol types, syntax trees, and `TextEdit` fixes.
 - **Removed:** `checks/host.php`, `[extension-hosts.*]` in `sharp.toml`, `Worker.run()`, `AtomicType`, `TypeFlags`, and `Codebase.multiple*`.
 - **Preserved:** `typeof(...)`, `nameof(...)`, `check-runs-the-app` isolation, `--no-extensions`, `TextEdit` code fixes, and zero-rerun incremental caching on unchanged symbols.
+- **Visibility rule (`too-wide-member` / `unused-class`):** A project check's `typeof(...)` or `nameof(...)` reference to an app symbol counts as an external use of that symbol (outside its namespace), so `too-wide-member` and `unused-class` do not flag a public app class or attribute solely because only `checks/` names it. No `[Kept]` workaround is required; `check-runs-the-app` still forbids running or instantiating app code.
 
 ## UX
 
@@ -285,3 +286,4 @@ none. `Sharp.Analysis` owns all project check and lint rules; `crates/extension`
 ## Revisions
 
 - 1: Initial design after Architect approval of the v2 zero-copy handle SDK proposal, incorporating zero-copy handle binding, full PHP# `TypeSymbol` coverage, unified linter/`TextEdit` fixes, and the MIR-vs-`cdylib` benchmark requirement.
+- 2: Clarified that a check's `typeof(...)` / `nameof(...)` reference counts as an external use for `too-wide-member` and `unused-class`, eliminating `[Kept]` workarounds on app classes named by project checks.
