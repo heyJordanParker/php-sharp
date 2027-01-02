@@ -27,8 +27,8 @@ pub enum System {
     Musl { libraries: PathBuf },
 }
 
-/// A library only the programs that call its functions link, from its folder beside the runtime. Only a musl program
-/// links one.
+/// A library only the programs that call its functions link, from its folder beside the runtime. A musl program links
+/// either, and a macOS program ICU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Library {
     /// ICU, which sharp/bin/intl-libraries puts in `intl`.
@@ -60,10 +60,13 @@ impl Library {
     }
 
     /// The archive of its table of functions, and the archives that table calls.
-    fn archives(self) -> (&'static str, &'static [&'static str]) {
-        match self {
-            Self::Intl => ("libsharp_intl.a", &["libicui18n.a", "libicuuc.a", "libstdc++.a", "libgcc.a"]),
-            Self::Curl => ("libsharp_curl.a", &["libcurl.a", "libssl.a", "libcrypto.a", "libz.a"]),
+    fn archives(self, system: &System) -> (&'static str, &'static [&'static str]) {
+        match (self, system) {
+            (Self::Intl, System::MacOs { .. }) => ("libsharp_intl.a", &["libicui18n.a", "libicuuc.a", "libicudata.a"]),
+            (Self::Intl, System::Musl { .. }) => {
+                ("libsharp_intl.a", &["libicui18n.a", "libicuuc.a", "libstdc++.a", "libgcc.a"])
+            }
+            (Self::Curl, _) => ("libsharp_curl.a", &["libcurl.a", "libssl.a", "libcrypto.a", "libz.a"]),
         }
     }
 }
@@ -93,14 +96,9 @@ pub fn link(
     let mut called = Vec::new();
     for library in libraries {
         let folder = library.folder(runtime);
-        let (table, archives) = library.archives();
+        let (table, archives) = library.archives(system);
         tables.push(text(&folder.join(table)));
         called.extend(archives.iter().map(|archive| text(&folder.join(archive))));
-    }
-    // Whole, so each table's function takes the place of the runtime's, which says there is none.
-    if !tables.is_empty() {
-        tables.insert(0, "--whole-archive".to_owned());
-        tables.push("--no-whole-archive".to_owned());
     }
     let arguments: Vec<String> = match system {
         System::MacOs { sdk } => {
@@ -117,6 +115,11 @@ pub fn link(
                 ])
                 .chain(strip.then_some(["-x".to_owned(), "-S".to_owned()]).into_iter().flatten())
                 .chain(["-o".to_owned(), text(executable), text(object), text(archive)])
+                // Whole, so each table's function takes the place of the runtime's, which says there is none.
+                .chain(tables.into_iter().flat_map(|table| ["-force_load".to_owned(), table]))
+                // ICU is C++.
+                .chain((!called.is_empty()).then_some("-lc++".to_owned()))
+                .chain(called)
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 .collect()
         }
@@ -128,7 +131,12 @@ pub fn link(
             .map(str::to_owned)
             .chain([text(executable), text(&musl.join("crt1.o")), text(&musl.join("crti.o"))])
             .chain([text(object)])
-            .chain(tables)
+            // Whole, so each table's function takes the place of the runtime's, which says there is none.
+            .chain(
+                tables
+                    .into_iter()
+                    .flat_map(|table| ["--whole-archive".to_owned(), table, "--no-whole-archive".to_owned()]),
+            )
             .chain([text(archive), "--start-group".to_owned()])
             .chain(called)
             .chain([text(&musl.join("libc.a")), text(&musl.join("libunwind.a")), "--end-group".to_owned()])

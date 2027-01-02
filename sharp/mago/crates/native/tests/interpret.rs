@@ -1320,11 +1320,12 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
 
     let archive = PathBuf::from(std::env::var("SHARP_EVAL_ARCHIVE")?);
     let ending = mago_native::llvm::write_object(program, &archive, &object, 3)?;
-    // A library stands beside the archive where its script in sharp/bin put it, which only a musl program links.
+    // A library stands beside the archive where its script in sharp/bin put it.
     let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
     mago_native::link::link(&object, &archive, ending, &libraries, &system, &executable, true)?;
 
-    let output = mago_database::process::output(&mut Command::new(&executable))?;
+    // In the locale of C, whatever the machine's is, so a default locale a program prints is one.
+    let output = mago_database::process::output(Command::new(&executable).env("LC_ALL", "C"))?;
     if !output.status.success() {
         let [printed, told] = [&output.stdout, &output.stderr].map(|bytes| String::from_utf8_lossy(bytes));
         return Err(format!("{}: {printed}{told}", output.status).into());
@@ -9415,7 +9416,7 @@ class Made
     let executable = folder.path().join("program");
     let archive = PathBuf::from(std::env::var("SHARP_WEB_ARCHIVE")?);
     let ending = mago_native::llvm::write_web_object(&program, settings, &archive, &object, 3)?;
-    // A library stands beside the archive where its script in sharp/bin put it, which only a musl program links.
+    // A library stands beside the archive where its script in sharp/bin put it.
     let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
     mago_native::link::link(&object, &archive, ending, &libraries, &system, &executable, true)?;
 

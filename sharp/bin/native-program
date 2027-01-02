@@ -111,12 +111,14 @@ fi
 export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
 
 # A program that names a function ICU or libcurl answers links it from the folder `intl` or `curl` beside its runtime,
-# on Linux.
-if [[ "$(uname -s)" == Linux && $mode != section ]]; then
+# libcurl on Linux alone.
+if [[ $mode != section ]]; then
   "$root/sharp/bin/intl-libraries" "$(dirname "$SHARP_RUNTIME_ARCHIVE")"
   "$root/sharp/bin/intl-libraries" "$(dirname "$web_runtime")"
-  "$root/sharp/bin/curl-libraries" "$(dirname "$SHARP_RUNTIME_ARCHIVE")"
-  "$root/sharp/bin/curl-libraries" "$(dirname "$web_runtime")"
+  if [[ "$(uname -s)" == Linux ]]; then
+    "$root/sharp/bin/curl-libraries" "$(dirname "$SHARP_RUNTIME_ARCHIVE")"
+    "$root/sharp/bin/curl-libraries" "$(dirname "$web_runtime")"
+  fi
 fi
 
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate

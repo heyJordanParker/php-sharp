@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Puts in the folder `intl` of the folder given what a musl program that links ICU links beside the runtime: ICU's
-# functions as one table with ICU's data, and the static libraries of Alpine's ICU, which sharp/docker's build image
-# holds in /opt/sharp-intl. sharp/bin/native-program and sharp/bin/phpt call it.
+# Puts in the folder `intl` of the folder given what a program that links ICU links beside the runtime: ICU's
+# functions as one table, and static libraries of ICU with its data. A musl program's are Alpine's, which sharp/docker's
+# build image holds in /opt/sharp-intl, and a macOS program's are those the engine's build makes, since macOS ships no
+# ICU a program can link. sharp/bin/native-program and sharp/bin/phpt call it.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-alpine=/opt/sharp-intl
 folder="$1/intl"
 mkdir -p "$folder"
-cp "$alpine"/libicui18n.a "$alpine"/libicuuc.a "$alpine"/libstdc++.a "$alpine"/libgcc.a "$folder/"
-data=("$alpine"/icudt*.dat)
-gcc -O2 -fno-stack-protector -U_FORTIFY_SOURCE "-DSHARP_ICU_DATA=\"${data[0]}\"" \
-  -c "$root/sharp/runtime/intl/icu.c" -o "$folder/icu.o"
+if [[ "$(uname -s)" == Darwin ]]; then
+  deps="$root/sharp/build/darwin-$(uname -m)-engine-deps/install"
+  # libicudata.a holds ICU's data.
+  cp "$deps"/lib/libicui18n.a "$deps"/lib/libicuuc.a "$deps"/lib/libicudata.a "$folder/"
+  clang -O2 -mmacosx-version-min=12.0 -DU_STATIC_IMPLEMENTATION -I"$deps/include" \
+    -c "$root/sharp/runtime/intl/icu.c" -o "$folder/icu.o"
+else
+  alpine=/opt/sharp-intl
+  cp "$alpine"/libicui18n.a "$alpine"/libicuuc.a "$alpine"/libstdc++.a "$alpine"/libgcc.a "$folder/"
+  data=("$alpine"/icudt*.dat)
+  gcc -O2 -fno-stack-protector -U_FORTIFY_SOURCE "-DSHARP_ICU_DATA=\"${data[0]}\"" \
+    -c "$root/sharp/runtime/intl/icu.c" -o "$folder/icu.o"
+fi
 ar rcs "$folder/libsharp_intl.a" "$folder/icu.o"

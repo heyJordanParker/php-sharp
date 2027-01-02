@@ -159,10 +159,11 @@ impl NativeCommand {
             self.program = entry.map(|file| String::from_utf8_lossy(&file.name).into_owned());
         }
         let has_packages = database.files().any(|file| file.file_type == FileType::Vendored);
-        // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
+        // Only a musl program links libcurl yet, so elsewhere its functions are as PHP's without it.
         let libraries: Vec<Library> = Library::ALL
             .into_iter()
-            .filter(|library| cfg!(target_os = "linux") && names_one_of(database, library.functions()))
+            .filter(|&library| library == Library::Intl || cfg!(target_os = "linux"))
+            .filter(|library| names_one_of(database, library.functions()))
             .collect();
         // The packages the project installs, which the PHP compiler writes for each class the program names.
         let packages: Vec<(String, Vec<u8>)> = database
