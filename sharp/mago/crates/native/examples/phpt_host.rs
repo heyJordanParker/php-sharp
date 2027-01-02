@@ -3,6 +3,7 @@
 //! program it writes is that file compiled.
 
 use std::env;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -72,11 +73,11 @@ fn compiled(file: &str) -> Result<Option<Program>, Box<dyn std::error::Error>> {
         Ok(script) => script,
         Err(refused) => {
             if let Some((message, line)) = mago_native::php::parse_error(file, &source) {
-                println!("\nParse error: {message} in {file} on line {line}");
+                writeln!(std::io::stdout(), "\nParse error: {message} in {file} on line {line}")?;
             } else if refused.construct.starts_with("Fatal error: ") {
                 let before = source.get(..refused.offset as usize).unwrap_or(&source);
                 let line = before.split(|&byte| byte == b'\n').count();
-                println!("\n{} in {} on line {line}", refused.construct, refused.file);
+                writeln!(std::io::stdout(), "\n{} in {} on line {line}", refused.construct, refused.file)?;
             } else {
                 return Err(refused.to_string().into());
             }
