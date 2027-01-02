@@ -401,10 +401,24 @@ export async function start(source, root = document, more = {}) {
     // What the server drew the page with answers what the first drawing asks.
     const lines = document.getElementById('sharp-answers')?.textContent.split('\n') ?? []
     for (let at = 0; at + 1 < lines.length; at += 2) answers.set('/_remote/' + lines[at], lines[at + 1])
+    // What a visitor typed before the program came is an event the page hears now.
+    const typed = [...root.querySelectorAll('input, textarea, select')].flatMap((field) => {
+      const { type, checked, value } = field
+      const ticks = type === 'checkbox' || type === 'radio'
+      const changed = ticks ? checked !== field.defaultChecked
+        : field.options ? field.selectedIndex > 0 && !field.options[field.selectedIndex].defaultSelected
+        : value !== field.defaultValue
+      return changed && type !== 'hidden' ? [() => {
+        if (ticks) field.checked = checked
+        else field.value = value
+        for (const name of ['input', 'change']) field.dispatchEvent(new Event(name, { bubbles: true }))
+      }] : []
+    })
     shared[`page.${number}`]()
     answers.clear()
     now = undefined
     extra?.flush()
+    for (const tell of typed) tell()
   }
   begin()
   return { ...page, begin, prepare, join }
