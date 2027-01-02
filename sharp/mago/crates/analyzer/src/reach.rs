@@ -36,8 +36,6 @@ use mago_word::WordMap;
 use mago_word::WordSet;
 use mago_word::empty_word;
 use mago_word::word;
-use rayon::iter::IntoParallelIterator;
-use rayon::iter::ParallelIterator;
 
 use crate::code::IssueCode;
 use crate::statement::module::Bound;
@@ -51,7 +49,7 @@ use crate::statement::module::real_effect;
 const PROGRAM_ENTRY: &str = "main";
 
 /// Every declaration running a test can reach, and every class it can create, by their numbers in the graph.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Reach {
     /// Each reached class-like, function or member.
     declarations: Bits,
@@ -66,7 +64,7 @@ pub struct Reach {
 }
 
 /// A set of numbers below the length it is made with, one bit each.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Bits(Vec<u64>);
 
 impl Bits {
@@ -86,7 +84,16 @@ impl Bits {
 
     /// The numbers the set holds, from the lowest.
     fn iter(&self) -> impl Iterator<Item = u32> {
-        self.0.iter().zip((0u32..).step_by(64)).flat_map(|(&word, first)| {
+        Self::numbers(self.0.iter().copied())
+    }
+
+    /// The numbers the set holds and `before`, a set of the same length, doesn't.
+    fn iter_beside(&self, before: &Self) -> impl Iterator<Item = u32> {
+        Self::numbers(self.0.iter().zip(&before.0).map(|(word, before)| word & !before))
+    }
+
+    fn numbers(words: impl Iterator<Item = u64>) -> impl Iterator<Item = u32> {
+        words.zip((0u32..).step_by(64)).flat_map(|(word, first)| {
             std::iter::successors((word != 0).then_some(word), |rest| {
                 let rest = rest & (rest - 1);
 
@@ -101,7 +108,7 @@ impl Bits {
 const LIBRARY: &[u8] = b"sharp\\";
 
 /// A real effect a test reaches that its own module doesn't bind.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Unbound {
     /// The real implementation, by its key.
     pub effect: Word,
@@ -154,34 +161,18 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
         return Walked::default();
     }
     let graph = ReferenceGraph::new(codebase, parts);
-    // Each class is walked on its own, and every build walks them all, so the walks share the threads. A class's
-    // tests stand in one file, so they share its services.
-    let each: Vec<(Option<TestHash>, Vec<Issue>)> = classes
-        .into_par_iter()
-        .flat_map_iter(|class| {
-            let services = graph.services(class.span.file_id);
+    // Every build walks them all, so the walks share the threads. Each class is a job of its own, so a thread of the
+    // build that takes one while it waits is soon back at the build.
+    let each: Vec<OnceLock<Vec<WalkedTest>>> = classes.iter().map(|_| OnceLock::new()).collect();
+    rayon::in_place_scope(|scope| {
+        for (class, walked) in classes.into_iter().zip(&each) {
             let graph = &graph;
-            class
-                .declaring_method_ids
-                .iter()
-                .filter_map(|(method, declaring)| {
-                    let metadata = codebase.get_method(declaring.get_class_name(), declaring.get_method_name())?;
-                    let test = metadata
-                        .attributes
-                        .iter()
-                        .find(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE))?;
-
-                    let (test, refusals) =
-                        test_of(graph, &services, class, *method, metadata, !test.arguments.is_empty());
-                    // The runner calls public methods alone, and a test that reaches what it can't get is refused
-                    // whether it runs or not.
-                    let runs = metadata.method_metadata.as_ref().is_some_and(|method| method.visibility.is_public());
-
-                    Some((runs.then_some(test), refusals))
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
+            scope.spawn(move |_| {
+                let _ = walked.set(tests_of(graph, class));
+            });
+        }
+    });
+    let each = each.into_iter().filter_map(OnceLock::into_inner).flatten();
     let mut walked = Walked::default();
     for (test, refusals) in each {
         walked.tests.extend(test);
@@ -193,10 +184,69 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
     walked
 }
 
+/// A test the runner calls, when it does, and the refusals of its method.
+type WalkedTest = (Option<TestHash>, Vec<Issue>);
+
+/// Each test of `class`. They stand in one file, so they share its services, and what creating the class reaches.
+fn tests_of(graph: &ReferenceGraph<'_>, class: &ClassLikeMetadata) -> Vec<WalkedTest> {
+    let codebase = graph.codebase;
+    let services = graph.services(class.span.file_id);
+    let built = Built::of(graph.built(&services, codebase.class_key(class.name)));
+
+    class
+        .declaring_method_ids
+        .iter()
+        .filter_map(|(method, declaring)| {
+            let metadata = codebase.get_method(declaring.get_class_name(), declaring.get_method_name())?;
+            let test = metadata
+                .attributes
+                .iter()
+                .find(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE))?;
+
+            let (test, refusals) = test_of(graph, &built, class, *method, metadata, !test.arguments.is_empty());
+            // The runner calls public methods alone, and a test that reaches what it can't get is refused whether it
+            // runs or not.
+            let runs = metadata.method_metadata.as_ref().is_some_and(|method| method.visibility.is_public());
+
+            Some((runs.then_some(test), refusals))
+        })
+        .collect()
+}
+
+/// The walk of what creating a test class reaches, with what each of its tests needs of that reach, so a test looks only
+/// at what it reaches beside it.
+struct Built<'graph, 'codebase> {
+    walk: Walk<'graph, 'codebase>,
+    hashes: Hashes,
+    real: bool,
+}
+
+impl<'graph, 'codebase> Built<'graph, 'codebase> {
+    fn of(walk: Walk<'graph, 'codebase>) -> Self {
+        let hashes = walk.graph.hashes(walk.reach.declarations.iter());
+        let real = walk.graph.is_real(&walk.reach, walk.reach.created.iter(), walk.reach.declarations.iter());
+
+        Self { walk, hashes, real }
+    }
+}
+
+/// The hashes of declarations, added up, which no order of them changes.
+#[derive(Clone, Copy, Default)]
+struct Hashes {
+    count: u64,
+    sum: u64,
+}
+
+impl Hashes {
+    fn with(self, other: Self) -> Self {
+        Self { count: self.count + other.count, sum: self.sum.wrapping_add(other.sum) }
+    }
+}
+
 /// The test `method` of `class`, which `metadata` declares, with the hash of what it reaches and its refusals.
 fn test_of<'codebase>(
     graph: &ReferenceGraph<'codebase>,
-    services: &Served<'codebase>,
+    built: &Built<'_, 'codebase>,
     class: &ClassLikeMetadata,
     method: Word,
     metadata: &FunctionLikeMetadata,
@@ -204,16 +254,16 @@ fn test_of<'codebase>(
 ) -> (TestHash, Vec<Issue>) {
     let codebase = graph.codebase;
     let declared = metadata.original_name;
-    let reach = graph.walk(services, codebase.class_key(class.name), method);
-    let real = reach.any_effect
-        || reach.created.iter().any(|class| graph.facts(class).is_some_and(|facts| facts.real_effect))
-        || reach.declarations.iter().any(|declaration| graph.any_effect(declaration));
+    let reach = built.walk.clone().to(codebase.class_key(class.name), method);
+    let before = &built.walk.reach;
+    let declarations = || reach.declarations.iter_beside(&before.declarations);
+    let real = built.real || graph.is_real(&reach, reach.created.iter_beside(&before.created), declarations());
     let refusals = metadata.name_span.map_or_else(Vec::new, |at| {
         let test = format!("{}.{declared}", short_name(class.original_name));
 
         reach.unbound.iter().map(|unbound| refusal(codebase, &test, at, unbound)).collect()
     });
-    let hash = (!real).then(|| graph.fingerprint(&reach));
+    let hash = (!real).then(|| graph.fingerprint_of(&reach, built.hashes.with(graph.hashes(declarations()))));
 
     let name = format!("{}::{declared}", class.original_name);
 
@@ -546,6 +596,31 @@ impl<'codebase> ReferenceGraph<'codebase> {
     /// One hash of everything `reach` holds, the same as long as none of it changes, wherever it sits in its file.
     #[must_use]
     pub fn fingerprint(&self, reach: &Reach) -> u64 {
+        self.fingerprint_of(reach, self.hashes(reach.declarations.iter()))
+    }
+
+    /// The hashes of what `declarations` declare.
+    fn hashes(&self, declarations: impl Iterator<Item = u32>) -> Hashes {
+        declarations
+            .filter_map(|number| self.declarations[number as usize].named_hash())
+            .fold(Hashes::default(), |hashes, hash| hashes.with(Hashes { count: 1, sum: hash }))
+    }
+
+    /// Whether what `reach` holds may do anything, or a real effect, as far as `created`, its classes, and
+    /// `declarations`, its declarations, say.
+    fn is_real(
+        &self,
+        reach: &Reach,
+        mut created: impl Iterator<Item = u32>,
+        mut declarations: impl Iterator<Item = u32>,
+    ) -> bool {
+        reach.any_effect
+            || created.any(|class| self.facts(class).is_some_and(|facts| facts.real_effect))
+            || declarations.any(|declaration| self.any_effect(declaration))
+    }
+
+    /// [`Self::fingerprint`] of `reach`, whose declarations have `hashes`.
+    fn fingerprint_of(&self, reach: &Reach, hashes: Hashes) -> u64 {
         let mut modules: Vec<u64> = reach
             .modules
             .iter()
@@ -556,14 +631,9 @@ impl<'codebase> ReferenceGraph<'codebase> {
         for module in modules {
             hasher.write_u64(module);
         }
-        // Another build may number the declarations otherwise, so their hashes are added up, which no order changes.
-        let (mut declared, mut sum) = (0u64, 0u64);
-        for hash in reach.declarations.iter().filter_map(|number| self.declarations[number as usize].named_hash()) {
-            declared += 1;
-            sum = sum.wrapping_add(hash);
-        }
-        hasher.write_u64(declared);
-        hasher.write_u64(sum);
+        // Another build may number the declarations otherwise.
+        hasher.write_u64(hashes.count);
+        hasher.write_u64(hashes.sum);
 
         hasher.finish()
     }
@@ -583,7 +653,7 @@ impl<'codebase> ReferenceGraph<'codebase> {
             None => Served { services: TestServices::new(self.codebase, None), module: None },
         };
 
-        self.walk(&services, class, method)
+        self.built(&services, class).to(class, method)
     }
 
     fn services(&self, file: FileId) -> Served<'codebase> {
@@ -597,8 +667,9 @@ impl<'codebase> ReferenceGraph<'codebase> {
         Served { services: TestServices::new(self.codebase, module), module }
     }
 
-    /// [`Self::reach`] with the services of the class's file.
-    fn walk(&self, services: &Served<'codebase>, class: Word, method: Word) -> Reach {
+    /// The walk of everything the container reaches when it creates the class keyed `class` with `services`, those of
+    /// its file, which the walk of each of its tests goes on from.
+    fn built<'graph>(&'graph self, services: &'graph Served<'codebase>, class: Word) -> Walk<'graph, 'codebase> {
         let mut walk = Walk {
             graph: self,
             services,
@@ -619,13 +690,9 @@ impl<'codebase> ReferenceGraph<'codebase> {
         if let Some(&number) = self.class_numbers.get(&class) {
             walk.build(number, None);
         }
-        // The method may be a parent's, which the runner calls on an object of `class`.
-        walk.run(runs(self.codebase, &self.numbers, class, method));
-        while let Some(declaration) = walk.pending.pop() {
-            walk.follow(declaration);
-        }
+        walk.finish();
 
-        walk.reach
+        walk
     }
 
     fn facts(&self, class: u32) -> Option<&Facts> {
@@ -729,6 +796,7 @@ fn edges(
         .collect()
 }
 
+#[derive(Clone)]
 struct Walk<'graph, 'codebase> {
     graph: &'graph ReferenceGraph<'codebase>,
     services: &'graph Served<'codebase>,
@@ -747,6 +815,21 @@ struct Walk<'graph, 'codebase> {
 }
 
 impl Walk<'_, '_> {
+    /// Everything `method`, which the runner calls on an object of the class keyed `class`, reaches beside what the walk
+    /// reached already. The method may be a parent's.
+    fn to(mut self, class: Word, method: Word) -> Reach {
+        self.run(runs(self.graph.codebase, &self.graph.numbers, class, method));
+        self.finish();
+
+        self.reach
+    }
+
+    fn finish(&mut self) {
+        while let Some(declaration) = self.pending.pop() {
+            self.follow(declaration);
+        }
+    }
+
     fn visit(&mut self, declaration: u32) {
         if self.reach.declarations.insert(declaration) {
             self.pending.push(declaration);
