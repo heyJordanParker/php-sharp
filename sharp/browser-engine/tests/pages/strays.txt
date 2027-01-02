@@ -1,0 +1,29 @@
+<div "table">text</div> 0,0,300,20 0,0,25.8,20
+<div "table;margin:auto">text</div> 0,0,300,20 137.1,0,25.8,20
+<div "table;width:100%">LONG</div> 0,0,300,40 0,0,300,40
+<div "table"><span "table-cell">text</span><span "table-cell">two</span></div> 0,0,300,20 0,0,50.7,20 0,0,25.8,20 25.8,0,24.9,20
+<div "table"><span "table-cell">text</span> loose <span "table-cell">two</span></div> 0,0,300,20 0,0,89,20 0,0,25.8,20 64,0,24.9,20
+<div "table"><span "table-row">text</span><span "table-row">second row</span></div> 0,0,300,40 0,0,81.8,40 0,0,81.8,20 0,20,81.8,20
+<div "table"><div>one</div><div>two</div></div> 0,0,300,40 0,0,26.7,40 0,0,26.7,20 0,20,26.7,20
+<div "table"><span "table-row-group">text</span><span "table-footer-group">foot</span><span "table-header-group">head</span></div> 0,0,300,60 0,0,35.6,60 0,20,35.6,20 0,40,35.6,20 0,0,35.6,20
+x<div "inline-table">text</div>y 0,0,300,20 8,0,25.8,20
+x<span "inline-table"><span "table-cell">text</span><span "table-cell">two</span></span>y 0,0,300,20 8,0,50.7,20 8,0,25.8,20 33.8,0,24.9,20
+<span "table-cell">text</span><span "table-cell">two</span> 0,0,300,20 0,0,25.8,20 25.8,0,24.9,20
+before <span "table-cell">text</span> <span "table-cell">two</span> after 0,0,300,60 0,20,25.8,20 25.8,20,24.9,20
+<span "table-row"><span "table-cell">text</span><span "table-cell">two</span></span><span "table-row"><span "table-cell">second</span><span "table-cell">2</span></span> 0,0,300,40 0,0,76.5,20 0,0,51.6,20 51.6,0,24.9,20 0,20,76.5,20 0,20,51.6,20 51.6,20,24.9,20
+<p style="margin:0">p</p><span "table-cell">text</span> 0,0,300,40 0,0,300,20 0,20,25.8,20
+<div "table-cell;vertical-align:middle;height:60px">text</div> 0,0,300,60 0,0,25.8,60
+<div "table-cell;width:200px">LONG</div> 0,0,300,60 0,0,200,60
+<div "flex"><span "table-cell">text</span><span "table-row">row</span></div> 0,0,300,20 0,0,300,20 0,0,25.8,20 25.8,0,25.8,20
+<div "table;border-spacing:5px"><span "table-row">loose <span "table-cell">text</span> more</span></div> 0,0,300,30 0,0,120.5,30 5,5,110.5,20 48.3,5,25.8,20
+<div "table"><span "table-caption">caption</span>text</div> 0,0,300,40 0,0,51.6,40 0,0,51.6,20
+<div "table;table-layout:fixed;width:200px"><span "table-cell">LONG</span><span "table-cell">text</span></div> 0,0,300,120 0,0,200,120 0,0,100,120 100,0,100,120
+<div "table"></div> 0,0,300,0 0,0,0,0
+<div "table">  </div> 0,0,300,0 0,0,0,0
+<div "table"><input><b>bold</b> and</div> 0,0,300,21 0,0,249.9,21 0,0,185,21 185,1,33.8,17
+text 0,0,300,20 0,0,97.8,20
+size 0,0,300,20 0,0,195.7,20
+cells 0,0,300,20 0,0,101.4,20 0,0,51.6,20 51.6,0,49.8,20
+block 0,0,300,20 0,0,300,20 0,0,51.6,20 51.6,0,49.8,20
+again 0,0,300,20 0,0,78.3,20
+one less 0,0,300,20 0,0,24.9,20

@@ -191,9 +191,9 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
     }
 
     /// Appends the space that an inline element takes at its start or its end.
-    pub fn push_edge(&mut self, inline_box: InlineBox) {
+    pub fn push_edge(&mut self, inline_box: InlineBox, is_end: bool) {
         let style = self.current_style();
-        self.collapser.push_edge(&mut self.runs, style, inline_box);
+        self.collapser.push_edge(&mut self.runs, style, inline_box, is_end);
     }
 
     /// Pushes a floated box for `node`, with its `index` set to its byte offset in the layout

@@ -38,10 +38,12 @@ pub(crate) mod inline;
 pub(crate) mod list;
 pub(crate) mod multicol;
 pub(crate) mod paint_tree;
+mod limits;
 mod reach;
 pub(crate) mod replaced;
 pub(crate) mod round;
 pub(crate) mod table;
+mod table_boxes;
 mod table_size;
 mod top_layer;
 #[cfg(feature = "writing-mode")]
@@ -101,7 +103,7 @@ pub(crate) fn resolve_calc_value(calc: CalcHandle, parent_size: f32) -> f32 {
 /// custom `LayoutPartialTree` wrapper which intercepts some nodes — multi-column or
 /// paginated layout — and delegates everything else to Blitz).
 pub struct LayoutPassState<'doc> {
-    doc: &'doc mut BaseDocument,
+    pub(crate) doc: &'doc mut BaseDocument,
     /// The writing mode of the box whose layout algorithm is currently running (see
     /// `layout::writing_mode`). Child styles read during that algorithm are expressed in its axes.
     #[cfg(feature = "writing-mode")]
@@ -286,9 +288,9 @@ impl LayoutPassState<'_> {
 
             let font_size = style.slow_clone_font_size().used_size().px();
             let line_height = match style.clone_line_height() {
-                LineHeight::Normal => controls::normal_line(font_size),
-                LineHeight::Number(num) => font_size * num.0,
-                LineHeight::Length(value) => value.0.px(),
+                LineHeight::Normal => None,
+                LineHeight::Number(num) => Some(font_size * num.0),
+                LineHeight::Length(value) => Some(value.0.px()),
             };
 
             (font_size, line_height)
@@ -303,6 +305,7 @@ impl LayoutPassState<'_> {
         if let Some(width) = self.contained_width(dom_node_id(node_id), &inputs) {
             inputs.known_dimensions.width = Some(width);
         }
+        self.limits_of_children(node_id, &inputs);
         if let Some(lines) = self.nodes[dom_node_id(node_id)].most_lines() {
             return self.clamped_layout(node_id, lines, inputs);
         }
@@ -781,7 +784,12 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
     }
 
     fn get_block_child_style(&self, child_node_id: NodeId) -> Self::BlockItemStyle<'_> {
-        self.child_layout_style(self.node_from_id(child_node_id))
+        let node = self.node_from_id(child_node_id);
+        let mut style = self.child_layout_style(node);
+        if node.element_data().is_some_and(|element| replaced::is_control(&element.name.local)) {
+            style.flags |= stylo_taffy::StyleFlags::FITS_CONTENT;
+        }
+        style
     }
 
     #[inline(always)]

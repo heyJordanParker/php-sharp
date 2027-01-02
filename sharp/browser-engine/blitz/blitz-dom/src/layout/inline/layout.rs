@@ -368,7 +368,12 @@ impl LayoutPassState<'_> {
         if crate::held::edge_of(ibox.id).is_some() {
             return;
         }
-        let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
+        if self.doc.held.has_limits {
+            self.measure_limit(NodeId::from_u64(ibox.id), child_inputs.available_space.width.into_option());
+        }
+        let node = &self.nodes[NodeId::from_u64(ibox.id)];
+        let is_control = node.element_data().is_some_and(|element| crate::layout::replaced::is_control(&element.name.local));
+        let style = self.child_layout_style(node);
         let margin = style
             .margin()
             .resolve_or_zero(inputs.parent_size, resolve_calc_value);
@@ -394,9 +399,7 @@ impl LayoutPassState<'_> {
         let is_scroll_container = !matches!(overflow.y, Overflow::Visible | Overflow::Clip);
         let is_block_axis_scroll_container = is_flow
             && is_scroll_container
-            && !style
-                .flags
-                .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
+            && !is_control;
         let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
         let exports_baseline = !(contain_layout
             || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
@@ -688,8 +691,10 @@ impl LayoutPassState<'_> {
                 // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
                 // we need to store both a min-content and max-content size on each box.
                 let content_sizes = inline_layout.layout.calculate_content_widths();
-                let min_content_width = content_sizes.min / scale;
-                let max_content_width = content_sizes.max / scale;
+                // Chrome measures texts in whole 64ths of a pixel, and never below what they need.
+                let snap = |width: f32| (width / scale * 64.0 - 0.01).ceil() / 64.0;
+                let min_content_width = snap(content_sizes.min);
+                let max_content_width = snap(content_sizes.max);
 
                 #[cfg(feature = "floats")]
                 let float_width = match available_space.width {

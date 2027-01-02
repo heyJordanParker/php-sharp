@@ -501,6 +501,14 @@ impl BaseDocument {
             }
         };
         taffy::compute_root_layout(&mut state, root_element_id, available_space);
+        if stylo_taffy::convert::take_limits_by_content() && !state.doc.held.has_limits {
+            // The first box whose content says its limits, which were not measured.
+            state.doc.held.has_limits = true;
+            for (_, node) in state.doc.nodes.iter_mut() {
+                node.clear_layout_cache();
+            }
+            taffy::compute_root_layout(&mut state, root_element_id, available_space);
+        }
         #[cfg(feature = "writing-mode")]
         state.physicalise_and_round_layout(root_element_id);
         #[cfg(not(feature = "writing-mode"))]

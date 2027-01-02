@@ -21,7 +21,7 @@ bitflags! {
     /// Flags for style information that Taffy needs but which is not part of the
     /// stylo [`ComputedValues`]
     #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-    pub struct StyleFlags: u8 {
+    pub struct StyleFlags: u16 {
         /// Whether the node is a replaced element (e.g. an image or form control)
         const IS_REPLACED = 1 << 0;
         /// Whether an inline span laid out by the node (an inline root) is a containing block
@@ -40,6 +40,8 @@ bitflags! {
         const IS_LOST_IMAGE = 1 << 6;
         /// Whether the width and the height of the node's style say nothing
         const HAS_NO_SIZE = 1 << 7;
+        /// Whether the node is a form control among blocks, which never fills their width by itself
+        const FITS_CONTENT = 1 << 8;
     }
 }
 
@@ -52,6 +54,8 @@ pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>> {
     pub flags: StyleFlags,
     /// Top, right, bottom and left border of a cell in a collapsed table
     pub collapsed_border: Option<[f32; 4]>,
+    /// The least and the most width, when the node's own content says them
+    pub limits: (Option<f32>, Option<f32>),
     /// The writing mode of the algorithm laying this box out, whose inline/block axes the Taffy
     /// getters are expressed in (see [`crate::writing_mode`]). Defaults to the style's own.
     #[cfg(feature = "writing-mode")]
@@ -94,7 +98,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         Self {
             style,
             flags,
-            collapsed_border: None,
+            collapsed_border: None, limits: (None, None),
             #[cfg(feature = "writing-mode")]
             layout_wm,
             #[cfg(feature = "writing-mode")]
@@ -111,7 +115,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         Self {
             style,
             flags,
-            collapsed_border: None,
+            collapsed_border: None, limits: (None, None),
             #[cfg(feature = "writing-mode")]
             layout_wm,
             #[cfg(feature = "writing-mode")]
@@ -272,8 +276,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
             return taffy::Size { width: taffy::Dimension::auto(), height: taffy::Dimension::auto() };
         }
         let position_styles = self.style.get_position();
+        let fits = self.flags.contains(StyleFlags::FITS_CONTENT) && position_styles.width.is_auto();
         self.size(taffy::Size {
-            width: convert::dimension(&position_styles.width),
+            width: if fits { taffy::Dimension::fit_content() } else { convert::dimension(&position_styles.width) },
             height: convert::dimension(&position_styles.height),
         })
     }
@@ -282,7 +287,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let position_styles = self.style.get_position();
         self.size(taffy::Size {
-            width: convert::min_size(&position_styles.min_width),
+            width: self.limits.0.map_or_else(|| convert::min_size(&position_styles.min_width), taffy::LengthPercentageAuto::length),
             height: convert::min_size(&position_styles.min_height),
         })
     }
@@ -291,7 +296,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let position_styles = self.style.get_position();
         self.size(taffy::Size {
-            width: convert::max_size(&position_styles.max_width),
+            width: self.limits.1.map_or_else(|| convert::max_size(&position_styles.max_width), taffy::LengthPercentageAuto::length),
             height: convert::max_size(&position_styles.max_height),
         })
     }

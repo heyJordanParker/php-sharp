@@ -207,24 +207,27 @@ impl BaseDocument {
             return RestyleDamage::empty();
         }
 
-        // Cascade once from the owner, sharing the result across its anonymous boxes.
-        let style = {
-            let Some(parent_style) = self.nodes[node_id].primary_styles() else {
-                return RestyleDamage::empty();
-            };
-            let read_guard = self.guard.read();
+        // Cascade once from the owner, sharing the result across its plain anonymous boxes.
+        let style_of = |this: &Self, parent: NodeId, kind: &PseudoElement| {
+            let parent_style = this.nodes.get(parent)?.primary_styles()?;
+            let read_guard = this.guard.read();
             let guards = StylesheetGuards::same(&read_guard);
-            self.stylist.style_for_anonymous::<BlitzNode>(
-                &guards,
-                &PseudoElement::ServoAnonymousBox,
-                &parent_style,
-            )
+            Some(this.stylist.style_for_anonymous::<BlitzNode>(&guards, kind, &parent_style))
+        };
+        let Some(plain) = style_of(self, node_id, &PseudoElement::ServoAnonymousBox) else {
+            return RestyleDamage::empty();
         };
 
         // Take the ownership list so we can mutate nodes without copying it.
         let anonymous_blocks = std::mem::take(&mut self.nodes[node_id].anonymous_blocks);
         let mut damage_for_parent = RestyleDamage::empty();
         for &anonymous_id in &anonymous_blocks {
+            // The boxes of a table have a kind and a parent of their own.
+            let part = self.nodes.get(anonymous_id).and_then(|node| {
+                let kind = node.primary_styles()?.pseudo().filter(|kind| *kind != PseudoElement::ServoAnonymousBox)?;
+                style_of(self, node.parent?, &kind)
+            });
+            let style = part.as_ref().unwrap_or(&plain);
             let (mut damage, changed) = {
                 // Skip boxes whose node, style data, or previous style is unavailable.
                 let Some(node) = self.nodes.get_mut(anonymous_id) else {
@@ -239,7 +242,7 @@ impl BaseDocument {
                 };
 
                 // Compute precise damage, retaining the old style allocation if unchanged.
-                let diff = RestyleDamage::compute_style_difference::<BlitzNode>(old_style, &style);
+                let diff = RestyleDamage::compute_style_difference::<BlitzNode>(old_style, style);
                 let changed = matches!(diff.change, StyleChange::Changed { .. });
                 if changed {
                     data.styles.primary = Some(style.clone());

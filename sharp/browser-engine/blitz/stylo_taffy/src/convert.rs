@@ -130,16 +130,31 @@ pub fn dimension(val: &stylo::Size) -> taffy::Dimension {
     }
 }
 
+thread_local! {
+    static HAS_LIMITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a style asked for a least or a most size that only its content says, since this was last asked.
+pub fn take_limits_by_content() -> bool {
+    HAS_LIMITS.take()
+}
+
+#[cold]
+fn said_by_content() -> taffy::LengthPercentageAuto {
+    HAS_LIMITS.set(true);
+    taffy::LengthPercentageAuto::AUTO
+}
+
 #[inline]
 pub fn min_size(val: &stylo::Size) -> taffy::LengthPercentageAuto {
     match val {
         stylo::Size::LengthPercentage(val) => length_percentage(&val.0).into(),
         stylo::Size::Auto => taffy::LengthPercentageAuto::AUTO,
 
-        // Sizing keywords are not supported for min/max size properties in Taffy
-        stylo::Size::MaxContent => taffy::LengthPercentageAuto::AUTO,
-        stylo::Size::MinContent => taffy::LengthPercentageAuto::AUTO,
-        stylo::Size::FitContent => taffy::LengthPercentageAuto::AUTO,
+        // Taffy has no such sizes, so who lays out measures them
+        stylo::Size::MaxContent => said_by_content(),
+        stylo::Size::MinContent => said_by_content(),
+        stylo::Size::FitContent => said_by_content(),
         stylo::Size::FitContentFunction(_) => taffy::LengthPercentageAuto::AUTO,
         stylo::Size::Stretch => taffy::LengthPercentageAuto::AUTO,
         stylo::Size::WebkitFillAvailable => taffy::LengthPercentageAuto::AUTO,
@@ -156,10 +171,10 @@ pub fn max_size(val: &stylo::MaxSize) -> taffy::LengthPercentageAuto {
         stylo::MaxSize::LengthPercentage(val) => length_percentage(&val.0).into(),
         stylo::MaxSize::None => taffy::LengthPercentageAuto::AUTO,
 
-        // Sizing keywords are not supported for min/max size properties in Taffy
-        stylo::MaxSize::MaxContent => taffy::LengthPercentageAuto::AUTO,
-        stylo::MaxSize::MinContent => taffy::LengthPercentageAuto::AUTO,
-        stylo::MaxSize::FitContent => taffy::LengthPercentageAuto::AUTO,
+        // Taffy has no such sizes, so who lays out measures them
+        stylo::MaxSize::MaxContent => said_by_content(),
+        stylo::MaxSize::MinContent => said_by_content(),
+        stylo::MaxSize::FitContent => said_by_content(),
         stylo::MaxSize::FitContentFunction(_) => taffy::LengthPercentageAuto::AUTO,
         stylo::MaxSize::Stretch => taffy::LengthPercentageAuto::AUTO,
         stylo::MaxSize::WebkitFillAvailable => taffy::LengthPercentageAuto::AUTO,

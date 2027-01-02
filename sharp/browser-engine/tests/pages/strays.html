@@ -1,0 +1,28 @@
+<!doctype html><title>Parts of a table that stand in none</title>
+<style>body{margin:0;width:300px;font:16px/20px "Liberation Sans"}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+const long="a long text that does not fit in the three hundred pixels of its box";
+const c=(s,t="text")=>`<span style="display:${s}">${t}</span>`, C="table-cell", R="table-row";
+const pages=[
+`<div style="display:table">text</div>`,`<div style="display:table;margin:auto">text</div>`,`<div style="display:table;width:100%">${long}</div>`,
+`<div style="display:table">${c(C)}${c(C,"two")}</div>`,`<div style="display:table">${c(C)} loose ${c(C,"two")}</div>`,`<div style="display:table">${c(R)}${c(R,"second row")}</div>`,
+`<div style="display:table"><div>one</div><div>two</div></div>`,`<div style="display:table">${c("table-row-group")}${c("table-footer-group","foot")}${c("table-header-group","head")}</div>`,
+`x<div style="display:inline-table">text</div>y`,`x${c("inline-table",c(C)+c(C,"two"))}y`,
+c(C)+c(C,"two"),`before ${c(C)} ${c(C,"two")} after`,c(R,c(C)+c(C,"two"))+c(R,c(C,"second")+c(C,"2")),`<p style="margin:0">p</p>${c(C)}`,
+`<div style="display:table-cell;vertical-align:middle;height:60px">text</div>`,`<div style="display:table-cell;width:200px">${long}</div>`,`<div style="display:flex">${c(C)}${c(R,"row")}</div>`,
+`<div style="display:table;border-spacing:5px">${c(R,"loose "+c(C)+" more")}</div>`,`<div style="display:table">${c("table-caption","caption")}text</div>`,
+`<div style="display:table;table-layout:fixed;width:200px">${c(C,long)}${c(C)}</div>`,`<div style="display:table"></div>`,`<div style="display:table">  </div>`,
+`<div style="display:table"><input><b>bold</b> and</div>`,
+];
+const n=(x)=>Math.round(x*10)/10;
+const places=(box)=>{const o=box.getBoundingClientRect();return [box,...box.querySelectorAll("*")].map((e)=>{const r=e.getBoundingClientRect();return [r.x-o.x,r.y-o.y,r.width,r.height].map(n).join()}).join(" ")};
+const boxes=pages.map((html)=>{const box=document.createElement("div");box.innerHTML=html;document.body.append(box);log(html.replaceAll('style="display:','"').replaceAll(long,"LONG"),places(box));return box});
+// What a script changes lands in the boxes that are made again.
+const first=boxes[0].firstChild;first.append(" and more");log("text",places(boxes[0]));
+first.style.fontSize="32px";log("size",places(boxes[0]));
+first.innerHTML=c(C)+c(C,"two");log("cells",places(boxes[0]));
+first.style.display="block";log("block",places(boxes[0]));
+first.style.display="table";first.replaceChildren("again");log("again",places(boxes[0]));
+boxes[10].firstChild.remove();log("one less",places(boxes[10]));
+</script>

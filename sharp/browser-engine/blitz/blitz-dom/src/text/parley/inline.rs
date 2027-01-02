@@ -65,10 +65,10 @@ impl TextLayout {
     /// Whether `byte_index` of `text` is a character that stands in for a box or for the space at an element's edge.
     pub fn is_stand_in(&self, byte_index: usize) -> bool {
         let Some(rest) = self.text.get(byte_index..) else { return false };
-        if !rest.starts_with([INLINE_BOX_CHAR, EDGE_JOINER]) {
+        if !rest.starts_with(INLINE_BOX_CHAR) && !rest.starts_with(EDGE_JOINERS) {
             return false;
         }
-        let joiner = EDGE_JOINER.len_utf8();
+        let joiner = EDGE_JOINERS[0].len_utf8();
         self.is_inline_box_char(byte_index)
             || self.layout.inline_boxes().any(|one| {
                 let end = one.index + INLINE_BOX_CHAR.len_utf8() + joiner;
@@ -91,7 +91,7 @@ impl TextLayout {
     }
 }
 
-use parley_web::EDGE_JOINER;
+use parley_web::EDGE_JOINERS;
 pub use parley_web::{INLINE_BOX_CHAR, TextOffsetMap};
 
 impl std::fmt::Debug for TextLayout {

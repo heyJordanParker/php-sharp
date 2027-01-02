@@ -452,6 +452,11 @@ pub fn compute_replaced_layout(
     LayoutOutput::from_sizes(size + pb_sum, overflow_rect_for(size))
 }
 
+/// Form controls, whose own content says how wide they are, also among blocks.
+pub(crate) fn is_control(tag_name: &LocalName) -> bool {
+    is_inline_box_element(tag_name) && !is_replaced_element(tag_name)
+}
+
 /// Inline-level elements that are laid out as atomic inline boxes (with their own
 /// layout box) rather than being flattened into the surrounding text layout.
 pub(crate) fn is_inline_box_element(tag_name: &LocalName) -> bool {
@@ -459,4 +464,7 @@ pub(crate) fn is_inline_box_element(tag_name: &LocalName) -> bool {
         || *tag_name == local_name!("input")
         || *tag_name == local_name!("textarea")
         || *tag_name == local_name!("button")
+        || *tag_name == local_name!("select")
+        || *tag_name == local_name!("progress")
+        || *tag_name == local_name!("meter")
 }

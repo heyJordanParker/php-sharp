@@ -28,6 +28,10 @@ pub struct Held {
     /// What selects show.
     pub(crate) texts: HashMap<NodeId, String>,
     pub(crate) widths: Widths,
+    /// What fields read from fonts, by the font's families, its weight and whether it leans.
+    pub(crate) fonts: HashMap<(String, u32, bool), crate::layout::controls::FieldFont>,
+    /// Whether a box says its least or its most width by its content.
+    pub(crate) has_limits: bool,
     /// What selects and buttons show, shaped for a picture.
     labels: HashMap<NodeId, parley::Layout<TextBrush>>,
     rows: HashMap<NodeId, Vec<(parley::Layout<TextBrush>, bool)>>,

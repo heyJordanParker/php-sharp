@@ -131,6 +131,8 @@ pub struct Node {
     /// deallocate them when this node is reconstructed.
     pub anonymous_blocks: ThinVec<NodeId>,
     pub collapsed_border: Cell<Option<[f32; 4]>>,
+    /// The least and the most width, when its own content says them.
+    pub limits: Cell<(Option<f32>, Option<f32>)>,
     /// The same as layout_children, but sorted by z-index
     pub paint_children: RefCell<Option<ThinVec<NodeId>>>,
     pub stacking_context: Option<Box<StackingContext>>,
@@ -526,6 +528,7 @@ impl Node {
             hoisted_children: RefCell::new(ThinVec::new()),
             anonymous_blocks: ThinVec::new(),
             collapsed_border: Cell::new(None),
+            limits: Cell::new((None, None)),
             paint_children: RefCell::new(None),
             stacking_context: None,
             sc_contribution_cache: RefCell::new(ThinVec::new()),
@@ -1350,11 +1353,11 @@ impl Node {
         {
             // Own-layout_wm by default: the node's own algorithm reads its style in its own axes
             let layout_wm = styles.writing_mode;
-            { let mut t = stylo_taffy::TaffyStyloStyle::new_in(styles, flags, layout_wm); t.collapsed_border = self.collapsed_border.get(); t }
+            { let mut t = stylo_taffy::TaffyStyloStyle::new_in(styles, flags, layout_wm); t.collapsed_border = self.collapsed_border.get(); t.limits = self.limits.get(); t }
         }
         #[cfg(not(feature = "writing-mode"))]
         {
-            { let mut t = stylo_taffy::TaffyStyloStyle::new(styles, flags); t.collapsed_border = self.collapsed_border.get(); t }
+            { let mut t = stylo_taffy::TaffyStyloStyle::new(styles, flags); t.collapsed_border = self.collapsed_border.get(); t.limits = self.limits.get(); t }
         }
     }
 

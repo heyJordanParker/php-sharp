@@ -1,0 +1,9 @@
+<!doctype html><title>Where a line breaks beside the edge of an element</title>
+<style>body{margin:0;width:300px;font:16px/20px "Liberation Sans"}i{display:inline-block;width:20px;height:5px}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+const P="<span style='padding:0 6px'>";
+for(const s of ["width:min-content","width:max-content","width:50px","width:30px","width:50px;word-break:break-all"])for(const h of [P+"badge</span><i></i>","<i></i>"+P+"badge</span>",P+"<i></i>badge</span>",P+"badge<i></i></span>",P+"a</span>"+P+"b</span>",P+"a b</span> "+P+"c</span>d",P+"foo-</span>bar","foo"+P+" bar</span>",P+"</span>foo",P+P+"ab</span></span><i></i>"]){const d=document.createElement("div");d.style.cssText=s;d.innerHTML=h;document.body.append(d);log(s,h.replaceAll(P,"<s>").replaceAll("</span>","</s>").trim(),d.offsetWidth,d.offsetHeight,[...d.querySelectorAll("span,i")].map(e=>{const r=e.getBoundingClientRect(),b=d.getBoundingClientRect();return Math.round(r.x-b.x)+","+Math.round(r.y-b.y)+","+Math.round(r.width)}).join(" "))}
+for(const s of ["word-break:break-all","overflow-wrap:anywhere","line-break:anywhere"])for(const w of ["50px","min-content"])for(const h of ["abcdehop mnop","abcd/ef. 12"]){const d=document.createElement("div");d.style.cssText=s+";width:"+w;d.innerHTML=h;document.body.append(d);log(s,w,h,d.offsetWidth,d.offsetHeight)}
+</script>
+

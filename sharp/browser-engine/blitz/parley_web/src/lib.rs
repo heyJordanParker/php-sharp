@@ -38,5 +38,7 @@ pub use text_transform::{
 /// The character Parley places in the text for each in-flow inline box.
 pub const INLINE_BOX_CHAR: char = '\u{FFFC}';
 
-/// Stands on both sides of the character of an element's edge, so that no line breaks there.
-pub const EDGE_JOINER: char = '\u{2060}';
+/// The characters beside that of an element's edge, all without a width: the one before its start, the one on the
+/// inner side of either edge, the one after its end, and the one after its end when its text ends where a line may
+/// break. They say where a line may break.
+pub const EDGE_JOINERS: [char; 4] = ['\u{2060}', '\u{FEFF}', '\u{2061}', '\u{2062}'];

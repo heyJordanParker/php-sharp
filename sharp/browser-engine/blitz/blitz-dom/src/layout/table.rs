@@ -21,7 +21,11 @@ use crate::layout::LayoutPassState;
 
 use super::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC};
 use super::resolve_calc_value;
+use super::table_boxes::{is_at_home_in_group, is_at_home_in_row, is_at_home_in_table, with_strays_boxed};
 use super::table_size::Column;
+use crate::node::NodeKind;
+use style::selector_parser::PseudoElement;
+use thin_vec::ThinVec;
 
 pub struct TableTreeWrapper<'a, 'doc> {
     pub(crate) doc: &'a mut LayoutPassState<'doc>,
@@ -307,6 +311,7 @@ fn side_width(width: app_units::Au, style: BorderStyle) -> f32 {
 pub(crate) fn build_table_context(
     doc: &mut BaseDocument,
     table_root_node_id: NodeId,
+    made: &mut ThinVec<NodeId>,
 ) -> (TableContext, Vec<NodeId>) {
     let mut cells: Vec<TableCell> = Vec::new();
     let mut oof_children: Vec<(NodeId, taffy::Position)> = Vec::new();
@@ -317,7 +322,10 @@ pub(crate) fn build_table_context(
     let wm = table_wm(doc, table_root_node_id);
     let root_node = &mut doc.nodes[table_root_node_id];
 
-    let children = std::mem::take(&mut root_node.children);
+    let own_children = std::mem::take(&mut root_node.children);
+    let boxed = with_strays_boxed(doc, table_root_node_id, &own_children, is_at_home_in_table, &PseudoElement::ServoAnonymousTableRow, made);
+    let children = boxed.unwrap_or_else(|| own_children.clone());
+    let root_node = &mut doc.nodes[table_root_node_id];
 
     let Some(stylo_styles) = root_node.primary_styles() else {
         panic!("Ignoring table because it has no styles");
@@ -388,6 +396,7 @@ pub(crate) fn build_table_context(
                 &mut cells,
                 &mut oof_children,
                 &mut rows,
+                made,
             );
         }
     }
@@ -484,7 +493,7 @@ pub(crate) fn build_table_context(
         .chain(captions.iter().map(|(node_id, _)| *node_id))
         .collect();
     let root_node = &mut doc.nodes[table_root_node_id];
-    root_node.children = children;
+    root_node.children = own_children;
 
     (
         TableContext {
@@ -697,10 +706,11 @@ fn collect_table_cells(
     cells: &mut Vec<TableCell>,
     oof_children: &mut Vec<(NodeId, taffy::Position)>,
     rows: &mut Vec<TableRow>,
+    made: &mut ThinVec<NodeId>,
 ) {
     let node = &mut doc.nodes[node_id];
 
-    if !node.is_element() {
+    if !node.is_element() && node.data.kind() != NodeKind::AnonymousBlock {
         return;
     }
 
@@ -733,7 +743,10 @@ fn collect_table_cells(
                 cursor.start_group();
             }
             let children = std::mem::take(&mut doc.nodes[node_id].children);
-            for child_id in children.iter().copied() {
+            let boxed = if display.inside() == DisplayInside::Contents { None } else {
+                with_strays_boxed(doc, node_id, &children, is_at_home_in_group, &PseudoElement::ServoAnonymousTableRow, made)
+            };
+            for child_id in boxed.as_ref().unwrap_or(&children).iter().copied() {
                 doc.nodes[child_id]
                     .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                 collect_table_cells(
@@ -745,6 +758,7 @@ fn collect_table_cells(
                     cells,
                     oof_children,
                     rows,
+                    made,
                 );
             }
             doc.nodes[node_id].children = children;
@@ -775,7 +789,8 @@ fn collect_table_cells(
             });
 
             let children = std::mem::take(&mut doc.nodes[node_id].children);
-            for child_id in children.iter().copied() {
+            let boxed = with_strays_boxed(doc, node_id, &children, is_at_home_in_row, &PseudoElement::ServoAnonymousTableCell, made);
+            for child_id in boxed.as_ref().unwrap_or(&children).iter().copied() {
                 collect_table_cells(
                     doc,
                     child_id,
@@ -785,6 +800,7 @@ fn collect_table_cells(
                     cells,
                     oof_children,
                     rows,
+                    made,
                 );
             }
             doc.nodes[node_id].children = children;

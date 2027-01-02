@@ -24,6 +24,38 @@ use parley_web::{CaseTransform, InlineBuilder, InlineBuilderScratch};
 
 type Builder<'a> = InlineBuilder<'a, TextBrush>;
 
+/// Whether a line breaks beside an element's edge: not between the edge and what it is the edge of, and outside of it
+/// where the text breaks, or at a box.
+fn breaks_at_edge(at: parley::LineBreakContext, is_in_words: bool) -> Option<bool> {
+    let [before, inner, after, after_break] = parley_web::EDGE_JOINERS;
+    let (one, other) = (at.before, at.after);
+    if one == inner || other == inner || one == before || [after, after_break].contains(&other) {
+        return Some(false);
+    }
+    let is_outside = [after, after_break].contains(&one) || other == before;
+    let is_break = is_in_words || one == after_break || [one, other].contains(&parley_web::INLINE_BOX_CHAR) || [' ', '-'].contains(&one);
+    is_outside.then_some(is_break)
+}
+
+/// Breaks lines as Chrome does.
+static BREAKS: &parley::LineBreakOverrideFn = &(breaks as fn(parley::LineBreakContext) -> Option<bool>);
+
+fn breaks(at: parley::LineBreakContext) -> Option<bool> {
+    breaks_at_edge(at, false).or_else(|| parley::CHROMIUM_LINE_BREAK_OVERRIDE(at))
+}
+
+/// The same for a text that may break inside its words, which the table of Chrome's pairs knows nothing of.
+static BREAKS_IN_WORDS: &parley::LineBreakOverrideFn = &(breaks_in_words as fn(parley::LineBreakContext) -> Option<bool>);
+
+fn breaks_in_words(at: parley::LineBreakContext) -> Option<bool> {
+    let is_word = at.before != ' ' && at.after != ' ' && (at.before.is_ascii_alphanumeric() || at.after.is_ascii_alphanumeric());
+    breaks_at_edge(at, true).or_else(|| if is_word { None } else { parley::CHROMIUM_LINE_BREAK_OVERRIDE(at) })
+}
+
+fn has_breaks_in_words(style: &parley::TextStyle<'_, '_, impl parley::Brush>) -> bool {
+    style.word_break == parley::WordBreak::BreakAll || style.line_break == parley::LineBreak::Anywhere
+}
+
 pub(crate) fn build_inline_layout_into(
     nodes: &crate::NodeTree,
     layout_ctx: &mut LayoutContext<TextBrush>,
@@ -49,6 +81,7 @@ pub(crate) fn build_inline_layout_into(
             ..Default::default()
         });
 
+    let is_in_words = has_breaks_in_words(&parley_style);
     let text_transform = root_node_style
         .as_deref()
         .map(|s| stylo_to_parley::case_transform(s))
@@ -63,7 +96,7 @@ pub(crate) fn build_inline_layout_into(
         text_transform,
         std::mem::take(&mut text_layout.text),
     );
-    builder.set_line_break_override(Some(parley::CHROMIUM_LINE_BREAK_OVERRIDE));
+    builder.set_line_break_override(Some(if is_in_words { BREAKS_IN_WORDS } else { BREAKS }));
     if let Some(style) = root_node_style.as_deref() {
         builder.set_base_direction(stylo_to_parley::base_direction(
             style.clone_direction(),
@@ -85,7 +118,7 @@ pub(crate) fn build_inline_layout_into(
             Marker::Char(char) if crate::held::mark_width(*char, font_size).is_some() => {
                 let width = crate::held::mark_width(*char, font_size).unwrap_or_default() * scale;
                 let id = marker_id | crate::held::START;
-                builder.push_edge(InlineBox { id, index: 0, width, height: 0.0, baseline: None, vertical_align: Default::default() });
+                builder.push_edge(InlineBox { id, index: 0, width, height: 0.0, baseline: None, vertical_align: Default::default() }, false);
             }
             // Bullet glyphs live in the bundled bullet font. The position-outside
             // path already asks for it; without the same span here a marker like
@@ -215,13 +248,16 @@ pub(crate) fn build_inline_layout_into(
                                     white_space_collapse: WhiteSpaceCollapse::Collapse,
                                     ..Default::default()
                                 });
+                            if has_breaks_in_words(&style) {
+                                builder.set_line_break_override(Some(BREAKS_IN_WORDS));
+                            }
                             builder.push_span(style, text_transform);
                             if start != 0.0 {
-                                builder.push_edge(edge(start, crate::held::START));
+                                builder.push_edge(edge(start, crate::held::START), false);
                             }
                             build_inline_children(builder, boxes, nodes, node, builder_scale);
                             if end != 0.0 {
-                                builder.push_edge(edge(end, crate::held::END));
+                                builder.push_edge(edge(end, crate::held::END), true);
                             }
                             builder.pop_span();
                         }

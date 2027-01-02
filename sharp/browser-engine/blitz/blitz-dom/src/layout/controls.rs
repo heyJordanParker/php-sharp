@@ -9,26 +9,49 @@ use crate::node::{ElementData, TextBrush};
 use crate::text::parley::stylo_to_parley;
 use crate::{BaseDocument, NodeId, NodeTree};
 
-/// The width of a field's letter and what a field adds to them, at the font sizes where Chrome rounds both.
-const FIELD: [(f32, f32, f32); 9] = [
-    (10.0, 6.0, 12.0),
-    (12.0, 7.0, 15.0),
-    (13.0, 8.0, 16.0),
-    (13.3333, 8.0, 17.0),
-    (15.0, 9.0, 19.0),
-    (18.0, 10.43, 23.0),
-    (20.0, 12.0, 25.0),
-    (24.0, 14.0, 30.0),
-    (30.0, 17.0, 38.0),
-];
-
-/// The height of a line of `line-height: normal`.
-pub(crate) fn normal_line(size: f32) -> f32 {
-    ((size * 0.905).round() + (size * 0.212).round() + size * 0.033).round()
+/// What a field reads from its font, for a size of one pixel.
+#[derive(Clone, Copy)]
+pub(crate) struct FieldFont {
+    ascent: f32,
+    descent: f32,
+    gap: f32,
+    /// The mean width of its letters.
+    letter: f32,
+    /// From the left end of its widest letters to the right end.
+    span: f32,
 }
 
-fn letter_line(size: f32) -> f32 {
-    (size * 0.905).round() + (size * 0.212).round()
+impl FieldFont {
+    /// Liberation Sans, for a text that no font shows.
+    const PLAIN: Self = Self { ascent: 0.905, descent: 0.212, gap: 0.033, letter: 0.5796, span: 1.8457 };
+
+    fn of(data: &[u8], index: u32) -> Option<Self> {
+        let font = skrifa::FontRef::from_index(data, index).ok()?;
+        let metrics = skrifa::metrics::Metrics::new(&font, skrifa::instance::Size::new(1.0), skrifa::instance::LocationRef::default());
+        let bounds = metrics.bounds?;
+        Some(Self { ascent: metrics.ascent, descent: -metrics.descent, gap: metrics.leading, letter: metrics.average_width?, span: bounds.x_max - bounds.x_min })
+    }
+
+    /// The height of the letters.
+    fn letter_line(&self, size: f32) -> f32 {
+        (size * self.ascent).round() + (size * self.descent).round()
+    }
+
+    /// The height of a line of `line-height: normal`.
+    fn normal_line(&self, size: f32) -> f32 {
+        (self.letter_line(size) + size * self.gap).round()
+    }
+
+    /// The width of a letter, which Chrome rounds up alone.
+    fn letter(&self, size: f32) -> f32 {
+        let letter = size * self.letter;
+        letter.max(letter.round())
+    }
+
+    /// The width of a field for so many letters.
+    fn field(&self, size: f32, letters: f32) -> f32 {
+        ((letters - 1.0) * self.letter(size) + (size * self.span).round() - 0.001).ceil()
+    }
 }
 
 /// The text a select shows, or a button of an `<input>`.
@@ -170,12 +193,30 @@ impl LayoutPassState<'_> {
         width
     }
 
+    fn font_of(&mut self, id: NodeId) -> FieldFont {
+        let Some(key) = self.nodes[id].primary_styles().map(|styles| {
+            let font = styles.get_font();
+            (format!("{:?}", font.font_family.families.list), font.font_weight.value().to_bits(), font.font_style != style::values::computed::FontStyle::normal())
+        }) else {
+            return FieldFont::PLAIN;
+        };
+        if let Some(font) = self.doc.held.fonts.get(&key) {
+            return *font;
+        }
+        let layout = shaped(self.doc, id, "0");
+        let run = layout.lines().next().and_then(|line| line.runs().next().map(|run| run.font().clone()));
+        let font = run.and_then(|font| FieldFont::of(font.data.as_ref(), font.index)).unwrap_or(FieldFont::PLAIN);
+        self.doc.held.fonts.insert(key, font);
+        font
+    }
+
     /// Lays out a form control, when the node is one that has no boxes of its own inside.
-    pub(super) fn control_layout(&mut self, id: NodeId, inputs: LayoutInput, font: Option<(f32, f32)>) -> Option<LayoutOutput> {
+    pub(super) fn control_layout(&mut self, id: NodeId, inputs: LayoutInput, font: Option<(f32, Option<f32>)>) -> Option<LayoutOutput> {
         let (size, line) = font?;
         let element = self.nodes[id].element_data()?;
         if element.list_item_data.is_some() && self.nodes[id].children.is_empty() {
             // The marker alone makes a line.
+            let line = line.unwrap_or_else(|| self.font_of(id).normal_line(size));
             let style = self.nodes[id].layout_style();
             return Some(compute_leaf_layout(inputs, &style, resolve_calc_value, |_, _| Size { width: 0.0, height: line }));
         }
@@ -194,6 +235,14 @@ impl LayoutPassState<'_> {
         let many = element.has_attr(local_name!("multiple"));
         let kind = element.attr(local_name!("type")).unwrap_or("text").to_ascii_lowercase();
         let button = button_text(element).unwrap_or_default().to_owned();
+        let font = self.font_of(id);
+        let normal = font.normal_line(size);
+        // The text of a field is never lower than its font, and a share of a height that nobody knows leaves it at that.
+        let has_no_height = inputs.parent_size.height.is_none() && self.nodes[id].primary_styles().is_some_and(|styles| {
+            matches!(&styles.get_position().height, style::values::computed::Size::LengthPercentage(height) if height.0.to_length().is_none())
+        });
+        let field = if has_no_height { normal } else { line.unwrap_or(normal).max(normal) };
+        let line = line.unwrap_or(normal);
         let is_mono = kind != "text" && self.width_of(id, size, "0") > size * 0.59;
         let is_native = self.nodes[id].primary_styles().is_some_and(|styles| styles.get_box().appearance != style::values::specified::Appearance::None);
         if matches!(kind.as_str(), "checkbox" | "radio") && name == local_name!("input") && is_native {
@@ -221,13 +270,13 @@ impl LayoutPassState<'_> {
                     let bar = if texts.len() as f32 > rows { 15.0 } else { 0.0 };
                     Size { width: widest + 4.0 + bar, height: rows * row_height(size) }
                 } else {
-                    Size { width: widest.ceil() + 20.0, height: letter_line(size) + 2.0 }
+                    Size { width: widest.ceil() + 20.0, height: font.letter_line(size) + 2.0 }
                 }
             }
             local_name!("textarea") => {
-                let zero = self.width_of(id, size, "0");
-                let letter = if zero > size * 0.59 { zero } else { zero * 1.0415 };
-                Size { width: (columns * letter + 15.0).round(), height: rows * line }
+                let hides = self.nodes[id].primary_styles().is_some_and(|styles| matches!(styles.get_box().overflow_y, style::values::computed::Overflow::Hidden | style::values::computed::Overflow::Clip));
+                let bar = if hides { 0.0 } else { 15.0 };
+                Size { width: (columns * font.letter(size)).ceil() + bar, height: rows * line }
             }
             local_name!("progress") => Size { width: size * 10.0, height: size },
             local_name!("meter") => Size { width: size * 5.0, height: size },
@@ -240,17 +289,14 @@ impl LayoutPassState<'_> {
                 "image" => return None,
                 "range" => Size { width: 129.0, height: 16.0 },
                 "color" => Size { width: 44.0, height: 23.0 },
-                "file" => Size { width: size * 18.95, height: line.max(letter_line(size) + 6.0) },
-                "date" => Size { width: size * 8.17 + 11.4 - 0.5 - if is_mono { 0.0 } else { size * 0.56 }, height: line + 2.0 },
-                "time" => Size { width: size * 6.4 + 9.7 - 0.5 - if is_mono { 0.0 } else { size * 0.44 }, height: (line + 2.0).max(20.0) },
-                "month" => Size { width: size * 10.3 + 12.7 - 0.5 - if is_mono { 0.0 } else { size * 1.06 }, height: line + 2.0 },
-                "week" => Size { width: size * 9.9 + 10.0 - 0.5 - if is_mono { 0.0 } else { size * 1.12 }, height: line + 2.0 },
-                "datetime-local" => Size { width: size * 13.6 + 20.7 - 0.5 - if is_mono { 0.0 } else { size * 1.44 }, height: line + 2.0 },
+                "file" => Size { width: size * 18.95, height: line.max(font.letter_line(size) + 6.0) },
+                "date" => Size { width: (size * 8.17 + 11.4 - 0.5 - if is_mono { 0.0 } else { size * 0.56 }).round(), height: field + 2.0 },
+                "time" => Size { width: (size * 6.4 + 9.7 - 0.5 - if is_mono { 0.0 } else { size * 0.44 }).round(), height: field + 2.0 },
+                "month" => Size { width: (size * 10.3 + 12.7 - 0.5 - if is_mono { 0.0 } else { size * 1.06 }).round(), height: field + 2.0 },
+                "week" => Size { width: (size * 9.9 + 10.0 - 0.5 - if is_mono { 0.0 } else { size * 1.12 }).round(), height: field + 2.0 },
+                "datetime-local" => Size { width: (size * 13.6 + 20.7 - 0.5 - if is_mono { 0.0 } else { size * 1.44 }).round(), height: field + 2.0 },
                 _ => {
-                    let letters = shown.unwrap_or(20.0);
-                    let known = FIELD.iter().find(|(of, _, _)| (of - size).abs() < 0.01);
-                    let (letter, more) = known.map_or((size * 0.5791, size * 1.356), |(_, letter, more)| (*letter, *more));
-                    Size { width: (letters * letter + more).round(), height: line }
+                    Size { width: font.field(size, shown.unwrap_or(20.0)), height: field }
                 }
             },
             _ => return None,
@@ -271,7 +317,7 @@ impl LayoutPassState<'_> {
         };
         if has_text {
             let room = output.size.height - inset.top - inset.bottom;
-            let baseline = inset.top + ((room - letter_line(size)) / 2.0).floor() + (size * 0.905).round();
+            let baseline = inset.top + ((room - font.letter_line(size)) / 2.0).floor() + (size * font.ascent).round();
             output.baselines = Baselines { first: Some(baseline), last: Some(baseline) };
         }
         let on_its_edge = match kind.as_str() {
