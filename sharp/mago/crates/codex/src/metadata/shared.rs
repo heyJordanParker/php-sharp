@@ -1,3 +1,5 @@
+#[cfg(feature = "serde")]
+use std::cell::RefCell;
 use std::ops::Deref;
 use std::ops::DerefMut;
 use std::sync::Arc;
@@ -8,6 +10,8 @@ use std::sync::OnceLock;
 use std::sync::PoisonError;
 
 #[cfg(feature = "serde")]
+use bytes::Bytes;
+#[cfg(feature = "serde")]
 use mago_word::Word;
 
 /// An entry of a [`CodebaseMetadata`](super::CodebaseMetadata) map that every copy of the codebase shares until one
@@ -16,7 +20,8 @@ use mago_word::Word;
 /// Cloning the codebase copies a pointer per entry, and the first write to an entry through [`DerefMut`] copies that
 /// entry alone. So a codebase built on the prelude, as each analysis is, copies only the prelude entries it changes.
 ///
-/// An entry that is deserialized holds its stored bytes, and the word table that was installed when they were read.
+/// An entry that is deserialized holds its stored bytes, where they lie in what [`reading`] was given, and the word table
+/// that was installed when they were read.
 /// It decodes them on its first read through [`Deref`], so an entry nothing reads is never decoded, and holds no room
 /// for a value until then.
 pub struct Shared<T>(Arc<Entry<T>>);
@@ -26,16 +31,16 @@ struct Entry<T> {
     value: OnceLock<Box<T>>,
     /// What a deserialized entry decodes its value from, until it is read.
     #[cfg(feature = "serde")]
-    stored: Mutex<Option<Box<Stored<T>>>>,
+    stored: Mutex<Option<Stored<T>>>,
 }
 
 /// The decode of an entry's stored bytes, read with the word table they were stored under, or with none.
 #[cfg(feature = "serde")]
-type Decode<T> = fn(&[u8], Option<Arc<[Word]>>) -> T;
+type Decode<T> = fn(&Bytes, Option<Arc<[Word]>>) -> T;
 
 #[cfg(feature = "serde")]
 struct Stored<T> {
-    bytes: Box<[u8]>,
+    bytes: Bytes,
     table: Option<Arc<[Word]>>,
     decode: Decode<T>,
 }
@@ -112,12 +117,12 @@ impl<T: serde::de::DeserializeOwned> Shared<T> {
     /// The entry whose value `part` holds, as [`encode_part`](super::encode_part) encodes it, decoded on its first
     /// read.
     #[must_use]
-    pub fn from_part(part: Vec<u8>) -> Self {
-        Self::stored(Stored { bytes: part.into_boxed_slice(), table: None, decode: decode_stored_part::<T> })
+    pub fn from_part(part: Bytes) -> Self {
+        Self::stored(Stored { bytes: part, table: None, decode: decode_stored_part::<T> })
     }
 
     fn stored(stored: Stored<T>) -> Self {
-        Self(Arc::new(Entry { value: OnceLock::new(), stored: Mutex::new(Some(Box::new(stored))) }))
+        Self(Arc::new(Entry { value: OnceLock::new(), stored: Mutex::new(Some(stored)) }))
     }
 }
 
@@ -237,10 +242,10 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Shared<T> 
     where
         D: serde::Deserializer<'de>,
     {
-        struct Bytes;
+        struct Stretch;
 
-        impl serde::de::Visitor<'_> for Bytes {
-            type Value = Vec<u8>;
+        impl serde::de::Visitor<'_> for Stretch {
+            type Value = Bytes;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("the bytes of an entry")
@@ -250,33 +255,66 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Shared<T> 
             where
                 E: serde::de::Error,
             {
-                Ok(bytes.to_vec())
+                Ok(read_bytes(bytes))
             }
 
             fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E>
             where
                 E: serde::de::Error,
             {
-                Ok(bytes)
+                Ok(Bytes::from(bytes))
             }
         }
 
-        let bytes = deserializer.deserialize_byte_buf(Bytes)?;
-        let stored =
-            Stored { bytes: bytes.into_boxed_slice(), table: Word::current_table(), decode: decode_stored::<T> };
+        let bytes = deserializer.deserialize_bytes(Stretch)?;
+        let stored = Stored { bytes, table: Word::current_table(), decode: decode_stored::<T> };
 
         Ok(Self::stored(stored))
     }
 }
 
+#[cfg(feature = "serde")]
+std::thread_local! {
+    static READ: RefCell<Option<Bytes>> = const { RefCell::new(None) };
+}
+
+/// Runs `decode`, which decodes `bytes`, so each [`Shared`] entry it reads holds its own part of them and copies none.
+#[cfg(feature = "serde")]
+pub fn reading<T>(bytes: &Bytes, decode: impl FnOnce() -> T) -> T {
+    /// Puts back what the thread read before, when `decode` returns or unwinds.
+    struct Before(Option<Bytes>);
+
+    impl Drop for Before {
+        fn drop(&mut self) {
+            READ.set(self.0.take());
+        }
+    }
+
+    let _before = Before(READ.replace(Some(bytes.clone())));
+
+    decode()
+}
+
+/// `bytes` as a part of what the thread is [`reading`], or a copy of them when they lie elsewhere.
+#[cfg(feature = "serde")]
+fn read_bytes(bytes: &[u8]) -> Bytes {
+    READ.with_borrow(|read| {
+        let (start, end) = (bytes.as_ptr(), bytes.as_ptr_range().end);
+        match read {
+            Some(read) if read.as_ptr() <= start && end <= read.as_ptr_range().end => read.slice_ref(bytes),
+            _ => Bytes::copy_from_slice(bytes),
+        }
+    })
+}
+
 /// The value `bytes` encode, read with the word table they were stored under, or with none.
 #[cfg(feature = "serde")]
 #[allow(clippy::expect_used, reason = "the bytes were encoded by this entry's own serialization")]
-fn decode_stored<T>(bytes: &[u8], table: Option<Arc<[Word]>>) -> T
+fn decode_stored<T>(bytes: &Bytes, table: Option<Arc<[Word]>>) -> T
 where
     T: serde::de::DeserializeOwned,
 {
-    let decode = || bincode::serde::decode_from_slice::<T, _>(bytes, bincode::config::standard());
+    let decode = || reading(bytes, || bincode::serde::decode_from_slice::<T, _>(bytes, bincode::config::standard()));
     let decoded = match table {
         Some(table) => Word::with_table(table, decode),
         None => Word::without_table(decode),
@@ -288,7 +326,7 @@ where
 /// The value the part `bytes` encode.
 #[cfg(feature = "serde")]
 #[allow(clippy::expect_used, reason = "the bytes were encoded by `encode_part`")]
-fn decode_stored_part<T>(bytes: &[u8], _: Option<Arc<[Word]>>) -> T
+fn decode_stored_part<T>(bytes: &Bytes, _: Option<Arc<[Word]>>) -> T
 where
     T: serde::de::DeserializeOwned,
 {

@@ -1,5 +1,6 @@
 //! The maps of a codebase that no one file owns, each stored and read alone.
 
+use bytes::Bytes;
 use mago_database::file::FileId;
 use mago_word::StableMap;
 use mago_word::Word;
@@ -59,7 +60,7 @@ macro_rules! derived_maps {
             }
 
             /// The maps whose bytes `read` gives by name, each decoded when it is first read, or none when it lacks one.
-            pub fn read(mut read: impl FnMut(&'static str) -> Option<Vec<u8>>) -> Option<Self> {
+            pub fn read(mut read: impl FnMut(&'static str) -> Option<Bytes>) -> Option<Self> {
                 Some(Self { $($map: Shared::from_part(read(stringify!($map))?),)* })
             }
         }

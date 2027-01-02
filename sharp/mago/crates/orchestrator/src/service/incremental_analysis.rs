@@ -14,6 +14,7 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
+use bytes::Bytes;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_word::StableMap;
@@ -286,7 +287,7 @@ fn store_summaries(
         |(id, file_summaries)| {
             let bytes = match (file_summaries.held.get(), source) {
                 (Some(summaries), _) => summaries_blob(summaries),
-                (None, Some(source)) => source.read_blob(id).map_err(not_stored)?,
+                (None, Some(source)) => source.read_blob(id).map_err(not_stored)?.into(),
                 (None, None) => {
                     return Err(OrchestratorError::General(format!(
                         "The state of the analysis can't be stored: no store holds the effect summaries {id}."
@@ -886,14 +887,14 @@ fn file_ids(files: &[FileId]) -> Vec<u8> {
 enum HeldGroups {
     Solved(SolvedGroups),
     /// As a store writes them, a tenth of what they take decoded.
-    Stored(Arc<[u8]>),
+    Stored(Bytes),
 }
 
 impl HeldGroups {
     /// The bytes a store writes, which are all it holds from then on.
     fn bytes(&mut self) -> Result<&[u8], OrchestratorError> {
         if let Self::Solved(groups) = self {
-            *self = Self::Stored(Arc::from(encode(groups)?));
+            *self = Self::Stored(Bytes::from(encode(groups)?));
         }
 
         match self {
@@ -947,9 +948,9 @@ impl StoredAnalysis {
             Some((maps, ids.collect::<Option<Vec<ObjectId>>>()?))
         })?;
         let shared = || {
-            let state = bytes.strip_prefix(key).and_then(|state| decode_part::<Persisted<'static>>(state).ok())?;
+            let state = decode_part::<Persisted<'static>>(&bytes.slice(key.len()..)).ok()?;
             let (rest_id, rest) = read_part::<CodebaseMetadata>(objects, &tree, REST)?;
-            let prelude = decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES).ok()?;
+            let prelude = decode_part::<CodebaseMetadata>(&Bytes::from_static(mago_prelude::ENCODED_ENTRIES)).ok()?;
             let prelude_entries = prelude.shared_entries();
             let mut codebase = rest.clone();
             codebase.put_derived_maps(maps.clone());
@@ -2427,7 +2428,7 @@ impl IncrementalAnalysisService {
             let bytes = objects.read_blob(tree.get(HOSTED)?.1).ok()?;
             let encoded = bytes.strip_prefix(key)?.strip_prefix(hosts)?;
 
-            decode_part::<HostedProject<'static>>(encoded).ok()
+            decode_part::<HostedProject<'static>>(&bytes.slice_ref(encoded)).ok()
         });
         let Some(summaries) = tree.get(EFFECT_SUMMARIES).and_then(|(_, id)| {
             let named = objects.read_tree(id).ok()?;

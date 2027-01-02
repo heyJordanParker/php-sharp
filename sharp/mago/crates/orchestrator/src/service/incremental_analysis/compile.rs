@@ -3298,11 +3298,7 @@ impl IncrementalAnalysisService {
                     .collect();
                 let summaries: Vec<&EffectSummary> = read.into_iter().flat_map(|summaries| summaries.iter()).collect();
                 let held = self.solved_groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-                let stored = held.or_else(|| {
-                    let bytes = objects?.read_blob(effect_groups??).ok()?;
-
-                    Some(HeldGroups::Stored(Arc::from(bytes)))
-                });
+                let stored = held.or_else(|| Some(HeldGroups::Stored(objects?.read_blob(effect_groups??).ok()?)));
                 // An answer that doesn't read is solved again.
                 let previous: SolvedGroups = match stored {
                     Some(HeldGroups::Solved(groups)) => groups,

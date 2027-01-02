@@ -2,6 +2,9 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 
+#[cfg(feature = "serde")]
+use bytes::Bytes;
+
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_word::StableMap;
@@ -428,19 +431,21 @@ pub fn encode_part(part: &impl serde::Serialize) -> Result<Vec<u8>, bincode::err
     Ok(bytes)
 }
 
-/// The value at the start of a part's blob that [`encode_part`] wrote as `bytes`.
+/// The value at the start of a part's blob that [`encode_part`] wrote as `bytes`, whose [`Shared`] entries hold their
+/// stored bytes where they lie in `bytes`.
 ///
 /// # Errors
 ///
 /// Returns bincode's error when the table or the value does not decode.
 #[cfg(feature = "serde")]
-pub fn decode_part<T>(bytes: &[u8]) -> Result<T, bincode::error::DecodeError>
+pub fn decode_part<T>(bytes: &Bytes) -> Result<T, bincode::error::DecodeError>
 where
     T: serde::de::DeserializeOwned,
 {
     let config = bincode::config::standard();
     let (words, read) = bincode::serde::decode_from_slice::<Vec<Word>, _>(bytes, config)?;
-    let (value, _) = Word::with_table(words, || bincode::serde::decode_from_slice::<T, _>(&bytes[read..], config))?;
+    let decode = || bincode::serde::decode_from_slice::<T, _>(&bytes[read..], config);
+    let (value, _) = shared::reading(bytes, || Word::with_table(words, decode))?;
 
     Ok(value)
 }

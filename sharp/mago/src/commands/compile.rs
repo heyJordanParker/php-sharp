@@ -84,7 +84,6 @@ use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
 use mago_objects::Batch;
 use mago_objects::Kind;
-use mago_objects::Mapped;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
 use mago_objects::Operation;
@@ -1053,7 +1052,7 @@ fn held_compiled_files(folder: &Path) -> Option<Vec<u8>> {
     let root = read_ref(&unit::newest_generation(folder))?;
     let (_, compiled_files) = objects.read_tree(root).ok()?.get(COMPILED_FILES.as_bytes())?;
 
-    objects.read_blob(compiled_files).ok()
+    objects.read_blob(compiled_files).ok().map(Vec::from)
 }
 
 /// The compiled file of a file of the project at `root`, whose source files are `sources`, in the hosts' generation
@@ -1811,7 +1810,7 @@ impl<'objects> Generation<'objects> {
     fn compiled(&self, path: &Path) -> Result<Option<Vec<u8>>, DatabaseError> {
         let newest = read_in_generation(&self.current, path)?;
 
-        Ok(newest.or_else(|| self.objects.read_blob(*self.own.get(self.relative(path))?).ok()))
+        Ok(newest.or_else(|| self.objects.read_blob(*self.own.get(self.relative(path))?).ok().map(Vec::from)))
     }
 
     /// The bytes of the path under the newest generation of `path`, a file readers will find there.
@@ -5186,9 +5185,9 @@ type CodexFile = Option<Result<(LibraryCodex, [u8; 16]), CodexError>>;
 /// Reads the codex file at `path`.
 fn codex_file(path: &Path) -> CodexFile {
     // SAFETY: a compile writes the file under another name and renames it in, as an install unpacks a new one.
-    let file = unsafe { Mapped::new(path) }.ok()?;
+    let bytes = unsafe { mago_objects::mapped(path) }.ok()?;
 
-    Some(LibraryCodex::map(file, VERSION))
+    Some(LibraryCodex::read(&bytes, VERSION))
 }
 
 /// [`library_codex`], which takes the codex of `read` when that is the file at its path, read while the project loaded.
@@ -5978,7 +5977,10 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             .map(|(path, (id, _))| {
                 let bytes = objects.read_blob(id).unwrap();
 
-                (PathBuf::from(String::from_utf8(path).unwrap()), unit::with_code_zeroed(&bytes).unwrap_or(bytes))
+                (
+                    PathBuf::from(String::from_utf8(path).unwrap()),
+                    unit::with_code_zeroed(&bytes).unwrap_or_else(|| bytes.into()),
+                )
             })
             .collect()
     }

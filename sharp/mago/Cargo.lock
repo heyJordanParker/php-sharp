@@ -2338,6 +2338,7 @@ name = "mago-codex"
 version = "0.0.0"
 dependencies = [
  "bincode",
+ "bytes",
  "codspeed-criterion-compat",
  "foldhash 0.2.0",
  "indexmap",
@@ -2656,6 +2657,7 @@ name = "mago-objects"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "bytes",
  "getrandom 0.3.4",
  "memmap2",
  "tempfile",
@@ -2666,6 +2668,7 @@ name = "mago-orchestrator"
 version = "0.0.0"
 dependencies = [
  "bincode",
+ "bytes",
  "indicatif",
  "mago-allocator",
  "mago-analyzer",

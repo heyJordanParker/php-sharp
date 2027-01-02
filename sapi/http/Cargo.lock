@@ -786,6 +786,7 @@ name = "mago-objects"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "bytes",
  "getrandom 0.3.4",
  "memmap2",
 ]

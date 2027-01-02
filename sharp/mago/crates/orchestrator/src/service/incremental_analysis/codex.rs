@@ -5,16 +5,17 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use bytes::Bytes;
 use mago_analyzer::effects::Body;
 use mago_analyzer::effects::EffectSummary;
 use mago_analyzer::effects::LibrarySummaries;
 use mago_analyzer::effects::overridden_bodies;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::shared::Shared;
+use mago_codex::metadata::shared::reading;
 use mago_codex::signature::FileSignature;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
-use mago_objects::Mapped;
 use mago_objects::ObjectId;
 use mago_sharp_bridge::InlineForm;
 use mago_sharp_bridge::LibraryForms;
@@ -66,7 +67,7 @@ pub struct LibraryCodex {
     /// starts from, so no edit hashes a library file's declarations again.
     pub(crate) declarations: ObjectId,
     /// The encoded effect summaries and inline forms, each at the offset its table names.
-    entries: Section,
+    entries: Bytes,
     summary_table: Vec<(Body, u32)>,
     summary_index: HashMap<Body, usize>,
     summary_cells: Vec<OnceLock<EffectSummary>>,
@@ -77,51 +78,11 @@ pub struct LibraryCodex {
     overriders: Vec<(Body, Vec<Body>)>,
     overrider_index: HashMap<Body, usize>,
     /// The translations' section as the release wrote it.
-    stored: Section,
+    stored: Bytes,
     /// Where [`Self::relocate`] moved each file the translations name, which [`Self::translations`] applies as it
     /// decodes them.
     moved: HashMap<FileId, (FileId, Vec<u8>)>,
     translations: OnceLock<StoredTranslations>,
-}
-
-/// Part of a codex's bytes.
-#[derive(Debug, Clone)]
-struct Section {
-    bytes: Arc<Bytes>,
-    range: Range<usize>,
-}
-
-#[derive(Debug)]
-enum Bytes {
-    Owned(Vec<u8>),
-    Mapped(Mapped),
-}
-
-impl std::ops::Deref for Bytes {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        match self {
-            Self::Owned(bytes) => bytes,
-            Self::Mapped(bytes) => bytes,
-        }
-    }
-}
-
-impl From<Vec<u8>> for Section {
-    fn from(bytes: Vec<u8>) -> Self {
-        let range = 0..bytes.len();
-
-        Self { bytes: Arc::new(Bytes::Owned(bytes)), range }
-    }
-}
-
-impl std::ops::Deref for Section {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        &self.bytes[self.range.clone()]
-    }
 }
 
 /// The translations' section, read on the first call that asks for a translation.
@@ -209,9 +170,9 @@ impl LibraryCodex {
             classes,
             ObjectId::of_blob(&summaries_blob(&effect_summaries)),
             declarations,
-            Section::from(entries),
+            Bytes::from(entries),
             (summary_table, form_table, overriders),
-            Section::from(Vec::new()),
+            Bytes::new(),
             OnceLock::from(StoredTranslations {
                 places: TranslationPlaces::of(&translations),
                 each: translations
@@ -229,9 +190,9 @@ impl LibraryCodex {
         classes: Vec<LibraryClass>,
         summaries: ObjectId,
         declarations: ObjectId,
-        entries: Section,
+        entries: Bytes,
         (summary_table, form_table, overriders): Tables,
-        stored: Section,
+        stored: Bytes,
         translations: OnceLock<StoredTranslations>,
     ) -> Self {
         Self {
@@ -426,19 +387,16 @@ impl LibraryCodex {
     /// Returns [`CodexError::OtherRelease`] when another release wrote them, and [`CodexError::Unreadable`] when they
     /// hold no codex.
     pub fn decode(bytes: &[u8], release: &str) -> Result<(Self, [u8; 16]), CodexError> {
-        Self::of(Bytes::Owned(bytes.to_vec()), release)
+        Self::read(&Bytes::copy_from_slice(bytes), release)
     }
 
-    /// The codex [`Self::decode`] gives of the bytes of `file`, read only where a compile reads them.
+    /// The codex [`Self::decode`] gives, which holds its entries where they lie in `bytes`, so those of a mapped file are
+    /// read only where a compile reads them.
     ///
     /// # Errors
     ///
     /// Returns the errors [`Self::decode`] returns.
-    pub fn map(file: Mapped, release: &str) -> Result<(Self, [u8; 16]), CodexError> {
-        Self::of(Bytes::Mapped(file), release)
-    }
-
-    fn of(bytes: Bytes, release: &str) -> Result<(Self, [u8; 16]), CodexError> {
+    pub fn read(bytes: &Bytes, release: &str) -> Result<(Self, [u8; 16]), CodexError> {
         let rest = bytes.strip_prefix(MAGIC.as_slice()).ok_or(CodexError::Unreadable)?;
         let end = rest.iter().position(|byte| *byte == b'\n').ok_or(CodexError::Unreadable)?;
         let (written, rest) = rest.split_at(end);
@@ -451,7 +409,7 @@ impl LibraryCodex {
         let (declarations, rest) = rest.split_first_chunk::<32>().ok_or(CodexError::Unreadable)?;
 
         let ((metadata, classes, summary_table, form_table, overriders, entries_size), read) =
-            bincode::serde::decode_from_slice::<Head, _>(rest, bincode::config::standard())
+            reading(bytes, || bincode::serde::decode_from_slice::<Head, _>(rest, bincode::config::standard()))
                 .map_err(|_| CodexError::Unreadable)?;
         let after = rest.get(read..).ok_or(CodexError::Unreadable)?;
         let entries_size = usize::try_from(entries_size).map_err(|_| CodexError::Unreadable)?;
@@ -463,17 +421,14 @@ impl LibraryCodex {
 
         let (summaries, declarations, sources) =
             (ObjectId::from_bytes(*summaries), ObjectId::from_bytes(*declarations), *sources);
-        let end = bytes.len() - stored.len();
-        let (entries, stored) = (end - entries.len()..end, end..bytes.len());
-        let bytes = Arc::new(bytes);
         let codex = Self::assembled(
             metadata,
             classes,
             summaries,
             declarations,
-            Section { bytes: Arc::clone(&bytes), range: entries },
+            bytes.slice_ref(entries),
             (summary_table, form_table, overriders),
-            Section { bytes, range: stored },
+            bytes.slice_ref(stored),
             OnceLock::new(),
         );
 

@@ -100,7 +100,7 @@ pub fn generation_file(generation: &Path, relative: &Path) -> io::Result<Option<
         return Ok(None);
     };
     match files.blobs.get(relative.as_os_str().as_encoded_bytes()) {
-        Some(id) => files.objects.read_blob(*id).map(Some),
+        Some(id) => Ok(Some(files.objects.read_blob(*id)?.into())),
         None => Ok(None),
     }
 }
