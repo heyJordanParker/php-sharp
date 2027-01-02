@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicU64;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::Ordering::Relaxed;
+use std::thread::JoinHandle;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
@@ -756,6 +758,36 @@ struct StoredQueries {
     reached_files: Option<(ObjectId, ObjectId)>,
     /// The [`EFFECT_SUMMARIES`] tree, and the blob of each file's effect summaries it names.
     summaries: (ObjectId, HashSet<ObjectId>),
+    ahead: AnswersAhead,
+}
+
+/// The answers that threads of their own read while the project loads, by their objects. An edit of a body leaves most
+/// of them as they are, and the analysis then finds them read.
+#[derive(Debug, Default)]
+struct AnswersAhead(Mutex<HashMap<ObjectId, JoinHandle<Box<dyn Any + Send>>>>);
+
+impl AnswersAhead {
+    /// Starts to read the answer that `tree` names `name`.
+    fn start<T>(&mut self, objects: &Objects, tree: &Tree, name: &[u8])
+    where
+        T: StoredAnswer + Send + 'static,
+    {
+        let Some((_, id)) = tree.get(name) else {
+            return;
+        };
+        let objects = objects.clone();
+        // Without the thread, the answer is read once it is asked for.
+        if let Ok(reading) = std::thread::Builder::new().spawn(move || Box::new(T::read(&objects, id)) as Box<_>) {
+            self.0.get_mut().unwrap_or_else(PoisonError::into_inner).insert(id, reading);
+        }
+    }
+
+    /// The answer the object `id` holds, when it was read ahead, which it is only once.
+    fn take<T: 'static>(&self, id: ObjectId) -> Option<T> {
+        let reading = self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&id)?;
+
+        *reading.join().ok()?.downcast::<Option<T>>().ok()?
+    }
 }
 
 /// The answer of a project-wide query as a store keeps it: one object of an analysis's tree.
@@ -776,11 +808,11 @@ impl StoredQueries {
     /// analysis named `name`, and it reads.
     fn answer<T>(&self, stored: Option<(ObjectId, ObjectId)>, name: ObjectId) -> Option<T>
     where
-        T: StoredAnswer,
+        T: StoredAnswer + 'static,
     {
         let (_, id) = stored.filter(|(stored, _)| *stored == name)?;
 
-        T::read(&self.objects, id)
+        self.ahead.take(id).or_else(|| T::read(&self.objects, id))
     }
 }
 
@@ -918,6 +950,7 @@ pub struct StoredAnalysis {
     file_states: HashMap<FileId, Shared<FileState>>,
     hosted_files: HashMap<FileId, Shared<HostedFile>>,
     hosted_parts: HashMap<FileId, CodebaseMetadata>,
+    ahead: AnswersAhead,
 }
 
 impl StoredAnalysis {
@@ -936,6 +969,11 @@ impl StoredAnalysis {
             .filter(|(name, ..)| !TREE_NAMES.contains(name))
             .map(|(name, _, id)| (name.to_vec(), id))
             .collect();
+        let mut ahead = AnswersAhead::default();
+        ahead.start::<Effects>(objects, &tree, EFFECTS);
+        ahead.start::<(UseFindings, UseFindings)>(objects, &tree, USE_FINDINGS);
+        #[cfg(not(target_arch = "wasm32"))]
+        ahead.start::<Reach>(objects, &tree, REACH);
         // What takes long to decode is decoded at once.
         let (((state, rest), references), (prelude, parts)) = rayon::join(
             || {
@@ -1025,6 +1063,7 @@ impl StoredAnalysis {
             file_states,
             hosted_files,
             hosted_parts,
+            ahead,
         })
     }
 }
@@ -1972,12 +2011,19 @@ impl IncrementalAnalysisService {
         // What the effects solve left is encoded while the codebase is taken apart.
         let ((parts, rest, shared, maps, entries), solve) = rayon::join(
             || {
-                let parts = codebase.parts(&keys);
-                let mut rest = parts.part(keys.len());
-                let mut shared = rest.split_off_shared_entries();
-                let maps = rest.split_off_derived_maps();
-                shared.remove_entries_shared_with(plain.map_or(&self.prelude_entries, |plain| &plain.prelude_entries));
-                let mut entries = codebase.file_entries(&keys);
+                let ((parts, rest, shared, maps), mut entries) = rayon::join(
+                    || {
+                        let parts = codebase.parts(&keys);
+                        let mut rest = parts.part(keys.len());
+                        let mut shared = rest.split_off_shared_entries();
+                        let maps = rest.split_off_derived_maps();
+                        let prelude = plain.map_or(&self.prelude_entries, |plain| &plain.prelude_entries);
+                        shared.remove_entries_shared_with(prelude);
+
+                        (parts, rest, shared, maps)
+                    },
+                    || codebase.file_entries(&keys),
+                );
                 entries.truncate(keys.len());
 
                 (parts, rest, shared, maps, entries)
@@ -2308,6 +2354,7 @@ impl IncrementalAnalysisService {
             use_findings,
             reached_files,
             summaries: (summaries_tree, summaries_held),
+            ahead: AnswersAhead::default(),
         });
 
         Ok(root)
@@ -2406,6 +2453,7 @@ impl IncrementalAnalysisService {
             file_states,
             hosted_files,
             hosted_parts,
+            ahead,
         } = stored;
         let (objects, key) = (&objects, key.as_slice());
         let hosted_alone = state.hosted_alone.map(Cow::into_owned);
@@ -2492,6 +2540,7 @@ impl IncrementalAnalysisService {
             use_findings,
             reached_files,
             summaries,
+            ahead,
         });
         self.use_findings = None;
         #[cfg(not(target_arch = "wasm32"))]
@@ -3164,7 +3213,7 @@ impl IncrementalAnalysisService {
         compute: impl FnOnce() -> T,
     ) -> Held<T>
     where
-        T: StoredAnswer,
+        T: StoredAnswer + 'static,
     {
         let graphs = [
             Shared::clone(&self.native_symbol_references),

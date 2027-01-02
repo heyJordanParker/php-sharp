@@ -88,7 +88,7 @@ impl FirstProcess {
     /// and the pipe each copy takes its jobs from. The names go in a file without a path, in JSON, so no run reads
     /// another's and none is left when `sharp` ends.
     pub(crate) fn go_on(&self, tests: &[&str], jobs: &PipeReader) -> std::io::Result<()> {
-        let mut list = tempfile::tempfile()?;
+        let mut list = file_without_a_path()?;
         list.write_all(serde_json::to_string(tests)?.as_bytes())?;
         list.rewind()?;
         self.send(list.as_fd())?;
@@ -223,6 +223,25 @@ fn until_read(mut read: impl FnMut() -> std::io::Result<usize>) -> usize {
             read => return read.unwrap_or(0),
         }
     }
+}
+
+/// A file no path leads to, which is gone once every process closed it. Linux keeps it in memory, since a file system may
+/// make a new file wait for seconds while it writes the files of other programs.
+fn file_without_a_path() -> std::io::Result<std::fs::File> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::FromRawFd;
+
+        // SAFETY: the name ends in a zero, and the descriptor is new and this file's own.
+        unsafe {
+            match libc::memfd_create(c"sharp-tests".as_ptr(), libc::MFD_CLOEXEC) {
+                -1 => Err(std::io::Error::last_os_error()),
+                file => Ok(std::fs::File::from_raw_fd(file)),
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    tempfile::tempfile()
 }
 
 /// Waits at most `timeout` until one of `descriptors` can be read or ended, and returns whether each can.

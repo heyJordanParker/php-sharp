@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use mago_allocator::LocalArena;
 use mago_database::file::File;
@@ -211,7 +212,7 @@ struct Walk<'walk> {
     root: &'walk Path,
     listed: &'walk ListedFolders,
     last: &'walk HashMap<&'walk str, Kept>,
-    started: i64,
+    started: &'walk Started<'walk>,
 }
 
 impl Walk<'_> {
@@ -228,20 +229,23 @@ impl Walk<'_> {
                 named(listed.entries().iter().cloned())
             } else if let Ok(metadata) = std::fs::metadata(&path) {
                 let status = Status::of(&metadata);
-                let held = match self.last.get(relative.as_str()) {
-                    Some(last) if last.status == status => last.clone(),
-                    _ => {
-                        let (folders, files) = read_folder(&path);
+                match self.last.get(relative.as_str()) {
+                    Some(last) if last.status == status => {
+                        kept.insert(relative.clone(), last.clone());
 
-                        Kept { status, folders, files }
+                        (last.folders.clone(), last.files.clone())
                     }
-                };
-                let names = (held.folders.clone(), held.files.clone());
-                if status.is_older_than(self.started) {
-                    kept.insert(relative.clone(), held);
-                }
+                    _ => {
+                        let is_settled = status.is_older_than(self.started.get());
+                        let (folders, files) = read_folder(&path);
+                        if is_settled {
+                            let held = Kept { status, folders: folders.clone(), files: files.clone() };
+                            kept.insert(relative.clone(), held);
+                        }
 
-                names
+                        (folders, files)
+                    }
+                }
             } else {
                 continue;
             };
@@ -445,17 +449,18 @@ fn uses_of(mask: u8) -> impl Iterator<Item = &'static str> {
 /// The status the build's walk read of the file at a path from the project's root, none for a file it didn't list.
 pub(crate) type Statuses<'build> = &'build (dyn Fn(&str) -> Option<Status> + Sync);
 
-fn digest_of(folder: &Folder, statuses: Statuses<'_>, started: i64) -> Option<[u8; 16]> {
+/// The hash of the names and the statuses of the source files of `folder`, and the time the last of them changed, or
+/// none when one can't be read.
+fn digest_of(folder: &Folder, statuses: Statuses<'_>) -> Option<([u8; 16], i64)> {
     let mut bytes = Vec::new();
+    let mut changed = i64::MIN;
     for name in &folder.files {
         let relative = if folder.relative.is_empty() { name.clone() } else { format!("{}/{name}", folder.relative) };
         let status = match statuses(&relative) {
             Some(status) => status,
             None => Status::of(&std::fs::metadata(folder.path.join(name)).ok()?),
         };
-        if status.1 >= started {
-            return None;
-        }
+        changed = changed.max(status.1);
         bytes.extend_from_slice(name.as_bytes());
         bytes.push(0);
         for part in [status.0, status.1.cast_unsigned(), status.2, status.3] {
@@ -463,7 +468,7 @@ fn digest_of(folder: &Folder, statuses: Statuses<'_>, started: i64) -> Option<[u
         }
     }
 
-    Some(unit::source_hash(&bytes))
+    Some((unit::source_hash(&bytes), changed))
 }
 
 fn scan_folder(
@@ -471,15 +476,16 @@ fn scan_folder(
     previous: &Previous<'_>,
     folder: &Folder,
     statuses: Statuses<'_>,
-    started: i64,
+    started: &Started<'_>,
 ) -> Scanned {
-    let digest = digest_of(folder, statuses, started);
-    if let Some(digest) = digest
+    let digest = digest_of(folder, statuses);
+    if let Some((digest, _)) = digest
         && let Some((held, uses)) = previous.folders.get(folder.relative.as_str())
         && *held == digest
     {
         return Scanned { relative: folder.relative.clone(), digest, uses: *uses };
     }
+    let digest = digest.filter(|(_, changed)| *changed < started.get()).map(|(digest, _)| digest);
 
     Scanned { relative: folder.relative.clone(), digest: digest.unwrap_or([0; 16]), uses: uses_in(owners, folder) }
 }
@@ -514,15 +520,15 @@ pub(crate) fn extensions_json(
     checker: [u8; 16],
 ) -> Result<ExtensionList, serde_json::Error> {
     let owners = Owners::new();
-    let started = scan_start(root);
+    let started = Started { root, at: OnceLock::new() };
     let previous =
         previous.and_then(|bytes| bytes.strip_prefix(checker.as_slice())).and_then(decode_scan).unwrap_or_default();
-    let walk = Walk { root, listed: folders, last: &previous.kept, started };
+    let walk = Walk { root, listed: folders, last: &previous.kept, started: &started };
     let installed = installed_packages(root);
     let vendor = root.join(PACKAGES);
     let (found, kept) = walk.folders(root, installed.is_some().then_some(vendor.as_path()));
     let scanned: Vec<Scanned> =
-        found.par_iter().map(|folder| scan_folder(&owners, &previous, folder, statuses, started)).collect();
+        found.par_iter().map(|folder| scan_folder(&owners, &previous, folder, statuses, &started)).collect();
     let packages = installed.map(|hash| {
         let uses = match previous.packages {
             Some((held, uses)) if held == hash => uses,
@@ -544,16 +550,28 @@ pub(crate) fn extensions_json(
     Ok(ExtensionList { json, scan: encode_scan(checker, packages, &kept, &scanned) })
 }
 
-/// The start of a scan of the project at `root`: the modification time of a file written now in its `.sharp` folder,
-/// which the file system stamps by the clock it stamps the scanned files with, or 0, which keeps nothing of the scan,
-/// when the file can't be written.
-fn scan_start(root: &Path) -> i64 {
-    let folder = root.join(unit::COMPILED_FOLDER);
+/// When a scan of the project at `root` starts to read what the last one doesn't hold, so a scan that finds nothing new
+/// writes nothing.
+struct Started<'scan> {
+    root: &'scan Path,
+    at: OnceLock<i64>,
+}
 
-    std::fs::create_dir_all(&folder)
-        .and_then(|()| temp_file_in(&folder))
-        .and_then(|file| file.as_file().metadata())
-        .map_or(0, |metadata| Status::of(&metadata).1)
+impl Started<'_> {
+    /// The modification time of a file written in the project's `.sharp` folder at the first call, which the file system
+    /// stamps by the clock it stamps the scanned files with, or 0, which keeps nothing of the scan, when the file can't
+    /// be written. Each file and folder is read after that call, so one that changes once it was read is never taken for
+    /// the one that was read.
+    fn get(&self) -> i64 {
+        *self.at.get_or_init(|| {
+            let folder = self.root.join(unit::COMPILED_FOLDER);
+
+            std::fs::create_dir_all(&folder)
+                .and_then(|()| temp_file_in(&folder))
+                .and_then(|file| file.as_file().metadata())
+                .map_or(0, |metadata| Status::of(&metadata).1)
+        })
+    }
 }
 
 #[cfg(test)]
