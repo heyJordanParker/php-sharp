@@ -289,7 +289,7 @@ impl Declarations {
             receiver: 0,
             outer: number,
             attributes: Vec::new(),
-            internal: what != NodeKind::Extension && !modified(tables, at, b"public"),
+            internal: what != NodeKind::Extension && !tables.plain(at.file) && !modified(tables, at, b"public"),
         };
         let receiver = child(tables, at, NodeKind::FunctionLikeParameterList)
             .and_then(|list| child(tables, list, NodeKind::FunctionLikeParameter))
@@ -629,7 +629,8 @@ impl Declarations {
                 member.hint = shared.hint;
                 // An interface's members are public.
                 let interface = self.classes.get(class as usize).is_some_and(|one| one.kind == NodeKind::Interface);
-                let unwritten = !interface && sort != Sort::Case && !shared.internal && !shared.open;
+                let unwritten =
+                    !tables.plain(at.file) && !interface && sort != Sort::Case && !shared.internal && !shared.open;
                 member.private = shared.private || unwritten;
                 member.internal = shared.internal;
                 member.set = shared.set;
@@ -657,7 +658,8 @@ fn modified(tables: &Tables, of: At, word: &[u8]) -> bool {
 fn unwritten(tables: &Tables, of: At) -> bool {
     let words: [&[u8]; 4] = [b"public", b"protected", b"internal", b"private"];
 
-    !words.iter().any(|word| modified(tables, of, word))
+    // A plain class writes no modifier on what is public.
+    !tables.plain(of.file) && !words.iter().any(|word| modified(tables, of, word))
 }
 
 /// Who the hooks of `list` let set their property.

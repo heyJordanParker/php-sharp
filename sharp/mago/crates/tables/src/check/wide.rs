@@ -280,7 +280,9 @@ impl Checker<'_> {
                 let declared = &self.declarations.classes[class as usize];
                 let place = self.tables.places.get(declared.at.file as usize);
 
+                // A use is PHP#'s rule: a plain class is reached in ways nothing here reads.
                 declared.kind != NodeKind::Extension
+                    && !self.tables.plain(declared.at.file)
                     && declared.outer == class
                     && place.is_some_and(|&place| !matches!(place, Place::Outside | Place::Tests))
             })

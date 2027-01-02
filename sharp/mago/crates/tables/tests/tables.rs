@@ -452,3 +452,32 @@ fn a_php_property_a_method_reads_is_used() {
     let found: Vec<&str> = report.found.iter().map(|found| found.code).collect();
     assert_eq!(found, Vec::<&str>::new());
 }
+
+/// A plain class and its members that write no modifier are reached from another namespace.
+#[test]
+fn what_a_plain_class_writes_no_modifier_on_is_public() {
+    let files = [
+        (
+            "app/Lib/Source.php",
+            "<?php\nnamespace Lib;\nfinal class Source { static function value(): int { return 1; } }\n",
+        ),
+        (
+            "app/Demo/use.php",
+            "<?php\nnamespace Demo;\nuse Lib\\Source;\nfinal class Reads { function read(): int { return Source::value(); } }\n",
+        ),
+    ];
+    let mut tables = Tables::default();
+    let mut arena = LocalArena::new();
+    for (name, source) in files {
+        tables.read(&arena, &File::ephemeral(name.as_bytes().to_vec().into(), source.as_bytes().to_vec().into()));
+        arena.reset();
+    }
+    let plain = Planted(PathBuf::from("none"));
+
+    let report = mago_tables::check::check(&mut tables, &plain, &mut |_, _, _| {});
+
+    // Nothing runs these two classes, which is a finding of its own.
+    let found: Vec<&str> =
+        report.found.iter().map(|found| found.code).filter(|code| !code.starts_with("unused-")).collect();
+    assert_eq!(found, Vec::<&str>::new());
+}
