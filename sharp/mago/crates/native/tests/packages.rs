@@ -1703,6 +1703,95 @@ Error: Cannot access protected property Named::$name
 }
 
 #[test]
+fn a_call_lists_the_methods_of_a_class() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+abstract class Shape
+{
+    public function area(): float
+    {
+        return 0.0;
+    }
+
+    protected function scale(): void {}
+
+    private function hidden(): void {}
+
+    /** @return list<string> */
+    public static function methods(): array
+    {
+        return get_class_methods(static::class);
+    }
+}
+
+class Square extends Shape
+{
+    public function side(): int
+    {
+        return 2;
+    }
+
+    public function area(): float
+    {
+        return 4.0;
+    }
+
+    private function inner(): void {}
+}
+
+enum Level: int
+{
+    case Low = 1;
+
+    public function shown(): string
+    {
+        return $this->name;
+    }
+}
+
+interface Drawn
+{
+    public function draw(): void;
+}
+
+final class Main
+{
+    public static function run(): int
+    {
+        $square = new Square();
+        foreach ([$square, 'Shape', Level::class, Drawn::class] as $named) {
+            echo implode(' ', get_class_methods($named)), "\n";
+        }
+        foreach (get_class_methods($square) as $name) {
+            if ($name === 'side') {
+                echo $square->$name(), "\n";
+            }
+        }
+        echo in_array('offsetGet', get_class_methods(new ArrayObject()), true) ? 'listed' : 'missing', "\n";
+        try {
+            get_class_methods('Nowhere');
+        } catch (TypeError $error) {
+            echo $error->getMessage(), "\n";
+        }
+
+        return 0;
+    }
+}
+"#;
+    let expected = r#"side area methods
+area methods
+shown cases from tryFrom
+draw
+2
+listed
+get_class_methods(): Argument #1 ($object_or_class) must be an object or a valid class name, "Nowhere" given
+"#;
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+#[test]
 fn an_enum_answers_what_every_enum_has_by_name() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 enum Suit: string

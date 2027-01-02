@@ -230,8 +230,8 @@ impl<'program> Front<'program> {
 
             return Ok((mir::Expression::Text(called), mir::Type::Text));
         }
-        // A compiled class does not list its methods, and `get_class()` alone asks which class it stands in.
-        let unanswered = name == b"get_class_methods" || (name == b"get_class" && arguments.is_empty());
+        // `get_class()` alone asks which class it stands in.
+        let unanswered = name == b"get_class" && arguments.is_empty();
         let found = row(name).filter(|_| !unanswered && !writes_argument(name));
         let Some((place, (written, read), reads_caller)) = found else {
             // A package's code runs until it reaches a call of a function there is none of.
@@ -245,6 +245,10 @@ impl<'program> Front<'program> {
             return self.refuse(expression, "A call of this function");
         };
         self.unserializes |= name == b"unserialize" && !self.script;
+        // It lists the methods of any class a value names, which the description of the class tells.
+        if name == b"get_class_methods" && !self.script {
+            (self.runs_text, self.raises, self.reflects) = (true, true, true);
+        }
         self.dumps |= DUMPS.contains(&name) && !self.script;
         // It names a method as text, so every method a call by name reaches is written.
         self.computed |= name == b"is_callable" && !self.script;

@@ -1059,12 +1059,21 @@ pub fn declare_members(class: &[u8], methods: Vec<Member>, statics: Vec<Member>)
 /// What `get_class_methods` of the class answers to code of the class `from`, or of none: nothing where the class is
 /// declared without its members, and an inner nothing where no class has the name.
 pub(crate) fn class_methods(class: &[u8], from: &[u8]) -> Option<Option<Vec<Vec<u8>>>> {
-    let names = known();
+    let mut names = known();
     let key = names.named(class);
     if !names.classes.contains_key(&key) {
         return Some(None);
     }
-    let methods = &names.members.get(&key)?.methods;
+    let described;
+    let methods = match names.members.get(&key) {
+        Some(listed) => &listed.methods,
+        None => {
+            drop(names);
+            described = crate::classes::methods_described(class)?;
+            names = known();
+            &described
+        }
+    };
     let reached = methods.iter().filter(|method| reached_by(&names, method, from));
 
     Some(Some(reached.map(|method| method.name.clone()).collect()))

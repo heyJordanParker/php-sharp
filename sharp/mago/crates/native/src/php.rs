@@ -369,7 +369,7 @@ fn lower_reached(
         clones_any: false,
         reflects: false,
         makes_bare: says(b"newInstanceWithoutConstructor"),
-        mirrors: says(b"Reflection"),
+        mirrors: says(b"Reflection") || says(b"get_class_methods"),
         tells_docs: says(b"getDocComment"),
         described: Vec::new(),
         computed_names: false,
