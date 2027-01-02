@@ -561,7 +561,6 @@ fn forward_signals() {
             #[allow(clippy::fn_to_numeric_cast_any)]
             let handler = forward as extern "C" fn(libc::c_int) as libc::sighandler_t;
             action.sa_sigaction = handler;
-            action.sa_flags = libc::SA_RESETHAND;
             // SAFETY: `action` is a valid `sigaction`, and `forward` is async-signal-safe.
             unsafe { libc::sigaction(signal, &raw const action, std::ptr::null_mut()) };
         }
@@ -569,10 +568,11 @@ fn forward_signals() {
 }
 
 /// Ends every group a slot holds with `SIGKILL`, as `ProcessGroup::end` does, so no process of them dumps a core on
-/// `SIGQUIT`, and sends each process of Mago's own group SIGTERM, so it can still shut down. It then raises `signal`
-/// again, which `SA_RESETHAND` made end Mago, or exits with code 0 after `exit_successfully_on_stop`. While a process
-/// starts, it records `signal` in `PENDING` and leaves the end to the spawning thread, which sends `signal` on once the
-/// process is known.
+/// `SIGQUIT`, and sends each process of Mago's own group SIGTERM, so it can still shut down. It then gives `signal` its
+/// default action, which ends Mago, and raises it again, or exits with code 0 after `exit_successfully_on_stop`. While a
+/// process starts, it records `signal` in `PENDING` and leaves the end to the spawning thread, which sends `signal` on
+/// once the process is known. The handler stays until then, so a signal that comes twice, as one a terminal's user
+/// repeats or one a group and its leader both pass on, never ends Mago before the process it is starting.
 #[cfg(unix)]
 extern "C" fn forward(signal: libc::c_int) {
     PENDING.store(signal, Ordering::SeqCst);
@@ -596,8 +596,11 @@ extern "C" fn forward(signal: libc::c_int) {
         // SAFETY: `_exit` is async-signal-safe.
         unsafe { libc::_exit(0) };
     }
-    // SAFETY: `raise` is async-signal-safe.
-    unsafe { libc::raise(signal) };
+    // SAFETY: `signal` and `raise` are async-signal-safe.
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
