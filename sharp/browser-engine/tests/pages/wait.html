@@ -1,0 +1,9 @@
+<!doctype html>
+<title>A script that would wait is refused, as nothing could wake the page</title>
+<body></body>
+<script>
+window.out = []; window.log = (...all) => out.push(all.join(' '));
+const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }), cells = new Int32Array(memory.buffer);
+try { log(Atomics.wait(cells, 0, 0, 50)) } catch (error) { log(error.name, error.message) }
+log(Atomics.notify(cells, 0, 1));
+</script>

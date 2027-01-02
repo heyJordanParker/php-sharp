@@ -133,6 +133,8 @@ pub fn new_isolate() -> v8::OwnedIsolate {
         .external_references(references())
         .heap_limits(0, MEMORY);
     let mut isolate = v8::Isolate::new(params);
+    // A page that waits would stand still for good, so V8 refuses it, as it does in Chrome.
+    isolate.set_allow_atomics_wait(false);
     isolate.add_near_heap_limit_callback(on_full, std::ptr::null_mut());
     HANDLE.set(Some(isolate.thread_safe_handle()));
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);

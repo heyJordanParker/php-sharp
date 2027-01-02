@@ -1,0 +1,2 @@
+TypeError Atomics.wait cannot be called in this context
+0
