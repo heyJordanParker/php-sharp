@@ -1,0 +1,39 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string shifted(string word)
+    {
+        const first = word.substring(0, 1);
+        if ("aeiou".contains(first)) {
+            return `${word}way`;
+        }
+        let at = 1;
+        while (at < word.length() && !"aeiouy".contains(word.substring(at, at + 1))) {
+            at++;
+        }
+
+        return `${word.substring(at)}${word.substring(0, at)}ay`;
+    }
+
+    public ExitCode main()
+    {
+        let length = 0;
+        let last = "";
+        for (let turn = 0; turn < 1500; turn++) {
+            const text = `the strong quick runner ${turn} eats every small apple by the shiny window`;
+            last = text.split(" ").map((word) => Commands.shifted(word)).join(" ");
+            length += last.length();
+        }
+        this.console.writeLine(`${length} ${last}`);
+
+        return ExitCode.success;
+    }
+}

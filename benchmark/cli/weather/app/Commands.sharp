@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        List<Reading> readings = [];
+        let x = 19;
+        for (let at = 0; at < 6000; at++) {
+            x = x * 48271 % 2147483647;
+            readings.add(new Reading(`station${x % 12}`, at % 365, x / 12 % 400 - 100));
+        }
+        for (const [station, all] of readings.groupBy((reading) => reading.station)) {
+            const warmest = all.maxBy((reading) => reading.degrees);
+            const coldest = all.minBy((reading) => reading.degrees);
+            const mean = all.sumOf((reading) => reading.degrees) * 1.0 / all.count();
+            const frost = all.filter((reading) => reading.degrees < 0).map((reading) => reading.day).distinct().count();
+            this.console.writeLine(
+                `${station.padEnd(10)} ${warmest.degrees} on ${warmest.day}, ${coldest.degrees}, ${mean.round(2)}, ${frost}`,
+            );
+        }
+
+        return ExitCode.success;
+    }
+}

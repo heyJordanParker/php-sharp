@@ -1,0 +1,45 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string zigzag(string text, int count)
+    {
+        List<string> rows = [];
+        for (let at = 0; at < count; at++) {
+            rows.add("");
+        }
+        let row = 0;
+        let step = 1;
+        for (const letter of text.characters()) {
+            rows[row] = rows[row] + letter;
+            if (row == 0) {
+                step = 1;
+            } else if (row == count - 1) {
+                step = -1;
+            }
+            row += step;
+        }
+
+        return rows.join("");
+    }
+
+    public ExitCode main()
+    {
+        let length = 0;
+        let last = "";
+        for (let turn = 0; turn < 4000; turn++) {
+            last = Commands.zigzag(`the text number ${turn} goes up and down the rows`, turn % 5 + 2);
+            length += last.length();
+        }
+        this.console.writeLine(`${length} ${last}`);
+
+        return ExitCode.success;
+    }
+}

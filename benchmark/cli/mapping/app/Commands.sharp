@@ -1,0 +1,52 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static bool areAlike(string one, string two)
+    {
+        if (one.length() != two.length()) {
+            return false;
+        }
+        Map<string, string> there = [:];
+        Map<string, string> back = [:];
+        const first = one.characters();
+        const second = two.characters();
+        for (let at = 0; at < first.count(); at++) {
+            const known = there.get(first[at]);
+            const from = back.get(second[at]);
+            if (known == null && from == null) {
+                there[first[at]] = second[at];
+                back[second[at]] = first[at];
+            } else if (known != second[at] || from != first[at]) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public ExitCode main()
+    {
+        const words = "paper title egg add foo bar badc baba turret hollow noon deed level civic radar kayak".split(" ");
+        let alike = 0;
+        for (let round = 0; round < 60; round++) {
+            for (const one of words) {
+                for (const two of words) {
+                    if (Commands.areAlike(one, two)) {
+                        alike += round % 3 + 1;
+                    }
+                }
+            }
+        }
+        this.console.writeLine(`${alike}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,10 @@
+namespace App;
+
+internal class Reading
+{
+    internal Reading(
+        internal string station { get; },
+        internal int day { get; },
+        internal int degrees { get; },
+    ) {}
+}

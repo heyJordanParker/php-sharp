@@ -1,0 +1,43 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string spelled(int number, List<string> ones, List<string> tens)
+    {
+        if (number < 20) {
+            return ones[number];
+        }
+        if (number < 100) {
+            const rest = number % 10;
+
+            return rest == 0 ? tens[number / 10] : `${tens[number / 10]}-${ones[rest]}`;
+        }
+        const size = number < 1000 ? 100 : 1000;
+        const first = `${Commands.spelled(number / size, ones, tens)} ${size == 100 ? "hundred" : "thousand"}`;
+
+        return number % size == 0 ? first : `${first} ${Commands.spelled(number % size, ones, tens)}`;
+    }
+
+    public ExitCode main()
+    {
+        const ones = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+            + "sixteen seventeen eighteen nineteen").split(" ");
+        const tens = "none ten twenty thirty forty fifty sixty seventy eighty ninety".split(" ");
+        let length = 0;
+        let last = "";
+        for (let number = 0; number < 12000; number++) {
+            last = Commands.spelled(number * 7 % 99991, ones, tens);
+            length += last.length();
+        }
+        this.console.writeLine(`${length} ${last}`);
+
+        return ExitCode.success;
+    }
+}
