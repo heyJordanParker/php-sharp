@@ -8,6 +8,8 @@ use mago_word::Word;
 
 use crate::metadata::attribute::AttributeMetadata;
 use crate::metadata::flags::MetadataFlags;
+use crate::metadata::shared::Head;
+use crate::metadata::shared::Headed;
 use crate::metadata::ttype::TypeMetadata;
 use crate::metadata::version_constraint::VersionConstraint;
 use crate::ttype::union::TUnion;
@@ -28,6 +30,12 @@ pub struct ConstantMetadata {
     pub flags: MetadataFlags,
     pub issues: Vec<Issue>,
     pub version_constraint: VersionConstraint,
+}
+
+impl Headed for ConstantMetadata {
+    fn head(&self) -> Head {
+        Head { flags: self.flags, file_id: Some(self.span.file_id) }
+    }
 }
 
 impl ConstantMetadata {

@@ -1001,7 +1001,7 @@ impl<'ctx, 'arena> MutWalker<'arena, 'arena, Context<'ctx, 'arena>> for Scanner 
                 constant_metadata.flags |= MetadataFlags::POLYFILL;
             }
             let constant_name = constant_metadata.name;
-            self.codebase.constants.entry(constant_name).or_insert(constant_metadata);
+            self.codebase.constants.entry(constant_name).or_insert(constant_metadata.into());
         }
     }
 
@@ -1055,7 +1055,7 @@ impl<'ctx, 'arena> MutWalker<'arena, 'arena, Context<'ctx, 'arena>> for Scanner 
             constant_metadata.flags |= MetadataFlags::POLYFILL;
         }
 
-        self.codebase.constants.entry(constant_metadata.name).or_insert(constant_metadata);
+        self.codebase.constants.entry(constant_metadata.name).or_insert(constant_metadata.into());
     }
 
     #[inline]

@@ -8,6 +8,8 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_word::StableMap;
 use mago_word::StableSet;
+#[cfg(feature = "serde")]
+use rayon::prelude::*;
 use smallvec::SmallVec;
 
 use mago_database::file::DevPackage;
@@ -280,7 +282,7 @@ pub struct CodebaseMetadata {
     /// Stores the kind (Class, Interface, etc.) for every known symbol FQCN.
     pub symbols: Symbols,
     /// Map from global constant FQN (`Word`) to its metadata (`ConstantMetadata`).
-    pub constants: WordMap<ConstantMetadata>,
+    pub constants: WordMap<Shared<ConstantMetadata>>,
     /// Map from the target of a PHP# `extern` declaration, keyed as [`ExternMetadata::target`], to every declaration
     /// of it in the order [`ExternMetadata`] sorts them. The first one declares the target, and each later one is a
     /// duplicate.
@@ -374,24 +376,33 @@ pub struct CodebaseMetadata {
     pub(crate) scanned_class_likes: WordMap<Shared<ClassLikeMetadata>>,
 }
 
-/// The class-likes, their scans and the function-likes of a codebase, each the copy the codebase holds, as
+/// The class-likes, their scans, the function-likes and the constants of a codebase, each the copy the codebase holds, as
 /// [`CodebaseMetadata::shared_entries`] gives them.
-#[derive(Debug)]
-#[allow(clippy::struct_field_names)]
+#[derive(Debug, Default)]
 pub struct CodebaseEntries {
     class_likes: WordMap<Shared<ClassLikeMetadata>>,
     scanned_class_likes: WordMap<Shared<ClassLikeMetadata>>,
     function_likes: crate::member_reads::FunctionLikes,
+    constants: WordMap<Shared<ConstantMetadata>>,
 }
 
 impl CodebaseEntries {
-    /// Whether these entries and `other` hold the same class-likes, scans of them and function-likes, each the same
-    /// copy of its entry, so no write changed one since one codebase was cloned from the other.
+    /// Whether these entries and `other` hold the same class-likes, scans of them, function-likes and constants, each the
+    /// same copy of its entry, so no write changed one since one codebase was cloned from the other.
     #[must_use]
     pub fn shares_entries_with(&self, other: &CodebaseEntries) -> bool {
         same_copies(&self.class_likes, &other.class_likes)
             && same_copies(&self.scanned_class_likes, &other.scanned_class_likes)
             && same_copies(&self.function_likes, &other.function_likes)
+            && same_copies(&self.constants, &other.constants)
+    }
+
+    /// Puts the entries of `other` beside these.
+    pub fn join(&mut self, other: Self) {
+        put_back(&mut self.class_likes, vec![other.class_likes]);
+        put_back(&mut self.scanned_class_likes, vec![other.scanned_class_likes]);
+        put_back(&mut self.function_likes, vec![other.function_likes.into_map()]);
+        put_back(&mut self.constants, vec![other.constants]);
     }
 }
 
@@ -411,6 +422,10 @@ pub fn encode_part(part: &impl serde::Serialize) -> Result<Vec<u8>, bincode::err
     Ok(bytes)
 }
 
+/// How many words of a part's table one thread interns, which takes longer than handing them to it.
+#[cfg(feature = "serde")]
+const INTERNED_TOGETHER: usize = 1024;
+
 /// The value at the start of a part's blob that [`encode_part`] wrote as `bytes`, whose entries share them until each is
 /// first read.
 ///
@@ -423,7 +438,8 @@ where
     T: serde::de::DeserializeOwned,
 {
     let config = bincode::config::standard();
-    let (words, read) = bincode::serde::decode_from_slice::<Vec<Word>, _>(bytes, config)?;
+    let (words, read) = bincode::serde::borrow_decode_from_slice::<Vec<&[u8]>, _>(bytes, config)?;
+    let words: Vec<Word> = words.into_par_iter().with_min_len(INTERNED_TOGETHER).map(Word::new).collect();
     let decode = || bincode::serde::decode_from_slice::<T, _>(&bytes[read..], config);
     let (value, _) = Word::with_table(words, || shared::sharing(bytes, decode))?;
 
@@ -466,13 +482,14 @@ impl CodebaseParts<'_> {
     /// The part of the codebase the file at `index` of the owners owns, as [`CodebaseMetadata::remove_entries_by_keys`]
     /// removes a file's entries: its class-likes, their scans and symbols, aliases, function-likes and constants, and
     /// its file's own records, each unless the keys of a file before it name them, and what its file's code declares,
-    /// unless a file after it lists that file too. At the owners' count, the rest of the codebase: what no file owns,
-    /// the records no file divides included. Each entry is the copy the codebase holds.
+    /// unless a file after it lists that file too. Each entry is the copy the codebase holds.
+    ///
+    /// # Panics
+    ///
+    /// Panics when there are no more owners than `index`.
     #[must_use]
     pub fn part(&self, index: usize) -> CodebaseMetadata {
-        let Some(keys) = self.owners.get(index) else {
-            return self.rest();
-        };
+        let keys = self.owners[index];
         let codebase = self.codebase;
         let first = |owner: Option<&usize>| owner == Some(&index);
         let class_names: Vec<Word> =
@@ -498,7 +515,7 @@ impl CodebaseParts<'_> {
         }
         for name in keys.constant_names.iter().filter(|name| first(self.constants.get(*name))) {
             if let Some(constant) = codebase.constants.get(name) {
-                part.constants.insert(*name, constant.clone());
+                part.constants.insert(*name, Shared::clone(constant));
             }
         }
         for file in keys.file_ids.iter().filter(|file| first(self.files.get(*file))) {
@@ -531,8 +548,10 @@ impl CodebaseParts<'_> {
 
     /// What the codebase holds that no owner owns: each entry whose name, alias, key or file no owner's keys hold, each
     /// item whose span's file no owner's keys list, the symbols of no owner's class-likes, and every record no file
-    /// divides.
-    fn rest(&self) -> CodebaseMetadata {
+    /// divides. It holds no class-like, scan, function-like or constant that is the same copy as the entry `base` holds
+    /// under its key, so of those it holds what a write changed since `base` was cloned from a codebase.
+    #[must_use]
+    pub fn rest(&self, base: &CodebaseEntries) -> CodebaseMetadata {
         let CodebaseMetadata {
             infer_types_from_usage,
             class_likes,
@@ -603,22 +622,16 @@ impl CodebaseParts<'_> {
         for name in self.class_likes.keys() {
             rest.symbols.remove(*name);
         }
-        for (name, class_like) in class_likes.iter().filter(|(name, _)| !self.class_likes.contains_key(*name)) {
-            rest.class_likes.insert(*name, Shared::clone(class_like));
-        }
-        for (name, class_like) in scanned_class_likes.iter().filter(|(name, _)| !self.class_likes.contains_key(*name)) {
-            rest.scanned_class_likes.insert(*name, Shared::clone(class_like));
-        }
-        for (key, function_like) in function_likes.iter().filter(|(key, _)| !self.function_likes.contains_key(*key)) {
-            rest.function_likes.insert(*key, Shared::clone(function_like));
-        }
+        rest.class_likes = unshared(class_likes, &base.class_likes, |name| !self.class_likes.contains_key(name));
+        rest.scanned_class_likes =
+            unshared(scanned_class_likes, &base.scanned_class_likes, |name| !self.class_likes.contains_key(name));
+        *rest.function_likes =
+            unshared(function_likes.map(), base.function_likes.map(), |key| !self.function_likes.contains_key(key));
+        rest.constants = unshared(constants, &base.constants, |name| !self.constants.contains_key(name));
         for (alias, declaration) in
             class_like_alias_declarations.iter().filter(|(alias, _)| !self.aliases.contains_key(*alias))
         {
             rest.class_like_alias_declarations.insert(*alias, *declaration);
-        }
-        for (name, constant) in constants.iter().filter(|(name, _)| !self.constants.contains_key(*name)) {
-            rest.constants.insert(*name, constant.clone());
         }
         for (file, signature) in file_signatures.iter().filter(|(file, _)| unowned(file)) {
             rest.file_signatures.insert(*file, signature.clone());
@@ -632,6 +645,37 @@ impl CodebaseParts<'_> {
         self.declared[self.owners.len()].fill(&mut rest);
 
         rest
+    }
+}
+
+/// Each entry of `entries` under a key `is_unowned` says no file owns, but for those that are the same copy as the one
+/// `base` holds under that key.
+fn unshared<K, T>(
+    entries: &StableMap<K, Shared<T>>,
+    base: &StableMap<K, Shared<T>>,
+    is_unowned: impl Fn(&K) -> bool,
+) -> StableMap<K, Shared<T>>
+where
+    K: Copy + Eq + std::hash::Hash,
+{
+    entries
+        .iter()
+        .filter(|(key, entry)| !base.get(*key).is_some_and(|own| Shared::ptr_eq(entry, own)) && is_unowned(key))
+        .map(|(key, entry)| (*key, Shared::clone(entry)))
+        .collect()
+}
+
+/// Puts the entries of each of `parts` into `map`, a later one in place of an earlier one under its key.
+fn put_back<K, V>(map: &mut StableMap<K, V>, parts: Vec<StableMap<K, V>>)
+where
+    K: Eq + std::hash::Hash,
+{
+    for part in parts {
+        if map.is_empty() {
+            *map = part;
+        } else {
+            map.extend(part);
+        }
     }
 }
 
@@ -1764,7 +1808,7 @@ impl CodebaseMetadata {
     #[inline]
     #[must_use]
     pub fn get_constant(&self, name: Word) -> Option<&ConstantMetadata> {
-        self.constants.get(&constant_key(name))
+        self.constants.get(&constant_key(name)).map(|constant| &**constant)
     }
 
     /// Retrieves the constant an unqualified read reaches, as PHP finds it: `resolved`, the name in the reading file's
@@ -3174,7 +3218,7 @@ impl CodebaseMetadata {
                         v.version_constraint.merge(entry.get().version_constraint.clone());
                         entry.insert(v);
                     } else {
-                        entry.get_mut().version_constraint.merge(v.version_constraint);
+                        entry.get_mut().version_constraint.merge(v.version_constraint.clone());
                     }
                 }
                 Entry::Vacant(entry) => {
@@ -3487,7 +3531,7 @@ impl CodebaseMetadata {
         }
 
         for (k, v) in std::mem::take(&mut self.constants) {
-            self.patch_constants.insert(k, v);
+            self.patch_constants.insert(k, v.into_inner());
         }
 
         self.symbols = Symbols::new();
@@ -3748,21 +3792,17 @@ impl CodebaseMetadata {
         self.extensions.retain(|_, members| !members.is_empty());
     }
 
-    /// The class-likes, their scans and the function-likes each file of `owners`, each file's keys in order, owns, as
-    /// [`CodebaseParts::part`] gives them, each the copy this codebase holds, then those no file owns. An entry the keys of
-    /// two files name belongs to the first.
+    /// The class-likes, their scans, the function-likes and the constants each file of `owners`, each file's keys in order,
+    /// owns, as [`CodebaseParts::part`] gives them, each the copy this codebase holds. An entry the keys of two files name
+    /// belongs to the first.
     #[must_use]
     pub fn file_entries(&self, owners: &[&CodebaseEntryKeys]) -> Vec<CodebaseEntries> {
-        let empty = || CodebaseEntries {
-            class_likes: WordMap::default(),
-            scanned_class_likes: WordMap::default(),
-            function_likes: crate::member_reads::FunctionLikes::default(),
-        };
         let mut named: HashSet<Word> = HashSet::default();
         let mut named_functions: HashSet<(Word, Word)> = HashSet::default();
-        let mut all = Vec::with_capacity(owners.len() + 1);
+        let mut named_constants: HashSet<Word> = HashSet::default();
+        let mut all = Vec::with_capacity(owners.len());
         for keys in owners {
-            let mut entries = empty();
+            let mut entries = CodebaseEntries::default();
             for name in &keys.class_like_names {
                 if !named.insert(*name) {
                     continue;
@@ -3781,19 +3821,15 @@ impl CodebaseMetadata {
                     entries.function_likes.insert(*key, Shared::clone(function_like));
                 }
             }
+            for name in &keys.constant_names {
+                if named_constants.insert(*name)
+                    && let Some(constant) = self.constants.get(name)
+                {
+                    entries.constants.insert(*name, Shared::clone(constant));
+                }
+            }
             all.push(entries);
         }
-        let mut left = empty();
-        for (name, class_like) in self.class_likes.iter().filter(|(name, _)| !named.contains(*name)) {
-            left.class_likes.insert(*name, Shared::clone(class_like));
-        }
-        for (name, class_like) in self.scanned_class_likes.iter().filter(|(name, _)| !named.contains(*name)) {
-            left.scanned_class_likes.insert(*name, Shared::clone(class_like));
-        }
-        for (key, function_like) in self.function_likes.iter().filter(|(key, _)| !named_functions.contains(*key)) {
-            left.function_likes.insert(*key, Shared::clone(function_like));
-        }
-        all.push(left);
 
         all
     }
@@ -3866,7 +3902,7 @@ impl CodebaseMetadata {
         parts
     }
 
-    /// Moves the class-likes, their scans and the function-likes out of this codebase into a part of their own, the
+    /// Moves the class-likes, their scans, the function-likes and the constants out of this codebase into a part of their own, the
     /// entries each copy of a codebase shares, which [`Self::join`] puts back.
     #[must_use]
     pub fn split_off_shared_entries(&mut self) -> CodebaseMetadata {
@@ -3874,28 +3910,32 @@ impl CodebaseMetadata {
             class_likes: std::mem::take(&mut self.class_likes),
             scanned_class_likes: std::mem::take(&mut self.scanned_class_likes),
             function_likes: std::mem::take(&mut self.function_likes),
+            constants: std::mem::take(&mut self.constants),
             ..CodebaseMetadata::default()
         }
     }
 
-    /// Removes each class-like, scan and function-like that is the same copy as the entry `entries` holds under its key,
-    /// so what stays is what a write changed since `entries` were cloned from a codebase.
-    pub fn remove_entries_shared_with(&mut self, entries: &CodebaseEntries) {
-        self.class_likes
-            .retain(|name, entry| !entries.class_likes.get(name).is_some_and(|own| Shared::ptr_eq(entry, own)));
-        self.scanned_class_likes
-            .retain(|name, entry| !entries.scanned_class_likes.get(name).is_some_and(|own| Shared::ptr_eq(entry, own)));
-        self.function_likes
-            .retain(|key, entry| !entries.function_likes.get(key).is_some_and(|own| Shared::ptr_eq(entry, own)));
+    /// The constants, the function-likes, and the class-likes with their scans of this codebase, each as a part of its own,
+    /// which threads decode together and [`Self::join`] puts back.
+    #[must_use]
+    pub fn by_kind(mut self) -> [CodebaseMetadata; 3] {
+        let Self { class_likes, scanned_class_likes, function_likes, constants, .. } = self.split_off_shared_entries();
+
+        [
+            CodebaseMetadata { constants, ..CodebaseMetadata::default() },
+            CodebaseMetadata { function_likes, ..CodebaseMetadata::default() },
+            CodebaseMetadata { class_likes, scanned_class_likes, ..CodebaseMetadata::default() },
+        ]
     }
 
-    /// This codebase's class-likes, their scans and function-likes, each shared with this one.
+    /// This codebase's class-likes, their scans, function-likes and constants, each shared with this one.
     #[must_use]
     pub fn shared_entries(&self) -> CodebaseEntries {
         CodebaseEntries {
             class_likes: self.class_likes.clone(),
             scanned_class_likes: self.scanned_class_likes.clone(),
             function_likes: self.function_likes.clone(),
+            constants: self.constants.clone(),
         }
     }
 
@@ -3903,6 +3943,8 @@ impl CodebaseMetadata {
     /// [`Self::split_off_shared_entries`] split off a codebase this one is the rest of, so the codebase is the one they
     /// were taken from.
     pub fn join(&mut self, parts: impl IntoIterator<Item = CodebaseMetadata>) {
+        let (mut all_class_likes, mut all_scans) = (Vec::new(), Vec::new());
+        let (mut all_function_likes, mut all_constants) = (Vec::new(), Vec::new());
         for part in parts {
             let CodebaseMetadata {
                 infer_types_from_usage: _,
@@ -3946,12 +3988,12 @@ impl CodebaseMetadata {
                 dev_packages,
                 scanned_class_likes,
             } = part;
-            self.class_likes.extend(class_likes);
-            self.scanned_class_likes.extend(scanned_class_likes);
+            all_class_likes.push(class_likes);
+            all_scans.push(scanned_class_likes);
             self.class_like_alias_declarations.extend(class_like_alias_declarations);
-            self.function_likes.extend(function_likes);
+            all_function_likes.push(function_likes.into_map());
             self.symbols.extend(symbols);
-            self.constants.extend(constants);
+            all_constants.push(constants);
             for (target, declarations) in externs {
                 self.externs.entry(target).or_default().extend(declarations);
             }
@@ -3972,6 +4014,20 @@ impl CodebaseMetadata {
             self.application_files.extend(application_files);
             self.dev_packages.extend(dev_packages);
         }
+        rayon::join(
+            || {
+                rayon::join(
+                    || put_back(&mut self.class_likes, all_class_likes),
+                    || put_back(&mut self.scanned_class_likes, all_scans),
+                )
+            },
+            || {
+                rayon::join(
+                    || put_back(&mut self.function_likes, all_function_likes),
+                    || put_back(&mut self.constants, all_constants),
+                )
+            },
+        );
         for declarations in self.externs.values_mut() {
             declarations.sort_unstable();
         }
@@ -4010,7 +4066,7 @@ impl CodebaseMetadata {
         }
 
         for meta in self.constants.values_mut() {
-            if user_defined && !meta.flags.is_user_defined() {
+            if (user_defined && !Shared::head(meta).flags.is_user_defined()) || meta.issues.is_empty() {
                 continue;
             }
             issues.extend(meta.take_issues());

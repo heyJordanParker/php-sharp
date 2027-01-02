@@ -54,15 +54,16 @@ impl Entry {
     }
 }
 
-/// Number of shards. Each shard owns its own table, arena and writer lock, so concurrent insertions rarely contend.
-const NUM_SHARDS: usize = 64;
+/// Number of shards. Each shard owns its own table, arena and writer lock, so the threads that read a stored analysis
+/// together, each of which inserts the words of its part, rarely wait for each other.
+const NUM_SHARDS: usize = 512;
 
 /// Initial table capacity (slots) per shard. Sized so the prelude warm-up doesn't
 /// trigger many resizes.
-const INITIAL_TABLE_CAPACITY: usize = 1 << 12; // 4K slots/shard, 256K total
+const INITIAL_TABLE_CAPACITY: usize = 1 << 9; // 512 slots/shard, 256K total
 
 /// Initial bytes per shard arena. Grows by doubling on overflow.
-const INITIAL_ARENA_BYTES: usize = 64 * 1024;
+const INITIAL_ARENA_BYTES: usize = 8 * 1024;
 
 /// An open-addressed table of pointers to entries in the arena. Null is the sentinel for an empty slot, and a slot
 /// once filled never changes, so a reader probes it without a lock.
@@ -319,7 +320,7 @@ fn intern_lowercase(bytes: &[u8]) -> NonNull<Entry> {
 
 /// Top-bits shift count for shard selection. Top bits of the hash, not the low bits,
 /// because the low bits are also used for in-shard table indexing.
-const SHARD_BITS: usize = 6; // log2(NUM_SHARDS)
+const SHARD_BITS: usize = 9; // log2(NUM_SHARDS)
 
 const _: () = assert!(1 << SHARD_BITS == NUM_SHARDS, "SHARD_BITS must match NUM_SHARDS");
 

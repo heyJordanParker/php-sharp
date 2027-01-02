@@ -528,7 +528,7 @@ impl<'state> ReferenceGraphs<'state> {
 const STATE: &[u8] = b"state";
 
 /// The name of the blob of an analysis's tree that holds the codebase without the parts the tree's other blobs hold,
-/// what no file owns and no copy of a codebase shares, as the derived maps and the standard library's constants. It
+/// what no file owns and no copy of a codebase shares, as the derived maps and the standard library's `extern` lines. It
 /// holds no key, because the [`STATE`] blob of its tree does, so a run that changes only a file's state finds it held
 /// under its content's ID, and writes none of it.
 const REST: &[u8] = b"rest";
@@ -1543,16 +1543,27 @@ impl StoredAnalysis {
         };
         let read_rest = || decode_part::<CodebaseMetadata>(&blob(REST)?).ok();
         let read_references = || decode_part::<ReferenceGraphs<'static>>(&blob(REFERENCES)?).ok();
-        let read_prelude = || decode_part::<CodebaseMetadata>(&Bytes::from_static(mago_prelude::ENCODED_ENTRIES)).ok();
+        let read_prelude = || {
+            mago_prelude::ENCODED_ENTRIES
+                .into_par_iter()
+                .map(|bytes| {
+                    let part = decode_part::<CodebaseMetadata>(&Bytes::from_static(bytes)).ok()?;
+                    let entries = part.shared_entries();
+
+                    Some((part, entries))
+                })
+                .collect::<Option<Vec<_>>>()
+        };
         let read_parts = || {
             named
                 .into_par_iter()
                 .with_min_len(READ_TOGETHER)
                 .map(|(name, id)| {
                     let bytes = objects.read_blob(id).ok()?;
-                    let blob = decode_part::<PartBlob>(&bytes).ok()?;
+                    let (file, part, hosted_part) = decode_part::<PartBlob>(&bytes).ok()?;
+                    let entries = part.shared_entries();
 
-                    Some((name, id, blob))
+                    Some((name, id, (file, part, hosted_part), entries))
                 })
                 .collect::<Option<Vec<_>>>()
         };
@@ -1600,7 +1611,7 @@ impl StoredAnalysis {
         let mut joined = Vec::with_capacity(parts.len());
         let mut hosted_files = HashMap::default();
         let mut hosted_parts = HashMap::default();
-        for (name, id, (file, part, hosted_part)) in parts {
+        for (name, id, (file, part, hosted_part), entries) in parts {
             let hosted_entries = hosted_part.as_ref().map(CodebaseMetadata::shared_entries);
             let (state, hosted) = match file {
                 Some((file_id, call_targets, mut state, hosted)) => {
@@ -1616,7 +1627,7 @@ impl StoredAnalysis {
                 }
                 None => (None, None),
             };
-            stored.insert(name, StoredPart { id, state, entries: part.shared_entries(), hosted, hosted_entries });
+            stored.insert(name, StoredPart { id, state, entries, hosted, hosted_entries });
             joined.push(part);
         }
         let behind: HashSet<FileId> = match tree.get(HOSTED_STALE) {
@@ -1635,11 +1646,17 @@ impl StoredAnalysis {
 
             Some((bytes.strip_prefix(key)?.to_vec(), behind.clone()))
         });
-        let prelude_entries = prelude.shared_entries();
+        let mut prelude_entries = CodebaseEntries::default();
+        let mut preludes = Vec::with_capacity(prelude.len());
+        for (part, entries) in prelude {
+            prelude_entries.join(entries);
+            preludes.push(part);
+        }
         let mut codebase = rest;
-        codebase.join(std::iter::once(prelude).chain(joined));
-
-        let spare_graph = references.native.clone().into_owned();
+        let ((), spare_graph) = rayon::join(
+            || codebase.join(preludes.into_iter().chain(joined)),
+            || references.native.clone().into_owned(),
+        );
         Some(Self {
             objects: Objects::at(objects.folder()),
             tree,
@@ -1844,7 +1861,7 @@ impl IncrementalAnalysisService {
             codebase_scan_files: HashMap::default(),
             refinements: StableMap::default(),
             codebase_scan_unsent: false,
-            prelude_entries: CodebaseMetadata::default().shared_entries(),
+            prelude_entries: CodebaseEntries::default(),
             stored: Mutex::default(),
             stored_references: Mutex::default(),
             hosted: None,
@@ -2109,9 +2126,8 @@ impl IncrementalAnalysisService {
         let parts = codebase.parts(&keys);
         let ((shared, rest), entries) = rayon::join(
             || {
-                let mut rest = parts.part(keys.len());
-                let mut shared = rest.split_off_shared_entries();
-                shared.remove_entries_shared_with(plain.map_or(&self.prelude_entries, |plain| &plain.prelude_entries));
+                let mut rest = parts.rest(plain.map_or(&self.prelude_entries, |plain| &plain.prelude_entries));
+                let shared = rest.split_off_shared_entries();
 
                 (shared, encode_part(&rest))
             },
@@ -2153,8 +2169,7 @@ impl IncrementalAnalysisService {
         let codebase = plain.map_or(&self.codebase, |plain| &plain.codebase);
         let keys: Vec<&CodebaseEntryKeys> = owners.iter().map(|(_, state)| &state.entry_keys).collect();
         let parts = codebase.parts(&keys);
-        let Split { shared, rest: rest_bytes, mut entries } = split;
-        entries.truncate(keys.len());
+        let Split { shared, rest: rest_bytes, entries } = split;
         let left = vec![shared.shared_entries()];
         let (hosted_files, hosted_parts, hosted_entries, only): (_, _, Vec<Option<CodebaseEntries>>, _) = match plain {
             Some(plain) => {
@@ -2750,7 +2765,7 @@ impl IncrementalAnalysisService {
             hosts,
             file_states: self.file_states.clone(),
             codebase: self.codebase.clone(),
-            prelude_entries: std::mem::replace(&mut self.prelude_entries, CodebaseMetadata::default().shared_entries()),
+            prelude_entries: std::mem::take(&mut self.prelude_entries),
             native_symbol_references: std::mem::take(&mut self.native_symbol_references),
             external_symbol_references: std::mem::take(&mut self.external_symbol_references),
             late_symbol_references: std::mem::take(&mut self.late_symbol_references),

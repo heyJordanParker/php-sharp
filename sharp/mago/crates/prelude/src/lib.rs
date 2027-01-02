@@ -8,9 +8,9 @@
 //! ## Workflow
 //!
 //! 1.  **At Compile Time:** the crate's own `build.rs` analyzes every stub file once, encodes the result and writes it
-//!     to `prelude.bin` in its `OUT_DIR`, which the crate embeds as [`ENCODED`], and the class-likes, scans and
-//!     function-likes of its codebase as one part to `prelude-entries.bin`, which the crate embeds as
-//!     [`ENCODED_ENTRIES`].
+//!     to `prelude.bin` in its `OUT_DIR`, which the crate embeds as [`ENCODED`], and the constants, the
+//!     function-likes, and the class-likes with their scans of its codebase each as one part to a file of its own, which
+//!     the crate embeds as [`ENCODED_ENTRIES`].
 //!
 //! 2.  **At Runtime:** every reader calls `Prelude::decode()` on [`ENCODED`] to reconstruct the prelude in memory.
 //!
@@ -40,10 +40,15 @@ pub use prelude::Prelude;
 #[allow(clippy::large_include_file)]
 pub const ENCODED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude.bin"));
 
-/// The class-likes, their scans and the function-likes of the codebase [`ENCODED`] holds, as a codebase part, which a
-/// store's restore lays its stored parts over.
+/// The constants, the function-likes, and the class-likes of the codebase [`ENCODED`] holds, each as a codebase part.
+///
+/// A store's restore decodes them together and lays its stored parts over them. The class-likes' part holds their scans.
 #[allow(clippy::large_include_file)]
-pub const ENCODED_ENTRIES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude-entries.bin"));
+pub const ENCODED_ENTRIES: [&[u8]; 3] = [
+    include_bytes!(concat!(env!("OUT_DIR"), "/prelude-constants.bin")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/prelude-function-likes.bin")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/prelude-class-likes.bin")),
+];
 
 impl Prelude {
     /// Decodes a prelude from a byte slice.

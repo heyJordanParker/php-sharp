@@ -105,7 +105,8 @@ fn unpopulated_symbols(
         }
     }
     for (name, constant) in &codebase.constants {
-        if !constant.flags.is_populated() || (constant.flags.is_user_defined() && !safe_symbols.contains(name)) {
+        let flags = Shared::head(constant).flags;
+        if !flags.is_populated() || (flags.is_user_defined() && !safe_symbols.contains(name)) {
             unpopulated.insert((*name, empty_word()));
         }
     }
@@ -340,8 +341,9 @@ fn populate_codebase_inner(
 
     for const_name in dirty_const_names {
         if let Some(constant) = codebase.constants.get_mut(&const_name) {
-            let force_repopulation = constant.flags.is_user_defined();
-            if constant.flags.is_populated() && !force_repopulation {
+            let flags = Shared::head(constant).flags;
+            let force_repopulation = flags.is_user_defined();
+            if flags.is_populated() && !force_repopulation {
                 continue;
             }
 

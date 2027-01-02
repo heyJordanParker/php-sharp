@@ -313,7 +313,7 @@ mod get_constant_or_global_tests {
         for name in names {
             codebase.constants.insert(
                 ascii_lowercase_constant_name_word(name.as_bytes()),
-                ConstantMetadata::new(word(name), Span::dummy(0, 1), MetadataFlags::empty()),
+                ConstantMetadata::new(word(name), Span::dummy(0, 1), MetadataFlags::empty()).into(),
             );
         }
 
@@ -337,6 +337,31 @@ mod get_constant_or_global_tests {
 
         assert_eq!(found(&codebase, "Lib\\LIMIT", "LIMIT").as_deref(), Some("LIMIT"));
         assert_eq!(found(&codebase, "Lib\\OTHER", "OTHER"), None);
+    }
+}
+
+mod parts_tests {
+    use super::*;
+
+    #[test]
+    fn the_rest_holds_the_constants_changed_since_its_base_and_joins_back_over_it() {
+        let constant = |name: &str| ConstantMetadata::new(word(name), Span::dummy(0, 1), MetadataFlags::empty());
+        let mut base = CodebaseMetadata::new();
+        for name in ["KEPT", "CHANGED"] {
+            base.constants.insert(word(name), constant(name).into());
+        }
+        let mut codebase = base.clone();
+        codebase.constants.insert(word("ADDED"), constant("ADDED").into());
+        codebase.constants.get_mut(&word("CHANGED")).unwrap().flags = MetadataFlags::DEPRECATED;
+
+        let mut rest = codebase.parts(&[]).rest(&base.shared_entries());
+
+        let mut held: Vec<Word> = rest.constants.keys().copied().collect();
+        held.sort_unstable();
+        assert_eq!(held, [word("ADDED"), word("CHANGED")]);
+        let changed = rest.split_off_shared_entries();
+        rest.join(base.by_kind().into_iter().chain([changed]));
+        assert_eq!(rest, codebase);
     }
 }
 

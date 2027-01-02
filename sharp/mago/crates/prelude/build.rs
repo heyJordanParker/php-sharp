@@ -1,6 +1,6 @@
 //! Builds the prelude from the stubs in `assets` and writes its encoding to `prelude.bin` in `OUT_DIR`, which the
-//! library embeds as `ENCODED`, and the class-likes, scans and function-likes of its codebase as one part to
-//! `prelude-entries.bin`, which the library embeds as `ENCODED_ENTRIES`. It includes the library's own `Prelude` and
+//! library embeds as `ENCODED`, and the constants, the function-likes, and the class-likes with their scans of its
+//! codebase each as one part to a file of its own, which the library embeds as `ENCODED_ENTRIES`. It includes the library's own `Prelude` and
 //! analysis, so the build encodes the one definition the library decodes, and this is the one build script that builds
 //! the prelude.
 
@@ -31,16 +31,20 @@ fn main() -> io::Result<()> {
         .name("prelude_builder".into())
         .spawn(|| {
             let prelude = build::build_prelude_internal();
-            let entries = prelude.metadata.clone().split_off_shared_entries();
+            let entries = prelude.metadata.clone().by_kind().each_ref().map(encode_part);
 
             Ok::<_, io::Error>((
                 bincode::serde::encode_to_vec(&prelude, standard()).map_err(io::Error::other)?,
-                encode_part(&entries).map_err(io::Error::other)?,
+                entries,
             ))
         })?
         .join()
         .map_err(|_| io::Error::other("the thread that builds the prelude panicked"))??;
 
     std::fs::write(Path::new(&out_dir).join("prelude.bin"), encoded)?;
-    std::fs::write(Path::new(&out_dir).join("prelude-entries.bin"), entries)
+    for (name, part) in ["constants", "function-likes", "class-likes"].into_iter().zip(entries) {
+        std::fs::write(Path::new(&out_dir).join(format!("prelude-{name}.bin")), part.map_err(io::Error::other)?)?;
+    }
+
+    Ok(())
 }
