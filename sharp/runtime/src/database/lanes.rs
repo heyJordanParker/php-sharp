@@ -91,9 +91,9 @@ impl Wire {
     }
 
     /// Starts the statement, and gives whether it may be one the connection has not run before.
-    fn statement(&mut self, lane: Number, call: i64, sql: &Text, parameters: &List<Held>) -> bool {
+    fn statement(&mut self, lane: Number, call: i64, sql: &Text, parameters: &List<Held>, tied: bool) -> bool {
         match self {
-            Self::Postgres(wire) => wire.statement(call, sql, parameters),
+            Self::Postgres(wire) => wire.statement(call, sql, parameters, tied),
             Self::Sqlite(wire) => {
                 wire.statement(lane.held(), call, sql, parameters);
 
@@ -133,7 +133,7 @@ struct Lane {
 }
 
 enum Waiting {
-    Statement { call: i64, sql: Text, parameters: List<Held> },
+    Statement { call: i64, sql: Text, parameters: List<Held>, tied: bool },
     Batch { call: i64, sql: Text },
     Take { call: i64 },
 }
@@ -299,8 +299,8 @@ impl Here {
         let (pool, used) = (lane.pool, lane.used);
         let pinning = match work {
             // One the connection keeps prepared was looked at before.
-            Waiting::Statement { call, sql, parameters } => {
-                lane.wire.statement(number, call, &sql, &parameters) && pins(&sql)
+            Waiting::Statement { call, sql, parameters, tied } => {
+                lane.wire.statement(number, call, &sql, &parameters, tied) && pins(&sql)
             }
             Waiting::Batch { call, sql } => {
                 lane.wire.batch(number, call, &sql);
@@ -523,7 +523,20 @@ fn start(at: i64, work: impl FnOnce(i64) -> Waiting) -> i64 {
 }
 
 pub(super) fn statement(at: i64, sql: &Text, parameters: &List<Held>) -> i64 {
-    start(at, |call| Waiting::Statement { call, sql: sql.clone(), parameters: parameters.clone() })
+    start(at, |call| Waiting::Statement { call, sql: sql.clone(), parameters: parameters.clone(), tied: false })
+}
+
+/// Starts a statement that [`sync`] follows, with others between them. A statement on no lane is not tied, since those of
+/// others come between.
+pub(super) fn tied(at: i64, sql: &Text, parameters: &List<Held>) -> i64 {
+    let tied = Number::of(at).is_some();
+
+    start(at, |call| Waiting::Statement { call, sql: sql.clone(), parameters: parameters.clone(), tied })
+}
+
+/// Ends the statements that were tied on the lane.
+pub(super) fn sync(at: i64) {
+    with_wire(at, |wire| wire.into_iter().for_each(postgres::Wire::sync));
 }
 
 /// Starts statements with no parameters, which run as one.

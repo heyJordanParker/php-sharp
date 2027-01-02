@@ -22,6 +22,8 @@ use super::members::listed;
 use super::members::thrown;
 use super::reflect::by_text;
 use super::setter;
+use super::values::boxed;
+use super::values::is_boxed;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
@@ -30,6 +32,7 @@ const MAPPING: &str = "entityMapping";
 const ROW: &str = "entityRow";
 const ROW_AT: &str = "entityRowAt";
 const FILL_LIST: &str = "entityFillList";
+const VALUES: &str = "entityValues";
 
 /// Where a row function reads the value of a column: a list of the row's values, or a row of the driver's answer, in the
 /// columns from one on.
@@ -195,6 +198,79 @@ impl<'program> Front<'program, '_> {
         let found = by_text(arms, class, &unread());
 
         tables.reflecting(FILL_LIST, 4, vec![Type::Text, Type::Text, Type::Object, objects], Type::Bool, found)
+    }
+
+    /// What `Internal.entityValues` gives: the value of the property of each column of the object, null for one with no
+    /// value yet, or nothing for a class whose properties are only read by name.
+    pub(super) fn entity_values(
+        &self,
+        body: &mut Body<'_>,
+        [class, entity]: [&Expression<'program>; 2],
+    ) -> Result<mir::Expression, Unsupported> {
+        let values = vec![self.expression(body, class)?, self.expression_as(body, entity, Some(Type::Object))?];
+        let function = match body.tables.reflection(VALUES) {
+            Some(function) => function,
+            None => self.values_function(body.tables),
+        };
+
+        Ok(mir::Expression::Call(function, values))
+    }
+
+    fn values_function(&self, tables: &Tables) -> mir::FunctionId {
+        let list = Type::List(Element::Mixed);
+        let none = mir::Expression::List(Element::Mixed, Vec::new());
+        let mut arms = Vec::new();
+        for (instance, text, found) in self.entities(tables) {
+            if let Some(values) = self.column_values(tables, &instance, &found.mapping) {
+                arms.push((text, mir::Expression::List(Element::Mixed, values)));
+            }
+        }
+        let found = by_text(arms, mir::Local(0), &none);
+
+        tables.reflecting(VALUES, 2, vec![Type::Text, Type::Object], list, found)
+    }
+
+    fn column_values(&self, tables: &Tables, instance: &Instance, mapping: &Datum) -> Option<Vec<mir::Expression>> {
+        let (Datum::List(mapping), (members, bound)) = (mapping, listed(tables, instance)?) else {
+            return None;
+        };
+        let Some(Datum::List(columns)) = mapping.get(1) else {
+            return None;
+        };
+        let values = columns.iter().map(|column| {
+            let Datum::List(column) = column else {
+                return None;
+            };
+            let Some(Datum::Text(name)) = column.get(1) else {
+                return None;
+            };
+            let (declaring, member) = members.iter().find(|(_, member)| member.name == *name)?;
+            let owner = Instance { class: declaring.to_vec(), arguments: Vec::new() };
+            let kind = member.written.as_ref()?.with(&bound)?;
+            if member.is_init || !is_boxed(tables, &kind) || self.accessor(tables, &owner, name).is_some() {
+                return None;
+            }
+            let class = self.info(tables, &owner)?;
+            let (index, _) = class.fields.get(name)?;
+            let entity = || Box::new(mir::Expression::Local(mir::Local(1)));
+            let value = boxed(kind.kind(), mir::Expression::Field(entity(), class.id, *index));
+            if !tables.templates.get(*declaring)?.unset.contains(name) {
+                return Some(value);
+            }
+            // Null says of such a property that it has no value yet.
+            if matches!(kind, Concrete::Nullable(_)) {
+                return None;
+            }
+            let written = mir::Expression::IsWritten(entity(), class.id, *index);
+
+            Some(mir::Expression::Conditional(
+                Box::new(written),
+                Box::new(value),
+                Box::new(mir::Expression::Null(Type::Mixed)),
+            ))
+        });
+
+        values.collect()
     }
 
     /// Each entity class the program holds, with its name and what the build knows of it.

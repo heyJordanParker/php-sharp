@@ -64,7 +64,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres included sqlite timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres saved included sqlite timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -3217,6 +3217,203 @@ for ((request = 0; request < 64; request++)); do
   fi
 done
 echo "Package code of the native web program read each request's own superglobals."
+}
+
+saved() {
+# A save in a native program, on SQLite and on PostgreSQL, whose statements go out together: keys the database gives, rows
+# that hold them, changed and deleted rows, and a save that fails, after which the objects are as they were.
+cd "$project"
+"$sharp" new console saved-app
+cd saved-app
+cat > app/Order.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.InverseProperty;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("saved_orders")]
+internal class Order
+{
+    [Key]
+    public late int id { get; private set; }
+    public string name { get; set; } = "";
+    public int? score { get; set; } = null;
+    public bool paid { get; set; } = false;
+
+    [InverseProperty("order")]
+    public late List<Line> lines { get; private set; }
+}
+SHARP
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.ForeignKey;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("saved_lines")]
+internal class Line
+{
+    [Key]
+    public late int id { get; private set; }
+    public int orderId { get; set; } = 0;
+    public int count { get; set; } = 0;
+
+    [ForeignKey("orderId")]
+    public late Order order { get; set; }
+}
+SHARP
+cat > app/Shop.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+
+internal class Shop : DbContext
+{
+    public Shop(Database database) : super(database) {}
+
+    internal DbSet<Order> orders => this.set<Order>();
+
+    internal DbSet<Line> lines => this.set<Line>();
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.IsolationLevel;
+import Sharp.Data.SaveChangesError;
+import Sharp.IO.Console;
+import Sharp.System.Environment;
+
+public class Commands
+{
+    public Commands(private Database database, private Console console, private Environment environment) {}
+
+    public async void main()
+    {
+        const key = this.environment.require("KEY");
+        await this.database.execute("DROP TABLE IF EXISTS saved_lines");
+        await this.database.execute("DROP TABLE IF EXISTS saved_orders");
+        await this.database.execute(`CREATE TABLE saved_orders (id ${key}, name TEXT UNIQUE, score INTEGER, paid INTEGER)`);
+        await this.database.execute(`CREATE TABLE saved_lines (id ${key}, orderId INTEGER, count INTEGER CHECK (count < 100))`);
+        const shop = new Shop(this.database);
+        List<Order> orders = [];
+        for (let number = 1; number <= 30; number++) {
+            const order = new Order();
+            order.name = `order ${number}`;
+            orders.add(order);
+            shop.orders.add(order);
+            for (let count = 1; count <= 2; count++) {
+                const line = new Line();
+                line.order = order;
+                line.count = count;
+                shop.lines.add(line);
+            }
+        }
+        this.console.writeLine(`added ${await shop.saveChanges()}, the last is ${orders[29].id}`);
+        for (const order of orders) {
+            order.score = order.id * 2;
+            if (order.id % 3 == 0) {
+                order.paid = true;
+            }
+        }
+        shop.orders.remove(orders[0]);
+        this.console.writeLine(`wrote ${await shop.saveChanges()}, then ${await shop.saveChanges()}`);
+        await this.show("after the save");
+
+        orders[1].name = "changed";
+        orders[2].name = "order 4";
+        orders[4].score = null;
+        try {
+            await shop.saveChanges();
+        } catch (SaveChangesError failure) {
+            this.console.writeLine(failure.getMessage().substring(0, 21));
+        }
+        await this.show("after one that failed");
+        orders[2].name = "order 3";
+        this.console.writeLine(`wrote ${await shop.saveChanges()}`);
+
+        try {
+            await this.database.transaction(() => this.undone(shop, orders), isolation: IsolationLevel.ReadCommitted);
+        } catch (SaveChangesError failure) {
+            this.console.writeLine(`undone: ${orders[3].name}, ${orders[3].score ?? 0}, ${orders[5].name}`);
+        }
+        await this.show("after a transaction that failed");
+
+        await this.database.execute("DELETE FROM saved_orders WHERE id = ?", [orders[6].id]);
+        orders[5].score = 1;
+        orders[6].score = 1;
+        orders[7].score = 1;
+        try {
+            await shop.saveChanges();
+        } catch (SaveChangesError failure) {
+            this.console.writeLine(failure.getMessage().substring(0, 21));
+        }
+        await this.show("after a row was gone");
+    }
+
+    private async int undone(Shop shop, List<Order> orders)
+    {
+        orders[3].score = 5;
+        await shop.saveChanges();
+        orders[3].name = "order 6";
+        orders[5].name = "other";
+
+        return await shop.saveChanges();
+    }
+
+    private async void show(string when)
+    {
+        const row =
+            await this.database.queryFirst(
+                "SELECT count(*) AS orders, sum(score) AS scores, sum(paid) AS paid, max(CASE WHEN name = 'changed' THEN id END) AS changed FROM saved_orders",
+            ) ?? [:];
+        const lines = await this.database.scalar("SELECT count(*) FROM saved_lines l JOIN saved_orders o ON o.id = l.orderId");
+        List<string> shown = [];
+        for (const [name, value] of row) {
+            shown.add(`${name} ${value is int number ? number : 0}`);
+        }
+        this.console.writeLine(`${when}: ${shown.join(", ")}, lines ${lines is int count ? count : 0}`);
+    }
+}
+SHARP
+cat > expected <<'OUTPUT'
+added 90, the last is 30
+wrote 30, then 0
+after the save: orders 29, scores 928, paid 10, changed 0, lines 58
+Saving `Order` failed
+after one that failed: orders 29, scores 928, paid 10, changed 0, lines 58
+wrote 2
+undone: order 4, 5, order 6
+after a transaction that failed: orders 29, scores 918, paid 10, changed 2, lines 58
+Saving `Order` change
+after a row was gone: orders 28, scores 904, paid 10, changed 2, lines 56
+OUTPUT
+local settings="" user password binding
+IFS='|' read -r settings user password <<< "${SHARP_TEST_POSTGRES:-}"
+for binding in 'SystemSqliteDatabase(":memory:")' "SystemPostgresDatabase(\"$settings\", \"$user\", \"$password\")"; do
+  if [[ $binding == *Postgres* && -z $settings ]]; then
+    continue
+  fi
+  cat > app/Module.sharp <<SHARP
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.${binding%%(*};
+
+module
+{
+    singleton Database = new $binding;
+}
+SHARP
+  "$sharp" debug native "$project/saved" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+  diff <(KEY="$([[ $binding == *Postgres* ]] && echo SERIAL || echo INTEGER) PRIMARY KEY" "$project/saved" 2>&1) expected
+done
+echo "The native program saved rows together."
 }
 
 included() {

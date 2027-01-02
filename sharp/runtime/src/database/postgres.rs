@@ -1,7 +1,8 @@
 //! One connection to PostgreSQL, whose statements are sent without a wait for the answers of those before them.
 //!
 //! [`Wire`] writes the messages and reads the answers, and [`drive`] carries both over the socket, in one write and one
-//! read for all that is there. Each statement ends in a `Sync`, so one that fails leaves those after it alone.
+//! read for all that is there. A statement ends in a `Sync`, so one that fails leaves those after it alone. Those of a
+//! save are tied: one `Sync` follows all of them, and PostgreSQL sends their answers together.
 
 #![expect(clippy::big_endian_bytes, reason = "PostgreSQL's binary format is big-endian")]
 
@@ -64,6 +65,10 @@ enum Expected {
         columns: Columns,
         /// The statement that is kept once its columns arrive.
         kept: Option<Text>,
+        /// Whether its own end is the end of its answer, since its `Sync` comes after others.
+        tied: bool,
+        /// Whether the one that begins its transaction went out before it.
+        begins: bool,
     },
     Batch {
         call: i64,
@@ -106,8 +111,8 @@ impl Wire {
     }
 
     /// Sends the statement with its parameters, whose answer ends the call. Gives whether the connection did not have it
-    /// prepared.
-    pub(super) fn statement(&mut self, call: i64, sql: &Text, parameters: &[Held]) -> bool {
+    /// prepared. A `tied` one waits for [`Self::sync`].
+    pub(super) fn statement(&mut self, call: i64, sql: &Text, parameters: &[Held], tied: bool) -> bool {
         if self.refuses(call) {
             return false;
         }
@@ -125,7 +130,7 @@ impl Wire {
                 return false;
             }
         };
-        self.begin();
+        let begins = self.begin();
         let is_new = matches!(way, Way::New(..));
         let (columns, kept) = match way {
             Way::Prepared(name, columns) => {
@@ -145,10 +150,20 @@ impl Wire {
             }
         };
         self.out.extend_from_slice(EXECUTE);
-        self.out.extend_from_slice(SYNC);
-        self.expect(Expected::Statement { call, columns, kept });
+        if !tied {
+            self.out.extend_from_slice(SYNC);
+        }
+        self.expect(Expected::Statement { call, columns, kept, tied, begins });
 
         is_new
+    }
+
+    /// Ends the statements that were tied. Where one of them fails, PostgreSQL runs none after it.
+    pub(super) fn sync(&mut self) {
+        if !self.lost && !self.closing {
+            self.out.extend_from_slice(SYNC);
+            self.expect(Expected::Silent);
+        }
     }
 
     /// Sends statements with no parameters, which run as one. One that begins a transaction waits for the next.
@@ -216,13 +231,14 @@ impl Wire {
     }
 
     /// Sends the statement that begins a transaction. With no `Sync` after it, the statement that follows is not run
-    /// where this one fails.
-    fn begin(&mut self) {
-        if let Some(sql) = self.beginning.take() {
-            parse(&mut self.out, None, &sql);
-            bind(&mut self.out, None, &[]);
-            self.out.extend_from_slice(EXECUTE);
-        }
+    /// where this one fails. Gives whether there was one.
+    fn begin(&mut self) -> bool {
+        let Some(sql) = self.beginning.take() else { return false };
+        parse(&mut self.out, None, &sql);
+        bind(&mut self.out, None, &[]);
+        self.out.extend_from_slice(EXECUTE);
+
+        true
     }
 
     fn way(&mut self, sql: &Text, given: usize) -> Result<Way, Failure> {
@@ -304,11 +320,17 @@ impl Wire {
                     (u64::from(digit - b'0').wrapping_mul(place).wrapping_add(sum), place.wrapping_mul(10))
                 };
                 self.affected = digits.fold((0, 1), value).0;
+                self.tied_ended();
             }
+            b'I' => self.tied_ended(),
             b'T' => self.described = Some(columns(body)),
             b'n' => self.described = Some(Columns::from([])),
             b'E' => {
                 self.failure.get_or_insert_with(|| refusal(body));
+                while let Some(Expected::Statement { tied: true, .. }) = self.expected.front() {
+                    self.ended();
+                    self.failure = Some(Failure::stated("25P02", NOT_RUN));
+                }
             }
             // A `COPY` reads what no statement here sends.
             b'G' => {
@@ -325,12 +347,21 @@ impl Wire {
         }
     }
 
+    /// A statement came to its end, which ends the call of a tied one.
+    fn tied_ended(&mut self) {
+        match self.expected.front_mut() {
+            Some(Expected::Statement { begins: begins @ true, .. }) => *begins = false,
+            Some(Expected::Statement { tied: true, .. }) => self.ended(),
+            _ => {}
+        }
+    }
+
     /// Ends the call whose answer arrived whole.
     fn ended(&mut self) {
         let (failure, described) = (self.failure.take(), self.described.take());
         let affected = std::mem::take(&mut self.affected);
         match self.expected.pop_front() {
-            Some(Expected::Statement { call, columns, kept }) => {
+            Some(Expected::Statement { call, columns, kept, .. }) => {
                 if let Some(sql) = kept {
                     self.learn(&sql, described.as_ref());
                 }
@@ -368,6 +399,9 @@ impl Wire {
         }
     }
 }
+
+/// What PostgreSQL says of a statement after one that failed.
+const NOT_RUN: &str = "current transaction is aborted, commands ignored until end of transaction block";
 
 const EXECUTE: &[u8] = b"E\0\0\0\x09\0\0\0\0\0";
 const SYNC: &[u8] = b"S\0\0\0\x04";

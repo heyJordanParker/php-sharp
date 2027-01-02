@@ -24,6 +24,8 @@ impl Front<'_, '_> {
             b"databasePool" => ("sharp_database_pool", Type::Int, &[Type::Text; 4]),
             b"databaseSetsUp" => ("sharp_database_sets_up", Type::Bool, &[Type::Int]),
             b"databaseQuery" => ("sharp_database_query", Type::Int, &[Type::Int, Type::Text, strings]),
+            b"databaseSend" => ("sharp_database_send", Type::Int, &[Type::Int, Type::Text, strings]),
+            b"databaseSent" => ("sharp_database_sent", Type::Bool, &[Type::Int]),
             b"databaseBatch" => ("sharp_database_batch", Type::Int, &[Type::Int, Type::Text]),
             b"databaseTake" => ("sharp_database_take", Type::Int, &[Type::Int]),
             b"databaseTaken" => ("sharp_database_taken", Type::Int, &[Type::Int]),

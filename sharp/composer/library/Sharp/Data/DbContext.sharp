@@ -17,6 +17,10 @@ public class DbContext
     private Map<string, List<int>> places = [:];
 
     private static Map<string, readonly ModelBuilder> models = [:];
+
+    /// How many statements of a save are on their way at once, as Npgsql's Entity Framework Core provider sends.
+    private const int BATCH = 1000;
+
     private Map<int, TrackedEntry> tracked = [:];
     private IdentityMap identity = new IdentityMap();
     /// The answers whose new objects get their `TrackedEntry` once one is asked for, as at a save.
@@ -161,24 +165,31 @@ public class DbContext
     {
         List<TrackedEntry> entries = [];
         List<PropertyValue> values = [];
+        // The stored columns of each entry, or null for one whose properties are all in `values`.
+        List<Any?> stored = [];
         this.makeEntries();
         for (const entry of this.tracked.values()) {
             entries.add(entry.copy());
-            for (const property of entry.model.properties()) {
+            const held = entry.model.storedBy(entry.entity);
+            stored.add(held);
+            for (const property of held == null ? entry.model.properties() : entry.model.related()) {
                 if (property.isInitialized(entry.entity)) {
                     values.add(new PropertyValue(entry.entity, property, property.read(entry.entity)));
                 }
             }
         }
 
-        return new ContextSnapshot(entries, values, this.identity.copy());
+        return new ContextSnapshot(entries, stored, values, this.identity.copy());
     }
 
     internal void restore(ContextSnapshot snapshot)
     {
         Map<int, TrackedEntry> tracked = [:];
-        for (const entry of snapshot.entries) {
+        for (const [index, entry] of snapshot.entries.entries()) {
             tracked.set(entry.id, entry.copy());
+            if (snapshot.stored[index] is List<Any?> held) {
+                entry.model.restore(entry.entity, held);
+            }
         }
         this.tracked = tracked;
         this.identity = snapshot.identity.copy();
@@ -641,12 +652,16 @@ public class DbContext
         if (answer != null) {
             const row = DbContext.valuesAt(answer, entry.at, entry.from, entry.model.width);
             const dialect = this.dialect();
-            const values = entry.model.isPlain ? row : this.valuesOf(entry.model, row, dialect);
-            List<List<Any?>> cells = [];
-            for (int position = 0; position < entry.model.columns.count(); position++) {
-                cells.add(this.cellsOfColumn(entry.model.columns[position], values[position], dialect));
+            if (entry.model.isPlain) {
+                entry.original = row.map(value => [value]);
+            } else {
+                const values = this.valuesOf(entry.model, row, dialect);
+                List<List<Any?>> cells = [];
+                for (int position = 0; position < entry.model.columns.count(); position++) {
+                    cells.add(this.cellsOfColumn(entry.model.columns[position], values[position], dialect));
+                }
+                entry.original = cells;
             }
-            entry.original = cells;
             entry.answer = null;
         }
 
@@ -1114,7 +1129,7 @@ public class DbContext
         }
         const model = entry.model;
         const dialect = this.dialect();
-        const sql = `SELECT ${model.selected} FROM ${model.table} WHERE ${DbContext.keyTest(model)}`;
+        const sql = `SELECT ${model.selected} FROM ${model.table} WHERE ${model.keyTest}`;
         const found = await this.database.queryFirst(sql, this.readKey(entry, dialect));
         if (found == null) {
             const keys = model.keys.map(column => DbContext.shownKey(column.property.read(entry.entity))).join(", ");
@@ -1158,7 +1173,7 @@ public class DbContext
             return known;
         }
         const dialect = this.dialect();
-        const sql = `SELECT ${model.selected} FROM ${model.table} WHERE ${DbContext.keyTest(model)}`;
+        const sql = `SELECT ${model.selected} FROM ${model.table} WHERE ${model.keyTest}`;
         const found =
             await this.database.queryFirst(sql, this.cellsOfColumn(
                 model.key,
@@ -1187,14 +1202,19 @@ public class DbContext
 
     private List<List<Any?>> cellsOf(EntityModel model, Object entity, Dialect dialect)
     {
+        List<Any?> values = model.valuesOf(entity);
+        for (const position of model.relatedPositions) {
+            const relation = model.relationOf(model.columns[position]);
+            if (relation != null) {
+                values[position] = this.keyOf(entity, relation);
+            }
+        }
+        if (model.isPlain) {
+            return values.map(value => [value]);
+        }
         List<List<Any?>> cells = [];
-        for (const column of model.columns) {
-            const relation = model.relationOf(column);
-            const value =
-                relation != null
-                    ? this.keyOf(entity, relation)
-                    : column.property.isInitialized(entity) ? column.property.read(entity) : null;
-            cells.add(this.cellsOfColumn(column, value, dialect));
+        for (const [position, column] of model.columns.entries()) {
+            cells.add(this.cellsOfColumn(column, values[position], dialect));
         }
 
         return cells;
@@ -1209,18 +1229,23 @@ public class DbContext
                 this.insert(entry, plan, dialect);
             }
         }
+        // Rows of one class mostly change in the same columns, whose SQL is the same.
+        EntityModel? lastModel = null;
+        List<int> lastChanged = [];
+        string lastSql = "";
         for (const entry of entries) {
             if (entry.state != EntityState.Modified) {
                 continue;
             }
             List<int> changed = [];
+            const original = this.originalOf(entry);
             for (let position = 0; position < entry.model.columns.count(); position++) {
                 const column = entry.model.columns[position];
-                const relation = entry.model.relationOf(column);
+                const relation = entry.model.relatedPositions.isEmpty() ? null : entry.model.relationOf(column);
                 const related = relation == null ? null : this.relatedOf(entry.entity, relation);
                 const isNew = related != null && this.entryOf(related)?.state == EntityState.Added;
                 const written = !column.isKey && column.computedSql == null;
-                if (written && (isNew || entry.current[position] != this.originalOf(entry)[position])) {
+                if (written && (isNew || entry.current[position] != original[position])) {
                     changed.add(position);
                 }
             }
@@ -1231,31 +1256,22 @@ public class DbContext
                 }
                 continue;
             }
-            List<string> writes = [];
-            for (const position of changed) {
-                const column = entry.model.columns[position];
-                const held = column.heldNames(entry.current[position]);
-                writes = [...writes, ...held.map(name => `${name} = ?`)];
-                if (!column.cases.isEmpty()) {
-                    // The columns of the case the row left.
-                    for (const name of column.heldNames(this.originalOf(entry)[position])) {
-                        if (!held.contains(name)) {
-                            writes.add(`${name} = ${DbContext.unheldValue(dialect)}`);
-                        }
+            if (!(lastModel is EntityModel model && model.name == entry.model.name) || changed != lastChanged) {
+                lastSql = DbContext.update(entry, changed, original, dialect);
+                lastChanged = changed;
+                // The columns a row with cases writes follow from its case.
+                lastModel = entry.model.columns.any(column => !column.cases.isEmpty()) ? null : entry.model;
+            }
+            const step = this.step(entry, StepKind.Update, lastSql, changed, entry.current, plan);
+            List<Any?> values = step.values;
+            for (const [position, isKey] of entry.model.keyPlaces.entries()) {
+                if (isKey) {
+                    for (const cell of entry.current[position]) {
+                        values.add(cell);
                     }
                 }
             }
-            const sets = writes.join(", ");
-            const step =
-                this.step(
-                    entry,
-                    StepKind.Update,
-                    `UPDATE ${entry.model.table} SET ${sets} WHERE ${DbContext.keyTest(entry.model)}`,
-                    changed,
-                    entry.current,
-                    plan,
-                );
-            step.values = [...step.values, ...this.readKey(entry, dialect)];
+            step.values = values;
             plan.steps.add(step);
         }
         for (const entry of entries) {
@@ -1264,7 +1280,7 @@ public class DbContext
                     new Step(
                         entry,
                         StepKind.Delete,
-                        `DELETE FROM ${entry.model.table} WHERE ${DbContext.keyTest(entry.model)}`,
+                        `DELETE FROM ${entry.model.table} WHERE ${entry.model.keyTest}`,
                         this.readKey(entry, dialect),
                         [],
                         [],
@@ -1274,6 +1290,28 @@ public class DbContext
         }
 
         return plan.steps;
+    }
+
+    private static string update(TrackedEntry entry, List<int> changed, List<List<Any?>> original, Dialect dialect)
+    {
+        List<string> writes = [];
+        for (const position of changed) {
+            const column = entry.model.columns[position];
+            const held = column.heldNames(entry.current[position]);
+            for (const name of held) {
+                writes.add(`${name} = ?`);
+            }
+            if (!column.cases.isEmpty()) {
+                // The columns of the case the row left.
+                for (const name of column.heldNames(original[position])) {
+                    if (!held.contains(name)) {
+                        writes.add(`${name} = ${DbContext.unheldValue(dialect)}`);
+                    }
+                }
+            }
+        }
+
+        return `UPDATE ${entry.model.table} SET ${writes.join(", ")} WHERE ${entry.model.keyTest}`;
     }
 
     private void insert(TrackedEntry entry, SavePlan plan, Dialect dialect)
@@ -1351,7 +1389,8 @@ public class DbContext
         List<Any?> values = [];
         List<Bind> binds = [];
         for (const position of positions) {
-            const relation = entry.model.relationOf(entry.model.columns[position]);
+            const relation =
+                entry.model.relatedPositions.isEmpty() ? null : entry.model.relationOf(entry.model.columns[position]);
             const related = relation == null ? null : this.relatedOf(entry.entity, relation);
             const source = related == null ? null : plan.inserts.get(global.spl_object_id(related));
             if (source != null) {
@@ -1381,7 +1420,16 @@ public class DbContext
     private static async int run(Database database, List<Step> steps, Dialect dialect)
     {
         int written = 0;
+        // A statement goes out while those before it are on their way, as Entity Framework Core sends a batch of them, and
+        // one that needs a key they give waits for them.
+        List<Step> sent = [];
+        List<int> calls = [];
         for (const step of steps) {
+            if (!step.binds.isEmpty() || sent.count() == DbContext.BATCH) {
+                await DbContext.answered(database, sent, calls, dialect);
+                sent = [];
+                calls = [];
+            }
             for (const bind of step.binds) {
                 List<Any?> values = step.values;
                 values[bind.index] = bind.source.key;
@@ -1390,33 +1438,64 @@ public class DbContext
             if (step.sql == "") {
                 continue;
             }
+            sent.add(step);
+            calls.add(database.started(step.sql, step.values));
+            written += 1;
+            // What a row's own statement gives is asked for right after it.
+            if (
+                (step.kind == StepKind.Insert && step.entry.model.generated && dialect == Dialect.MySql)
+                || (step.kind != StepKind.Delete && !step.entry.model.computedPositions.isEmpty())
+            ) {
+                await DbContext.answered(database, sent, calls, dialect);
+                sent = [];
+                calls = [];
+            }
+        }
+        await DbContext.answered(database, sent, calls, dialect);
+
+        return written;
+    }
+
+    /// Waits for the answers of the steps that were sent, and throws what the first that failed met.
+    private static async void answered(Database database, List<Step> sent, List<int> calls, Dialect dialect)
+    {
+        if (sent.isEmpty()) {
+            return;
+        }
+        database.sent();
+        SaveChangesError? failed = null;
+        for (const [index, step] of sent.entries()) {
             try {
-                if (step.kind == StepKind.Insert) {
-                    if (!step.entry.model.generated) {
-                        await database.execute(step.sql, step.values);
-                    } else if (dialect == Dialect.MySql) {
-                        await database.execute(step.sql, step.values);
-                        step.key = await database.scalar("SELECT LAST_INSERT_ID()");
-                    } else {
-                        step.key = await database.scalar(step.sql, step.values);
-                    }
-                } else if (await database.execute(step.sql, step.values) == 0) {
+                const givesKey = step.kind == StepKind.Insert && step.entry.model.generated && dialect != Dialect.MySql;
+                const answer = await database.ended(calls[index], step.sql, step.values, givesKey);
+                if (failed != null) {
+                    continue;
+                }
+                if (givesKey) {
+                    step.key = answer;
+                } else if (step.kind == StepKind.Insert && step.entry.model.generated) {
+                    step.key = await database.scalar("SELECT LAST_INSERT_ID()");
+                } else if (step.kind != StepKind.Insert && answer == 0) {
                     throw new SaveChangesError(
                         `Saving \`${DbContext.shortName(step.entry.model.type)}\` changed no row: another call deleted it.`,
                     );
                 }
-                if (step.kind != StepKind.Delete && !step.entry.model.computedPositions().isEmpty()) {
+                if (step.kind != StepKind.Delete && !step.entry.model.computedPositions.isEmpty()) {
                     step.computed = await DbContext.computedOf(database, step);
                 }
             } catch (SaveChangesError failure) {
-                throw failure;
+                failed ??= failure;
             } catch (Throwable failure) {
-                throw DbContext.refusal(step.entry.model, failure);
+                failed ??= DbContext.refusal(step.entry.model, failure);
             }
-            written += 1;
+            // Statements that wait for their turn are not sent after one that failed.
+            if (failed != null && !database.sendsAhead()) {
+                break;
+            }
         }
-
-        return written;
+        if (failed != null) {
+            throw failed;
+        }
     }
 
     private static async List<Any?> computedOf(Database database, Step step)
@@ -1436,10 +1515,10 @@ public class DbContext
                 }
             }
         }
-        const names = model.computedPositions().flatMap(position => model.columns[position].columnNames());
+        const names = model.computedPositions.flatMap(position => model.columns[position].columnNames());
         const found =
             await database.queryFirst(
-                `SELECT ${names.join(", ")} FROM ${model.table} WHERE ${DbContext.keyTest(model)}`,
+                `SELECT ${names.join(", ")} FROM ${model.table} WHERE ${model.keyTest}`,
                 key,
             ) ?? throw new InvalidOperationException(
                 `\`${DbContext.shortName(model.type)}\` is gone, so its computed columns can't be read.`,
@@ -1475,7 +1554,7 @@ public class DbContext
     {
         const model = step.entry.model;
         int at = 0;
-        for (const position of model.computedPositions()) {
+        for (const position of model.computedPositions) {
             const column = model.columns[position];
             Map<string, Any?> own = [:];
             for (const name of column.columnNames()) {
@@ -1497,6 +1576,21 @@ public class DbContext
         const dialect = this.dialect();
         for (const step of steps) {
             const entry = step.entry;
+            if (step.kind == StepKind.Update && step.binds.isEmpty() && step.computed.isEmpty()) {
+                // A context keeps its own map of the object by the key it had.
+                const original = this.originalOf(entry);
+                bool moved = false;
+                for (const [position, isKey] of entry.model.keyPlaces.entries()) {
+                    moved = moved || (isKey && original[position] != step.cells[position]);
+                }
+                entry.original = step.cells;
+                entry.answer = null;
+                entry.state = EntityState.Unchanged;
+                entry.isMarked = false;
+                if (!moved) {
+                    continue;
+                }
+            }
             const key = entry.model.keys.map(column => column.property.read(entry.entity));
             if (step.kind == StepKind.Delete) {
                 this.identity.remove(entry.model.table, key);
@@ -1506,9 +1600,7 @@ public class DbContext
             }
             entry.state = EntityState.Unchanged;
             entry.isMarked = false;
-            entry.original = step.kind == StepKind.Update && step.binds.isEmpty() && step.computed.isEmpty()
-                ? step.cells
-                : this.cellsOf(entry.model, entry.entity, dialect);
+            entry.original = this.cellsOf(entry.model, entry.entity, dialect);
             entry.answer = null;
             this.identity.set(entry.model.table, key, entry.entity);
         }
@@ -1530,13 +1622,6 @@ public class DbContext
 
     private List<Any?> readKey(TrackedEntry entry, Dialect dialect) =>
         entry.model.keys.flatMap(column => this.cellsOfColumn(column, column.property.read(entry.entity), dialect));
-
-    private static string keyTest(EntityModel model) =>
-        model
-            .keys
-            .flatMap(column => column.columnNames())
-            .map(name => `${name} = ?`)
-            .join(" AND ");
 
     private List<Any?> cellsOfColumn(EntityColumn column, Any? value, Dialect dialect)
     {

@@ -531,6 +531,21 @@ impl Text {
         }
     }
 
+    /// A text with a copy of each part's bytes, one after the other.
+    #[must_use]
+    pub fn of_parts(parts: &[&[u8]]) -> Self {
+        let length = parts.iter().map(|part| part.len()).sum();
+        // SAFETY: the copies fill the room, which is as long as the parts together and apart from them.
+        unsafe {
+            Self::written(length, |mut room| {
+                for part in parts {
+                    std::ptr::copy_nonoverlapping(part.as_ptr(), room, part.len());
+                    room = room.add(part.len());
+                }
+            })
+        }
+    }
+
     /// A text with a copy of the bytes.
     #[must_use]
     #[inline]

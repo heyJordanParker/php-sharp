@@ -6,6 +6,8 @@ import Sharp.Internal;
 extern Internal.databasePool uses none;
 extern Internal.databaseSetsUp uses none;
 extern Internal.databaseQuery uses any;
+extern Internal.databaseSend uses any;
+extern Internal.databaseSent uses any;
 extern Internal.databaseBatch uses any;
 extern Internal.databaseTake uses any;
 extern Internal.databaseTaken uses any;
@@ -107,6 +109,21 @@ internal class DriverConnection
     public async int execute(string sql, List<Any?> parameters) =>
         Internal.databaseAffected(await this.answered(sql, parameters));
 
+    /// The call of one of several statements of a transaction, which `sent` follows once the last was started.
+    public int started(string sql, List<Any?> parameters) => Internal.databaseSend(this.at(), sql, parameters);
+
+    public void sent()
+    {
+        Internal.databaseSent(this.at());
+    }
+
+    public async Any? ended(int call, string sql, List<Any?> parameters, bool givesValue)
+    {
+        const over = await this.over(call, sql, parameters);
+
+        return givesValue ? Internal.databaseScalar(over) : Internal.databaseAffected(over);
+    }
+
     public async int upsert(string sql, List<Any?> parameters) =>
         Internal.databaseAffected(await this.answered(sql, parameters));
 
@@ -127,9 +144,12 @@ internal class DriverConnection
         throw new InvalidOperationException("Database: a native program does not wait for a notification yet.");
     }
 
-    private async int answered(string sql, List<Any?> parameters)
+    private async int answered(string sql, List<Any?> parameters) =>
+        await this.over(Internal.databaseQuery(this.at(), sql, parameters), sql, parameters);
+
+    private async int over(int started, string sql, List<Any?> parameters)
     {
-        int call = Internal.databaseQuery(this.at(), sql, parameters);
+        int call = started;
         Internal.databaseAwait(call);
         while (await this.setUp(call)) {
             call = Internal.databaseQuery(this.at(), sql, parameters);

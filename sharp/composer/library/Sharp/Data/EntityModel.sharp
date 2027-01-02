@@ -47,10 +47,38 @@ internal final class EntityModel
         const names = columns.flatMap(column => column.columnNames());
         this.columnNames = this.isFamily ? [...names, tagColumn ?? ""] : names;
         this.selected = written ?? this.columnNames.join(", ");
+        List<int> computed = [];
+        List<int> related = [];
+        List<string> tests = [];
+        for (const [position, column] of columns.entries()) {
+            if (column.computedSql != null) {
+                computed.add(position);
+            }
+            if (relations.any(relation => relation.foreignKey.name == column.name)) {
+                related.add(position);
+            }
+        }
+        for (const key of keys) {
+            for (const name of key.columnNames()) {
+                tests.add(`${name} = ?`);
+            }
+        }
+        this.computedPositions = computed;
+        this.relatedPositions = related;
+        this.keyTest = tests.join(" AND ");
     }
 
     /// The name of `type`.
     internal string name { get; }
+
+    /// The places of the columns the database computes.
+    internal List<int> computedPositions { get; }
+
+    /// The places of the columns that hold the key of a related object.
+    internal List<int> relatedPositions { get; }
+
+    /// What is true of the row with a key, whose values follow.
+    internal string keyTest { get; }
 
     /// The columns a row of this class holds, in order: each column's, then the tag's in a family.
     internal List<string> columnNames { get; }
@@ -94,6 +122,32 @@ internal final class EntityModel
         EntityCode.rowAt(this.read, answer, row, from) ?? throw new InvalidOperationException(
             "A row function made no object.",
         );
+
+    /// What the property of each of `columns` holds on the object, null for one with no value yet.
+    internal List<Any?> valuesOf(Object entity) =>
+        this.storedBy(entity) ?? this.columns.map(column => column.property.isInitialized(entity)
+            ? column.property.read(entity)
+            : null);
+
+    /// The same where the build reads them, in which only a property that takes no null may have no value, or null where
+    /// each is read by its name.
+    internal List<Any?>? storedBy(Object entity)
+    {
+        const values = EntityCode.values(this.read, entity);
+
+        return values.count() == this.columns.count() ? values : null;
+    }
+
+    /// Writes back what `storedBy` gave.
+    internal void restore(Object entity, List<Any?> values)
+    {
+        for (const [position, column] of this.columns.entries()) {
+            const value = values[position];
+            if (value != null || column.type.isNullable()) {
+                column.property.fill(entity, value);
+            }
+        }
+    }
 
     /// Writes the objects of one of `lists` into an object of the class.
     internal void fillList(Object entity, EntityProperty property, List<Object> related)
@@ -273,22 +327,15 @@ internal final class EntityModel
         return position;
     }
 
-    /// The places of the columns the database computes.
-    internal List<int> computedPositions()
-    {
-        List<int> positions = [];
-        for (let position = 0; position < this.columns.count(); position++) {
-            if (this.columns[position].computedSql != null) {
-                positions.add(position);
-            }
-        }
-
-        return positions;
-    }
-
     internal List<EntityProperty> properties() =>
         [
             ...this.columns.map(column => column.property),
+            ...this.related(),
+        ];
+
+    /// The properties that hold related objects.
+    internal List<EntityProperty> related() =>
+        [
             ...this.relations.map(relation => relation.property),
             ...this.lists.map(list => list.property),
         ];

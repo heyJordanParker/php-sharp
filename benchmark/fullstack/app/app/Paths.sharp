@@ -10,6 +10,8 @@ internal static class Paths
 
     internal static RoutePath<QueriesRoute> queries { get; } = new RoutePath<QueriesRoute>("/queries");
 
+    internal static RoutePath<QueriesRoute> updates { get; } = new RoutePath<QueriesRoute>("/updates");
+
     internal static RoutePath<IdRoute> order { get; } = new RoutePath<IdRoute>("/orders/{id}");
 
     internal static RoutePath<NewOrder> orders { get; } = new RoutePath<NewOrder>("/orders");

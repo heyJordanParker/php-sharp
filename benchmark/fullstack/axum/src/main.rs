@@ -145,7 +145,7 @@ async fn json() -> Json<Message> {
 
 /// The handlers on one of SQLx's databases, whose SQL is the same.
 macro_rules! handlers {
-    ($name:ident, $pool:ty) => {
+    ($name:ident, $pool:ty, $write:ident) => {
         mod $name {
             use super::*;
 
@@ -164,6 +164,23 @@ macro_rules! handlers {
                     let sql = "SELECT id, random_number FROM world WHERE id = $1";
                     worlds.push(sqlx::query_as(sql).bind(random_id()).fetch_one(&mut *connection).await?);
                 }
+
+                Ok(Json(worlds))
+            }
+
+            async fn updates(State(pool): Pool, Query(asked): Query<Queries>) -> Result<Json<Vec<World>>, Failure> {
+                // Each request writes its rows in one order, so two never wait for each other.
+                let mut ids: Vec<i32> = (0..asked.queries).map(|_| random_id()).collect();
+                ids.sort_unstable();
+                let mut worlds: Vec<World> = Vec::with_capacity(ids.len());
+                let mut connection = pool.acquire().await?;
+                for id in ids {
+                    let sql = "SELECT id, random_number FROM world WHERE id = $1";
+                    let mut world: World = sqlx::query_as(sql).bind(id).fetch_one(&mut *connection).await?;
+                    world.random_number = random_id();
+                    worlds.push(world);
+                }
+                super::$write(&mut connection, &worlds).await?;
 
                 Ok(Json(worlds))
             }
@@ -239,6 +256,7 @@ macro_rules! handlers {
                     .route("/json", get(json))
                     .route("/products/{id}", get(product))
                     .route("/queries", get(queries))
+                    .route("/updates", post(updates))
                     .route("/orders/{id}", get(order))
                     .route("/orders", post(buy))
                     .route("/catalog", get(catalog))
@@ -248,8 +266,29 @@ macro_rules! handlers {
     };
 }
 
-handlers!(postgres, sqlx::PgPool);
-handlers!(sqlite, sqlx::SqlitePool);
+/// Writes every row with one statement.
+async fn write_postgres(connection: &mut sqlx::PgConnection, worlds: &[World]) -> Result<(), sqlx::Error> {
+    let sql = "UPDATE world SET random_number = new.number FROM unnest($1::int[], $2::int[]) AS new (id, number) WHERE world.id = new.id";
+    let ids: Vec<i32> = worlds.iter().map(|world| world.id).collect();
+    let numbers: Vec<i32> = worlds.iter().map(|world| world.random_number).collect();
+    sqlx::query(sql).bind(ids).bind(numbers).execute(connection).await?;
+
+    Ok(())
+}
+
+async fn write_sqlite(connection: &mut sqlx::SqliteConnection, worlds: &[World]) -> Result<(), sqlx::Error> {
+    use sqlx::Connection;
+    let mut transaction = connection.begin().await?;
+    for world in worlds {
+        let sql = "UPDATE world SET random_number = $1 WHERE id = $2";
+        sqlx::query(sql).bind(world.random_number).bind(world.id).execute(&mut *transaction).await?;
+    }
+
+    transaction.commit().await
+}
+
+handlers!(postgres, sqlx::PgPool, write_postgres);
+handlers!(sqlite, sqlx::SqlitePool, write_sqlite);
 
 #[tokio::main]
 async fn main() {

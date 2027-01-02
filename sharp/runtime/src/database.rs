@@ -65,6 +65,20 @@ pub extern "C" fn sharp_database_query(at: i64, sql: ManuallyDrop<Text>, paramet
     lanes::statement(at, &sql, &parameters)
 }
 
+/// [`sharp_database_query`] for a statement of a save on a lane, which [`sharp_database_sent`] follows once all of them
+/// were started.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_send(at: i64, sql: ManuallyDrop<Text>, parameters: ManuallyDrop<List<Held>>) -> i64 {
+    lanes::tied(at, &sql, &parameters)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_sent(at: i64) -> bool {
+    lanes::sync(at);
+
+    true
+}
+
 /// Starts statements with no parameters, run as one, as `BEGIN`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_batch(at: i64, sql: ManuallyDrop<Text>) -> i64 {

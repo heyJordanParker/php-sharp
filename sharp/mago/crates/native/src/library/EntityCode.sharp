@@ -7,6 +7,7 @@ extern Internal.entityMapping uses none;
 extern Internal.entityRow uses none;
 extern Internal.entityRowAt uses none;
 extern Internal.entityFillList uses none;
+extern Internal.entityValues uses none;
 extern Internal.databaseCount uses none;
 extern Internal.databaseColumn uses none;
 
@@ -40,6 +41,8 @@ internal static class EntityCode
     {
         Internal.entityFillList(written, property.name, entity, related);
     }
+
+    internal static List<Any?> values(string written, Object entity) => Internal.entityValues(written, entity);
 
     private static List<List<Any?>> listed(Any answer) =>
         answer is ListRows rows ? rows.all : throw new InvalidOperationException("Database: an answer with no rows.");

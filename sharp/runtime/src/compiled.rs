@@ -869,7 +869,7 @@ pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
     // Two names in lowercase differ in more than their case.
     let mut held: Vec<Text> = Vec::new();
     let is_lower = values.strings().all(|(name, _)| !name.iter().any(u8::is_ascii_uppercase));
-    let breaks = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
+    let breaks = |text: &[u8]| memchr::memchr2(b'\r', b'\n', text).is_some();
     let refusal = |parts: &[&[u8]]| Text::new(parts.concat());
     for (name, value) in values.strings() {
         if breaks(&name) {

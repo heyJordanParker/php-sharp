@@ -17,6 +17,7 @@ local make = {
     json = function() return wrk.format("GET", "/json") end,
     product = function() return wrk.format("GET", "/products/" .. id(1000)) end,
     queries = function() return wrk.format("GET", "/queries?queries=20") end,
+    updates = function() return wrk.format("POST", "/updates?queries=20") end,
     order = function() return wrk.format("GET", "/orders/" .. id(10000)) end,
     buy = function()
         local lines = {}

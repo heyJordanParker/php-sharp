@@ -23,6 +23,8 @@ thread_local! {
     static HEAD: RefCell<Head> = const { RefCell::new(Head::new()) };
 }
 
+/// How many bytes of header lines there is room for at first.
+const HEADERS: usize = 128;
 const HTML: &[u8] = b"content-type: text/html; charset=UTF-8\n";
 
 /// The status and the header lines of the response that is being written.
@@ -119,19 +121,20 @@ pub(crate) fn started() -> SystemTime {
     STARTED.get()
 }
 
-fn text(bytes: impl FnOnce(&Request<'_>) -> Vec<u8>) -> Text {
-    Text::new(read(bytes))
+fn text(bytes: impl FnOnce(&Request<'_>) -> Text) -> Text {
+    // SAFETY: as in `read`.
+    REQUEST.get().map_or_else(|| Text::of(b""), |request| bytes(unsafe { request.as_ref() }))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_method() -> Text {
-    text(|request| request.method.to_bytes().to_vec())
+    text(|request| Text::of(request.method.to_bytes()))
 }
 
 /// `<scheme>://<host><path and query>`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_url() -> Text {
-    text(|request| [request.scheme.to_bytes(), b"://", request.host, request.uri].concat())
+    text(|request| Text::of_parts(&[request.scheme.to_bytes(), b"://", request.host, request.uri]))
 }
 
 /// Each header by its name in lower case, which comes once: the fields of one name are joined by ", ", and the Cookie
@@ -154,7 +157,7 @@ pub extern "C" fn sharp_request_headers() -> Keyed {
                 value.extend_from_slice(other.value.bytes());
             }
             let name = Text::new(name.to_ascii_lowercase());
-            headers.put(Key::Text(name), Mixed::String(Text::new(value.into_owned())).into_slot());
+            headers.put(Key::Text(name), Mixed::String(Text::of(&value)).into_slot());
         }
     });
 
@@ -163,12 +166,12 @@ pub extern "C" fn sharp_request_headers() -> Keyed {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_body() -> Text {
-    text(|request| request.body.to_vec())
+    text(|request| Text::of(request.body))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_remote_address() -> Text {
-    text(|request| request.remote_addr.to_bytes().to_vec())
+    text(|request| Text::of(request.remote_addr.to_bytes()))
 }
 
 /// The host the client named without its port: an IPv6 literal keeps its brackets.
@@ -182,7 +185,7 @@ pub extern "C" fn sharp_request_host() -> Text {
             host.iter().position(|&byte| byte == b':')
         };
 
-        host[..end.unwrap_or(host.len())].to_vec()
+        Text::of(&host[..end.unwrap_or(host.len())])
     })
 }
 
@@ -205,7 +208,9 @@ pub unsafe extern "C" fn sharp_response_header(
     value: std::mem::ManuallyDrop<Text>,
 ) -> bool {
     HEAD.with_borrow_mut(|head| {
-        if name.eq_ignore_ascii_case(b"content-type") {
+        if head.headers.is_empty() {
+            head.headers.reserve(HEADERS);
+        } else if name.eq_ignore_ascii_case(b"content-type") {
             let mut kept = Vec::new();
             for line in head.headers.split_inclusive(|&byte| byte == b'\n') {
                 if !names(line, b"content-type") {

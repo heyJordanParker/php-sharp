@@ -21,6 +21,7 @@ internal class ShopRoutes
             .get(Paths.json, (HttpContext c, HomeRoute route) => HttpResponse.json(new Message("Hello, World!")))
             .get(Paths.product, this.product)
             .get(Paths.queries, this.queries)
+            .post(Paths.updates, this.updates, disableAntiforgery: true)
             .get(Paths.order, this.order)
             .post(Paths.orders, this.buy)
             .get(Paths.catalog, this.catalog);
@@ -40,6 +41,24 @@ internal class ShopRoutes
             const id = this.random.nextInt(1, 10_001);
             worlds.add(await this.shop.worlds.filter(world => world.id == id).first());
         }
+
+        return HttpResponse.json(worlds);
+    }
+
+    private async HttpResponse updates(HttpContext context, QueriesRoute route)
+    {
+        // Each request writes its rows in one order, so two never wait for each other.
+        List<int> ids = [];
+        for (let index = 0; index < route.queries; index++) {
+            ids.add(this.random.nextInt(1, 10_001));
+        }
+        List<World> worlds = [];
+        for (const id of ids.sortedBy(id => id)) {
+            const world = await this.shop.worlds.filter(world => world.id == id).first();
+            world.randomNumber = this.random.nextInt(1, 10_001);
+            worlds.add(world);
+        }
+        await this.database.transaction(async () => this.shop.saveChanges(), isolation: IsolationLevel.ReadCommitted);
 
         return HttpResponse.json(worlds);
     }

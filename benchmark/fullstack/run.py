@@ -32,11 +32,12 @@ import urllib.request
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 BUILD = pathlib.Path(os.environ.get("FULLSTACK_BUILD", ROOT / "sharp/build/fullstack"))
-TESTS = ["json", "product", "queries", "order", "buy", "catalog"]
+TESTS = ["json", "product", "queries", "updates", "order", "buy", "catalog"]
 ONE = {
     "json": ("GET", "/json", None),
     "product": ("GET", "/products/7", None),
     "queries": ("GET", "/queries?queries=20", None),
+    "updates": ("POST", "/updates?queries=20", b""),
     "order": ("GET", "/orders/42", None),
     "buy": ("POST", "/orders", b'{"customerId":5,"lines":[{"productId":9,"quantity":2},{"productId":3,"quantity":1}]}'),
     "catalog": ("GET", "/catalog?after=900", None),
@@ -203,7 +204,7 @@ def shape(test, answer):
             entities.get(found[0], found[0]), entities.get(found[0], found[0])), body)
         return status, kind, re.sub(r">\s+<", "><", text).strip()
     value = json.loads(body) if body else None
-    if test == "queries":
+    if test in ("queries", "updates"):
         value = [sorted(row) for row in value]
     if test == "buy":
         value = {**value, "id": 0}

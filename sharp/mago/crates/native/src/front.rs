@@ -13891,6 +13891,12 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.entity_row_at(body, [class.value, answer.value, row.value, from.value]);
             }
             if self.names_internal(object)
+                && name.value == b"entityValues"
+                && let [Argument::Positional(class), Argument::Positional(entity)] = arguments.arguments.as_slice()
+            {
+                return self.entity_values(body, [class.value, entity.value]);
+            }
+            if self.names_internal(object)
                 && name.value == b"entityFillList"
                 && let [
                     Argument::Positional(class),

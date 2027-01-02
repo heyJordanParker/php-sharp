@@ -1174,6 +1174,15 @@ function entityRow(string $class, array $values): mixed {}
 function entityRowAt(string $class, string $answer, int $row, int $from): mixed {}
 
 /**
+ * What each column's property of `$entity`, an object of the entity class PHP names `$class`, holds, null for one with no
+ * value yet, or no values for a class whose properties are only read by name. Only the native build's
+ * `Sharp.Data.EntityCode` calls it.
+ *
+ * @return list<mixed>
+ */
+function entityValues(string $class, object $entity): array {}
+
+/**
  * Writes `$related` into the list `$property` of `$entity`, an object of the entity class PHP names `$class`. Only the
  * native build's `Sharp.Data.EntityCode` calls it.
  *
@@ -1242,8 +1251,9 @@ function responseFinish(): void {}
 /**
  * The database calls a native program's `DriverConnection` makes. `databasePool` gives the number of a thread's
  * connections to one database, and `databaseTaken` that of a lane, which is one of them alone. `databaseQuery` and
- * `databaseBatch` start a statement on either, and `databaseTake` takes a lane. Each gives the number of its call,
- * `databaseAwait` pauses until it ends, and the rest read its answer.
+ * `databaseBatch` start a statement on either, and `databaseTake` takes a lane. `databaseSend` starts one of several on a
+ * lane, which `databaseSent` ends. Each gives the number of its call, `databaseAwait` pauses until it ends, and the rest
+ * read its answer.
  */
 function databasePool(string $driver, string $settings, string $user, string $password): int {}
 
@@ -1253,6 +1263,13 @@ function databaseSetsUp(int $pool): void {}
  * @param list<mixed> $parameters
  */
 function databaseQuery(int $at, string $sql, array $parameters): int {}
+
+/**
+ * @param list<mixed> $parameters
+ */
+function databaseSend(int $at, string $sql, array $parameters): int {}
+
+function databaseSent(int $at): void {}
 
 function databaseBatch(int $at, string $sql): int {}
 

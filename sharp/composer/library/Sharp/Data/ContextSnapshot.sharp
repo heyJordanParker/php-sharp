@@ -4,6 +4,7 @@ internal final class ContextSnapshot
 {
     internal ContextSnapshot(
         internal List<TrackedEntry> entries { get; },
+        internal List<Any?> stored { get; },
         internal List<PropertyValue> values { get; },
         internal IdentityMap identity { get; },
     ) {}

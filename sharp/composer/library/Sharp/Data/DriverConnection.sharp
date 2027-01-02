@@ -54,6 +54,14 @@ internal class DriverConnection
     public async int execute(string sql, List<Any?> parameters) =>
         global.intval(await this.call("execute", DriverConnection.field(sql) + DriverConnection.encoded(parameters)));
 
+    // Under this engine a statement is sent once the one before it gave its answer.
+    public int started(string sql, List<Any?> parameters) => 0;
+
+    public void sent() {}
+
+    public async Any? ended(int call, string sql, List<Any?> parameters, bool givesValue) =>
+        givesValue ? await this.scalar(sql, parameters) : await this.execute(sql, parameters);
+
     public async int upsert(string sql, List<Any?> parameters) =>
         global.intval(await this.call("upsert", DriverConnection.field(sql) + DriverConnection.encoded(parameters)));
 

@@ -81,6 +81,8 @@ const (
 	linesSQL   = "SELECT p.name AS product, l.quantity, l.price_cents FROM order_lines l JOIN products p ON p.id = l.product_id WHERE l.order_id = $1 ORDER BY l.id"
 	takeSQL    = "UPDATE products SET stock = stock - $1 WHERE id = $2 RETURNING price_cents"
 	insertSQL  = "INSERT INTO orders (customer_id, total_cents, status) VALUES ($1, $2, $3) RETURNING id"
+	updatesSQL = "UPDATE world SET random_number = new.number FROM unnest($1::int[], $2::int[]) AS new (id, number) WHERE world.id = new.id"
+	updateSQL  = "UPDATE world SET random_number = $1 WHERE id = $2"
 	lineSQL    = "INSERT INTO order_lines (order_id, product_id, quantity, price_cents) VALUES ($1, $2, $3, $4)"
 	catalogSQL = "SELECT id, name, description, price_cents, stock FROM products WHERE id > $1 ORDER BY id LIMIT 50"
 )
@@ -93,6 +95,7 @@ var catalogTemplate = template.Must(template.New("catalog").Parse(catalogHTML))
 type store interface {
 	product(ctx context.Context, id int) (product, error)
 	worlds(ctx context.Context, count int) ([]world, error)
+	updates(ctx context.Context, count int) ([]world, error)
 	order(ctx context.Context, id int) (order, error)
 	buy(ctx context.Context, asked newOrder) (created, error)
 	catalog(ctx context.Context, after int) ([]product, error)
@@ -118,6 +121,34 @@ func (s postgres) worlds(ctx context.Context, count int) ([]world, error) {
 		}
 	}
 	return worlds, nil
+}
+
+// sortedIDs gives the ids a request writes in one order, so two never wait for each other.
+func sortedIDs(count int) []int {
+	ids := make([]int, count)
+	for i := range ids {
+		ids[i] = rand.IntN(10000) + 1
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (s postgres) updates(ctx context.Context, count int) ([]world, error) {
+	worlds, ids, numbers := make([]world, count), make([]int32, count), make([]int32, count)
+	connection, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Release()
+	for i, id := range sortedIDs(count) {
+		if err := connection.QueryRow(ctx, worldSQL, id).Scan(&worlds[i].ID, &worlds[i].RandomNumber); err != nil {
+			return nil, err
+		}
+		worlds[i].RandomNumber = rand.Int32N(10000) + 1
+		ids[i], numbers[i] = worlds[i].ID, worlds[i].RandomNumber
+	}
+	_, err = connection.Exec(ctx, updatesSQL, ids, numbers)
+	return worlds, err
 }
 
 func (s postgres) order(ctx context.Context, id int) (o order, err error) {
@@ -187,7 +218,7 @@ func (s postgres) catalog(ctx context.Context, after int) ([]product, error) {
 // sqlite keeps each statement prepared, as database/sql does for a *sql.Stmt.
 type sqlite struct {
 	db                                                     *sql.DB
-	one, world, head, lines, take, insert, addLine, listed *sql.Stmt
+	one, world, head, lines, take, insert, addLine, listed, update *sql.Stmt
 }
 
 func openSqlite(url string, pool int) sqlite {
@@ -205,7 +236,7 @@ func openSqlite(url string, pool int) sqlite {
 		}
 		return statement
 	}
-	return sqlite{db, prepare(productSQL), prepare(worldSQL), prepare(orderSQL), prepare(linesSQL), prepare(takeSQL), prepare(insertSQL), prepare(lineSQL), prepare(catalogSQL)}
+	return sqlite{db, prepare(productSQL), prepare(worldSQL), prepare(orderSQL), prepare(linesSQL), prepare(takeSQL), prepare(insertSQL), prepare(lineSQL), prepare(catalogSQL), prepare(updateSQL)}
 }
 
 func (s sqlite) product(ctx context.Context, id int) (p product, err error) {
@@ -221,6 +252,28 @@ func (s sqlite) worlds(ctx context.Context, count int) ([]world, error) {
 		}
 	}
 	return worlds, nil
+}
+
+func (s sqlite) updates(ctx context.Context, count int) ([]world, error) {
+	worlds := make([]world, count)
+	for i, id := range sortedIDs(count) {
+		if err := s.world.QueryRowContext(ctx, id).Scan(&worlds[i].ID, &worlds[i].RandomNumber); err != nil {
+			return nil, err
+		}
+		worlds[i].RandomNumber = rand.Int32N(10000) + 1
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	update := tx.StmtContext(ctx, s.update)
+	for _, w := range worlds {
+		if _, err := update.ExecContext(ctx, w.RandomNumber, w.ID); err != nil {
+			return nil, err
+		}
+	}
+	return worlds, tx.Commit()
 }
 
 func (s sqlite) order(ctx context.Context, id int) (o order, err error) {
@@ -352,6 +405,12 @@ func main() {
 	mux.HandleFunc("GET /queries", func(w http.ResponseWriter, r *http.Request) {
 		if count, ok := number(w, r.URL.Query().Get("queries")); ok {
 			value, err := s.worlds(r.Context(), count)
+			answer(w, 200, value, err)
+		}
+	})
+	mux.HandleFunc("POST /updates", func(w http.ResponseWriter, r *http.Request) {
+		if count, ok := number(w, r.URL.Query().Get("queries")); ok {
+			value, err := s.updates(r.Context(), count)
 			answer(w, 200, value, err)
 		}
 	})

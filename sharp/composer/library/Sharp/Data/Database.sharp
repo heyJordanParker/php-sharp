@@ -175,6 +175,19 @@ public effect abstract class Database
         }
     }
 
+    /// Whether a statement of a transaction goes out while those before it are on their way.
+    internal virtual bool sendsAhead() => false;
+
+    /// Sends the statement where `sendsAhead`, and gives its call. `sent` follows the last of them.
+    internal virtual int started(string sql, List<Any?> parameters) => 0;
+
+    internal virtual void sent() {}
+
+    /// What the statement of the call gave, the value of its first column or how many rows it wrote. One that was not sent
+    /// ahead runs now.
+    internal virtual async Any? ended(int call, string sql, List<Any?> parameters, bool givesValue) =>
+        givesValue ? await this.scalar(sql, parameters) : await this.execute(sql, parameters);
+
     /// Runs `work`, whose statements no other comes between.
     private async T alone<T>(Async<T> work)
     {

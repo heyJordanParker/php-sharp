@@ -61,6 +61,29 @@ public effect class SystemPostgresDatabase : PostgresDatabase, Disposable
         return await this.inTurn(this.database.execute(sql, parameters));
     }
 
+    internal override bool sendsAhead() => this.database.hasLanes() && Class.of(this) == typeof(SystemPostgresDatabase);
+
+    internal override int started(string sql, List<Any?> parameters)
+    {
+        this.checkWrites("execute");
+
+        return this.sendsAhead() ? this.database.started(sql, parameters) : 0;
+    }
+
+    internal override void sent()
+    {
+        this.database.sent();
+    }
+
+    internal override async Any? ended(int call, string sql, List<Any?> parameters, bool givesValue)
+    {
+        if (this.sendsAhead()) {
+            return await this.database.ended(call, sql, parameters, givesValue);
+        }
+
+        return givesValue ? await this.scalar(sql, parameters) : await this.execute(sql, parameters);
+    }
+
     public override async void listen(string channel)
     {
         await this.inTurn(this.database.batch(`LISTEN "${channel.replace("\"", "\"\"")}"`));
