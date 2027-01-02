@@ -254,7 +254,7 @@ impl Server {
     /// caller goes on.
     pub fn walk_tests_ahead(&self, stack_size: usize) {
         let walked = Arc::clone(&self.walked);
-        let codebase = self.codebase().clone();
+        let codebase = self.service.shared_codebase();
         let references = self.service.shared_symbol_references();
         // Without the thread, the first caller works it out.
         let _ = std::thread::Builder::new().name("tests".to_owned()).stack_size(stack_size).spawn(move || {
