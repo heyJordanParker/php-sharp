@@ -2,6 +2,4 @@ namespace Sharp.Interop;
 
 // A C string, whose bytes end at the first zero byte, which a `string` passes to where a declaration of `extern "C"`
 // takes it.
-public struct CString : string
-{
-}
+public struct CString : string {}

@@ -45,6 +45,8 @@ use crate::commands::restore::Install;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
+use mago_database::project::Profile;
+use mago_database::project::read_profile;
 use mago_server::Server;
 
 /// How many sets of type arguments a program may use before its generics are taken to grow without end.
@@ -91,6 +93,10 @@ pub struct NativeCommand {
     /// they were before a native web program compiles its own of them.
     #[arg(skip)]
     pub fresh: bool,
+
+    /// What `sharp.toml`'s profile asks, and the release profile for `sharp native` itself.
+    #[arg(skip)]
+    pub profile: Profile,
 }
 
 /// `sharp debug native-runtime`, which a build of the runtime runs once.
@@ -342,14 +348,23 @@ impl NativeCommand {
                 &serde_json::to_vec(&configuration.server)?,
                 &self.runtime,
                 &object,
+                self.profile.opt_level,
             )
         } else {
-            mago_native::llvm::write_object(&program, &self.runtime, &object)
+            mago_native::llvm::write_object(&program, &self.runtime, &object, self.profile.opt_level)
         };
         // The program exits or becomes another next, so the analysis is not freed piece by piece.
         server.leak();
         let linked = written.and_then(|ending| {
-            mago_native::link::link(&object, &self.runtime, ending, &libraries, &system, &self.executable)
+            mago_native::link::link(
+                &object,
+                &self.runtime,
+                ending,
+                &libraries,
+                &system,
+                &self.executable,
+                self.profile.strip,
+            )
         });
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
@@ -517,6 +532,14 @@ pub(crate) fn compile_into(
         return Ok(ExitCode::FAILURE);
     }
     let program = Path::new(file).strip_prefix(root).unwrap_or(Path::new(file));
+    let profile = match read_profile(root, configuration.publishing) {
+        Ok(profile) => profile,
+        Err(message) => {
+            eprintln!("error: {message}");
+
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     let compile = NativeCommand {
         executable: executable.to_path_buf(),
         runtime,
@@ -527,6 +550,7 @@ pub(crate) fn compile_into(
         host: None,
         answers_php: true,
         fresh: file == mago_native::web::ENTRY,
+        profile,
     };
 
     compile.execute_from(server, configuration, color_choice)

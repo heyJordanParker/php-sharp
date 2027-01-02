@@ -178,8 +178,8 @@ const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a nega
 /// # Errors
 ///
 /// Returns LLVM's message when it refuses the module or can't write the file.
-pub fn write_object(program: &Program, runtime: &Path, object: &Path) -> Result<bool, String> {
-    write(program, None, runtime, object)
+pub fn write_object(program: &Program, runtime: &Path, object: &Path, opt_level: u8) -> Result<bool, String> {
+    write(program, None, runtime, object, opt_level)
 }
 
 /// Writes the object of a web program, which serves with `settings`, the bytes of its `server.json`.
@@ -187,8 +187,14 @@ pub fn write_object(program: &Program, runtime: &Path, object: &Path) -> Result<
 /// # Errors
 ///
 /// As [`write_object`].
-pub fn write_web_object(program: &Program, settings: &[u8], runtime: &Path, object: &Path) -> Result<bool, String> {
-    write(program, Some(settings), runtime, object)
+pub fn write_web_object(
+    program: &Program,
+    settings: &[u8],
+    runtime: &Path,
+    object: &Path,
+    opt_level: u8,
+) -> Result<bool, String> {
+    write(program, Some(settings), runtime, object, opt_level)
 }
 
 /// The machine the executable runs on, and its target triple.
@@ -196,6 +202,11 @@ pub fn write_web_object(program: &Program, settings: &[u8], runtime: &Path, obje
 static OPTIONS: std::sync::Once = std::sync::Once::new();
 
 fn machine() -> Result<(TargetTriple, TargetMachine), String> {
+    machine_at(3)
+}
+
+/// As [`machine`], writing its code as `opt_level` asks.
+fn machine_at(opt_level: u8) -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     OPTIONS.call_once(|| {
         let options = [c"sharp", c"-enable-tail-merge=false", c"-enable-misched=false", c"-enable-post-misched=false"]
@@ -212,7 +223,11 @@ fn machine() -> Result<(TargetTriple, TargetMachine), String> {
         TargetTriple::create(&format!("{}-unknown-linux-musl", std::env::consts::ARCH))
     };
     let target = Target::from_triple(&triple).map_err(|message| message.to_string())?;
-    let level = OptimizationLevel::Default;
+    let level = match opt_level {
+        0 => OptimizationLevel::None,
+        1 => OptimizationLevel::Less,
+        _ => OptimizationLevel::Default,
+    };
     // The runtime is built for this one, and LLVM takes no function in that is for a processor that does more.
     let processor = if cfg!(target_arch = "x86_64") { "x86-64" } else { "generic" };
     // A Linux executable stands at a fixed address, so its code names an address as a number.
@@ -281,7 +296,13 @@ fn shows_fields(program: &Program) -> bool {
     shows
 }
 
-fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Path) -> Result<bool, String> {
+fn write(
+    program: &Program,
+    settings: Option<&[u8]>,
+    runtime: &Path,
+    object: &Path,
+    opt_level: u8,
+) -> Result<bool, String> {
     let (triple, machine) = machine()?;
     let context = Context::create();
     let module = context.create_module("program");
@@ -327,7 +348,7 @@ fn write(program: &Program, settings: Option<&[u8]>, runtime: &Path, object: &Pa
 
     let ending = traces.is_none();
     let listed = traces.map(trace::Traces::into_listed).unwrap_or_default();
-    units::write(module, &listed, runtime, object)?;
+    units::write(module, &listed, runtime, object, opt_level)?;
 
     Ok(ending)
 }

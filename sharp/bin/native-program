@@ -240,6 +240,37 @@ if [[ $output != "root 42, power 1024, angle 785, max 9, min 3" ]]; then
 fi
 echo "The native program of the standard library ran as expected."
 
+# sharp.toml's [profile], spec section 35: sharp build writes an unoptimized executable that keeps its symbols, and
+# sharp publish an optimized one without them, unless [profile.release] keeps them.
+local_symbols() { find bin -type f -name cli -exec nm {} + 2> /dev/null | grep -c ' t ' || true; }
+built_output() { find bin -type f -name cli -exec {} \;; }
+# sharp build and sharp publish run from an install, which holds the compiler beside libexec/sharp.
+local install="$project/install"
+mkdir -p "$install/bin" "$install/libexec/sharp/native"
+cp "$sharp" "$install/bin/sharp"
+: > "$install/libexec/sharp/php-http"
+: > "$install/libexec/sharp/composer.phar"
+ln -s "$(dirname "$sharp")/library" "$install/libexec/sharp/library"
+ln -s "$SHARP_EVAL_ARCHIVE" "$install/libexec/sharp/native/libmago_native.a"
+ln -s "$SHARP_SYSTEM_LIBRARIES" "$install/libexec/sharp/native/system"
+"$install/bin/sharp" build
+if [[ $(built_output) != "root 42, power 1024, angle 785, max 9, min 3" || $(local_symbols) == 0 ]]; then
+  echo "sharp build's dev executable printed $(built_output) and holds $(local_symbols) symbols." >&2
+  exit 1
+fi
+"$install/bin/sharp" publish
+if [[ $(built_output) != "root 42, power 1024, angle 785, max 9, min 3" || $(local_symbols) != 0 ]]; then
+  echo "sharp publish's executable printed $(built_output) and holds $(local_symbols) symbols." >&2
+  exit 1
+fi
+printf '\n[profile.release]\nstrip = false\n' >> sharp.toml
+"$install/bin/sharp" publish
+if [[ $(local_symbols) == 0 ]]; then
+  echo "sharp publish stripped the executable that [profile.release] asks to keep its symbols." >&2
+  exit 1
+fi
+echo "sharp build and sharp publish wrote what their profiles ask."
+
 # A native of `Internal` is sharp/runtime's function. Only the standard library names `Internal`, so a project of its
 # package name calls it. That project is the library, with no console to write to, so it throws what it read.
 (cd .. && "$sharp" new console natives)
@@ -13022,6 +13053,26 @@ namespace App;
 
 internal class Other {}
 SHARP
+cat > app/Sign.sharp <<'SHARP'
+namespace App;
+
+internal class Sign
+{
+    public string kind { get; } = "sign";
+}
+SHARP
+cat > app/Marked.sharp <<'SHARP'
+namespace App;
+
+// Properties of a union of a built-in type and a class, as the analysis SDK's data holds.
+internal class Marked
+{
+    public Marked(
+        public List<Badge>|Other content { get; },
+        public (bool|Badge|string)? mark { get; } = null,
+    ) {}
+}
+SHARP
 cat > app/Holding.sharp <<'SHARP'
 namespace App;
 
@@ -13079,8 +13130,54 @@ public class Commands
 
     private string badge(Tagged? held) => (held as Badge ?? throw new InvalidOperationException("no badge")).kind;
 
+    // A read of a union keeps it one, and each test of it takes the value for what it is.
+    private string marked(Marked of)
+    {
+        const mark = of.mark;
+        if (mark == null) {
+            return "none";
+        }
+        if (mark is bool flag) {
+            return `flag ${flag}`;
+        }
+        return mark is Badge badge ? badge.kind : "text";
+    }
+
+    // `??` of a union is a union too, which a call takes as it is.
+    private string symbol((string|Badge)? symbol) => this.name(symbol ?? "empty");
+
+    private int sized(Marked of)
+    {
+        const content = of.content;
+        return content is List<Badge> badges ? badges.count() : 0;
+    }
+
+    // A property that each class of a union declares is read from whichever the value is.
+    private string either(Badge|Sign one) => one.kind;
+
+    // A `List` of a union that takes null, as the analysis SDK's host collects its answers.
+    private string listed()
+    {
+        List<(Badge|Sign)?> signs = [];
+        signs.add(new Sign());
+        signs.add(null);
+        return `${signs.count()} ${signs[0] is Sign} ${signs[1] == null}`;
+    }
+
     public void main()
     {
+        this.console.writeLine(
+            `${this.marked(new Marked(new Other()))} ${this.marked(new Marked(new Other(), true))}`,
+        );
+        this.console.writeLine(
+            `${this.marked(new Marked(new Other(), "a"))} ${this.marked(new Marked(new Other(), new Badge()))}`,
+        );
+        this.console.writeLine(`${this.symbol(null)} ${this.symbol(new Badge())}`);
+        this.console.writeLine(
+            `${this.sized(new Marked(new Other()))} ${this.sized(new Marked([new Badge()]))}`,
+        );
+        this.console.writeLine(`${this.either(new Badge())} ${this.either(new Sign())}`);
+        this.console.writeLine(this.listed());
         Tagged tagged = new Badge { kind: "sale" };
         this.console.writeLine(tagged.kind);
         int|string id = 1;
@@ -13104,6 +13201,12 @@ SHARP
 "$sharp" debug native "$project/unions" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/unions" > unions.out
 diff - unions.out <<'OUTPUT'
+none flag true
+text plain
+text plain
+0 1
+plain sign
+2 true true
 sale
 int 1
 text

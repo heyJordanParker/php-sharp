@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
+use crate::DEPRECATION;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::Number;
@@ -19,6 +20,7 @@ use crate::mixed::number_of;
 use crate::mixed::numeric_order;
 use crate::mixed::text_of;
 use crate::names;
+use crate::number::is_numeric;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::List;
@@ -178,18 +180,76 @@ pub fn increment_set(array: &mut Array, key: &Key) -> bool {
 }
 
 fn incremented(value: &Mixed) -> Mixed {
+    stepped(value, true)
+}
+
+/// PHP's `++` and `--`, which count a text that is no number up as letters and digits, and never down.
+fn stepped(value: &Mixed, up: bool) -> Mixed {
+    let (verb, by) = if up { ("Increment", 1) } else { ("Decrement", -1) };
     match value {
-        Mixed::Null => Mixed::Int(1),
-        Mixed::Int(value) => value.checked_add(1).map_or(Mixed::Float(*value as f64 + 1.0), Mixed::Int),
-        Mixed::Float(value) => Mixed::Float(value + 1.0),
+        Mixed::Null if up => Mixed::Int(1),
+        Mixed::Null | Mixed::Bool(_) => {
+            let kind = if matches!(value, Mixed::Null) { "null" } else { "bool" };
+            names::warn(&format!(
+                "{verb} on type {kind} has no effect, this will change in the next major version of PHP"
+            ));
+
+            value.clone()
+        }
+        Mixed::Int(int) => int.checked_add(by).map_or_else(|| Mixed::Float(*int as f64 + by as f64), Mixed::Int),
+        Mixed::Float(float) => Mixed::Float(float + by as f64),
+        Mixed::String(text) if is_numeric(text) => match number(value) {
+            Number::Int(int) => stepped(&Mixed::Int(int), up),
+            Number::Float(float) => stepped(&Mixed::Float(float), up),
+        },
+        Mixed::String(text) if up => {
+            names::warn(&format!(
+                "{DEPRECATION}Increment on non-numeric string is deprecated, use str_increment() instead"
+            ));
+
+            Mixed::String(Text::new(counted_up(text)))
+        }
+        Mixed::String(text) if text.is_empty() => {
+            names::warn(&format!("{DEPRECATION}Decrement on empty string is deprecated as non-numeric"));
+
+            Mixed::Int(-1)
+        }
+        Mixed::String(_) => {
+            names::warn(&format!("{DEPRECATION}Decrement on non-numeric string has no effect and is deprecated"));
+
+            value.clone()
+        }
         Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_) => {
-            let why = format!("Cannot increment {}", names::type_name(value));
+            let why = format!("Cannot {} {}", verb.to_ascii_lowercase(), names::type_name(value));
             assert!(names::raise(b"TypeError", &why), "{why}");
 
             value.clone()
         }
-        _ => panic!("Cannot increment this value"),
     }
+}
+
+/// The text after this one: `a` after `z` and `0` after `9` carry to the left, up to a byte that is neither.
+fn counted_up(text: &[u8]) -> Vec<u8> {
+    let mut counted = text.to_vec();
+    let mut carried = b'1';
+    for byte in counted.iter_mut().rev() {
+        let (first, last, next) = match *byte {
+            b'a'..=b'z' => (b'a', b'z', b'a'),
+            b'A'..=b'Z' => (b'A', b'Z', b'A'),
+            b'0'..=b'9' => (b'0', b'9', b'1'),
+            _ => return counted,
+        };
+        if *byte != last {
+            *byte += 1;
+
+            return counted;
+        }
+        *byte = first;
+        carried = next;
+    }
+    counted.insert(0, carried);
+
+    counted
 }
 
 /// Writes the key and the value of the first entry at or after `position`, as other holders of them, and moves
@@ -261,7 +321,7 @@ pub fn text(value: &Mixed) -> Text {
     match value {
         Mixed::String(text) => text.clone(),
         Mixed::Object(_) => object_text(value),
-        other => Text::new(text_of(other, &mut |_| {})),
+        other => Text::new(text_of(other, &mut |why| names::warn(why))),
     }
 }
 
@@ -303,6 +363,33 @@ fn number(value: &Mixed) -> Number {
     }
 }
 
+/// An operand of an operator that takes any value, with PHP's warning for a text that holds more than its number.
+fn operand(value: &Mixed) -> Number {
+    if let Mixed::String(text) = value
+        && !is_numeric(text)
+    {
+        names::warn("A non-numeric value encountered");
+    }
+
+    number(value)
+}
+
+/// An operand of `%`, a bit operator and a shift, which read an `int`, with PHP's warning for a fraction they drop.
+fn int_operand(value: &Mixed) -> i64 {
+    match operand(value) {
+        Number::Int(value) => value,
+        Number::Float(value) => {
+            let whole = value as i64;
+            if whole as f64 != value {
+                let written = String::from_utf8_lossy(&crate::number::float_text(value, None)).into_owned();
+                names::warn(&format!("{DEPRECATION}Implicit conversion from float {written} to int loses precision"));
+            }
+
+            whole
+        }
+    }
+}
+
 fn float(number: &Number) -> f64 {
     match number {
         Number::Int(value) => *value as f64,
@@ -314,12 +401,15 @@ fn float(number: &Number) -> f64 {
 /// PHP's `**`, which gives an `int` where both are and the result fits one.
 fn power(one: &Mixed, two: &Mixed) -> Mixed {
     if no_number(one) || no_number(two) {
+        if !no_number(one) {
+            operand(one);
+        }
         let why = format!("Unsupported operand types: {} ** {}", names::operand_name(one), names::operand_name(two));
         assert!(names::raise(b"TypeError", &why), "{why}");
 
         return Mixed::Null;
     }
-    let (one, two) = (number(one), number(two));
+    let (one, two) = (operand(one), operand(two));
     if let (Number::Int(one), Number::Int(two)) = (&one, &two)
         && let Some(value) = u32::try_from(*two).ok().and_then(|two| one.checked_pow(two))
     {
@@ -354,6 +444,9 @@ fn bitwise(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
         _ => {}
     }
     if no_number(one) || no_number(two) {
+        if !no_number(one) {
+            int_operand(one);
+        }
         let symbol = ["&", "|", "^", "<<", ">>", "~"].get(operator as usize - 13).copied().unwrap_or("?");
         let why =
             format!("Unsupported operand types: {} {symbol} {}", names::operand_name(one), names::operand_name(two));
@@ -361,11 +454,7 @@ fn bitwise(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
 
         return Mixed::Null;
     }
-    let whole = |value: &Mixed| match number(value) {
-        Number::Int(value) => value,
-        Number::Float(value) => value as i64,
-    };
-    let (one, two) = (whole(one), whole(two));
+    let (one, two) = (int_operand(one), int_operand(two));
     if matches!(operator, 16 | 17) && two < 0 {
         assert!(names::raise(b"ArithmeticError", "Bit shift by negative number"), "Bit shift by negative number");
 
@@ -402,6 +491,13 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
         return Mixed::Array(union);
     }
     if no_number(one) || no_number(two) {
+        if !no_number(one) {
+            if operator == 4 {
+                int_operand(one);
+            } else {
+                operand(one);
+            }
+        }
         let symbol = ["+", "-", "*", "/", "%"].get(operator as usize).copied().unwrap_or("?");
         let why =
             format!("Unsupported operand types: {} {symbol} {}", names::operand_name(one), names::operand_name(two));
@@ -409,19 +505,15 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
 
         return Mixed::Null;
     }
-    let (one, two) = (number(one), number(two));
     if operator == 4 {
-        let whole = |number: &Number| match number {
-            Number::Int(value) => *value,
-            Number::Float(value) => *value as i64,
-        };
-        let divisor = whole(&two);
+        let (dividend, divisor) = (int_operand(one), int_operand(two));
         if divisor == 0 {
             return divided_by_zero("Modulo by zero");
         }
 
-        return Mixed::Int(whole(&one).checked_rem(divisor).unwrap_or(0));
+        return Mixed::Int(dividend.checked_rem(divisor).unwrap_or(0));
     }
+    let (one, two) = (operand(one), operand(two));
     if operator == 3 && float(&two) == 0.0 {
         return divided_by_zero("Division by zero");
     }
@@ -536,6 +628,8 @@ pub fn operator(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
         13..=18 => bitwise(operator, one, two),
         19 => Mixed::Int(order(one, two).map_or(1, |order| order as i64)),
         20 => power(one, two),
+        21 => stepped(one, true),
+        22 => stepped(one, false),
         5 => Mixed::Bool(one.equals(two)),
         6 => Mixed::Bool(!one.equals(two)),
         7 => Mixed::Bool(one.identical(two)),

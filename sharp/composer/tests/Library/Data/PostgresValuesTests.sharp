@@ -19,20 +19,24 @@ module : Sharp.Tests.Data
 // Each runs where the environment names a PostgreSQL server.
 public synchronized final class PostgresValuesTests
 {
-    public PostgresValuesTests(private Environment environment, private SystemPostgresDatabase postgres) {}
+    public PostgresValuesTests(
+        private Environment environment,
+        private SystemPostgresDatabase postgres,
+    ) {}
 
     [Test]
     public async void aQuestionMarkInATextANameOrACommentIsNoPlaceholder()
     {
         if (this.environment.variable("SHARP_TEST_POSTGRES") != null) {
-            const statements = [
-                "SELECT $$a?$$",
-                "SELECT $q$a?$q$",
-                "SELECT $q$$$ it's a? $q$",
-                "SELECT E'\\'a?'",
-                "SELECT 'a?' /* it's ? /* nested ? */ ? */",
-                "SELECT \"a?$$\" FROM (SELECT 'a?' AS \"a?$$\") AS named",
-            ];
+            const statements =
+                [
+                    "SELECT $$a?$$",
+                    "SELECT $q$a?$q$",
+                    "SELECT $q$$$ it's a? $q$",
+                    "SELECT E'\\'a?'",
+                    "SELECT 'a?' /* it's ? /* nested ? */ ? */",
+                    "SELECT \"a?$$\" FROM (SELECT 'a?' AS \"a?$$\") AS named",
+                ];
             const values = ["a?", "a?", "$$ it's a? ", "'a?", "a?", "a?"];
             for (const [index, statement] of statements.entries()) {
                 Expect.that(await this.postgres.scalar(statement) == values[index]);
@@ -50,28 +54,29 @@ public synchronized final class PostgresValuesTests
             await this.postgres.execute("CREATE TYPE pair AS (left_side int, right_side text)");
             await this.postgres.execute("SET lc_monetary = 'C'");
 
-            const values = [
-                "interval": "3 days",
-                "int4[]": "{5}",
-                "inet": "10.0.0.1/8",
-                "timetz": "12:34:56+02",
-                "numeric": "-Infinity",
-                "date": "0044-03-15 BC",
-                "money": "12.34",
-                "int4range": "[1,5)",
-                "nummultirange": "{[1.5,2.5],[4,5)}",
-                "bit(3)": "101",
-                "varbit": "10110",
-                "point": "(1.5,2)",
-                "tsvector": "'fat' 'rat'",
-                "cidr": "10.0.0.0/8",
-                "macaddr": "08:00:2b:01:02:03",
-                "xml": "<a/>",
-                "mood": "happy",
-                "mood[]": "{sad,happy}",
-                "pair": "(1,\"b c\")",
-                "text[]": "{a,\"b c\",NULL}",
-            ];
+            const values =
+                [
+                    "interval": "3 days",
+                    "int4[]": "{5}",
+                    "inet": "10.0.0.1/8",
+                    "timetz": "12:34:56+02",
+                    "numeric": "-Infinity",
+                    "date": "0044-03-15 BC",
+                    "money": "12.34",
+                    "int4range": "[1,5)",
+                    "nummultirange": "{[1.5,2.5],[4,5)}",
+                    "bit(3)": "101",
+                    "varbit": "10110",
+                    "point": "(1.5,2)",
+                    "tsvector": "'fat' 'rat'",
+                    "cidr": "10.0.0.0/8",
+                    "macaddr": "08:00:2b:01:02:03",
+                    "xml": "<a/>",
+                    "mood": "happy",
+                    "mood[]": "{sad,happy}",
+                    "pair": "(1,\"b c\")",
+                    "text[]": "{a,\"b c\",NULL}",
+                ];
             for (const [type, value] of values) {
                 const text = value.replace("'", "''");
                 Expect.that(await this.postgres.scalar(`SELECT '${text}'::${type}`) == value);
@@ -98,12 +103,13 @@ public synchronized final class PostgresValuesTests
     {
         if (this.environment.variable("SHARP_TEST_POSTGRES") != null) {
             await this.postgres.execute("SET TIME ZONE 'Asia/Kolkata'");
-            const times = [
-                "2027-01-01 00:00:00+00",
-                "2026-12-31 23:59:59.5+00",
-                "2028-02-29 20:00:00+00",
-                "infinity",
-            ];
+            const times =
+                [
+                    "2027-01-01 00:00:00+00",
+                    "2026-12-31 23:59:59.5+00",
+                    "2028-02-29 20:00:00+00",
+                    "infinity",
+                ];
             for (const time of times) {
                 Expect.that(await this.postgres.scalar(`SELECT '${time}'::timestamptz`) == time);
             }

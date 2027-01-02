@@ -366,6 +366,17 @@ impl<'program> Front<'program, '_> {
 
                 return Ok((test, mir::Expression::Local(read), kind));
             }
+            // A `List` of objects is one whose every element is of the class, which a function reads.
+            Some(found @ Concrete::List(_)) => {
+                let (Some(fits), Some(read)) =
+                    (body.tables.objects_fit(&found), body.tables.collection_taken(&found, b""))
+                else {
+                    return self.refuse(hint, "A type test of an `Any` for this type");
+                };
+                let test = mir::Expression::Call(fits, vec![(*value).clone()]);
+
+                return Ok((test, mir::Expression::Call(read, vec![*value]), found.kind()));
+            }
             Some(Concrete::Tuple(elements)) => return self.tuple_test(body, held, hint, &elements),
             // An object is an `Iterable<T>` when its class names it, with the type argument it was made with.
             Some(Concrete::Iterable(_) | Concrete::Object(_)) if iterable.is_some() => {
@@ -943,6 +954,43 @@ impl Tables {
         let locals = vec![Type::Mixed, any, problem, kind, Type::Int];
 
         Some(self.written("objects", 1, locals, kind, body))
+    }
+
+    /// The function that tells whether a value of any type is a `List` of objects of the element `found` names. None
+    /// for any other type.
+    fn objects_fit(&self, found: &Concrete) -> Option<mir::FunctionId> {
+        let Concrete::List(element) = found else {
+            return None;
+        };
+        let classes = self.accepted_by(element)?;
+        let [value, listed, problems, index] = [0, 1, 2, 3].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let any = Type::List(mir::Element::Mixed);
+        let test = mir::Expression::Parsed(b"La".to_vec(), read(value), listed, problems);
+        let entry = mir::Expression::Index(read(listed), read(index), Type::Mixed);
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
+        let count = Box::new(mir::Expression::Count(read(listed)));
+        let refused = || vec![mir::Statement::Return(Some(mir::Expression::Bool(false)))];
+        let not = |found| mir::Expression::Unary(mir::Unary::Not, Box::new(found));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![mir::Statement::If {
+                condition: not(mir::Expression::IsOf(classes, Box::new(entry))),
+                then: refused(),
+                otherwise: Vec::new(),
+            }],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let body = vec![
+            mir::Statement::If { condition: not(test), then: refused(), otherwise: Vec::new() },
+            mir::Statement::Set(index, mir::Expression::Int(0)),
+            each,
+            mir::Statement::Return(Some(mir::Expression::Bool(true))),
+        ];
+        let problem = Type::Table { text: true, values: mir::Element::Counted };
+
+        Some(self.written("fits", 1, vec![Type::Mixed, any, problem, Type::Int], Type::Bool, body))
     }
 }
 

@@ -22,10 +22,11 @@ const ROOT_KEYS: [&str; 7] =
     ["name", "members", "channels", "channel-priority", "exclude-newer", "prerelease-mode", "solve-strategy"];
 
 /// The tables the root of a workspace takes.
-const ROOT_TABLES: [&str; 5] = ["workspace", "tasks", "constraints", "dependency-overrides", "advisories"];
+const ROOT_TABLES: [&str; 6] = ["workspace", "tasks", "profile", "constraints", "dependency-overrides", "advisories"];
 
 /// The keys and tables that are written at the root alone, and hold for every member.
-const AT_THE_ROOT: [&str; 8] = [
+const AT_THE_ROOT: [&str; 9] = [
+    "profile",
     "channels",
     "channel-priority",
     "exclude-newer",

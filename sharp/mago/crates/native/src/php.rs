@@ -5048,11 +5048,25 @@ impl<'program> Front<'program> {
                     }
                     (Some(operator), value) => {
                         let current = self.value(body, target)?;
-                        let operand = match value {
-                            Some(value) => self.value(body, value)?,
-                            None => one,
+                        let (value, kind) = match (operator, value) {
+                            // `++` of a text's value of any type is more than `+ 1`.
+                            (Some(operator), None) if self.script && current.1 == Type::Mixed => {
+                                let step = if operator == mir::Binary::Add {
+                                    MixedOperator::Increment
+                                } else {
+                                    MixedOperator::Decrement
+                                };
+                                let unread = (mir::Expression::Null(Type::Mixed), Type::Mixed);
+                                self.mixed(expression, step, current, unread)?
+                            }
+                            (operator, value) => {
+                                let operand = match value {
+                                    Some(value) => self.value(body, value)?,
+                                    None => one,
+                                };
+                                self.combined(expression, operator, current, operand)?
+                            }
                         };
-                        let (value, kind) = self.combined(expression, operator, current, operand)?;
                         (value, (kind, None))
                     }
                     (None, None) => return self.refuse(expression, "This assignment"),
@@ -6656,6 +6670,18 @@ impl<'program> Front<'program> {
                 return self.other_operator(body, binary);
             }
             BinaryOperator::StringConcat(_) => {
+                // The engine makes a literal `[]` a text as it compiles, so it warns before the left side does.
+                let early = self.script
+                    && matches!(binary.rhs, Expression::Array(array) if array.elements.is_empty())
+                    && !matches!(binary.lhs, Expression::Literal(_) | Expression::Array(_));
+                if early {
+                    let held = body.temporary((Type::Text, None));
+                    let first = mir::Statement::Set(held, self.text_of(body, binary.rhs)?);
+                    let lhs = self.text_of(body, binary.lhs)?;
+                    let joined = mir::Expression::Join(vec![lhs, mir::Expression::Local(held)]);
+                    let ran = mir::Expression::Around(vec![first], Box::new(joined), Vec::new());
+                    return Ok((ran, Type::Text));
+                }
                 let lhs = self.text_of(body, binary.lhs)?;
                 let rhs = self.text_of(body, binary.rhs)?;
                 return Ok((mir::Expression::Join(vec![lhs, rhs]), Type::Text));
@@ -6678,8 +6704,12 @@ impl<'program> Front<'program> {
                 None => return self.refuse(binary, "This operator"),
             },
         };
-        let lhs = self.value(body, binary.lhs)?;
-        let rhs = self.value(body, binary.rhs)?;
+        let mut lhs = self.value(body, binary.lhs)?;
+        let mut rhs = self.value(body, binary.rhs)?;
+        // The engine puts a literal second in `*`, `&`, `|` and `^`, so an error names the other operand first.
+        if self.script && operators::reorders(operator, binary.lhs, binary.rhs) {
+            std::mem::swap(&mut lhs, &mut rhs);
+        }
         if self.script && operators::loose(operator) {
             return self.loose_operator(binary, operator, lhs, rhs);
         }

@@ -1,7 +1,7 @@
 #!/usr/bin/env php
 <?php
 // Runs each PHP test of a folder, a `.phpt` file, through a native program that runs the test's file as text, and counts
-// what passes. It reads `SKIPIF`, `INI`, `ENV` and `ARGS` as PHP's run-tests.php does, and a skipped test is never a
+// what passes. With `--compiled`, it compiles each test's file into a program of its own instead, and counts the same. It reads `SKIPIF`, `INI`, `ENV` and `ARGS` as PHP's run-tests.php does, and a skipped test is never a
 // pass. An `INI` setting is set as the test starts, by `ini_set`. A large folder takes several minutes, so a run starts no
 // test after its time is up, and the next run goes on. Each test's outcome is one line of sharp/build/phpt/<folder>.tsv.
 // It runs on macOS and Linux.
@@ -14,10 +14,11 @@ const XCPU = 24;
 const TEST_KIBIBYTES = 8_000_000;
 
 $root = dirname(__DIR__, 2);
-$folder = realpath($argv[1] ?? '') ?: exit("usage: sharp/bin/phpt <folder of tests>\n");
+$compiled = ($argv[1] ?? '') === '--compiled';
+$folder = realpath($argv[$compiled ? 2 : 1] ?? '') ?: exit("usage: sharp/bin/phpt [--compiled] <folder of tests>\n");
 in_array(PHP_OS, ['Darwin', 'Linux'], true) || exit("sharp/bin/phpt runs on macOS and Linux\n");
 $build = "$root/sharp/build/phpt";
-$name = trim(str_replace('/', '-', str_replace($root, '', $folder)), '-');
+$name = trim(str_replace('/', '-', str_replace($root, '', $folder)), '-') . ($compiled ? '-compiled' : '');
 $report = "$build/$name.tsv";
 $host = "$build/host";
 
@@ -33,32 +34,35 @@ foreach (is_file($report) ? file($report) : [] as $line) {
     $done[explode("\t", $line)[1]] = true;
 }
 
+$platform = strtolower(PHP_OS) . '-' . php_uname('m');
+$mago = "$root/sharp/build/$platform/mago";
+$archive = "$mago/release/libmago_native.a";
+$for = '';
+if (PHP_OS === 'Linux') {
+    // The program links musl whole, as sharp/bin/native-program builds it, with a toolchain of the build folder.
+    $triple = php_uname('m') . '-unknown-linux-musl';
+    putenv("RUSTUP_HOME=$root/sharp/build/rustup");
+    putenv('CC_' . str_replace('-', '_', $triple) . '=gcc');
+    $archive = "$mago/$triple/release/libmago_native.a";
+    $for = " --target $triple";
+    $libraries = "\"$(rustc --print sysroot)/lib/rustlib/$triple/lib/self-contained\"";
+} else {
+    $libraries = '"$(xcrun --show-sdk-path)"';
+}
+putenv("SHARP_EVAL_ARCHIVE=$archive");
+
 // A new round builds the program and copies the tests, which may write beside themselves.
 if ($done === [] || count($done) >= count($tests)) {
     $done = [];
     is_dir($build) || mkdir($build, 0777, true);
-    $platform = strtolower(PHP_OS) . '-' . php_uname('m');
-    $mago = "$root/sharp/build/$platform/mago";
-    $archive = "$mago/release/libmago_native.a";
-    $for = '';
     putenv("CARGO_TARGET_DIR=$mago");
     putenv("LLVM_SYS_231_PREFIX=$root/sharp/build/$platform-llvm/install");
     $commands = [escapeshellarg("$root/sharp/llvm/build")];
     if (PHP_OS === 'Linux') {
-        // The program links musl whole, as sharp/bin/native-program builds it, with a toolchain of the build folder.
-        $triple = php_uname('m') . '-unknown-linux-musl';
         preg_match('/^channel = "(.*)"$/m', file_get_contents("$root/rust-toolchain.toml"), $channel);
-        putenv("RUSTUP_HOME=$root/sharp/build/rustup");
-        putenv('CC_' . str_replace('-', '_', $triple) . '=gcc');
         $commands[] = escapeshellarg("$root/sharp/bin/network") . " rustup toolchain install $channel[1] "
             . "--profile minimal --component clippy --target $triple";
-        $archive = "$mago/$triple/release/libmago_native.a";
-        $for = " --target $triple";
-        $libraries = "\"$(rustc --print sysroot)/lib/rustlib/$triple/lib/self-contained\"";
-    } else {
-        $libraries = '"$(xcrun --show-sdk-path)"';
     }
-    putenv("SHARP_EVAL_ARCHIVE=$archive");
     $commands[] = "cargo rustc -q --release -p mago-native --features interpret --lib --crate-type staticlib$for";
     if (PHP_OS === 'Linux') {
         foreach (['intl', 'curl'] as $library) {
@@ -80,6 +84,9 @@ if ($done === [] || count($done) >= count($tests)) {
     }
     file_put_contents($report, '');
 }
+
+// A compiled test's program is linked as the run goes, with the system libraries the first program was linked with.
+$compiled && putenv('SHARP_SYSTEM_LIBRARIES=' . trim(shell_exec('cd ' . escapeshellarg("$root/sharp/mago") . " && echo $libraries")));
 
 function section(string $text, string $name): ?string
 {
@@ -167,7 +174,19 @@ function judged(string $text, string $printed, string $said, int $status): array
         return ['crash', "status $status " . strtok(trim($said), "\n")];
     }
 
-    return ['differs', (string) strtok(trim($said), "\n")];
+    // With nothing said, the first line the program printed that the test does not expect tells causes apart.
+    $why = (string) strtok(trim($said), "\n");
+    if ($why === '') {
+        $wanted = explode("\n", trim(section($text, 'EXPECT') ?? section($text, 'EXPECTF') ?? ''));
+        $lines = explode("\n", $printed);
+        $at = 0;
+        while (isset($lines[$at], $wanted[$at]) && preg_match(pattern($wanted[$at]), $lines[$at]) === 1) {
+            $at++;
+        }
+        $why = 'printed ' . ($lines[$at] ?? 'nothing') . ' | expected ' . ($wanted[$at] ?? 'nothing');
+    }
+
+    return ['differs', $why];
 }
 
 $left = array_values(array_filter($tests, fn (string $test) => !isset($done[$test])));
@@ -179,15 +198,27 @@ $running = [];
 $start = hrtime(true);
 $in_time = fn (): bool => hrtime(true) - $start < RUN_SECONDS * 1e9;
 // Starts a worker's program on one section of the test, its `SKIPIF` or its file.
-$begin = function (int $worker, string $test, string $text, string $section) use ($host, $build, $name): array {
+$begin = function (int $worker, string $test, string $text, string $section) use ($host, $build, $name, $compiled): array {
     $cwd = dirname("$build/$worker/$name/$test");
-    file_put_contents("$cwd/zc.ini.php", settings($text, $cwd));
-    file_put_contents("$cwd/zc.php", section($text, $section));
+    $alone = $compiled && $section === 'FILE';
+    $settings = settings($text, $cwd);
+    $file = section($text, $section);
+    // A compiled test sets its settings itself, on the line its file starts on, which keeps each line's number.
+    if ($alone && section($text, 'INI') !== null) {
+        $file = str_replace("\n", ' ', $settings) . '?>' . $file;
+    }
+    file_put_contents("$cwd/zc.ini.php", $settings);
+    file_put_contents("$cwd/zc.php", $file);
     $streams = [1 => ['file', "$build/$worker/printed", 'w'], 2 => ['file', "$build/$worker/said", 'w']];
     // Some tests take all the memory they can, so each gets 8 GB of address space, where the system caps it.
     // It works for at most its processor seconds, however busy the machine is.
     $limits = 'ulimit -v ' . TEST_KIBIBYTES . ' 2>/dev/null; ulimit -S -t ' . TEST_SECONDS . ';';
     $capped = ['sh', '-c', $limits . ' exec "$@"', 'sh', $host];
+    if ($alone) {
+        // The program is made beside the worker's tests, and runs once it is.
+        $made = "$build/$worker/program";
+        $capped = ['sh', '-c', $limits . ' "$1" "$2" "$PWD/zc.php" || exit; shift; shift; exec "$0" "$@"', $made, $host, $made];
+    }
     $command = [...$capped, ...($section === 'FILE' ? arguments($text) : [])];
     $process = proc_open($command, $streams, $pipes, $cwd, environment($text));
 

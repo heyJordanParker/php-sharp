@@ -31,11 +31,6 @@ name = "interpret"
 path = "tests/interpret.rs"
 required-features = ["interpret"]
 
-[[test]]
-name = "names"
-path = "tests/names.rs"
-required-features = ["interpret"]
-
 # The program `sharp/bin/phpt` runs PHP's tests through.
 [[example]]
 name = "phpt_host"

@@ -53,6 +53,25 @@ pub(super) fn binary_of(operator: &BinaryOperator<'_>) -> Option<mir::Binary> {
     })
 }
 
+/// Whether the operands of `one * two` and its like trade places, as the engine puts a literal before anything else,
+/// and a constant before an object just made.
+pub(super) fn reorders(operator: mir::Binary, left: &Expression<'_>, right: &Expression<'_>) -> bool {
+    let rank = |operand: &Expression<'_>| match operand {
+        Expression::Literal(_) => 1,
+        Expression::Array(array) if array.elements.is_empty() => 1,
+        Expression::ConstantAccess(_) => 2,
+        Expression::Instantiation(_) => 4,
+        _ => 3,
+    };
+    let (left, right) = (rank(left), rank(right));
+
+    matches!(
+        operator,
+        mir::Binary::Multiply | mir::Binary::BitwiseAnd | mir::Binary::BitwiseOr | mir::Binary::BitwiseXor
+    ) && left < right
+        && (left == 1 || (left, right) == (2, 4))
+}
+
 /// What `+=` and its like combine with, or none for `.=`. No value for an operator that combines nothing.
 pub(super) fn compound(operator: &AssignmentOperator) -> Option<Option<mir::Binary>> {
     Some(match operator {

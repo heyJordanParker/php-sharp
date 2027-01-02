@@ -874,7 +874,9 @@ fn nullable(held: Concrete) -> Concrete {
 fn list_of(element: Concrete) -> Option<Concrete> {
     let held = match &element {
         Concrete::Nullable(held) => {
-            matches!(**held, Concrete::Object(_) | Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text))
+            let value = Concrete::Value;
+            matches!(**held, Concrete::Object(_))
+                || [Type::Int, Type::Float, Type::Bool, Type::Text, Type::Object].map(value).contains(held)
         }
         _ => true,
     };
@@ -6268,6 +6270,15 @@ impl<'program, 'check> Front<'program, 'check> {
         let class = |atomic: &TAtomic| matches!(atomic, TAtomic::Object(TObject::Named(_)));
         if found.types.len() > 1 && found.types.iter().all(class) {
             return Some(Concrete::Value(Type::Object));
+        }
+        // A union of the program's classes and built-in types holds a value of any type. A union with one of PHP's
+        // classes, such as the `Stringable|string` a native takes, is none of them.
+        let own = |atomic: &TAtomic| {
+            matches!(atomic, TAtomic::Object(TObject::Named(held))
+                if self.codebase.get_class_like(held.name).is_some_and(|found| !found.flags.is_built_in()))
+        };
+        if found.types.len() > 1 && found.types.iter().all(|atomic| built_in(atomic) || own(atomic)) {
+            return Some(Concrete::Value(Type::Mixed));
         }
         let cases = found.get_enum_cases();
         let (name, _) = *cases.first()?;
