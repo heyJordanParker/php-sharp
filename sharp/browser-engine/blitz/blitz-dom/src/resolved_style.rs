@@ -574,6 +574,11 @@ impl BaseDocument {
                 };
                 return format_used_px(padding);
             }
+            "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width"
+                if node.element_data().is_some_and(|element| element.is_native_check(&styles)) =>
+            {
+                return format_used_px(0.0);
+            }
             "transform-origin" | "perspective-origin" if has_layout_box => {
                 // Used value: percentages resolved against the transform reference box
                 // (or border box for perspective-origin)

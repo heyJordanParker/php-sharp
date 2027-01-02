@@ -15,7 +15,7 @@ button, input:is([type="submit" i], [type="reset" i], [type="button" i]) {
 }
 input[type="search" i] { box-sizing: content-box; }
 input:is([type="date" i], [type="time" i], [type="month" i], [type="week" i], [type="datetime-local" i]) { padding: 0 0 0 1px; font-family: monospace; cursor: default; }
-input[type="checkbox" i], input[type="radio" i] { width: 13px; height: 13px; box-sizing: border-box; padding: initial; border: initial; background: initial; cursor: default; appearance: auto; }
+input[type="checkbox" i], input[type="radio" i] { width: auto; height: auto; box-sizing: border-box; padding: initial; border: initial; background: initial; cursor: default; appearance: auto; }
 input[type="checkbox" i] { margin: 3px 3px 3px 4px; }
 input[type="radio" i] { margin: 3px 3px 0 5px; }
 input[type="range" i] { padding: initial; border: initial; margin: 2px; color: rgb(157, 150, 142); cursor: default; }

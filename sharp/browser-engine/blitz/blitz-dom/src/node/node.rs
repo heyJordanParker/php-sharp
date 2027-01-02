@@ -1364,6 +1364,9 @@ impl Node {
         let mut flags = stylo_taffy::StyleFlags::empty();
         flags.set(stylo_taffy::StyleFlags::SHAPES_ITSELF, self.shapes_itself());
         if let Some(el) = self.data.downcast_element() {
+            if el.is_native_check(&styles) {
+                flags |= stylo_taffy::StyleFlags::HAS_NO_EDGES;
+            }
             if el.is_replaced() {
                 let text = self.lost_image_text();
                 // A block is as wide as its room also when nothing but the sign of a lost picture stands in it.

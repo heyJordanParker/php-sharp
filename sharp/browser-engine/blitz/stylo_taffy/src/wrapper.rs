@@ -46,6 +46,8 @@ bitflags! {
         const IS_ANONYMOUS = 1 << 9;
         /// Whether the node finds its height by its shape itself
         const SHAPES_ITSELF = 1 << 10;
+        /// Whether the browser draws the node itself, so its padding and border take no room
+        const HAS_NO_EDGES = 1 << 11;
     }
 }
 
@@ -333,6 +335,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn padding(&self) -> taffy::Rect<taffy::LengthPercentage> {
+        if self.flags.contains(StyleFlags::HAS_NO_EDGES) {
+            return taffy::Rect::zero();
+        }
         let padding_styles = self.style.get_padding();
         if let Some(basis) = self.percent_basis() {
             let resolve = |value: &stylo::LengthPercentage| {
@@ -358,6 +363,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn border(&self) -> taffy::Rect<taffy::LengthPercentage> {
+        if self.flags.contains(StyleFlags::HAS_NO_EDGES) {
+            return taffy::Rect::zero();
+        }
         if let Some([t, r, b, l]) = self.collapsed_border {
             return self.rect(taffy::Rect { left: l, right: r, top: t, bottom: b }.map(taffy::style_helpers::length));
         }

@@ -2,7 +2,7 @@
 
 use markup5ever::local_name;
 use parley_web::{CaseTransform, InlineBuilder};
-use taffy::{Baselines, LayoutInput, LayoutOutput, RunMode, Size, compute_leaf_layout};
+use taffy::{Baselines, LayoutInput, LayoutOutput, RunMode, Size, SizingMode, compute_leaf_layout};
 
 use super::{LayoutPassState, resolve_calc_value};
 use crate::node::{ElementData, TextBrush};
@@ -291,15 +291,17 @@ impl LayoutPassState<'_> {
         let line = line.unwrap_or(normal);
         let is_mono = kind != "text" && self.width_of(id, size, "0") > size * 0.59;
         let is_native = self.nodes[id].primary_styles().is_some_and(|styles| styles.get_box().appearance != style::values::specified::Appearance::None);
-        if matches!(kind.as_str(), "checkbox" | "radio") && name == local_name!("input") && is_native {
+        if is_native && matches!(kind.as_str(), "checkbox" | "radio") && name == local_name!("input") {
             // A box that the browser draws takes no padding, border or height from the page.
             let style = self.nodes[id].layout_style();
-            let wide = {
-                use taffy::{CoreStyle, MaybeResolve};
-                style.size().maybe_resolve(inputs.parent_size, resolve_calc_value)
+            use taffy::{CoreStyle, MaybeMath, MaybeResolve};
+            let parent = inputs.parent_size;
+            let wide = style.size().maybe_resolve(parent, resolve_calc_value).unwrap_or(Size { width: 13.0, height: 13.0 });
+            let wide = match inputs.sizing_mode {
+                SizingMode::InherentSize => wide.maybe_clamp(style.min_size().maybe_resolve(parent, resolve_calc_value), style.max_size().maybe_resolve(parent, resolve_calc_value)),
+                SizingMode::ContentSize => wide,
             };
-            let size = Size { width: wide.width.unwrap_or(13.0), height: wide.height.unwrap_or(13.0) };
-            let size = inputs.known_dimensions.unwrap_or(size);
+            let size = inputs.known_dimensions.unwrap_or(wide);
             let mut output = LayoutOutput::from_outer_size(size);
             output.baselines = Baselines { first: Some(size.height), last: Some(size.height) };
             return Some(output);

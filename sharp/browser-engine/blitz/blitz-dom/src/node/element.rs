@@ -604,6 +604,13 @@ impl ElementData {
         self.name.local == local_name!("input") && self.attr(local_name!("type")).is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
     }
 
+    /// Whether this is a checkbox or a radio button that the browser draws itself, which takes no padding or border.
+    pub(crate) fn is_native_check(&self, styles: &style::properties::ComputedValues) -> bool {
+        self.name.local == local_name!("input")
+            && self.attr(local_name!("type")).is_some_and(|kind| kind.eq_ignore_ascii_case("checkbox") || kind.eq_ignore_ascii_case("radio"))
+            && styles.get_box().appearance != style::values::specified::Appearance::None
+    }
+
     /// Whether this element is laid out as what it shows, in the size that has.
     pub(crate) fn is_replaced(&self) -> bool {
         crate::layout::replaced::is_replaced_element(&self.name.local) || self.is_picture_button()
