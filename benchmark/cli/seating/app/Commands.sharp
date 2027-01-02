@@ -1,0 +1,64 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static int near(List<List<string>> rows, int row, int seat, string taken)
+    {
+        let count = 0;
+        for (let y = row - 1; y <= row + 1; y++) {
+            for (let x = seat - 1; x <= seat + 1; x++) {
+                if (y >= 0 && y < rows.count() && x >= 0 && x < rows[y].count() && (y != row || x != seat)) {
+                    if (rows[y][x] == taken) {
+                        count++;
+                    }
+                }
+            }
+        }
+
+        return count;
+    }
+
+    public ExitCode main()
+    {
+        const marks = "#L.".characters();
+        const taken = marks[0];
+        const free = marks[1];
+        List<List<string>> rows = [];
+        for (let y = 0; y < 30; y++) {
+            List<string> row = [];
+            for (let x = 0; x < 30; x++) {
+                row.add((x * 7 + y * 3) % 5 == 0 ? marks[2] : free);
+            }
+            rows.add(row);
+        }
+        let turns = 0;
+        let changes = 1;
+        while (changes > 0 && turns < 40) {
+            changes = 0;
+            turns++;
+            List<List<string>> next = [];
+            for (let y = 0; y < rows.count(); y++) {
+                List<string> row = [];
+                for (let x = 0; x < rows[y].count(); x++) {
+                    const mark = rows[y][x];
+                    const count = Commands.near(rows, y, x, taken);
+                    const now = mark == free && count == 0 ? taken : mark == taken && count >= 4 ? free : mark;
+                    changes += now == mark ? 0 : 1;
+                    row.add(now);
+                }
+                next.add(row);
+            }
+            rows = next;
+        }
+        this.console.writeLine(`${turns} ${rows.sumOf((row) => row.filter((mark) => mark == taken).count())}`);
+
+        return ExitCode.success;
+    }
+}

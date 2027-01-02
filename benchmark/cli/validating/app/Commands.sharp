@@ -1,0 +1,54 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<string> problems(string name, string age, string mail)
+    {
+        List<string> problems = [];
+        if (name.trim().isEmpty()) {
+            problems.add("name is missing");
+        } else if (name.length() > 20) {
+            problems.add(`name is ${name.length() - 20} too long`);
+        }
+        const number = Int.parse(age).ok();
+        if (number == null) {
+            problems.add(`age "${age}" is no number`);
+        } else if (number < 18 || number > 120) {
+            problems.add(`age ${number} is out of range`);
+        }
+        const at = mail.indexOf("@");
+        if (at == null || at == 0 || !mail.substring(at + 1).contains(".")) {
+            problems.add("mail is not valid");
+        }
+
+        return problems;
+    }
+
+    public ExitCode main()
+    {
+        const names = ["Ann", "", "Bartholomew the Very Long", "Cid"];
+        const ages = ["31", "x", "7", "", "99", "200"];
+        const mails = ["a@b.test", "nobody", "@c.test", "d@e", "f.g@h.i.test"];
+        Map<string, int> counts = [:];
+        let good = 0;
+        for (let turn = 0; turn < 20000; turn++) {
+            const problems = Commands.problems(names[turn % 4], ages[turn % 6], mails[turn % 5]);
+            if (problems.isEmpty()) {
+                good++;
+            }
+            for (const problem of problems) {
+                counts[problem] = (counts[problem] ?? 0) + 1;
+            }
+        }
+        this.console.writeLine(`${good} ${counts.count()} ${counts.values().sumOf((count) => count)}`);
+
+        return ExitCode.success;
+    }
+}

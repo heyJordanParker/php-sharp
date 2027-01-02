@@ -1,0 +1,42 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        Map<string, int> prices = [:];
+        for (const pair of "apple=30,bread=250,milk=120,rice=310,tea=480,salt=90".split(",")) {
+            const halves = pair.split("=");
+            prices[halves[0]] = Int.parse(halves[1]).unwrap();
+        }
+        const names = prices.keys();
+        let sum = 0;
+        let last = "";
+        for (let turn = 0; turn < 5000; turn++) {
+            Map<string, int> basket = [:];
+            for (let at = 0; at < 6; at++) {
+                const name = names[(turn * 5 + at * at) % names.count()];
+                basket[name] = (basket[name] ?? 0) + at % 3 + 1;
+            }
+            let total = 0;
+            List<string> lines = [];
+            for (const [name, count] of basket) {
+                const price = (prices[name] ?? 0) * count;
+                total += count > 3 ? price * 9 / 10 : price;
+                lines.add(`${count} x ${name.padEnd(6)} ${`${price / 100}.${`${price % 100}`.padStart(2, "0")}`.padStart(7)}`);
+            }
+            sum += total;
+            last = `${lines.join("; ")} = ${total}`;
+        }
+        this.console.writeLine(`${sum} ${last}`);
+
+        return ExitCode.success;
+    }
+}
