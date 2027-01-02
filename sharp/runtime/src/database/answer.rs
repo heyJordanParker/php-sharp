@@ -20,17 +20,17 @@ pub(super) struct Column {
 
 pub(super) type Columns = Rc<[Column]>;
 
-pub(super) struct Failure {
+pub(crate) struct Failure {
     pub(super) state: String,
     pub(super) code: i64,
-    pub(super) message: String,
+    pub(crate) message: String,
     /// Whether it kept a connection from being opened.
     pub(super) connecting: bool,
 }
 
 impl Failure {
     /// What the driver itself refuses.
-    pub(super) fn refused(message: &str) -> Self {
+    pub(crate) fn refused(message: &str) -> Self {
         Self { state: "HY000".to_owned(), code: 0, message: message.to_owned(), connecting: false }
     }
 
@@ -49,20 +49,22 @@ impl Failure {
     }
 }
 
-pub(super) enum Answer {
+pub(crate) enum Answer {
     /// The lane a transaction has for itself.
     Taken(i64),
     /// A lane that was opened for the call, which the program sets up before it makes the call again.
     Fresh(i64),
     Rows(Rows),
     Done,
+    /// What the answer to an HTTP request holds.
+    Bytes(Vec<u8>),
 }
 
 /// The rows of a statement.
 ///
 /// `held` is one `string`, which `DbContext` reads columns of: the counts of rows and columns, each column's type, where
 /// each value of each row starts and how long it is, then the values as PostgreSQL gave them.
-pub(super) struct Rows {
+pub(crate) struct Rows {
     pub(super) held: Text,
     pub(super) columns: Columns,
     pub(super) affected: u64,

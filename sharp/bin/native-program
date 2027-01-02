@@ -64,7 +64,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web visitors statics lazy_properties shared waits postgres columns families rules filtered saved included stores searches sqlite timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web visitors requests statics lazy_properties shared waits postgres columns families rules filtered saved included stores searches sqlite timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -17400,6 +17400,159 @@ diff visitors.out - <<'OUTPUT'
 {"timestamp":"now","level":"Information","message":"signed in","fields":{"user":"ada","visits":2},"exception":null}
 OUTPUT
 echo "The native web program signed its visitors in and out."
+}
+
+requests() {
+# A web app that sends requests of its own with `Http`: one with a body and a header, one that follows a redirect, one to
+# a named address, two at once, and two that end at their time limit.
+mkdir -p "$project/requests-app/app"
+cd "$project/requests-app"
+printf '[workspace]\nname = "app/requests"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Asked.sharp <<'SHARP'
+namespace App;
+
+internal class Asked
+{
+    internal Asked(internal string at { get; }) {}
+}
+SHARP
+cat > app/Caller.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Async;
+import Sharp.IOException;
+import Sharp.Net.Http;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.IpAddress;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+public class Caller
+{
+    public Caller(private Http http, private Clock clock) {}
+
+    internal void map(HttpContext context)
+    {
+        new Routes(context)
+            .post(new RoutePath<Asked>("/echo"), this.echo, disableAntiforgery: true)
+            .get(new RoutePath<Asked>("/moved"), this.moved)
+            .get(new RoutePath<Asked>("/slow"), this.slow)
+            .get(new RoutePath<Asked>("/call"), this.call)
+            .get(new RoutePath<Asked>("/both"), this.both)
+            .get(new RoutePath<Asked>("/wait"), this.wait);
+    }
+
+    private HttpResponse echo(HttpContext context, Asked asked) =>
+        HttpResponse.text(`${context.request.method.value} ${asked.at} ${context.request.headers["x-trace"] ?? "none"}`);
+
+    private HttpResponse moved(HttpContext context, Asked asked) => HttpResponse.redirect(`/slow?at=${asked.at}`);
+
+    private async HttpResponse slow(HttpContext context, Asked asked)
+    {
+        await this.clock.sleep(Duration.ofMilliseconds(asked.at.length() * 20));
+
+        return HttpResponse.text(`slow ${asked.at}`);
+    }
+
+    private async HttpResponse call(HttpContext context, Asked asked)
+    {
+        const answer = await this.http.send(
+            new HttpRequest(
+                HttpMethod.Post,
+                `http://${asked.at}/echo`,
+                ["content-type": "application/json", "x-trace": "seven"],
+                `{"at":"here"}`.toBytes(),
+            ),
+        );
+        const port = asked.at.split(":")[1];
+        const moved = await this.http.send(
+            new HttpRequest(HttpMethod.Get, `http://${asked.at}/moved?at=there`, allowAutoRedirect: true),
+        );
+        const named = await this.http.send(
+            new HttpRequest(
+                HttpMethod.Get,
+                `http://shop.example:${port}/moved?at=there`,
+                connectTo: IpAddress.parse("127.0.0.1").unwrap(),
+            ),
+        );
+
+        return HttpResponse.text(
+            `${answer.status} ${answer.body.toText()}, ${moved.status} ${moved.body.toText()}, ${named.status}`,
+        );
+    }
+
+    private async HttpResponse both(HttpContext context, Asked asked)
+    {
+        const answers = await Async.parallel(
+            this.http.get(`http://${asked.at}/slow?at=left`),
+            this.http.get(`http://${asked.at}/slow?at=right`),
+        );
+
+        return HttpResponse.text(answers.map(answer => answer.body.toText()).join(", "));
+    }
+
+    private async HttpResponse wait(HttpContext context, Asked asked)
+    {
+        const url = `http://${asked.at}/slow?at=${"long".repeat(50)}`;
+        const given = await this.clock.timeout(Duration.ofMilliseconds(50), this.http.get(url));
+        string why = "";
+        try {
+            await this.http.send(new HttpRequest(HttpMethod.Get, url, timeout: Duration.ofMilliseconds(50)));
+        } catch (IOException refused) {
+            why = refused.getMessage().split("failed: ")[1];
+        }
+
+        return HttpResponse.text(`${given.ok() == null} ${why}`);
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{
+    scoped Caller = Caller;
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Caller caller) {}
+
+    public void main(HttpContext context)
+    {
+        this.caller.map(context);
+    }
+}
+SHARP
+"$sharp" debug native "$project/requests" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo requests-address
+"$project/requests" --listen 127.0.0.1:0 > requests-address 2> requests.log &
+server=$!
+read -r -t 30 _ _ _ address < requests-address
+address=${address#http://}
+local path
+for path in call both wait; do
+  "$root/sharp/bin/network" curl --silent --show-error --max-time 20 --write-out ' %{http_code}\n' "$address/$path?at=$address"
+done > requests.out
+kill "$server"
+wait "$server" || true
+cat requests.log >> requests.out
+diff requests.out - <<'OUTPUT'
+200 POST here seven, 200 slow there, 302 200
+slow left, slow right 200
+true Operation timed out after 50 milliseconds 200
+OUTPUT
+echo "The native web program sent requests of its own."
 }
 
 web_tested() {

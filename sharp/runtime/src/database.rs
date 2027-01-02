@@ -5,7 +5,7 @@
 //! waits on its worker's loop with [`waited`].
 
 mod answer;
-mod calls;
+pub(crate) mod calls;
 mod connect;
 mod lanes;
 mod postgres;
@@ -15,7 +15,8 @@ use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use self::answer::Answer;
+pub(crate) use self::answer::Answer;
+pub(crate) use self::answer::Failure;
 use self::answer::INTEGERS;
 use self::answer::NAMED;
 use self::answer::Rows;

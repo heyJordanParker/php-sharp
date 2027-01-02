@@ -53,6 +53,7 @@ rusqlite = { version = "0.44", default-features = false, features = ["cache", "f
 serde = { workspace = true }
 serde-saphyr = { workspace = true }
 sha2 = { workspace = true }
+sharp-http = { path = "http" }
 sharp-yaml = { workspace = true }
 socket2 = { version = "0.6", features = ["all"] }
 toml = { workspace = true }

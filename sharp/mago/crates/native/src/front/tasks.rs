@@ -215,6 +215,14 @@ impl Front<'_, '_> {
                         return Ok(mir::Expression::Around(before, answer, Vec::new()));
                     }
                 }
+                // The request of `SystemHttp`, whose connection the thread's loop keeps.
+                [StringPart::Literal(kind), rest] if kind.value == Some(b"http\n".as_slice()) => {
+                    if let Some(rest) = value(rest) {
+                        let sent = self.expression(body, rest)?;
+
+                        return Ok(http_answer(body, sent));
+                    }
+                }
                 _ => {}
             }
         }
@@ -256,7 +264,7 @@ impl Front<'_, '_> {
             return Ok(mir::Expression::Around(before, Box::new(answer), Vec::new()));
         }
 
-        self.refuse(expression, "A wait for other than a time, a signal, a process or the disk")
+        self.refuse(expression, "A wait for other than a time, a signal, a process, the disk or an HTTP answer")
     }
 
     /// The kind of what each `Async` of the type gives.
@@ -524,4 +532,30 @@ impl Front<'_, '_> {
 
         number
     }
+}
+
+/// Sends the HTTP request, and waits for its answer. Whatever ends the wait, as a time limit does, ends the request too.
+fn http_answer(body: &mut Body<'_>, request: mir::Expression) -> mir::Expression {
+    let (call, answer) = (body.temporary(Type::Int), body.temporary(Type::Text));
+    let asked = |native, kind| mir::Expression::Runtime(native, kind, vec![mir::Expression::Local(call)]);
+    let why = mir::Expression::Exception(mir::Exception::Io, Box::new(asked("sharp_http_answer", Type::Text)));
+    let waits = mir::Statement::Loop {
+        condition: mir::Expression::Unary(mir::Unary::Not, Box::new(asked("sharp_http_over", Type::Bool))),
+        body: vec![mir::Statement::Evaluate(mir::Expression::Pause)],
+        step: Vec::new(),
+        test_first: true,
+    };
+    let taken = vec![
+        waits,
+        when(asked("sharp_http_failed", Type::Bool), vec![mir::Statement::Throw(why)]),
+        mir::Statement::Set(answer, asked("sharp_http_answer", Type::Text)),
+    ];
+    let start = mir::Expression::Runtime("sharp_http_start", Type::Int, vec![request]);
+    let end = mir::Statement::Evaluate(asked("sharp_http_end", Type::Bool));
+    let before = vec![
+        mir::Statement::Set(call, start),
+        mir::Statement::Try { body: taken, catches: Vec::new(), finally: vec![end] },
+    ];
+
+    mir::Expression::Around(before, Box::new(mir::Expression::Local(answer)), Vec::new())
 }

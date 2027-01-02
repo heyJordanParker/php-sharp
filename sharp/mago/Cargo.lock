@@ -4534,6 +4534,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharp-http"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "tokio",
+ "tower-service",
+ "url",
+ "workspace-hack",
+]
+
+[[package]]
 name = "sharp-perf"
 version = "0.0.0"
 dependencies = [
@@ -4587,6 +4602,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2 0.11.0",
+ "sharp-http",
  "sharp-yaml",
  "socket2",
  "subtle",

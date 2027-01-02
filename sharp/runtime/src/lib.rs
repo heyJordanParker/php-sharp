@@ -42,6 +42,7 @@ pub mod hash;
 pub mod heap;
 mod hook;
 pub mod html;
+mod http;
 pub mod iconv;
 pub mod icu;
 mod icu_dates;

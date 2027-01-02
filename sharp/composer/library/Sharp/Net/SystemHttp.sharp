@@ -32,7 +32,7 @@ public effect class SystemHttp : Http
         }
         const redirects = request.allowAutoRedirect ? "follow" : "";
         string payload =
-            `http\n${request.method.value}\n${request.url}\n${milliseconds}\n${address}\n${connect}\n${redirects}\n`;
+            `${request.method.value}\n${request.url}\n${milliseconds}\n${address}\n${connect}\n${redirects}\n`;
         for (const [name, value] of request.headers) {
             payload = payload + `${name}: ${value}\n`;
         }
@@ -41,7 +41,7 @@ public effect class SystemHttp : Http
             payload = payload + body.data;
         }
 
-        const answer = Internal.suspend(payload);
+        const answer = Internal.suspend(`http\n${payload}`);
         const boundary = global.strpos(answer, "\n\n");
         if (boundary is not int end) {
             throw new IOException(`Http.send: ${request.url} gave no status`);
@@ -50,7 +50,7 @@ public effect class SystemHttp : Http
 
         return new HttpResponse(
             global.intval(head[0]),
-            SystemHttp.headers(global.implode("\r\n", global.array_slice(head, 1))),
+            SystemHttp.headers(global.implode("\r\n", head.slice(1))),
             Bytes.held(global.substr(answer, end + 2)),
         );
     }

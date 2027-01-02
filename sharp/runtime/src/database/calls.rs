@@ -50,7 +50,7 @@ impl Calls {
 }
 
 /// The loop the thread runs in, or else its own.
-pub(super) fn event_loop() -> Handle {
+pub(crate) fn event_loop() -> Handle {
     Handle::try_current().unwrap_or_else(|_| {
         OWN.with_borrow_mut(|own| {
             own.get_or_insert_with(|| {
@@ -68,7 +68,7 @@ pub(super) fn event_loop() -> Handle {
 }
 
 /// Starts a call, and gives its number.
-pub(super) fn start() -> i64 {
+pub(crate) fn start() -> i64 {
     CALLS.with_borrow_mut(|calls| {
         calls.running += 1;
         let place = calls.free.pop().unwrap_or_else(|| {
@@ -83,7 +83,7 @@ pub(super) fn start() -> i64 {
 }
 
 /// Ends the call, which wakes whoever waits for it.
-pub(super) fn end(call: i64, answer: Result<Answer, Failure>) {
+pub(crate) fn end(call: i64, answer: Result<Answer, Failure>) {
     let (waker, anyone) = CALLS.with_borrow_mut(|calls| {
         calls.running = calls.running.saturating_sub(1);
         calls.ended += 1;
@@ -101,7 +101,7 @@ pub(super) fn end(call: i64, answer: Result<Answer, Failure>) {
 }
 
 /// Whether the call has ended. One that has not is what the next [`waited`] waits for.
-pub(super) fn is_over(call: i64) -> bool {
+pub(crate) fn is_over(call: i64) -> bool {
     CALLS.with_borrow_mut(|calls| {
         let running = matches!(calls.place(call), Some(Call::Running(_)));
         if running {
@@ -113,7 +113,7 @@ pub(super) fn is_over(call: i64) -> bool {
 }
 
 /// Takes what an ended call gave, and forgets the call.
-pub(super) fn take(call: i64) -> Option<Result<Answer, Failure>> {
+pub(crate) fn take(call: i64) -> Option<Result<Answer, Failure>> {
     CALLS.with_borrow_mut(|calls| {
         let place = calls.place(call)?;
         if !matches!(place, Call::Ended(_)) {
@@ -128,7 +128,20 @@ pub(super) fn take(call: i64) -> Option<Result<Answer, Failure>> {
     })
 }
 
-pub(super) fn has_failed(call: i64) -> bool {
+/// Forgets the call, whether it ended or not.
+pub(crate) fn forget(call: i64) {
+    CALLS.with_borrow_mut(|calls| {
+        let Some(place) = calls.place(call) else { return };
+        match std::mem::replace(place, Call::Free) {
+            Call::Free => return,
+            Call::Running(_) => calls.running = calls.running.saturating_sub(1),
+            Call::Ended(_) => {}
+        }
+        calls.free.extend(usize::try_from(call));
+    });
+}
+
+pub(crate) fn has_failed(call: i64) -> bool {
     CALLS.with_borrow_mut(|calls| matches!(calls.place(call), Some(Call::Ended(Err(_)))))
 }
 

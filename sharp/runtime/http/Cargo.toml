@@ -1,0 +1,23 @@
+[package]
+name = "sharp-http"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The HTTP client of `Sharp.Net`'s `Http`, which the engine and every native program send requests with."
+workspace = "../../mago"
+
+# The engine's own source, so both send a request the same way.
+[lib]
+path = "../../../ext/sharp/src/http.rs"
+
+[dependencies]
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["client", "http1", "http2"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "native-tokio", "ring", "tls12"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "http1", "http2", "tokio"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
+tower-service = "0.3"
+url = "2"
+# `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
+workspace-hack = { version = "0.1", path = "../../mago/crates/workspace-hack" }

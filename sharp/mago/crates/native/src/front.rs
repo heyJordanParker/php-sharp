@@ -15262,7 +15262,7 @@ impl<'program, 'check> Front<'program, 'check> {
 
                 mir::Expression::Keys(Box::new(mir::Expression::Call(walk, vec![list])), element, None)
             }
-            _ => return self.refuse(expression, "`distinct` of a `List` of these values"),
+            _ => return self.refuse(expression, "This function over a `List` of these values"),
         }))
     }
 
