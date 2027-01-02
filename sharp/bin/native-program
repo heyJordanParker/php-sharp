@@ -10770,6 +10770,15 @@ cd "$project"
 "$sharp" new console hosts-app
 cd hosts-app
 mkdir app/Checks
+# A closure of compiled plain PHP runs where a `Function` is taken.
+cat > app/Runs.sharp <<'SHARP'
+namespace App;
+
+public class Runs
+{
+    public string named(Function<string?(int)> by) => by(1) ?? "none";
+}
+SHARP
 cat > app/Checks/host.php <<'PHP'
 <?php
 
@@ -10798,9 +10807,18 @@ final class Probe implements Plugin, BeforeAnalysisHook
     public function beforeAnalysis(BeforeAnalysisContext $context): void {}
 }
 
+final class Passes
+{
+    public function show(): string
+    {
+        return (new App\Runs())->named(fn () => null);
+    }
+}
+
 echo (new Probe())->definition->name, "\n";
 echo get_class(new Probe()), "\n";
 var_dump((new Probe()) instanceof Plugin);
+echo (new Passes())->show(), "\n";
 
 // The library's constructors take a list of objects, a named argument and any number of extensions.
 $extension = new Extension('app/probe', 'Probe', '1', analyzerPlugins: [new Probe()]);
@@ -10823,6 +10841,7 @@ diff <(printf '%s\n' "$output") - <<'OUTPUT'
 Probe
 Probe
 bool(true)
+none
 app/probe
 bool(true)
 registered

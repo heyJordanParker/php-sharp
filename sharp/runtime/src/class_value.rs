@@ -645,7 +645,10 @@ pub unsafe extern "C" fn sharp_function_is(value: *const Slot, wanted: ManuallyD
     }
 }
 
-/// Whether the value of any type is a closure of plain PHP, which holds no class value that says its type.
+/// Whether the value of any type is a closure of plain PHP.
+///
+/// One a text makes holds no class value. One a compiled file makes has a class named `Closure@` and its number,
+/// whose value says no more than its declared types.
 ///
 /// # Safety
 ///
@@ -658,7 +661,9 @@ pub unsafe extern "C" fn sharp_closure_is_plain(value: *const Slot) -> bool {
         return false;
     };
 
-    object.class_value().is_none() && crate::names::is_a(&held, b"Closure")
+    let plain = object.class_value().is_none() || crate::names::class_of(&held, b"").starts_with(b"Closure@");
+
+    plain && crate::names::is_a(&held, b"Closure")
 }
 
 #[cfg(test)]
