@@ -22,6 +22,7 @@ serde = { workspace = true, optional = true }
 bincode = { workspace = true, optional = true }
 mago-codex = { workspace = true }
 mago-database = { workspace = true }
+mago-word = { workspace = true }
 
 mago-allocator = { workspace = true, optional = true }
 rust-embed = { workspace = true, optional = true }
@@ -58,6 +59,7 @@ rayon = { workspace = true }
 mago-database = { workspace = true, features = ["default"] }
 mago-reporting = { workspace = true, features = ["default"] }
 mago-syntax = { workspace = true, features = ["serde"] }
+mago-word = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 criterion = { workspace = true }

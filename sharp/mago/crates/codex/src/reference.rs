@@ -882,6 +882,7 @@ impl SymbolReferences {
             && self.file_property_write_references.is_empty()
             && self.file_property_read_references.is_empty()
             && self.class_like_parents.is_empty()
+            && self.member_reads.is_empty()
     }
 
     /// Counts the total number of body references from symbols and files.

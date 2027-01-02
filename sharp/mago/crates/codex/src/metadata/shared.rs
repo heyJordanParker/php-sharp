@@ -26,18 +26,131 @@ struct Entry<T> {
     value: OnceLock<Box<T>>,
     /// What a deserialized entry decodes its value from, until it is read.
     #[cfg(feature = "serde")]
-    stored: Mutex<Option<Box<Stored<T>>>>,
+    stored: Mutex<Option<Stored<T>>>,
 }
 
 /// The decode of an entry's stored bytes, read with the word table they were stored under, or with none.
 #[cfg(feature = "serde")]
-type Decode<T> = fn(&[u8], Option<Arc<[Word]>>) -> T;
+type Decode<T> = fn(StoredBytes, Option<Arc<[Word]>>) -> T;
 
 #[cfg(feature = "serde")]
 struct Stored<T> {
-    bytes: Box<[u8]>,
+    bytes: StoredBytes,
     table: Option<Arc<[Word]>>,
     decode: Decode<T>,
+}
+
+/// The stored bytes of an entry.
+#[cfg(feature = "serde")]
+enum StoredBytes {
+    Own(Box<[u8]>),
+    /// Some bytes of the part the entry was read from, which its entries hold together.
+    OfPart(Part, std::ops::Range<usize>),
+}
+
+#[cfg(feature = "serde")]
+impl Deref for StoredBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Own(bytes) => bytes,
+            Self::OfPart(part, range) => &part.bytes()[range.clone()],
+        }
+    }
+}
+
+/// The blob of a codebase part, which the entries read from it keep in place of a copy of their own bytes each. Their
+/// bytes stand after all else it holds, so what reads the part reads none of them.
+#[cfg(feature = "serde")]
+#[derive(Clone)]
+pub(super) enum Part {
+    /// Bytes the program holds.
+    Embedded(&'static [u8]),
+    Read(Arc<Vec<u8>>),
+}
+
+#[cfg(feature = "serde")]
+impl Part {
+    pub(super) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Embedded(bytes) => bytes,
+            Self::Read(bytes) => bytes,
+        }
+    }
+}
+
+/// What the thread does with the bytes of each entry it encodes or decodes: with none installed, they stand where the
+/// entry does.
+#[cfg(feature = "serde")]
+enum Entries {
+    /// Puts them here, in order.
+    Written(Vec<u8>),
+    /// Takes them from the part, from this place on, in the order they were put.
+    Read(Part, usize),
+}
+
+#[cfg(feature = "serde")]
+std::thread_local! {
+    static ENTRIES: std::cell::RefCell<Option<Entries>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `work` with `entries` installed, and gives what it returned with what is installed after it.
+#[cfg(feature = "serde")]
+fn with_entries<T>(entries: Option<Entries>, work: impl FnOnce() -> T) -> (T, Option<Entries>) {
+    /// Puts back what the thread had before, also when the work unwinds.
+    struct Installed(Option<Option<Entries>>);
+
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            if let Some(before) = self.0.take() {
+                ENTRIES.set(before);
+            }
+        }
+    }
+
+    let mut installed = Installed(Some(ENTRIES.replace(entries)));
+    let value = work();
+    let after = ENTRIES.replace(installed.0.take().flatten());
+
+    (value, after)
+}
+
+/// The bytes of `value` without its words' table: the length of what follows but for the entries' bytes, then `value`,
+/// then the bytes of its entries.
+#[cfg(feature = "serde")]
+pub(super) fn encode_contents(value: &impl serde::Serialize) -> Result<Vec<u8>, bincode::error::EncodeError> {
+    let config = bincode::config::standard();
+    let encode = || bincode::serde::encode_to_vec(value, config);
+    let (contents, entries) = with_entries(Some(Entries::Written(Vec::new())), encode);
+    let contents = contents?;
+    let mut bytes = bincode::serde::encode_to_vec(contents.len(), config)?;
+    bytes.extend(contents);
+    if let Some(Entries::Written(entries)) = entries {
+        bytes.extend(entries);
+    }
+
+    Ok(bytes)
+}
+
+/// The value [`encode_contents`] wrote into `part` at `start`, or one the value starts with.
+#[cfg(feature = "serde")]
+pub(super) fn decode_contents<T>(part: Part, start: usize) -> Result<T, bincode::error::DecodeError>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let config = bincode::config::standard();
+    let invalid = || bincode::error::DecodeError::Other("a part ends before what it holds");
+    let rest = part.bytes().get(start..).ok_or_else(invalid)?;
+    let (length, read) = bincode::serde::decode_from_slice::<usize, _>(rest, config)?;
+    let start = start + read;
+    let end = start.checked_add(length).ok_or_else(invalid)?;
+    let held = part.clone();
+    let contents = held.bytes().get(start..end).ok_or_else(invalid)?;
+    let decode = || bincode::serde::decode_from_slice::<T, _>(contents, config);
+    let (decoded, _) = with_entries(Some(Entries::Read(part, end)), decode);
+
+    Ok(decoded?.0)
 }
 
 impl<T> Entry<T> {
@@ -63,7 +176,7 @@ impl<T> Entry<T> {
                     .take()
                     .expect("an entry that holds no value holds its stored bytes");
 
-                Box::new((stored.decode)(&stored.bytes, stored.table))
+                Box::new((stored.decode)(stored.bytes, stored.table))
             })
         }
         #[cfg(not(feature = "serde"))]
@@ -113,11 +226,14 @@ impl<T: serde::de::DeserializeOwned> Shared<T> {
     /// read.
     #[must_use]
     pub fn from_part(part: Vec<u8>) -> Self {
-        Self::stored(Stored { bytes: part.into_boxed_slice(), table: None, decode: decode_stored_part::<T> })
+        let range = 0..part.len();
+        let bytes = StoredBytes::OfPart(Part::Read(Arc::new(part)), range);
+
+        Self::stored(Stored { bytes, table: None, decode: decode_stored_part::<T> })
     }
 
     fn stored(stored: Stored<T>) -> Self {
-        Self(Arc::new(Entry { value: OnceLock::new(), stored: Mutex::new(Some(Box::new(stored))) }))
+        Self(Arc::new(Entry { value: OnceLock::new(), stored: Mutex::new(Some(stored)) }))
     }
 }
 
@@ -216,21 +332,32 @@ impl<T: Clone> DerefMut for Shared<T> {
 }
 
 /// Encodes the entry's value, decoded first when it was never read, into bytes under the thread's installed word
-/// table, and writes them as one byte string, so a decode of the part skips an entry it doesn't read.
+/// table, and writes their length, with the bytes among those of the part's entries, or after it when no part is
+/// encoded, so a decode of the part skips an entry it doesn't read.
 #[cfg(feature = "serde")]
 impl<T: serde::Serialize> serde::Serialize for Shared<T> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        let bytes = bincode::serde::encode_to_vec(&**self, bincode::config::standard())
-            .map_err(<S::Error as serde::ser::Error>::custom)?;
+        // What an entry holds is decoded with it, so an entry in it stands in its bytes.
+        let (bytes, _) = with_entries(None, || bincode::serde::encode_to_vec(&**self, bincode::config::standard()));
+        let bytes = bytes.map_err(<S::Error as serde::ser::Error>::custom)?;
+        let is_put = ENTRIES.with_borrow_mut(|entries| match entries {
+            Some(Entries::Written(entries)) => {
+                entries.extend(&bytes);
 
-        serializer.serialize_bytes(&bytes)
+                true
+            }
+            _ => false,
+        });
+
+        if is_put { serializer.serialize_u64(bytes.len() as u64) } else { serializer.serialize_bytes(&bytes) }
     }
 }
 
-/// Reads the entry's bytes and the word table installed now, and decodes the value on its first read.
+/// Reads where the entry's bytes stand, or the bytes, and the word table installed now, and decodes the value on its
+/// first read.
 #[cfg(feature = "serde")]
 impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Shared<T> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -240,7 +367,7 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Shared<T> 
         struct Bytes;
 
         impl serde::de::Visitor<'_> for Bytes {
-            type Value = Vec<u8>;
+            type Value = Box<[u8]>;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("the bytes of an entry")
@@ -250,33 +377,46 @@ impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Shared<T> 
             where
                 E: serde::de::Error,
             {
-                Ok(bytes.to_vec())
+                Ok(bytes.into())
             }
 
             fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E>
             where
                 E: serde::de::Error,
             {
-                Ok(bytes)
+                Ok(bytes.into_boxed_slice())
             }
         }
 
-        let bytes = deserializer.deserialize_byte_buf(Bytes)?;
-        let stored =
-            Stored { bytes: bytes.into_boxed_slice(), table: Word::current_table(), decode: decode_stored::<T> };
+        let bytes = if ENTRIES.with_borrow(Option::is_some) {
+            let length = usize::deserialize(deserializer)?;
+            let taken = ENTRIES.with_borrow_mut(|entries| match entries {
+                Some(Entries::Read(part, next)) => {
+                    let end = next.checked_add(length).filter(|end| *end <= part.bytes().len())?;
 
-        Ok(Self::stored(stored))
+                    Some(StoredBytes::OfPart(part.clone(), std::mem::replace(next, end)..end))
+                }
+                _ => None,
+            });
+
+            taken.ok_or_else(|| <D::Error as serde::de::Error>::custom("a part ends before its entries' bytes"))?
+        } else {
+            StoredBytes::Own(deserializer.deserialize_bytes(Bytes)?)
+        };
+
+        Ok(Self::stored(Stored { bytes, table: Word::current_table(), decode: decode_stored::<T> }))
     }
 }
 
 /// The value `bytes` encode, read with the word table they were stored under, or with none.
 #[cfg(feature = "serde")]
 #[allow(clippy::expect_used, reason = "the bytes were encoded by this entry's own serialization")]
-fn decode_stored<T>(bytes: &[u8], table: Option<Arc<[Word]>>) -> T
+fn decode_stored<T>(bytes: StoredBytes, table: Option<Arc<[Word]>>) -> T
 where
     T: serde::de::DeserializeOwned,
 {
-    let decode = || bincode::serde::decode_from_slice::<T, _>(bytes, bincode::config::standard());
+    let decode =
+        || with_entries(None, || bincode::serde::decode_from_slice::<T, _>(&bytes, bincode::config::standard())).0;
     let decoded = match table {
         Some(table) => Word::with_table(table, decode),
         None => Word::without_table(decode),
@@ -285,12 +425,17 @@ where
     decoded.expect("a stored entry decodes").0
 }
 
-/// The value the part `bytes` encode.
+/// The value of the part whose blob is `bytes`.
 #[cfg(feature = "serde")]
 #[allow(clippy::expect_used, reason = "the bytes were encoded by `encode_part`")]
-fn decode_stored_part<T>(bytes: &[u8], _: Option<Arc<[Word]>>) -> T
+fn decode_stored_part<T>(bytes: StoredBytes, _: Option<Arc<[Word]>>) -> T
 where
     T: serde::de::DeserializeOwned,
 {
-    super::decode_part(bytes).expect("a stored part decodes")
+    let part = match bytes {
+        StoredBytes::OfPart(part, _) => part,
+        StoredBytes::Own(bytes) => Part::Read(Arc::new(bytes.into_vec())),
+    };
+
+    super::decode_whole_part(part).expect("a stored part decodes")
 }

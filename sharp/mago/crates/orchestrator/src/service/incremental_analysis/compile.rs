@@ -532,7 +532,7 @@ impl LawChecks {
     /// The checks the store holds, when it reads: each but those a file analyzed again since the store made stale.
     fn read_stored(stored: &StoredLaws) -> Option<Vec<StoredCheck>> {
         let bytes = stored.objects.read_blob(stored.blob).ok()?;
-        let mut checks: Vec<StoredCheck> = mago_codex::metadata::decode_part(&bytes).ok()?;
+        let mut checks: Vec<StoredCheck> = mago_codex::metadata::decode_part(bytes).ok()?;
         checks.retain(|(law_file, _, reached)| {
             !stored.analyzed.contains(law_file) && !reached.iter().any(|file_id| stored.analyzed.contains(file_id))
         });

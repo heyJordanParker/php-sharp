@@ -98,6 +98,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     // logger is configured, subsequent checks in this function correctly
     // reflect the user's `MAGO_LOG` setting.
 
+    mago_prelude::start_interner();
     let clap_start = Instant::now();
     let arguments = SharpArguments::parse();
     let clap_duration = clap_start.elapsed();

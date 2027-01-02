@@ -51,6 +51,12 @@ impl Word {
         Word { repr: Repr { ptr: intern(bytes) } }
     }
 
+    /// The word whose entry is `entry`, its bytes' only one.
+    #[inline]
+    pub(crate) fn of_entry(entry: NonNull<Entry>) -> Word {
+        Word { repr: Repr { ptr: entry } }
+    }
+
     /// Returns the byte content of this `Word`.
     #[inline]
     #[must_use]

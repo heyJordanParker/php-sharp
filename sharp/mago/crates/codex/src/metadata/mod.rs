@@ -401,6 +401,23 @@ pub struct CodebaseEntries {
     function_likes: crate::member_reads::FunctionLikes,
 }
 
+/// A part of a codebase as [`CodebaseMetadata::into_joined`] takes it apart: what every file's part holds, and the part
+/// with the rest when it holds any.
+#[derive(Debug)]
+pub struct JoinedPart {
+    class_likes: WordMap<Shared<ClassLikeMetadata>>,
+    scanned_class_likes: WordMap<Shared<ClassLikeMetadata>>,
+    function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>>,
+    symbols: Symbols,
+    file_signatures: StableMap<FileId, Shared<FileSignature>>,
+    file_names: StableMap<FileId, Word>,
+    standard_library_files: StableSet<FileId>,
+    uses_only_files: StableSet<FileId>,
+    test_files: StableSet<FileId>,
+    application_files: StableSet<FileId>,
+    rest: Option<Box<CodebaseMetadata>>,
+}
+
 impl CodebaseEntries {
     /// Whether these entries and `other` hold the same class-likes, scans of them and function-likes, each the same
     /// copy of its entry, so no write changed one since one codebase was cloned from the other.
@@ -413,19 +430,29 @@ impl CodebaseEntries {
 }
 
 /// The bytes of a part's blob: the table of the distinct words `part` holds, then `part` with each word as its index in
-/// that table, so a restore interns each word of a part once.
+/// that table, so a restore interns each word of a part once, then the bytes of its [`Shared`](shared::Shared) entries,
+/// so a restore reads none of them.
 ///
 /// # Errors
 ///
 /// Returns bincode's error when `part` does not encode.
 #[cfg(feature = "serde")]
 pub fn encode_part(part: &impl serde::Serialize) -> Result<Vec<u8>, bincode::error::EncodeError> {
-    let config = bincode::config::standard();
-    let (contents, words) = Word::with_indexes(|| bincode::serde::encode_to_vec(part, config));
-    let mut bytes = bincode::serde::encode_to_vec(&words, config)?;
+    let (contents, words) = Word::with_indexes(|| encode_embedded_part(part));
+    let mut bytes = bincode::serde::encode_to_vec(&words, bincode::config::standard())?;
     bytes.extend(contents?);
 
     Ok(bytes)
+}
+
+/// The bytes of a part's blob without the table of its words, which the caller installs and stores.
+///
+/// # Errors
+///
+/// Returns bincode's error when `part` does not encode.
+#[cfg(feature = "serde")]
+pub fn encode_embedded_part(part: &impl serde::Serialize) -> Result<Vec<u8>, bincode::error::EncodeError> {
+    shared::encode_contents(part)
 }
 
 /// The value at the start of a part's blob that [`encode_part`] wrote as `bytes`.
@@ -434,15 +461,38 @@ pub fn encode_part(part: &impl serde::Serialize) -> Result<Vec<u8>, bincode::err
 ///
 /// Returns bincode's error when the table or the value does not decode.
 #[cfg(feature = "serde")]
-pub fn decode_part<T>(bytes: &[u8]) -> Result<T, bincode::error::DecodeError>
+pub fn decode_part<T>(bytes: Vec<u8>) -> Result<T, bincode::error::DecodeError>
+where
+    T: serde::de::DeserializeOwned,
+{
+    decode_whole_part(shared::Part::Read(std::sync::Arc::new(bytes)))
+}
+
+#[cfg(feature = "serde")]
+fn decode_whole_part<T>(part: shared::Part) -> Result<T, bincode::error::DecodeError>
 where
     T: serde::de::DeserializeOwned,
 {
     let config = bincode::config::standard();
-    let (words, read) = bincode::serde::decode_from_slice::<Vec<Word>, _>(bytes, config)?;
-    let (value, _) = Word::with_table(words, || bincode::serde::decode_from_slice::<T, _>(&bytes[read..], config))?;
+    let (words, read) = bincode::serde::decode_from_slice::<Vec<Word>, _>(part.bytes(), config)?;
 
-    Ok(value)
+    Word::with_table(words, || shared::decode_contents(part, read))
+}
+
+/// The value [`encode_embedded_part`] wrote as `contents` with `words` as its table.
+///
+/// # Errors
+///
+/// Returns bincode's error when the value does not decode.
+#[cfg(feature = "serde")]
+pub fn decode_embedded_part<T>(
+    words: std::sync::Arc<[Word]>,
+    contents: &'static [u8],
+) -> Result<T, bincode::error::DecodeError>
+where
+    T: serde::de::DeserializeOwned,
+{
+    Word::with_table(words, || shared::decode_contents(shared::Part::Embedded(contents), 0))
 }
 
 /// The parts [`CodebaseMetadata::parts`] divides a codebase into by its files' keys.
@@ -453,11 +503,10 @@ where
 pub struct CodebaseParts<'codebase> {
     codebase: &'codebase CodebaseMetadata,
     owners: Vec<&'codebase CodebaseEntryKeys>,
-    /// The first owner whose keys list each class-like name, alias, function-like key, constant name and file.
+    /// The first owner whose keys list each class-like name, alias, function-like key and file.
     class_likes: WordMap<usize>,
     aliases: WordMap<usize>,
     function_likes: HashMap<(Word, Word), usize>,
-    constants: WordMap<usize>,
     files: HashMap<FileId, usize>,
     /// What the code of each owner's files declares, by the last owner whose keys list the file, then what the code of
     /// no owner's file declares.
@@ -479,10 +528,11 @@ struct Declared<'codebase> {
 
 impl CodebaseParts<'_> {
     /// The part of the codebase the file at `index` of the owners owns, as [`CodebaseMetadata::remove_entries_by_keys`]
-    /// removes a file's entries: its class-likes, their scans and symbols, aliases, function-likes and constants, and
-    /// its file's own records, each unless the keys of a file before it name them, and what its file's code declares,
+    /// removes a file's entries but for its constants: its class-likes, their scans and symbols, aliases and
+    /// function-likes, and its file's own records, each unless the keys of a file before it name them, and what its file's code declares,
     /// unless a file after it lists that file too. At the owners' count, the rest of the codebase: what no file owns,
-    /// the records no file divides included. Each entry is the copy the codebase holds.
+    /// with every constant, since PHP's own are most of them and dividing them reads each, and the records no file
+    /// divides. Each entry is the copy the codebase holds.
     #[must_use]
     pub fn part(&self, index: usize) -> CodebaseMetadata {
         let Some(keys) = self.owners.get(index) else {
@@ -512,11 +562,6 @@ impl CodebaseParts<'_> {
         for key in keys.function_like_keys.iter().filter(|key| first(self.function_likes.get(*key))) {
             if let Some(function_like) = codebase.function_likes.get(key) {
                 part.function_likes.insert(*key, Shared::clone(function_like));
-            }
-        }
-        for name in keys.constant_names.iter().filter(|name| first(self.constants.get(*name))) {
-            if let Some(constant) = codebase.constants.get(name) {
-                part.constants.insert(*name, constant.clone());
             }
         }
         for file in keys.file_ids.iter().filter(|file| first(self.files.get(*file))) {
@@ -606,6 +651,7 @@ impl CodebaseParts<'_> {
             import_cycles: import_cycles.clone(),
             class_like_aliases: class_like_aliases.clone(),
             symbols: symbols.clone(),
+            constants: constants.clone(),
             extern_signatures: extern_signatures.clone(),
             all_class_like_descendants: all_class_like_descendants.clone(),
             direct_classlike_descendants: direct_classlike_descendants.clone(),
@@ -635,14 +681,6 @@ impl CodebaseParts<'_> {
         {
             rest.class_like_alias_declarations.insert(*alias, *declaration);
         }
-        // Where no file declares a constant or an `extern`, the rest holds the codebase's own map.
-        if self.constants.is_empty() {
-            rest.constants = Shared::clone(constants);
-        } else {
-            for (name, constant) in constants.iter().filter(|(name, _)| !self.constants.contains_key(*name)) {
-                rest.constants.insert(*name, constant.clone());
-            }
-        }
         for (file, signature) in file_signatures.iter().filter(|(file, _)| unowned(file)) {
             rest.file_signatures.insert(*file, signature.clone());
         }
@@ -654,6 +692,7 @@ impl CodebaseParts<'_> {
         }
         let (unowned, owned) = (&self.declared[self.owners.len()], &self.declared[..self.owners.len()]);
         unowned.fill(&mut rest);
+        // Where no file declares an `extern`, the rest holds the codebase's own map.
         if owned.iter().all(|declared| declared.externs.is_empty()) {
             rest.externs = Shared::clone(externs);
         }
@@ -3793,7 +3832,6 @@ impl CodebaseMetadata {
             class_likes: WordMap::default(),
             aliases: WordMap::default(),
             function_likes: HashMap::default(),
-            constants: WordMap::default(),
             files: HashMap::default(),
             declared: std::iter::repeat_with(Declared::default).take(owners.len() + 1).collect(),
         };
@@ -3807,9 +3845,6 @@ impl CodebaseMetadata {
             }
             for key in &keys.function_like_keys {
                 parts.function_likes.entry(*key).or_insert(index);
-            }
-            for name in &keys.constant_names {
-                parts.constants.entry(*name).or_insert(index);
             }
             for file in &keys.file_ids {
                 parts.files.entry(*file).or_insert(index);
@@ -3899,10 +3934,41 @@ impl CodebaseMetadata {
         }
     }
 
+    /// This part of a codebase, for [`Self::join`] to put back. A thread that decodes a part takes it apart too, so the
+    /// one that joins them all has only entries to move.
+    #[must_use]
+    pub fn into_joined(mut self: Box<Self>) -> JoinedPart {
+        let part = JoinedPart {
+            class_likes: std::mem::take(&mut self.class_likes),
+            scanned_class_likes: std::mem::take(&mut self.scanned_class_likes),
+            function_likes: std::mem::take(&mut self.function_likes).into_map(),
+            symbols: std::mem::take(&mut self.symbols).into_inner(),
+            file_signatures: std::mem::take(&mut self.file_signatures).into_inner(),
+            file_names: std::mem::take(&mut self.file_names),
+            standard_library_files: std::mem::take(&mut self.standard_library_files),
+            uses_only_files: std::mem::take(&mut self.uses_only_files),
+            test_files: std::mem::take(&mut self.test_files),
+            application_files: std::mem::take(&mut self.application_files),
+            rest: None,
+        };
+        let holds_more = !self.class_like_alias_declarations.is_empty()
+            || !self.externs.is_empty()
+            || !self.modules.is_empty()
+            || !self.extern_namespaces.is_empty()
+            || !self.namespace_imports.is_empty()
+            || !self.extensions.is_empty()
+            || !self.patch_class_likes.is_empty()
+            || !self.patch_function_likes.is_empty()
+            || !self.patch_constants.is_empty()
+            || !self.dev_packages.is_empty();
+
+        JoinedPart { rest: holds_more.then_some(self), ..part }
+    }
+
     /// Puts `parts` back into this codebase, each a part [`CodebaseParts::part`] gave of a file or
     /// [`Self::split_off_shared_entries`] split off a codebase this one is the rest of, so the codebase is the one they
     /// were taken from.
-    pub fn join(&mut self, parts: impl IntoIterator<Item = CodebaseMetadata>) {
+    pub fn join(&mut self, parts: impl IntoIterator<Item = JoinedPart>) {
         // The maps with an entry for each declaration are filled at once, each by a thread that is free.
         let mut every_class_like = Vec::new();
         let mut every_scanned_class_like = Vec::new();
@@ -3910,9 +3976,35 @@ impl CodebaseMetadata {
         let mut every_symbol = Vec::new();
         let mut every_signature = Vec::new();
         for part in parts {
+            let JoinedPart {
+                class_likes,
+                scanned_class_likes,
+                function_likes,
+                symbols,
+                file_signatures,
+                file_names,
+                standard_library_files,
+                uses_only_files,
+                test_files,
+                application_files,
+                rest,
+            } = part;
+            every_class_like.push(class_likes);
+            every_scanned_class_like.push(scanned_class_likes);
+            every_function_like.push(function_likes);
+            every_symbol.push(symbols);
+            every_signature.push(file_signatures);
+            self.file_names.extend(file_names);
+            self.standard_library_files.extend(standard_library_files);
+            self.uses_only_files.extend(uses_only_files);
+            self.test_files.extend(test_files);
+            self.application_files.extend(application_files);
+            let Some(rest) = rest else {
+                continue;
+            };
             let CodebaseMetadata {
                 infer_types_from_usage: _,
-                class_likes,
+                class_likes: _,
                 short_names: _,
                 interop_names: _,
                 methods_by_attribute: _,
@@ -3925,9 +4017,9 @@ impl CodebaseMetadata {
                 class_like_aliases: _,
                 class_like_alias_declarations,
                 class_like_aliases_dirty: _,
-                function_likes,
-                symbols,
-                constants,
+                function_likes: _,
+                symbols: _,
+                constants: _,
                 externs,
                 extern_signatures: _,
                 modules,
@@ -3940,26 +4032,19 @@ impl CodebaseMetadata {
                 safe_symbols: _,
                 safe_symbol_members: _,
                 extern_attribute_targets: _,
-                file_signatures,
+                file_signatures: _,
                 patch_class_likes,
                 patch_function_likes,
                 patch_constants,
-                file_names,
-                standard_library_files,
-                uses_only_files,
-                test_files,
-                application_files,
+                file_names: _,
+                standard_library_files: _,
+                uses_only_files: _,
+                test_files: _,
+                application_files: _,
                 dev_packages,
-                scanned_class_likes,
-            } = part;
-            every_class_like.push(class_likes);
-            every_scanned_class_like.push(scanned_class_likes);
-            every_function_like.push(function_likes);
+                scanned_class_likes: _,
+            } = *rest;
             self.class_like_alias_declarations.extend(class_like_alias_declarations);
-            every_symbol.push(symbols);
-            if !constants.is_empty() {
-                self.constants.extend(constants);
-            }
             for (target, declarations) in externs {
                 let joined = self.externs.entry(target).or_default();
                 joined.extend(declarations);
@@ -3971,27 +4056,21 @@ impl CodebaseMetadata {
             for (name, members) in extensions {
                 self.extensions.entry(name).or_default().extend(members);
             }
-            every_signature.push(file_signatures);
             self.patch_class_likes.extend(patch_class_likes);
             self.patch_function_likes.extend(patch_function_likes);
             self.patch_constants.extend(patch_constants);
-            self.file_names.extend(file_names);
-            self.standard_library_files.extend(standard_library_files);
-            self.uses_only_files.extend(uses_only_files);
-            self.test_files.extend(test_files);
-            self.application_files.extend(application_files);
             self.dev_packages.extend(dev_packages);
         }
         let Self { class_likes, scanned_class_likes, function_likes, symbols, file_signatures, .. } = self;
         rayon::join(
-            || every_function_like.into_iter().for_each(|part| fill(function_likes, part.into_map())),
+            || every_function_like.into_iter().for_each(|part| fill(function_likes, part)),
             || {
                 rayon::join(
                     || every_class_like.into_iter().for_each(|part| fill(class_likes, part)),
                     || {
                         every_scanned_class_like.into_iter().for_each(|part| fill(scanned_class_likes, part));
-                        every_symbol.into_iter().for_each(|part| symbols.extend(part.into_inner()));
-                        every_signature.into_iter().for_each(|part| fill(file_signatures, part.into_inner()));
+                        every_symbol.into_iter().for_each(|part| symbols.extend(part));
+                        every_signature.into_iter().for_each(|part| fill(file_signatures, part));
                     },
                 )
             },
@@ -4031,9 +4110,10 @@ impl CodebaseMetadata {
         }
 
         // A stored constant that nothing read yet was stored after its issues were taken, and holds none.
-        let with_issues: Vec<Word> = self
-            .constants
-            .iter()
+        let constants = self.constants.is_decoded().then(|| self.constants.iter());
+        let with_issues: Vec<Word> = constants
+            .into_iter()
+            .flatten()
             .filter(|(_, constant)| constant.is_decoded())
             .filter(|(_, constant)| !constant.issues.is_empty() && (!user_defined || constant.flags.is_user_defined()))
             .map(|(name, _)| *name)

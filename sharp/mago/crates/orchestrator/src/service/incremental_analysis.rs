@@ -528,7 +528,7 @@ where
 {
     let (_, id) = tree.get(name)?;
 
-    Some((id, decode_part(&objects.read_blob(id).ok()?).ok()?))
+    Some((id, decode_part(objects.read_blob(id).ok()?).ok()?))
 }
 
 /// The name of the blob of an analysis's tree that holds the codebase part of the file `file_id`.
@@ -655,7 +655,7 @@ pub fn saved_call_targets(
         return Ok(None);
     };
     let bytes = objects.read_blob(id).map_err(not_read)?;
-    let owner = decode_part::<Option<(FileId, SavedCallTargets, Shared<StateHead>)>>(&bytes).map_err(|error| {
+    let owner = decode_part::<Option<(FileId, SavedCallTargets, Shared<StateHead>)>>(bytes).map_err(|error| {
         OrchestratorError::General(format!("The analysis's part of {file} does not decode: {error}."))
     })?;
 
@@ -1030,7 +1030,7 @@ impl StoredAnalysis {
                 rayon::join(
                     || {
                         (
-                            bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>),
+                            bytes.strip_prefix(key).map(|state| decode_part::<Persisted<'static>>(state.to_vec())),
                             read_part::<CodebaseMetadata>(objects, &tree, REST),
                         )
                     },
@@ -1049,23 +1049,23 @@ impl StoredAnalysis {
             || {
                 rayon::join(
                     || {
-                        let prelude = decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES)?;
+                        let prelude = mago_prelude::Prelude::entries().ok()?;
                         let entries = Arc::new(prelude.shared_entries());
 
-                        Ok::<_, bincode::error::DecodeError>((prelude, entries))
+                        Some((prelude.into_joined(), entries))
                     },
                     || {
                         named
                             .into_par_iter()
                             .map(|(name, id)| {
                                 let bytes = objects.read_blob(id).ok()?;
-                                let mut blob = decode_part::<PartBlob>(&bytes).ok()?;
-                                if let Some((_, call_targets, state, _)) = &mut blob.0 {
+                                let (mut file, part, hosted_part) = decode_part::<PartBlob>(bytes).ok()?;
+                                if let Some((_, call_targets, state, _)) = &mut file {
                                     state.call_targets = std::mem::take(call_targets);
                                 }
-                                let entries = blob.1.shared_entries();
+                                let entries = part.shared_entries();
 
-                                Some((name, id, blob, entries))
+                                Some((name, id, (file, part.into_joined(), hosted_part), entries))
                             })
                             .collect::<Option<Vec<_>>>()
                     },
@@ -1075,7 +1075,7 @@ impl StoredAnalysis {
         let (Some(Ok(state)), Some((rest_id, rest)), Some((references, changing))) = (state, rest, references) else {
             return None;
         };
-        let ((maps, map_ids), (prelude, prelude_entries), parts) = (maps?, prelude.ok()?, parts?);
+        let ((maps, map_ids), (prelude, prelude_entries), parts) = (maps?, prelude?, parts?);
         let mut file_states = HashMap::default();
         let mut stored = HashMap::default();
         let mut joined = Vec::with_capacity(parts.len());
@@ -1102,7 +1102,7 @@ impl StoredAnalysis {
         let mut codebase = rest.clone();
         codebase.put_derived_maps(maps.clone());
         let stored_rest = StoredRest { id: rest_id, rest, maps, map_ids };
-        codebase.join(std::iter::once(prelude).chain(joined.into_iter().map(|part| *part)));
+        codebase.join(std::iter::once(prelude).chain(joined));
 
         Some(Self {
             objects: objects.clone(),
@@ -1152,7 +1152,13 @@ impl StoredReferences {
 /// `references`, a pass's graph, as the copy `previous` when it equals that, so a store that holds the copy still holds
 /// the graph.
 fn kept_when_equal(previous: Shared<SymbolReferences>, references: SymbolReferences) -> Shared<SymbolReferences> {
-    if *previous == references { previous } else { Shared::new(references) }
+    if *previous != references {
+        return Shared::new(references);
+    }
+    // Freeing a graph takes longer than comparing it.
+    rayon::spawn(move || drop(references));
+
+    previous
 }
 
 /// What a codebase part's blob holds: the ID of the file that owns the part, the call targets and the state of the file,
@@ -2552,7 +2558,7 @@ impl IncrementalAnalysisService {
             let bytes = objects.read_blob(tree.get(HOSTED)?.1).ok()?;
             let encoded = bytes.strip_prefix(key)?.strip_prefix(hosts)?;
 
-            decode_part::<HostedProject<'static>>(encoded).ok()
+            decode_part::<HostedProject<'static>>(encoded.to_vec()).ok()
         });
         let Some(summaries) = tree.get(EFFECT_SUMMARIES).and_then(|(_, id)| {
             let named = objects.read_tree(id).ok()?;
@@ -2595,8 +2601,7 @@ impl IncrementalAnalysisService {
         self.autoloaded = autoloaded;
         let behind: HashSet<FileId> = match tree.get(HOSTED_STALE) {
             Some((_, id)) => {
-                let Some(Ok(behind)) = objects.read_blob(id).ok().map(|bytes| decode_part::<Vec<FileId>>(&bytes))
-                else {
+                let Some(Ok(behind)) = objects.read_blob(id).ok().map(decode_part::<Vec<FileId>>) else {
                     return Ok(false);
                 };
 
@@ -2874,7 +2879,7 @@ impl IncrementalAnalysisService {
             for part in &joined {
                 codebase.mark_entries_written(part);
             }
-            codebase.join(joined);
+            codebase.join(joined.into_iter().map(|part| Box::new(part).into_joined()));
             codebase.populate_derived_maps();
         }
         match references {
@@ -6207,10 +6212,9 @@ impl IncrementalAnalysisService {
 
         let mut late_symbol_references = SymbolReferences::new();
         // Only an extension host's hooks make any, so most files have none to copy.
-        let none = SymbolReferences::new();
         for file_id in &effective_skip_files {
             if let Some(state) = self.file_states.get(file_id)
-                && state.late_symbol_references != none
+                && !state.late_symbol_references.is_empty()
             {
                 late_symbol_references.extend(state.late_symbol_references.clone());
             }
@@ -6730,8 +6734,11 @@ fn is_kept_built_in(codebase: &CodebaseMetadata, node: &DefSignatureNode) -> boo
     if node.is_function {
         codebase.get_function(name).is_some_and(|function| function.flags.is_built_in())
     } else {
-        codebase.get_class_like(name).is_some_and(|class_like| class_like.flags.is_built_in())
-            || codebase.get_constant(name).is_some_and(|constant| constant.flags.is_built_in())
+        // A name no class has is a constant's, so most edits don't wait for the constants, which are PHP's nearly all.
+        match codebase.get_class_like(name) {
+            Some(class_like) => class_like.flags.is_built_in(),
+            None => codebase.get_constant(name).is_some_and(|constant| constant.flags.is_built_in()),
+        }
     }
 }
 

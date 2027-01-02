@@ -12,6 +12,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod bumpalloc;
+pub mod image;
 mod interner;
 #[cfg(feature = "serde")]
 pub mod lists;

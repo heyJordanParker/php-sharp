@@ -124,6 +124,10 @@ impl MemberReads {
         self.0.retain(|reader, _| keep(reader));
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Each reader, with the members it read.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&SymbolIdentifier, &[SymbolIdentifier])> {
         self.0.iter().map(|(reader, members)| (reader, members.as_slice()))

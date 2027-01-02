@@ -51,10 +51,17 @@ macro_rules! derived_maps {
                 )*])
             }
 
-            /// Decodes each map that is still encoded, on the threads that are free.
+            /// Decodes each map that is still encoded, on the threads that are free. It doesn't wait for the constants,
+            /// PHP's nearly all, which take as long as every other map, and which an edit reads late.
             pub fn decode(&self) {
+                let constants = Shared::clone(&self.constants);
+                // Without the thread, they are decoded once they are read. A job of the pool could run on a thread that
+                // waits for another job, which then waits for them too.
+                let _ = std::thread::Builder::new().spawn(move || constants.decode());
                 rayon::scope(|scope| {
-                    $(scope.spawn(|_| self.$map.decode());)*
+                    $(if stringify!($map) != "constants" {
+                        scope.spawn(|_| self.$map.decode());
+                    })*
                 });
             }
 

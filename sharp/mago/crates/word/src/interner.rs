@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 use foldhash::fast::FixedState;
 
 use crate::bumpalloc::LeakyBumpAlloc;
+use crate::image::Image;
 
 /// Header that precedes the bytes of an interned [`Word`](crate::Word) entry.
 ///
@@ -17,18 +18,39 @@ use crate::bumpalloc::LeakyBumpAlloc;
 /// bytes follow immediately):
 ///
 /// ```text
-/// | hash: u64 | len: u32 | _pad: u32 | lowercase: AtomicPtr<Entry> | bytes: [u8; len] |
-///   ^ Entry                                                           ^ Entry::bytes()
+/// | hash: u64 | len: u32 | is_lowercase: u32 | lowercase: AtomicPtr<Entry> | bytes: [u8; len] |
+///   ^ Entry                                                                   ^ Entry::bytes()
 /// ```
 ///
 /// `lowercase` is the entry of the bytes' ASCII lowercase form, the entry itself when the bytes hold no ASCII uppercase
-/// letter, or null until [`lowercase`] is first asked for it.
-#[repr(C)]
+/// letter, or null until [`lowercase`] is first asked for it. `is_lowercase` is 1 in an entry of an
+/// [`Image`](crate::image::Image) whose bytes hold no such letter, so nothing writes its link, which would copy the page
+/// of the program's file it is on.
+#[repr(C, align(8))]
 pub(crate) struct Entry {
     pub(crate) hash: u64,
     pub(crate) len: u32,
-    _pad: u32,
+    is_lowercase: u32,
     lowercase: AtomicPtr<Entry>,
+}
+
+/// The size of an entry's header, before its bytes, which an [`Image`](crate::image::Image) is built with whatever
+/// platform it is for.
+pub(crate) const ENTRY_BYTES: usize = 24;
+
+const _: () = assert!(std::mem::size_of::<Entry>() == ENTRY_BYTES && std::mem::align_of::<Entry>() == 8);
+
+/// The entry of `bytes`, which hash to `hash`, as an [`Image`](crate::image::Image) holds it.
+#[allow(clippy::expect_used)]
+pub(crate) fn encode_entry(bytes: &[u8], hash: u64) -> Vec<u8> {
+    let mut entry = Vec::with_capacity(ENTRY_BYTES + bytes.len());
+    entry.extend(hash.to_le_bytes());
+    entry.extend(u32::try_from(bytes.len()).expect("word length exceeds u32::MAX").to_le_bytes());
+    entry.extend(u32::from(!bytes.iter().any(u8::is_ascii_uppercase)).to_le_bytes());
+    entry.extend([0; 8]);
+    entry.extend(bytes);
+
+    entry
 }
 
 impl Entry {
@@ -236,7 +258,7 @@ impl Writer {
                 Entry {
                     hash,
                     len: u32::try_from(bytes.len()).expect("word length exceeds u32::MAX"),
-                    _pad: 0,
+                    is_lowercase: 0,
                     lowercase: AtomicPtr::new(std::ptr::null_mut()),
                 },
             );
@@ -254,30 +276,47 @@ impl Writer {
 /// Global interner. Shards are lazily initialized on first use through the
 /// surrounding [`OnceLock`].
 struct Interner {
+    /// The words it started with, which no shard holds.
+    image: Option<Image>,
     shards: [Shard; NUM_SHARDS],
-    hasher: FixedState,
 }
 
 impl Interner {
-    fn new() -> Interner {
-        Interner { shards: std::array::from_fn(|_| Shard::new()), hasher: FixedState::default() }
+    fn new(image: Option<Image>) -> Interner {
+        Interner { image, shards: std::array::from_fn(|_| Shard::new()) }
     }
 }
 
 static INTERNER: OnceLock<Interner> = OnceLock::new();
 
 fn interner() -> &'static Interner {
-    INTERNER.get_or_init(Interner::new)
+    INTERNER.get_or_init(|| Interner::new(None))
+}
+
+/// Starts the interner with the words of `image`, and says whether it holds them, as [`Image::install`] says.
+pub(crate) fn start_with(image: Image) -> bool {
+    INTERNER
+        .get_or_init(|| Interner::new(Some(image).filter(|image| image.hashes_alike())))
+        .image
+        .is_some_and(|held| held.is(image))
+}
+
+/// The hash of `bytes`, which their entry holds.
+pub(crate) fn hash(bytes: &[u8]) -> u64 {
+    let mut hasher = FixedState::default().build_hasher();
+    hasher.write(bytes);
+
+    hasher.finish()
 }
 
 /// Hashes `bytes` and returns the canonical entry pointer for them. Subsequent calls
 /// with the same bytes return the same pointer.
 pub(crate) fn intern(bytes: &[u8]) -> NonNull<Entry> {
     let interner = interner();
-
-    let mut hasher = interner.hasher.build_hasher();
-    hasher.write(bytes);
-    let hash = hasher.finish();
+    let hash = hash(bytes);
+    if let Some(entry) = interner.image.and_then(|image| image.find(bytes, hash)) {
+        return entry;
+    }
 
     let shard_idx = (hash >> (u64::BITS as usize - SHARD_BITS)) as usize;
     interner.shards[shard_idx].intern(bytes, hash)
@@ -287,8 +326,11 @@ pub(crate) fn intern(bytes: &[u8]) -> NonNull<Entry> {
 /// interns that form and links the entry to it, and every later call reads the link. Two threads that race on the first
 /// call link the same pointer, as interning is canonical.
 pub(crate) fn lowercase(entry: NonNull<Entry>) -> NonNull<Entry> {
-    // SAFETY: `entry` points at an `Entry` the interner wrote, which lives for the process.
-    let link = unsafe { &entry.as_ref().lowercase };
+    // SAFETY: `entry` points at an `Entry` the interner wrote or an image holds, which lives for the process.
+    let Entry { is_lowercase, lowercase: link, .. } = unsafe { entry.as_ref() };
+    if *is_lowercase == 1 {
+        return entry;
+    }
     if let Some(lowercase) = NonNull::new(link.load(Ordering::Acquire)) {
         return lowercase;
     }
