@@ -17,6 +17,9 @@ use super::build::over::Over;
 /// How many calls a recursion is unfolded from each call a case names.
 const DEPTH: usize = 4;
 
+/// Heads each fact of a call that the case does not name and only the unfolding of another does.
+pub(crate) const DEEPER: &str = "deeper";
+
 /// A tree of which each list exists once on its thread, so two equal lists are one pointer, and comparing or hashing
 /// one costs nothing of its size.
 #[derive(Debug, Clone)]
@@ -100,6 +103,15 @@ impl Term {
             "define-sort" | "define-fun" | "define-fun-rec" | "define-over" | "declare-datatype" | "declare-fun"
             | "declare-sort" => self.items()?.get(1)?.name(),
             _ => None,
+        }
+    }
+
+    /// This tree with the name `name` written `to`.
+    pub(crate) fn named_as(&self, name: &str, to: &str) -> Term {
+        match self {
+            Term::Atom(atom) if **atom == *name => Term::atom(to),
+            Term::Atom(_) => self.clone(),
+            Term::List(items) => Term::list(items.iter().map(|item| item.named_as(name, to)).collect()),
         }
     }
 
@@ -676,7 +688,8 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
             calls(&claim, &is_open, &mut pending, &mut HashSet::new());
         }
         let mut done: HashSet<Term> = HashSet::new();
-        for _ in 0..DEPTH {
+        for depth in 0..DEPTH {
+            let told = |fact: Term| if depth == 0 { fact } else { Term::list(vec![Term::atom(DEEPER), fact]) };
             let (mut deeper, mut seen) = (Vec::new(), HashSet::new());
             // The calls a sum over a join names are unfolded as far as the call that names them.
             let mut at = 0;
@@ -712,14 +725,14 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
                         };
                         Term::list(vec![Term::atom("assert"), fact])
                     };
-                    out.push(every(equal));
+                    out.push(told(every(equal)));
                     let joins = items[1..].iter().filter(|argument| argument.head() == Some("seq.++"));
-                    out.extend(joins.filter_map(joined).map(every));
+                    out.extend(joins.filter_map(joined).map(every).map(told));
                     if rows.is_empty()
                         && let Some((rows, sort, body)) = written.get(head)
                         && let Some((lemma, parts)) = induced(call, rows, sort, body)
                     {
-                        out.push(lemma);
+                        out.push(told(lemma));
                         pending.extend(parts);
                     }
                 }

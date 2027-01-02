@@ -2,6 +2,10 @@
 
 #![allow(clippy::float_arithmetic)]
 
+use std::sync::Mutex;
+use std::sync::PoisonError;
+
+use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_hash::HashSetExt as _;
 use serde::Deserialize;
@@ -20,6 +24,9 @@ use super::term::Term;
 /// wait forever: Dafny stops a proof by the same count, its resource limit. It counts steps and never time, so a law ends
 /// the same way on every machine.
 const CASE_STEPS: u64 = 1_282_000;
+
+/// The steps a case may take to be proven from what its own calls give, before the calls those make are told too.
+const NEAR_STEPS: u64 = 25_000;
 
 /// The steps of the check whether the facts of a proven case contradict each other, beside as many as its proof took: a
 /// proof that rests on a contradiction met it within those.
@@ -187,9 +194,31 @@ fn names_one(term: &Term, of: &HashSet<&str>) -> bool {
     !named.is_disjoint(of)
 }
 
+/// Which types have no value, as a class whose constructor always throws, by what a fact says of a constant of each. Every
+/// law over a type states the same of it, so each type is asked once.
+#[derive(Default)]
+pub(crate) struct Empty(Mutex<HashMap<String, bool>>);
+
+impl Empty {
+    /// Whether no value is as `constant`'s type and the `fact` of it say.
+    fn is(&self, builder: &mut build::Builder, [constant, fact]: &[&Term; 2]) -> Result<bool, String> {
+        let name = constant.declares().unwrap_or_default();
+        let of = format!("{} {}", constant.named_as(name, "_"), fact.named_as(name, "_"));
+        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner).get(&of).copied();
+        if let Some(known) = known {
+            return Ok(known);
+        }
+        let facts = [(*constant).clone(), (*fact).clone()];
+        let empty = builder.refuses(&facts, &mut MOST_CONTRADICTION_STEPS.clone())?;
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(of, empty);
+
+        Ok(empty)
+    }
+}
+
 /// Asks the commands of one job, whose laws have `counts` cases each, and gives how each law ended, in their order.
 /// Where the job `proofs` laws, a proof from facts that contradict each other is none.
-pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool) -> Result<Vec<Solved>, String> {
+pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool, empty: &Empty) -> Result<Vec<Solved>, String> {
     let unfolded = term::unfold(written.to_vec());
     let definitions: Vec<Term> = written.iter().filter(|command| is_definition(command)).cloned().collect();
     let printer = Shown::new(written);
@@ -213,7 +242,24 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool) -> Result<Ve
         for (at, (case, as_written)) in cases.by_ref().take(count).enumerate() {
             let mut left = CASE_STEPS;
             let mut asking = &mut asker;
-            let mut answer = asking.ask(case, &mut left)?;
+            // Most proofs need a method unfolded only at the calls the case names, and take the fewest steps among those
+            // facts alone.
+            let near: Vec<Term> = case.iter().filter(|command| command.head() != Some(term::DEEPER)).cloned().collect();
+            let mut answer = None;
+            let mut case = case;
+            if near.len() < case.len() {
+                let mut few = NEAR_STEPS;
+                let found = asking.ask(&near, &mut few)?;
+                left -= NEAR_STEPS - few;
+                if matches!(found, Answer::Proven) {
+                    case = &near;
+                    answer = Some(found);
+                }
+            }
+            let mut answer = match answer {
+                Some(answer) => answer,
+                None => asking.ask(case, &mut left)?,
+            };
             // The text of an int is a function of it that nothing more is known of, until a question is not proven so.
             if !matches!(answer, Answer::Proven) && writes_int(&asking.shared, case) {
                 if exact.is_none() {
@@ -255,8 +301,15 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool) -> Result<Ve
                 }
             }
             if proofs && matches!(answer, Answer::Proven) && states(&asking.shared, case) {
-                let mut left = MOST_CONTRADICTION_STEPS.min(CONTRADICTION_STEPS + taken);
-                if builder.contradicts(case, &mut left)? {
+                let contradicts = match builder.types_alone(case) {
+                    // Each constant has values of its own, so only a type with none contradicts.
+                    Some(types) => types.iter().try_fold(false, |no_value, of| Ok(no_value || empty.is(builder, of)?)),
+                    None => {
+                        let mut left = MOST_CONTRADICTION_STEPS.min(CONTRADICTION_STEPS + taken);
+                        builder.contradicts(case, &mut left)
+                    }
+                };
+                if contradicts? {
                     answer = Answer::Unknown("the facts of its question contradict each other".to_owned());
                 }
             }

@@ -5535,3 +5535,27 @@ fn a_lambda_reads_a_field_of_what_a_method_it_calls_returns() {
 
     assert!(output.status.success(), "{}", printed(&output));
 }
+
+/// No value passes the checks of `Gap`'s constructor, so every claim of one holds, and such a proof is worth nothing,
+/// also of a claim that says nothing of it. Each type is asked once, and a law over other types is proven beside them.
+#[test]
+fn a_law_over_a_type_that_has_no_value_is_not_proven() {
+    let directory = lawful_project(&[
+        (
+            "app/Shared/Gap.sharp",
+            "namespace App.Shared;\n\npublic struct Gap\n{\n    public Gap(public int low { get; }, public int high { get; })\n    {\n        if (low >= high) {\n            throw new ArgumentException(\"It ends after it starts.\");\n        }\n        if (high >= low + 1) {\n            throw new ArgumentException(\"It starts after it ends.\");\n        }\n    }\n}\n",
+        ),
+        (
+            "app/Shared/Held.sharp",
+            "namespace App.Shared;\n\npublic final class Held\n{\n    law isSeven(Gap gap) => gap.low == 7;\n    law isEight(Gap other) => other.low == 8;\n    law counts(Gap gap, List<int> l) => l.count() >= 0;\n    law beside(List<int> l) => l.count() >= 0;\n    law named(string a, string b) when a == b => b == a;\n}\n",
+        ),
+    ]);
+
+    let output = compile(directory.path());
+
+    let printed = printed(&output);
+    for law in ["isSeven", "isEight", "counts"] {
+        assert!(printed.contains(&format!("law {law} is not proven\n")), "{law}: {printed}");
+    }
+    assert!(printed.contains("error: found 3 issues"), "{printed}");
+}

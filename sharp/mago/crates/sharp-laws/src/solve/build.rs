@@ -16,6 +16,7 @@ use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_uint;
 
+use super::term;
 use super::term::Term;
 use crate::z3::*;
 
@@ -72,10 +73,23 @@ enum Reads {
     Result(Ptr),
 }
 
+/// What a term holds that decides how a question of it is asked.
+#[derive(Clone, Copy)]
+struct Reach {
+    /// A written text or an operation on texts. A text it only names, passes on or compares is a value as any other.
+    texts: bool,
+    /// A call of a recursive method.
+    recursion: bool,
+}
+
 /// The kinds of Z3's own functions that [`Builder::known`] tells apart.
 const TRUE: c_uint = 0x100;
 const FALSE: c_uint = 0x101;
 const ITE: c_uint = 0x104;
+/// The kind of a `forall`, an `exists` and a `lambda`, of all terms.
+const QUANTIFIER: c_int = 3;
+/// The kinds of the operations on texts.
+const TEXTS: std::ops::Range<c_uint> = 0x600..0x700;
 
 /// A list as an array of its elements and a length.
 #[derive(Clone, Copy)]
@@ -229,6 +243,10 @@ pub(crate) struct Builder {
     junk: HashMap<Ptr, Ptr>,
     /// For each map sort, the functions of a pair of maps that name how many keys a merge adds and which.
     merged: HashMap<Ptr, (Ptr, Ptr)>,
+    /// What each term met so far reaches.
+    reaches: HashMap<Ptr, Reach>,
+    /// The recursive methods, each with whether its body works on texts, which one not yet defined may.
+    recursions: HashMap<Ptr, bool>,
     /// While a case is asked again on short lists, the most elements a list has.
     within: Option<u32>,
     /// What holds each list a quantifier counts over to that many elements.
@@ -306,6 +324,8 @@ impl Builder {
                 list_of: HashMap::new(),
                 junk: HashMap::new(),
                 merged: HashMap::new(),
+                reaches: HashMap::new(),
+                recursions: HashMap::new(),
                 within: None,
                 limits: Vec::new(),
                 lemmas: HashMap::new(),
@@ -650,6 +670,35 @@ impl Builder {
     fn kind(&self, function: Ptr) -> c_uint {
         // SAFETY: a function of this context.
         unsafe { Z3_get_decl_kind(self.c, function) }
+    }
+
+    /// What `term` holds, itself or through a recursive method it calls.
+    fn reach(&mut self, term: Ptr) -> Reach {
+        if let Some(reach) = self.reaches.get(&term) {
+            return *reach;
+        }
+        // SAFETY: a term of this context, whose body is read only where it is a quantifier.
+        let (texts, body) = unsafe {
+            let body = (Z3_get_ast_kind(self.c, term) == QUANTIFIER).then(|| Z3_get_quantifier_body(self.c, term));
+
+            (Z3_is_string(self.c, term), body)
+        };
+        let mut reach = Reach { texts, recursion: false };
+        let mut parts: Vec<Ptr> = body.into_iter().collect();
+        if let Some((head, arguments)) = self.parts(term) {
+            let recursion = self.recursions.get(&head).copied();
+            reach.texts |= TEXTS.contains(&self.kind(head)) || recursion == Some(true);
+            reach.recursion = recursion.is_some();
+            parts.extend(arguments);
+        }
+        for part in parts {
+            let of = self.reach(part);
+            reach.texts |= of.texts;
+            reach.recursion |= of.recursion;
+        }
+        self.reaches.insert(term, reach);
+
+        reach
     }
 
     /// `test ? then : otherwise`, and the one of them it is where the test is known.
@@ -1943,7 +1992,14 @@ impl Builder {
                 let body = body?;
                 // SAFETY: the function's own parameters and a body of its range.
                 unsafe { Z3_add_rec_def(self.c, function, count(&parameters), parameters.as_mut_ptr(), body) };
+                // Its own calls in its body say nothing of it, and where it does work on texts, each of them does.
+                self.recursions.insert(function, false);
+                if self.reach(body).texts {
+                    self.recursions.insert(function, true);
+                    self.reaches.clear();
+                }
             }
+            term::DEEPER => self.command(&items[1])?,
             "lemma" => self.lemma(&items[1], &items[2..])?,
             "assert" => {
                 let claim = self.term(&items[1])?;
@@ -2000,6 +2056,7 @@ impl Builder {
         // SAFETY: sorts of this context.
         let function = unsafe { Z3_mk_rec_func_decl(self.c, symbol, count(&domain), domain.as_ptr(), range) };
         self.globals.insert(name.to_owned(), Global::Function(function));
+        self.recursions.insert(function, true);
 
         Ok(function)
     }
@@ -2075,6 +2132,41 @@ impl Builder {
         left: &mut u64,
     ) -> Result<Option<Answer>, String> {
         Ok(self.open_within(case, length)?.then(|| self.check(Asked::Values, left)))
+    }
+
+    /// The facts of `case`, whose scope is open, each with the one constant it is of, where they are all its question
+    /// states beside its claim: what the type of each constant says of its values. None where the question also states
+    /// what a method or a list holds.
+    pub(crate) fn types_alone<'case>(&mut self, case: &'case [Term]) -> Option<Vec<[&'case Term; 2]>> {
+        let (_, facts) = case.split_last()?;
+        let declared: HashMap<&str, &Term> = facts
+            .iter()
+            .filter(|fact| fact.head() == Some("declare-const"))
+            .filter_map(|fact| Some((fact.declares()?, fact)))
+            .collect();
+        let mut types = Vec::new();
+        for fact in facts.iter().filter(|fact| fact.head() != Some("declare-const")) {
+            let mut named = HashSet::new();
+            fact.atoms(&mut named);
+            let mut of = named.iter().filter_map(|name| declared.get(name));
+            match (fact.head(), of.next(), of.next()) {
+                (Some("assert"), Some(constant), None) => types.push([*constant, fact]),
+                _ => return None,
+            }
+        }
+        let claims: Vec<Ptr> = self.claims.iter().flatten().copied().collect();
+        let alone = claims.len() == types.len() + 1
+            && self.tellings.iter().all(Vec::is_empty)
+            && !claims.into_iter().any(|claim| self.reach(claim).recursion);
+
+        alone.then_some(types)
+    }
+
+    /// Whether the solver refuses `facts` alone, in a new scope.
+    pub(crate) fn refuses(&mut self, facts: &[Term], left: &mut u64) -> Result<bool, String> {
+        self.open(facts)?;
+
+        Ok(matches!(self.check(Asked::Proof, left), Answer::Proven))
     }
 
     /// Whether the facts of `case`, the commands of the scope just proven, contradict each other: asked again in a new
@@ -2363,6 +2455,19 @@ impl Builder {
     }
 
     fn solve(&mut self, asked: Asked, claims: Vec<Ptr>, left: &mut u64) -> Answer {
+        // The theory of texts costs each solver that has it, so only a question that works on texts is given one.
+        let texts = asked != Asked::Proof || claims.iter().any(|claim| self.reach(*claim).texts);
+        let answer = self.solve_with(asked, &claims, texts, left);
+
+        // A value of a text is one only where that theory names it.
+        match answer {
+            Answer::Broken(_) if !texts => self.solve_with(asked, &claims, true, left),
+            answer => answer,
+        }
+    }
+
+    /// Asks a new solver `claims`, which has the theory of texts where `texts`.
+    fn solve_with(&mut self, asked: Asked, claims: &[Ptr], texts: bool, left: &mut u64) -> Answer {
         if *left == 0 {
             return Answer::Unknown("canceled".to_owned());
         }
@@ -2379,10 +2484,14 @@ impl Builder {
             Z3_params_set_uint(self.c, params, Z3_mk_string_symbol(self.c, c"rlimit".as_ptr()), steps);
             let extensional = Z3_mk_string_symbol(self.c, c"array.extensional".as_ptr());
             Z3_params_set_bool(self.c, params, extensional, asked != Asked::Values);
+            if !texts {
+                let theory = Z3_mk_string_symbol(self.c, c"string_solver".as_ptr());
+                Z3_params_set_symbol(self.c, params, theory, Z3_mk_string_symbol(self.c, c"none".as_ptr()));
+            }
             Z3_solver_set_params(self.c, solver, params);
             Z3_params_dec_ref(self.c, params);
             for claim in claims {
-                Z3_solver_assert(self.c, solver, claim);
+                Z3_solver_assert(self.c, solver, *claim);
             }
             solver
         };

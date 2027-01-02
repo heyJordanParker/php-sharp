@@ -36,6 +36,7 @@ use crate::smt;
 use crate::translate::Law;
 use crate::translate::TestClaim;
 use crate::translate::Translation;
+use ask::Empty;
 use ask::Ended;
 use ask::Failing;
 use ask::Solved;
@@ -109,6 +110,7 @@ struct Declarations<'translation> {
     translated: HashMap<String, &'translation crate::translate::Declaration>,
     made: HashMap<String, Held>,
     absent: HashSet<String>,
+    empty: Empty,
 }
 
 impl<'translation> Declarations<'translation> {
@@ -119,7 +121,7 @@ impl<'translation> Declarations<'translation> {
             .map(|held| (smt::plain(&held.key), held))
             .collect();
 
-        Declarations { translated, made: HashMap::new(), absent: HashSet::new() }
+        Declarations { translated, made: HashMap::new(), absent: HashSet::new(), empty: Empty::default() }
     }
 
     fn make(&mut self, key: &str) {
@@ -236,6 +238,8 @@ struct Job<'asked> {
     order: Vec<String>,
     missing: Vec<String>,
     cases: usize,
+    /// Whether its one law calls a method that calls itself, which takes the solver longest.
+    recurses: bool,
     /// Whether a refusal of a question proves a law, so its facts are checked too. A trace's question only looks for a
     /// run, and is refused where no run of its length exists.
     proofs: bool,
@@ -458,7 +462,7 @@ const JOB_CASES: usize = 16;
 fn solve(declarations: &Declarations<'_>, job: &Job<'_>) -> Result<Vec<Solved>, String> {
     let written = assemble(declarations, job)?;
     let counts: Vec<usize> = job.laws.iter().map(|asking| asking.question.matches("(check-sat)").count()).collect();
-    let mut solved = ask::ask(&written, &counts, job.proofs)?;
+    let mut solved = ask::ask(&written, &counts, job.proofs, &declarations.empty)?;
 
     // A law not proven whole is asked case by case, which names each case that fails.
     let again: Vec<usize> =
@@ -473,6 +477,7 @@ fn solve(declarations: &Declarations<'_>, job: &Job<'_>) -> Result<Vec<Solved>, 
             order: job.order.clone(),
             missing: job.missing.clone(),
             cases: job.cases,
+            recurses: job.recurses,
             proofs: job.proofs,
         };
         for (at, mut ended) in again.into_iter().zip(solve(declarations, &cases)?) {
@@ -532,6 +537,7 @@ pub(crate) fn check<'asked>(
                 order: Vec::new(),
                 missing: Vec::new(),
                 cases: 0,
+                recurses: alone,
                 proofs: true,
             });
             let split = whole.is_some().then(|| cases.clone());
@@ -561,11 +567,11 @@ pub(crate) fn check<'asked>(
             let cases = asking.law.proof.traces.len();
             let laws = vec![Asking { question, split: None, ..asking.clone() }];
 
-            (asking.law.statement.as_str(), Job { laws, order, missing, cases, proofs: false })
+            (asking.law.statement.as_str(), Job { laws, order, missing, cases, recurses: false, proofs: false })
         })
         .collect();
-    // The job with the most cases starts first, so none is left to run alone at the end.
-    jobs.sort_by_key(|job| std::cmp::Reverse(job.cases));
+    // The job that takes longest starts first, so none is left to run alone at the end.
+    jobs.sort_by_key(|job| std::cmp::Reverse((job.recurses, job.cases)));
 
     let mut refused: HashMap<&str, String> = HashMap::new();
     for (job, outcomes) in outcomes(&declarations, &jobs, &traces, threads) {
@@ -687,7 +693,14 @@ fn alone<'asked>(
 ) -> Vec<Result<Outcome, String>> {
     let questions: String = std::iter::once(&asking.question).chain(&asking.split).map(String::as_str).collect();
     let (order, missing) = declarations.reached_again(&smt::used(asking.law), &questions);
-    let alone = Job { laws: vec![asking.clone()], order, missing, cases: job.cases, proofs: job.proofs };
+    let alone = Job {
+        laws: vec![asking.clone()],
+        order,
+        missing,
+        cases: job.cases,
+        recurses: job.recurses,
+        proofs: job.proofs,
+    };
 
     outcomes_of(declarations, &alone, traces)
 }

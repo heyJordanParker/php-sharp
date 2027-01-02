@@ -83,6 +83,9 @@ unsafe extern "C" {
     pub(crate) fn Z3_add_rec_def(c: Ptr, function: Ptr, count: c_uint, parameters: *mut Ptr, body: Ptr);
     pub(crate) fn Z3_mk_app(c: Ptr, function: Ptr, count: c_uint, arguments: *const Ptr) -> Ptr;
     pub(crate) fn Z3_is_app(c: Ptr, term: Ptr) -> bool;
+    pub(crate) fn Z3_is_string(c: Ptr, term: Ptr) -> bool;
+    pub(crate) fn Z3_get_ast_kind(c: Ptr, term: Ptr) -> c_int;
+    pub(crate) fn Z3_get_quantifier_body(c: Ptr, term: Ptr) -> Ptr;
     pub(crate) fn Z3_get_app_decl(c: Ptr, term: Ptr) -> Ptr;
     pub(crate) fn Z3_get_app_num_args(c: Ptr, term: Ptr) -> c_uint;
     pub(crate) fn Z3_get_app_arg(c: Ptr, term: Ptr, at: c_uint) -> Ptr;
@@ -153,6 +156,7 @@ unsafe extern "C" {
     pub(crate) fn Z3_params_dec_ref(c: Ptr, p: Ptr);
     pub(crate) fn Z3_params_set_bool(c: Ptr, p: Ptr, name: Ptr, value: bool);
     pub(crate) fn Z3_params_set_uint(c: Ptr, p: Ptr, name: Ptr, value: c_uint);
+    pub(crate) fn Z3_params_set_symbol(c: Ptr, p: Ptr, name: Ptr, value: Ptr);
     pub(crate) fn Z3_solver_set_params(c: Ptr, s: Ptr, p: Ptr);
     pub(crate) fn Z3_solver_get_statistics(c: Ptr, s: Ptr) -> Ptr;
     pub(crate) fn Z3_stats_inc_ref(c: Ptr, stats: Ptr);
