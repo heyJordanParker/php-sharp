@@ -2153,10 +2153,14 @@ impl Names {
                 return Found::Method(found.callable);
             }
         }
+        let name = class.map_or(key, |held| held.name.as_slice());
+        // `__call` takes no call of the object itself.
+        if found.is_none() && wanted == b"__invoke" {
+            return Found::Refused(format!("Object of type {} is not callable", String::from_utf8_lossy(name)));
+        }
         if let Some(magic) = class.and_then(|held| held.methods.get(magic)) {
             return Found::Magic(magic.callable);
         }
-        let name = class.map_or(key, |held| held.name.as_slice());
         let called = format!("{}::{}()", String::from_utf8_lossy(name), String::from_utf8_lossy(method));
         let Some(found) = found else {
             return Found::Refused(format!("Call to undefined method {called}"));
@@ -2748,7 +2752,13 @@ pub fn is_callable(value: &Mixed) -> bool {
         };
         let of_class = |class: &[u8], method: &[u8]| reached(&scope(class, from, called), method, false);
         match value {
-            Mixed::Object(_) => reached(&class_of(value, b""), b"__invoke", true),
+            // `__call` makes no object callable itself.
+            Mixed::Object(_) => {
+                let names = known();
+                let key = names.named(&class_of(value, b""));
+
+                !matches!(names.method(&key, b"__invoke", from, b""), Found::Refused(_))
+            }
             Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
                 Some(at) => of_class(&name[..at], &name[at + 2..]),
                 None => has_function(name),
@@ -3918,7 +3928,8 @@ pub unsafe extern "C" fn sharp_call_value(arguments: *const Words, count: usize,
     declare_library();
 
     Words::new(call_from(&callee, passed, &from, &from).unwrap_or_else(|| {
-        assert!(raise(b"error", "Value not callable"), "Value not callable");
+        let why = format!("Value of type {} is not callable", type_name(&callee));
+        assert!(raise(b"error", &why), "{why}");
 
         Mixed::Null
     }))
@@ -4002,7 +4013,8 @@ pub fn call_spread(callee: &Mixed, arguments: &Array, from: &[u8]) -> Mixed {
     declare_library();
 
     call_with(callee, arguments, from, from).unwrap_or_else(|| {
-        assert!(raise(b"error", "Value not callable"), "Value not callable");
+        let why = format!("Value of type {} is not callable", type_name(callee));
+        assert!(raise(b"error", &why), "{why}");
 
         Mixed::Null
     })

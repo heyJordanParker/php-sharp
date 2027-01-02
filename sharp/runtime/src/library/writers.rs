@@ -22,6 +22,7 @@ use crate::child;
 use crate::child::Descriptor;
 use crate::child::Program;
 use crate::child::Setting;
+use crate::classes::std_class;
 use crate::compiled::key_value;
 use crate::ini;
 use crate::mbstring;
@@ -750,11 +751,11 @@ fn settype(arguments: &mut [Mixed]) -> Given {
         b"array" => match held {
             Mixed::Array(array) => Mixed::Array(array),
             Mixed::Null => Mixed::Array(Array::new()),
-            Mixed::Object(_) => return Err((b"Error", "settype() of an object is not answered yet".to_owned())),
+            Mixed::Object(_) => Mixed::Array(std_class::to_array(&held)),
             one => Mixed::Array(Array::list([one])),
         },
         b"resource" => return Err(value_error(ValueError("Cannot convert to resource type"))),
-        b"object" => return Err((b"Error", "settype() to an object is not answered yet".to_owned())),
+        b"object" => std_class::to_object(&held),
         _ => return Err(value_error(ValueError("settype(): Argument #2 ($type) must be a valid type"))),
     };
 

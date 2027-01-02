@@ -1478,6 +1478,62 @@ a12seller
 }
 
 #[test]
+fn an_object_is_called_through_its_own_invoke_alone() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+final class Magic
+{
+    public function __call(string $name, array $arguments): string
+    {
+        return $name . count($arguments);
+    }
+}
+final class Called
+{
+    public int $left = 1;
+
+    public function __invoke(int $number = 1): int
+    {
+        return $number + 1;
+    }
+}
+final class Main
+{
+    public static function run(): int
+    {
+        $magic = new Magic();
+        echo $magic->any(1, 2), is_callable($magic) ? 'yes' : 'no', is_callable([$magic, 'x']) ? 'yes' : 'no';
+        echo is_callable(new Called()) ? 'yes' : 'no', is_callable(fn () => 1) ? 'yes' : 'no', "\n";
+        foreach ([$magic, new Called(), 5] as $value) {
+            try {
+                echo $value(3), "\n";
+            } catch (Error $error) {
+                echo $error->getMessage(), "\n";
+            }
+        }
+        $list = new ArrayObject([7, 8]);
+        $pair = ['a' => 1, 2];
+        $called = new Called();
+        settype($pair, 'object');
+        settype($called, 'array');
+        echo json_encode((array) $list), json_encode($pair), json_encode($called), "\n";
+
+        return 0;
+    }
+}
+"#;
+    let expected = r#"any2noyesyesyes
+Object of type Magic is not callable
+4
+Value of type int is not callable
+[7,8]{"a":1,"0":2}{"left":1}
+"#;
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+#[test]
 fn clone_gives_a_copy_new_properties() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 class Point
