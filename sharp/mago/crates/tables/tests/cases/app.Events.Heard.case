@@ -2,7 +2,7 @@ namespace App.Events;
 
 public class Heard // expect: too-wide-member
 {
-    public void fine() on Placed { } // expect: too-wide-member
+    public void fine() on Placed { }
 
     public static void shared() on Placed { } // expect: invalid-event, too-wide-member
 
@@ -12,4 +12,7 @@ public class Heard // expect: too-wide-member
     }
 
     public void twice(Placed placed, int other) on Placed { } // expect: invalid-event, too-wide-member
+
+    // A second method of a name is no listener of its own.
+    public void fine(Placed placed, int other) on Placed { } // expect: too-wide-member
 }

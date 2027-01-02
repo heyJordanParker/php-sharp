@@ -60,7 +60,7 @@ public class Commands
                 hidden = this.modified(part, Word.PRIVATE) || this.modified(part, Word.PROTECTED);
             }
             const on = this.child(part, Kind.ON);
-            if (on >= 0) {
+            if (on >= 0 && (named < 0 || !this.repeats(of, part, named))) {
                 if (first < 0) {
                     first = on;
                 }
@@ -70,6 +70,22 @@ public class Commands
         if (first >= 0 && hidden) {
             global.sharp_rules_report(first, Code.INVALID_EVENT);
         }
+    }
+
+    // Whether a method above `method` in `of` has its name: semantics reports the second, which is no listener.
+    private bool repeats(int of, int method, int named)
+    {
+        for (let part = of + 1; part < method; part = global.sharp_rules_end(part)) {
+            if (global.sharp_rules_kind(part) != Kind.METHOD) {
+                continue;
+            }
+            const other = this.child(part, Kind.LOCAL_IDENTIFIER);
+            if (other >= 0 && global.sharp_rules_named(other, named) == 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // It is no `static` method, returns nothing, and takes at most its event.
