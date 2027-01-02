@@ -37,6 +37,7 @@ use crate::heap::has_room;
 use crate::heap::sharp_allocate;
 use crate::heap::sharp_free;
 use crate::layout::Layout;
+use crate::mbstring::code_points;
 use crate::string::are_same;
 use crate::string::find_byte;
 use crate::string::ordered;
@@ -80,7 +81,7 @@ pub trait Chars {
             return Some(text.len());
         }
 
-        self.utf8().map(|text| text.chars().count())
+        self.utf8().map(|text| code_points(text.as_bytes()))
     }
 }
 
@@ -124,7 +125,7 @@ impl Chars for Text {
             return Some(self.len());
         }
 
-        self.utf8().map(|text| text.chars().count())
+        self.utf8().map(|text| code_points(text.as_bytes()))
     }
 }
 

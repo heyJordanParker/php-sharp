@@ -482,6 +482,7 @@ where
     (encoding.kind() & UTF8_ITSELF != 0).then(|| text.utf8()).flatten()
 }
 
+#[inline]
 fn length<T>(chars: &T, encoding: &Encoding) -> usize
 where
     T: Chars + ?Sized,
@@ -492,6 +493,16 @@ where
     {
         return count;
     }
+
+    measured(chars, encoding)
+}
+
+/// [`length`] of any other text, apart from it for the room its decoder takes on the stack.
+#[inline(never)]
+fn measured<T>(chars: &T, encoding: &Encoding) -> usize
+where
+    T: Chars + ?Sized,
+{
     let text = chars.chars_bytes();
     if encoding.width() != 0 {
         return text.len() / encoding.width();
@@ -513,7 +524,8 @@ where
 }
 
 /// The characters of valid UTF-8: the bytes that continue none.
-fn code_points(text: &[u8]) -> usize {
+#[inline]
+pub(crate) fn code_points(text: &[u8]) -> usize {
     // Counted in bytes of at most 255, which the compiler adds many at a time.
     text.chunks(255)
         .map(|chunk| usize::from(chunk.iter().fold(0, |count, &byte| count + u8::from(byte as i8 >= -64))))
