@@ -396,3 +396,36 @@ fn the_rules_walk_a_body_of_returns() {
 
     assert_eq!(report.walked, 4);
 }
+
+/// An arrow function, a closure and a `get` hook give no literal of another type than the one they write.
+#[test]
+fn the_rules_check_the_literal_a_lambda_or_a_get_hook_gives() {
+    let source = "<?php\n\
+        $a = fn(): string => 42;\n\
+        $b = fn(): float => 1;\n\
+        $c = function (): int { return 'no'; };\n\
+        $d = function (): string { return 'yes'; };\n\
+        final class Hooks {\n\
+            public string $wrong { get => 42; }\n\
+            public int $right { get => 42; }\n\
+            public int $stored { set => 'kept'; }\n\
+        }\n";
+    let mut tables = Tables::default();
+    let mut arena = LocalArena::new();
+    tables.read(&arena, &File::ephemeral(b"app/lambdas.php".to_vec().into(), source.as_bytes().to_vec().into()));
+    arena.reset();
+    let plain = Planted(PathBuf::from("none"));
+
+    let report = mago_tables::check::check(&mut tables, &plain, &mut |_, _, _| {});
+
+    let lines: Vec<usize> = report
+        .found
+        .iter()
+        .filter(|found| found.code == "invalid-return-statement")
+        .map(|found| {
+            source[..Tables::offset(&arena, b"app/lambdas.php", source.as_bytes(), found.row).0].matches('\n').count()
+                + 1
+        })
+        .collect();
+    assert_eq!(lines, [2, 4, 7]);
+}

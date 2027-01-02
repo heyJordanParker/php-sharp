@@ -24,6 +24,10 @@ public class Kind
     public const int LITERAL_FLOAT = 174;
     public const int LITERAL_INTEGER = 175;
     public const int LITERAL_STRING = 176;
+    public const int HOOKED_PROPERTY = 69;
+    public const int PROPERTY_HOOK = 74;
+    public const int PROPERTY_HOOK_LIST = 79;
+    public const int PROPERTY_HOOK_CONCRETE_EXPRESSION_BODY = 78;
     public const int BLOCK = 28;
     public const int METHOD_BODY = 55;
     public const int METHOD_CALL = 32;

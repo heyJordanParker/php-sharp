@@ -38,6 +38,10 @@ public class Commands
             } else if (!library && !plain && (kind == Kind.HINT || kind == Kind.INSTANTIATION
                 || kind == Kind.USE_ITEM || kind == Kind.EXTERN)) {
                 this.exceptionName(row);
+            } else if (!library && (kind == Kind.CLOSURE || kind == Kind.ARROW_FUNCTION)) {
+                this.lambda(row);
+            } else if (!library && kind == Kind.HOOKED_PROPERTY) {
+                this.getter(row);
             }
             if (kind == Kind.CLASS_NODE || kind == Kind.INTERFACE || kind == Kind.STRUCT || kind == Kind.ENUM
                 || kind == Kind.EVENT) {
@@ -268,8 +272,14 @@ public class Commands
     // The name of the type of the literal a `return` gives, or 0 where it gives anything else.
     private int literal(int statement)
     {
-        const last = global.sharp_rules_end(statement) - 1;
-        for (let row = statement + 1; row < last; row++) {
+        return this.written(statement + 1, global.sharp_rules_end(statement));
+    }
+
+    // The name of the type of the literal the rows from `from` up to `to` write, or 0.
+    private int written(int from, int to)
+    {
+        const last = to - 1;
+        for (let row = from; row < last; row++) {
             const kind = global.sharp_rules_kind(row);
             if (kind != Kind.EXPRESSION && kind != Kind.LITERAL) {
                 return 0;
@@ -290,6 +300,73 @@ public class Commands
     private bool only(int hint, int word)
     {
         return global.sharp_rules_end(hint) == hint + 3 && this.writes(hint, word);
+    }
+
+    // An arrow function or a closure gives no literal of another type than it writes, spec section 23.
+    private void lambda(int row)
+    {
+        const hint = this.child(row, Kind.FUNCTION_LIKE_RETURN_TYPE_HINT);
+        if (hint < 0 || this.modified(row, Word.ASYNC)) {
+            return;
+        }
+        const end = global.sharp_rules_end(row);
+        if (global.sharp_rules_kind(row) == Kind.ARROW_FUNCTION) {
+            let value = row + 1;
+            while (global.sharp_rules_end(value) < end) {
+                value = global.sharp_rules_end(value);
+            }
+            this.given(value, this.written(value, end), hint, 3);
+
+            return;
+        }
+        const block = this.child(row, Kind.BLOCK);
+        if (block < 0) {
+            return;
+        }
+        const last = global.sharp_rules_end(block);
+        for (let statement = block + 1; statement < last; statement = global.sharp_rules_end(statement)) {
+            if (global.sharp_rules_kind(statement) == Kind.RETURN) {
+                this.given(statement, this.literal(statement), hint, 3);
+            }
+        }
+    }
+
+    // A `get` hook gives its property's type.
+    private void getter(int property)
+    {
+        const hint = this.child(property, Kind.HINT);
+        const list = this.child(property, Kind.PROPERTY_HOOK_LIST);
+        if (hint < 0 || list < 0) {
+            return;
+        }
+        const end = global.sharp_rules_end(list);
+        for (let hook = list + 1; hook < end; hook = global.sharp_rules_end(hook)) {
+            const named = this.child(hook, Kind.LOCAL_IDENTIFIER);
+            if (global.sharp_rules_kind(hook) != Kind.PROPERTY_HOOK || named < 0 || !this.writes(named, Word.GET)) {
+                continue;
+            }
+            const last = global.sharp_rules_end(hook);
+            for (let body = hook + 1; body < last; body++) {
+                if (global.sharp_rules_kind(body) == Kind.PROPERTY_HOOK_CONCRETE_EXPRESSION_BODY) {
+                    const to = global.sharp_rules_end(body);
+                    this.given(body + 1, this.written(body + 1, to), hint, 2);
+                }
+            }
+        }
+    }
+
+    // Refuses a literal of the type `word` where the type at `hint`, of `rows` rows, is another scalar. An int
+    // goes into a float.
+    private void given(int at, int word, int hint, int rows)
+    {
+        if (word == 0 || global.sharp_rules_end(hint) != hint + rows) {
+            return;
+        }
+        const scalar = this.writes(hint, Word.INT) || this.writes(hint, Word.FLOAT) || this.writes(hint, Word.STRING);
+        if (!scalar || this.writes(hint, word) || word == Word.INT && this.writes(hint, Word.FLOAT)) {
+            return;
+        }
+        global.sharp_rules_report(at, Code.INVALID_RETURN_STATEMENT);
     }
 
     // Only the standard library's methods have native bodies. A test method proves something, spec section 32.
