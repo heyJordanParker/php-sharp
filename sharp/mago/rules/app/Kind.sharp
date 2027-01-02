@@ -1,0 +1,29 @@
+namespace App;
+
+// The number of each kind of row a rule looks for, which is its place among the node kinds.
+public class Kind
+{
+    public const int ARROW_FUNCTION = 144;
+    public const int ATTRIBUTE_LIST = 27;
+    public const int CLASS_NODE = 91;
+    public const int CLOSURE = 145;
+    public const int ENUM = 92;
+    public const int EVENT = 66;
+    public const int EXTERN = 223;
+    public const int FUNCTION_LIKE_PARAMETER_LIST = 151;
+    public const int FUNCTION_LIKE_RETURN_TYPE_HINT = 152;
+    public const int HINT = 255;
+    public const int IDENTIFIER = 159;
+    public const int INSTANTIATION = 163;
+    public const int INTERFACE = 94;
+    public const int LOCAL_IDENTIFIER = 160;
+    public const int METHOD = 53;
+    public const int METHOD_CALL = 32;
+    public const int MODIFIER = 178;
+    public const int NAMED_CONSTRUCTOR = 64;
+    public const int PARENTHESIZED = 143;
+    public const int PROPERTY = 71;
+    public const int RETURN = 204;
+    public const int STRUCT = 67;
+    public const int USE_ITEM = 218;
+}

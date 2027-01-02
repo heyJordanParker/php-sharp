@@ -2,7 +2,8 @@
 //!
 //! `sharp/bin/build-mago` compiles them to one object with one exported entry and links it, so they are part of the
 //! check. A rule reads the rows of the file it checks through the functions below, which it declares in
-//! `rules/app/Rows.php`, and holds a row as its number.
+//! `rules/app/Rows.php`. It holds a row, its kind and a word its name is as numbers, which `rules/app/Kind.sharp`,
+//! `Word.sharp` and `Code.sharp` name: a string would take a call for each of its bytes.
 
 use std::cell::RefCell;
 
@@ -14,14 +15,40 @@ use crate::Tables;
 
 use super::Checker;
 
-/// The codes the rules report.
-const CODES: [&str; 6] = [
+/// The codes the rules report, as `Code.sharp` numbers them from 1.
+pub const CODES: [&str; 6] = [
     "constant-expectation",
     "imprecise-type",
     "native-body-outside-library",
     "php-exception-name",
     "test-early-return",
     "test-without-expect",
+];
+
+/// The names a rule looks for, as `Word.sharp` numbers them from 1. PHP's exception names stand together at the end.
+pub const WORDS: [&str; 22] = [
+    "Any",
+    "Object",
+    "public",
+    "override",
+    "extern",
+    "that",
+    "require",
+    "throws",
+    "true",
+    "Test",
+    "Sharp\\Testing\\Expect",
+    "ArithmeticError",
+    "DivisionByZeroError",
+    "Exception",
+    "InvalidArgumentException",
+    "JsonException",
+    "LogicException",
+    "OutOfRangeException",
+    "RuntimeException",
+    "UnderflowException",
+    "UnexpectedValueException",
+    "ValueError",
 ];
 
 #[cfg(sharp_rules)]
@@ -47,8 +74,8 @@ struct Checked {
     /// Whether the file is one of the standard library's.
     library: bool,
     file: usize,
-    /// The bytes of the code being reported.
-    code: Vec<u8>,
+    /// The number of each of [`WORDS`] among the file's names.
+    words: HashMap<Name, i64>,
     found: Vec<(u32, &'static str)>,
 }
 
@@ -58,6 +85,9 @@ thread_local! {
 
 impl Checker<'_> {
     pub(super) fn written_rules(&mut self) {
+        let words: HashMap<Name, i64> =
+            (1..).zip(WORDS).map(|(number, word)| (self.tables.names.intern(word.as_bytes()), number)).collect();
+        CHECKED.with_borrow_mut(|checked| checked.words = words);
         for file in 0..self.tables.files.len() as u32 {
             let library = self.library(file);
             CHECKED.with_borrow_mut(|checked| {
@@ -83,17 +113,39 @@ impl Checker<'_> {
 }
 
 /// What `read` gives of the row `at`, or `otherwise` for a number no row has.
-fn row<T>(at: i64, otherwise: T, read: impl FnOnce(&Tables, &Row) -> T) -> T {
-    CHECKED.with_borrow(|checked| {
-        let found = usize::try_from(at).ok().and_then(|at| checked.tables.files[checked.file].get(at));
+fn row<T>(at: i64, otherwise: T, read: impl FnOnce(&mut Checked, Row) -> T) -> T {
+    CHECKED.with_borrow_mut(|checked| {
+        let found = usize::try_from(at).ok().and_then(|at| checked.tables.files[checked.file].get(at)).copied();
 
-        found.map_or(otherwise, |row| read(&checked.tables, row))
+        match found {
+            Some(row) => read(checked, row),
+            None => otherwise,
+        }
     })
 }
 
-/// The byte `place` of `text`, or -1 past its end.
-fn byte(text: &[u8], place: i64) -> i64 {
-    usize::try_from(place).ok().and_then(|place| text.get(place)).map_or(-1, |&byte| i64::from(byte))
+/// The part of the name `full` after its last `\`.
+fn short(tables: &mut Tables, full: Name) -> Name {
+    let text = tables.names.text(full);
+    match text.iter().rposition(|&byte| byte == b'\\') {
+        Some(at) => {
+            let part = text[at + 1..].to_vec();
+            tables.names.intern(&part)
+        }
+        None => full,
+    }
+}
+
+/// The name `full` as the file the rules check imports it.
+fn imported(checked: &mut Checked, full: Name) -> Name {
+    let short = short(&mut checked.tables, full);
+
+    checked.imports.get(&(checked.file as u32, short)).copied().unwrap_or(full)
+}
+
+/// The number of `name` among [`WORDS`], or 0.
+fn word(checked: &Checked, name: Name) -> i64 {
+    checked.words.get(&name).copied().unwrap_or(0)
 }
 
 /// How many rows the file has.
@@ -108,20 +160,58 @@ pub extern "C" fn sharp_rules_end(at: i64) -> i64 {
     row(at, 0, |_, row| i64::from(row.end))
 }
 
-/// The byte `place` of the name of the kind of the row `at`, or -1 past its end.
+/// The number of the kind of the row `at`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_rules_kind_byte(at: i64, place: i64) -> i64 {
-    row(at, -1, |_, row| {
-        let kind: &'static str = row.kind.into();
+pub extern "C" fn sharp_rules_kind(at: i64) -> i64 {
+    row(at, -1, |_, row| row.kind as i64)
+}
 
-        byte(kind.as_bytes(), place)
+/// The word the name of the row `at` is.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rules_word(at: i64) -> i64 {
+    row(at, 0, |checked, row| word(checked, row.name))
+}
+
+/// The word the part of the row's name after its last `\` is.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rules_short(at: i64) -> i64 {
+    row(at, 0, |checked, row| {
+        let short = short(&mut checked.tables, row.name);
+
+        word(checked, short)
     })
 }
 
-/// The byte `place` of the name the row `at` holds, or -1 past its end.
+/// 1 when the row's name has a `\`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_rules_name_byte(at: i64, place: i64) -> i64 {
-    row(at, -1, |tables, row| byte(tables.names.text(row.name), place))
+pub extern "C" fn sharp_rules_qualified(at: i64) -> i64 {
+    row(at, 0, |checked, row| i64::from(checked.tables.names.text(row.name).contains(&b'\\')))
+}
+
+/// The word the row's name is as its file imports it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rules_imported(at: i64) -> i64 {
+    row(at, 0, |checked, row| {
+        let full = imported(checked, row.name);
+
+        word(checked, full)
+    })
+}
+
+/// 1 when the row's name, as its file imports it, is in `Sharp`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rules_of_sharp(at: i64) -> i64 {
+    row(at, 0, |checked, row| {
+        let full = imported(checked, row.name);
+
+        i64::from(checked.tables.names.text(full).starts_with(b"Sharp\\"))
+    })
+}
+
+/// 1 when the file is one of the standard library's, and 0 when it is not.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rules_library() -> i64 {
+    CHECKED.with_borrow(|checked| i64::from(checked.library))
 }
 
 /// 1 when the file is plain PHP, and 0 when it is PHP#.
@@ -133,51 +223,14 @@ pub extern "C" fn sharp_rules_plain() -> i64 {
 /// 1 when the project declares a class of the name the row `at` holds.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_rules_declared(at: i64) -> i64 {
-    CHECKED.with_borrow(|checked| {
-        let found = usize::try_from(at).ok().and_then(|at| checked.tables.files[checked.file].get(at));
-
-        found.map_or(0, |row| i64::from(checked.classes.contains_key(&{ row.name })))
-    })
+    row(at, 0, |checked, row| i64::from(checked.classes.contains_key(&{ row.name })))
 }
 
-/// 1 when the file is one of the standard library's, and 0 when it is not.
+/// Reports the code of the number `code` at the row `at`, or gives -1 for a number no code has.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_rules_library() -> i64 {
-    CHECKED.with_borrow(|checked| i64::from(checked.library))
-}
-
-/// The byte `place` of the name the row `at` holds as its file imports it, or -1 past its end.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_rules_imported_byte(at: i64, place: i64) -> i64 {
+pub extern "C" fn sharp_rules_report(at: i64, code: i64) -> i64 {
     CHECKED.with_borrow_mut(|checked| {
-        let file = checked.file;
-        let found = usize::try_from(at).ok().and_then(|at| checked.tables.files[file].get(at));
-        let Some(full) = found.map(|row| row.name) else {
-            return -1;
-        };
-        let text = checked.tables.names.text(full);
-        let short = text.rsplit(|&byte| byte == b'\\').next().unwrap_or(text).to_vec();
-        let short = checked.tables.names.intern(&short);
-        let full = checked.imports.get(&(file as u32, short)).copied().unwrap_or(full);
-
-        byte(checked.tables.names.text(full), place)
-    })
-}
-
-/// Takes one byte of the code [`sharp_rules_report`] reports next.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_rules_code(byte: i64) -> i64 {
-    CHECKED.with_borrow_mut(|checked| checked.code.extend(u8::try_from(byte).ok()));
-
-    byte
-}
-
-/// Reports the code taken so far at the row `at`, or -1 for a code no rule has.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_rules_report(at: i64) -> i64 {
-    CHECKED.with_borrow_mut(|checked| {
-        let code = std::mem::take(&mut checked.code);
-        let known = CODES.iter().find(|one| one.as_bytes() == code);
+        let known = usize::try_from(code - 1).ok().and_then(|number| CODES.get(number));
         match (u32::try_from(at), known) {
             (Ok(row), Some(&code)) => {
                 checked.found.push((row, code));

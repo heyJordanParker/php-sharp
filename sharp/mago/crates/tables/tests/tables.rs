@@ -13,7 +13,9 @@ use mago_database::file::FileType;
 use mago_syntax::cst::NodeKind;
 use mago_tables::Tables;
 use mago_tables::check::load::Plain;
+use mago_tables::check::rules;
 use mago_tables::types::INT;
+use strum::IntoEnumIterator;
 
 /// The planted plain PHP: a class's file writes its full name with `.`, and `functions.*.php` files load always.
 struct Planted(PathBuf);
@@ -347,4 +349,34 @@ fn a_type_parameter_written_as_a_class_reads_its_type_argument() {
     );
 
     assert_eq!(read, pairs(&[("TOther", "#0"), ("TOther", "#0")]));
+}
+
+/// The rules hold kinds, words and codes as numbers, which their PHP# classes name.
+#[test]
+fn the_numbers_the_rules_name_are_the_ones_sharp_gives() {
+    let named = |class: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../rules/app/{class}.sharp"));
+
+        fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("public const int ")?.strip_suffix(';')?.split_once(" = "))
+            .map(|(name, number)| (name.to_owned(), number.parse::<usize>().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    // A constant's name is the kind's, the word's or the code's, in capitals with `_` between its words.
+    let spelled = |text: &str| text.rsplit('\\').next().unwrap_or(text).replace(['-', '_'], "").to_ascii_uppercase();
+    for (name, number) in named("Kind") {
+        let kind = NodeKind::iter().nth(number).map(|kind| kind.to_string()).unwrap_or_default();
+        // `Kind.CLASS` is the class's own name, so the constant for a class is `CLASS_NODE`.
+        assert_eq!(spelled(&kind), spelled(name.strip_suffix("_NODE").unwrap_or(&name)), "Kind.{name}");
+    }
+    // A word or a code is its place in the list, from 1.
+    for (class, list) in [("Word", &rules::WORDS[..]), ("Code", &rules::CODES[..])] {
+        let numbers = named(class);
+        assert_eq!(numbers.len(), list.len(), "{class}");
+        for (name, number) in numbers {
+            assert_eq!(spelled(list[number - 1]), spelled(&name), "{class}.{name}");
+        }
+    }
 }

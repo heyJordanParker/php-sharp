@@ -32,7 +32,7 @@ mod query;
 mod ranges;
 mod readonly;
 mod routes;
-mod rules;
+pub mod rules;
 mod shape;
 mod spelled;
 mod stored;

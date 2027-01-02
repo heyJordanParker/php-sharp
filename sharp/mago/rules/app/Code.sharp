@@ -1,0 +1,12 @@
+namespace App;
+
+// The number of each code a rule reports.
+public class Code
+{
+    public const int CONSTANT_EXPECTATION = 1;
+    public const int IMPRECISE_TYPE = 2;
+    public const int NATIVE_BODY_OUTSIDE_LIBRARY = 3;
+    public const int PHP_EXCEPTION_NAME = 4;
+    public const int TEST_EARLY_RETURN = 5;
+    public const int TEST_WITHOUT_EXPECT = 6;
+}
