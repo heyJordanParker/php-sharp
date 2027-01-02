@@ -1343,7 +1343,8 @@ fn write_hosts_folder(
             Folder { last, compiled: &compiled, intact: &mut intact, write: &write, lowered: &|_, _| {} },
             |path| {
                 let input = stamps.stamp(path)?;
-                stamped.lock().unwrap_or_else(PoisonError::into_inner).push(recorded(path, input.as_ref()));
+                let stamp = recorded(path, input.as_ref());
+                stamped.lock().unwrap_or_else(PoisonError::into_inner).push(stamp);
 
                 Ok(input)
             },
@@ -5072,7 +5073,8 @@ fn recording_stamp<'a>(
 ) -> impl Fn(&[u8]) -> Result<Option<unit::Input>, DatabaseError> + Sync + 'a {
     move |path| {
         let input = stamps.stamp(path)?;
-        stamped.lock().unwrap_or_else(PoisonError::into_inner).push(recorded(path, input.as_ref()));
+        let stamp = recorded(path, input.as_ref());
+        stamped.lock().unwrap_or_else(PoisonError::into_inner).push(stamp);
 
         Ok(input)
     }

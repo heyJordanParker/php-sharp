@@ -797,10 +797,13 @@ impl Stamps {
             &mut status,
         )?
         .map(|input| self.kept(input));
+        // What each lock takes is made before it, so the threads that stamp at once wait for an insert alone.
         if let Some(status) = status {
-            self.statuses.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), status);
+            let path = path.to_vec();
+            self.statuses.lock().unwrap_or_else(PoisonError::into_inner).insert(path, status);
         }
-        self.taken.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), stamped.clone());
+        let (path, taken) = (path.to_vec(), stamped.clone());
+        self.taken.lock().unwrap_or_else(PoisonError::into_inner).insert(path, taken);
 
         Ok(stamped)
     }
