@@ -724,7 +724,7 @@ fn implement(program: &mut Program, base: Offsets<'_>, interfaces: &[PlainInterf
                 // A property the interface states as `{ get; }` is what the class holds under the name.
                 let held = class.properties.iter().find(|held| held.name.eq_ignore_ascii_case(name));
                 let bridge = match (target, held) {
-                    (Some(target), _) => slotted(target, member),
+                    (Some(target), _) => slotted(&program.functions[target.0], target, member),
                     (None, Some(held)) if member.parameters.is_empty() => property_slotted(&held.name, member),
                     _ => continue,
                 };
@@ -761,19 +761,24 @@ fn member_mask(kind: Type) -> Option<u64> {
     }
 }
 
-/// The function that takes what the interface's slot takes and runs the method, which takes and gives a value of any
-/// type for each.
-fn slotted(target: FunctionId, member: &PlainMember) -> Function {
+/// The function that takes what the interface's slot takes and runs the method. The method takes and gives a value of
+/// any type for each, or the type its own declaration names, which it then already checked.
+fn slotted(target: &Function, id: FunctionId, member: &PlainMember) -> Function {
     let returns = member.returns;
     let mut locals = vec![Type::Object];
     locals.extend(&member.parameters);
     let arguments = locals.iter().enumerate().map(|(at, kind)| {
         let held = Expression::Local(Local(at));
-        if at == 0 || *kind == Type::Mixed { held } else { Expression::Boxed(*kind, Box::new(held)) }
+        match target.locals.get(at) {
+            Some(taken) if at == 0 || taken == kind => held,
+            _ if *kind == Type::Mixed => held,
+            _ => Expression::Boxed(*kind, Box::new(held)),
+        }
     });
-    let call = Expression::Call(target, arguments.collect());
+    let call = Expression::Call(id, arguments.collect());
     let body = match returns {
         None => vec![Statement::Evaluate(call)],
+        Some(kind) if target.returns == Some(kind) => vec![Statement::Return(Some(call))],
         Some(Type::Mixed) => vec![Statement::Return(Some(call))],
         Some(Type::Object) => vec![Statement::Return(Some(Expression::Unboxed(Type::Object, Box::new(call))))],
         Some(kind) => {
