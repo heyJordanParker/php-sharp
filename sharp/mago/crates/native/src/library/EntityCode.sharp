@@ -26,6 +26,8 @@ internal static class EntityCode
             ? Internal.entityRowAt(written, held, row)
             : Internal.entityRow(written, EntityCode.listed(answer)[row]);
 
+    internal static bool readsBool => true;
+
     private static List<List<Any?>> listed(Any answer) =>
         answer is ListRows rows ? rows.all : throw new InvalidOperationException("Database: an answer with no rows.");
 }

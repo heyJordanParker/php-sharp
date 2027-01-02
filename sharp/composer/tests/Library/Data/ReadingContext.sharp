@@ -1,0 +1,12 @@
+namespace Sharp.Tests.Data;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+
+public class ReadingContext : DbContext
+{
+    public ReadingContext(Database database) : super(database) {}
+
+    internal DbSet<Reading> readings => this.set<Reading>();
+}

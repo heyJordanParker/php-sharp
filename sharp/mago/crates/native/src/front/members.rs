@@ -38,6 +38,8 @@ use super::names_self;
 use super::reflect::boxed_default;
 use super::reflect::by_text;
 use super::type_of::type_text;
+use super::values::by_hash;
+use super::values::hashed;
 use super::variable_name;
 use crate::mir;
 use crate::mir::Element;
@@ -480,7 +482,7 @@ impl<'program> Front<'program, '_> {
     }
 
     fn initialized_function(&self, tables: &Tables) -> mir::FunctionId {
-        let [held, name, receiver] = [0, 1, 2].map(mir::Local);
+        let [held, name, receiver, class_hash, name_hash] = [0, 1, 2, 3, 4].map(mir::Local);
         let unread = || thrown("`isInitialized` of this property is not compiled yet.", Type::Bool);
         let mut arms = Vec::new();
         for (instance, text) in classes(tables) {
@@ -513,10 +515,11 @@ impl<'program> Front<'program, '_> {
 
                 (member.name.clone(), written.unwrap_or_else(unread))
             });
-            arms.push((text, by_text(found.collect(), name, &unread())));
+            arms.push((text, by_hash(found.collect(), name_hash, name, &unread())));
         }
-        let found = by_text(arms, held, &unread());
-        let locals = vec![Type::Text, Type::Text, Type::Object];
+        let found = hashed(name_hash, name, by_hash(arms, class_hash, held, &unread()));
+        let found = hashed(class_hash, held, found);
+        let locals = vec![Type::Text, Type::Text, Type::Object, Type::Int, Type::Int];
 
         tables.reflecting(INITIALIZED, 3, locals, Type::Bool, found)
     }

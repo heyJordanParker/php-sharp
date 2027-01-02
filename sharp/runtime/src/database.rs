@@ -485,21 +485,33 @@ pub extern "C" fn sharp_database_affected(call: i64) -> i64 {
     }
 }
 
-/// The row as a `Map<string, Any?>` of its columns, in their order.
-fn map(row: &Row) -> Keyed {
-    let mut map = Keyed::of_mixed();
-    for (at, column) in row.columns().iter().enumerate() {
-        let name = Text::new(column.name().as_bytes().to_vec());
-        map.put(Key::Text(name), cell(row, at).into_slot());
-    }
+/// Each row as a `Map<string, Any?>` of its columns, in their order. The rows of one answer have the same columns, so
+/// each map is a copy of the first one's keys with the values of its own.
+fn maps(rows: &[Row]) -> impl Iterator<Item = Keyed> {
+    let mut keys = Keyed::of_mixed();
+    let names = rows.first().map(Row::columns).unwrap_or_default().iter().map(|column| {
+        let name = Key::Text(Text::copied(column.name().as_bytes()));
+        keys.put(name.clone(), Mixed::Null.into_slot());
 
-    map
+        name
+    });
+    let names: Vec<Key> = names.collect();
+    let places: Vec<usize> = names.iter().filter_map(|name| keys.place(name)).collect();
+
+    rows.iter().map(move |row| {
+        let mut map = keys.clone();
+        for (at, &place) in places.iter().enumerate() {
+            map.replace_at(place, cell(row, at).into_slot());
+        }
+
+        map
+    })
 }
 
 /// The rows of an ended call, each a `Map` of its columns.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_rows(call: i64) -> List<crate::value::Reference> {
-    List::new(rows_of(call).iter().map(|row| map(row).into_reference()).collect())
+    List::new(maps(&rows_of(call)).map(Keyed::into_reference).collect())
 }
 
 /// The rows of an ended call as one `string`, which lives while anything holds it.
@@ -510,6 +522,16 @@ pub extern "C" fn sharp_database_rows(call: i64) -> List<crate::value::Reference
 pub extern "C" fn sharp_database_answer(call: i64) -> Text {
     Text::new(answer(&rows_of(call)))
 }
+
+/// The OIDs of PostgreSQL's types that most columns have.
+const BOOL: u32 = 16;
+const INT8: u32 = 20;
+const INT2: u32 = 21;
+const INT4: u32 = 23;
+const TEXT: u32 = 25;
+const FLOAT8: u32 = 701;
+const BPCHAR: u32 = 1042;
+const VARCHAR: u32 = 1043;
 
 /// The length that stands for a null value in an answer.
 const NULL_LENGTH: u32 = u32::MAX;
@@ -570,7 +592,15 @@ fn raw_of(held: &[u8], row: usize, at: usize) -> Option<(u32, &[u8])> {
 
 /// The value of the column `at` of the row `row` of an answer, or null outside it.
 fn column_of(held: &[u8], row: usize, at: usize) -> Mixed {
-    raw_of(held, row, at).map_or(Mixed::Null, |(oid, raw)| decoded(Type::from_oid(oid).as_ref(), raw))
+    let Some((oid, raw)) = raw_of(held, row, at) else {
+        return Mixed::Null;
+    };
+    match oid {
+        BOOL => Mixed::Bool(flag(raw)),
+        INT2 | INT4 | INT8 => Mixed::Int(integer(raw)),
+        TEXT | VARCHAR | BPCHAR => Mixed::text(raw),
+        _ => decoded(Type::from_oid(oid).as_ref(), raw),
+    }
 }
 
 /// A row or column as a place in an answer, which holds none for a number below zero.
@@ -593,9 +623,7 @@ pub extern "C" fn sharp_database_column(answer: ManuallyDrop<Text>, row: i64, at
 /// Whether the column holds an `int2`, `int4` or `int8`, which `sharp_database_int` reads.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_is_int(answer: ManuallyDrop<Text>, row: i64, at: i64) -> bool {
-    let kinds = [Type::INT2.oid(), Type::INT4.oid(), Type::INT8.oid()];
-
-    raw_of(&answer, place(row), place(at)).is_some_and(|(oid, _)| kinds.contains(&oid))
+    raw_of(&answer, place(row), place(at)).is_some_and(|(oid, _)| matches!(oid, INT2 | INT4 | INT8))
 }
 
 /// The `int` of a column `sharp_database_is_int` holds for, with no value of any type made for it.
@@ -607,21 +635,65 @@ pub extern "C" fn sharp_database_int(answer: ManuallyDrop<Text>, row: i64, at: i
 /// Whether the column holds a `text`, `varchar` or `char`, which `sharp_database_text` reads.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_is_text(answer: ManuallyDrop<Text>, row: i64, at: i64) -> bool {
-    let kinds = [Type::TEXT.oid(), Type::VARCHAR.oid(), Type::BPCHAR.oid()];
-
-    raw_of(&answer, place(row), place(at)).is_some_and(|(oid, _)| kinds.contains(&oid))
+    raw_of(&answer, place(row), place(at)).is_some_and(|(oid, _)| matches!(oid, TEXT | VARCHAR | BPCHAR))
 }
 
 /// The text of a column `sharp_database_is_text` holds for.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_text(answer: ManuallyDrop<Text>, row: i64, at: i64) -> Text {
-    Text::new(raw_of(&answer, place(row), place(at)).map_or_else(Vec::new, |(_, raw)| raw.to_vec()))
+    Text::copied(raw_of(&answer, place(row), place(at)).map_or(b"", |(_, raw)| raw))
+}
+
+/// Whether the column holds a `float8`, which `sharp_database_float` reads.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_is_float(answer: ManuallyDrop<Text>, row: i64, at: i64) -> bool {
+    raw_of(&answer, place(row), place(at)).is_some_and(|(oid, _)| oid == FLOAT8)
+}
+
+/// The `float` of a column `sharp_database_is_float` holds for.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_float(answer: ManuallyDrop<Text>, row: i64, at: i64) -> f64 {
+    raw_of(&answer, place(row), place(at))
+        .map_or(0.0, |(_, raw)| f64::from_be_bytes(raw.try_into().unwrap_or_default()))
+}
+
+/// Whether the column holds a `bool`, which `sharp_database_bool` reads.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_is_bool(answer: ManuallyDrop<Text>, row: i64, at: i64) -> bool {
+    raw_of(&answer, place(row), place(at)).is_some_and(|(oid, _)| oid == BOOL)
+}
+
+/// The `bool` of a column `sharp_database_is_bool` holds for.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_bool(answer: ManuallyDrop<Text>, row: i64, at: i64) -> bool {
+    raw_of(&answer, place(row), place(at)).is_some_and(|(_, raw)| flag(raw))
+}
+
+/// What a column of a `bool` holds, as a `bool`, where the database gives a number or a text for one, or null.
+///
+/// # Safety
+///
+/// `value` points at the two words of an `Any`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_database_flag(value: *const Slot) -> Words {
+    // SAFETY: the caller's contract above.
+    Words::of(match Mixed::of_slot(unsafe { &*value }) {
+        Mixed::Null => Mixed::Null,
+        Mixed::Bool(flag) => Mixed::Bool(flag),
+        Mixed::Int(number) => Mixed::Bool(number != 0),
+        Mixed::String(text) => Mixed::Bool(*text == *b"1"),
+        _ => Mixed::Bool(false),
+    })
+}
+
+fn flag(raw: &[u8]) -> bool {
+    raw.first() == Some(&1)
 }
 
 /// The first row of an ended call, or null.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_first(call: i64) -> Option<crate::value::Reference> {
-    rows_of(call).first().map(|row| map(row).into_reference())
+    maps(rows_of(call).get(..1)?).next().map(Keyed::into_reference)
 }
 
 /// The first column of the first row of an ended call, or null.
@@ -669,7 +741,7 @@ fn decoded(kind: Option<&Type>, raw: &[u8]) -> Mixed {
         return Mixed::text(raw);
     };
     match *kind {
-        Type::BOOL => Mixed::Bool(raw.first() == Some(&1)),
+        Type::BOOL => Mixed::Bool(flag(raw)),
         Type::INT2 | Type::INT4 | Type::INT8 => Mixed::Int(integer(raw)),
         Type::OID => Mixed::Int(integer(raw) & 0xFFFF_FFFF),
         Type::FLOAT4 => Mixed::Float(f64::from(f32::from_be_bytes(raw.try_into().unwrap_or_default()))),

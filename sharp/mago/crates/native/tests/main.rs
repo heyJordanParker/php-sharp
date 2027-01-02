@@ -48,6 +48,12 @@ fn binary(operator: Binary, lhs: Expression, rhs: Expression) -> Expression {
 }
 
 #[test]
+fn a_names_hash_is_the_one_the_runtime_takes() {
+    assert_eq!(mago_native::mir::text_hash(b"App\\Orders\\Order"), 0x0fcf_066d_7fb2_344c);
+    assert_eq!(mago_native::mir::text_hash(b"App\\Orders\\Line"), 0x3637_2b68_b9aa_e1fa);
+}
+
+#[test]
 fn a_package_s_typed_function_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 

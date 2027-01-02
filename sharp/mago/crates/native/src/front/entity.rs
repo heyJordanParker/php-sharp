@@ -22,6 +22,8 @@ use super::members::listed;
 use super::members::thrown;
 use super::reflect::by_text;
 use super::setter;
+use super::values::by_hash;
+use super::values::hashed;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
@@ -38,7 +40,7 @@ enum From {
 }
 
 impl From {
-    /// The column as the `int` or `string` that `kind` names: an answer whose column is of that type gives it straight,
+    /// The column as the `int`, `float`, `bool` or `string` that `kind` names: an answer whose column is of that type gives it straight,
     /// and every other column is read and checked as `general` does.
     fn straight(self, place: usize, kind: &Concrete, general: mir::Expression) -> mir::Expression {
         let Self::Answer(answer, row) = self else {
@@ -47,6 +49,8 @@ impl From {
         let (is, read, gives) = match kind {
             Concrete::Value(Type::Int) => ("sharp_database_is_int", "sharp_database_int", Type::Int),
             Concrete::Value(Type::Text) => ("sharp_database_is_text", "sharp_database_text", Type::Text),
+            Concrete::Value(Type::Float) => ("sharp_database_is_float", "sharp_database_float", Type::Float),
+            Concrete::Value(Type::Bool) => ("sharp_database_is_bool", "sharp_database_bool", Type::Bool),
             _ => return general,
         };
         let place = mir::Expression::Int(i64::try_from(place).unwrap_or(i64::MAX));
@@ -57,9 +61,10 @@ impl From {
         mir::Expression::Conditional(Box::new(holds), Box::new(read), Box::new(general))
     }
 
-    fn column(self, place: usize) -> mir::Expression {
+    /// The column as a value of any type. A database with no `bool` of its own gives a number or a text for one.
+    fn column(self, place: usize, kind: &Concrete) -> mir::Expression {
         let place = mir::Expression::Int(i64::try_from(place).unwrap_or(i64::MAX));
-        match self {
+        let column = match self {
             Self::Values(values) => {
                 mir::Expression::Index(Box::new(mir::Expression::Local(values)), Box::new(place), Type::Mixed)
             }
@@ -68,7 +73,13 @@ impl From {
 
                 mir::Expression::Runtime("sharp_database_column", Type::Mixed, values)
             }
+        };
+        let held = if let Concrete::Nullable(held) = kind { held } else { kind };
+        if !matches!(held, Concrete::Value(Type::Bool)) {
+            return column;
         }
+
+        mir::Expression::Runtime("sharp_database_flag", Type::Mixed, vec![column])
     }
 }
 
@@ -100,10 +111,10 @@ impl<'program> Front<'program, '_> {
         let function = match body.tables.reflection(ROW) {
             Some(function) => function,
             None => {
-                let [class, values, object, cell] = [0, 1, 2, 3].map(mir::Local);
-                let locals = vec![Type::Text, Type::List(Element::Mixed), Type::Object, Type::Mixed];
+                let [class, values, object, cell, hash] = [0, 1, 2, 3, 4].map(mir::Local);
+                let locals = vec![Type::Text, Type::List(Element::Mixed), Type::Object, Type::Mixed, Type::Int];
 
-                self.row_function(body.tables, ROW, locals, class, From::Values(values), [object, cell])
+                self.row_function(body.tables, ROW, locals, [class, hash], From::Values(values), [object, cell])
             }
         };
 
@@ -122,10 +133,11 @@ impl<'program> Front<'program, '_> {
         let function = match body.tables.reflection(ROW_AT) {
             Some(function) => function,
             None => {
-                let [class, answer, row, object, cell] = [0, 1, 2, 3, 4].map(mir::Local);
-                let locals = vec![Type::Text, Type::Text, Type::Int, Type::Object, Type::Mixed];
+                let [class, answer, row, object, cell, hash] = [0, 1, 2, 3, 4, 5].map(mir::Local);
+                let locals = vec![Type::Text, Type::Text, Type::Int, Type::Object, Type::Mixed, Type::Int];
+                let from = From::Answer(answer, row);
 
-                self.row_function(body.tables, ROW_AT, locals, class, From::Answer(answer, row), [object, cell])
+                self.row_function(body.tables, ROW_AT, locals, [class, hash], from, [object, cell])
             }
         };
 
@@ -183,14 +195,14 @@ impl<'program> Front<'program, '_> {
         }
     }
 
-    /// The function `name`, whose `locals` are its parameters, the object it makes and the column it holds, which gives
-    /// an object of the class that `class` names from the columns `from` reads.
+    /// The function `name`, whose `locals` are its parameters, the object it makes, the column it holds and the `hash`
+    /// of the class's name, which gives an object of the class that `class` names from the columns `from` reads.
     fn row_function(
         &self,
         tables: &Tables,
         name: &'static str,
         locals: Vec<Type>,
-        class: mir::Local,
+        [class, hash]: [mir::Local; 2],
         from: From,
         [object, cell]: [mir::Local; 2],
     ) -> mir::FunctionId {
@@ -211,9 +223,9 @@ impl<'program> Front<'program, '_> {
             };
             arms.push((text, made.unwrap_or_else(unread)));
         }
-        let found = by_text(arms, class, &unread());
+        let found = hashed(hash, class, by_hash(arms, hash, class, &unread()));
 
-        tables.reflecting(name, locals.len() - 2, locals, Type::Mixed, found)
+        tables.reflecting(name, locals.len() - 3, locals, Type::Mixed, found)
     }
 
     /// The object of `instance` made from the row in `values`, or none where it is not compiled.
@@ -229,8 +241,8 @@ impl<'program> Front<'program, '_> {
         let declared = tables.templates.get(&instance.class)?;
         // Each column is read once, into `cell`, since the answer makes its value anew at each read.
         let value = mir::Expression::Local(cell);
-        let held = |place: usize, then: mir::Expression| {
-            let read = mir::Expression::Assign(cell, Box::new(from.column(place)));
+        let held = |place: usize, kind: &Concrete, then: mir::Expression| {
+            let read = mir::Expression::Assign(cell, Box::new(from.column(place, kind)));
 
             mir::Expression::Then(Box::new(read), Box::new(then))
         };
@@ -255,7 +267,7 @@ impl<'program> Front<'program, '_> {
             passed.push(match place {
                 Some(place) => {
                     let (holds, read) = self.assigned(tables, &kind, &value)?;
-                    let general = held(place, checked(holds, read, kind.kind(), &parameter.name));
+                    let general = held(place, &kind, checked(holds, read, kind.kind(), &parameter.name));
 
                     from.straight(place, &kind, general)
                 }
@@ -274,7 +286,7 @@ impl<'program> Front<'program, '_> {
             let (declaring, member) = members.iter().find(|(_, member)| member.name == write.name)?;
             let kind = member.written.as_ref()?.with(&bound)?;
             let (holds, read) = self.assigned(tables, &kind, &value)?;
-            let general = held(write.place, checked(holds, read, kind.kind(), &write.name));
+            let general = held(write.place, &kind, checked(holds, read, kind.kind(), &write.name));
             let read = from.straight(write.place, &kind, general);
             let receiver = mir::Expression::Local(object);
             // The entity's own `set` runs, and another class's property is filled past its own.

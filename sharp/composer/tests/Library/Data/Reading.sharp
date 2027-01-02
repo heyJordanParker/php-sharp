@@ -1,0 +1,22 @@
+namespace Sharp.Tests.Data;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+import Sharp.Time.Instant;
+
+/// An entity with each kind of column a row may give another way than its property holds it.
+[Table("readings")]
+public class Reading
+{
+    [Key]
+    internal late int id {
+        get;
+        private set;
+    }
+    internal bool valid { get; set; } = false;
+    internal bool? checked { get; set; } = null;
+    internal float level { get; set; } = 0.0;
+    internal string? note { get; set; } = null;
+    internal Instant taken { get; set; } = new Instant(0);
+    internal Instant? sent { get; set; } = null;
+}

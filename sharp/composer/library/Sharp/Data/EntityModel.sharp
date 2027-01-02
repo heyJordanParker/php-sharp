@@ -30,19 +30,27 @@ internal final class EntityModel
     ) {
         this.isFamily = rowClasses.values().any(row => row.name() != type.name());
         this.keyPlaces = columns.map(column => column.isKey);
+        this.relationsAt = columns.map(column => relations.firstOrNull(
+            relation => relation.foreignKey.name == column.name,
+        ));
         int width = 0;
         int keyCount = 0;
         int keyAt = -1;
+        List<int> keyCells = [];
         for (const column of columns) {
             if (column.isKey) {
                 keyCount++;
                 keyAt = width;
+                keyCells.add(width);
             }
             width += column.width;
         }
+        this.keyCells = keyCells;
         this.width = width;
         this.keyAt = keyCount == 1 ? keyAt : -1;
         this.isPlain = !columns.any(column => !column.isPlain);
+        this.arrives = !columns.any(column => !column.arrives);
+        this.hasPlainKey = !columns.any(column => column.isKey && !column.isPlain);
     }
 
     /// Whether a row of this class may be read as another class, so a read takes the tag's column too.
@@ -62,20 +70,32 @@ internal final class EntityModel
         );
 
     /// Whether a new object read from a row gets its `TrackedEntry` only once one is asked for: the row itself still
-    /// says then what the object held, and it is read as it stands.
-    internal bool defersEntries => this.keepsRow && this.isPlain && !this.isFamily;
+    /// says then what the object held, and its key finds the object.
+    internal bool defersEntries => this.keepsRow && this.hasPlainKey && !this.isFamily;
+
+    /// The relation whose foreign key each of `columns` is, by place, or null.
+    internal List<EntityRelation?> relationsAt { get; }
 
     /// Which of `columns` are the key, by place.
     internal List<bool> keyPlaces { get; }
 
+    /// Where the columns of the key stand in a row of this class.
+    internal List<int> keyCells { get; }
+
     /// Whether each value of a row is its property's value as it arrives.
     internal bool isPlain { get; }
+
+    /// Whether the build's row function reads each column of an answer.
+    internal bool arrives { get; }
+
+    /// Whether the values of the key's columns are the key as they arrive.
+    internal bool hasPlainKey { get; }
 
     /// An object of the class, from the value of each column, by its place.
     internal Any? make(List<Any?> values) =>
         EntityCode.row(this.read, values) ?? throw new InvalidOperationException("A row function made no object.");
 
-    /// An object of the class, from a row of an answer whose columns are each a property's value as it arrives.
+    /// An object of the class, from a row of an answer, where the class `arrives`.
     internal Any? makeAt(Any answer, int row) =>
         EntityCode.rowAt(this.read, answer, row) ?? throw new InvalidOperationException(
             "A row function made no object.",
@@ -284,7 +304,4 @@ internal final class EntityModel
 
     internal List<Class<Object>> targets() =>
         [...this.relations.map(relation => relation.target), ...this.lists.map(list => list.target)];
-
-    internal EntityRelation? relationOf(EntityColumn column) =>
-        this.relations.firstOrNull(relation => relation.foreignKey.name == column.name);
 }

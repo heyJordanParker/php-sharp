@@ -14,10 +14,15 @@ pub struct Program {
     pub worker: Option<Worker>,
 }
 
-/// The hash of a name, FNV-1a, which sharp/runtime's `class_value` takes too.
+/// The hash of a name, which takes eight bytes at a time. Sharp/runtime's `class_value` takes it too.
 #[must_use]
 pub fn text_hash(value: &[u8]) -> u64 {
-    value.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+    value.chunks(8).fold(value.len() as u64, |hash, bytes| {
+        let word = bytes.iter().rev().fold(0, |word, &byte| (word << 8) | u64::from(byte));
+        let mixed = (hash ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+
+        mixed ^ (mixed >> 32)
+    })
 }
 
 /// What one class's declaration states.

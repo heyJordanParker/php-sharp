@@ -425,6 +425,10 @@ impl<'program> Front<'program, '_> {
             Hint::Nullable(nullable) if matches!(nullable.hint, Hint::Mixed(_)) => nullable.hint,
             argument => argument,
         };
+        // The library reads back the text of any type the build wrote, as `int?` and `List<string>`.
+        if matches!(argument, Hint::Mixed(_)) && self.checked.file().is_standard_library {
+            return None;
+        }
         let named = match self.collection_values(body, argument) {
             Some(named) => named,
             None => self.class_values(body, argument)?,

@@ -14,13 +14,13 @@ internal final class EntityColumn
         internal bool isBacked { get; },
     ) {
         const bare = type.isNullable() ? type.nonNullable() : type;
+        this.bare = bare;
         this.width = this.columnNames().count();
         this.computedSql = property.reflected.attributes<ComputedColumnSql>().firstOrNull(any => true)?.sql;
-        this.isPlain =
-            !isJson
-            && fields.isEmpty()
-            && cases.isEmpty()
-            && (bare == typeof(int) || bare == typeof(float) || bare == typeof(string));
+        this.isCell = !isJson && fields.isEmpty() && cases.isEmpty();
+        this.isPlain = this.isCell && (bare == typeof(int) || bare == typeof(float) || bare == typeof(string));
+        this.isScalar = this.isPlain || this.isCell && bare == typeof(bool);
+        this.arrives = this.isPlain || this.isScalar && EntityCode.readsBool;
     }
 
     /// The SQL the database computes this column from, or null for a column the app writes.
@@ -29,8 +29,20 @@ internal final class EntityColumn
     /// How many columns of a row hold this property.
     internal int width { get; }
 
+    /// The property's type, without the null it may also hold.
+    internal Class<Any?> bare { get; }
+
+    /// Whether one column holds the property's value, written as its type is.
+    internal bool isCell { get; }
+
     /// Whether the property holds its column's value as the database gives it.
     internal bool isPlain { get; }
+
+    /// Whether the property is a number, a text or a `bool` in one column, which is equal to another as its cell is.
+    internal bool isScalar { get; }
+
+    /// Whether the build's row function reads the column: a plain one, and a `bool` where it knows each way one arrives.
+    internal bool arrives { get; }
 
     internal List<string> columnNames()
     {

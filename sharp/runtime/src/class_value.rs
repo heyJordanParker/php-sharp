@@ -8,6 +8,7 @@ use crate::mixed::Mixed;
 use crate::value::List;
 use crate::value::Slot;
 use crate::value::Text;
+use crate::value::bytes_rank;
 
 /// The flag of a record whose class declares a type parameter.
 const GENERIC: u64 = 16;
@@ -76,9 +77,23 @@ unsafe fn find<'records>(records: *const Records, value: &[u8]) -> Option<&'reco
     of(value).or_else(|| of(&value[..arguments_of_a_class(value)?]))
 }
 
-/// The hash of a class value, FNV-1a, which the compiler takes to fill the table.
+/// The hash of a class value, which takes eight bytes at a time, as the compiler takes it to fill the table.
 fn hash(value: &[u8]) -> u64 {
-    value.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+    let mixed = |hash: u64, word: u64| {
+        let mixed = (hash ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+
+        mixed ^ (mixed >> 32)
+    };
+
+    value.chunks(8).fold(value.len() as u64, |hash, bytes| {
+        // The first byte is the lowest of the word.
+        let word = bytes.first_chunk().map_or_else(
+            || bytes.iter().rev().fold(0, |word, &byte| (word << 8) | u64::from(byte)),
+            |bytes| bytes_rank(*bytes).swap_bytes(),
+        );
+
+        mixed(hash, word)
+    })
 }
 
 /// The hash of the text, by which compiled code branches to what it does for a name.
@@ -660,6 +675,12 @@ mod tests {
     use super::name;
     use super::parameter;
     use super::without_null;
+
+    #[test]
+    fn a_names_hash_is_the_one_the_compiler_takes() {
+        assert_eq!(super::hash(b"App\\Orders\\Order"), 0x0fcf_066d_7fb2_344c);
+        assert_eq!(super::hash(b"App\\Orders\\Line"), 0x3637_2b68_b9aa_e1fa);
+    }
 
     #[test]
     fn a_generic_class_is_named_without_its_type_arguments() {

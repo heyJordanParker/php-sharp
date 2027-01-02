@@ -2886,6 +2886,20 @@ impl Keyed {
         Some(&entries.listed[place].value)
     }
 
+    /// Where the key's entry stands, or none.
+    pub(crate) fn place(&self, key: &Key) -> Option<usize> {
+        self.entries().place(Entries::hash(key), key)
+    }
+
+    /// Writes the value of the entry at `place`, which holds no array and no object before and after it.
+    pub(crate) fn replace_at(&mut self, place: usize, value: Slot) {
+        let table = self.own();
+        let held = std::mem::replace(&mut table.listed[place].value, value);
+        if counts(table.counted, table.mixed, held) {
+            release(held);
+        }
+    }
+
     /// [`Keyed::find`], which looks at `place` first and leaves the key's place there. Tables of one shape, as the rows
     /// a query gives are, hold a key in the same place, and no hash is looked up there.
     #[inline(always)]

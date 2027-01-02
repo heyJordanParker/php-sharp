@@ -405,7 +405,7 @@ public class DbContext
                 return this.entityOf(variant, type, this.rowOf(model, variant, row), dialect);
             }
         }
-        const values = model.isPlain ? row : this.valuesOf(model, row, dialect);
+        const values = this.valuesOf(model, row, dialect);
         List<Any?> keys = [];
         for (int position = 0; position < model.keyPlaces.count(); position++) {
             if (model.keyPlaces[position]) {
@@ -433,12 +433,12 @@ public class DbContext
         return entity;
     }
 
-    /// The object of a row of the answer, as `entityOf` gives it. Where each column is a property's value as it
-    /// arrives, only the key's columns are read before the object is known to be new, no list of the row is made, and
-    /// a new object's entry waits until one is asked for.
+    /// The object of a row of the answer, as `entityOf` gives it. Where the key's columns are their properties' values as
+    /// they arrive, only those are read before the object is known to be new, and a new object's entry waits until one is
+    /// asked for. No list of the row is made where every column is.
     private T entityAt<T : Object>(EntityModel model, Class<T> type, Any answer, int row, Dialect dialect)
     {
-        if (model.isFamily || !model.isPlain) {
+        if (model.isFamily || !model.hasPlainKey) {
             const width = model.isFamily ? model.width + 1 : model.width;
 
             return this.entityOf(model, type, DbContext.valuesAt(answer, row, width), dialect);
@@ -454,9 +454,13 @@ public class DbContext
             return held;
         }
         const entity =
-            model.makeAt(answer, row) as T ?? throw new InvalidOperationException(
-                "A row function made an object of another class.",
-            );
+            (model.arrives
+                ? model.makeAt(answer, row)
+                : model.make(this.valuesOf(
+                    model,
+                    DbContext.valuesAt(answer, row, model.width),
+                    dialect,
+                ))) as T ?? throw new InvalidOperationException("A row function made an object of another class.");
         if (key is int number && numbered != null) {
             numbered.set(number, entity);
         } else {
@@ -485,10 +489,8 @@ public class DbContext
     private static List<Any?> keyAt(EntityModel model, Any answer, int row)
     {
         List<Any?> keys = [];
-        for (int position = 0; position < model.keyPlaces.count(); position++) {
-            if (model.keyPlaces[position]) {
-                keys.add(EntityCode.column(answer, row, position));
-            }
+        for (const at of model.keyCells) {
+            keys.add(EntityCode.column(answer, row, at));
         }
 
         return keys;
@@ -525,11 +527,11 @@ public class DbContext
         }
     }
 
-    /// The first `width` columns of a row of the answer.
-    private static List<Any?> valuesAt(Any answer, int row, int width)
+    /// The `width` columns of a row of the answer that start at `from`.
+    private static List<Any?> valuesAt(Any answer, int row, int width, int from = 0)
     {
         List<Any?> values = [];
-        for (int at = 0; at < width; at++) {
+        for (int at = from; at < from + width; at++) {
             values.add(EntityCode.column(answer, row, at));
         }
 
@@ -539,23 +541,32 @@ public class DbContext
     /// The value of each column of `model`, from a row's values.
     private List<Any?> valuesOf(EntityModel model, List<Any?> row, Dialect dialect)
     {
+        if (model.isPlain) {
+            return row;
+        }
         List<Any?> values = [];
         int at = 0;
         for (const column of model.columns) {
-            if (column.isPlain) {
-                values.add(row[at]);
-            } else {
-                const names = column.columnNames();
-                Map<string, Any?> own = [:];
-                for (int index = 0; index < column.width; index++) {
-                    own.set(names[index], row[at + index]);
-                }
-                values.add(this.readColumn(column, own, dialect));
-            }
+            values.add(this.readCells(column, row, at, dialect));
             at = at + column.width;
         }
 
         return values;
+    }
+
+    /// The value of the column whose cells start at `at` in the row.
+    private Any? readCells(EntityColumn column, List<Any?> row, int at, Dialect dialect)
+    {
+        if (column.isCell) {
+            return column.isPlain ? row[at] : DbContext.fromCell(row[at], column.bare);
+        }
+        const names = column.columnNames();
+        Map<string, Any?> own = [:];
+        for (int index = 0; index < column.width; index++) {
+            own.set(names[index], row[at + index]);
+        }
+
+        return this.readColumn(column, own, dialect);
     }
 
     /// What the database held of the entry's object when it was last read or saved, one list of cells for each column.
@@ -565,7 +576,7 @@ public class DbContext
         if (answer != null) {
             const row = DbContext.valuesAt(answer, entry.at, entry.model.width);
             const dialect = this.dialect();
-            const values = entry.model.isPlain ? row : this.valuesOf(entry.model, row, dialect);
+            const values = this.valuesOf(entry.model, row, dialect);
             List<List<Any?>> cells = [];
             for (int position = 0; position < entry.model.columns.count(); position++) {
                 cells.add(this.cellsOfColumn(entry.model.columns[position], values[position], dialect));
@@ -585,7 +596,7 @@ public class DbContext
         const sql = query.count(model, writer);
         const total = await this.database.scalar(sql, writer.values());
 
-        return total is int rows ? rows : global.intval(total);
+        return total is int rows ? rows : global.intval(global.strval(total));
     }
 
     internal async bool exists(Class<Object> type, Query query)
@@ -996,11 +1007,70 @@ public class DbContext
     private void detect(TrackedEntry entry, Dialect dialect)
     {
         if (entry.state == EntityState.Unchanged || entry.state == EntityState.Modified) {
-            entry.current = this.cellsOf(entry.model, entry.entity, dialect);
-            entry.state = !entry.isMarked && entry.current == this.originalOf(entry) && !this.pointsAtNew(entry)
-                ? EntityState.Unchanged
-                : EntityState.Modified;
+            entry.state = entry.isMarked || this.differs(entry, dialect) || this.pointsAtNew(entry)
+                ? EntityState.Modified
+                : EntityState.Unchanged;
+            if (entry.state == EntityState.Modified) {
+                entry.current = this.cellsOf(entry.model, entry.entity, dialect);
+            }
         }
+    }
+
+    /// Whether a column of the entry's object holds other cells than the database did when it was last read or saved.
+    private bool differs(TrackedEntry entry, Dialect dialect)
+    {
+        const model = entry.model;
+        const answer = entry.answer;
+        if (answer == null) {
+            return this.cellsOf(model, entry.entity, dialect) != entry.original;
+        }
+        int at = 0;
+        for (int position = 0; position < model.columns.count(); position++) {
+            const column = model.columns[position];
+            const now = this.heldValue(model, position, entry.entity);
+            if (column.isScalar) {
+                // The property's value is its cell, so neither is written as one.
+                const cell = EntityCode.column(answer, entry.at, at);
+                if (!DbContext.areSame(now, column.isPlain ? cell : DbContext.fromCell(cell, column.bare))) {
+                    return true;
+                }
+            } else {
+                const held = this.readCells(column, DbContext.valuesAt(answer, entry.at, column.width, at), 0, dialect);
+                if (this.cellsOfColumn(column, now, dialect) != this.cellsOfColumn(column, held, dialect)) {
+                    return true;
+                }
+            }
+            at += column.width;
+        }
+
+        return false;
+    }
+
+    private static bool areSame(Any? left, Any? right)
+    {
+        if (left is string text && right is string other) {
+            return text == other;
+        }
+        if (left is int number && right is int count) {
+            return number == count;
+        }
+        if (left is bool flag && right is bool set) {
+            return flag == set;
+        }
+
+        return [left] == [right];
+    }
+
+    /// The value the object holds for the column at `position` of its model.
+    private Any? heldValue(EntityModel model, int position, Object entity)
+    {
+        const relation = model.relationsAt[position];
+        if (relation != null) {
+            return this.keyOf(entity, relation);
+        }
+        const property = model.columns[position].property;
+
+        return property.isInitialized(entity) ? property.read(entity) : null;
     }
 
     internal void setState(TrackedEntry entry, EntityState state)
@@ -1048,7 +1118,7 @@ public class DbContext
             );
         }
         const row = found.values();
-        const values = model.isPlain ? row : this.valuesOf(model, row, dialect);
+        const values = this.valuesOf(model, row, dialect);
         for (int position = 0; position < model.columns.count(); position++) {
             model.columns[position].property.fill(entry.entity, values[position]);
         }
@@ -1112,13 +1182,9 @@ public class DbContext
     private List<List<Any?>> cellsOf(EntityModel model, Object entity, Dialect dialect)
     {
         List<List<Any?>> cells = [];
-        for (const column of model.columns) {
-            const relation = model.relationOf(column);
-            const value =
-                relation != null
-                    ? this.keyOf(entity, relation)
-                    : column.property.isInitialized(entity) ? column.property.read(entity) : null;
-            cells.add(this.cellsOfColumn(column, value, dialect));
+        for (int position = 0; position < model.columns.count(); position++) {
+            const value = this.heldValue(model, position, entity);
+            cells.add(this.cellsOfColumn(model.columns[position], value, dialect));
         }
 
         return cells;
@@ -1140,7 +1206,7 @@ public class DbContext
             List<int> changed = [];
             for (let position = 0; position < entry.model.columns.count(); position++) {
                 const column = entry.model.columns[position];
-                const relation = entry.model.relationOf(column);
+                const relation = entry.model.relationsAt[position];
                 const related = relation == null ? null : this.relatedOf(entry.entity, relation);
                 const isNew = related != null && this.entryOf(related)?.state == EntityState.Added;
                 const written = !column.isKey && column.computedSql == null;
@@ -1275,7 +1341,7 @@ public class DbContext
         List<Any?> values = [];
         List<Bind> binds = [];
         for (const position of positions) {
-            const relation = entry.model.relationOf(entry.model.columns[position]);
+            const relation = entry.model.relationsAt[position];
             const related = relation == null ? null : this.relatedOf(entry.entity, relation);
             const source = related == null ? null : plan.inserts.get(global.spl_object_id(related));
             if (source != null) {
@@ -1291,7 +1357,7 @@ public class DbContext
 
         const step = new Step(entry, kind, sql, values, binds, cells);
         for (const key of entry.model.keys) {
-            const relation = entry.model.relationOf(key);
+            const relation = entry.model.relationsAt[entry.model.positionOf(key)];
             const related = relation == null ? null : this.relatedOf(entry.entity, relation);
             step.keySources = [
                 ...step.keySources,
@@ -1411,7 +1477,7 @@ public class DbContext
         }
     }
 
-    private static int asInt(Any? value) => value is int number ? number : global.intval(value);
+    private static int asInt(Any? value) => value is int number ? number : global.intval(global.strval(value));
 
     private Object? relatedOf(Object entity, EntityRelation relation) =>
         relation.property.isInitialized(entity) && relation.property.read(entity) is Object related ? related : null;
@@ -1476,9 +1542,7 @@ public class DbContext
             return this.cellsOfCase(column, value, dialect);
         }
         if (column.fields.isEmpty()) {
-            const bare = column.type.isNullable() ? column.type.nonNullable() : column.type;
-
-            return [this.toCell(value, bare, dialect)];
+            return [this.toCell(value, column.bare, dialect)];
         }
 
         const held = value is Object object ? object : null;
@@ -1516,6 +1580,9 @@ public class DbContext
         if (value is bool flag) {
             return flag ? 1 : 0;
         }
+        if (value is int || value is string) {
+            return value;
+        }
         if (value is Instant instant) {
             return DbContext.instantText(instant, dialect);
         }
@@ -1540,7 +1607,7 @@ public class DbContext
 
     private Any? readColumn(EntityColumn column, Map<string, Any?> row, Dialect dialect)
     {
-        const bare = column.type.isNullable() ? column.type.nonNullable() : column.type;
+        const bare = column.bare;
         if (column.isJson) {
             const text = row.get(column.name);
 

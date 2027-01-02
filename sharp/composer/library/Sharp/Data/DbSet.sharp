@@ -82,14 +82,13 @@ public final class DbSet<T : Object>
 
     public async List<T> toList() => await this.context.load(this.type, this.query);
 
-    public async T first() =>
-        global.array_first(Internal.nonEmpty(await this.context.load(this.type, this.query.withLimit(1))));
+    public async T first() => await this.firstOrNull() ?? throw new InvalidOperationException("The list is empty.");
 
     public async T? firstOrNull()
     {
         const rows = await this.context.load(this.type, this.query.withLimit(1));
 
-        return rows.isEmpty() ? null : global.array_first(rows);
+        return rows.isEmpty() ? null : rows[0];
     }
 
     public async int count() => await this.context.count(this.type, this.query);

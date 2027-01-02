@@ -759,7 +759,7 @@ fn is_boxed(tables: &Tables, kind: &Concrete) -> bool {
         Concrete::Object(instance) => {
             let class = tables.templates.get(&instance.class);
 
-            instance.arguments.is_empty() && class.is_some_and(|class| class.kind == Kind::Class)
+            instance.arguments.is_empty() && class.is_some_and(|class| matches!(class.kind, Kind::Class | Kind::Struct))
         }
         Concrete::Nullable(inner) => !matches!(**inner, Concrete::Nullable(_)) && is_boxed(tables, inner),
         _ => false,
@@ -811,7 +811,7 @@ fn throws(exception: Exception, message: Vec<u8>, gives: Type) -> mir::Expressio
 }
 
 /// `then`, once the `held` local holds the hash of the text in `text`.
-fn hashed(held: mir::Local, text: mir::Local, then: mir::Expression) -> mir::Expression {
+pub(super) fn hashed(held: mir::Local, text: mir::Local, then: mir::Expression) -> mir::Expression {
     let hash = mir::Expression::Runtime("sharp_text_hash", Type::Int, vec![mir::Expression::Local(text)]);
     let hash = mir::Expression::Assign(held, Box::new(hash));
 
@@ -820,7 +820,7 @@ fn hashed(held: mir::Local, text: mir::Local, then: mir::Expression) -> mir::Exp
 
 /// What the arm of the name the `text` local holds does, found by its hash, which the `held` local holds, whose
 /// comparisons cost no more as a program gains names, as those of long names do.
-fn by_hash(
+pub(super) fn by_hash(
     arms: Vec<(Vec<u8>, mir::Expression)>,
     held: mir::Local,
     text: mir::Local,

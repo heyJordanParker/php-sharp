@@ -27,6 +27,9 @@ internal static class EntityCode
     internal static Any? rowAt(string written, Any answer, int row) =>
         EntityCode.row(written, EntityCode.listed(answer)[row]);
 
+    /// Whether `rowAt` reads a `bool` from each value a database gives for one. This one takes a `bool` alone.
+    internal static bool readsBool => false;
+
     private static List<List<Any?>> listed(Any answer) =>
         answer is ListRows rows ? rows.all : throw new InvalidOperationException("Database: an answer with no rows.");
 }
