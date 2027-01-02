@@ -2297,7 +2297,7 @@ fn padded(value: i64, length: i64, padding: u8) -> Option<(u128, usize)> {
         return Some((digits, count));
     }
     let bits = 8 * (length - count) as u32;
-    let before = u128::from_ne_bytes([padding; 16]) & u128::MAX.checked_shr(u128::BITS.checked_sub(bits)?)?;
+    let before = (u128::MAX / 255 * u128::from(padding)) & u128::MAX.checked_shr(u128::BITS.checked_sub(bits)?)?;
 
     (length <= UNKEPT).then(|| (before | (digits << bits), length))
 }
