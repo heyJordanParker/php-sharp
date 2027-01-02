@@ -1,0 +1,58 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static Map<string, Map<string, string>> read(string text)
+    {
+        Map<string, Map<string, string>> sections = [:];
+        let name = "main";
+        for (const line of text.lines()) {
+            const plain = line.trim();
+            if (plain.isEmpty() || plain.startsWith("#")) {
+                continue;
+            }
+            if (plain.startsWith("[")) {
+                name = plain.substring(1, plain.length() - 1);
+                continue;
+            }
+            const at = plain.indexOf("=");
+            if (at == null) {
+                continue;
+            }
+            let section = sections[name] ?? [:];
+            section[plain.substring(0, at).trim()] = plain.substring(at + 1).trim();
+            sections[name] = section;
+        }
+
+        return sections;
+    }
+
+    public ExitCode main()
+    {
+        List<string> lines = ["# the settings", "debug = true", ""];
+        for (let at = 0; at < 20; at++) {
+            lines.add(`[part${at}]`);
+            for (let key = 0; key < 8; key++) {
+                lines.add(`  key${key} = value ${at * key}`);
+            }
+        }
+        const text = lines.join("\n");
+        let sum = 0;
+        for (let round = 0; round < 60; round++) {
+            for (const [name, section] of Commands.read(text)) {
+                sum += name.length() * section.count();
+                sum += (section[`key${round % 8}`] ?? "none").length();
+            }
+        }
+        this.console.writeLine(`${sum}`);
+
+        return ExitCode.success;
+    }
+}

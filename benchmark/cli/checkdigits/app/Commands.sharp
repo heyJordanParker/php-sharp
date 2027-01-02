@@ -1,0 +1,63 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static bool isValid(string number)
+    {
+        let sum = 0;
+        let isSecond = false;
+        for (let at = number.length() - 1; at >= 0; at--) {
+            const letter = number.substring(at, at + 1);
+            if (!letter.isDigit()) {
+                continue;
+            }
+            let digit = Int.parse(letter).unwrap();
+            if (isSecond) {
+                digit = digit * 2;
+                if (digit > 9) {
+                    digit -= 9;
+                }
+            }
+            sum += digit;
+            isSecond = !isSecond;
+        }
+
+        return sum % 10 == 0;
+    }
+
+    private static string grouped(int number)
+    {
+        const digits = `${number}`.padStart(16, "0");
+        let made = "";
+        for (let at = 0; at < 16; at += 4) {
+            made += `${at > 0 ? " " : ""}${digits.substring(at, at + 4)}`;
+        }
+
+        return made;
+    }
+
+    public ExitCode main()
+    {
+        let valid = 0;
+        let x = 31;
+        let last = "";
+        for (let turn = 0; turn < 12000; turn++) {
+            x = x * 48271 % 2147483647;
+            const number = Commands.grouped(x * 7919);
+            if (Commands.isValid(number)) {
+                valid++;
+                last = number;
+            }
+        }
+        this.console.writeLine(`${valid} ${last}`);
+
+        return ExitCode.success;
+    }
+}

@@ -1,0 +1,50 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string built(Map<string, string> parts)
+    {
+        List<string> pairs = [];
+        for (const [key, value] of parts) {
+            pairs.add(`${key}=${value.replace(" ", "+")}`);
+        }
+
+        return pairs.join("&");
+    }
+
+    private static Map<string, string> parsed(string text)
+    {
+        Map<string, string> parts = [:];
+        for (const pair of text.split("&")) {
+            const halves = pair.split("=");
+            parts[halves[0]] = halves.count() > 1 ? halves[1].replace("+", " ") : "";
+        }
+
+        return parts;
+    }
+
+    public ExitCode main()
+    {
+        let length = 0;
+        let same = 0;
+        for (let at = 0; at < 4000; at++) {
+            const query = `page=${at % 50}&sort=name+of+item&filter=red+${at % 7}&empty&size=${at % 3 * 25}`;
+            const parts = Commands.parsed(query);
+            const built = Commands.built(parts);
+            length += built.length();
+            if (built.replace("empty=", "empty") == query) {
+                same++;
+            }
+        }
+        this.console.writeLine(`${length} ${same}`);
+
+        return ExitCode.success;
+    }
+}

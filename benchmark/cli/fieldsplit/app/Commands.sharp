@@ -1,0 +1,53 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<string> cells(string line, List<string> marks)
+    {
+        List<string> cells = [];
+        let cell = "";
+        let quotes = 0;
+        for (const letter of line.characters()) {
+            const mark = marks.indexOf(letter);
+            if (mark == 0) {
+                quotes++;
+                continue;
+            }
+            if (mark == 1 && quotes % 2 == 0) {
+                cells.add(cell);
+                cell = "";
+                continue;
+            }
+            cell += letter;
+        }
+        cells.add(cell);
+
+        return cells;
+    }
+
+    public ExitCode main()
+    {
+        const marks = "\",".characters();
+        let count = 0;
+        let length = 0;
+        let last = "";
+        for (let at = 0; at < 4000; at++) {
+            const line = `${at},"Name, the ${at % 31}th",${at * 7 % 1000},"a ""quoted"" one",end`;
+            for (const cell of Commands.cells(line, marks)) {
+                count++;
+                length += cell.length();
+                last = cell;
+            }
+        }
+        this.console.writeLine(`${count} ${length} ${last}`);
+
+        return ExitCode.success;
+    }
+}

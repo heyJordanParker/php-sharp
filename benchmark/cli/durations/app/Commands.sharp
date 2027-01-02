@@ -1,0 +1,54 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string shown(int seconds)
+    {
+        if (seconds == 0) {
+            return "now";
+        }
+        List<string> parts = [];
+        const days = seconds / 86400;
+        const hours = seconds % 86400 / 3600;
+        const minutes = seconds % 3600 / 60;
+        if (days > 0) {
+            parts.add(days == 1 ? "1 day" : `${days} days`);
+        }
+        if (hours > 0) {
+            parts.add(hours == 1 ? "1 hour" : `${hours} hours`);
+        }
+        if (minutes > 0) {
+            parts.add(minutes == 1 ? "1 minute" : `${minutes} minutes`);
+        }
+        if (seconds % 60 > 0) {
+            parts.add(seconds % 60 == 1 ? "1 second" : `${seconds % 60} seconds`);
+        }
+        if (parts.count() == 1) {
+            return parts[0];
+        }
+
+        return `${parts.slice(0, parts.count() - 1).join(", ")} and ${parts[parts.count() - 1]}`;
+    }
+
+    public ExitCode main()
+    {
+        let x = 77;
+        let length = 0;
+        let last = "";
+        for (let turn = 0; turn < 20000; turn++) {
+            x = x * 48271 % 2147483647;
+            last = Commands.shown(x % (turn % 5 == 0 ? 100 : 400000));
+            length += last.length();
+        }
+        this.console.writeLine(`${length} ${last}`);
+
+        return ExitCode.success;
+    }
+}

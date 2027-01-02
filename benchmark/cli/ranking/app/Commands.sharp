@@ -1,0 +1,36 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public ExitCode main()
+    {
+        const words = ("the quick brown fox jumps over the lazy dog and the cat while a bird sings of the sun "
+            + "over the hill and the river runs to the sea where a ship sails on").split(" ");
+        let x = 3;
+        let sum = 0;
+        let best = "";
+        for (let round = 0; round < 120; round++) {
+            Map<string, int> counts = [:];
+            for (let at = 0; at < 300; at++) {
+                x = x * 48271 % 2147483647;
+                const word = words[x % words.count()];
+                counts[word] = (counts[word] ?? 0) + word.length() % 3 + 1;
+            }
+            const top = counts.toList().sortedWith((one, two) => two[1] != one[1]
+                ? two[1] - one[1]
+                : one[0].compareTo(two[0])).slice(0, 5);
+            sum += top.sumOf((pair) => pair[1]);
+            best = top.map((pair) => `${pair[0]}=${pair[1]}`).join(" ");
+        }
+        this.console.writeLine(`${sum} ${best}`);
+
+        return ExitCode.success;
+    }
+}

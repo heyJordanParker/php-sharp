@@ -1,0 +1,52 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static float worth(string text)
+    {
+        List<float> stack = [];
+        for (const token of text.split(" ")) {
+            const number = Int.parse(token).ok();
+            if (number != null) {
+                stack.add(number * 1.0);
+                continue;
+            }
+            const right = stack.removeLast();
+            const left = stack.removeLast();
+            stack.add(Commands.applied(token, left, right));
+        }
+
+        return stack[0];
+    }
+
+    private static float applied(string sign, float left, float right)
+    {
+        if (sign.startsWith("+")) {
+            return left + right;
+        }
+        if (sign.startsWith("-")) {
+            return left - right;
+        }
+
+        return sign.startsWith("*") ? left * right : left / right;
+    }
+
+    public ExitCode main()
+    {
+        let sum = 0.0;
+        for (let at = 1; at < 6000; at++) {
+            sum += Commands.worth(`${at} 3 + 2 * ${at % 17 + 1} / 7 -`);
+            sum -= Commands.worth(`${at % 9} ${at % 5} 4 * +`);
+        }
+        this.console.writeLine(`${sum.round(4)}`);
+
+        return ExitCode.success;
+    }
+}

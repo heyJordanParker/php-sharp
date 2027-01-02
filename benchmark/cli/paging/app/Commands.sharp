@@ -1,0 +1,41 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static List<Item> page(List<Item> items, int number, int size)
+    {
+        const from = (number - 1) * size;
+        const to = from + size;
+
+        return items.slice(from, to > items.count() ? items.count() : to);
+    }
+
+    public ExitCode main()
+    {
+        List<Item> items = [];
+        for (let at = 0; at < 500; at++) {
+            items.add(new Item(at, `item ${at * 37 % 500}`, at * 91 % 1000));
+        }
+        let sum = 0;
+        let last = "";
+        for (let round = 0; round < 40; round++) {
+            const found = items.filter((item) => item.price > round * 10 && item.name.contains("1"))
+                .sortedBy((item) => item.price);
+            for (let number = 1; (number - 1) * 20 < found.count(); number++) {
+                const page = Commands.page(found, number, 20);
+                sum += page.sumOf((item) => item.price) + page.count() * number;
+                last = page.map((item) => `${item.id}:${item.name}`).join(",");
+            }
+        }
+        this.console.writeLine(`${sum} ${last}`);
+
+        return ExitCode.success;
+    }
+}
