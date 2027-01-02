@@ -1177,6 +1177,9 @@ function entityRowAt(string $class, string $answer, int $row): mixed {}
  */
 function entityValues(string $class, object $entity): ?array {}
 
+/** Whether `$entity`, an object of the entity class `$class`, is known to hold what a row of the driver's answer does. */
+function entityIsRow(string $class, string $answer, int $row, object $entity): bool {}
+
 /**
  * The value of the instance property `$property` that `$class` declares on `$receiver`, a column of an entity, read as
  * `Property.get` reads it. Only the code of `Sharp.Data` calls it, which declares it with no effects.

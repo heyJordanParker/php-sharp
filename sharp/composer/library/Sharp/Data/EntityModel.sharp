@@ -113,6 +113,9 @@ internal final class EntityModel
     /// Whether each value of a row is its property's value as it arrives.
     internal bool isPlain { get; }
 
+    /// Whether the object is known to hold what the row of the answer does, as it arrives.
+    internal bool isRow(Object entity, Any answer, int row) => EntityCode.isRow(this.read, answer, row, entity);
+
     /// The value of each column's property on the object, or null for one not written yet.
     internal List<Any?> valuesIn(Object entity)
     {

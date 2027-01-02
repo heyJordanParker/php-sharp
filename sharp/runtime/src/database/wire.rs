@@ -232,6 +232,8 @@ pub(super) struct Heard {
     pub left: Vec<Job>,
     /// Whether the connection broke.
     pub broke: bool,
+    /// The statements whose answers it just read.
+    ran: Vec<Rc<Sql>>,
 }
 
 fn put(out: &mut Vec<u8>, kind: u8, write: impl FnOnce(&mut Vec<u8>)) {
@@ -334,9 +336,11 @@ fn columns(mut rest: &[u8]) -> Columns {
 
 /// The count at the end of a `CommandComplete`, as of "INSERT 0 5", where it has one.
 fn changed(tag: &[u8]) -> Option<i64> {
-    let text = std::str::from_utf8(tag).ok()?.trim_end_matches('\0');
+    let text = tag.strip_suffix(b"\0").unwrap_or(tag);
+    let digits = &text[text.iter().rposition(|byte| !byte.is_ascii_digit()).map_or(0, |at| at + 1)..];
+    let add = |count: i64, digit: &u8| count.checked_mul(10)?.checked_add(i64::from(digit - b'0'));
 
-    text.rsplit(' ').next()?.parse().ok()
+    (!digits.is_empty()).then(|| digits.iter().try_fold(0, add)).flatten()
 }
 
 /// The next whole message from `at` on: its kind, where its content is, and where the one after it starts.
@@ -765,9 +769,9 @@ impl Connection {
         self.asks(Asked::Statement { job, prepared, kept, is_joined: false });
     }
 
-    /// Writes and reads until both wait, and gives what ended, or that the connection broke. It waits while there is
-    /// neither.
-    pub fn poll(&self, context: &mut Context<'_>) -> Poll<Heard> {
+    /// Writes and reads until both wait, and adds what ended to `heard`, or that the connection broke. It waits while
+    /// there is neither.
+    pub fn poll(&self, context: &mut Context<'_>, heard: &mut Heard) -> Poll<()> {
         {
             let mut waker = self.waker.borrow_mut();
             if waker.as_ref().is_none_or(|held| !held.will_wake(context.waker())) {
@@ -775,42 +779,37 @@ impl Connection {
             }
         }
         if self.is_closed.get() {
-            return Poll::Ready(self.broke(&std::io::Error::other("connection closed")));
+            return self.broke(&std::io::Error::other("connection closed"), heard);
         }
         self.fresh.set(0);
         if let Poll::Ready(Err(error)) = self.flush(context) {
-            return Poll::Ready(self.broke(&error));
+            return self.broke(&error, heard);
         }
-        let mut heard = Heard::default();
         loop {
             match self.stream.poll_read_ready(context) {
                 Poll::Pending => break,
-                Poll::Ready(Err(error)) => return Poll::Ready(self.broke(&error)),
+                Poll::Ready(Err(error)) => return self.broke(&error, heard),
                 Poll::Ready(Ok(())) => {}
             }
             if let Err(error) = self.fill() {
-                self.hear(&mut heard);
-                let broke = self.broke(&error);
-                heard.ended.extend(broke.ended);
-                heard.left = broke.left;
-                heard.broke = true;
+                self.hear(heard);
 
-                return Poll::Ready(heard);
+                return self.broke(&error, heard);
             }
         }
-        self.hear(&mut heard);
+        self.hear(heard);
         if heard.ended.is_empty() && self.out.borrow().is_empty() {
             return Poll::Pending;
         }
 
-        Poll::Ready(heard)
+        Poll::Ready(())
     }
 
     /// Fails each statement the connection was given, but for those that only read, which another can still run.
-    fn broke(&self, error: &std::io::Error) -> Heard {
+    fn broke(&self, error: &std::io::Error, heard: &mut Heard) -> Poll<()> {
         self.is_closed.set(true);
         let failure = Failure::lost(format!("error communicating with the server: {error}"));
-        let mut heard = Heard { broke: true, ..Heard::default() };
+        heard.broke = true;
         for asked in self.asked.borrow_mut().drain(..) {
             match asked {
                 Asked::Statement { mut job, .. }
@@ -825,7 +824,7 @@ impl Connection {
             }
         }
 
-        heard
+        Poll::Ready(())
     }
 
     /// Reads each whole message that came.
@@ -833,7 +832,7 @@ impl Connection {
         let mut reading = self.reading.borrow_mut();
         let Reading { buffer, at, coming } = &mut *reading;
         let before = heard.ended.len();
-        let mut ran: Vec<Rc<Sql>> = Vec::new();
+        heard.ran.clear();
         while let Some((kind, content)) = message(buffer, *at) {
             let start = *at;
             *at = content.end;
@@ -847,7 +846,7 @@ impl Connection {
                     let asked = self.asked.borrow_mut().pop_front_if(|asked| asked.ends_after(now.completed));
                     if let Some(Asked::Statement { job, prepared, kept, .. }) = asked {
                         let now = coming.take().unwrap_or_default();
-                        ran.push(Rc::clone(&job.sql));
+                        heard.ran.push(Rc::clone(&job.sql));
                         self.ended(job, &prepared, kept, now, &buffer[..start], heard);
                     }
                 }
@@ -887,7 +886,7 @@ impl Connection {
                                 stopped.push((job, prepared));
                                 is_joined = more;
                             }
-                            ran.push(Rc::clone(&job.sql));
+                            heard.ran.push(Rc::clone(&job.sql));
                             self.ended(job, &prepared, kept, now, &buffer[..start], heard);
                             for (job, prepared) in stopped {
                                 let now = Coming { failure: Some(Failure::stopped()), ..Coming::default() };
@@ -917,8 +916,8 @@ impl Connection {
         drop(reading);
         if heard.ended.len() > before {
             let now = Instant::now();
-            let each = now.duration_since(self.began.replace(now)) / u32::try_from(ran.len().max(1)).unwrap_or(1);
-            let changes = ran.iter().filter(|sql| sql.took(each)).count();
+            let each = now.duration_since(self.began.replace(now)) / u32::try_from(heard.ran.len().max(1)).unwrap_or(1);
+            let changes = heard.ran.iter().filter(|sql| sql.took(each)).count();
             if changes > 0 {
                 // Those still asked for were counted as what they were then.
                 self.count_slow();

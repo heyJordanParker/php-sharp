@@ -21,6 +21,10 @@ internal static class EntityCode
     /// code for it.
     internal static List<Any?>? values(string written, Object entity) => null;
 
+    /// Whether an object of that class holds the value of each column of the row, where the build writes code that
+    /// compares them.
+    internal static bool isRow(string written, Any answer, int row, Object entity) => false;
+
     /// How many rows an answer of `Database.answer` holds.
     internal static int count(Any answer) => EntityCode.listed(answer).count();
 

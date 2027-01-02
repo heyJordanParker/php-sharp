@@ -2,6 +2,7 @@
 //!
 //! A generic class's keeps its type arguments, so two of one class with other arguments are not equal.
 
+use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 
 use crate::mixed::Mixed;
@@ -514,10 +515,31 @@ pub unsafe extern "C" fn sharp_class_definition(records: *const Records, value: 
     generic.then(|| Text::of(bare))
 }
 
+/// How many class values a thread keeps the names of.
+const NAMED: usize = 32;
+
+thread_local! {
+    /// Class values this thread was asked the name of, each with its name, by where its text lies.
+    static NAMES: RefCell<[Option<(Text, Text)>; NAMED]> = const { RefCell::new([const { None }; NAMED]) };
+}
+
 /// The name of the class value, which compiled code still owns.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_class_name(value: ManuallyDrop<Text>) -> Text {
-    Text::new(name(&value))
+    let at = value.as_ptr();
+    NAMES.with_borrow_mut(|names| {
+        let place = &mut names[at.addr() / 16 % NAMED];
+        match place {
+            // The text it keeps is alive, so no other lies there.
+            Some((known, named)) if std::ptr::eq(known.as_ptr(), at) => named.clone(),
+            _ => {
+                let named = Text::new(name(&value));
+                *place = Some((Text::clone(&value), named.clone()));
+
+                named
+            }
+        }
+    })
 }
 
 /// Whether the class value names a `List`, a `Map` or a `Set`.

@@ -231,7 +231,12 @@ pub(super) fn is_text(answer: &[u8], row: i64, at: i64) -> bool {
 /// The text of a column [`is_text`] holds for.
 #[inline]
 pub(super) fn text(answer: &Text, row: i64, at: i64) -> Text {
-    answer.part(bytes(answer, cell(answer, row, at).1))
+    answer.part(text_bytes(answer, row, at))
+}
+
+/// The bytes of a column that [`is_text`] holds for.
+pub(super) fn text_bytes(answer: &Text, row: i64, at: i64) -> &[u8] {
+    bytes(answer, cell(answer, row, at).1)
 }
 
 impl Answer {

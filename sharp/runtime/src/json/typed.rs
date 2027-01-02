@@ -12,6 +12,7 @@ use std::mem::ManuallyDrop;
 
 use super::DEPTH;
 use super::Decoder;
+use super::text_of;
 use crate::mixed::Mixed;
 use crate::parse::Given;
 use crate::value::List;
@@ -268,7 +269,7 @@ impl Reader {
         if self.byte() == b'"'
             && let Ok(bytes) = self.decoder.string()
         {
-            return Some(Text::new(bytes));
+            return Some(text_of(bytes));
         }
         self.fail();
 

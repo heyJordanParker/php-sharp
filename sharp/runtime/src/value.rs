@@ -2004,12 +2004,17 @@ impl Entries {
     /// `zend_hash_do_resize` does.
     #[cold]
     fn make_room(&mut self) {
+        if self.heads.is_empty() {
+            self.heads = vec![END; heads_of(LEAST)];
+            self.listed.change(|listed| *listed = Vec::with_capacity(LEAST));
+            return;
+        }
         if self.listed.len() > self.length + (self.length >> 5) {
             let passed = self.listed.iter().take(self.cursor);
             self.cursor = passed.filter(|entry| !entry.is_gone()).count();
             self.listed.change(|listed| listed.retain(|entry| !entry.is_gone()));
         } else {
-            let room = (room_of(self.heads.len()) * 2).max(LEAST);
+            let room = room_of(self.heads.len()) * 2;
             self.heads.resize(heads_of(room), END);
             self.listed.change(|listed| listed.reserve_exact(room - listed.len()));
         }

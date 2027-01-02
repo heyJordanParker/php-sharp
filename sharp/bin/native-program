@@ -14990,8 +14990,14 @@ for asked in "GET /" "GET /plain" "GET /plain?x=1" "GET /plain/" "POST /plain" "
     --header 'Cookie: a=1; b=two' "${address%/}${asked#* }")"
   answers+="$asked:$output"$'\n'
 done
-answers+="JSON:$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --write-out ' %{http_code}' \
-  --header 'Content-Type: application/json' --data '{"id":9,"note":"posted"}' "${address%/}/items")"
+# A JSON body is the route's struct, a number of it may be a text, and what is wrong in it is named.
+for asked in '/items {"id":9,"note":"posted"}' '/items {"other":[1,{}],"note":"a\u0062","id":9}' '/items {"id":"9"}' \
+  '/items?note=asked {"id":9,"note":"posted"}' '/items {"id":"x"}' '/items {"id":9' '/items [9]'; do
+  output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --write-out ' %{http_code}' \
+    --header 'Content-Type: application/json' --data "${asked#* }" "${address%/}${asked%% *}")"
+  answers+="$asked:$output"$'\n'
+done
+answers="${answers%$'\n'}"
 kill "$server"
 wait "$server"
 expected='GET /:home 200
@@ -15022,7 +15028,13 @@ GET /in/x: 404
 GET /in: 404
 GET /none: 404
 GET /last:first true two x-one=first|x-two=a, b 200
-JSON:item 9 posted 200'
+/items {"id":9,"note":"posted"}:item 9 posted 200
+/items {"other":[1,{}],"note":"a\u0062","id":9}:item 9 ab 200
+/items {"id":"9"}:item 9 none 200
+/items?note=asked {"id":9,"note":"posted"}:item 9 asked 200
+/items {"id":"x"}:{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"id":["expected int, got string '"'x'"'"]}} 400
+/items {"id":9:{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"id":["missing"]}} 400
+/items [9]:{"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"id":["missing"]}} 400'
 if [[ $answers != "$expected" ]]; then
   echo "The native web app with many routes answered otherwise:" >&2
   diff <(echo "$expected") <(echo "$answers") >&2

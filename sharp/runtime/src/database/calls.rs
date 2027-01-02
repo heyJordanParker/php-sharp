@@ -67,6 +67,8 @@ struct Calls {
     free: Vec<u32>,
     /// Those the running code found unfinished since it last waited.
     awaited: Vec<i64>,
+    /// The room of a list of them that was waited for, for the next one.
+    spare: Vec<i64>,
 }
 
 thread_local! {
@@ -207,9 +209,22 @@ pub struct Waiting {
 impl Waiting {
     /// Takes the calls the running code asked about, so it is made before other code of this thread runs.
     pub(super) fn new(longest: Option<Duration>) -> Self {
-        let calls = CALLS.with_borrow_mut(|calls| std::mem::take(&mut calls.awaited));
+        let calls = CALLS.with_borrow_mut(|calls| {
+            let spare = std::mem::take(&mut calls.spare);
+
+            std::mem::replace(&mut calls.awaited, spare)
+        });
 
         Self { calls, sleep: longest.map(|longest| Box::pin(tokio::time::sleep(longest))), yielded: false }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut waited = std::mem::take(&mut self.calls);
+        waited.clear();
+        // The thread's own end takes its calls first.
+        let _ = CALLS.try_with(|calls| calls.borrow_mut().spare = waited);
     }
 }
 

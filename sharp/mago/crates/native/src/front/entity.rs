@@ -1,6 +1,6 @@
-//! What `Sharp.Data` reads of the entity classes, spec section 25, which the build writes as three functions: one gives
-//! what a class maps to, one makes an object of it from a row, and one gives the values an object holds. Each takes the
-//! class by the name PHP writes.
+//! What `Sharp.Data` reads of the entity classes, spec section 25, which the build writes as functions: what a class maps
+//! to, an object of it from a row, the values an object holds, and whether they are those of a row. Each takes the class
+//! by the name PHP writes.
 
 use mago_sharp_bridge::Datum;
 use mago_sharp_bridge::Entity;
@@ -33,6 +33,7 @@ const MAPPING: &str = "entityMapping";
 const ROW: &str = "entityRow";
 const ROW_AT: &str = "entityRowAt";
 const VALUES: &str = "entityValues";
+const IS_ROW: &str = "entityIsRow";
 
 /// Where a row function reads the value of a column: a list of the row's values, or a row of the driver's answer.
 #[derive(Clone, Copy)]
@@ -166,6 +167,84 @@ impl<'program> Front<'program, '_> {
         let found = by_text(arms.collect(), class, &mir::Expression::Null(gives));
 
         tables.reflecting(VALUES, 2, vec![Type::Text, Type::Object], gives, found)
+    }
+
+    /// What `Internal.entityIsRow` gives for the class PHP names `class`, a row of the driver's answer and an object.
+    pub(super) fn entity_is_row(
+        &self,
+        body: &mut Body<'_>,
+        [class, answer, row, entity]: [&Expression<'program>; 4],
+    ) -> Result<mir::Expression, Unsupported> {
+        let class = self.expression(body, class)?;
+        let answer = self.expression_as(body, answer, Some(Type::Text))?;
+        let row = self.expression_as(body, row, Some(Type::Int))?;
+        let entity = self.expression_as(body, entity, Some(Type::Object))?;
+        let function = match body.tables.reflection(IS_ROW) {
+            Some(function) => function,
+            None => self.is_row_function(body.tables),
+        };
+
+        Ok(mir::Expression::Call(function, vec![class, answer, row, entity]))
+    }
+
+    fn is_row_function(&self, tables: &Tables) -> mir::FunctionId {
+        let [class, answer, row, object] = [0, 1, 2, 3].map(mir::Local);
+        let arms = self.entities(tables).into_iter().filter_map(|(instance, text, found)| {
+            let Datum::List(mapping) = &found.mapping else { return None };
+            let Some(Datum::List(columns)) = mapping.get(1) else { return None };
+            let same: Option<Vec<_>> = columns
+                .iter()
+                .enumerate()
+                .map(|(place, column)| self.same_column(tables, &instance, column, object, [answer, row], place))
+                .collect();
+            let same = same?.into_iter().rev();
+
+            Some((text, same.reduce(|next, one| mir::Expression::And(Box::new(one), Box::new(next)))?))
+        });
+        let found = by_text(arms.collect(), class, &mir::Expression::Bool(false));
+        let locals = vec![Type::Text, Type::Text, Type::Int, Type::Object];
+
+        tables.reflecting(IS_ROW, 4, locals, Type::Bool, found)
+    }
+
+    /// Whether `object`, one of `instance`, holds the value at `place` of a row of the answer, for a column that is an
+    /// `int` or a `string` of its own, and none for another.
+    fn same_column(
+        &self,
+        tables: &Tables,
+        instance: &Instance,
+        column: &Datum,
+        object: mir::Local,
+        [answer, row]: [mir::Local; 2],
+        place: usize,
+    ) -> Option<mir::Expression> {
+        let Datum::List(column) = column else { return None };
+        let [Datum::Class(_), Datum::Text(name), ..] = column.as_slice() else { return None };
+        let (members, bound) = listed(tables, instance)?;
+        let (declaring, member) = members.into_iter().find(|(_, member)| member.name == *name)?;
+        let declaring = Instance { class: declaring.to_vec(), arguments: Vec::new() };
+        if member.accessors?[0] {
+            return None;
+        }
+        let same = match member.written.as_ref()?.with(&bound)? {
+            Concrete::Value(Type::Int) => "sharp_database_same_int",
+            Concrete::Value(Type::Text) => "sharp_database_same_text",
+            _ => return None,
+        };
+        let class = self.info(tables, &declaring)?;
+        let (index, _) = class.fields.get(name)?;
+        let receiver = || Box::new(mir::Expression::Local(object));
+        let held = mir::Expression::Field(receiver(), class.id, *index);
+        let place = mir::Expression::Int(i64::try_from(place).ok()?);
+        let values = vec![mir::Expression::Local(answer), mir::Expression::Local(row), place, held];
+
+        let same = mir::Expression::Runtime(same, Type::Bool, values);
+        if !self.may_be_unwritten(tables, &declaring, member) {
+            return Some(same);
+        }
+        let is_written = mir::Expression::IsWritten(receiver(), class.id, *index);
+
+        Some(mir::Expression::And(Box::new(is_written), Box::new(same)))
     }
 
     /// The value that `object`, one of `instance`, holds for a column of its mapping, null where it was not written yet,

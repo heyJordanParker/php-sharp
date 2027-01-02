@@ -25,6 +25,7 @@ use super::calls::Failure;
 use super::spawn;
 use super::wire::Before;
 use super::wire::Connection;
+use super::wire::Heard;
 use super::wire::Job;
 
 /// The most connections one address, user and password have open, how long a statement waits for one of them, and how
@@ -259,7 +260,8 @@ impl Pool {
             connection.is_taken.set(true);
             session.connection = Some(Rc::clone(connection));
         }
-        for mut job in std::mem::take(&mut session.waiting) {
+        let Session { waiting, begin, runs_once, ran, is_in_transaction, .. } = session;
+        for mut job in waiting.drain(..) {
             if connection.is_closed() {
                 calls::end(job.call, Err(Failure::lost("connection closed")));
                 continue;
@@ -268,14 +270,14 @@ impl Pool {
                 connection.batch(Some(job.call), &job.sql.text);
                 continue;
             }
-            if let Some(begin) = session.begin.take() {
+            if let Some(begin) = begin.take() {
                 job.before = Before::Begin(begin);
-            } else if session.runs_once && !session.ran.contains(&job.sql.id) && connection.keeps_rows(&job.sql) {
+            } else if *runs_once && !ran.contains(&job.sql.id) && connection.keeps_rows(&job.sql) {
                 job.before = Before::Guard;
             }
-            job.joins = session.is_in_transaction && !matches!(job.before, Before::Guard);
-            if session.runs_once {
-                session.ran.push(job.sql.id);
+            job.joins = *is_in_transaction && !matches!(job.before, Before::Guard);
+            if *runs_once {
+                ran.push(job.sql.id);
             }
             connection.statement(job);
         }
@@ -418,16 +420,17 @@ impl Pool {
 
     /// Runs the connection until it closes.
     async fn keep(self: &Rc<Self>, connection: &Rc<Connection>) {
+        let mut heard = Heard::default();
         loop {
-            let heard = poll_fn(|context| connection.poll(context)).await;
+            poll_fn(|context| connection.poll(context, &mut heard)).await;
             if heard.broke {
                 self.members.borrow_mut().retain(|member| !Rc::ptr_eq(member, connection));
             }
             let waits = !self.waiting.borrow().is_empty();
-            for (call, ended) in heard.ended {
+            for (call, ended) in heard.ended.drain(..) {
                 calls::end(call, ended);
             }
-            for job in heard.left {
+            for job in heard.left.drain(..) {
                 self.give(job);
             }
             if heard.broke {

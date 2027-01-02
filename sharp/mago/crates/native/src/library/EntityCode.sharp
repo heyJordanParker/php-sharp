@@ -6,6 +6,7 @@ extern Internal.entityMapping uses none;
 extern Internal.entityRow uses none;
 extern Internal.entityRowAt uses none;
 extern Internal.entityValues uses none;
+extern Internal.entityIsRow uses none;
 extern Internal.databaseCount uses none;
 extern Internal.databaseColumn uses none;
 
@@ -16,6 +17,9 @@ internal static class EntityCode
     internal static Any? row(string written, List<Any?> values) => Internal.entityRow(written, values);
 
     internal static List<Any?>? values(string written, Object entity) => Internal.entityValues(written, entity);
+
+    internal static bool isRow(string written, Any answer, int row, Object entity) =>
+        answer is string held && Internal.entityIsRow(written, held, row, entity);
 
     // The driver keeps a query's rows as one `string`, and another database gives `ListRows`.
     internal static int count(Any answer) =>

@@ -1018,7 +1018,8 @@ public class DbContext
         if (answer == null || !model.defersEntries || !model.relations.isEmpty()) {
             return false;
         }
-        return model.valuesIn(entry.entity) == DbContext.valuesAt(answer, entry.at, model.width);
+        return model.isRow(entry.entity, answer, entry.at)
+            || model.valuesIn(entry.entity) == DbContext.valuesAt(answer, entry.at, model.width);
     }
 
     private void detect(TrackedEntry entry, Dialect dialect)
@@ -1234,12 +1235,14 @@ public class DbContext
         if (plan.inserts.has(entry.id)) {
             return;
         }
-        if (plan.visiting.has(entry.id)) {
-            throw new SaveChangesError(
-                "Saving the changes found entities that each wait for another to be saved first.",
-            );
+        if (!entry.model.relations.isEmpty()) {
+            if (plan.visiting.has(entry.id)) {
+                throw new SaveChangesError(
+                    "Saving the changes found entities that each wait for another to be saved first.",
+                );
+            }
+            plan.visiting.set(entry.id, true);
         }
-        plan.visiting.set(entry.id, true);
         for (const relation of entry.model.relations) {
             const related = this.relatedOf(entry.entity, relation);
             const other = related == null ? null : this.entryOf(related);
@@ -1292,14 +1295,13 @@ public class DbContext
         }
 
         const step = new Step(entry, kind, sql, values, binds, cells);
+        List<Step?> sources = [];
         for (const key of entry.model.keys) {
-            const relation = entry.model.relationOf(key);
+            const relation = entry.model.relations.isEmpty() ? null : entry.model.relationOf(key);
             const related = relation == null ? null : this.relatedOf(entry.entity, relation);
-            step.keySources = [
-                ...step.keySources,
-                related == null ? null : plan.inserts.get(global.spl_object_id(related)),
-            ];
+            sources.add(related == null ? null : plan.inserts.get(global.spl_object_id(related)));
         }
+        step.keySources = sources;
 
         return step;
     }

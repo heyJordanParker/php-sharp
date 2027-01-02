@@ -7,6 +7,7 @@ mod typed;
 use crate::value::no_object_key;
 use crate::value::push_int;
 use std::borrow::Borrow;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
+use crate::mixed::number_key;
 use crate::names;
 use crate::names::Visibility;
 use crate::number;
@@ -1271,6 +1273,13 @@ pub(crate) fn checked(json: &[u8], depth: usize) -> Result<(), JsonError> {
     Decoder::<false> { json, at: 0, depth, level: 0, maps: false, objects: false }.document().map(drop)
 }
 
+fn text_of(bytes: Cow<'_, [u8]>) -> Text {
+    match bytes {
+        Cow::Borrowed(bytes) => Text::of(bytes),
+        Cow::Owned(bytes) => Text::new(bytes),
+    }
+}
+
 /// A decoder that keeps no value only checks the document, and answers null.
 struct Decoder<'json, const KEEP: bool> {
     json: &'json [u8],
@@ -1281,7 +1290,7 @@ struct Decoder<'json, const KEEP: bool> {
     objects: bool,
 }
 
-impl<const KEEP: bool> Decoder<'_, KEEP> {
+impl<'json, const KEEP: bool> Decoder<'json, KEEP> {
     fn document(&mut self) -> Result<Mixed, JsonError> {
         let value = self.value()?;
         self.space()?;
@@ -1346,9 +1355,9 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
         self.space()?;
         match self.json.get(self.at) {
             Some(b'"') => {
-                let bytes = self.string()?;
+                let text = self.string()?;
 
-                Ok(if KEEP { Mixed::String(Text::new(bytes)) } else { Mixed::Null })
+                Ok(if KEEP { Mixed::String(text_of(text)) } else { Mixed::Null })
             }
             Some(b'-' | b'0'..=b'9') => self.number(),
             Some(b'[') => self.list(),
@@ -1409,7 +1418,8 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
                 self.expect(b':')?;
                 let value = self.value()?;
                 if let Some(array) = &mut array {
-                    array.insert(key_of(&Text::new(key)), value);
+                    let key = number_key(&key).map_or_else(|| Key::Text(text_of(key)), Key::Word);
+                    array.insert(key, value);
                 }
                 if !self.takes(b',')? {
                     self.expect(b'}')?;
@@ -1473,7 +1483,8 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
     }
 
     /// The bytes of the string that starts at `at`.
-    fn string(&mut self) -> Result<Vec<u8>, JsonError> {
+    /// The text in quotes, which is a part of the document where nothing in it is escaped.
+    fn string(&mut self) -> Result<Cow<'json, [u8]>, JsonError> {
         self.at += 1;
         let mut out = Vec::new();
         let mut written = self.at;
@@ -1500,15 +1511,12 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
         }
         let rest = &self.json[written..self.at];
         self.at += 1;
-        if !KEEP {
-            return Ok(Vec::new());
-        }
         if out.is_empty() {
-            return Ok(rest.to_vec());
+            return Ok(Cow::Borrowed(rest));
         }
         out.extend_from_slice(rest);
 
-        Ok(out)
+        Ok(Cow::Owned(out))
     }
 
     fn hex(&self, from: usize) -> Option<u32> {

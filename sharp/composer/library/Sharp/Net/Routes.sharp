@@ -157,6 +157,12 @@ public final class Routes
                 fixed[name] = value;
             }
         }
+        const whole = this.whole<TRoute>(fixed);
+        if (whole != null) {
+            Internal.endpoint(handler, whole);
+
+            return this;
+        }
         const route = Routes.read<TRoute>(this.withRequestValues(fixed));
         if (route is Result.Ok(TRoute value)) {
             Internal.endpoint(handler, value);
@@ -309,6 +315,18 @@ public final class Routes
             ["content-type" : ["application/problem+json"]],
             Json.encode(details, escapeHtml: false).toBytes(),
         );
+    }
+
+    /// The route's struct, where a JSON body is all there is to read it from and is written as the struct is, or null. Of
+    /// another body `read` names each problem, and it takes a number that is written as a text.
+    private TRoute? whole<TRoute : Object>(Map<int|string, Any?> path)
+    {
+        const body = this.context.request.body;
+        if (body == null || !path.isEmpty() || this.context.request.url.contains("?") || !this.json()) {
+            return null;
+        }
+
+        return Json.parse<TRoute>(body.toText()).ok();
     }
 
     private static Result<TRoute, ParseError> read<TRoute : Object>(Map<int|string, Any?> values) =>

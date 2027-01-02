@@ -503,6 +503,23 @@ pub extern "C" fn sharp_database_text(answer: ManuallyDrop<Text>, row: i64, at: 
     answer::text(&answer, row, at)
 }
 
+/// Whether the column holds this `int`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_same_int(answer: ManuallyDrop<Text>, row: i64, at: i64, value: i64) -> bool {
+    answer::is_int(&answer, row, at) && answer::int(&answer, row, at) == value
+}
+
+/// Whether the column holds this `string`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_database_same_text(
+    answer: ManuallyDrop<Text>,
+    row: i64,
+    at: i64,
+    value: ManuallyDrop<Text>,
+) -> bool {
+    answer::is_text(&answer, row, at) && *answer::text_bytes(&answer, row, at) == **value
+}
+
 thread_local! {
     /// What this thread keeps for a `DriverConnection`: the turn on it.
     static HELD: RefCell<HashMap<i64, Mixed>> = RefCell::default();
