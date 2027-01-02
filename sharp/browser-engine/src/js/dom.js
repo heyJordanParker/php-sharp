@@ -3,8 +3,8 @@
 const HTML = "http://www.w3.org/1999/xhtml", SVG = "http://www.w3.org/2000/svg", MATHML = "http://www.w3.org/1998/Math/MathML";
 const nodes = [];
 let changes = 0;
-const classes = {};
-const svgClasses = {};
+const classes = Object.create(null);
+const svgClasses = Object.create(null);
 const registry = new Map();
 const upgrading = [];
 
@@ -20,7 +20,7 @@ function at(id) {
   return node;
 }
 function elementClass(space, name) {
-  if (space === 0) return classes[name] ?? (name.includes("-") ? HTMLElement : HTMLUnknownElement);
+  if (space === 0) return classes[name] ??= name.includes("-") ? HTMLElement : interfaceOf(interfaceNames[name] ?? "HTMLUnknownElement");
   return space === 1 ? svgClasses[name] ?? SVGElement : Element;
 }
 const all = (ids) => {

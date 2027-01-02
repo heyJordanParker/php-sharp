@@ -150,7 +150,7 @@ const drawing = once(() => {
   // The pixels of whatever can be drawn, as [key, width, height], or null while there are none. A canvas may change after, so its pixels are copied.
   function pixelsOf(source, keep) {
     if (source instanceof ImageBitmap) { if (!source._key) throw new DOMException("The image source is detached.", "InvalidStateError"); return [source._key, source.width, source.height, source._tainted]; }
-    if (source instanceof interfaces.HTMLCanvasElement || source instanceof OffscreenCanvas) {
+    if (source instanceof interfaceOf("HTMLCanvasElement") || source instanceof OffscreenCanvas) {
       if (!source.width || !source.height) throw new DOMException(`The image argument is a canvas element with a width or height of 0.`, "InvalidStateError");
       const key = newKey();
       bitmap(source).flush();
@@ -158,7 +158,7 @@ const drawing = once(() => {
       keep(key);
       return [key, source.width, source.height, source._bitmap.isTainted];
     }
-    if (source instanceof interfaces.HTMLImageElement) {
+    if (source instanceof interfaceOf("HTMLImageElement")) {
       const name = source.currentSrc || source.srcset;
       if (source._pixels?.[0] !== name) {
         if (!source.complete || !name) return null;
@@ -169,7 +169,7 @@ const drawing = once(() => {
       }
       return source._pixels[1];
     }
-    if (source instanceof interfaces.HTMLVideoElement) return null;
+    if (source instanceof interfaceOf("HTMLVideoElement")) return null;
     throw new TypeError("The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.");
   }
 
@@ -426,7 +426,7 @@ const drawing = once(() => {
   return titled({ CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D, ImageBitmapRenderingContext, CanvasGradient, CanvasPattern, TextMetrics, Path2D, ImageData, ImageBitmap, OffscreenCanvas, WebGLRenderingContext, WebGL2RenderingContext, createImageBitmap, contextOf, bitmap, bytesOf, fileOf });
 });
 
-define("HTMLCanvasElement", {
+define("HTMLCanvasElement", () => ({
   get width() { const value = parseInt(this.getAttribute("width"), 10); return value >= 0 ? value : 300; },
   set width(value) { this.setAttribute("width", Math.trunc(value) || 0); this._bitmap?.start(); },
   get height() { const value = parseInt(this.getAttribute("height"), 10); return value >= 0 ? value : 150; },
@@ -434,7 +434,7 @@ define("HTMLCanvasElement", {
   getContext(kind, given) { const { contextOf, CanvasRenderingContext2D } = drawing(); return contextOf(this, String(kind), given, CanvasRenderingContext2D); },
   toDataURL(type = "image/png", quality) { if (!this.width || !this.height) return "data:,"; const [bytes, kind] = drawing().bytesOf(this, type, quality); return `data:${kind};base64,${native.base64(bytes)}`; },
   toBlob(done, type = "image/png", quality) { const made = this.width && this.height ? drawing().fileOf(this, type, quality) : null; task(() => done(made)); },
-});
+}));
 // Gives the browser's painter what each canvas of the page holds.
 function showCanvases() {
   for (const canvas of document.querySelectorAll("canvas")) if (canvas._bitmap || canvas._context) { const own = drawing().bitmap(canvas); own.flush(); native.canvasShow(canvas._i, own.key); }

@@ -268,3 +268,4 @@ Object.assign(page, { input });
 native.reject = page.reject;
 native.wrong = (message, name) => { throw new DOMException(message, name); };
 globalThis.__page = page;
+standardsKept = null;

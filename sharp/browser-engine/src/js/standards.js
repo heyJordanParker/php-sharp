@@ -1,6 +1,7 @@
 // What @webref/idl and @webref/elements say of each element: its interface, the interface that one extends, and each property
 // that only reads and writes an attribute, as [property, attribute, kind].
-const standards = {
+let standardsKept = null;
+const standards = () => standardsKept ??= {
   tags: {
     HTMLAnchorElement: "a",
     HTMLAreaElement: "area",

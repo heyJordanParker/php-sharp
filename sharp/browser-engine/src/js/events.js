@@ -124,17 +124,25 @@ for (const [name, value] of Object.entries({ NONE: 0, CAPTURING_PHASE: 1, AT_TAR
   Object.defineProperty(Event.prototype, name, { value, enumerable: true });
 }
 
-// Each other event is its parent's with these members, and their values when the page names none.
-const events = { Event };
-function eventClass(name, parent, members, more) {
-  const keys = Object.keys(members);
-  const type = { [name]: class extends events[parent] {
+// Each other event is its parent's with these members, and their values when the page names none. Its class is made when a
+// page or the browser first needs it.
+const events = { Event }, eventKinds = {};
+const eventClass = (name, parent, members, more) => { eventKinds[name] = { parent, members, more }; };
+const eventMembers = new Map();
+function eventMember(key) {
+  if (!eventMembers.has(key)) eventMembers.set(key, { get() { return this["_" + key]; }, enumerable: true, configurable: true });
+  return eventMembers.get(key);
+}
+function eventNamed(name) {
+  if (events[name]) return events[name];
+  const { parent, members, more } = eventKinds[name], keys = Object.keys(members), above = eventNamed(parent);
+  const type = { [name]: class extends above {
     constructor(kind, init) {
       super(kind, init);
       for (const key of keys) this["_" + key] = init?.[key] === undefined ? members[key] : init[key];
     }
   } }[name];
-  for (const key of keys) Object.defineProperty(type.prototype, key, { get() { return this["_" + key]; }, enumerable: true, configurable: true });
+  for (const key of keys) Object.defineProperty(type.prototype, key, eventMember(key));
   if (more) Object.defineProperties(type.prototype, Object.getOwnPropertyDescriptors(more));
   return events[name] = type;
 }
@@ -188,10 +196,11 @@ eventClass("ToggleEvent", "Event", { oldState: "", newState: "", source: null })
 eventClass("CommandEvent", "Event", { command: "", source: null });
 eventClass("ClipboardEvent", "Event", { clipboardData: null });
 eventClass("MediaQueryListEvent", "Event", { media: "", matches: false });
+for (const name of ["CustomEvent", "UIEvent", "FocusEvent", "MouseEvent", "PointerEvent", "KeyboardEvent", "InputEvent", "SubmitEvent", "MessageEvent", "ProgressEvent"]) eventNamed(name);
 
 /// An event of the browser's own, not of the page.
 function trusted(name, type, init) {
-  const event = new events[name](type, init);
+  const event = new (eventNamed(name))(type, init);
   event._trusted = true;
   return event;
 }
@@ -223,7 +232,7 @@ function handler(target, event) {
   if (typeof value !== "function") return;
   event._current = target;
   try {
-    const isError = event._type === "error" && event instanceof events.ErrorEvent && target === window;
+    const isError = event._type === "error" && event instanceof eventNamed("ErrorEvent") && target === window;
     const answer = calling(() => isError ? value.call(target, event.message, event.filename, event.lineno, event.colno, event.error) : value.call(target, event));
     if (event._type === "beforeunload" ? answer != null : isError ? answer === true : answer === false) event._canceled = event._cancelable;
   } catch (error) {
@@ -260,7 +269,7 @@ function dispatch(target, event) {
   }
   else for (let node = target; (node = node._above);) path.push(node);
   event._path = path;
-  const activation = event._type === "click" && event instanceof events.MouseEvent ? activate(path) : null;
+  const activation = event._type === "click" && event instanceof eventNamed("MouseEvent") ? activate(path) : null;
   const before = window.event;
   window.event = event;
   // A host stands where the target does, as its tree is hidden.

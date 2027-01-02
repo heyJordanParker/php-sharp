@@ -70,7 +70,7 @@ class Document extends Node {
   createDocumentFragment() { return at(native.fragment()); }
   createAttribute(name) { return new Attr(null, String(name).toLowerCase(), ""); }
   createAttributeNS(_space, name) { return new Attr(null, String(name), ""); }
-  createEvent(kind) { const name = { event: "Event", events: "Event", htmlevents: "Event", customevent: "CustomEvent", mouseevent: "MouseEvent", mouseevents: "MouseEvent", uievent: "UIEvent", uievents: "UIEvent", keyboardevent: "KeyboardEvent", messageevent: "MessageEvent" }[String(kind).toLowerCase()]; if (!name) throw new DOMException("The provided event type is invalid.", "NotSupportedError"); return new events[name](""); }
+  createEvent(kind) { const name = { event: "Event", events: "Event", htmlevents: "Event", customevent: "CustomEvent", mouseevent: "MouseEvent", mouseevents: "MouseEvent", uievent: "UIEvent", uievents: "UIEvent", keyboardevent: "KeyboardEvent", messageevent: "MessageEvent" }[String(kind).toLowerCase()]; if (!name) throw new DOMException("The provided event type is invalid.", "NotSupportedError"); return new (eventNamed(name))(""); }
   createRange() { return new Range(); }
   createTreeWalker(root, show = -1, filter = null) { return new TreeWalker(root, show, filter); }
   createNodeIterator(root, show = -1, filter = null) { return new NodeIterator(root, show, filter); }
@@ -419,12 +419,17 @@ if (globalThis.Temporal) {
   for (const [name, value] of Object.entries(now)) Object.defineProperty(Temporal.Now, name, { value, writable: true, configurable: true });
 }
 
+// What most pages have.
+for (const name of ["Html", "Head", "Title", "Meta", "Link", "Style", "Script", "Body", "Div", "Span", "Paragraph", "Heading", "Anchor", "Button", "Form", "Input", "Label", "Select", "Option", "TextArea", "UList", "LI", "Image"]) interfaceOf(`HTML${name}Element`);
 function Image(width, height) { const image = document.createElement("img"); if (width !== undefined) image.width = width; if (height !== undefined) image.height = height; return image; }
-Image.prototype = interfaces.HTMLImageElement.prototype;
+Image.prototype = interfaceOf("HTMLImageElement").prototype;
 function Option(text = "", value, selected = false, now = false) { const option = document.createElement("option"); if (text) option.textContent = text; if (value !== undefined) option.value = value; if (selected) option.defaultSelected = true; if (now) option._selected = true; return option; }
-Option.prototype = interfaces.HTMLOptionElement.prototype;
-function Audio(source) { const audio = document.createElement("audio"); if (source !== undefined) audio.src = source; return audio; }
-Audio.prototype = interfaces.HTMLAudioElement.prototype;
+Option.prototype = interfaceOf("HTMLOptionElement").prototype;
+const sounding = once(() => {
+  function Audio(source) { const audio = document.createElement("audio"); if (source !== undefined) audio.src = source; return audio; }
+  Audio.prototype = interfaceOf("HTMLAudioElement").prototype;
+  return { Audio };
+});
 
 const AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
 const navigator = {
@@ -447,8 +452,8 @@ const document = Object.create(HTMLDocument.prototype);
 const members = {
   window, self: window, top: window, parent: window, frames: window, name: "", closed: false, opener: null, frameElement: null, origin: "", isSecureContext: true, crossOriginIsolated: false, event: undefined,
   document, navigator, history, customElements, crypto, CSS, NodeFilter, performance: new Performance(), localStorage: storage("local"), sessionStorage: storage("session"), clientInformation: navigator, Intl,
-  Date: PageDateCall, Image, Option, Audio, DOMException, EventTarget, ...events, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Attr, NamedNodeMap, DOMTokenList, NodeList, HTMLCollection, HTMLOptionsCollection, HTMLFormControlsCollection, RadioNodeList, FileList,
-  ...interfaces, SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGPathElement, SVGSVGElement, MathMLElement: class MathMLElement extends Element {}, Document, HTMLDocument, XMLDocument, Window,
+  Date: PageDateCall, Image, Option, DOMException, EventTarget, ...events, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Attr, NamedNodeMap, DOMTokenList, NodeList, HTMLCollection, HTMLOptionsCollection, HTMLFormControlsCollection, RadioNodeList, FileList,
+  ...interfaces, ValidityState, SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGPathElement, SVGSVGElement, MathMLElement: class MathMLElement extends Element {}, Document, HTMLDocument, XMLDocument, Window,
   MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, MediaQueryList,
   CSSStyleDeclaration, StyleSheetList, FontFace, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, DOMParser, XMLSerializer, DocumentType, CDATASection, Range, Selection, TreeWalker, NodeIterator, Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, CSSAnimation, CSSTransition,
   URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal, Blob, File, FileReader, FormData, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestUpload, XMLHttpRequestEventTarget, EventSource, MessageChannel, MessagePort, BroadcastChannel, Storage, History, Location,
@@ -471,15 +476,21 @@ const members = {
   },
 };
 members.scroll = members.scrollTo;
-// What is made once a page asks for it.
-function late(global) {
-  for (const [make, names] of LATE) for (const name of names) {
-    const settle = (value) => Object.defineProperty(global, name, { value, writable: true, configurable: true, enumerable: false });
-    Object.defineProperty(global, name, { get() { const value = make()[name]; settle(value); return value; }, set: settle, configurable: true, enumerable: false });
-  }
+// What is made once a page asks for it, by its name.
+const lates = Object.create(null);
+const late = (names, make) => { for (const name of names) lates[name] = make; };
+late(["StyleSheet", "CSSStyleSheet", "MediaList", "CSSRuleList", "CSSRule", "CSSGroupingRule", "CSSConditionRule", "CSSMediaRule", "CSSSupportsRule", "CSSContainerRule", "CSSLayerBlockRule", "CSSScopeRule", "CSSStartingStyleRule", "CSSPageRule", "CSSStyleRule", "CSSKeyframesRule", "CSSKeyframeRule", "CSSFontFaceRule", "CSSImportRule", "CSSNamespaceRule", "CSSLayerStatementRule", "CSSPropertyRule", "CSSCounterStyleRule", "CSSFontFeatureValuesRule", "CSSFontPaletteValuesRule", "CSSMarginRule", "CSSNestedDeclarations", "CSSPositionTryRule", "CSSViewTransitionRule"], sheeting);
+late(["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "ImageBitmapRenderingContext", "CanvasGradient", "CanvasPattern", "TextMetrics", "Path2D", "ImageData", "ImageBitmap", "OffscreenCanvas", "WebGLRenderingContext", "WebGL2RenderingContext", "createImageBitmap"], drawing);
+late(["DOMStringList", "IDBFactory", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBKeyRange", "IDBRequest", "IDBOpenDBRequest", "IDBVersionChangeEvent", "IDBRecord", "indexedDB"], indexing);
+late(["Audio"], sounding);
+late(["XPathEvaluator", "XPathExpression", "XPathResult"], pathing);
+late(Object.keys(standards().reflect).filter((name) => !interfaces[name]), (name) => ({ [name]: interfaceOf(name) }));
+late(Object.keys(eventKinds).filter((name) => !events[name]), (name) => { const made = { [name]: eventNamed(name) }; tagged(made); return made; });
+function lateNamed(name) {
+  const value = lates[name](name)[name];
+  Object.defineProperty(window, name, { value, writable: true, configurable: true, enumerable: false });
+  return value;
 }
-const LATE = [[sheeting, ["StyleSheet", "CSSStyleSheet", "MediaList", "CSSRuleList", "CSSRule", "CSSGroupingRule", "CSSConditionRule", "CSSMediaRule", "CSSSupportsRule", "CSSContainerRule", "CSSLayerBlockRule", "CSSScopeRule", "CSSStartingStyleRule", "CSSPageRule", "CSSStyleRule", "CSSKeyframesRule", "CSSKeyframeRule", "CSSFontFaceRule", "CSSImportRule", "CSSNamespaceRule", "CSSLayerStatementRule", "CSSPropertyRule", "CSSCounterStyleRule", "CSSFontFeatureValuesRule", "CSSFontPaletteValuesRule", "CSSMarginRule", "CSSNestedDeclarations", "CSSPositionTryRule", "CSSViewTransitionRule"]], [drawing, ["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "ImageBitmapRenderingContext", "CanvasGradient", "CanvasPattern", "TextMetrics", "Path2D", "ImageData", "ImageBitmap", "OffscreenCanvas", "WebGLRenderingContext", "WebGL2RenderingContext", "createImageBitmap"]], [indexing, ["DOMStringList", "IDBFactory", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBKeyRange", "IDBRequest", "IDBOpenDBRequest", "IDBVersionChangeEvent", "IDBRecord", "indexedDB"]], [pathing, ["XPathEvaluator", "XPathExpression", "XPathResult"]]];
-late(window);
 for (const [name, value] of Object.entries(members)) Object.defineProperty(window, name, { value, writable: true, configurable: true, enumerable: typeof value !== "function" || !/^[A-Z]/.test(name) });
 tagged(members);
 Object.defineProperties(window, {
@@ -499,8 +510,8 @@ function globalNamed(key) {
   return at(id < 0 && /^[\w-]+$/.test(key) ? native.query(0, `form[name="${key}"],img[name="${key}"]`, false)[0] ?? -1 : id);
 }
 Object.setPrototypeOf(Window.prototype, new Proxy(EventTarget.prototype, {
-  has: (target, key) => key in target || globalNamed(key) !== null,
-  get: (target, key, self) => key in target ? Reflect.get(target, key, self) : globalNamed(key) ?? undefined,
+  has: (target, key) => key in target || key in lates || globalNamed(key) !== null,
+  get: (target, key, self) => key in target ? Reflect.get(target, key, self) : key in lates ? lateNamed(key) : globalNamed(key) ?? undefined,
 }));
 Object.setPrototypeOf(window, Window.prototype);
 handlers(window, [...HANDLED, "hashchange", "popstate", "message", "messageerror", "storage", "beforeunload", "unload", "pagehide", "pageshow", "online", "offline", "unhandledrejection", "rejectionhandled", "DOMContentLoaded", "languagechange", "beforeprint", "afterprint"]);

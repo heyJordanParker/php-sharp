@@ -168,7 +168,7 @@ const indexing = once(() => {
   handlers(IDBRequest, ["success", "error"]);
   class IDBOpenDBRequest extends IDBRequest {}
   handlers(IDBOpenDBRequest, ["blocked", "upgradeneeded"]);
-  class IDBVersionChangeEvent extends events.Event {
+  class IDBVersionChangeEvent extends Event {
     constructor(type, { oldVersion = 0, newVersion = null, ...rest } = {}) { super(type, rest); Object.defineProperties(this, { oldVersion: { value: oldVersion, enumerable: true }, newVersion: { value: newVersion, enumerable: true } }); }
   }
   const changed = (type, oldVersion, newVersion) => { const event = new IDBVersionChangeEvent(type, { oldVersion, newVersion }); event._trusted = true; return event; };
