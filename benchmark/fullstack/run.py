@@ -109,13 +109,13 @@ def tree(process):
 
 
 def memory(process):
-    """The resident memory of a server's processes in MB, and their proportional share of it."""
-    resident = shared = 0
+    """The resident memory of a server's processes in MB, and how much of it is their own, no page of a file."""
+    resident = own = 0
     for each in tree(process):
         text = pathlib.Path(f"/proc/{each}/smaps_rollup").read_text()
         resident += int(re.search(r"^Rss:\s+(\d+)", text, re.M)[1])
-        shared += int(re.search(r"^Pss:\s+(\d+)", text, re.M)[1])
-    return resident / 1024, shared / 1024
+        own += int(re.search(r"^Anonymous:\s+(\d+)", text, re.M)[1])
+    return resident / 1024, own / 1024
 
 
 def busy(process):
@@ -184,7 +184,7 @@ class Server:
         result = json.loads(output.strip().splitlines()[-1])
         result["rate"] = result["requests"] / (result["microseconds"] / 1e6)
         result["cpu"] = used / max(result["requests"], 1) * 1e6
-        result["rss"], result["pss"] = peak
+        result["rss"], result["own"] = peak
         return result
 
     def stop(self):
@@ -261,14 +261,14 @@ def main():
     if asked.json:
         pathlib.Path(asked.json).write_text(json.dumps([{"test": key[0], "server": key[1], "rounds": value}
                                                         for key, value in rounds.items()]))
-    print(f"{'test':8} {'server':9} {'req/s':>9} {'p50 ms':>7} {'p99 ms':>7} {'p99.9':>7} {'CPU us':>7} {'RSS MB':>7} {'PSS MB':>7} {'errors':>6}")
+    print(f"{'test':8} {'server':9} {'req/s':>9} {'p50 ms':>7} {'p99 ms':>7} {'p99.9':>7} {'CPU us':>7} {'RSS MB':>7} {'own MB':>7} {'errors':>6}")
     for test in tests:
         for name in servers:
             held = rounds[test, name]
             middle = lambda key: statistics.median(one[key] for one in held)
             errors = sum(one["errors"] + one["timeouts"] for one in held)
             print(f"{test:8} {name:9} {middle('rate'):9.0f} {middle('p50') / 1e3:7.2f} {middle('p99') / 1e3:7.2f} "
-                  f"{middle('p999') / 1e3:7.2f} {middle('cpu'):7.1f} {middle('rss'):7.1f} {middle('pss'):7.1f} {errors:6}")
+                  f"{middle('p999') / 1e3:7.2f} {middle('cpu'):7.1f} {middle('rss'):7.1f} {middle('own'):7.1f} {errors:6}")
 
 
 if __name__ == "__main__":

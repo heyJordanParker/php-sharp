@@ -42,9 +42,9 @@ latencies compare: without it, the server that answers more requests is also the
 
 Measured on 2027-01-02 on a Ryzen AI MAX+ 395, each server on 8 of its 32 threads, as medians of 5 to 9 rounds of 2
 seconds. Other builds loaded the machine 3 to 8 times over, so single rounds differ by 10 times, and a difference below a
-quarter says nothing. PostgreSQL 18 ran with `fsync=off`. No request failed in any round, though one of
-Go's `updates` answered none at all. Memory is what every process of
-a server holds, and the PHP# server's two share most of their code.
+quarter says nothing. PostgreSQL 18 ran with `fsync=off`. No request failed in any round, though one of Go's `updates`
+answered none at all. Memory is the resident memory of every process of a server, the pages of its program's file
+included.
 
 PostgreSQL, 64 connections:
 
@@ -101,6 +101,8 @@ What PHP# doesn't win over PostgreSQL:
 - The p99 of `product`, `order` and `catalog` is above axum's at full load, and that of `json` too with 512 connections.
   At the same rate all four are below.
 - The p99 of `queries` and `updates` at the same rate is above both, and that of `buy` above axum's.
-- axum holds less memory on most tests, by 1 to 15 MB.
+- axum's resident memory is less on most tests, by 1 to 15 MB. That is the PHP# program's file, whose pages the system
+  takes back when it needs them: its own memory, which `run.py` prints as `own MB`, was 4 to 9 MB from `product` to
+  `catalog`, where axum had 20 to 28 and Go 18 to 32.
 
 Over SQLite, only the p99 of `json` and `product` is above axum's, and that of `json` above Go's.
