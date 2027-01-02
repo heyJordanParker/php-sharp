@@ -3249,7 +3249,7 @@ impl<'program> Front<'program> {
         let returns = if by_reference { Some((Type::Object, None)) } else { returns };
         let text = self.declaring(class, name).map_or(class, |(text, _)| text);
         self.enter((class, text));
-        let yields_reference = self.script && method.ampersand.is_some() && generator::yields(Node::Method(method));
+        let yields_reference = method.ampersand.is_some() && generator::yields(Node::Method(method));
         let mut body = Body { returns, by_reference, yields_reference, ..Body::default() };
         let instance = !method.modifiers.iter().any(Modifier::is_static);
         let mut parameters = kinds.len();
@@ -4170,14 +4170,16 @@ impl<'program> Front<'program> {
             let read = *key.get_or_insert_with(|| body.temporary((Type::Mixed, None)));
             // The loop's variable that is also its array walks the array it started with, which nothing else names.
             let own = matches!(each.expression, Expression::Variable(Variable::Direct(array)) if array.name == name);
-            let entry = if self.script && matches!(each.expression, Expression::Call(_)) {
+            let entry = if (self.script || loose) && matches!(each.expression, Expression::Call(_)) {
                 self.bound_value(body, each, name, value)?
             } else if own {
                 self.bound_own_entry(body, each, name, (held, read))?
             } else {
                 self.bound_entry(body, each, name, read)?
             };
-            let entry = if self.script { self.bound_yield(body, each, name, held, entry)? } else { entry };
+            // A value of any type of compiled PHP may be a generator too, which only a variable with a shared value takes.
+            let generated = self.script || loose && body.shared.contains_key(name);
+            let entry = if generated { self.bound_yield(body, each, name, held, entry)? } else { entry };
             first.splice(0..0, entry);
         }
         for place in found {
@@ -5046,11 +5048,25 @@ impl<'program> Front<'program> {
                     }
                     (Some(operator), value) => {
                         let current = self.value(body, target)?;
-                        let operand = match value {
-                            Some(value) => self.value(body, value)?,
-                            None => one,
+                        let (value, kind) = match (operator, value) {
+                            // `++` of a text's value of any type is more than `+ 1`.
+                            (Some(operator), None) if self.script && current.1 == Type::Mixed => {
+                                let step = if operator == mir::Binary::Add {
+                                    MixedOperator::Increment
+                                } else {
+                                    MixedOperator::Decrement
+                                };
+                                let unread = (mir::Expression::Null(Type::Mixed), Type::Mixed);
+                                self.mixed(expression, step, current, unread)?
+                            }
+                            (operator, value) => {
+                                let operand = match value {
+                                    Some(value) => self.value(body, value)?,
+                                    None => one,
+                                };
+                                self.combined(expression, operator, current, operand)?
+                            }
                         };
-                        let (value, kind) = self.combined(expression, operator, current, operand)?;
                         (value, (kind, None))
                     }
                     (None, None) => return self.refuse(expression, "This assignment"),
@@ -6654,6 +6670,18 @@ impl<'program> Front<'program> {
                 return self.other_operator(body, binary);
             }
             BinaryOperator::StringConcat(_) => {
+                // The engine makes a literal `[]` a text as it compiles, so it warns before the left side does.
+                let early = self.script
+                    && matches!(binary.rhs, Expression::Array(array) if array.elements.is_empty())
+                    && !matches!(binary.lhs, Expression::Literal(_) | Expression::Array(_));
+                if early {
+                    let held = body.temporary((Type::Text, None));
+                    let first = mir::Statement::Set(held, self.text_of(body, binary.rhs)?);
+                    let lhs = self.text_of(body, binary.lhs)?;
+                    let joined = mir::Expression::Join(vec![lhs, mir::Expression::Local(held)]);
+                    let ran = mir::Expression::Around(vec![first], Box::new(joined), Vec::new());
+                    return Ok((ran, Type::Text));
+                }
                 let lhs = self.text_of(body, binary.lhs)?;
                 let rhs = self.text_of(body, binary.rhs)?;
                 return Ok((mir::Expression::Join(vec![lhs, rhs]), Type::Text));
@@ -6676,8 +6704,12 @@ impl<'program> Front<'program> {
                 None => return self.refuse(binary, "This operator"),
             },
         };
-        let lhs = self.value(body, binary.lhs)?;
-        let rhs = self.value(body, binary.rhs)?;
+        let mut lhs = self.value(body, binary.lhs)?;
+        let mut rhs = self.value(body, binary.rhs)?;
+        // The engine puts a literal second in `*`, `&`, `|` and `^`, so an error names the other operand first.
+        if self.script && operators::reorders(operator, binary.lhs, binary.rhs) {
+            std::mem::swap(&mut lhs, &mut rhs);
+        }
         if self.script && operators::loose(operator) {
             return self.loose_operator(binary, operator, lhs, rhs);
         }

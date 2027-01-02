@@ -1768,6 +1768,12 @@ pub extern "C" fn sharp_gethostname() -> Option<Text> {
     process::gethostname().map(Text::new)
 }
 
+/// `Internal.activity`: 0, since no step runs in a native build, whose `Steps` is not compiled yet.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_activity() -> i64 {
+    0
+}
+
 /// `Internal.processorCount`: the processors online, and 1 where the system cannot say.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_processor_count() -> i64 {

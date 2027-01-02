@@ -13,6 +13,9 @@ use std::sync::atomic::Ordering;
 use sharp_runtime::classes::fiber;
 use sharp_runtime::classes::iterator;
 use sharp_runtime::compiled;
+use sharp_runtime::library::Interpreted;
+use sharp_runtime::library::Running;
+use sharp_runtime::library::interpreting;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
@@ -107,7 +110,11 @@ fn declared() -> u32 {
         let declared = names::declare_interpreted(b"Generator", b"Iterator", &[]);
         DECLARED.store(declared, Ordering::Release);
         // What the step threw stands for the loop to take.
-        iterator::declare_generator(declared, |object, first| step(object, first).ok().flatten());
+        iterator::declare_generator(
+            declared,
+            |object, first| step(object, first).ok().flatten(),
+            |object| reference(object).unwrap_or(Mixed::Null),
+        );
         for (number, name) in METHODS.iter().enumerate() {
             let context = std::ptr::without_provenance::<c_void>(number);
             names::declare_method(b"Generator", name, run_method, context, Visibility::Public, b"Generator", true);
@@ -394,14 +401,6 @@ impl Generator {
                 read(&self.current)
             }
             b"throw" => {
-                if !names::is_a(&argument, b"Throwable") {
-                    let given = names::type_name(&argument);
-                    let why = format!(
-                        "Generator::throw(): Argument #1 ($exception) must be of type Throwable, {given} given"
-                    );
-
-                    return Err(refused(b"TypeError", &why));
-                }
                 self.advance(Mixed::Null, Some(argument))?;
                 read(&self.current)
             }
@@ -597,6 +596,34 @@ fn suspend(paused: Vec<Mixed>) -> Words {
     fiber::pause(Mixed::Array(array))
 }
 
+/// A call of `Generator::throw`, which a trace taken while it refuses its argument lists.
+struct Throwing {
+    object: Mixed,
+    argument: Mixed,
+}
+
+impl Interpreted for Throwing {
+    fn running(&self, into: &mut Vec<Running>) {
+        let arguments = Array::list([self.argument.clone()]);
+        into.push(Running {
+            name: b"Generator::throw".as_slice().into(),
+            file: b"".as_slice().into(),
+            line: 0,
+            instance: true,
+            kept: Some((self.object.clone(), arguments)),
+        });
+    }
+}
+
+/// Refuses what is thrown into a generator and is no `Throwable`.
+fn unthrowable(object: Reference, argument: Mixed) -> Fault {
+    let given = names::type_name(&argument);
+    let why = format!("Generator::throw(): Argument #1 ($exception) must be of type Throwable, {given} given");
+    let call = Throwing { object: Mixed::Object(object), argument };
+
+    interpreting(&call, || refused(b"TypeError", &why))
+}
+
 unsafe extern "C" fn run_method(context: *const c_void, arguments: *const Words, count: usize) -> Words {
     let name = METHODS.get(context.addr()).copied().unwrap_or(b"getReturn");
     // SAFETY: the caller gives `count` values, and one holder of each.
@@ -607,6 +634,10 @@ unsafe extern "C" fn run_method(context: *const c_void, arguments: *const Words,
         let Some(Mixed::Object(object)) = object else {
             return Err("A method of a `Generator` with no object".into());
         };
+
+        if name == b"throw" && !names::is_a(&argument, b"Throwable") {
+            return Err(unthrowable(object, argument).message().into());
+        }
 
         Ok(Words::new(with(&object, |generator| generator.method(name, argument)).map_err(Fault::message)?))
     });

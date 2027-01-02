@@ -32,7 +32,9 @@ pub const FILE: &str = "sharp.toml";
 pub const LOCK: &str = "sharp.lock";
 
 /// The tables `sharp.toml` takes.
-const TABLES: [&str; 5] = ["workspace", "server", "extension-hosts", "tasks", "container"];
+const TABLES: [&str; 6] = ["workspace", "server", "extension-hosts", "tasks", "container", "profile"];
+
+const PROFILE_KEYS: [&str; 2] = ["opt-level", "strip"];
 
 const TASK_KEYS: [&str; 11] =
     ["args", "clean-env", "cmd", "cores", "cwd", "depends-on", "description", "env", "inputs", "limit", "outputs"];
@@ -96,6 +98,91 @@ pub fn read_tasks(directory: &Path) -> Result<BTreeMap<String, Task>, String> {
         Some(settings) => tasks(&settings.table),
         None => Ok(BTreeMap::new()),
     }
+}
+
+/// How the native compiler writes an executable, as `sharp.toml`'s `[profile.dev]` or `[profile.release]` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Profile {
+    /// How far LLVM optimizes the program, from 0 to 3.
+    pub opt_level: u8,
+    /// Whether the executable holds no symbols.
+    pub strip: bool,
+}
+
+impl Profile {
+    /// What `sharp build` and `sharp run` build with.
+    pub const DEV: Self = Self { opt_level: 0, strip: false };
+    /// What `sharp publish` builds with.
+    pub const RELEASE: Self = Self { opt_level: 3, strip: true };
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self::RELEASE
+    }
+}
+
+/// The profile of the project in `directory`, `[profile.release]` when it is `publishing` and else `[profile.dev]`. A
+/// project of a workspace takes the root's.
+///
+/// # Errors
+///
+/// When a `sharp.toml` can't be read or parsed, or a profile of it can't.
+pub fn read_profile(directory: &Path, publishing: bool) -> Result<Profile, String> {
+    let settings = match workspace::find(directory)? {
+        Some(workspace::Scope::Root(workspace) | workspace::Scope::Member(workspace, _)) => Some(workspace.settings),
+        _ => workspace::settings(directory)?,
+    };
+    let (dev, release) = match settings {
+        Some(settings) => profiles(&settings.table)?,
+        None => (Profile::DEV, Profile::RELEASE),
+    };
+
+    Ok(if publishing { release } else { dev })
+}
+
+/// The `dev` and `release` profiles of `table`, each with what it leaves out taken from its default.
+fn profiles(table: &toml::Table) -> Result<(Profile, Profile), String> {
+    let mut profiles = (Profile::DEV, Profile::RELEASE);
+    let Some(written) = table.get("profile") else {
+        return Ok(profiles);
+    };
+    let Some(written) = written.as_table() else {
+        return Err(format!("{FILE}'s [profile] is a table."));
+    };
+    for (name, keys) in written {
+        let profile = match name.as_str() {
+            "dev" => &mut profiles.0,
+            "release" => &mut profiles.1,
+            _ => return Err(format!("{FILE}'s [profile] has no `{name}`. It takes: dev, release.")),
+        };
+        let Some(keys) = keys.as_table() else {
+            return Err(format!("{FILE}'s [profile.{name}] is a table."));
+        };
+        for (key, value) in keys {
+            match key.as_str() {
+                "opt-level" => {
+                    profile.opt_level = value
+                        .as_integer()
+                        .and_then(|level| u8::try_from(level).ok())
+                        .filter(|level| *level <= 3)
+                        .ok_or_else(|| format!("{FILE}'s [profile.{name}] opt-level is 0, 1, 2 or 3."))?;
+                }
+                "strip" => {
+                    profile.strip =
+                        value.as_bool().ok_or_else(|| format!("{FILE}'s [profile.{name}] strip is true or false."))?;
+                }
+                _ => {
+                    return Err(format!(
+                        "{FILE}'s [profile.{name}] has no key `{key}`. It takes: {}.",
+                        PROFILE_KEYS.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(profiles)
 }
 
 /// The PHP# release or range of releases `sharp.toml`'s `[workspace] requires-sharp` in `directory` asks for, or none
@@ -559,6 +646,7 @@ fn manifest_of(table: &toml::Table, composer: Option<&Value>) -> Result<Value, S
         return Err(format!("{FILE}'s [workspace] namespace `{namespace}` is no namespace. Write it as `Acme.Shop`."));
     }
     tasks(table)?;
+    profiles(table)?;
     let library = match workspace.get("library") {
         None => false,
         Some(toml::Value::Boolean(library)) => *library,
@@ -945,6 +1033,29 @@ mod tests {
     use super::*;
 
     const WORKSPACE: &str = "[workspace]\nname = \"acme/shop\"\nnamespace = \"Acme.Shop\"\n";
+
+    #[test]
+    fn a_profile_takes_what_it_leaves_out_from_its_default() {
+        let read = |text: &str| profiles(&parsed(&format!("{WORKSPACE}{text}")).unwrap());
+
+        assert_eq!(read("").unwrap(), (Profile::DEV, Profile::RELEASE));
+        assert_eq!(
+            read("[profile.dev]\nopt-level = 1\n[profile.release]\nstrip = false\n").unwrap(),
+            (Profile { opt_level: 1, strip: false }, Profile { opt_level: 3, strip: false })
+        );
+        for (written, refusal) in [
+            (
+                "[profile.release]\nlto = \"thin\"\n",
+                "sharp.toml's [profile.release] has no key `lto`. It takes: opt-level, strip.",
+            ),
+            ("[profile.dev]\nopt-level = 4\n", "sharp.toml's [profile.dev] opt-level is 0, 1, 2 or 3."),
+            ("[profile.dev]\nstrip = \"no\"\n", "sharp.toml's [profile.dev] strip is true or false."),
+            ("[profile.bench]\n", "sharp.toml's [profile] has no `bench`. It takes: dev, release."),
+        ] {
+            assert_eq!(read(written).unwrap_err(), refusal);
+            assert_eq!(manifest(&format!("{WORKSPACE}{written}"), None).unwrap_err(), refusal);
+        }
+    }
 
     #[test]
     fn each_line_of_the_package_tables_is_read() {

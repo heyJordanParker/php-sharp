@@ -20,6 +20,7 @@ use mago_hash::HashMap;
 
 use super::bitcode;
 use super::machine;
+use super::machine_at;
 use super::trace;
 
 unsafe extern "C" {
@@ -58,6 +59,8 @@ struct Starting<'scope, 'env> {
     scope: &'scope Scope<'scope, 'env>,
     /// The archive of the runtime the program links, which each unit takes the code of what it calls from.
     runtime: &'env Path,
+    /// How far LLVM optimizes each unit.
+    opt_level: u8,
     running: Vec<ScopedJoinHandle<'scope, Result<Written, String>>>,
     failed: Option<String>,
 }
@@ -68,20 +71,20 @@ unsafe extern "C" fn start(user: *mut c_void, index: usize, bytes: *const c_char
     // SAFETY: the split gives the bitcode's own bytes, as many as `length`.
     let bitcode = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) }.to_vec();
     let thread = std::thread::Builder::new().name(format!("native-unit-{index}"));
-    let runtime = starting.runtime;
-    match thread.spawn_scoped(starting.scope, move || compile(&bitcode, runtime)) {
+    let (runtime, opt_level) = (starting.runtime, starting.opt_level);
+    match thread.spawn_scoped(starting.scope, move || compile(&bitcode, runtime, opt_level)) {
         Ok(handle) => starting.running.push(handle),
         Err(error) => starting.failed = Some(error.to_string()),
     }
 }
 
 /// Optimizes the unit, and writes its object.
-fn compile(bitcode: &[u8], runtime: &Path) -> Result<Written, String> {
-    let (_, machine) = machine()?;
+fn compile(bitcode: &[u8], runtime: &Path, opt_level: u8) -> Result<Written, String> {
+    let (_, machine) = machine_at(opt_level)?;
     let context = Context::create();
     let buffer = MemoryBuffer::create_from_memory_range(bitcode, "unit");
     let module = Module::parse_bitcode_from_buffer(&buffer, &context).map_err(|message| message.to_string())?;
-    bitcode::optimize(&module, &machine, runtime)?;
+    bitcode::optimize(&module, &machine, runtime, opt_level)?;
     // The table of another object names each function that stays by its symbol.
     for function in module.get_functions() {
         if function.count_basic_blocks() > 0 && matches!(function.get_linkage(), Linkage::Internal | Linkage::Private) {
@@ -106,11 +109,12 @@ pub(super) fn write(
     listed: &HashMap<String, trace::Listed>,
     runtime: &Path,
     object: &Path,
+    opt_level: u8,
 ) -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from).min(64);
     let outside = CString::new(TABLE).map_err(|error| error.to_string())?;
     let mut written = std::thread::scope(|scope| -> Result<Vec<Written>, String> {
-        let mut starting = Starting { scope, runtime, running: Vec::new(), failed: None };
+        let mut starting = Starting { scope, runtime, opt_level, running: Vec::new(), failed: None };
         // SAFETY: the module is whole and nothing else reads it while it splits.
         let units = unsafe {
             sharp_split(module.as_mut_ptr(), cores, LEAST, outside.as_ptr(), start, (&raw mut starting).cast())

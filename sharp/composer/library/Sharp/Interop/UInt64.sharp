@@ -6,7 +6,10 @@ public struct UInt64 : int
     public UInt64(int value)
     {
         if (value < 0) {
-            throw new ArgumentOutOfRangeException("value", "`UInt64` holds a number from 0 to the largest `int`, and the number is outside it.");
+            throw new ArgumentOutOfRangeException(
+                "value",
+                "`UInt64` holds a number from 0 to the largest `int`, and the number is outside it.",
+            );
         }
     }
 }

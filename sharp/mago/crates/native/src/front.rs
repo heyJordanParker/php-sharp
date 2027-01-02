@@ -861,7 +861,9 @@ fn nullable(held: Concrete) -> Concrete {
 fn list_of(element: Concrete) -> Option<Concrete> {
     let held = match &element {
         Concrete::Nullable(held) => {
-            matches!(**held, Concrete::Object(_) | Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text))
+            let value = Concrete::Value;
+            matches!(**held, Concrete::Object(_))
+                || [Type::Int, Type::Float, Type::Bool, Type::Text, Type::Object].map(value).contains(held)
         }
         _ => true,
     };
@@ -6386,6 +6388,15 @@ impl<'program, 'check> Front<'program, 'check> {
         if found.types.len() > 1 && found.types.iter().all(class) {
             return Some(Concrete::Value(Type::Object));
         }
+        // A union of the program's classes and built-in types holds a value of any type. A union with one of PHP's
+        // classes, such as the `Stringable|string` a native takes, is none of them.
+        let own = |atomic: &TAtomic| {
+            matches!(atomic, TAtomic::Object(TObject::Named(held))
+                if self.codebase.get_class_like(held.name).is_some_and(|found| !found.flags.is_built_in()))
+        };
+        if found.types.len() > 1 && found.types.iter().all(|atomic| built_in(atomic) || own(atomic)) {
+            return Some(Concrete::Value(Type::Mixed));
+        }
         let cases = found.get_enum_cases();
         let (name, _) = *cases.first()?;
 
@@ -11374,6 +11385,9 @@ impl<'program, 'check> Front<'program, 'check> {
                         plain.push(class.clone());
                         below
                     }
+                    // No `catch` can be handed a `TimeoutException`: `new` of one is not compiled, and a request's end
+                    // passes every `catch`. So it takes a tag no object has.
+                    None if class == b"sharp\\timeoutexception" => return Ok(vec![u64::MAX]),
                     None => {
                         let construct = "A `catch` of a class that is no exception of `Sharp` or of the program";
                         return self.refuse(hint, construct);
@@ -13893,7 +13907,10 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut place = *object;
         loop {
             place = match place.unparenthesized() {
-                Expression::Access(Access::Property(access)) => return Ok(Some(access.object)),
+                // A class's name is no object, so nothing of it is held.
+                Expression::Access(Access::Property(access)) => {
+                    return Ok(self.named_class(body, access.object).is_none().then_some(access.object));
+                }
                 Expression::ArrayAccess(access) => access.array,
                 _ => return Ok(None),
             };

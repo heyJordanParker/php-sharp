@@ -1067,4 +1067,8 @@ pub enum MixedOperator {
     BitwiseNot,
     Compare,
     Power,
+    /// `++` of the first value. The second is not read.
+    Increment,
+    /// `--` of the first value. The second is not read.
+    Decrement,
 }

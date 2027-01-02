@@ -6,7 +6,10 @@ public struct UInt16 : int
     public UInt16(int value)
     {
         if (value < 0 || value > 65535) {
-            throw new ArgumentOutOfRangeException("value", "`UInt16` holds a number from 0 to 65535, and the number is outside it.");
+            throw new ArgumentOutOfRangeException(
+                "value",
+                "`UInt16` holds a number from 0 to 65535, and the number is outside it.",
+            );
         }
     }
 }
