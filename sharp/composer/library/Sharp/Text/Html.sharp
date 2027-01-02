@@ -66,11 +66,16 @@ public final class Html
         }
     }
 
+    /// Keeps what somebody types, clicks or sends until the program is there and runs it. The click that sent a form
+    /// sends it again, so the form is not kept beside it.
+    private const string EARLY =
+        "<script>sharpEarly={events:[],types:['click','input','change','submit'],keep(e){const s=sharpEarly.events,l=s.at(-1);if(e.type=='submit'){e.preventDefault();if(l?.type=='click'&&e.submitter?.contains(l.target))return}s.push(e)}};for(const t of sharpEarly.types)addEventListener(t,sharpEarly.keep,true)</script>";
+
     private string withProgram()
     {
         const answers = this.answers.join("\n").replace("<", "\\u003c");
         const program =
-            `<link rel="preload" href="/_sharp/app.wasm" as="fetch" crossorigin><script type="text/plain" id="sharp">${answers}</script><script type="module" src="/_sharp/app.js"></script>`;
+            `${Html.EARLY}<link rel="preload" href="/_sharp/app.wasm" as="fetch" crossorigin><script type="text/plain" id="sharp">${answers}</script><script type="module" src="/_sharp/app.js"></script>`;
         const head = this.markup.indexOf("</head>");
 
         return head is int at

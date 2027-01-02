@@ -747,23 +747,11 @@ export const start = async (module, root = document, extend = undefined) => {
       return program;
     },
   });
-  // What somebody does before the program is there, which it hears once it is.
-  const early = [];
-  const heard = ['click', 'input', 'change', 'submit'];
-  const keep = (event) => {
-    if (event.type === 'submit') {
-      event.preventDefault();
-      // The click that sent the form sends it again.
-      if (early.at(-1)?.type === 'click' && event.submitter?.contains(early.at(-1).target)) return;
-    }
-    early.push(event);
-  };
   const replay = ({ type, target, submitter }) => {
     if (type === 'submit') target.requestSubmit(submitter);
     else if (type !== 'click') target.dispatchEvent(new Event(type, { bubbles: true }));
     else if (!target.closest(acts)) target.click();
   };
-  if (root === document) for (const type of heard) addEventListener(type, keep, true);
   const { instance } = await WebAssembly.instantiateStreaming(module, { sharp: { ...imports, ...extended?.imports } });
   program = instance.exports;
   memory = program.memory;
@@ -776,7 +764,9 @@ export const start = async (module, root = document, extend = undefined) => {
     travel();
   }
   program.sharp_main();
-  for (const type of heard) removeEventListener(type, keep, true);
-  for (const event of early) if (event.target.isConnected) replay(event);
+  // The page keeps what somebody does before the program is there, from its first line on.
+  const early = globalThis.sharpEarly;
+  for (const type of early?.types ?? []) removeEventListener(type, early.keep, true);
+  for (const event of early?.events ?? []) if (event.target.isConnected) replay(event);
   if (root !== document) extended?.ready();
 };
