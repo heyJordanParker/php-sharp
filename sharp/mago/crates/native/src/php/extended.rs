@@ -1,6 +1,7 @@
 //! The classes a program writes when one of its own extends a built-in class that sharp/runtime writes: PHP code that
 //! keeps the built-in object and passes each call on to it.
 
+use mago_syntax::cst::Access;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Variable;
 
@@ -190,8 +191,25 @@ impl Front<'_> {
         Ok((mir::Expression::Runtime(symbol, Type::Mixed, passed), Type::Mixed))
     }
 
-    /// `$object[$key] = $value` and `$object[] = $value` on a variable that holds an object, whose `offsetSet` takes
-    /// them, or none for any other target.
+    /// Whether the expression is a variable or a property that holds an object, or a call, whose array no write reaches.
+    pub(super) fn gives_object(&mut self, body: &mut Body, held: &Expression<'_>) -> Result<bool, Unsupported> {
+        Ok(match held {
+            Expression::Variable(Variable::Direct(variable)) => {
+                let local = body.names.get(variable.name).and_then(|local| body.locals.get(local.0));
+
+                local == Some(&Type::Object)
+            }
+            Expression::Access(Access::Property(access)) if self.found_by_name(body, access) => false,
+            Expression::Access(access @ (Access::Property(_) | Access::StaticProperty(_))) => {
+                self.property(body, access)?.3.kind.0 == Type::Object
+            }
+            Expression::Call(_) => true,
+            _ => false,
+        })
+    }
+
+    /// `$object[$key] = $value` and `$object[] = $value` on what holds an object, whose `offsetSet` takes them, or none
+    /// for any other target.
     pub(super) fn object_written(
         &mut self,
         body: &mut Body,
@@ -203,11 +221,7 @@ impl Front<'_> {
             Expression::ArrayAppend(append) => (append.array, None),
             _ => return Ok(None),
         };
-        let Expression::Variable(Variable::Direct(variable)) = array else {
-            return Ok(None);
-        };
-        let held = body.names.get(variable.name).and_then(|local| body.locals.get(local.0));
-        if held != Some(&Type::Object) || !self.asks_entries() {
+        if !self.asks_entries() || !self.gives_object(body, array)? {
             return Ok(None);
         }
         let (object, kind) = self.value(body, array)?;

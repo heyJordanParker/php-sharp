@@ -3711,7 +3711,7 @@ impl<'program> Front<'program> {
         let Expression::ArrayAccess(access) = value else {
             return self.refuse(value, "`unset` of more than a variable or its entry");
         };
-        let place = if is_this(access.array) {
+        let place = if is_this(access.array) || (self.asks_entries() && self.gives_object(body, access.array)?) {
             // The object answers the `unset` itself, so a local of its own stands for its place.
             let object = self.value_of(body, access.array, Type::Mixed)?;
             let local = body.temporary((Type::Mixed, None));
@@ -5163,7 +5163,16 @@ impl<'program> Front<'program> {
                 Ok(mir::Statement::Set(local, value))
             }
             Expression::Access(access) => {
-                let (object, class, index, property) = self.property(body, access)?;
+                let (mut object, class, index, property) = self.property(body, access)?;
+                // What makes the object runs once, before the property is read and then written.
+                let mut first = Vec::new();
+                if operator.is_some()
+                    && matches!(access, Access::Property(_))
+                    && !matches!(object, mir::Expression::Local(_))
+                {
+                    let held = body.temporary((Type::Object, Some(self.used[class.0].declared)));
+                    first.push(mir::Statement::Set(held, std::mem::replace(&mut object, mir::Expression::Local(held))));
+                }
                 let class_written = self.classes.iter().find(|held| held.full == property.declared_by);
                 let class_written = class_written.map_or_else(Vec::new, |held| held.full.to_vec());
                 let told = [
@@ -5178,9 +5187,7 @@ impl<'program> Front<'program> {
                 let value = match (operator, value) {
                     (None, Some(value)) => self.value_as(body, value, property.kind, &told)?,
                     (Some(operator), value) => {
-                        let again =
-                            matches!(access, Access::StaticProperty(_)) || matches!(object, mir::Expression::Local(_));
-                        if !again || body.unset.contains(&index) {
+                        if first.is_empty() && body.unset.contains(&index) {
                             return self.refuse(expression, "This write to a property");
                         }
                         let read = self.field_read(body, object.clone(), (class, index), &property, expression)?;
@@ -5207,7 +5214,13 @@ impl<'program> Front<'program> {
                     body.unset.remove(&index);
                 }
 
-                Ok(self.property_changed(body, object, (class, index), &property, value))
+                let written = self.property_changed(body, object, (class, index), &property, value);
+                if first.is_empty() {
+                    return Ok(written);
+                }
+                first.push(written);
+
+                Ok(mir::Statement::If { condition: mir::Expression::Bool(true), then: first, otherwise: Vec::new() })
             }
             _ => self.refuse(target, "A write to anything but a variable, a property or an array"),
         }

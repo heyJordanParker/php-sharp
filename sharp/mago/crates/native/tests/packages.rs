@@ -1781,3 +1781,72 @@ final class Main
 
     Ok(())
 }
+
+#[test]
+fn a_write_reaches_what_an_object_or_a_call_gives() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+final class State
+{
+    public int $count = 0;
+    /** @var list<int> */
+    public array $seen = [];
+}
+
+final class Holder
+{
+    public static ArrayObject $shared;
+
+    private State $state;
+    private ArrayObject $box;
+
+    public function __construct()
+    {
+        $this->state = new State();
+        $this->box = new ArrayObject();
+    }
+
+    public function state(): State
+    {
+        return $this->state;
+    }
+
+    public function box(): ArrayObject
+    {
+        return $this->box;
+    }
+
+    public function fill(): void
+    {
+        $this->box['a'] = 1;
+        $this->box['gone'] = 1;
+        unset($this->box['gone']);
+    }
+}
+
+final class Main
+{
+    public static function run(): int
+    {
+        $holder = new Holder();
+        $holder->fill();
+        $holder->box()['b'] = 2;
+        $holder->box()[] = 3;
+        $holder->state()->count += 2;
+        $holder->state()->count++;
+        $holder->state()->seen[] = 9;
+        Holder::$shared = new ArrayObject();
+        Holder::$shared['k'] = 'v';
+        echo json_encode($holder->box()->getArrayCopy()), ' ', $holder->state()->count, ' ';
+        echo json_encode($holder->state()->seen), ' ', json_encode(Holder::$shared->getArrayCopy()), "\n";
+
+        return 0;
+    }
+}
+"#;
+    let expected = r#"{"a":1,"b":2,"0":3} 3 [9] {"k":"v"}
+"#;
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
