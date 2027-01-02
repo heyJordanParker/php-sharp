@@ -5427,6 +5427,20 @@ pub unsafe extern "C" fn sharp_table_put_text(table: &mut Keyed, key: Text, valu
     is_new
 }
 
+/// As [`sharp_table_put`], of an element that is a character, held as the number [`sharp_table_find_letter`] takes.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_set_put_letter(set: &mut Keyed, letter: i64) -> bool {
+    if let Ok(byte) = u8::try_from(letter ^ (1 << 32))
+        && set.entries().place_of_byte(byte).is_some()
+    {
+        return false;
+    }
+    let bytes = word_bytes(letter.cast_unsigned() & 0xFFFF_FFFF);
+
+    // SAFETY: a set has no value.
+    unsafe { sharp_table_put_text(set, Text::copied(&bytes[..(letter >> 32) as usize]), std::ptr::null()) }
+}
+
 /// As [`sharp_table_put`], of an element that is a number.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_set_put_word(table: &mut Keyed, element: i64) -> bool {

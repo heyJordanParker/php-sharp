@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield written_texts ordered_letters passed_functions parsed_parts matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield cased_letters written_texts ordered_letters passed_functions parsed_parts matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6044,6 +6044,91 @@ teajam
 xy
 OUTPUT
 echo "The native program's yields ran as expected."
+}
+
+# The characters that a loop writes in the other case, or puts in a set, and a text that grows by each.
+cased_letters() {
+cd "$project"
+"$sharp" new console casedletters-app
+cd casedletters-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string swapped(string text)
+    {
+        let made = "";
+        for (const letter of text.characters()) {
+            made += letter >= "a" && letter <= "z" ? letter.uppercase() : letter.lowercase();
+        }
+
+        return made;
+    }
+
+    private static string loud(string text)
+    {
+        let made = "";
+        for (const letter of text.characters()) {
+            made += letter.uppercase();
+        }
+
+        return made;
+    }
+
+    private static string distinct(string text, string first)
+    {
+        Set<string> seen = [];
+        seen.add(first);
+        const before = seen;
+        let twice = 0;
+        for (const letter of text.characters()) {
+            if (!seen.add(letter)) {
+                twice++;
+            }
+        }
+
+        return `${seen.toList().join("")} ${twice} ${before.count()}`;
+    }
+
+    public ExitCode main()
+    {
+        for (const text of ["Hello, World [@`{]", "straße ÉÀ ǆ ŉ", "", "~ab~", "sixteen letters!", "漢字 and a text that is longer than the others are"]) {
+            this.console.writeLine(`${Commands.swapped(text)}|${Commands.loud(text)}|${Commands.distinct(text, "l")}`);
+        }
+        let grown = "";
+        let lengths = 0;
+        for (let at = 0; at < 70; at++) {
+            grown += `${at % 10}`;
+            const held = grown;
+            grown += "é";
+            lengths += held.length() + grown.length();
+        }
+        this.console.writeLine(`${grown} ${lengths}`);
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/casedletters" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/casedletters" > casedletters.out
+diff - casedletters.out <<'OUTPUT'
+hELLO, wORLD [@`{]|HELLO, WORLD [@`{]|lHeo, Wrd[@`{] 5 1
+STRAßE éà ǆ ŉ|STRASSE ÉÀ Ǆ ʼN|lstraße ÉÀǆŉ 2 1
+||l 0 1
+~AB~|~AB~|l~ab 1 1
+SIXTEEN LETTERS!|SIXTEEN LETTERS!|lsixten r! 7 1
+漢字 AND A TEXT THAT IS LONGER THAN THE OTHERS ARE|漢字 AND A TEXT THAT IS LONGER THAN THE OTHERS ARE|l漢字 andtexhisogr 33 1
+0é1é2é3é4é5é6é7é8é9é0é1é2é3é4é5é6é7é8é9é0é1é2é3é4é5é6é7é8é9é0é1é2é3é4é5é6é7é8é9é0é1é2é3é4é5é6é7é8é9é0é1é2é3é4é5é6é7é8é9é0é1é2é3é4é5é6é7é8é9é 9870
+OUTPUT
+echo "The native program's characters in the other case ran as expected."
 }
 
 # The texts that small functions write into a longer one, and the numbers that are padded.

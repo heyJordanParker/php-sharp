@@ -3932,6 +3932,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if let Some(object) = object {
             self.keep(object);
         }
+        if value.is_none()
+            && kind == Type::Text
+            && let Some(letter) = letters::part(key)
+        {
+            let letter = self.value(letter)?;
+            self.kept.truncate(mark);
+            let moved = self.give_slot(slot)?;
+            let passed = [moved.into(), letter];
+            let put = self.letter_function("sharp_set_put_letter", &passed, Some(Type::Bool));
+            let new = self.called(put, &passed.map(Into::into))?;
+            self.take_slot(slot, moved)?;
+            if let Some(object) = object {
+                self.release(object)?;
+            }
+
+            return Ok(new);
+        }
         let key = self.value(key)?;
         self.keep(key);
         // The value is worked out first, so the table copies itself when the value holds it.

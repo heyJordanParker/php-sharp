@@ -88,6 +88,9 @@ const LENGTH: u64 = 32;
 /// The number of a character of one byte, beside that byte.
 pub(super) const ONE: i64 = 1 << LENGTH;
 
+/// The bit that tells an ASCII letter from the same one in the other case.
+const CASE: i64 = 0x20;
+
 /// Where a part starts and stops, where the source writes both and the part is some of the first word.
 fn near_start(start: &Expression, end: &Expression) -> Option<(u64, u64)> {
     let (Expression::Int(start), Expression::Some(end)) = (without_site(start), without_site(end)) else {
@@ -200,6 +203,8 @@ pub(super) struct Known {
     /// The one that gives the characters of a text.
     pub characters: Option<usize>,
     repeat: Option<usize>,
+    /// Each that writes a text in one case, and whether in the upper one.
+    cases: HashMap<usize, bool>,
     substring: Option<usize>,
     parse: Option<usize>,
     unwraps: Vec<usize>,
@@ -221,6 +226,12 @@ impl Known {
                 b"Int::toCharacter" if runs("sharp_mb_chr") => known.character = Some(id),
                 b"StringMembers::characters" if runs("sharp_mb_str_split") => known.characters = Some(id),
                 b"StringMembers::repeat" if runs("sharp_str_repeat") => known.repeat = Some(id),
+                b"StringMembers::lowercase" if runs("sharp_mb_strtolower") => {
+                    known.cases.insert(id, false);
+                }
+                b"StringMembers::uppercase" if runs("sharp_mb_strtoupper") => {
+                    known.cases.insert(id, true);
+                }
                 b"Int::parse" => known.parse = Some(id),
                 b"Result::unwrap" if function.returns == Some(Type::Int) => known.unwraps.push(id),
                 name if name.starts_with(b"StringMembers::is") => {
@@ -272,10 +283,11 @@ impl Known {
         (Some(called.0) == self.substring && is_next && reads_again(text) && is_quiet(start)).then_some((text, start))
     }
 
-    /// Whether the function asks its first argument what character it is, or repeats it.
+    /// Whether the function asks its first argument what character it is, or repeats it, or writes it in one case.
     pub(super) fn asks_one(&self, called: FunctionId) -> bool {
         self.asks.get(&called.0).is_some_and(|class| is_of(class, &Expression::Int(0)).is_some())
             || Some(called.0) == self.repeat
+            || self.cases.contains_key(&called.0)
     }
 
     pub(super) fn unwraps_one(&self, called: FunctionId) -> bool {
@@ -679,6 +691,8 @@ enum Asked {
     /// The `int` its digit writes.
     Digit(Local),
     Repeat(Local),
+    /// It in one case, and whether in the upper one.
+    Case(Local, bool),
 }
 
 fn asked(found: &Expression, letters: &Letters, known: &Known) -> Option<Asked> {
@@ -692,6 +706,9 @@ fn asked(found: &Expression, letters: &Letters, known: &Known) -> Option<Asked> 
     }
     if Some(called.0) == known.repeat {
         return Some(Asked::Repeat(letter(values.first()?, letters)?));
+    }
+    if let Some(is_upper) = known.cases.get(&called.0) {
+        return Some(Asked::Case(letter(values.first()?, letters)?, *is_upper));
     }
     if known.unwraps.contains(&called.0)
         && let Expression::Call(parse, values) = without_site(values.first()?)
@@ -830,7 +847,7 @@ impl Change for Count<'_> {
             return true;
         }
         if let Some(asked) = asked(found, self.letters, self.known) {
-            let (Asked::Is(local, _) | Asked::Digit(local) | Asked::Repeat(local)) = asked;
+            let (Asked::Is(local, _) | Asked::Digit(local) | Asked::Repeat(local) | Asked::Case(local, _)) = asked;
             self.cheap(local);
             if let Expression::Call(_, values) = found {
                 for value in values.iter_mut().skip(1) {
@@ -908,7 +925,7 @@ impl Numbers<'_> {
 
     /// What answers the call, whose own code runs only where the number of the letter does not.
     fn answered(&mut self, asked: Asked, found: &mut Expression) {
-        let (Asked::Is(local, _) | Asked::Digit(local) | Asked::Repeat(local)) = asked;
+        let (Asked::Is(local, _) | Asked::Digit(local) | Asked::Repeat(local) | Asked::Case(local, _)) = asked;
         let point = Expression::Binary(
             Binary::BitwiseXor,
             Type::Int,
@@ -928,6 +945,19 @@ impl Numbers<'_> {
             Asked::Digit(_) => {
                 self.parts(&mut call);
                 *found = either(between(&point, b'0', b'9'), compare(Binary::Subtract, &point, 48), call);
+            }
+            Asked::Case(_, is_upper) => {
+                self.parts(&mut call);
+                let (first, last) = if is_upper { (b'a', b'z') } else { (b'A', b'Z') };
+                let letter = Expression::Local(local);
+                let other = Expression::Binary(
+                    Binary::BitwiseXor,
+                    Type::Int,
+                    Box::new(letter.clone()),
+                    Box::new(Expression::Int(CASE)),
+                );
+                let number = either(between(&point, first, last), other, letter);
+                *found = either(is_short(&point), Expression::Runtime(TEXT, Type::Text, vec![number]), call);
             }
             Asked::Repeat(_) => {
                 let Expression::Call(called, mut values) = call else {
