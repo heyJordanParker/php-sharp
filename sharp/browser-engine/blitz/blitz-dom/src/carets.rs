@@ -54,6 +54,17 @@ pub(crate) fn letters(layout: &Layout, line: usize, at: usize, size: f32) -> (f6
     (f64::from(up.round()), f64::from(down.round()))
 }
 
+/// How far down the letters at a byte stand, which `vertical-align` moves away from the baseline of their line.
+pub(crate) fn baseline_at(layout: &Layout, line: usize, at: usize) -> f64 {
+    let Some(line) = layout.get(line) else { return 0.0 };
+    let element = parley::Cluster::from_byte_index(layout, at).map(|cluster| cluster.style().brush.id);
+    let own = line.items().find_map(|item| match item {
+        parley::PositionedLayoutItem::GlyphRun(run) if Some(run.style().brush.id) == element => Some(run.baseline()),
+        _ => None,
+    });
+    f64::from(own.unwrap_or(line.metrics().baseline) / layout.scale())
+}
+
 fn side(ends_row: bool) -> Affinity {
     if ends_row { Affinity::Upstream } else { Affinity::Downstream }
 }
@@ -64,7 +75,7 @@ fn caret_box(layout: &Layout, at: usize, side: Affinity, size: f32) -> BoundingR
     let middle = f64::midpoint(caret.y0, caret.y1) as f32;
     let line = layout.lines().position(|line| line.metrics().block_max_coord > middle).unwrap_or_default();
     let (up, down) = letters(layout, line, at, size);
-    let baseline = layout.get(line).map_or(0.0, |line| f64::from(line.metrics().baseline)) / scale;
+    let baseline = baseline_at(layout, line, at);
     BoundingRect { x: caret.x0 / scale, y: baseline - up, width: 0.0, height: up + down }
 }
 

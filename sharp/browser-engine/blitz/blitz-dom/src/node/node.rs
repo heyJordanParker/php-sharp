@@ -133,6 +133,8 @@ pub struct Node {
     pub collapsed_border: Cell<Option<[f32; 4]>>,
     /// The least and the most width, when its own content says them.
     pub limits: Cell<(Option<f32>, Option<f32>)>,
+    /// Whether its last layout stood beside a float, or left one for what comes after it.
+    pub meets_floats: Cell<bool>,
     /// The same as layout_children, but sorted by z-index
     pub paint_children: RefCell<Option<ThinVec<NodeId>>>,
     pub stacking_context: Option<Box<StackingContext>>,
@@ -180,7 +182,12 @@ impl AtomicSelectorFlags {
 /// (element / anonymous block nodes) and [`DocumentData`] (the document node).
 macro_rules! universal_accessors {
     ($($(#[$meta:meta])* $field:ident / $field_mut:ident : $ty:ty),* $(,)?) => {
-        impl Node {
+        /// Whether an element in a line stands off the baseline of what it is in.
+fn is_off_baseline(styles: &ComputedValues) -> bool {
+    crate::text::parley::stylo_to_parley::vertical_align(styles) != parley::VerticalAlign::default()
+}
+
+impl Node {
             $(
                 $(#[$meta])*
                 #[inline]
@@ -529,6 +536,7 @@ impl Node {
             anonymous_blocks: ThinVec::new(),
             collapsed_border: Cell::new(None),
             limits: Cell::new((None, None)),
+            meets_floats: Cell::new(false),
             paint_children: RefCell::new(None),
             stacking_context: None,
             sc_contribution_cache: RefCell::new(ThinVec::new()),
@@ -1335,6 +1343,10 @@ impl Node {
                     }
                 }
             }
+            if styles.clone_display().is_inline_flow() && !crate::layout::replaced::is_inline_box_element(&el.name.local) {
+                // An element in a line is laid out as a box only for the blocks in it, and no size applies to it.
+                flags |= stylo_taffy::StyleFlags::HAS_NO_SIZE;
+            }
             if el.name.local == local_name!("button") {
                 flags |= stylo_taffy::StyleFlags::IS_BUTTON;
             }
@@ -2039,6 +2051,19 @@ impl Node {
             }
         };
 
+        // Whether something in the target moves its own text up or down from the target's baseline.
+        let is_shifted = move |mut id: NodeId| -> bool {
+            while id != self.id {
+                let node = self.with(id);
+                if node.primary_styles().is_some_and(|styles| is_off_baseline(&styles)) {
+                    return true;
+                }
+                let Some(parent) = node.parent else { return false };
+                id = parent;
+            }
+            false
+        };
+
         let root_layout = inline_root.unrounded_layout();
         let content_box_inset = root_layout.padding + root_layout.border;
         let origin_x = content_box_inset.left;
@@ -2078,6 +2103,7 @@ impl Node {
             let line_metrics = line.metrics();
             let mut line_rect: Option<taffy::Rect<f32>> = None;
             let (mut up, mut down) = ((size * 0.905).round() * scale, (size * 0.212).round() * scale);
+            let mut baseline = None;
 
             for item in line.items() {
                 let (x0, x1) = match item {
@@ -2088,6 +2114,9 @@ impl Node {
                         // What marks an edge takes no room.
                         if glyph_run.advance() == 0.0 {
                             continue;
+                        }
+                        if baseline.is_none() && !is_shifted(glyph_run.style().brush.id) {
+                            baseline = Some(glyph_run.baseline());
                         }
                         if glyph_run.style().brush.id == self.id {
                             let m = glyph_run.run().font_metrics();
@@ -2114,7 +2143,8 @@ impl Node {
                 union(&mut line_rect, x0, 0.0, x1, 0.0);
             }
             if let Some(rect) = &mut line_rect {
-                (rect.top, rect.bottom) = (line_metrics.baseline - up - above, line_metrics.baseline + down + below);
+                let baseline = baseline.unwrap_or(line_metrics.baseline);
+                (rect.top, rect.bottom) = (baseline - up - above, baseline + down + below);
             }
 
             // the space a line ends with hangs outside its box

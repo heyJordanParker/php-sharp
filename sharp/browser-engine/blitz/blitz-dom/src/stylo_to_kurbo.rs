@@ -69,14 +69,17 @@ pub fn resolve_2d_transform(
 
     let rotate = match &box_styles.rotate {
         Rotate::None => None,
-        Rotate::Rotate(angle) => Some(angle.radians64()),
-        // A rotation about the z axis stays in the plane; the sign of the
-        // axis component decides the direction, its magnitude cancels out.
-        Rotate::Rotate3D(x, y, z, angle) if *x == 0.0 && *y == 0.0 && *z != 0.0 => {
-            Some(angle.radians64() * z.signum() as f64)
+        Rotate::Rotate(angle) => Some(Affine::rotate(angle.radians64())),
+        // A rotation out of the plane is drawn as it looks from straight ahead.
+        Rotate::Rotate3D(x, y, z, angle) => {
+            let long = (x * x + y * y + z * z).sqrt();
+            (long > 0.0).then(|| {
+                let (x, y, z) = (f64::from(x / long), f64::from(y / long), f64::from(z / long));
+                let (sin, cos) = angle.radians64().sin_cos();
+                let rest = 1.0 - cos;
+                Affine::new([cos + x * x * rest, x * y * rest + z * sin, x * y * rest - z * sin, cos + y * y * rest, 0.0, 0.0])
+            })
         }
-        // TODO: support 3D transforms
-        Rotate::Rotate3D(_, _, _, _) => None,
     };
 
     let scale_transform = match &box_styles.scale {
@@ -94,30 +97,13 @@ pub fn resolve_2d_transform(
             .transform
             .to_transform_3d_matrix(Some(&reference_box))
             .ok()
-            // The `has_3d` flag means a 3d function appeared in the list, not that the
-            // matrix needs 3d: `translate3d(x, y, 0)` sets it while resolving to a
-            // plain 2d translation, and `scale3d(s, s, s)` sets `m33 = s` without
-            // Z-to-XY coupling or perspective.
-            //
-            // TODO: support 3D transforms. Outside a 3d rendering context the spec
-            // still applies the transform as a painting effect -- its own example
-            // paints `rotateY(50deg)` narrower -- so dropping one is wrong.
-            // See: https://drafts.csswg.org/css-transforms-2/#3d-transform-rendering
-            .filter(|(t, _has_3d)| {
-                t.m13 == 0.0
-                    && t.m23 == 0.0
-                    && t.m31 == 0.0
-                    && t.m32 == 0.0
-                    && t.m43 == 0.0
-                    && t.m14 == 0.0
-                    && t.m24 == 0.0
-                    && t.m34 == 0.0
-                    && t.m44 == 1.0
-            })
+            // What leaves the plane is drawn as it looks from straight ahead. What a perspective adds to that, a
+            // size that changes across the box, is no transform of the plane and is left out.
+            .filter(|(t, _has_3d)| t.m44 != 0.0)
             .map(|(t, _)| {
                 // See: https://drafts.csswg.org/css-transforms-2/#two-dimensional-subset
                 // And https://docs.rs/kurbo/latest/kurbo/struct.Affine.html#method.new
-                Affine::new([t.m11, t.m12, t.m21, t.m22, t.m41, t.m42].map(|v| v as f64))
+                Affine::new([t.m11, t.m12, t.m21, t.m22, t.m41, t.m42].map(|v| f64::from(v / t.m44)))
             })
     };
 
@@ -147,7 +133,7 @@ pub fn resolve_2d_transform(
     }
 
     if let Some(rotation) = rotate {
-        resolved *= Affine::rotate(rotation)
+        resolved *= rotation
     }
 
     if let Some(scale_transform) = scale_transform {

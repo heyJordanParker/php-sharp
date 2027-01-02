@@ -3772,6 +3772,12 @@ impl BoundingRect {
             height: (self.y + self.height).max(other.y + other.height) - y,
         }
     }
+
+    /// The same in whole 64ths of a pixel.
+    pub(crate) fn snapped(self) -> Self {
+        let [x, y, width, height] = [self.x, self.y, self.width, self.height].map(snap_to_layout_unit);
+        Self { x, y, width, height }
+    }
 }
 
 /// Snap a CSSOM geometry value to a 1/64px grid (the precision of Blink's `LayoutUnit`).

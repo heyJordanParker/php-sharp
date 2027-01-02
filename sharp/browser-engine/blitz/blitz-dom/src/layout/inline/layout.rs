@@ -22,6 +22,7 @@ use taffy::{BlockItemStyle as _, Clear, ContentSlot, Float, FloatInsets};
 
 use stylo_taffy::StyleFlags;
 
+use crate::layout::last_line::End;
 use crate::layout::LayoutPassState;
 use crate::layout::resolve_calc_value;
 use crate::node::InlineLayoutBoxKind;
@@ -363,6 +364,22 @@ impl LayoutPassState<'_> {
         StyleFlags::empty()
     }
 
+    /// Lays out a box that stands in a line. One that `fits` takes the room that is there when its content is wider and
+    /// can be narrower, which blocks and tables do by themselves.
+    fn lay_out_line_box(&mut self, id: u64, mut inputs: LayoutInput, fits: bool) -> LayoutOutput {
+        let id = taffy::NodeId::from(id);
+        let output = self.compute_child_layout(id, inputs);
+        let Some(room) = inputs.available_space.width.into_option().filter(|room| fits && output.size.width > *room) else { return output };
+        let mut asked = inputs;
+        (asked.run_mode, asked.available_space.width) = (taffy::RunMode::ComputeSize, AvailableSpace::MinContent);
+        let least = self.compute_child_layout(id, asked).size.width;
+        if least >= output.size.width {
+            return output;
+        }
+        inputs.known_dimensions.width = Some(least.max(room));
+        self.compute_child_layout(id, inputs)
+    }
+
     /// Lays out a box that stands in a line, and gives the line its size and its baseline.
     fn measure_line_box(&mut self, ibox: &mut parley::InlineBox, inputs: LayoutInput, child_inputs: LayoutInput, scale: f32) {
         if crate::held::edge_of(ibox.id).is_some() {
@@ -404,10 +421,18 @@ impl LayoutPassState<'_> {
         let exports_baseline = !(contain_layout
             || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
         let mut box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
-        if !is_flow { box_inputs.run_mode = taffy::RunMode::PerformLayout; }
+        let is_button = node.data.is_element_with_tag_name(&markup5ever::local_name!("button"));
+        let holds_boxes = is_flow && (!is_control || is_button) && !node.flags.is_inline_root();
+        if !is_flow || holds_boxes { box_inputs.run_mode = taffy::RunMode::PerformLayout; }
+        let is_auto = style.size().width.is_auto();
         drop(style);
 
-        let output = self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
+        let fits = !is_flow && is_auto;
+        let mut output = self.lay_out_line_box(ibox.id, box_inputs, fits);
+        if holds_boxes && uses_last_baseline {
+            let line = self.nodes[NodeId::from_u64(ibox.id)].line(End::Last);
+            output.baselines = taffy::Baselines { first: line, last: line };
+        }
         ibox.width = (margin.left + margin.right + output.size.width) * scale;
         ibox.baseline = if exports_baseline {
             let baseline = if uses_last_baseline {
@@ -668,6 +693,7 @@ impl LayoutPassState<'_> {
         let sign_room = crate::held::sign_room(&self.nodes[node_id]);
         let text_indent = self.nodes[node_id]
             .primary_styles()
+            .filter(|_| self.nodes[node_id].starts_its_block())
             .map(|s| s.slow_clone_text_indent())
             .unwrap_or_else(GenericTextIndent::zero);
         let indent_options = IndentOptions {
@@ -1226,13 +1252,15 @@ impl LayoutPassState<'_> {
                         };
                         let box_inputs =
                             inline_box_inputs(style.size().width, margin, child_inputs);
+                        let is_flow = matches!(style.effective_display().inside(), DisplayInside::Flow | DisplayInside::FlowRoot);
+                        let fits = !is_flow && style.size().width.is_auto();
                         drop(style);
 
                         // Re-measure the box to get its border-box size (this hits the layout
                         // cache). The size cannot be recovered from `ibox` dimensions as the
                         // space reserved in the line is clamped to be non-negative.
                         let mut output =
-                            self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
+                            self.lay_out_line_box(ibox.id, box_inputs, fits);
                         let size = output.size;
                         let node = &mut self.nodes[NodeId::from_u64(ibox.id)];
 

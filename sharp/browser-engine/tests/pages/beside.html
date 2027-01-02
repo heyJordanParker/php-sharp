@@ -1,0 +1,23 @@
+<!doctype html><title>Floats beside what is laid out later</title>
+<style>body{margin:0;width:300px;font:16px/20px "Liberation Sans"}.s{margin-bottom:5px}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+const text=(d)=>{const w=document.createTreeWalker(d,4);const t=[];while(w.nextNode()){const r=document.createRange();r.selectNodeContents(w.currentNode);const b=r.getBoundingClientRect();t.push([b.x,b.y].join("/"))}return t.join(" ")};
+const put=(h)=>{const d=document.createElement("div");d.className="s";d.innerHTML=h;document.body.append(d);log(h,d.offsetTop,d.offsetHeight,text(d));return d};
+const F="<div style='float:left;height:60px;width:20px'></div>";
+const all=()=>[...document.body.children].map((d)=>d.offsetTop+"+"+d.offsetHeight+" "+text(d)).join(" | ");
+const first=put("a"),holder=put(`<div style='width:100px'>${F}</div>`),bold=put("<b>x</b>");
+put("<div>y</div>");put("z<div style='display:inline-block'><div>a</div></div>");put("out");
+first.append(" more");log("first",all());
+bold.append("x");log("bold",all());
+const float=holder.querySelector("[style*=float]");
+float.style.height="20px";log("low",all());
+float.style.height="90px";log("high",all());
+float.style.width="50px";log("wide",all());
+float.style.float="right";log("right",all());
+float.style.clear="both";first.insertAdjacentHTML("beforeend",F);log("two",all());
+float.remove();log("gone",all());
+first.lastChild.remove();log("none",all());
+holder.append(float);log("back",all());
+holder.style.overflow="hidden";log("kept",all());
+</script>

@@ -1,0 +1,28 @@
+<table><tr><td>a<tr><td>b</table> 45 26 0
+<div>x</div><table><tr><td>a<tr><td>b</table> 60 1 0
+<table><tr><td>a<tr><td>b</table><div>x</div> 60 41 0
+<div><table><tr><td>a<tr><td>b</table></div> 45 26 0
+<div style="display:flex;flex-direction:column"><div>c</div><div>d</div></div> 40 1 0
+<div style="display:flex"><div>c</div><div>d</div></div> 20 1 0
+<div style="display:flex;flex-wrap:wrap;width:10px"><div>c</div><div>d</div></div> 40 1 0
+<div style="display:grid"><div>c</div><div>d</div></div> 40 1 0
+<div style="display:grid;grid-template-columns:1fr 1fr"><div>c</div><div>d</div><div>c</div><div>d</div></div> 40 1 0
+<div style="display:flex;align-items:flex-end;height:50px"><div>c</div><div>d</div></div> 50 31 0
+<div>x</div><div style="overflow:hidden">y<br>z</div> 65 46 0
+<div>x</div><div style="display:flow-root">y<br>z</div> 60 41 0
+<div>x</div><div style="height:10px;overflow:hidden">y<br>z</div> 35 16 0
+<div>x</div><input> 41 21 0
+<div>x</div><div><img width=10 height=10></div> 40 21 0
+<div>x</div><hr> 43 24 0
+<ul style="margin:0"><li>x<li>y</ul> 40 21 0
+<div>x</div><div style="float:left">f</div> 40 1 0
+<div style="columns:2"><div>c</div><div>d</div></div> 20 1 0
+<fieldset style="margin:0"><div>c</div><div>d</div></fieldset> 60 28.6 0
+<div style="display:table"><div>c</div><div>d</div></div> 45 26 0
+<button><div>c</div><div>d</div></button> 36 16 0
+inline-flex 20 1 0
+inline-grid 40 1 0
+inline-table 40 1 0
+inline-flex;flex-direction:column 40 1 0
+inline-block;overflow:hidden 45 26 0
+inline-block;baseline-source:first 40 1 0

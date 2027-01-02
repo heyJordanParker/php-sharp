@@ -24,6 +24,17 @@ use parley_web::{CaseTransform, InlineBuilder, InlineBuilderScratch};
 
 type Builder<'a> = InlineBuilder<'a, TextBrush>;
 
+/// The place of an element in its line, with the distances that Chrome raises and lowers `super` and `sub` by.
+fn raised(align: parley::VerticalAlign, nodes: &crate::NodeTree, node: &crate::Node, scale: f32) -> parley::VerticalAlign {
+    let parts = match align.shift {
+        parley::BaselineShift::Sub => -5.0,
+        parley::BaselineShift::Super => 3.0,
+        _ => return align,
+    };
+    let size = node.parent.and_then(|id| nodes[id].primary_styles()).map_or(16.0, |styles| styles.get_font().font_size.used_size().px());
+    parley::VerticalAlign::new(align.alignment, parley::BaselineShift::Length((size / parts + f32::signum(parts)) * scale))
+}
+
 /// Whether a line breaks beside an element's edge: not between the edge and what it is the edge of, and outside of it
 /// where the text breaks, or at a box.
 fn breaks_at_edge(at: parley::LineBreakContext, is_in_words: bool) -> Option<bool> {
@@ -248,6 +259,8 @@ pub(crate) fn build_inline_layout_into(
                                     white_space_collapse: WhiteSpaceCollapse::Collapse,
                                     ..Default::default()
                                 });
+                            let mut style = style;
+                            style.vertical_align = raised(style.vertical_align, nodes, node, builder_scale);
                             if has_breaks_in_words(&style) {
                                 builder.set_line_break_override(Some(BREAKS_IN_WORDS));
                             }
@@ -288,7 +301,7 @@ pub(crate) fn build_inline_layout_into(
                                 height: 0.0,
                                 baseline: None,
                                 vertical_align: style
-                                    .map(|s| stylo_to_parley::vertical_align(s))
+                                    .map(|s| raised(stylo_to_parley::vertical_align(s), nodes, node, builder_scale))
                                     .unwrap_or_default(),
                             };
                             (

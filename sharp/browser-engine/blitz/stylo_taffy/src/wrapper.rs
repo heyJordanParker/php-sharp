@@ -285,6 +285,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
+        if self.flags.contains(StyleFlags::HAS_NO_SIZE) {
+            return taffy::Size { width: taffy::LengthPercentageAuto::auto(), height: taffy::LengthPercentageAuto::auto() };
+        }
         let position_styles = self.style.get_position();
         self.size(taffy::Size {
             width: self.limits.0.map_or_else(|| convert::min_size(&position_styles.min_width), taffy::LengthPercentageAuto::length),
@@ -294,6 +297,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
+        if self.flags.contains(StyleFlags::HAS_NO_SIZE) {
+            return taffy::Size { width: taffy::LengthPercentageAuto::auto(), height: taffy::LengthPercentageAuto::auto() };
+        }
         let position_styles = self.style.get_position();
         self.size(taffy::Size {
             width: self.limits.1.map_or_else(|| convert::max_size(&position_styles.max_width), taffy::LengthPercentageAuto::length),

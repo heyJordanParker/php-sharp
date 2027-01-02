@@ -39,6 +39,7 @@ pub(crate) mod list;
 pub(crate) mod multicol;
 pub(crate) mod paint_tree;
 mod limits;
+mod last_line;
 mod reach;
 pub(crate) mod replaced;
 pub(crate) mod round;
@@ -302,9 +303,9 @@ impl LayoutPassState<'_> {
             return output;
         }
         let mut inputs = inputs;
-        if let Some(width) = self.contained_width(dom_node_id(node_id), &inputs) {
-            inputs.known_dimensions.width = Some(width);
-        }
+        let contained = self.contained_size(dom_node_id(node_id), &inputs);
+        inputs.known_dimensions.width = contained.width.or(inputs.known_dimensions.width);
+        inputs.known_dimensions.height = contained.height.or(inputs.known_dimensions.height);
         self.limits_of_children(node_id, &inputs);
         if let Some(lines) = self.nodes[dom_node_id(node_id)].most_lines() {
             return self.clamped_layout(node_id, lines, inputs);
@@ -799,8 +800,23 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         inputs: taffy::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::LayoutOutput {
+        let id = dom_node_id(node_id);
+        let Some(floats) = block_ctx else {
+            return compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| tree.compute_child_layout_internal(node_id, inputs, None));
+        };
+        // Floats lie outside of what is remembered of a layout: where they stand now changes it, and what it placed has
+        // to be placed again.
+        let (stands_beside, mark) = (floats.has_active_floats(0.0), floats.float_mark());
+        if stands_beside || self.nodes[id].meets_floats.get() {
+            let output = self.compute_child_layout_internal(node_id, inputs, Some(&mut *floats));
+            self.nodes[id].meets_floats.set(stands_beside || floats.floats_placed_since(mark).next().is_some());
+            taffy::CacheTree::cache_store(self, node_id, &inputs, output.clone());
+            return output;
+        }
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
-            tree.compute_child_layout_internal(node_id, inputs, block_ctx)
+            let output = tree.compute_child_layout_internal(node_id, inputs, Some(&mut *floats));
+            tree.nodes[id].meets_floats.set(floats.floats_placed_since(mark).next().is_some());
+            output
         })
     }
 }

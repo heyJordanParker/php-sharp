@@ -10,6 +10,7 @@ use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::stylist::Stylist;
+use style::values::computed::Contain;
 use style::values::specified::ContainerType;
 use style::animation::{AnimationState, KeyframesIterationState};
 use selectors::matching::ElementSelectorFlags;
@@ -641,24 +642,32 @@ pub(crate) fn edges(node: &Node) -> (f32, f32) {
 }
 
 impl LayoutPassState<'_> {
-    /// The width a query container takes when its parent asks how wide its content is, which is none of its content's.
-    pub(crate) fn contained_width(&self, node_id: NodeId, inputs: &taffy::LayoutInput) -> Option<f32> {
+    /// The size a box takes that is laid out as if it were empty, which a query container is too: its width when its
+    /// parent asks how wide its content is, and its height when nothing else says it.
+    pub(crate) fn contained_size(&self, node_id: NodeId, inputs: &taffy::LayoutInput) -> taffy::Size<Option<f32>> {
         use taffy::{CoreStyle, MaybeResolve, ResolveOrZero};
         let node = &self.nodes[node_id];
-        let is_container = node.primary_styles().is_some_and(|styles| {
-            styles.get_box().get_container_type().intersects(ContainerType::INLINE_SIZE | ContainerType::SIZE)
-        });
-        let is_asked = inputs.known_dimensions.width.is_none() && !inputs.available_space.width.is_definite();
-        if !is_container || !is_asked {
-            return None;
+        let Some((has_width, has_height)) = node.primary_styles().map(|styles| {
+            let (kind, contain) = (*styles.get_box().get_container_type(), styles.get_box().slow_clone_contain());
+            let is_whole = kind.contains(ContainerType::SIZE) || contain.contains(Contain::SIZE);
+            (is_whole || kind.contains(ContainerType::INLINE_SIZE) || contain.contains(Contain::INLINE_SIZE), is_whole)
+        }) else {
+            return taffy::Size::NONE;
+        };
+        if !has_width {
+            return taffy::Size::NONE;
         }
         let style = node.layout_style();
-        if style.size().width.maybe_resolve(inputs.parent_size.width, resolve_calc_value).is_some() {
-            return None;
+        let parent = inputs.parent_size;
+        let around = style.padding().resolve_or_zero(parent.width, resolve_calc_value) + style.border().resolve_or_zero(parent.width, resolve_calc_value);
+        let around = taffy::Size { width: around.left + around.right, height: around.top + around.bottom };
+        let asks_width = inputs.known_dimensions.width.is_none() && !inputs.available_space.width.is_definite();
+        let asks_height = has_height && inputs.known_dimensions.height.is_none() && style.aspect_ratio().is_none();
+        let least = style.min_size().height.maybe_resolve(parent.height, resolve_calc_value).unwrap_or(0.0);
+        taffy::Size {
+            width: (asks_width && style.size().width.maybe_resolve(parent.width, resolve_calc_value).is_none()).then_some(around.width),
+            height: (asks_height && style.size().height.maybe_resolve(parent.height, resolve_calc_value).is_none()).then_some(around.height.max(least)),
         }
-        let around = style.padding().resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
-            + style.border().resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
-        Some(around.horizontal_components().sum())
     }
 }
 
@@ -765,13 +774,13 @@ impl BaseDocument {
         let size = holder.primary_styles()?.get_font().font_size.used_size().px();
         let (x, y) = self.text_origin(root, layout);
         let boxed = |left: f64, right: f64, line: usize| {
-            let baseline = layout.layout.get(line).map_or(0.0, |line| f64::from(line.metrics().baseline)) / scale;
+            let baseline = crate::carets::baseline_at(&layout.layout, line, start);
             let (up, down) = crate::carets::letters(&layout.layout, line, start, size);
             BoundingRect { x: x + left / scale, y: y + baseline - up, width: (right - left) / scale, height: up + down }
         };
         let whole = parley::Selection::new(cursor(start, parley::Affinity::Downstream), cursor(end, parley::Affinity::Upstream));
         let found = whole.geometry(&layout.layout).into_iter().map(|(part, line)| boxed(part.x0, part.x1, line));
-        Some(found.map(|rect| self.transformed(root.id, rect)).collect())
+        Some(found.map(|rect| self.transformed(root.id, rect).snapped()).collect())
     }
 }
 
