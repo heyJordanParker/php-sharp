@@ -12615,7 +12615,7 @@ internal struct Line
 - **A page with no such first line can't hold an `@on…`:** `an event handler runs in the browser, and no page that runs there shows this view: write `@rendermode InteractiveWebAssembly` as the page's first line`. A component needs no such line: it runs where the page that shows it does.
 - **The browser has no files, no database and no process,** so code of a page that reaches one is a compile error that names the method. The page calls the server for it.
 
-<!-- example view-refused -->
+<!-- example page-handler-refused -->
 ```sharphtml
 @* app/Web/Button.sharphtml *@
 <button @onclick=@this.more>x</button>   @* compile error: an event handler runs in the browser, and no page that runs there shows this view: write `@rendermode InteractiveWebAssembly` as the page's first line *@
