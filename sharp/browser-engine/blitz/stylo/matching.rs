@@ -704,6 +704,16 @@ trait PrivateMatchMethods: TElement {
             );
         }
 
+        if animation_set.has_new_scripted() {
+            let mut resolver = StyleResolverForElement::new(
+                *self,
+                context,
+                RuleInclusion::All,
+                PseudoElementResolution::IfApplicable,
+            );
+            animation_set.compute_scripted::<Self>(*self, &shared_context, &new_values, &mut resolver);
+        }
+
         animation_set.update_transitions_for_new_style(
             might_need_transitions_update,
             &shared_context,

@@ -23,6 +23,7 @@ use style::stylesheets::{CssRuleType, Origin, OriginSet, UrlExtraData};
 use style::stylist::RegisterCustomPropertyResult;
 use style::values::computed::length::CSSPixelLength;
 use style::values::computed::{GridTemplateAreas, GridTemplateComponent, LengthPercentage};
+use style::values::generics::length::GenericMargin;
 use style::values::generics::position::{Inset as GenericInset, PreferredRatio};
 use style::values::resolved;
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
@@ -51,13 +52,20 @@ fn resolve_inset<P>(val: &GenericInset<P, LengthPercentage>, basis: f32) -> Opti
     }
 }
 
-/// Serialize a transform matrix component rounded to 6 decimal places (as
-/// browsers do when serializing resolved transform matrices)
+/// Serialize a transform matrix component with six digits, as Chrome does (C's `%.6g`).
 fn format_matrix_component(v: f64) -> String {
-    let rounded = (v * 1e6).round() / 1e6;
-    // Avoid "-0"
-    let rounded = if rounded == 0.0 { 0.0 } else { rounded };
-    format!("{rounded}")
+    // What a turn leaves of a zero is one
+    if v.abs() < 1e-15 {
+        return "0".to_string();
+    }
+    let short = format!("{v:.5e}");
+    let (digits, power) = short.split_once('e').unwrap_or((&short, "0"));
+    let power: i32 = power.parse().unwrap_or_default();
+    if (-4..6).contains(&power) {
+        return format!("{}", short.parse::<f64>().unwrap_or(v));
+    }
+    let digits = digits.trim_end_matches('0').trim_end_matches('.');
+    format!("{digits}e{}{:02}", if power < 0 { '-' } else { '+' }, power.abs())
 }
 
 /// Serialize a used transform matrix the way `getComputedStyle()` does
@@ -512,6 +520,17 @@ impl BaseDocument {
             "margin-top" | "margin-right" | "margin-bottom" | "margin-left" if has_layout_box => {
                 // Used value: the margin resolved by layout (percentages and
                 // `auto` margins resolved to lengths)
+                let style = node.primary_styles().map(|style| match property_name {
+                    "margin-top" => style.slow_clone_margin_top(),
+                    "margin-right" => style.slow_clone_margin_right(),
+                    "margin-bottom" => style.slow_clone_margin_bottom(),
+                    _ => style.slow_clone_margin_left(),
+                });
+                if let Some(GenericMargin::LengthPercentage(fixed)) = &style
+                    && let Some(fixed) = fixed.to_length()
+                {
+                    return fixed.to_css_string();
+                }
                 let layout = node.final_layout();
                 let margin = match property_name {
                     "margin-top" => layout.margin.top,

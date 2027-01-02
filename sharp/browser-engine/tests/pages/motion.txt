@@ -1,0 +1,63 @@
+first
+0 100px 100.0
+250 200px 200.0
+500 300px 300.0
+750 268.453px 268.5
+999 200.328px 200.3
+ paused wide 1 2 true
+[{"offset":null,"easing":"linear","composite":"auto","width":"100px","computedOffset":0},{"offset":null,"easing":"ease-in","composite":"auto","width":"300px","computedOffset":0.5},{"offset":null,"easing":"linear","composite":"auto","width":"200px","computedOffset":1}]
+{"delay":0,"direction":"normal","duration":1000,"easing":"linear","endDelay":0,"fill":"auto","iterationStart":0,"iterations":1}
+{"delay":0,"direction":"normal","duration":1000,"easing":"linear","endDelay":0,"fill":"none","iterationStart":0,"iterations":1,"activeDuration":1000,"currentIteration":0,"endTime":1000,"localTime":999,"progress":0.999}
+100px idle  
+0 matrix(1, 0, 0, 1, 0, 0) 0 0 0 1150 1000 0
+100 matrix(1, 0, 0, 1, 0, 0) 0 0 0 1150 1000 100
+200 matrix(1, 0, 0, 1, 37.8138, 0) 0.68 0.25 0 1150 1000 200
+300 matrix(1, 0, 0, 1, 68.4643, 0) 1 0.5 0 1150 1000 300
+500 matrix(1, 0, 0, 1, 100, 0) 0.5 1 1 1150 1000 500
+700 matrix(1, 0, 0, 1, 68.4643, 0) 1 0.5 1 1150 1000 700
+900 matrix(1, 0, 0, 1, 0, 0) 0 0 2 1150 1000 900
+1100 matrix(1, 0, 0, 1, 68.4643, 0) 1 0.5 2 1150 1000 1100
+1150 matrix(1, 0, 0, 1, 68.4643, 0) 1 0.5 2 1150 1000 1150
+1200 matrix(1, 0, 0, 1, 68.4643, 0) 1 0.5 2 1150 1000 1200
+[{"offset":null,"easing":"ease-out","composite":"auto","transform":"none","opacity":"0","computedOffset":0},{"offset":null,"easing":"ease-out","composite":"auto","opacity":"1","computedOffset":0.5},{"offset":null,"easing":"ease-out","composite":"auto","transform":"translateX(100px)","opacity":"0.5","computedOffset":1}]
+22px finished 100
+-12.3909px
+72.3909px
+22px
+0.5
+opacity: 0.8; 0.8
+TypeError
+TypeError
+TypeError
+idle    true active DocumentTimeline
+running true 0 
+1 100
+v ready false number
+v finished true finished 0
+v finish AnimationPlaybackEvent 0
+css
+CSSAnimation kk running {"delay":0,"direction":"alternate","duration":90,"easing":"linear","endDelay":0,"fill":"none","iterationStart":0,"iterations":2}
+CSSTransition,opacity,running,80,linear,[{"offset":0,"easing":"linear","composite":"auto","opacity":"1","computedOffset":0},{"offset":1,"easing":"linear","composite":"auto","opacity":"0","computedOffset":1}] CSSTransition,width,running,50,ease,[{"offset":0,"easing":"linear","composite":"auto","width":"100px","computedOffset":0},{"offset":1,"easing":"linear","composite":"auto","width":"200px","computedOffset":1}]
+t done 0 200px 0
+k done 2px
+gone
+1 0
+0.5
+t cancelled AbortError
+far
+z finished
+z finish AnimationPlaybackEvent 60
+z on finished 1 0
+stop
+idle
+1 Infinity
+AbortError The user aborted a request.
+s cancel AnimationPlaybackEvent 
+away
+0 3
+d finished
+one
+r2 finish AnimationPlaybackEvent 20
+r3 finish AnimationPlaybackEvent 20
+r2 remove AnimationPlaybackEvent 20
+2 0.3

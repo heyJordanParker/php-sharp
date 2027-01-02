@@ -43,6 +43,7 @@ mod config;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;
 mod debug;
+mod effects;
 mod events;
 mod form;
 mod held;
@@ -68,6 +69,7 @@ mod stylo;
 mod stylo_to_cursor_icon;
 mod stylo_to_kurbo;
 pub mod text;
+pub use effects::{Effect, StyleAnimation};
 /// White space collapsing and offset mapping for inline layout text.
 pub mod traversal;
 /// Versioned storage for the nodes of the DOM tree.

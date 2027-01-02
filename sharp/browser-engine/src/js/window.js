@@ -52,7 +52,7 @@ class Document extends Node {
   get adoptedStyleSheets() { return this._adopted ??= sheetList(this); }
   set adoptedStyleSheets(sheets) { this._adopted = sheetList(this, sheets); }
   get fonts() { return fonts; }
-  get timeline() { return { currentTime: clock.now - clock.origin }; }
+  get timeline() { return timeline; }
   get implementation() { return this._implementation ??= implementation(); }
   getElementById(id) { return at(native.byId(String(id))); }
   getElementsByName(name) { const selector = `[name="${CSS.escape(String(name))}"]`; return live(() => all(native.query(0, selector, true)), NodeList); }
@@ -80,7 +80,7 @@ class Document extends Node {
   elementsFromPoint(x, y) { return seenAt(x, y, this); }
   getSelection() { return selection; }
   hasFocus() { return true; }
-  getAnimations() { return [...playing]; }
+  getAnimations() { return animationsOf(null); }
   exitFullscreen() { return Promise.resolve(); }
   execCommand(name, _ui, value) { return execCommand(name, value); }
   queryCommandSupported(name) { return Object.keys(commands).some((one) => one.toLowerCase() === String(name).toLowerCase()) || /^(copy|cut|selectall|stylewithcss|defaultparagraphseparator)$/i.test(name); }
@@ -489,7 +489,7 @@ const members = {
   Date: PageDateCall, Image, Option, Audio, DOMException, EventTarget, ...events, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Attr, NamedNodeMap, DOMTokenList, NodeList, HTMLCollection, HTMLOptionsCollection, HTMLFormControlsCollection, RadioNodeList, FileList,
   ...interfaces, SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGPathElement, SVGSVGElement, MathMLElement: class MathMLElement extends Element {}, Document, HTMLDocument, XMLDocument, Window,
   MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, MediaQueryList,
-  CSSStyleDeclaration, CSSStyleSheet, StyleSheet, StyleSheetList, CSSRule, CSSStyleRule, CSSRuleList, FontFace, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, DOMParser, XMLSerializer, DocumentType, CDATASection, Range, Selection, TreeWalker, NodeIterator, Animation, KeyframeEffect,
+  CSSStyleDeclaration, CSSStyleSheet, StyleSheet, StyleSheetList, CSSRule, CSSStyleRule, CSSRuleList, FontFace, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, DOMParser, XMLSerializer, DocumentType, CDATASection, Range, Selection, TreeWalker, NodeIterator, Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, CSSAnimation, CSSTransition,
   URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal, Blob, File, FileReader, FormData, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestUpload, XMLHttpRequestEventTarget, EventSource, MessageChannel, MessagePort, BroadcastChannel, Storage, History, Location,
   WebSocket, SharedWorker: missing("SharedWorker"), RTCPeerConnection: missing("RTCPeerConnection"), Notification: Object.assign(missing("Notification"), { permission: "default", requestPermission: async () => "denied" }), DataTransfer: class DataTransfer { constructor() { this._data = new Map(); this._files = []; this.dropEffect = "none"; this.effectAllowed = "all"; const files = this._files; this.items = { get length() { return files.length; }, add(file) { files.push(file); } }; } get files() { return fileList(this._files); } get types() { return [...this._data.keys(), ...this._files.length ? ["Files"] : []]; } setData(kind, text) { this._data.set(kind, String(text)); } getData(kind) { return this._data.get(kind === "text" ? "text/plain" : kind) ?? ""; } clearData(kind) { kind === undefined ? this._data.clear() : this._data.delete(kind); } setDragImage() {} },
   ClipboardItem: class ClipboardItem { constructor(items) { this._items = items; this.types = Object.keys(items); } async getType(kind) { const one = await this._items[kind]; return typeof one === "string" ? new Blob([one], { type: kind }) : one; } },

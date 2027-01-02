@@ -187,6 +187,7 @@ function lastLetter(text, at) {
   return Math.max(at, 0);
 }
 const hostOf = (node) => { let element = isElement(node) ? node : node?.parentElement, host = null; for (; element?.isContentEditable; element = element.parentElement) host = element; return host; };
+const elementOf = (node) => isElement(node) ? node : node.parentElement;
 const isOne = (node) => isElement(node) && (WHOLE.test(node.localName) || node.getAttribute("contenteditable") === "false");
 
 // What a place is to the eye: two places with one key look the same, and one without a key is none for a caret.
@@ -223,7 +224,7 @@ function caretBox(node, offset, atEnd = false) {
   const child = node instanceof Text ? null : node.childNodes[offset], last = node instanceof Text ? null : node.childNodes[offset - 1];
   const found = node instanceof Text ? native.caret(node._i, offset, false, atEnd) : isOne(child) ? native.caret(child._i, 0, false) : isOne(last) ? native.caret(last._i, 1, false) : null;
   if (found) return { x: found[2], y: found[3], height: found[5] };
-  const { x, y, height } = (isElement(node) ? node : node.parentElement).getBoundingClientRect();
+  const { x, y, height } = (elementOf(node)).getBoundingClientRect();
   return { x, y, height: Math.min(height, 20) };
 }
 function placeAt(x, y, within) {
@@ -258,7 +259,7 @@ function moveCaret(host, by, back, extends_) {
   else to = node instanceof Text ? placeOfLine(node, offset, back) : null;
   to ??= by === "row" && node instanceof Text ? placeOfLine(node, offset, back) : null;
   to ??= here;
-  if (extends_ && range.collapsed && !dispatch(node, trusted("Event", "selectstart", { bubbles: true, cancelable: true }))) return;
+  if (extends_ && range.collapsed && !dispatch(elementOf(node), trusted("Event", "selectstart", { bubbles: true, cancelable: true }))) return;
   const [into, where_, atEnd = false] = to;
   extends_ ? selection.setBaseAndExtent(from, i, into, where_) : selection.setBaseAndExtent(into, where_, into, where_);
   carried = wanted;
@@ -322,7 +323,7 @@ function press(target, x, y, count, extends_) {
   const near = placeAt(x, y, target), place = near?.slice(0, 2), held = selection._range;
   // A click on what is selected takes the selection away once the button comes up.
   if (place && count === 1 && held && !held.collapsed && !hostOf(target) && held.isPointInRange(...place)) { dragged = { isHeld: true }; return; }
-  if (!place || !dispatch(place[0], trusted("Event", "selectstart", { bubbles: true, cancelable: true }))) return;
+  if (!place || !dispatch(elementOf(place[0]), trusted("Event", "selectstart", { bubbles: true, cancelable: true }))) return;
   const host = hostOf(target) ?? document.body, [node, offset] = place;
   if (count === 2 && node instanceof Text) { const [from, to] = wordAt(node.data, offset, near[2]); selection.setBaseAndExtent(node, from, node, to); }
   else if (count === 3) { const block = blockOf(node, host) ?? host; selection.setBaseAndExtent(...placeOfEnd(block, true) ?? [block, 0], ...placeOfEnd(block, false) ?? [block, sizeOf(block)]); }
@@ -352,9 +353,9 @@ const getComputedStyleOf = (element, name) => native.computed(element._i, name, 
 const isInline = (element) => /^(inline|contents)/.test(getComputedStyleOf(element, "display"));
 const CELL = /^(td|th|caption)$/;
 // The paragraph that a place is in, when it is in one of its own.
-function blockOf(node, host) { for (let one = isElement(node) ? node : node.parentElement; one && one !== host; one = one.parentElement) if (!isInline(one)) return CELL.test(one.localName) ? null : one; return null; }
+function blockOf(node, host) { for (let one = elementOf(node); one && one !== host; one = one.parentElement) if (!isInline(one)) return CELL.test(one.localName) ? null : one; return null; }
 // The element that holds the paragraphs around a place.
-function holderOf(node, host) { for (let one = isElement(node) ? node : node.parentElement; one && one !== host; one = one.parentElement) if (CELL.test(one.localName)) return one; return host; }
+function holderOf(node, host) { for (let one = elementOf(node); one && one !== host; one = one.parentElement) if (CELL.test(one.localName)) return one; return host; }
 const isEmpty = (node) => node instanceof CharacterData ? !node.data || !(node instanceof Text) : !isOne(node) && [...node.childNodes].every(isEmpty);
 const filler = (block) => { const inner = [...block.querySelectorAll("br")]; return inner.length === 1 && !block.textContent && !block.querySelector("img,input,hr,video,canvas,svg,[contenteditable=false]") ? inner[0] : null; };
 // A paragraph with nothing in it keeps its height by a line break.
@@ -618,7 +619,7 @@ function parted(node) {
   if (node.nextSibling) { const after = holder.cloneNode(false); insert(holder.parentNode, after, holder.nextSibling); while (node.nextSibling) insert(after, node.nextSibling, null); }
   return holder;
 }
-const stylesAt = (name) => { const { startContainer: node } = selection._range; return FORMATS[name].is(isElement(node) ? node : node.parentElement); };
+const stylesAt = (name) => { const { startContainer: node } = selection._range; return FORMATS[name].is(elementOf(node)); };
 function restyle(change) {
   const texts = picked();
   if (!texts.length) return;
@@ -842,14 +843,14 @@ function commandValue(name) {
   name = String(name).toLowerCase();
   const node = selection.anchorNode, host = hostOf(node);
   if (!host) return "";
-  const element = isElement(node) ? node : node.parentElement;
+  const element = elementOf(node);
   if (name === "formatblock") return ancestors(element).find((one) => HEADING.test(one.localName) && one !== host && host.contains(one))?.localName ?? "";
   const style = { forecolor: "color", backcolor: "background-color", hilitecolor: "background-color", fontname: "font-family" }[name];
   return style ? getComputedStyleOf(element, style) : commandState(name) ? "true" : "false";
 }
 
 // Who hears of the clipboard: the field, or the element that the selection starts in.
-const clipped = (element) => { const node = selection._range?.startContainer; return isText(element) || !node?._isIn || !element.contains(node) ? element : isElement(node) ? node : node.parentElement; };
+const clipped = (element) => { const node = selection._range?.startContainer; return isText(element) || !node?._isIn || !element.contains(node) ? element : elementOf(node); };
 // What was copied last, as the page gave it beside its plain text.
 let copied = { text: "", html: "" };
 function copy(element, kind) {
@@ -890,7 +891,7 @@ function keyInText(element, key) {
 }
 function selectAll(host) {
   const from = placeOfEnd(host, true) ?? [host, 0], to = placeOfEnd(host, false) ?? [host, sizeOf(host)];
-  if (dispatch(from[0], trusted("Event", "selectstart", { bubbles: true, cancelable: true }))) selection.setBaseAndExtent(from[0], from[1], to[0], to[1]);
+  if (dispatch(elementOf(from[0]), trusted("Event", "selectstart", { bubbles: true, cancelable: true }))) selection.setBaseAndExtent(from[0], from[1], to[0], to[1]);
 }
 const SHORTCUTS = { b: "bold", i: "italic", u: "underline" };
 function shortcut(element, key) {

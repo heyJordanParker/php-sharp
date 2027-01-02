@@ -595,6 +595,11 @@ impl Page {
         i32::try_from(place).unwrap_or(-1)
     }
 
+    /// Time moved something in the page that `fresh` has to see.
+    pub fn outdate(&mut self) {
+        self.resolved = None;
+    }
+
     /// Works out the styles and the boxes of the page as it is now.
     pub fn fresh(&mut self) {
         self.fit();

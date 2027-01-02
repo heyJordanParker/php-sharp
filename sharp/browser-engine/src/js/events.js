@@ -203,6 +203,7 @@ function call(target, event, capturing) {
   if (list) {
     for (const one of [...list]) {
       if (one.removed || one.capture !== capturing) continue;
+      if (one.listener === HANDLERS) { handler(target, event); if (event._stopNow) return; continue; }
       if (one.once) target.removeEventListener(event._type, one.listener, one.capture);
       event._passive = one.passive;
       try {
@@ -275,7 +276,6 @@ function dispatch(target, event) {
   if (!event._stop) {
     event._phase = 2;
     call(target, event, true);
-    if (!event._stopNow) handler(target, event);
     if (!event._stopNow) call(target, event, false);
   }
   if (event._bubbles || seen) {
@@ -283,8 +283,7 @@ function dispatch(target, event) {
       if (!event._bubbles && !isAt(at)) continue;
       event._phase = isAt(at) ? 2 : 3;
       step(at);
-      handler(path[at], event);
-      if (!event._stopNow) call(path[at], event, false);
+      call(path[at], event, false);
     }
   }
   window.event = before;
@@ -295,12 +294,25 @@ function dispatch(target, event) {
   return !event._canceled;
 }
 
+// An `on<event>` is called among the listeners, at the place it came to. An attribute was there before them.
+function setHandler(target, type, value, isAttribute) {
+  const all = target[HANDLERS] ??= new Map(), had = all.get(type) != null;
+  all.set(type, value);
+  if (had === (value !== null)) return;
+  const places = target[LISTENERS] ??= new Map();
+  if (!places.has(type)) places.set(type, []);
+  const list = places.get(type);
+  if (had) { const at = list.findIndex((one) => one.listener === HANDLERS); list[at].removed = true; list.splice(at, 1); return; }
+  const one = { listener: HANDLERS, capture: false, once: false, passive: false, removed: false };
+  isAttribute ? list.unshift(one) : list.push(one);
+}
+
 // Gives a class the `on<event>` properties of these events.
 function handlers(type, names) {
   for (const name of names) {
     Object.defineProperty(type.prototype ?? type, "on" + name, {
       get() { if (this._i !== undefined) readHandlers(this, name); return this[HANDLERS]?.get(name) ?? null; },
-      set(value) { (this[HANDLERS] ??= new Map()).set(name, typeof value === "function" || typeof value === "object" ? value : null); },
+      set(value) { setHandler(this, name, typeof value === "function" || typeof value === "object" ? value : null, false); },
       enumerable: true,
       configurable: true,
     });
@@ -326,7 +338,7 @@ function readHandlers(target, type) {
     }
     // Errors and load events of the body belong to the window.
     const owner = element.localName === "body" && ["load", "error", "resize", "hashchange", "popstate", "beforeunload", "message", "storage"].includes(type) ? window : element;
-    (owner[HANDLERS] ??= new Map()).set(type, compiled);
+    setHandler(owner, type, compiled, true);
   }
 }
 
@@ -337,7 +349,7 @@ function readHandlers(target, type) {
 let loop = { now: 0, busy: 0, ids: 0, order: 0, running: null, tasks: [], timers: new Map(), frames: [], worlds: [], channels: new Set() };
 const clock = { get now() { return loop.now; }, origin: 0 };
 // This document as the others know it. src/js/frames.js adds to it.
-const world = { attempt, leaving: false, gone: false, loads: true, stale: () => native.version() !== drew, moving: () => native.moving(), draw: drawOne };
+const world = { attempt, leaving: false, gone: false, loads: true, stale: () => native.version() !== drew, moving: () => { const own = nextAnimation(), at = native.moving(); return own && at ? Math.min(own, at) : own || at; }, draw: drawOne, turn: turnAnimations };
 const isLeaving = () => loop.worlds[0].leaving;
 
 function report(error) {
@@ -436,6 +448,7 @@ function moving() {
   return first;
 }
 function drawOne() {
+  turnAnimations();
   if (world.holder) resized();
   for (let round = 0; round < 16; round += 1) {
     drew = native.version();
@@ -451,6 +464,7 @@ function drawOne() {
 }
 
 function callFrames() {
+  for (const one of [...loop.worlds]) if (!one.gone) one.turn();
   const ready = loop.frames;
   loop.frames = [];
   for (const one of ready) if (!one.world.gone) one.world.attempt(one.run);

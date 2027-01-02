@@ -1,6 +1,6 @@
 // What a person does to the page: the pointer, the keyboard and the fields. src/act.rs found the element and where it lies.
 
-const pointer = { x: 0, y: 0, over: null, down: null, last: null, count: 0, buttons: 0 };
+const pointer = { x: 0, y: 0, over: null, down: null, last: null, count: 0, buttons: 0, refused: false };
 const pressed = { Control: false, Shift: false, Alt: false, Meta: false };
 const keysHeld = () => ({ ctrlKey: pressed.Control, shiftKey: pressed.Shift, altKey: pressed.Alt, metaKey: pressed.Meta });
 const where = (more) => ({ clientX: pointer.x, clientY: pointer.y, screenX: pointer.x, screenY: pointer.y, view: window, composed: true, buttons: pointer.buttons, ...keysHeld(), ...more });
@@ -37,7 +37,7 @@ const input = {
       pointer.over = to;
     }
     if (frame) { frame.inner.page.input.move(x - frame.box[0], y - frame.box[1]); return; }
-    both(to, "move", { button: -1, ...by }).mouse();
+    { const told = both(to, "move", { button: -1, ...by }); if (!pointer.refused) told.mouse(); }
     if (dragged && pointer.buttons & 1) dragTo(to, x, y);
     checkpoint();
   },
@@ -63,7 +63,9 @@ const input = {
     const { allowed, mouse } = both(target, "down", { button, count });
     checkpoint();
     dragged = null;
-    if (allowed ? mouse() : true) {
+    // A page that refuses the pointer's event gets none of the mouse until the button is up, and nothing else happens.
+    pointer.refused = !allowed;
+    if (allowed && mouse()) {
       const open = [...shown].reverse().filter((one) => one.popover === "auto" && !one.contains(target) && !one._invoker?.contains(target));
       const aim = ancestors(target).find((one) => native.focusable(one._i, false));
       focusOn(aim ?? null, false);
@@ -76,7 +78,9 @@ const input = {
     if (entered && !captured) { entered.page.input.up(button, count); return; }
     const target = captured ?? at(native.hit(pointer.x, pointer.y)[0] ?? -1) ?? document.documentElement;
     pointer.buttons &= ~(button === 0 ? 1 : button === 2 ? 2 : 4);
-    both(target, "up", { button, count }).mouse();
+    const told = both(target, "up", { button, count });
+    if (!pointer.refused) told.mouse();
+    pointer.refused = false;
     if (dragged?.isHeld) selection.removeAllRanges();
     dragged = null;
     native.active(-1);

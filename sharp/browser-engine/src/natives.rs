@@ -3,7 +3,7 @@
 
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::node::NodeFlags;
-use blitz_dom::{BaseDocument, BoundingRect, LocalName, Namespace, Node, NodeData, NodeId, QualName, ScrollBehavior};
+use blitz_dom::{BaseDocument, BoundingRect, Effect, LocalName, Namespace, Node, NodeData, NodeId, QualName, ScrollBehavior};
 use blitz_traits::events::DomEventData;
 use markup5ever::{local_name, ns};
 use sha1::Digest;
@@ -55,7 +55,7 @@ natives! {
     "historyLength" => history_length, "travel" => travel, "leave" => leave, "popup" => popup, "download" => download,
     "referrer" => referrer, "clipboard" => clipboard, "dialog" => dialog, "view" => view, "quirks" => quirky, "line" => line,
     "write" => write, "run" => run, "module" => module, "importMap" => import_map, "log" => log, "report" => report,
-    "note" => note, "lack" => lack, "gap" => gap, "microtasks" => microtasks, "version" => version, "draw" => draw, "moving" => moving,
+    "note" => note, "lack" => lack, "gap" => gap, "microtasks" => microtasks, "version" => version, "draw" => draw, "moving" => moving, "effect" => effect, "ease" => ease, "animations" => animations, "endAnimation" => end_animation,
     "now" => now, "touch" => touch, "nextScript" => next_script, "frame" => frame, "closeFrame" => close_frame,
     "frameBox" => frame_box, "worker" => worker, "adopt" => adopt, "attachShadow" => attach_shadow, "shadowed" => shadowed, "shadowRoot" => shadow_root, "host" => host,
     "isClosed" => is_closed, "slotOf" => slot_of, "assigned" => assigned, "changedSlots" => changed_slots,
@@ -1832,6 +1832,71 @@ fn moving(_: Scope, _: Args, mut give: Give) {
     let page = page();
     let since = (page.now() - page.origin_time) / 1000.0;
     give.set_double(page.document.next_turn(since).map_or(0.0, |at| page.origin_time + at * 1000.0));
+}
+
+/// Moves a script's animation to a part of its way. Whether the script itself did that, or time.
+fn effect(scope: Scope, args: Args, _: Give) {
+    let node = node(scope, &args, 0);
+    let (pseudo, keyframes, composite) = (maybe(scope, &args, 1), string(scope, &args, 3), string(scope, &args, 4));
+    let effect = Effect { node, pseudo: pseudo.as_deref(), id: number(scope, &args, 2) as u64, keyframes: &keyframes, composite: &composite };
+    let progress = (!args.get(5).is_null()).then(|| number(scope, &args, 5));
+    document().move_effect(&effect, progress);
+    if flag(scope, &args, 6) {
+        changed(node);
+    } else {
+        page().outdate();
+    }
+}
+
+fn ease(scope: Scope, args: Args, mut give: Give) {
+    match document().ease(&string(scope, &args, 0), number(scope, &args, 1), flag(scope, &args, 2)) {
+        Some(at) => give.set_double(at),
+        None => give.set_null(),
+    }
+}
+
+/// The transitions and animations of the styles, each with its times in milliseconds of the page's.
+fn animations(scope: Scope, _: Args, mut give: Give) {
+    let page = page();
+    page.fresh();
+    let all = page.document.style_animations();
+    let told: Vec<_> = all
+        .iter()
+        .map(|one| {
+            let text = |text: &str| scripts::text(scope, text).into();
+            let seconds = |time: f64| v8::Number::new(scope, (time * 1e6).round() / 1e3).into();
+            let [from, to, easing] = one.between.as_ref().map_or([""; 3], |between| between.each_ref().map(String::as_str));
+            let node = page.number(one.node);
+            let members = [
+                v8::Integer::new(scope, node).into(),
+                text(one.pseudo.unwrap_or_default()),
+                text(&one.name),
+                v8::Boolean::new(scope, one.is_transition).into(),
+                seconds(one.starts),
+                seconds(one.delay),
+                seconds(one.duration),
+                v8::Number::new(scope, one.iterations).into(),
+                text(one.fill),
+                text(one.direction),
+                v8::Boolean::new(scope, one.is_paused).into(),
+                text(from),
+                text(to),
+                text(easing),
+            ];
+            array(scope, members).into()
+        })
+        .collect();
+    give.set(array(scope, told).into());
+}
+
+fn end_animation(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    let (pseudo, name) = (string(scope, &args, 1), string(scope, &args, 2));
+    let page = page();
+    let now = (page.now() - page.origin_time) / 1000.0;
+    let pseudo = (!pseudo.is_empty()).then_some(pseudo.as_str());
+    page.document.end_style_animation(id, pseudo, &name, flag(scope, &args, 3), flag(scope, &args, 4), now);
+    changed(id);
 }
 
 fn now(scope: Scope, args: Args, _: Give) {

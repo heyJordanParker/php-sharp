@@ -14,10 +14,11 @@ use crate::natives;
 use crate::page::{Page, Turn, bind, current};
 
 /// The page's side of the browser, in the order its parts need each other.
-const SOURCES: [&str; 13] = [
+const SOURCES: [&str; 14] = [
     include_str!("js/events.js"),
     include_str!("js/standards.js"),
     include_str!("js/dom.js"),
+    include_str!("js/animations.js"),
     include_str!("js/web.js"),
     include_str!("js/html.js"),
     include_str!("js/canvas.js"),

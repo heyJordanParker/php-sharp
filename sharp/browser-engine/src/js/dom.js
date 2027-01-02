@@ -449,7 +449,7 @@ class ShadowRoot extends DocumentFragment {
   elementFromPoint(x, y) { return seenAt(x, y, this)[0] ?? null; }
   elementsFromPoint(x, y) { return seenAt(x, y, this); }
   getSelection() { return selection; }
-  getAnimations() { return [...playing]; }
+  getAnimations() { return animationsOf(this).filter((one) => one.effect.target.getRootNode() === this); }
 }
 
 // ---- Shadow trees
@@ -799,7 +799,7 @@ class Element extends Node {
   requestPointerLock() { return lack("Element.requestPointerLock"); }
   computedStyleMap() { const style = getComputedStyle(this); return { get: (name) => ({ toString: () => style.getPropertyValue(name), value: style.getPropertyValue(name) }) }; }
   animate(keyframes, options) { return animate(this, keyframes, options); }
-  getAnimations() { return [...playing].filter((one) => one.effect.target === this); }
+  getAnimations(options) { return animationsOf(this, options); }
 }
 mix(Element, childNode, sibling, parentNode, byName);
 let captured = null;
@@ -815,73 +815,3 @@ function scrolled() {
   }
 }
 function scrollTo(element, x, y) { native.scroll(element ? element._i : -1, Number(x) || 0, Number(y) || 0); scrolled(); }
-
-// ---- An animation a script starts. The engine runs the styles' own; this one goes to its end at its time.
-
-const playing = new Set();
-class KeyframeEffect {
-  constructor(target, keyframes, options) { this.target = target; this._keyframes = keyframes; this._options = typeof options === "number" ? { duration: options } : options ?? {}; }
-  getKeyframes() { return Array.isArray(this._keyframes) ? this._keyframes : [this._keyframes]; }
-  getTiming() { return { delay: 0, endDelay: 0, duration: 0, iterations: 1, easing: "linear", fill: "auto", direction: "normal", ...this._options }; }
-  getComputedTiming() { const timing = this.getTiming(); return { ...timing, endTime: timing.delay + timing.duration * timing.iterations + timing.endDelay, activeDuration: timing.duration * timing.iterations, progress: null }; }
-  updateTiming(options) { Object.assign(this._options, options); }
-}
-class Animation extends EventTarget {
-  constructor(effect) { super(); this.effect = effect; this.playState = "idle"; this.playbackRate = 1; this.id = ""; this.pending = false; this.timeline = null; this.startTime = null; this._at = 0; this._reset(); }
-  _reset() { this.finished = new Promise((resolve, reject) => { this._resolve = resolve; this._reject = reject; }); this.finished.catch(() => {}); this.ready = Promise.resolve(this); }
-  get currentTime() { return this.playState === "running" ? this._at + (clock.now - this._from) * this.playbackRate : this._at; }
-  set currentTime(value) { this._at = Number(value) || 0; this._from = clock.now; if (this.playState === "running") this._wait(); }
-  play() { if (this.playState === "finished") { this._at = 0; this._reset(); } this.playState = "running"; this._from = clock.now; this.startTime = clock.now - clock.origin; playing.add(this); this._show(0); this._wait(); }
-  _wait() { clearTimer(this._timer); const end = this.effect.getComputedTiming().endTime; if (Number.isFinite(end)) this._timer = setTimer(() => this.finish(), Math.max(0, end - this.currentTime), false, NONE); }
-  pause() { this._at = this.currentTime; this.playState = "paused"; clearTimer(this._timer); }
-  finish() {
-    clearTimer(this._timer);
-    this._at = this.effect.getComputedTiming().endTime;
-    this.playState = "finished";
-    playing.delete(this);
-    const fill = this.effect.getTiming().fill;
-    fill === "forwards" || fill === "both" ? this._show(1) : this._restore();
-    this._resolve(this);
-    task(() => { const event = trusted("AnimationPlaybackEvent", "finish", { currentTime: this._at }); this.onfinish?.(event); dispatch(this, event); });
-  }
-  cancel() {
-    clearTimer(this._timer);
-    if (this.playState === "idle") return;
-    this.playState = "idle";
-    playing.delete(this);
-    this._restore();
-    this._reject(new DOMException("The user aborted a request.", "AbortError"));
-    this._reset();
-    task(() => { const event = trusted("AnimationPlaybackEvent", "cancel", {}); this.oncancel?.(event); dispatch(this, event); });
-  }
-  reverse() { this.play(); }
-  commitStyles() { this._before = null; }
-  persist() {}
-  updatePlaybackRate(rate) { this.playbackRate = rate; }
-  _styles(end) {
-    const frames = this.effect._keyframes;
-    if (!frames) return {};
-    if (Array.isArray(frames)) return frames.at(end ? -1 : 0) ?? {};
-    return Object.fromEntries(Object.entries(frames).map(([name, value]) => [name, Array.isArray(value) ? value.at(end ? -1 : 0) : value]));
-  }
-  _show(end) {
-    const element = this.effect.target;
-    if (!element?.style) return;
-    this._before ??= element.getAttribute("style");
-    for (const [name, value] of Object.entries(this._styles(end))) if (!["offset", "easing", "composite"].includes(name)) element.style.setProperty(kebab(name), value);
-  }
-  _restore() {
-    const element = this.effect.target;
-    if (!element || this._before === undefined) return;
-    for (const name of Object.keys(this._styles(0))) if (!["offset", "easing", "composite"].includes(name)) element.style.removeProperty(kebab(name));
-    const old = this._before;
-    this._before = undefined;
-    if (old) for (const name of Object.keys(this._styles(0))) { const value = native.styleGet(old, kebab(name)); if (value) element.style.setProperty(kebab(name), value); }
-  }
-}
-function animate(element, keyframes, options) {
-  const animation = new Animation(new KeyframeEffect(element, keyframes, options));
-  if (typeof options === "object" && options?.id) animation.id = options.id;
-  animation.play();
-  return animation;
-}

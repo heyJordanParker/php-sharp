@@ -60,6 +60,16 @@ impl PropertyAnimation {
         self.from.id()
     }
 
+    /// The value it comes from, the one it goes to, and its easing, as a style writes them.
+    pub fn texts(&self) -> [String; 3] {
+        let text = |value: &AnimationValue| {
+            let mut css = String::new();
+            let _ = value.uncompute().to_css(&mut css);
+            css
+        };
+        [text(&self.from), text(&self.to), style_traits::ToCss::to_css_string(&self.timing_function)]
+    }
+
     /// The output of the timing function given the progress ration of this animation.
     fn timing_function_output(&self, progress: f64) -> f64 {
         let epsilon = 1. / (200. * self.duration);
@@ -1172,6 +1182,57 @@ impl Transition {
     }
 }
 
+/// An animation that a script runs. The script says how far it is, and its keyframes are computed once for its element.
+#[derive(Clone, Debug, MallocSizeOf)]
+pub struct ScriptedAnimation {
+    /// The number the script knows it by. One with a higher number goes over one with a lower.
+    pub id: u64,
+    #[ignore_malloc_size_of = "a few keyframes"]
+    keyframes: std::sync::Arc<KeyframesAnimation>,
+    composition: AnimationComposition,
+    progress: Option<f64>,
+    computed: Option<Animation>,
+}
+
+impl ScriptedAnimation {
+    /// An animation that has not started.
+    pub fn new(id: u64, keyframes: KeyframesAnimation, composition: AnimationComposition) -> Self {
+        Self { id, keyframes: std::sync::Arc::new(keyframes), composition, progress: None, computed: None }
+    }
+
+    /// Moves it to a part of its way, or takes its effect away.
+    pub fn move_to(&mut self, progress: Option<f64>) {
+        self.progress = progress;
+        if let (Some(progress), Some(computed)) = (progress, &mut self.computed) {
+            computed.state = AnimationState::Paused(progress);
+        }
+    }
+
+    /// Whether it still has an effect on its element.
+    pub fn has_effect(&self) -> bool {
+        self.progress.is_some()
+    }
+
+    /// Adds the values at its place to those of the animations under it. An easing takes some past their ends.
+    fn add_values(&self, now: f64, map: &mut AnimationValueMap) {
+        let (Some(progress), Some(computed)) = (self.progress, &self.computed) else { return };
+        let last = computed.computed_steps.len().saturating_sub(1);
+        if (0. ..=1.).contains(&progress) || last == 0 {
+            return computed.get_property_declaration_at_time(now, map);
+        }
+        for property in 0..computed.number_of_animating_properties {
+            let (near, far) = if progress < 0. { (0, 1) } else { (last, last - 1) };
+            let direction = if progress < 0. { Direction::Forward } else { Direction::Backward };
+            let AnimationValueOrReference::AnimationValue(end) = &computed.computed_steps[near].values[property] else { continue };
+            let Some(other) = computed.next_relevant_keyframe_for_property_in_direction(property, far, direction) else { continue };
+            let end_at = computed.computed_steps[near].start_percentage;
+            let past = (progress - end_at) / (other.start_percentage - end_at);
+            let value = end.animate(other.value, Procedure::Interpolate { progress: past }).unwrap_or_else(|()| end.clone());
+            map.insert(value.id().to_owned(), value);
+        }
+    }
+}
+
 /// Holds the animation state for a particular element.
 #[derive(Debug, Default, MallocSizeOf)]
 pub struct ElementAnimationSet {
@@ -1180,6 +1241,9 @@ pub struct ElementAnimationSet {
 
     /// The transitions for this element.
     pub transitions: Vec<Transition>,
+
+    /// The animations that scripts run on this element, in the order they were made.
+    pub scripted: Vec<ScriptedAnimation>,
 
     /// Whether or not this ElementAnimationSet has had animations or transitions
     /// which have been added, removed, or had their state changed.
@@ -1238,7 +1302,7 @@ impl ElementAnimationSet {
     /// Whether this `ElementAnimationSet` is empty, which means it doesn't
     /// hold any animations in any state.
     pub fn is_empty(&self) -> bool {
-        self.animations.is_empty() && self.transitions.is_empty()
+        self.animations.is_empty() && self.transitions.is_empty() && self.scripted.is_empty()
     }
 
     /// Whether or not this state needs animation ticks for its transitions
@@ -1271,6 +1335,7 @@ impl ElementAnimationSet {
         self.animations
             .iter()
             .any(|animation| animation.state != AnimationState::Canceled)
+            || self.scripted.iter().any(|animation| animation.progress.is_some())
     }
 
     /// If this `ElementAnimationSet` has any any active transitions.
@@ -1298,6 +1363,60 @@ impl ElementAnimationSet {
         }
 
         maybe_start_animations(element, &context, &new_style, self, resolver);
+    }
+
+    /// Whether a script made an animation whose keyframes are still to be computed.
+    pub fn has_new_scripted(&self) -> bool {
+        self.scripted.iter().any(|animation| animation.computed.is_none())
+    }
+
+    /// Computes the keyframes of the animations that scripts made since.
+    pub fn compute_scripted<E>(
+        &mut self,
+        element: E,
+        context: &SharedStyleContext,
+        new_style: &Arc<ComputedValues>,
+        resolver: &mut StyleResolverForElement<E>,
+    ) where
+        E: TElement,
+    {
+        for animation in self.scripted.iter_mut().filter(|animation| animation.computed.is_none()) {
+            let mut properties = PropertyDeclarationIdSet::default();
+            let mut count = 0;
+            for property in animation.keyframes.properties_changed.iter() {
+                if property.is_animatable() && properties.insert(property.to_physical(new_style.writing_mode)) {
+                    count += 1;
+                }
+            }
+            let computed_steps = ComputedKeyframe::generate_for_keyframes(
+                element,
+                &animation.keyframes,
+                context,
+                new_style,
+                TimingFunction::Keyword(crate::values::generics::easing::TimingKeyword::Linear),
+                animation.composition,
+                resolver,
+                properties,
+                count,
+            );
+            animation.computed = Some(Animation {
+                name: atom!(""),
+                properties_changed: animation.keyframes.properties_changed.clone(),
+                computed_steps,
+                started_at: 0.,
+                // Long enough for an easing to be worked out to its last digit.
+                duration: 1e5,
+                delay: 0.,
+                fill_mode: AnimationFillMode::Both,
+                iteration_state: KeyframesIterationState::Infinite(0.),
+                state: AnimationState::Paused(animation.progress.unwrap_or_default()),
+                direction: AnimationDirection::Normal,
+                current_direction: AnimationDirection::Normal,
+                number_of_animating_properties: count,
+                is_new: false,
+            });
+            self.dirty = true;
+        }
     }
 
     /// Update our transitions given a new style, canceling or starting new animations
@@ -1372,6 +1491,10 @@ impl ElementAnimationSet {
         old_style: &ComputedValues,
         new_style: &Arc<ComputedValues>,
     ) {
+        // What a script animates is no change of the style's own.
+        if self.scripted.iter().any(|one| one.keyframes.properties_changed.contains(*property_declaration_id)) {
+            return;
+        }
         let style = new_style.get_ui();
         let allow_discrete =
             style.transition_behavior_mod(index) == TransitionBehavior::AllowDiscrete;
@@ -1602,6 +1725,9 @@ impl ElementAnimationSet {
         let mut map = Default::default();
         for animation in &self.animations {
             animation.get_property_declaration_at_time(now, &mut map);
+        }
+        for animation in &self.scripted {
+            animation.add_values(now, &mut map);
         }
 
         Some(map)

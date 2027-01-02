@@ -1,0 +1,35 @@
+<!doctype html><style>.b{width:100px;height:20px;background:#ccc;margin:2px}#t{transition:opacity 80ms linear,width 50ms}#k{animation:kk 90ms linear 2 alternate}@keyframes kk{from{margin-left:0}to{margin-left:50px}}#m{opacity:.5!important}</style>
+<div class=b id=a></div><div class=b id=b></div><div class=b id=c></div><div class=b id=t></div><div class=b id=k></div><div class=b id=m></div><div class=b id=s style="opacity:.2"></div>
+<script>
+const told={}; let topic="first"; window.out=[]; window.log=(...a)=>out.push(a.join(" ")); const tell=(...a)=>(told[topic]??=[]).push(a.join(" ")); const about=(name,run)=>{topic=name; run()};
+// What comes later is told where it belongs, as a real clock lets topics overlap.
+const later=(name,run)=>(...a)=>{const was=topic; topic=name; run(...a); topic=was};
+const cs=(e,p)=>getComputedStyle(e)[p]; const r=(n)=>Math.round(n*100)/100;
+const ev=(x,n)=>{for(const k of["finish","cancel","remove"])x.addEventListener(k,later(topic,(e)=>tell(n,k,e.constructor.name,e.currentTime)))};
+// a paused one shows its place
+const p=a.animate([{width:"100px"},{width:"300px",easing:"ease-in"},{width:"200px"}],{duration:1000,id:"wide"}); p.pause();
+for(const at of[0,250,500,750,999])(p.currentTime=at,tell(at,cs(a,"width"),a.getBoundingClientRect().width.toFixed(1)));
+tell(a.getAttribute("style"),p.playState,p.id,a.getAnimations().length,document.getAnimations().length,p.effect.target===a);
+tell(JSON.stringify(p.effect.getKeyframes())); tell(JSON.stringify(p.effect.getTiming())); tell(JSON.stringify(p.effect.getComputedTiming()));
+p.cancel(); tell(cs(a,"width"),p.playState,p.currentTime,p.startTime);
+// object form, fills, directions, composites
+const q=b.animate({transform:["none","translateX(100px)"],opacity:[0,1,.5],easing:"ease-out"},{duration:400,fill:"both",direction:"alternate",iterations:2.5,delay:100,endDelay:50}); q.pause();
+for(const at of[0,100,200,300,500,700,900,1100,1150,1200]){q.currentTime=at; const t=q.effect.getComputedTiming(); tell(at,cs(b,"transform"),r(cs(b,"opacity")),t.progress&&r(t.progress),t.currentIteration,r(t.endTime),t.activeDuration,t.localTime)}
+tell(JSON.stringify(q.effect.getKeyframes()));
+const u=c.animate({marginLeft:"20px"},{duration:100,fill:"forwards",composite:"add"}); u.finish(); tell(cs(c,"marginLeft"),u.playState,u.currentTime);
+const w=c.animate({marginLeft:["0px","60px"]},{duration:100,easing:"cubic-bezier(.5,-1,.5,2)"}); w.pause(); w.currentTime=20; tell(cs(c,"marginLeft")); w.currentTime=80; tell(cs(c,"marginLeft")); w.cancel(); tell(cs(c,"marginLeft"));
+const i=m.animate({opacity:[0,1]},{duration:100}); i.pause(); i.currentTime=90; tell(cs(m,"opacity")); i.cancel();
+const h=s.animate({opacity:[1,.8]},{duration:100,fill:"forwards"}); h.finish(); h.commitStyles(); h.cancel(); tell(s.getAttribute("style"),cs(s,"opacity"));
+try{a.animate({width:["1px","2px"]},{duration:-1})}catch(e){tell(e.name)} try{a.animate([{offset:.5},{offset:.2}],1)}catch(e){tell(e.name)} try{a.animate({width:"2px"},{easing:"foo"})}catch(e){tell(e.name)}
+const n=new Animation(); tell(n.playState,n.currentTime,n.startTime,n.effect,n.timeline===document.timeline,n.replaceState,document.timeline.constructor.name);
+const e2=new KeyframeEffect(a,{height:["20px","40px"]},100), v=new Animation(e2); ev(v,"v"); v.play(); tell(v.playState,v.pending,v.currentTime,v.startTime); v.reverse(); tell(v.playbackRate,v.currentTime); v.ready.then(later(topic,()=>tell("v ready",v.pending,typeof v.startTime))); v.finished.then(later(topic,(x)=>tell("v finished",x===v,v.playState,v.currentTime)));
+function css(){ k.style.animation="none"; k.offsetWidth; k.style.animation=""; const [x]=k.getAnimations(); tell(x.constructor.name,x.animationName,x.playState,JSON.stringify(x.effect.getTiming())); x.finished.then(later(topic,()=>tell("k done",cs(k,"marginLeft"))));
+ t.style.opacity=0; t.style.width="200px"; const all=t.getAnimations(); tell(all.map((y)=>[y.constructor.name,y.transitionProperty,y.playState,y.effect.getTiming().duration,y.effect.getTiming().easing,JSON.stringify(y.effect.getKeyframes())].join()).join(" ")); Promise.all(all.map((y)=>y.finished)).then(later(topic,()=>tell("t done",cs(t,"opacity"),cs(t,"width"),t.getAnimations().length))); }
+function gone(){ t.style.opacity=1; const [y]=t.getAnimations(); y.finished.catch(later(topic,(e)=>tell("t cancelled",e.name))); y.cancel(); tell(cs(t,"opacity"),t.getAnimations().length); t.style.opacity=.5; t.getAnimations()[0].finish(); tell(cs(t,"opacity")); }
+function far(){ const z=a.animate({opacity:[0,1]},{duration:60}); ev(z,"z"); z.onfinish=later(topic,()=>tell("z on",z.playState,cs(a,"opacity"),a.getAnimations().length)); z.finished.then(later(topic,()=>tell("z finished"))); }
+function stop(){ const z=a.animate({opacity:[0,1]},{duration:60}); ev(z,"s"); z.finished.catch(later(topic,(e)=>tell(e.name,e.message))); z.cancel(); tell(z.playState); a.animate({opacity:[0,1]},{duration:200,iterations:Infinity}); tell(a.getAnimations().length,a.getAnimations()[0].effect.getComputedTiming().endTime); }
+function away(){ const d=document.createElement("div"); document.body.append(d); d.animate({opacity:0},50).finished.then(later(topic,()=>tell("d finished"))); d.remove(); tell(d.getAnimations().length,document.getAnimations().length); }
+function one(){ for(const o of[{fill:"forwards"},{fill:"forwards"}]) { const z=b.animate({opacity:.3},{duration:20,...o}); ev(z,"r"+b.getAnimations().length); z.finished.then(()=>{}) } }
+const wait=(time)=>new Promise((done)=>setTimeout(done,time));
+window.done=(async()=>{ await wait(300); about("css",css); await wait(300); about("gone",gone); about("far",far); await wait(200); about("stop",stop); about("away",away); await wait(100); about("one",one); await wait(200); tell(b.getAnimations().length,cs(b,"opacity")); await wait(50); return Object.entries(told).map(([name,lines])=>name+"\n"+lines.join("\n")).join("\n"); })().then(log);
+</script>

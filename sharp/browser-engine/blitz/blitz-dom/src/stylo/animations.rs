@@ -14,7 +14,7 @@ use blitz_traits::node_id::NodeId;
 use blitz_traits::time::Timestamp;
 use cssparser::ToCss;
 use style::animation::{
-    Animation, AnimationSetKey, AnimationState, DocumentAnimationSet, ElementAnimationSet,
+    Animation, AnimationSetKey, AnimationState, DocumentAnimationSet, ElementAnimationSet, ScriptedAnimation,
     KeyframesIterationState, Transition,
 };
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -196,6 +196,7 @@ impl AnimationDriver {
             }
 
             set.clear_canceled_animations();
+            set.scripted.retain(ScriptedAnimation::has_effect);
         }
         let mut finished = Vec::new();
         sets.retain(|key, state| {
