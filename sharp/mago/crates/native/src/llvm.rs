@@ -717,6 +717,7 @@ fn emit<'context>(
     let raw = raw(program);
     let statics = statics::Statics::of(program);
     let matters = matters::Matters::of(program);
+    let kept = ends::kept(program, &constructors, &written_fields);
     let lets_go = closing::Closing::of(program, &lenders, &matters, closes);
     let writer = |value| Writer {
         copies: &copies,
@@ -777,7 +778,7 @@ fn emit<'context>(
         unwinds: Cell::new(None),
     };
     for (id, ((function, value), lender)) in program.functions.iter().zip(&functions).zip(lenders).enumerate() {
-        let ends = ends::ends(id, function, &lender, &matters);
+        let ends = ends::ends(id, function, &lender, &matters, &kept[id]);
         let alone = lists.locals(function);
         let written = Writer { id, lender: Some(lender), ends, alone, ..writer(*value) };
         // Every call of a function with a subprogram says where it is, also those before its first line.
@@ -1078,7 +1079,7 @@ fn emit<'context>(
                 &kills,
                 lists.literals(id, function),
             );
-            let ends = ends::ends(id, function, &lender, &matters);
+            let ends = ends::ends(id, function, &lender, &matters, &kept[id]);
             let lender = Some(lender);
             let alone = lists.locals(function);
             let writer = Writer {

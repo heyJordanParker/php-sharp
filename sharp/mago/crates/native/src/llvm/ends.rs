@@ -9,13 +9,19 @@
 //! read for as long as they are. A value whose end does something, such as an open file, stays until its function ends,
 //! where the source shows that it does.
 
+use std::collections::BTreeSet;
+
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
 use super::borrow::Lender;
+use super::borrow::Written;
 use super::borrow::changed_by;
 use super::matters::Matters;
 use super::matters::leads;
+use super::placed;
+use super::steady;
+use super::written_field;
 use crate::mir::Element;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -115,11 +121,85 @@ pub(super) fn taken(program: &Program) -> Taken {
     program.functions.iter().zip(known).map(of).collect()
 }
 
-/// Which of the function's locals each statement is the last to read, of those it holds itself.
-pub(super) fn ends(id: usize, function: &Function, lender: &Lender<'_>, matters: &Matters) -> Ends {
+/// The parameters that each constructor keeps in a field until it ends, as `private Shop shop` does: each run writes the
+/// field once, and nothing writes it again before the end, since no other code of the program writes it, or since the
+/// constructor runs no more code. The object's caller holds the object, so the value outlives the constructor, and the
+/// place where the constructor lets go of its own holder shows nowhere.
+pub(super) fn kept(program: &Program, constructors: &BTreeSet<usize>, written: &[Written]) -> Vec<HashSet<usize>> {
+    let changed: Written = written.iter().flatten().copied().collect();
+    let this = |object: &Expression| *object == Expression::Local(Local(0));
+    let mut writes = Vec::new();
+    for &id in constructors {
+        each_in(&program.functions[id].body, &mut |node| {
+            if let Node::Expression(Expression::SetField(object, class, index, _)) = node
+                && this(object)
+            {
+                writes.push((class.0, *index));
+            }
+        });
+    }
+    let is_one = |class: usize, index: usize| {
+        let of = &program.classes[class];
+        let related = |&&(other, at): &&(usize, usize)| {
+            let other = &program.classes[other];
+
+            at == index && (other.name == of.name || other.is_above(of) || of.is_above(other))
+        };
+
+        !changed.contains(&(class, index)) && writes.iter().filter(related).count() == 1
+    };
+    let mut kept = vec![HashSet::default(); program.functions.len()];
+    for &id in constructors {
+        let function = &program.functions[id];
+        let body = match function.body.split_last() {
+            Some((Statement::Return(None), body)) => body,
+            _ => &function.body[..],
+        };
+        let mut returns = false;
+        each_in(body, &mut |node| returns |= matches!(node, Node::Statement(Statement::Return(_))));
+        if returns {
+            continue;
+        }
+        let mut after = HashSet::default();
+        let mut is_last = true;
+        for statement in body.iter().rev() {
+            let Statement::Evaluate(write) = statement else {
+                is_last &= matches!(statement, Statement::Line(_));
+                continue;
+            };
+            let Some((_, (object, class, index, value))) =
+                written_field(write).filter(|(_, (object, ..))| this(object))
+            else {
+                is_last = false;
+                continue;
+            };
+            let value = placed(value).1;
+            if let Expression::Local(local) = value
+                && local.0 < function.parameters
+                && (is_last && !after.contains(&index) || is_one(class.0, index))
+            {
+                kept[id].insert(local.0);
+            }
+            is_last &= steady(value);
+            after.insert(index);
+        }
+    }
+
+    kept
+}
+
+/// Which of the function's locals each statement is the last to read, of those it holds itself. `kept` are those of
+/// [`kept`].
+pub(super) fn ends(
+    id: usize,
+    function: &Function,
+    lender: &Lender<'_>,
+    matters: &Matters,
+    kept: &HashSet<usize>,
+) -> Ends {
     let is_plain = |local: usize, kind: Type| match kind {
         Type::List(Element::Flat(_)) => true,
-        kind => kind.is_counted() && (!leads(kind) || !matters.local(id, Local(local))),
+        kind => kind.is_counted() && (!leads(kind) || kept.contains(&local) || !matters.local(id, Local(local))),
     };
     let owned: Vec<bool> = function
         .locals
