@@ -43,7 +43,7 @@ natives! {
     "fragment" => fragment, "content" => content, "clone" => clone, "insert" => insert, "remove" => remove, "html" => html,
     "setHtml" => set_html, "setDocument" => set_document, "query" => query, "matches" => matches, "closest" => closest,
     "byId" => by_id, "root" => root, "handlers" => handlers, "innerText" => inner, "box" => one_box, "boxes" => boxes,
-    "contentBox" => content_box, "shape" => shape, "shapeMatrix" => shape_matrix, "shapeLength" => shape_length, "size" => size, "offsetParent" => offset_parent, "scroll" => scroll, "scrollBy" => scroll_by,
+    "contentBox" => content_box, "textBoxes" => text_boxes, "shape" => shape, "shapeMatrix" => shape_matrix, "shapeLength" => shape_length, "size" => size, "offsetParent" => offset_parent, "scroll" => scroll, "scrollBy" => scroll_by,
     "scrollIntoView" => scroll_into_view, "scrolled" => scrolled, "hit" => hit, "visible" => visible, "shown" => shown,
     "focusable" => focusable, "focus" => focus, "hover" => hover, "active" => active, "target" => target, "top" => top,
     "state" => state, "setValue" => set_value, "setChecked" => set_checked, "image" => image, "loading" => loading,
@@ -737,6 +737,22 @@ fn boxes(scope: Scope, args: Args, mut give: Give) {
     give.set(array(scope, all).into());
 }
 
+/// Where a part of a text lies, one box for each line.
+fn text_boxes(scope: Scope, args: Args, mut give: Give) {
+    page().fresh();
+    let id = node(scope, &args, 0);
+    let all = if document().get_node(id).and_then(|text| text.parent).is_some_and(has_box) {
+        document().text_rects(id, whole(scope, &args, 1).max(0) as usize, whole(scope, &args, 2).max(0) as usize)
+    } else {
+        Vec::new()
+    };
+    let all = all.into_iter().map(|rect| {
+        let numbers = [rect.x, rect.y, rect.width, rect.height];
+        array(scope, numbers.iter().map(|one| v8::Number::new(scope, *one).into())).into()
+    });
+    give.set(array(scope, all).into());
+}
+
 fn content_box(scope: Scope, args: Args, mut give: Give) {
     page().fresh();
     let id = node(scope, &args, 0);
@@ -1054,6 +1070,7 @@ fn top(scope: Scope, args: Args, _: Give) {
 fn state(scope: Scope, args: Args, _: Give) {
     let state = match string(scope, &args, 1).as_str() {
         "indeterminate" => ElementState::INDETERMINATE,
+        "checked" => ElementState::CHECKED,
         "valid" => ElementState::VALID,
         "invalid" => ElementState::INVALID,
         "user-valid" => ElementState::USER_VALID,

@@ -388,6 +388,7 @@ impl Session {
             }
             Command::Screenshot { at, full } => {
                 let id = at.map(|at| self.one(&at)).transpose()?;
+                self.call_here("chosen", &[])?;
                 let page: *mut Page = self.page()?;
                 // SAFETY: the page is boxed, and drawing opens and closes none.
                 let page = unsafe { &mut *page };

@@ -43,9 +43,59 @@ pub(crate) fn label(document: &BaseDocument, id: NodeId) -> Option<String> {
             let chosen = options.iter().find(|option| document.nodes[**option].attr(local_name!("selected")).is_some());
             chosen.or(options.first()).map(|option| option_text(&document.nodes, *option))
         }
-        local_name!("input") => button_text(element).map(ToOwned::to_owned),
+        local_name!("input") => {
+            let value = document.held_text(id).or_else(|| element.attr(local_name!("value"))).unwrap_or_default();
+            match element.attr(local_name!("type"))? {
+                "file" => Some(if value.is_empty() { "No file chosen" } else { value }.to_owned()),
+                kind @ ("date" | "time" | "datetime-local" | "month" | "week") => Some(date_text(kind, value)),
+                _ => button_text(element).map(ToOwned::to_owned),
+            }
+        }
         _ => None,
     }
+}
+
+/// A date as a field shows it in American English, and what it shows while it has none.
+fn date_text(kind: &str, value: &str) -> String {
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let date = |text: &str| match text.split('-').collect::<Vec<_>>()[..] {
+        [year, month, day] => format!("{month}/{day}/{year}"),
+        _ => "mm/dd/yyyy".to_owned(),
+    };
+    let time = |text: &str| {
+        let Some((hour, minute)) = text.split_once(':').and_then(|(hour, rest)| Some((hour.parse::<u32>().ok()?, rest))) else {
+            return "--:-- --".to_owned();
+        };
+        format!("{:02}:{minute} {}", if hour % 12 == 0 { 12 } else { hour % 12 }, if hour < 12 { "AM" } else { "PM" })
+    };
+    match kind {
+        "date" => date(value),
+        "time" => time(value),
+        "month" => match value.split_once('-').and_then(|(year, month)| Some((year, MONTHS.get(month.parse::<usize>().ok()?.checked_sub(1)?)?))) {
+            Some((year, month)) => format!("{month} {year}"),
+            None => "--------- ----".to_owned(),
+        },
+        "week" => value.split_once("-W").map_or_else(|| "Week --, ----".to_owned(), |(year, week)| format!("Week {week}, {year}")),
+        _ => {
+            let (day, at) = value.split_once('T').unwrap_or_default();
+            format!("{}, {}", date(day), time(at))
+        }
+    }
+}
+
+/// The rows that a select with more than one shows, each with whether it is chosen.
+pub(crate) fn rows(document: &BaseDocument, id: NodeId) -> Vec<(String, bool)> {
+    let Some(element) = document.nodes[id].element_data().filter(|element| element.name.local == local_name!("select")) else { return Vec::new() };
+    let size = element.attr(local_name!("size")).and_then(|size: &str| size.trim().parse::<u32>().ok());
+    if size.map_or(!element.has_attr(local_name!("multiple")), |size| size < 2) {
+        return Vec::new();
+    }
+    options(&document.nodes, id).into_iter().map(|option| (option_text(&document.nodes, option), document.nodes[option].is_chosen())).collect()
+}
+
+/// The height of such a row.
+pub(crate) fn row_height(size: f32) -> f32 {
+    size * 1.2 + 1.0
 }
 
 /// What an empty field says of itself.
@@ -169,7 +219,7 @@ impl LayoutPassState<'_> {
                     Size { width: widest.ceil(), height: line }
                 } else if rows > 1.0 {
                     let bar = if texts.len() as f32 > rows { 15.0 } else { 0.0 };
-                    Size { width: widest + 4.0 + bar, height: rows * (size * 1.2 + 1.0) }
+                    Size { width: widest + 4.0 + bar, height: rows * row_height(size) }
                 } else {
                     Size { width: widest.ceil() + 20.0, height: letter_line(size) + 2.0 }
                 }

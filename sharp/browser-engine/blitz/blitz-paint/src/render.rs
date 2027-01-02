@@ -42,7 +42,7 @@ use style::{
     },
 };
 
-use kurbo::{self, Affine, Insets, Point, Rect, Shape, Size, Stroke, Vec2};
+use kurbo::{self, Affine, BezPath, Insets, Point, Rect, Shape, Size, Stroke, Vec2};
 use peniko::{self, BlendMode, Fill, ImageData, ImageSampler};
 use style::computed_values::direction::T as Direction;
 use style::computed_values::isolation::T as Isolation;
@@ -703,14 +703,20 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     filter,
                     backdrop_filter,
                     |scene| {
-                        if paints_own_box {
-                            cx.draw_background(scene);
-                            cx.draw_inset_box_shadow(scene);
-                        }
-                        cx.draw_table_row_backgrounds(scene);
-                        cx.draw_table_borders(scene);
-                        if paints_own_box {
-                            cx.draw_border(scene);
+                        if let Some((top, legend)) = node.legend_gap() {
+                            cx.draw_around_legend(scene, top, legend);
+                        } else {
+                            let is_native = paints_own_box && cx.draw_native_box(scene);
+                            let paints_own_box = paints_own_box && !is_native;
+                            if paints_own_box {
+                                cx.draw_background(scene);
+                                cx.draw_inset_box_shadow(scene);
+                            }
+                            cx.draw_table_row_backgrounds(scene);
+                            cx.draw_table_borders(scene);
+                            if paints_own_box {
+                                cx.draw_border(scene);
+                            }
                         }
                         cx.stroke_devtools(scene);
 
@@ -742,7 +748,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 #[cfg(feature = "custom-widget")]
                                 cx.draw_custom_widget(scene);
                                 cx.draw_sub_document(scene);
-                                cx.draw_input(scene);
+                                cx.draw_control(scene, content_position);
                                 cx.draw_text_input_text(scene, content_position);
                                 cx.draw_inline_layout(scene, content_position);
                                 cx.draw_marker(scene, content_position);
@@ -1169,56 +1175,70 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    /// Draws how far a slider, a progress or a meter is.
-    fn draw_amount(&self, scene: &mut impl PaintScene, pos: Point) {
-        let name = &self.element.name.local;
-        let is_slider = *name == local_name!("input") && self.element.attr(local_name!("type")) == Some("range");
-        if !is_slider && *name != local_name!("progress") && *name != local_name!("meter") {
-            return;
-        }
-        let number = |text: Option<&str>| text.and_then(|text| text.trim().parse::<f64>().ok());
-        let least = number(self.element.attr(local_name!("min"))).unwrap_or(0.0);
-        let most = number(self.element.attr(local_name!("max"))).unwrap_or(if is_slider { 100.0 } else { 1.0 });
-        let set = self.context.dom.held_text(self.node.id).or_else(|| self.element.attr(local_name!("value")));
-        let value = number(set).unwrap_or(if is_slider { f64::midpoint(least, most) } else { least });
-        let part = if most > least { ((value - least) / (most - least)).clamp(0.0, 1.0) } else { 0.0 };
-        let size = self.node.final_layout().size;
-        let (wide, top) = (f64::from(size.width), pos.y + f64::from(size.height) / 2.0);
-        let transform = self.transform * Affine::scale(self.scale);
-        let mut fill = |to: f64, color: Color| {
-            let bar = Rect::new(pos.x, top - 4.0, pos.x + to, top + 4.0).to_rounded_rect(4.0);
-            scene.fill(Fill::NonZero, transform, color, None, &bar, AntiAliasing::Enabled);
-        };
-        let blue = Color::from_rgb8(0, 117, 255);
-        fill(wide, Color::from_rgb8(225, 225, 225));
-        fill(wide * part, if *name == local_name!("meter") { Color::from_rgb8(16, 124, 16) } else { blue });
-        if is_slider {
-            let knob = kurbo::Circle::new((pos.x + 8.0 + (wide - 16.0) * part, top), 8.0);
-            scene.fill(Fill::NonZero, transform, blue, None, &knob, AntiAliasing::Enabled);
-        }
+    /// Draws a fieldset's own box, whose upper border goes through the middle of its legend and leaves that free.
+    fn draw_around_legend(&mut self, scene: &mut impl PaintScene, top: f64, [left, above, right, below]: [f64; 4]) {
+        let whole = self.frame.clone();
+        self.frame.border_box.y0 += top * self.scale;
+        self.draw_background(scene);
+        let (x0, y0, x1, y1) = (left * self.scale, above * self.scale, right * self.scale, below * self.scale);
+        // The way around the legend goes against the one around the box, so what both hold is left out.
+        let mut around = whole.border_box.to_path(0.1);
+        around.move_to((x0, y0));
+        around.line_to((x0, y1));
+        around.line_to((x1, y1));
+        around.line_to((x1, y0));
+        around.close_path();
+        let one = BlendMode::default();
+        self.context.layer_manager.maybe_with_layer(scene, true, one, 1.0, self.transform, &around, None, None, |scene| self.draw_border(scene));
+        self.frame = whole;
     }
 
-    /// Draws what a select or a button shows, in the middle of its height.
+    /// Draws what a control shows beside what is typed in it, in the middle of its height.
     fn draw_label(&self, scene: &mut impl PaintScene, pos: Point) {
         let layout = self.node.final_layout();
-        self.draw_amount(scene, pos);
-        let Some(label) = self.context.dom.held_label(self.node.id) else { return };
         let (padding, border) = (layout.padding, layout.border);
         let room = f64::from(layout.size.height - padding.top - padding.bottom - border.top - border.bottom);
         let wide = f64::from(layout.size.width - padding.left - padding.right - border.left - border.right);
+        let id = self.node.id;
+        if let Some((rows, high)) = self.context.dom.held_rows(id) {
+            let high = f64::from(high);
+            for (place, (text, is_chosen)) in rows.iter().enumerate() {
+                let top = pos.y + high * place as f64;
+                if top >= pos.y + room {
+                    break;
+                }
+                if *is_chosen {
+                    let row = Rect::new(pos.x, top, pos.x + wide, (top + high).min(pos.y + room));
+                    scene.fill(Fill::NonZero, self.transform * Affine::scale(self.scale), Color::from_rgb8(206, 206, 206), None, &row, AntiAliasing::Enabled);
+                }
+                self.draw_words(scene, text, Point { x: pos.x + 2.0, y: top }, None);
+            }
+            return;
+        }
+        let Some(label) = self.context.dom.held_label(id) else { return };
         let scale = f64::from(label.scale());
         let (width, height) = (f64::from(label.full_width()) / scale, f64::from(label.height()) / scale);
-        let is_button = self.element.name.local == local_name!("input");
         let is_placeholder = self.text_input.is_some();
-        let left = if is_placeholder { 0.0 } else if is_button { (wide - width) / 2.0 } else { 4.0 };
         let top = if self.element.name.local == local_name!("textarea") { 0.0 } else { (room - height) / 2.0 };
-        let pos = Point { x: pos.x + left, y: pos.y + top };
-        let brush_override = is_placeholder.then(|| Color::from_rgb8(117, 117, 117));
+        let left = if let Some(button) = self.context.dom.held_button(id) {
+            self.draw_words(scene, button, Point { x: pos.x + 8.0, y: pos.y + top }, None);
+            self.file_button() + 4.0
+        } else if is_placeholder || self.is_date() {
+            0.0
+        } else if self.element.name.local == local_name!("input") {
+            (wide - width) / 2.0
+        } else {
+            4.0
+        };
+        self.draw_words(scene, label, Point { x: pos.x + left, y: pos.y + top }, is_placeholder.then(|| Color::from_rgb8(117, 117, 117)));
+    }
+
+    fn draw_words(&self, scene: &mut impl PaintScene, words: &parley::Layout<blitz_dom::node::TextBrush>, pos: Point, brush_override: Option<Color>) {
         let transform = self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
         let mut draw_text_context = self.context.draw_text_context.borrow_mut();
         crate::text::stroke_text(
             scene,
-            label.lines(),
+            words.lines(),
             self.context.dom,
             transform,
             TextPaintOptions { scale: self.scale, brush_override, hint: false },
@@ -1227,7 +1247,54 @@ impl ElementCx<'_, '_> {
         );
     }
 
+    /// Draws a bullet or the triangle of a summary, and says whether the marker is one of these.
+    fn draw_mark(&self, scene: &mut impl PaintScene, pos: Point) -> bool {
+        let Some(ListItemLayout { marker: Marker::Char(mark), position, .. }) = self.list_item else { return false };
+        let font = self.style.get_font().font_size.used_size().px();
+        let color = self.style.clone_color().as_srgb_color();
+        let first = self.element.inline_layout_data.as_ref().and_then(|text| Some((text.layout.lines().next()?, text)));
+        let up = f64::from((font * 0.905).round());
+        let baseline = pos.y + first.map_or(up, |(line, text)| f64::from(line.metrics().baseline / text.layout.scale() + text.block_offset));
+        let is_outside = matches!(position, ListItemLayoutPosition::Outside(_));
+        let transform = self.transform * Affine::scale(self.scale);
+        let mut fill = |shape: &BezPath| scene.fill(Fill::NonZero, transform, color, None, shape, AntiAliasing::Enabled);
+        if matches!(mark, '▾' | '▸') {
+            let size = f64::from(font) * 0.66;
+            let corner = Vec2::new(pos.x - if is_outside { size * 1.6 } else { 0.0 }, baseline - size);
+            let points = if *mark == '▾' { [(0.0, 0.07), (1.0, 0.07), (0.5, 0.93)] } else { [(0.0, 0.0), (0.86, 0.5), (0.0, 1.0)] };
+            let mut shape = BezPath::new();
+            shape.move_to(Point::from(points[0]));
+            shape.line_to(Point::from(points[1]));
+            shape.line_to(Point::from(points[2]));
+            shape.close_path();
+            fill(&(Affine::translate(corner) * Affine::scale(size) * shape));
+            return true;
+        }
+        if !matches!(mark, '•' | '◦' | '▪') {
+            return false;
+        }
+        let (size, offset) = (f64::from(blitz_dom::bullet(font)), (up * 2.0 / 3.0).floor());
+        let is_rtl = self.style.clone_direction() == Direction::Rtl;
+        let wide = f64::from(self.node.final_layout().size.width);
+        let left = match (is_outside, is_rtl) {
+            (true, false) => pos.x - offset - 7.0,
+            (true, true) => wide + offset + 7.0 - size,
+            (false, _) => pos.x + 1.0,
+        };
+        let top = baseline - up + (3.0 * (up - offset) / 2.0).floor();
+        let square = Rect::new(left, top, left + size, top + size);
+        match mark {
+            '•' => fill(&kurbo::Ellipse::from_rect(square).to_path(0.05)),
+            '▪' => fill(&square.to_path(0.05)),
+            _ => scene.stroke(&Stroke::new(1.0), transform, color, None, &kurbo::Ellipse::from_rect(square.inset(-0.5)), AntiAliasing::Enabled),
+        }
+        true
+    }
+
     fn draw_marker(&self, scene: &mut impl PaintScene, pos: Point) {
+        if self.draw_mark(scene, pos) {
+            return;
+        }
         if let Some(ListItemLayout {
             marker,
             position: ListItemLayoutPosition::Outside(layout),

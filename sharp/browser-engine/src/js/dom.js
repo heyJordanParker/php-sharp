@@ -158,8 +158,8 @@ function arrived(node, holds, wasConnected) {
   if (holds & LOADS) loads();
   if (holds & SCRIPT) for (const script of within(node, "script")) runScript(script);
 }
-// Fields say whether they are valid only when somebody asks.
-const ready = (selector) => { if (String(selector).includes("valid")) showValidity(); };
+// Fields say whether they are valid, and options whether they are chosen, only when somebody asks.
+const ready = (selector) => { if (String(selector).includes("valid")) showValidity(); if (String(selector).includes("checked")) showChosen(); };
 const within = (node, selector) => node.nodeType === 1 || node.nodeType === 11 || node.nodeType === 9
   ? [...(node.nodeType === 1 && node.matches(selector) ? [node] : []), ...all(native.query(node._i, selector, true))] : [];
 
@@ -699,6 +699,7 @@ class Element extends Node {
   get classList() { return this._classes ??= new DOMTokenList(this, "class"); }
   set classList(value) { this.setAttribute("class", value); }
   get part() { return this._part ??= new DOMTokenList(this, "part"); }
+  set part(value) { this.setAttribute("part", value); }
   get slot() { return this.getAttribute("slot") ?? ""; }
   set slot(value) { this.setAttribute("slot", value); }
   get assignedSlot() { const slot = at(native.slotOf(this._i)); return slot && rootOf(slot).mode === "open" ? slot : null; }

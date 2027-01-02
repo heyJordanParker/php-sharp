@@ -141,6 +141,16 @@ fn marker_for_style(list_style_type: &ListStyleType, index: usize) -> Option<Mar
                 build_alpha_marker(index, &mut marker);
                 Marker::String(format!("{}. ", marker.to_ascii_uppercase()))
             }
+            "lower-latin" | "upper-latin" => {
+                let mut marker = String::new();
+                build_alpha_marker(index, &mut marker);
+                let marker = if &*name.0 == "upper-latin" { marker.to_ascii_uppercase() } else { marker };
+                Marker::String(format!("{marker}. "))
+            }
+            "lower-roman" => Marker::String(format!("{}. ", roman(index + 1))),
+            "upper-roman" => Marker::String(format!("{}. ", roman(index + 1).to_ascii_uppercase())),
+            "decimal-leading-zero" => Marker::String(format!("{:02}. ", index + 1)),
+            "lower-greek" => Marker::String(format!("{}. ", greek(index))),
             "decimal" => Marker::String(format!("{}. ", index + 1)),
             "cjk-decimal" => Marker::String(cjk_decimal_marker(index + 1)),
             "disc" => Marker::Char('•'),
@@ -170,6 +180,30 @@ fn marker_for_style(list_style_type: &ListStyleType, index: usize) -> Option<Mar
             }
         }
     })
+}
+
+fn roman(mut number: usize) -> String {
+    const LETTERS: [(usize, &str); 13] = [
+        (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"),
+    ];
+    // Beyond what these letters write, the number stands for itself.
+    if !(1..4000).contains(&number) {
+        return number.to_string();
+    }
+    let mut text = String::new();
+    for (value, letter) in LETTERS {
+        while number >= value {
+            text.push_str(letter);
+            number -= value;
+        }
+    }
+    text
+}
+
+fn greek(index: usize) -> String {
+    let letters: Vec<char> = "αβγδεζηθικλμνξοπρστυφχψω".chars().collect();
+    let last = letters[index % letters.len()];
+    if index < letters.len() { last.to_string() } else { format!("{}{last}", greek(index / letters.len() - 1)) }
 }
 
 fn cjk_decimal_marker(ordinal: usize) -> String {

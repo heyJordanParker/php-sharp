@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fieldsets</title>
+<script src="/page.js"></script>
+<style>body { margin: 8px; font: 16px/20px "Liberation Sans" } fieldset { width: 200px } .bare { border: 0; margin: 0; padding: 0; min-width: 0 }</style>
+<fieldset id="a"><legend>Legend</legend>In</fieldset>
+<fieldset id="b">None</fieldset>
+<fieldset id="c" style="border: 10px solid"><p>Before</p><legend style="padding: 5px; font-size: 24px; line-height: 30px">Large</legend><p>After</p></fieldset>
+<fieldset id="d" class="bare"><legend style="margin-bottom: 8px">Bare</legend><input></fieldset>
+<fieldset id="e" style="padding: 20px"><legend style="float: left; width: 100%; padding: 0">Floats</legend><div style="clear: both">In it</div></fieldset>
+<fieldset id="f"><legend style="margin-left: auto">End</legend>In</fieldset>
+<fieldset id="g"><legend style="display: block; width: 100%">Wide</legend><legend>Second</legend>In</fieldset>
+<fieldset id="h" style="display: flex; gap: 10px; width: 300px"><legend>Flex</legend><b>One</b><b>Two</b></fieldset>
+<fieldset id="i" style="display: grid; grid-template-columns: 1fr 1fr; width: 300px"><legend>Grid</legend><b>One</b><b>Two</b></fieldset>
+<fieldset id="j" style="position: relative; height: 80px"><legend class="sr" style="position: absolute; width: 1px; height: 1px; overflow: hidden">Hidden</legend><b>One</b></fieldset>
+<fieldset id="k"><legend></legend><div>Empty</div></fieldset>
+<hr id="l"><hr id="m" style="color: red"><hr id="n" style="border: 0; border-top: 1px solid">
+<ol id="o"><li>One<li style="list-style: inside lower-roman">Two<li style="list-style: inside disc">Three<li style="list-style: inside upper-alpha">Four</ol>
+<details id="p" open><summary>Sum</summary>Inside</details><details id="q" style="font-size: 30px"><summary>Sum</summary>Inside</details>
+<ul style="font-size: 30px"><li style="list-style: inside circle">Large<li style="list-style: inside square">Large</ul>
+<script>
+  for (const one of document.querySelectorAll("hr, #a, #a legend, table")) { const style = getComputedStyle(one); log(one.localName, one.id, style.borderTopColor, style.borderTopStyle, style.borderTopWidth, style.color, style.marginLeft, style.overflowX, one.offsetHeight); }
+  const text = document.querySelector("#a").childNodes[1], part = new Range();
+  for (const [from, to] of [[0, 1], [1, 2], [1, 1]]) { part.setStart(text, from); part.setEnd(text, to); const { x, width, height } = part.getBoundingClientRect(); log("part", Math.round(x), Math.round(width), height); }
+  const place = (one) => { const range = new Range(), text = [...one.childNodes].find((node) => node.nodeType === 3); range.selectNodeContents(text); const { x, y } = range.getBoundingClientRect(); log(text.data.trim(), Math.round(x), Math.round(y * 2) / 2); };
+  document.querySelectorAll("li, summary").forEach(place);
+  const q = document.querySelector("#q"), high = () => q.offsetHeight;
+  log(high(), q.innerText); q.open = true; log(high(), q.innerText); q.open = false; log(high(), q.innerText);
+  const list = document.createElement("select"), area = document.createElement("textarea");
+  document.body.prepend(list, area);
+  list.innerHTML = "<option>a<option>b"; log(list.offsetHeight > 30, area.offsetHeight > 50); list.size = 4; area.rows = 6; log(list.offsetHeight > 30, area.offsetHeight > 50);
+  list.remove(); area.remove();
+  box("fieldset", "legend", "fieldset p", "fieldset input", "fieldset div", "fieldset b");
+  for (const one of document.querySelectorAll("fieldset")) log(one.id, one.clientTop, one.clientHeight, one.scrollHeight);
+</script>

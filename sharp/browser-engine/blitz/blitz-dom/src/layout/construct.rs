@@ -511,6 +511,13 @@ fn collect_layout_children_with_wrap(
         collect_list_item_children(doc, &mut index, reversed, container_node_id);
     }
 
+    if let Some(summary) = crate::held::only_shown(&doc.nodes[container_node_id]) {
+        if let Some(summary) = summary {
+            out.push(summary, doc);
+        }
+        return;
+    }
+
     // Skip further construction if the node has no children or psuedo-children
     {
         let node = &doc.nodes[container_node_id];

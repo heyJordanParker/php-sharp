@@ -46,6 +46,8 @@ static ALL: LazyLock<FontContext> = LazyLock::new(|| {
             }
         }
     }
+    // The marks of lists and summaries.
+    fonts.register_fonts(Blob::from(blitz_dom::BULLET_FONT.to_vec()), None);
     FontContext { collection: fonts, source_cache: SourceCache::default() }
 });
 

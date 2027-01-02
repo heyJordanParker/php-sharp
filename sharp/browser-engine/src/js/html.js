@@ -19,6 +19,7 @@ class HTMLElement extends Element {
     String(text).split("\n").forEach((line, index) => { if (index) this.appendChild(document.createElement("br")); if (line) this.appendChild(document.createTextNode(line)); });
   }
   get outerText() { return this.innerText; }
+  set outerText(text) { const parent = this.parentNode, lines = String(text).split("\n"); lines.forEach((line, index) => { if (index) parent.insertBefore(document.createElement("br"), this); if (line || lines.length === 1) parent.insertBefore(document.createTextNode(line), this); }); remove(this); }
   get offsetParent() { return at(native.offsetParent(this._i)); }
   get offsetLeft() { return native.size(this._i, 8); }
   get offsetTop() { return native.size(this._i, 9); }
@@ -33,15 +34,18 @@ class HTMLElement extends Element {
   get draggable() { const value = this.getAttribute("draggable"); return value === "true" || (value !== "false" && (this.localName === "img" || (this.localName === "a" && this.hasAttribute("href")))); }
   set draggable(value) { this.setAttribute("draggable", String(!!value)); }
   get translate() { return this.getAttribute("translate") !== "no"; }
+  set translate(value) { this.setAttribute("translate", value ? "yes" : "no"); }
   get spellcheck() { return this.getAttribute("spellcheck") !== "false"; }
   set spellcheck(value) { this.setAttribute("spellcheck", String(!!value)); }
   get contentEditable() { const value = this.getAttribute("contenteditable"); return value === null ? "inherit" : value === "" ? "true" : value; }
   set contentEditable(value) { value === "inherit" ? this.removeAttribute("contenteditable") : this.setAttribute("contenteditable", value); }
   get isContentEditable() { for (let node = this; isElement(node); node = node.parentNode) { const value = node.getAttribute("contenteditable"); if (value !== null) return value !== "false"; } return false; }
   get enterKeyHint() { return this.getAttribute("enterkeyhint") ?? ""; }
+  set enterKeyHint(value) { this.setAttribute("enterkeyhint", value); }
   get inputMode() { return this.getAttribute("inputmode") ?? ""; }
   set inputMode(value) { this.setAttribute("inputmode", value); }
-  get nonce() { return this.getAttribute("nonce") ?? ""; }
+  get nonce() { return this._nonce ?? this.getAttribute("nonce") ?? ""; }
+  set nonce(value) { this._nonce = String(value); }
   get popover() { const value = this.getAttribute("popover"); return value === null ? null : value === "" ? "auto" : value === "manual" || value === "hint" ? value : "manual"; }
   set popover(value) { value == null ? this.removeAttribute("popover") : this.setAttribute("popover", value); }
   showPopover(options) { showPopover(this, options?.source ?? null); }
@@ -112,7 +116,12 @@ for (const [name, properties] of Object.entries(standards.reflect)) {
     Object.defineProperty(prototype, property, { get, set, enumerable: true, configurable: true });
   }
 }
-const define = (name, members) => Object.defineProperties(interfaceOf(name).prototype, Object.getOwnPropertyDescriptors(members));
+// A property that reads in its own way still writes its attribute.
+function define(name, members) {
+  const { prototype } = interfaceOf(name), all = Object.getOwnPropertyDescriptors(members);
+  for (const [key, one] of Object.entries(all)) if (one.get && !one.set) one.set = Object.getOwnPropertyDescriptor(prototype, key)?.set;
+  Object.defineProperties(prototype, all);
+}
 
 // ---- Links
 
@@ -123,7 +132,7 @@ for (const name of ["HTMLAnchorElement", "HTMLAreaElement"]) {
     get origin() { return this.hasAttribute("href") ? new URL(this.href).origin : ""; },
     get text() { return this.textContent; },
     set text(value) { this.textContent = value; },
-    get relList() { return this._rel ??= new DOMTokenList(this, "rel"); },
+    get relList() { return this._rel ??= new DOMTokenList(this, "rel"); }, set relList(value) { this.setAttribute("rel", value); },
     toString() { return this.href; },
   });
   for (const part of ["protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"]) {
@@ -134,7 +143,7 @@ for (const name of ["HTMLAnchorElement", "HTMLAreaElement"]) {
     });
   }
 }
-define("HTMLLinkElement", { get relList() { return this._rel ??= new DOMTokenList(this, "rel"); }, get sheet() { return sheetOf(this); }, get as() { return this.getAttribute("as") ?? ""; }, set as(value) { this.setAttribute("as", value); } });
+define("HTMLLinkElement", { get relList() { return this._rel ??= new DOMTokenList(this, "rel"); }, set relList(value) { this.setAttribute("rel", value); }, get sheet() { return sheetOf(this); }, get as() { return this.getAttribute("as") ?? ""; }, set as(value) { this.setAttribute("as", value); } });
 define("HTMLStyleElement", { get sheet() { return sheetOf(this); }, get disabled() { return false; } });
 define("HTMLBaseElement", { get href() { return address(this.getAttribute("href") ?? ""); } });
 define("HTMLTemplateElement", { get content() { return this._content ??= at(native.content(this._i)); } });
@@ -208,7 +217,7 @@ define("HTMLIFrameElement", {
     return windowOf(place);
   },
   get contentDocument() { const shown = this.contentWindow; return shown && isNear(placeOf(this).world) ? shown.document : null; },
-  get sandbox() { return this._sandbox ??= new DOMTokenList(this, "sandbox"); } });
+  get sandbox() { return this._sandbox ??= new DOMTokenList(this, "sandbox"); }, set sandbox(value) { this.setAttribute("sandbox", value); } });
 
 // ---- Forms
 
@@ -267,6 +276,7 @@ const editing = {
   get selectionEnd() { return isText(this) ? Math.min(this._end ?? 0, this.value.length) : null; },
   set selectionEnd(value) { this.setSelectionRange(Math.min(this.selectionStart, value), value); },
   get selectionDirection() { return this._direction ?? "none"; },
+  set selectionDirection(value) { this._direction = value; },
   setSelectionRange(start, end, direction = "none") { const size = this.value.length; this._end = Math.min(end ?? 0, size); this._start = Math.min(start ?? 0, this._end); this._direction = direction; },
   setRangeText(text, start = this.selectionStart, end = this.selectionEnd) { setValue(this, this.value.slice(0, start) + text + this.value.slice(end)); this.setSelectionRange(start + text.length, start + text.length); },
   select() { this.setSelectionRange(0, this.value.length); task(() => dispatch(this, trusted("Event", "select", { bubbles: true }))); },
@@ -359,6 +369,9 @@ const chosen = (select) => {
   const first = options.find((one) => !one.disabled);
   return first ? [first] : [];
 };
+function showChosen() {
+  for (const select of all(native.query(document._i, "select", true))) { const on = new Set(chosen(select)); for (const one of select.options) native.state(one._i, "checked", on.has(one)); }
+}
 function choose(select, options) {
   const on = new Set(options);
   for (const one of select.options) one._selected = on.has(one);
@@ -369,12 +382,12 @@ define("HTMLSelectElement", {
   get type() { return this.multiple ? "select-multiple" : "select-one"; },
   get options() { return this._options ??= live(() => all(native.query(this._i, "option", true)), HTMLOptionsCollection); },
   get length() { return this.options.length; },
+  set length(wanted) { while (this.options.length > wanted) remove(this.options[this.options.length - 1]); while (this.options.length < wanted) this.appendChild(document.createElement("option")); },
   get selectedOptions() { return live(() => chosen(this)); },
   get value() { return chosen(this)[0]?.value ?? ""; },
   set value(value) { const found = [...this.options].find((one) => one.value === String(value)); choose(this, found ? [found] : []); },
   get selectedIndex() { const one = chosen(this)[0]; return one ? [...this.options].indexOf(one) : -1; },
   set selectedIndex(index) { const one = this.options[index]; choose(this, one ? [one] : []); },
-  get size() { return parseInt(this.getAttribute("size"), 10) || 0; },
   item(index) { return this.options[index] ?? null; },
   namedItem(name) { return this.options.namedItem(name); },
   add(option, before) { const next = typeof before === "number" ? this.options[before] : before; insert(next?.parentNode ?? this, option, next ?? null); },
@@ -384,6 +397,7 @@ define("HTMLSelectElement", {
 });
 class HTMLOptionsCollection extends HTMLCollection {
   get selectedIndex() { return this[0]?.closest("select")?.selectedIndex ?? -1; }
+  set selectedIndex(index) { const select = this[0]?.closest("select"); if (select) select.selectedIndex = index; }
   add(option, before) { this[0]?.closest("select")?.add(option, before); }
   remove(index) { const one = this[index]; if (one) remove(one); }
 }
@@ -417,7 +431,7 @@ define("HTMLLabelElement", {
   get form() { return this.control?.form ?? null; },
 });
 define("HTMLFieldSetElement", { get type() { return "fieldset"; }, get elements() { return live(() => [...this.querySelectorAll("button,input,select,textarea,fieldset,output,object")]); }, checkValidity() { return true; } });
-define("HTMLOutputElement", { get type() { return "output"; }, get value() { return this.textContent; }, set value(value) { this.textContent = value; }, get htmlFor() { return this._for ??= new DOMTokenList(this, "for"); } });
+define("HTMLOutputElement", { get type() { return "output"; }, get value() { return this.textContent; }, set value(value) { this.textContent = value; }, get htmlFor() { return this._for ??= new DOMTokenList(this, "for"); }, set htmlFor(value) { this.setAttribute("for", value); } });
 define("HTMLProgressElement", { get value() { return Number(this.getAttribute("value") ?? 0); }, set value(value) { this.setAttribute("value", value); }, get max() { return Number(this.getAttribute("max") ?? 1); }, set max(value) { this.setAttribute("max", value); }, get position() { return this.hasAttribute("value") ? this.value / this.max : -1; } });
 define("HTMLMeterElement", { get value() { return Number(this.getAttribute("value") ?? 0); }, set value(value) { this.setAttribute("value", value); }, get min() { return Number(this.getAttribute("min") ?? 0); }, get max() { return Number(this.getAttribute("max") ?? 1); } });
 define("HTMLLegendElement", { get form() { return this.closest("fieldset")?.form ?? null; } });
@@ -556,15 +570,24 @@ function showValidity() {
 
 // ---- Tables
 
+const partOf = (table, name) => [...table.children].find((one) => one.localName === name) ?? null;
 const rowsOf = (part) => [...part.children].filter((one) => one.localName === "tr");
 define("HTMLTableElement", {
-  get tHead() { return [...this.children].find((one) => one.localName === "thead") ?? null; },
-  get tFoot() { return [...this.children].find((one) => one.localName === "tfoot") ?? null; },
-  get caption() { return [...this.children].find((one) => one.localName === "caption") ?? null; },
+  get tHead() { return partOf(this, "thead"); },
+  set tHead(part) { this.deleteTHead(); if (part) this.insertBefore(part, [...this.children].find((one) => one.localName !== "caption" && one.localName !== "colgroup") ?? null); },
+  get tFoot() { return partOf(this, "tfoot"); },
+  set tFoot(part) { this.deleteTFoot(); if (part) this.appendChild(part); },
+  get caption() { return partOf(this, "caption"); },
+  set caption(part) { this.deleteCaption(); if (part) this.insertBefore(part, this.firstChild); },
+  createCaption() { if (!this.caption) this.caption = document.createElement("caption"); return this.caption; },
+  createTFoot() { if (!this.tFoot) this.tFoot = document.createElement("tfoot"); return this.tFoot; },
+  deleteCaption() { const part = this.caption; if (part) remove(part); },
+  deleteTHead() { const part = this.tHead; if (part) remove(part); },
+  deleteTFoot() { const part = this.tFoot; if (part) remove(part); },
   get tBodies() { return live(() => [...this.children].filter((one) => one.localName === "tbody")); },
   get rows() { return live(() => [...this.tHead ? rowsOf(this.tHead) : [], ...[...this.children].flatMap((one) => one.localName === "tr" ? [one] : one.localName === "tbody" ? rowsOf(one) : []), ...this.tFoot ? rowsOf(this.tFoot) : []]); },
   createTBody() { return this.appendChild(document.createElement("tbody")); },
-  createTHead() { return this.tHead ?? this.insertBefore(document.createElement("thead"), this.firstChild); },
+  createTHead() { if (!this.tHead) this.tHead = document.createElement("thead"); return this.tHead; },
   insertRow(index = -1) { const rows = this.rows, row = document.createElement("tr"); if (index < 0 || index >= rows.length) (this.tBodies[this.tBodies.length - 1] ?? this.createTBody()).appendChild(row); else rows[index].parentNode.insertBefore(row, rows[index]); return row; },
   deleteRow(index) { const rows = this.rows; const row = rows[index < 0 ? rows.length - 1 : index]; if (row) remove(row); },
 });

@@ -10,7 +10,7 @@ textarea { padding: 2px; border: 1px solid light-dark(rgb(118, 118, 118), rgb(13
 select { padding: 0; border: 1px solid light-dark(rgb(118, 118, 118), rgb(133, 133, 133)); border-radius: 0; background: buttonface; box-sizing: border-box; white-space: pre; cursor: default; }
 select:is([multiple], [size]:not([size="1"])) { vertical-align: text-bottom; background: field; }
 button, input:is([type="submit" i], [type="reset" i], [type="button" i]) {
-    padding: 1px 6px; border: 2px outset buttonborder; background: buttonface; color: buttontext; text-align: center;
+    padding: 1px 6px; border: 2px outset buttonborder; border-radius: 0; background: buttonface; color: buttontext; text-align: center;
     cursor: default; box-sizing: border-box;
 }
 input[type="search" i] { box-sizing: content-box; }
@@ -37,8 +37,8 @@ button:disabled, input:is([type="submit" i], [type="reset" i], [type="button" i]
 }
 ::placeholder { color: darkgray; }
 progress, meter { display: inline-block; box-sizing: border-box; vertical-align: -0.2em; }
-fieldset { margin: 0 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove rgb(192, 192, 192); min-inline-size: min-content; }
-legend { padding: 0 2px; width: fit-content; }
+fieldset { margin: 0 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove threedface; min-inline-size: min-content; }
+legend { padding: 0 2px; }
 option, optgroup, datalist { display: none; }
 table[border]:not([border="0"]) { border: 1px outset rgb(128, 128, 128); }
 table[border]:not([border="0"]) > * > tr > :is(td, th) { border: 1px inset rgb(128, 128, 128); }

@@ -2080,7 +2080,8 @@ impl Node {
     /// borders and scrollbar)
     pub fn client_height(&self) -> f32 {
         let layout = self.final_layout();
-        layout.size.height - layout.border.top - layout.border.bottom - layout.scrollbar_size.height
+        let inner = self.unrounded_layout();
+        (inner.size.height - inner.border.top - inner.border.bottom).round() - layout.scrollbar_size.height
     }
 
     /// CSSOM View's `scrollWidth`: the width of the node's content, including
@@ -2158,7 +2159,14 @@ impl Node {
             height: if reverse_y {
                 self.client_height() - overflow.top()
             } else {
-                self.client_height().max(overflow.bottom())
+                // A fieldset's content starts below its legend.
+                let room = self.legend_room();
+                if room > 0.0 {
+                    let inner = self.unrounded_layout();
+                    (inner.size.height - inner.border.top - inner.border.bottom - room).round()
+                } else {
+                    self.client_height().max(overflow.bottom())
+                }
             },
         }
     }

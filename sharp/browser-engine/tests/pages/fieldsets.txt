@@ -1,0 +1,65 @@
+fieldset a rgb(239, 239, 239) groove 2px rgb(0, 0, 0) 2px visible 58
+legend  rgb(0, 0, 0) none 0px rgb(0, 0, 0) 0px visible 20
+hr l rgb(128, 128, 128) inset 1px rgb(128, 128, 128) 0px hidden 2
+hr m rgb(255, 0, 0) inset 1px rgb(255, 0, 0) 0px hidden 2
+hr n rgb(128, 128, 128) solid 1px rgb(128, 128, 128) 0px hidden 1
+part 24 4 17
+part 28 9 17
+part 28 0 17
+One 48 827.5
+Two 64 847.5
+Three 70 867.5
+Four 68 887.5
+Sum 25 923.5
+Sum 40 955.5
+Large 88 1005.5
+Large 88 1025.5
+20 Sum
+40 Sum
+Inside
+20 Sum
+false false
+true true
+fieldset 0 [10,8,228,57.5]
+fieldset 1 [10,65.5,228,39.5]
+fieldset 2 [10,105,244,153.5]
+fieldset 3 [8,259,200,49]
+fieldset 4 [10,308,244,84]
+fieldset 5 [10,392,228,57.5]
+fieldset 6 [10,449.5,228,77.5]
+fieldset 7 [10,527,328,57.5]
+fieldset 8 [10,584.5,328,57.5]
+fieldset 9 [10,642,228,99.5]
+fieldset 10 [10,742,228,39.5]
+legend 0 [24,8,57.5,20]
+legend 1 [32,105,71.5,40]
+legend 2 [8,259,38,20]
+legend 3 [32,330,200,20]
+legend 4 [191.5,392,32.5,20]
+legend 5 [24,449.5,204,20]
+legend 6 [24,475,200,20]
+legend 7 [24,527,34,20]
+legend 8 [24,584.5,34,20]
+legend 9 [24,650,5,1]
+legend 10 [24,743,4,0]
+fieldset p 0 [32,167,200,20]
+fieldset p 1 [32,203,200,20]
+fieldset input 0 [8,287,185,21]
+fieldset div 0 [32,350,200,20]
+fieldset div 1 [24,749.5,200,20]
+fieldset b 0 [24,552.5,31,20]
+fieldset b 1 [65,552.5,31,20]
+fieldset b 2 [24,610,150,20]
+fieldset b 3 [174,610,150,20]
+fieldset b 4 [24,651,31,17]
+a 2 54 36
+b 2 36 36
+c 10 134 104
+d 0 49 21
+e 2 80 80
+f 2 54 36
+g 2 74 56
+h 2 54 36
+i 2 54 36
+j 2 96 96
+k 2 36 36

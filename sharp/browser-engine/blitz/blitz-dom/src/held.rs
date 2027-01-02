@@ -15,6 +15,7 @@ use style::animation::{AnimationState, KeyframesIterationState};
 use selectors::matching::ElementSelectorFlags;
 use style_dom::ElementState;
 
+use crate::document::BoundingRect;
 use crate::{NodeData, BaseDocument, Document};
 use crate::layout::{LayoutPassState, controls, resolve_calc_value};
 use crate::node::{Node, NodeFlags, TextBrush};
@@ -29,6 +30,9 @@ pub struct Held {
     pub(crate) widths: Widths,
     /// What selects and buttons show, shaped for a picture.
     labels: HashMap<NodeId, parley::Layout<TextBrush>>,
+    rows: HashMap<NodeId, Vec<(parley::Layout<TextBrush>, bool)>>,
+    /// The text of the button that a file field has.
+    file_buttons: HashMap<NodeId, parley::Layout<TextBrush>>,
     /// The size each query container had when its content was styled.
     containers: HashMap<NodeId, (f32, f32)>,
     looked_for: Option<LookedFor>,
@@ -206,7 +210,20 @@ impl BaseDocument {
     pub fn hold_labels(&mut self) {
         let controls: Vec<NodeId> = self.nodes.iter().filter(|(_, node)| node.flags.is_in_document()).map(|(id, _)| id).collect();
         self.held.labels.clear();
+        self.held.rows.clear();
+        self.held.file_buttons.clear();
         for id in controls {
+            let rows = controls::rows(self, id);
+            if !rows.is_empty() {
+                let rows = rows.into_iter().map(|(text, is_chosen)| (controls::shaped(self, id, &text), is_chosen)).collect();
+                self.held.rows.insert(id, rows);
+                continue;
+            }
+            if self.nodes[id].element_data().is_some_and(|element| element.attr(local_name!("type")) == Some("file")) {
+                let many = self.nodes[id].attr(local_name!("multiple")).is_some();
+                let button = controls::shaped(self, id, if many { "Choose Files" } else { "Choose File" });
+                self.held.file_buttons.insert(id, button);
+            }
             if let Some(text) = controls::label(self, id).or_else(|| controls::placeholder(self, id)).filter(|text| !text.is_empty()) {
                 let layout = controls::shaped(self, id, &text);
                 self.held.labels.insert(id, layout);
@@ -226,6 +243,17 @@ impl BaseDocument {
 
     pub fn held_text(&self, node_id: NodeId) -> Option<&str> {
         self.held.texts.get(&node_id).map(String::as_str)
+    }
+
+    /// What the button of a file field says.
+    pub fn held_button(&self, node_id: NodeId) -> Option<&parley::Layout<TextBrush>> {
+        self.held.file_buttons.get(&node_id)
+    }
+
+    /// The rows of a list, whether each is chosen, and how high one is.
+    pub fn held_rows(&self, node_id: NodeId) -> Option<(&[(parley::Layout<TextBrush>, bool)], f32)> {
+        let size = self.nodes[node_id].primary_styles()?.get_font().font_size.used_size().px();
+        Some((self.held.rows.get(&node_id)?, controls::row_height(size)))
     }
 
     pub fn held_label(&self, node_id: NodeId) -> Option<&parley::Layout<TextBrush>> {
@@ -636,4 +664,118 @@ pub(crate) fn start_of_line(root: &Node) -> f32 {
         Some(TextAlign::Right | TextAlign::End | TextAlign::MozRight) => width,
         _ => 0.0,
     }
+}
+
+// ---- What a control looks like
+
+impl Node {
+    /// Whether the element's `color-scheme` asks for the dark colors of the browser.
+    pub fn is_in_dark(&self) -> bool {
+        use style::values::specified::color::ColorSchemeFlags;
+        self.primary_styles().is_some_and(|styles| {
+            let schemes = styles.get_inherited_ui().color_scheme.bits;
+            schemes.contains(ColorSchemeFlags::DARK) && !schemes.contains(ColorSchemeFlags::LIGHT)
+        })
+    }
+
+    /// Whether the control is disabled, by itself or by its fieldset.
+    pub fn is_off(&self) -> bool {
+        self.element_state().contains(ElementState::DISABLED) || is_in_disabled_fieldset(self)
+    }
+
+    pub fn is_unsure(&self) -> bool {
+        self.element_state().contains(ElementState::INDETERMINATE)
+    }
+
+    pub fn is_chosen(&self) -> bool {
+        self.element_state().contains(ElementState::CHECKED)
+    }
+}
+
+// ---- Where text lies
+
+impl BaseDocument {
+    /// Where a part of a text lies in the window, one box for each line. An empty part has the box of a caret.
+    pub fn text_rects(&self, id: NodeId, from: usize, to: usize) -> Vec<BoundingRect> {
+        self.text_rects_in(id, from, to).unwrap_or_default()
+    }
+
+    fn text_rects_in(&self, id: NodeId, from: usize, to: usize) -> Option<Vec<BoundingRect>> {
+        let node = self.nodes.get(id)?;
+        let NodeData::Text(text) = &node.data else { return None };
+        let holder = node.with(node.parent?);
+        let root = node.inline_root_ancestor()?;
+        let layout = root.element_data()?.inline_layout_data.as_deref()?;
+        // Scripts count in the units of UTF-16.
+        let place = |wanted: usize| {
+            let mut units = 0;
+            text.content.char_indices().find(|(_, letter)| { let is_there = units >= wanted; units += letter.len_utf16(); is_there }).map_or(text.content.len(), |(at, _)| at)
+        };
+        let start = layout.offset_map.layout_offset(id.as_u64(), place(from))?;
+        let end = layout.offset_map.layout_offset(id.as_u64(), place(to))?;
+        let cursor = |at, side| parley::Cursor::from_byte_index(&layout.layout, at, side);
+        let scale = f64::from(layout.layout.scale());
+        let size = holder.primary_styles()?.get_font().font_size.used_size().px();
+        let (up, down) = (f64::from((size * 0.905).round()), f64::from((size * 0.212).round()));
+        let inset = root.unrounded_layout();
+        let (x, y) = self.window_position(root);
+        let x = x + f64::from(inset.padding.left + inset.border.left);
+        let y = y + f64::from(inset.padding.top + inset.border.top + layout.block_offset);
+        let boxed = |left: f64, right: f64, line: usize| {
+            let baseline = layout.layout.lines().nth(line).map_or(0.0, |line| f64::from(line.metrics().baseline)) / scale;
+            BoundingRect { x: x + left / scale, y: y + baseline - up, width: (right - left) / scale, height: up + down }
+        };
+        let found: Vec<_> = if start == end {
+            if from != to || layout.text.is_empty() {
+                return None;
+            }
+            let caret = cursor(start, parley::Affinity::Downstream).geometry(&layout.layout, 0.0);
+            let middle = f64::midpoint(caret.y0, caret.y1) as f32;
+            let line = layout.layout.lines().position(|line| line.metrics().block_max_coord > middle)?;
+            vec![boxed(caret.x0, caret.x0, line)]
+        } else {
+            let whole = parley::Selection::new(cursor(start, parley::Affinity::Downstream), cursor(end, parley::Affinity::Upstream));
+            whole.geometry(&layout.layout).into_iter().map(|(part, line)| boxed(part.x0, part.x1, line)).collect()
+        };
+        Some(found.into_iter().map(|rect| self.transformed(root.id, rect)).collect())
+    }
+}
+
+// ---- The marks of lists and summaries
+
+/// The room that a mark inside a line takes at the line's start, as Chrome has it.
+pub(crate) fn mark_width(mark: char, size: f32) -> Option<f32> {
+    match mark {
+        '•' | '◦' | '▪' => Some(size + 1.0 + bullet(size) as f32),
+        '▾' | '▸' => Some(size * (0.66 + 0.4)),
+        _ => None,
+    }
+}
+
+/// How wide a bullet is, in whole pixels.
+pub fn bullet(size: f32) -> i32 {
+    ((size * 0.905).round() as i32 * 2 / 3 + 1) / 2
+}
+
+/// Whether the boxes of an element follow from an attribute itself, and not from a style.
+pub(crate) fn shapes_boxes(node: &Node, attribute: &markup5ever::LocalName) -> bool {
+    let Some(element) = node.element_data() else { return false };
+    match &*element.name.local {
+        "details" => &**attribute == "open",
+        "select" => matches!(&**attribute, "size" | "multiple"),
+        "textarea" => matches!(&**attribute, "rows" | "cols"),
+        "input" => matches!(&**attribute, "size" | "type"),
+        "ol" => matches!(&**attribute, "start" | "reversed"),
+        "li" => &**attribute == "value",
+        _ => false,
+    }
+}
+
+/// The summary of a `<details>` that is closed, which is all that shows of it.
+pub(crate) fn only_shown(node: &Node) -> Option<Option<NodeId>> {
+    let element = node.element_data().filter(|element| element.name.local == local_name!("details"))?;
+    if element.attr(local_name!("open")).is_some() {
+        return None;
+    }
+    Some(node.children.iter().copied().find(|id| node.with(*id).data.is_element_with_tag_name(&local_name!("summary"))))
 }

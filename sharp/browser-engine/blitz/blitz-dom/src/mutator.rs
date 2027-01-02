@@ -321,6 +321,10 @@ impl DocumentMutator<'_> {
             self.doc.snapshot_node(node_id, &name.local);
 
             self.restyle_for_attribute_change(node_id, &name.local);
+            if crate::held::shapes_boxes(&self.doc.nodes[node_id], &name.local) {
+                self.doc.nodes[node_id].insert_damage(ALL_DAMAGE);
+                self.doc.nodes[node_id].mark_ancestors_dirty();
+            }
         }
 
         if name.expanded() == nsname!("id") && node_is_in_document {
@@ -483,6 +487,10 @@ impl DocumentMutator<'_> {
             self.doc.snapshot_node(node_id, &name.local);
 
             self.restyle_for_attribute_change(node_id, &name.local);
+            if crate::held::shapes_boxes(&self.doc.nodes[node_id], &name.local) {
+                self.doc.nodes[node_id].insert_damage(ALL_DAMAGE);
+                self.doc.nodes[node_id].mark_ancestors_dirty();
+            }
         }
 
         if name.expanded() == nsname!("id") && node_is_in_document {

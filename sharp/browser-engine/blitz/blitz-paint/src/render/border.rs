@@ -10,7 +10,7 @@ use style::{
 };
 
 use crate::{
-    color::{ToColorColor as _, contrast_ratio},
+    color::ToColorColor as _,
     kurbo_css::{CssBox, Edge},
     render::{ElementCx, PhysicalTracks},
 };
@@ -42,40 +42,20 @@ fn lighten(color: Color) -> Color {
     Color::new([r * multiplier, g * multiplier, b * multiplier, a])
 }
 
-/// The colour of a single edge of an `inset`/`outset` border.
+/// The colour of a single edge of an `inset`/`outset` border, read from Chrome 160.
 ///
-/// An `outset` border is raised: the top/left edges use the "lighter" shade and
-/// the bottom/right edges the "darker" shade (`inset` is the reverse). The exact
-/// shading matches Chrome's `CalculateInsetOutsetColor`:
-///
-/// * The darker edge is always darkened.
-/// * The lighter edge keeps the base colour unchanged, *except* for colours dark
-///   enough that the darkened edge wouldn't have enough contrast against the base
-///   colour, which are lightened instead so the bevel stays visible.
+/// An `outset` border is raised: the top/left edges use the lighter shade and the bottom/right edges the darker one
+/// (`inset` is the reverse). A colour that is almost black has no darker shade, so both of its edges are lighter than
+/// it, and one that is almost white has no lighter one.
 fn beveled_edge_color(color: Color, edge: Edge, inset: bool) -> Color {
-    let top_or_left = matches!(edge, Edge::Top | Edge::Left);
-    let should_darken = top_or_left == inset;
-
-    let dark_color = darken(color);
-    if should_darken {
-        return dark_color;
-    }
-
-    // Lighter edge. Chrome uses the base colour as-is unless the colour is dark
-    // enough that the darkened edge lacks contrast against it. The red/green
-    // shortcut mirrors Chrome: for those colours the contrast is always
-    // sufficient, so the base colour is used without a contrast check.
-    let [r, g, _, _] = color.components;
-    if r >= 150.0 / 255.0 || g >= 92.0 / 255.0 {
-        return color;
-    }
-
-    // Lighten only when the darkened edge would be too low-contrast to read.
-    const MIN_CONTRAST_RATIO: f32 = 1.75;
-    if contrast_ratio(color, dark_color) < MIN_CONTRAST_RATIO {
-        lighten(color)
-    } else {
-        color
+    let is_darker = matches!(edge, Edge::Top | Edge::Left) == inset;
+    let [r, g, b, _] = color.components;
+    match (r.max(g).max(b), is_darker) {
+        (most, true) if most < 0.14 => lighten(color),
+        (most, false) if most < 0.14 => lighten(lighten(color)),
+        (_, true) => darken(color),
+        (most, false) if most > 0.9 => color,
+        (_, false) => lighten(color),
     }
 }
 

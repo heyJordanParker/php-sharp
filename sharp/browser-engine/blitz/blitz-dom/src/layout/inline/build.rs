@@ -54,6 +54,7 @@ pub(crate) fn build_inline_layout_into(
         .map(|s| stylo_to_parley::case_transform(s))
         .unwrap_or(CaseTransform::NONE);
 
+    let font_size = root_node_style.as_deref().map_or(16.0, |s| s.get_font().font_size.used_size().px());
     let runs = layout_ctx.style_run_builder(font_ctx, scale, true);
     let mut builder = InlineBuilder::new(
         runs,
@@ -81,6 +82,11 @@ pub(crate) fn build_inline_layout_into(
     {
         let marker_id = inline_context_root_node_id.as_u64();
         match marker {
+            Marker::Char(char) if crate::held::mark_width(*char, font_size).is_some() => {
+                let width = crate::held::mark_width(*char, font_size).unwrap_or_default() * scale;
+                let id = marker_id | crate::held::START;
+                builder.push_edge(InlineBox { id, index: 0, width, height: 0.0, baseline: None, vertical_align: Default::default() });
+            }
             // Bullet glyphs live in the bundled bullet font. The position-outside
             // path already asks for it; without the same span here a marker like
             // disclosure-closed (U+25B8) falls back to the element's own font and

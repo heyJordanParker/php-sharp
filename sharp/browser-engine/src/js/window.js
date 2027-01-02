@@ -303,7 +303,23 @@ class Range {
   surroundContents(node) { node.appendChild(this.extractContents()); this.insertNode(node); this.selectNode(node); }
   createContextualFragment(html) { const fragment = document.createDocumentFragment(); const context = isElement(this.startContainer) ? this.startContainer : this.startContainer.parentElement ?? document.body; parseInto(fragment, context, html); for (const script of fragment.querySelectorAll("script")) started.delete(script); return fragment; }
   getBoundingClientRect() { const boxes = [...this.getClientRects()]; if (!boxes.length) return new DOMRect(); const left = Math.min(...boxes.map((one) => one.left)), top = Math.min(...boxes.map((one) => one.top)); return new DOMRect(left, top, Math.max(...boxes.map((one) => one.right)) - left, Math.max(...boxes.map((one) => one.bottom)) - top); }
-  getClientRects() { const node = this.commonAncestorContainer; const element = isElement(node) ? node : node?.parentElement; return element ? element.getClientRects() : fixed([]); }
+  getClientRects() {
+    const { startContainer, startOffset } = this, boxes = [];
+    const add = (found) => { for (const box of found) boxes.push(box instanceof DOMRect ? box : new DOMRect(...box)); };
+    if (this.collapsed) { if (startContainer instanceof Text) add(native.textBoxes(startContainer._i, startOffset, startOffset)); return fixed(boxes); }
+    const walk = (node) => {
+      if (!this.intersectsNode(node)) return;
+      if (node instanceof Text) {
+        const from = node === this.startContainer ? this.startOffset : 0, to = node === this.endContainer ? this.endOffset : node.length;
+        if (from < to) add(native.textBoxes(node._i, from, to));
+        return;
+      }
+      if (isElement(node) && node !== this.commonAncestorContainer && !node.contains(this.startContainer) && !node.contains(this.endContainer)) add(node.getClientRects());
+      for (const child of node.childNodes) walk(child);
+    };
+    walk(this.commonAncestorContainer);
+    return fixed(boxes);
+  }
 }
 Object.assign(Range, { START_TO_START: 0, START_TO_END: 1, END_TO_END: 2, END_TO_START: 3 });
 class Selection {
@@ -704,6 +720,7 @@ const page = {
   stay() { world.leaving = false; },
   reject(promise, reason) { task(() => { const event = trusted("PromiseRejectionEvent", "unhandledrejection", { promise, reason, cancelable: true }); if (dispatch(window, event)) native.report(reason instanceof Error ? `Uncaught (in promise) ${reason.stack ?? reason}` : `Uncaught (in promise) ${describe(reason)}`); }); },
   validity: showValidity,
+  chosen: showChosen,
   evaluate(code) { return calling(() => { const value = (0, eval)(code); return typeof value === "function" ? value() : value; }); },
   hide() { for (const type of ["pagehide", "unload"]) { try { dispatch(window, trusted("PageTransitionEvent", type, {})); } catch { /* The page is gone either way. */ } } },
 };

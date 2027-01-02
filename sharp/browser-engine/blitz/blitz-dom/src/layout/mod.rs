@@ -31,6 +31,7 @@ use taffy::{
 pub(crate) mod construct;
 pub(crate) mod controls;
 pub(crate) mod damage;
+mod fieldset;
 pub(crate) mod inline;
 pub(crate) mod list;
 pub(crate) mod multicol;
@@ -288,6 +289,9 @@ impl LayoutPassState<'_> {
             (font_size, line_height)
         });
         if let Some(output) = self.control_layout(dom_node_id(node_id), inputs, font_styles) {
+            return output;
+        }
+        if let Some(output) = self.fieldset_layout(dom_node_id(node_id), inputs) {
             return output;
         }
         let mut inputs = inputs;
