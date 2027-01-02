@@ -1,0 +1,6 @@
+<!doctype html><title>List items with nothing but what floats or is positioned</title>
+<style>body{margin:0;width:300px;font:16px/20px "Liberation Sans"}ul{margin:0 0 4px}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+for(const li of ["","padding:4px;border:1px solid","height:50px","min-height:30px","max-height:10px","list-style:none","line-height:30px"])for(const c of ["","<div style='float:left;width:40px;height:12px'></div>"," <div style='float:left;width:40px;height:50px'></div> ","<div style='position:absolute;width:40px;height:50px'></div>","<div style='float:left;width:50%'>some text</div><div style='float:right'>more</div>","<div>a block</div><div style='float:left'>after it</div>"]){const d=document.createElement("ul");d.innerHTML=`<li style="${li}">${c}</li><li>next</li>`;document.body.append(d);const o=d.getBoundingClientRect(),n=x=>Math.round(x*10)/10;log("{"+li+"}",c.length,[d,...d.querySelectorAll("*")].map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y-o.y,r.width,r.height].map(n).join()}).join("|"))}
+</script>

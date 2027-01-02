@@ -255,16 +255,34 @@ impl LayoutPassState<'_> {
         Some(Size { width: wide, height: rows as f32 * line })
     }
 
+    /// Whether nothing but its marker stands in the lines of a list item, as what floats or is positioned does not.
+    pub(super) fn is_marker_alone(&self, id: NodeId) -> bool {
+        let node = &self.nodes[id];
+        node.element_data().is_some_and(|element| element.list_item_data.is_some() && !super::replaced::is_control(&element.name.local))
+            && node.children.iter().all(|child| {
+                let child = &self.nodes[*child];
+                match child.primary_styles() {
+                    Some(styles) => styles.get_box().float.is_floating() || styles.get_box().position.is_absolutely_positioned(),
+                    None => child.text_data().is_none_or(|text| text.content.trim().is_empty()),
+                }
+            })
+    }
+
+    /// The box of a list item whose marker alone makes its line.
+    pub(super) fn marker_layout(&mut self, id: NodeId, inputs: LayoutInput, font: Option<(f32, Option<f32>)>) -> Option<LayoutOutput> {
+        let (size, line) = font?;
+        let line = line.unwrap_or_else(|| self.font_of(id).normal_line(size));
+        let style = self.nodes[id].layout_style();
+        Some(compute_leaf_layout(inputs, &style, resolve_calc_value, |_, _| Size { width: 0.0, height: line }))
+    }
+
     /// Lays out a form control, when the node is one that has no boxes of its own inside.
     pub(super) fn control_layout(&mut self, id: NodeId, inputs: LayoutInput, font: Option<(f32, Option<f32>)>) -> Option<LayoutOutput> {
+        if self.nodes[id].children.is_empty() && self.is_marker_alone(id) {
+            return self.marker_layout(id, inputs, font);
+        }
         let (size, line) = font?;
         let element = self.nodes[id].element_data()?;
-        if element.list_item_data.is_some() && self.nodes[id].children.is_empty() && !super::replaced::is_control(&element.name.local) {
-            // The marker alone makes a line.
-            let line = line.unwrap_or_else(|| self.font_of(id).normal_line(size));
-            let style = self.nodes[id].layout_style();
-            return Some(compute_leaf_layout(inputs, &style, resolve_calc_value, |_, _| Size { width: 0.0, height: line }));
-        }
         let name = element.name.local.clone();
         let is_control = name == local_name!("select")
             || name == local_name!("textarea")

@@ -331,6 +331,9 @@ impl LayoutPassState<'_> {
         if let Some(width) = self.fitting_width(node_id, &inputs, orthogonal_percent_basis) {
             inputs.known_dimensions.width = Some(width);
         }
+        if inputs.known_dimensions.height.is_none() && self.is_marker_alone(dom_node_id(node_id)) {
+            inputs.known_dimensions.height = self.marker_layout(dom_node_id(node_id), inputs, font_styles).map(|output| output.size.height);
+        }
         if let Some(lines) = self.nodes[dom_node_id(node_id)].most_lines() {
             return self.clamped_layout(node_id, lines, inputs);
         }
