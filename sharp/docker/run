@@ -50,28 +50,48 @@ hash="$(cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile
 image="$name:$hash"
 published="ghcr.io/heyjordanparker/$name:$hash"
 if ! docker image inspect "$image" > /dev/null 2>&1; then
-  if "$root/sharp/bin/network" docker pull --quiet "$published" > /dev/null \
-    && [[ "$(docker image inspect --format '{{.Architecture}}' "$published")" == "$(docker version --format '{{.Server.Arch}}')" ]]; then
-    docker tag "$published" "$image"
-  elif ! "$root/sharp/bin/network" docker build --progress=plain --build-arg BASE_IMAGE --tag php-sharp-tools "$root/sharp/docker/tools" > /dev/null \
-    || ! "$root/sharp/bin/network" docker build --progress=plain --build-arg BASE_IMAGE --build-arg ALPINE_IMAGE --target "$target" --tag "$image" "$root/sharp/docker" > /dev/null; then
-    exit 1
-  fi
-  # A tree whose Dockerfile changed built or pulled a new image, so the images of its older hashes, the
-  # dangling images the benchmark scripts' fixed-tag builds leave behind, and the build cache no later build needs go,
-  # as GitHub's hosted runner deletes a job's workspace when the job ends: the build host filled from about 300 GB free to
-  # 58 GB with them (#2609). An image a tree needs again is pulled or built, as above. A run that finds its image does
-  # none of this.
-  current="$(docker image inspect --format '{{.Id}}' "$image")"
-  used="$(docker ps --all --format '{{.Image}}')"
-  while read -r id old; do
-    if [[ $current == "sha256:$id"* ]] || grep -Fxq -e "$old" -e "$id" <<< "$used"; then
-      continue
+  # One run at a time pulls or builds an image, whichever hash, since the tools image has one tag for all of them. The
+  # others wait, and use the image when they find it: lanes that start together on one
+  # machine each pulled or built the same image, and the host fell from 83 GB free to 12. A lock whose run is gone is taken
+  # over, so a run stopped by a time limit leaves none behind.
+  building="${XDG_STATE_HOME:-$HOME/.local/state}/php-sharp/building-image"
+  mkdir -p "$(dirname "$building")"
+  until mkdir "$building" 2> /dev/null; do
+    holder="$(cat "$building/pid" 2> /dev/null || true)"
+    if [[ -n $holder ]] && ! kill -0 "$holder" 2> /dev/null; then
+      rm -r "$building" 2> /dev/null || true
+    else
+      sleep 5
     fi
-    docker rmi "$old" > /dev/null || echo "sharp/docker/run: kept $old, which docker would not delete." >&2
-  done < <(docker image ls "$name" --filter until=24h --format '{{.ID}} {{.Repository}}:{{.Tag}}')
-  docker image prune --force > /dev/null
-  docker builder prune --force --filter until=24h > /dev/null
+  done
+  echo "$$" > "$building/pid"
+  trap 'rm -rf "$building"' EXIT
+  if ! docker image inspect "$image" > /dev/null 2>&1; then
+    if "$root/sharp/bin/network" docker pull --quiet "$published" > /dev/null \
+      && [[ "$(docker image inspect --format '{{.Architecture}}' "$published")" == "$(docker version --format '{{.Server.Arch}}')" ]]; then
+      docker tag "$published" "$image"
+    elif ! "$root/sharp/bin/network" docker build --progress=plain --build-arg BASE_IMAGE --tag php-sharp-tools "$root/sharp/docker/tools" > /dev/null \
+      || ! "$root/sharp/bin/network" docker build --progress=plain --build-arg BASE_IMAGE --build-arg ALPINE_IMAGE --target "$target" --tag "$image" "$root/sharp/docker" > /dev/null; then
+      exit 1
+    fi
+    # A tree whose Dockerfile changed built or pulled a new image, so the images of its older hashes, the
+    # dangling images the benchmark scripts' fixed-tag builds leave behind, and the build cache no later build needs go,
+    # as GitHub's hosted runner deletes a job's workspace when the job ends: the build host filled from about 300 GB free to
+    # 58 GB with them (#2609). An image a tree needs again is pulled or built, as above. A run that finds its image does
+    # none of this.
+    current="$(docker image inspect --format '{{.Id}}' "$image")"
+    used="$(docker ps --all --format '{{.Image}}')"
+    while read -r id old; do
+      if [[ $current == "sha256:$id"* ]] || grep -Fxq -e "$old" -e "$id" <<< "$used"; then
+        continue
+      fi
+      docker rmi "$old" > /dev/null || echo "sharp/docker/run: kept $old, which docker would not delete." >&2
+    done < <(docker image ls "$name" --filter until=24h --format '{{.ID}} {{.Repository}}:{{.Tag}}')
+    docker image prune --force > /dev/null
+    docker builder prune --force --filter until=24h > /dev/null
+  fi
+  rm -rf "$building"
+  trap - EXIT
 fi
 # On macOS the tree reaches the container through the Mac's file sharing, where a read of a build folder's modification
 # times took 2 s against 0.008 s on the VM's own disk, and a Linux engine build with nothing changed took 197 s. So a
