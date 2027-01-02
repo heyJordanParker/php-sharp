@@ -806,7 +806,9 @@ pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, (kind
                 Some(*local) != holder && held != Some(&Expression::Local(*local))
             }
             Node::Expression(Expression::Binary(_, kind, ..)) => matches!(kind, Type::Int | Type::Float | Type::Bool),
-            Node::Expression(Expression::Index(cases, ..)) => matches!(**cases, Expression::Fixed(..)),
+            // No code but this function's own changes a table that a local holds, where it lies.
+            Node::Expression(Expression::Call(..)) => matches!(table, Place::Local(_)),
+            Node::Expression(Expression::Runtime(symbol, ..)) => only_reads(symbol),
             Node::Expression(
                 Expression::At(..)
                 | Expression::Fixed(..)
@@ -817,12 +819,15 @@ pub(super) fn updates(table: &Place, key: &Expression, value: &Expression, (kind
                 | Expression::Conditional(..)
                 | Expression::IntToFloat(_)
                 | Expression::Field(..)
+                | Expression::Index(..)
+                | Expression::Count(_)
+                | Expression::Size(_)
+                | Expression::TextLength(_)
                 | Expression::Statics(_)
                 | Expression::Local(_)
                 | Expression::Text(_)
                 | Expression::Int(_)
                 | Expression::Float(_)
-                | Expression::Runtime(letters::TEXT, ..)
                 | Expression::Bool(_),
             )
             | Node::Begin

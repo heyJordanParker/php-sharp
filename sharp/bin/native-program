@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield cased_letters written_texts ordered_letters passed_functions parsed_parts matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield counted_in_place cased_letters written_texts ordered_letters passed_functions parsed_parts matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6044,6 +6044,99 @@ teajam
 xy
 OUTPUT
 echo "The native program's yields ran as expected."
+}
+
+# The numbers of a map that a change works out from the one there, and from what else the program reads.
+counted_in_place() {
+cd "$project"
+"$sharp" new console countedinplace-app
+cd countedinplace-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.ArgumentOutOfRangeException;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    private Map<string, int> held = [:];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int changed(string key)
+    {
+        this.held[key] = (this.held[key] ?? 0) + 10;
+        this.held[`${key}!`] = 1;
+
+        return this.held[key] ?? 0;
+    }
+
+    private int emptied(string key)
+    {
+        this.held = [:];
+
+        return key.length();
+    }
+
+    private static string shown(Map<string, int> counts)
+    {
+        let shown = "";
+        for (const [key, count] of counts) {
+            shown += `${key}${count} `;
+        }
+
+        return shown;
+    }
+
+    public ExitCode main()
+    {
+        const words = "one two three one four two one a".split(" ");
+        const amounts = [3, 1, 4, 1, 5];
+        Map<string, int> counts = [:];
+        for (let at = 0; at < words.count(); at++) {
+            const word = words[at];
+            counts[word] = (counts[word] ?? 0) + word.length() % 3 + amounts[at % amounts.count()] * words.count();
+        }
+        this.console.writeLine(Commands.shown(counts));
+        this.held = counts;
+        for (const word of words) {
+            counts[word] = (counts[word] ?? 0) + this.changed(word);
+        }
+        this.console.writeLine(Commands.shown(counts));
+        this.console.writeLine(Commands.shown(this.held));
+        counts = this.held;
+        for (const word of words) {
+            counts[word] = (counts[word] ?? 0) * 2 + this.emptied(word);
+        }
+        this.console.writeLine(`${Commands.shown(counts)}${this.held.count()}`);
+        for (let at = 3; at < 7; at++) {
+            try {
+                counts[words[0]] = (counts[words[0]] ?? 0) + amounts[at];
+                counts[`new${at}`] = (counts[`new${at}`] ?? 0) + amounts[at + 1];
+            } catch (ArgumentOutOfRangeException) {
+                this.console.writeLine(`${at} ${counts[words[0]] ?? 0} ${counts.count()}`);
+            }
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/countedinplace" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/countedinplace" > countedinplace.out
+diff - countedinplace.out <<'OUTPUT'
+one40 two32 three34 four41 a33 
+one220 two126 three78 four92 a76 
+one70 two52 three44 four51 a43 one!1 two!1 three!1 four!1 a!1 
+one581 two217 three93 four106 a87 one!1 two!1 three!1 four!1 a!1 0
+4 587 11
+5 587 11
+6 587 11
+OUTPUT
+echo "The native program's numbers changed in a map ran as expected."
 }
 
 # The characters that a loop writes in the other case, or puts in a set, and a text that grows by each.
