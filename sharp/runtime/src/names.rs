@@ -2257,8 +2257,9 @@ pub unsafe extern "C" fn sharp_arguments(
             Err(refused) => {
                 let was = type_name(&refused);
                 let position = place + 1;
-                let shown = name.trim_start_matches(['.', REFERENCE]);
-                let why = format!("{method}(): Argument #{position} ({shown}) must be of type {written}, {was} given");
+                // PHP names no argument that a variadic parameter gathers.
+                let shown = if gathered { String::new() } else { format!(" ({})", name.trim_start_matches(REFERENCE)) };
+                let why = format!("{method}(): Argument #{position}{shown} must be of type {written}, {was} given");
                 assert!(raise(b"typeerror", &why), "{why}");
 
                 return usize::MAX;
@@ -3976,7 +3977,7 @@ pub unsafe extern "C" fn sharp_call_spread(callee: *const Words, arguments: *con
 pub unsafe extern "C" fn sharp_new_spread(class: *const Words, arguments: *const Words) -> Words {
     // SAFETY: the caller's contract above.
     let [class, arguments] = [class, arguments].map(|held| unsafe { &*held });
-    let (Mixed::String(class), Mixed::Array(arguments)) = ((*class.lent()).clone(), (*arguments.lent()).clone()) else {
+    let (Some(class), Mixed::Array(arguments)) = (class_to_make(&class.lent()), (*arguments.lent()).clone()) else {
         return Words::new(Mixed::Null);
     };
 

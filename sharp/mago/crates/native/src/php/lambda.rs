@@ -300,10 +300,12 @@ impl Front<'_> {
             } else if parameter.ampersand.is_some() {
                 taken.insert(0, b'&');
             }
+            // The call checks each argument it gathers, and the closure checks its other parameters itself.
+            let gathered = parameter.hint.as_ref().filter(|_| parameter.ellipsis.is_some() && !self.script);
             defaults.push(mir::Taken {
                 name: taken,
-                written: Vec::new(),
-                mask: None,
+                written: gathered.map_or_else(Vec::new, |hint| self.property_type_written(hint)),
+                mask: gathered.and_then(super::mask),
                 default,
                 object: None,
                 convert: None,

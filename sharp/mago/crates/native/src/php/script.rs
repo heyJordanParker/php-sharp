@@ -765,10 +765,8 @@ impl<'program> Front<'program> {
                 | Expression::AnonymousClass(_)
         ) {
             (self.runs_text, self.raises, self.reflects) = (true, true, true);
-            let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
-            let arguments: Vec<_> =
-                std::iter::once(new.class).chain(written.iter().map(|argument| argument.value())).collect();
-            let (made, _) = self.named_call(body, "sharp_new_of", &[], &arguments)?;
+            let class = self.value_of(body, new.class, mir::Type::Mixed)?;
+            let made = self.new_of(body, new, class)?;
             // Compiled code gives an exception its place as `throw new` does.
             let made = if self.script {
                 self.sited(new, made)
@@ -791,11 +789,7 @@ impl<'program> Front<'program> {
             (self.runs_text, self.raises) = (true, true);
             self.reach_late(named)?;
             let name = mir::Expression::Text(named.to_vec());
-            let mut passed = vec![super::boxed(mir::Type::Text, name)];
-            for argument in new.argument_list.iter().flat_map(|list| list.arguments.iter()) {
-                passed.push(self.value_of(body, argument.value(), mir::Type::Mixed)?);
-            }
-            let made = mir::Expression::Runtime("sharp_new_of", mir::Type::Mixed, passed);
+            let made = self.new_of(body, new, super::boxed(mir::Type::Text, name))?;
 
             return Ok(Some((made, mir::Type::Mixed)));
         }
@@ -809,6 +803,28 @@ impl<'program> Front<'program> {
         let made = self.new_by_name(body, new, class)?;
 
         Ok(Some((self.sited(new, made), mir::Type::Mixed)))
+    }
+
+    /// The `new` of the class a value gives while the program runs, which is its name or an object of it.
+    pub(super) fn new_of(
+        &mut self,
+        body: &mut Body,
+        new: &Instantiation<'_>,
+        class: mir::Expression,
+    ) -> Result<mir::Expression, Unsupported> {
+        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+        if super::parameters::ordered_by_name(written) {
+            let spread = super::boxed(mir::Type::Array, self.spread_arguments(body, written)?);
+            (self.runs_text, self.raises) = (true, true);
+
+            return Ok(mir::Expression::Runtime("sharp_new_spread", mir::Type::Mixed, vec![class, spread]));
+        }
+        let mut passed = vec![class];
+        for argument in written {
+            passed.push(self.value_of(body, argument.value(), mir::Type::Mixed)?);
+        }
+
+        Ok(mir::Expression::Runtime("sharp_new_of", mir::Type::Mixed, passed))
     }
 
     /// The `new` of the class the program finds by its name, whose arguments the runtime orders where the call names or
@@ -1485,7 +1501,9 @@ impl<'program> Front<'program> {
             // Only a closure's call gathers the arguments of a variadic parameter, whose type no check reads yet.
             let closure = of == CLOSURE_PARAMETERS;
             let gathers = parameter.ellipsis.is_some();
-            if gathers && (!closure || parameter.hint.is_some() || parameter.ampersand.is_some()) {
+            // A compiled closure's are checked as the call gathers them.
+            let checked = !self.script || parameter.hint.is_none();
+            if gathers && (!closure || !checked || parameter.ampersand.is_some()) {
                 return self.refuse(parameter, "A parameter by reference or variadic");
             }
             if parameter.ampersand.is_some() {
@@ -1497,7 +1515,7 @@ impl<'program> Front<'program> {
             }
             let local = self.store(body, parameter, parameter.variable.name, (mir::Type::Mixed, None))?;
             self.left_out(body, parameter, local, position, (mir::Type::Mixed, None), statements)?;
-            if let Some(mask) = self.script_check_of(parameter.hint.as_ref()) {
+            if let Some(mask) = self.script_check_of(parameter.hint.as_ref().filter(|_| !gathers)) {
                 let told = super::told_argument(of, parameter, position);
                 let classes = self.script_classes(parameter.hint.as_ref())?;
                 self.raises = true;

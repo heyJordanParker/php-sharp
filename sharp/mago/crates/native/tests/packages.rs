@@ -1103,6 +1103,61 @@ readonly unset
 }
 
 #[test]
+fn a_class_a_value_names_takes_spread_and_named_arguments() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+interface Shown
+{
+    public function show(): string;
+}
+final class Point implements Shown
+{
+    public function __construct(public int $x = 1, public string $y = 'n', int ...$rest)
+    {
+        $this->y .= count($rest);
+    }
+
+    public function show(): string
+    {
+        return $this->x . $this->y;
+    }
+}
+final class Main
+{
+    private static function make(string $class, array $arguments): Shown
+    {
+        return new $class(...$arguments);
+    }
+
+    public static function run(): int
+    {
+        $point = self::make(Point::class, [3, 'q', 5, 6]);
+        echo $point->show(), ' ', self::make(Point::class, ['y' => 'z'])->show(), ' ';
+        echo (new $point(...['x' => 9], y: 'k'))->show(), ' ', (new $point(y: 'w'))->show(), "\n";
+        $count = function (string $start, Shown ...$items): string {
+            return $start . count($items);
+        };
+        echo $count('a', $point, $point), $count('b'), ' ', (fn (int ...$many) => array_sum($many))(1, '2'), "\n";
+        try {
+            $count('c', $point, 4);
+        } catch (TypeError $error) {
+            echo preg_replace('/.*(Argument.*?given).*/', '$1', $error->getMessage()), "\n";
+        }
+
+        return 0;
+    }
+}
+"#;
+    let expected = "3q2 1z0 9k0 1w0
+a2b0 3
+Argument #3 must be of type Shown, int given
+";
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+#[test]
 fn a_pipe_passes_its_left_side_to_the_callable() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 final class Maker

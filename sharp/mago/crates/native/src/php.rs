@@ -1139,9 +1139,13 @@ fn told_return(of: &[u8], hint: &Hint<'_>) -> Vec<u8> {
 fn told_argument(of: &[u8], parameter: &FunctionLikeParameter<'_>, position: usize) -> Vec<u8> {
     let number = (position + 1).to_string();
     let written = parameter.hint.as_ref().map_or_else(Vec::new, type_written);
-    let name = parameter.variable.name;
+    // PHP names no argument that a variadic parameter gathers.
+    let name = match parameter.ellipsis {
+        Some(_) => Vec::new(),
+        None => [b" (", parameter.variable.name, b")"].concat(),
+    };
 
-    [of, b"(): Argument #", number.as_bytes(), b" (", name, b") must be of type ", &written, b", \0 given"].concat()
+    [of, b"(): Argument #", number.as_bytes(), &name, b" must be of type ", &written, b", \0 given"].concat()
 }
 
 /// What a `TypeError` says of a check PHP gives no message of its own here.
@@ -6222,11 +6226,8 @@ impl<'program> Front<'program> {
             let named = named.strip_prefix(b"\\").unwrap_or(named);
             self.made_by_name.push(named.to_ascii_lowercase());
             (self.runs_text, self.raises, self.reflects) = (true, true, true);
-            let mut passed = vec![boxed(Type::Text, mir::Expression::Text(named.to_vec()))];
-            for argument in new.argument_list.iter().flat_map(|list| list.arguments.iter()) {
-                passed.push(self.value_of(body, argument.value(), Type::Mixed)?);
-            }
-            let made = mir::Expression::Runtime("sharp_new_of", Type::Mixed, passed);
+            let class = boxed(Type::Text, mir::Expression::Text(named.to_vec()));
+            let made = self.new_of(body, new, class)?;
             let site = mir::Site { file: self.file.to_owned(), line: self.line_of(new) };
 
             return Ok((mir::Expression::At(site, Box::new(made)), Type::Mixed));
@@ -6238,11 +6239,8 @@ impl<'program> Front<'program> {
         if self.stub_of(class).is_some() {
             // The program's own class, which the stub stands for, is found by its name while the program runs.
             (self.runs_text, self.raises, self.reflects) = (true, true, true);
-            let mut passed = vec![boxed(Type::Text, mir::Expression::Text(self.shown_class(class)))];
-            for argument in new.argument_list.iter().flat_map(|list| list.arguments.iter()) {
-                passed.push(self.value_of(body, argument.value(), Type::Mixed)?);
-            }
-            let made = mir::Expression::Runtime("sharp_new_of", Type::Mixed, passed);
+            let class = boxed(Type::Text, mir::Expression::Text(self.shown_class(class)));
+            let made = self.new_of(body, new, class)?;
             let site = mir::Site { file: self.file.to_owned(), line: self.line_of(new) };
 
             return Ok((mir::Expression::At(site, Box::new(made)), Type::Mixed));
