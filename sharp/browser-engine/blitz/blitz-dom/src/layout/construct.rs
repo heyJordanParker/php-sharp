@@ -526,7 +526,7 @@ fn collect_layout_children_with_wrap(
     // Skip further construction if the node has no children or psuedo-children
     {
         let node = &doc.nodes[container_node_id];
-        if node.children.is_empty() && node.before().is_none() && node.after().is_none() && !crate::held::is_editing_host(node) {
+        if node.children.is_empty() && node.before().is_none() && node.after().is_none() && !crate::held::has_own_line(node) {
             return;
         }
     }
@@ -629,7 +629,7 @@ fn collect_layout_children_with_wrap(
                     .insert(NodeFlags::IS_INLINE_WITH_ONLY_BLOCK_CHILDREN);
             }
 
-            let is_host = crate::held::is_editing_host(&doc.nodes[container_node_id]);
+            let is_host = crate::held::has_own_line(&doc.nodes[container_node_id]);
             if classification.all_out_of_flow && !classification.has_inline_out_of_flow && !is_host {
                 // Contents-transparent: a display:contents child may be
                 // holding the out-of-flow elements (otherwise the contents

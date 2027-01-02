@@ -173,6 +173,12 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
         }
     }
 
+    /// What the `width` and `height` attributes of an image say about its shape.
+    fn parse_shape(width: &str, height: &str) -> Option<PropertyDeclaration> {
+        let number = |text: &str| text.trim().parse::<f32>().ok().filter(|number| *number >= 0.0);
+        parse_declaration("aspect-ratio", &format!("auto {} / {}", number(width)?, number(height)?))
+    }
+
     /// Parse the value of an SVG `width`/`height` presentation attribute.
     /// Unlike the legacy HTML dimension attributes, these accept any CSS
     /// <length-percentage> (e.g. `1em`), and a unitless number means user
@@ -444,6 +450,12 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
         } else {
             false
         };
+        // Both together also say the shape of what is not there yet.
+        if is_width && (is_image_input || matches_tag!(tag, "img" | "video" | "canvas"))
+            && let Some(height) = node.attr(local_name!("height"))
+        {
+            hints.extend(parse_shape(value, height));
+        }
         if maps_to_dimension {
             // Three of these use the "(ignoring zero)" variant of the
             // mapping, where a zero is dropped instead of honoured:

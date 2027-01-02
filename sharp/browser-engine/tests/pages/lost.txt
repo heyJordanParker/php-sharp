@@ -1,0 +1,115 @@
+<img src="/nothing.png" alt="two words"> {} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="two words"> {width:100px;height:60px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="two words"> {width:100px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="two words"> {height:60px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="two words"> {display:block} 0 20 200 20 200 20 60 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words"> {display:block;width:100px;height:60px} 0 20 100 60 100 60 100 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words"> {display:block;width:100%;height:auto} 0 20 200 20 200 20 60 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words"> {display:inline-block} 8 0 88 20 88 20 20 inline-block 1 "xy" true
+<img src="/nothing.png" alt="two words"> {position:absolute} 8 0 88 20 88 20 20 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words"> {float:left} 0 0 88 20 88 20 20 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words"> {max-width:100%;height:auto} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="two words"> {display:block;max-width:100%;height:auto} 0 20 200 20 200 20 60 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words"> {padding:4px;border:1px solid} 8 0 98 30 98 30 30 inline 1 "xy" true
+<img src="/nothing.png" alt="two words"> {object-fit:cover;aspect-ratio:1;width:50px;height:50px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt=""> {} 8 15 0 0 0 0 20 inline 1 "xy" true
+<img src="/nothing.png" alt=""> {width:100px;height:60px} 8 0 100 60 100 60 65 inline 1 "xy" true
+<img src="/nothing.png" alt=""> {width:100px} 8 15 0 0 0 0 20 inline 1 "xy" true
+<img src="/nothing.png" alt=""> {height:60px} 8 15 0 0 0 0 20 inline 1 "xy" true
+<img src="/nothing.png" alt=""> {display:block} 0 20 200 0 200 0 40 block 1 "x\ny" true
+<img src="/nothing.png" alt=""> {display:block;width:100px;height:60px} 0 20 100 60 100 60 100 block 1 "x\ny" true
+<img src="/nothing.png" alt=""> {display:block;width:100%;height:auto} 0 20 200 0 200 0 40 block 1 "x\ny" true
+<img src="/nothing.png" alt=""> {display:inline-block} 8 15 0 0 0 0 20 inline-block 1 "xy" true
+<img src="/nothing.png" alt=""> {position:absolute} 8 0 0 0 0 0 20 block 1 "x\ny" true
+<img src="/nothing.png" alt=""> {float:left} 0 0 0 0 0 0 20 block 1 "x\ny" true
+<img src="/nothing.png" alt=""> {max-width:100%;height:auto} 8 15 0 0 0 0 20 inline 1 "xy" true
+<img src="/nothing.png" alt=""> {display:block;max-width:100%;height:auto} 0 20 200 0 200 0 40 block 1 "x\ny" true
+<img src="/nothing.png" alt=""> {padding:4px;border:1px solid} 8 5 10 10 10 10 20 inline 1 "xy" true
+<img src="/nothing.png" alt=""> {object-fit:cover;aspect-ratio:1;width:50px;height:50px} 8 0 50 50 50 50 55 inline 1 "xy" true
+<img src="/nothing.png"> {} 8 0 16 16 16 16 21 inline 1 "xy" true
+<img src="/nothing.png"> {width:100px} 8 0 16 16 16 16 21 inline 1 "xy" true
+<img src="/nothing.png"> {display:inline-block} 8 0 16 16 16 16 21 inline-block 1 "xy" true
+<img src="/nothing.png"> {position:absolute} 8 0 16 16 16 16 20 block 1 "x\ny" true
+<img src="/nothing.png"> {float:left} 0 0 16 16 16 16 20 block 1 "x\ny" true
+<img src="/nothing.png"> {max-width:100%;height:auto} 8 0 16 16 16 16 21 inline 1 "xy" true
+<img src="/nothing.png"> {padding:4px;border:1px solid} 8 0 26 26 26 26 31 inline 1 "xy" true
+<img src="/nothing.png" title="tip"> {} 8 0 32.9 20 33 20 20 inline 1 "xy" true
+<img src="/nothing.png" title="tip"> {width:100px} 8 0 32.9 20 33 20 20 inline 1 "xy" true
+<img src="/nothing.png" title="tip"> {display:inline-block} 8 0 32.9 20 33 20 20 inline-block 1 "xy" true
+<img src="/nothing.png" title="tip"> {position:absolute} 8 0 32.9 20 33 20 20 block 1 "x\ny" true
+<img src="/nothing.png" title="tip"> {float:left} 0 0 32.9 20 33 20 20 block 1 "x\ny" true
+<img src="/nothing.png" title="tip"> {max-width:100%;height:auto} 8 0 32.9 20 33 20 20 inline 1 "xy" true
+<img src="/nothing.png" title="tip"> {padding:4px;border:1px solid} 8 0 42.9 30 43 30 30 inline 1 "xy" true
+<img alt="two words"> {} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img alt="two words"> {width:100px;height:60px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img alt="two words"> {width:100px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img alt="two words"> {height:60px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img alt="two words"> {display:block} 0 20 200 20 200 20 60 block 1 "x\ny" true
+<img alt="two words"> {display:block;width:100px;height:60px} 0 20 100 60 100 60 100 block 1 "x\ny" true
+<img alt="two words"> {display:block;width:100%;height:auto} 0 20 200 20 200 20 60 block 1 "x\ny" true
+<img alt="two words"> {display:inline-block} 8 0 88 20 88 20 20 inline-block 1 "xy" true
+<img alt="two words"> {position:absolute} 8 0 88 20 88 20 20 block 1 "x\ny" true
+<img alt="two words"> {float:left} 0 0 88 20 88 20 20 block 1 "x\ny" true
+<img alt="two words"> {max-width:100%;height:auto} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img alt="two words"> {display:block;max-width:100%;height:auto} 0 20 200 20 200 20 60 block 1 "x\ny" true
+<img alt="two words"> {padding:4px;border:1px solid} 8 0 98 30 98 30 30 inline 1 "xy" true
+<img alt="two words"> {object-fit:cover;aspect-ratio:1;width:50px;height:50px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="" alt="two words"> {} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="" alt="two words"> {width:100px;height:60px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="" alt="two words"> {width:100px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="" alt="two words"> {height:60px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="" alt="two words"> {display:block} 0 20 200 20 200 20 60 block 1 "x\ny" true
+<img src="" alt="two words"> {display:block;width:100px;height:60px} 0 20 100 60 100 60 100 block 1 "x\ny" true
+<img src="" alt="two words"> {display:block;width:100%;height:auto} 0 20 200 20 200 20 60 block 1 "x\ny" true
+<img src="" alt="two words"> {display:inline-block} 8 0 88 20 88 20 20 inline-block 1 "xy" true
+<img src="" alt="two words"> {position:absolute} 8 0 88 20 88 20 20 block 1 "x\ny" true
+<img src="" alt="two words"> {float:left} 0 0 88 20 88 20 20 block 1 "x\ny" true
+<img src="" alt="two words"> {max-width:100%;height:auto} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="" alt="two words"> {display:block;max-width:100%;height:auto} 0 20 200 20 200 20 60 block 1 "x\ny" true
+<img src="" alt="two words"> {padding:4px;border:1px solid} 8 0 98 30 98 30 30 inline 1 "xy" true
+<img src="" alt="two words"> {object-fit:cover;aspect-ratio:1;width:50px;height:50px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {width:100px;height:60px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {width:100px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {height:60px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {display:block} 0 20 80 40 80 40 80 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {display:block;width:100px;height:60px} 0 20 100 60 100 60 100 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {display:block;width:100%;height:auto} 0 20 200 100 200 100 140 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {display:inline-block} 8 0 80 40 80 40 40 inline-block 1 "xy" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {position:absolute} 8 0 80 40 80 40 20 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {float:left} 0 0 80 40 80 40 20 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {max-width:100%;height:auto} 88 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {display:block;max-width:100%;height:auto} 0 20 80 40 80 40 80 block 1 "x\ny" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {padding:4px;border:1px solid} 8 0 98 30 98 30 30 inline 1 "xy" true
+<img src="/nothing.png" alt="two words" width=80 height=40> {object-fit:cover;aspect-ratio:1;width:50px;height:50px} 8 0 88 20 88 20 20 inline 1 "xy" true
+<img src="/nothing.png" alt="" width=80 height=40> {} 8 0 80 40 80 40 45 inline 1 "xy" true
+<img src="/nothing.png" alt="" width=80 height=40> {width:100px;height:60px} 8 0 100 60 100 60 65 inline 1 "xy" true
+<img src="/nothing.png" alt="" width=80 height=40> {width:100px} 8 0 100 40 100 40 45 inline 1 "xy" true
+<img src="/nothing.png" alt="" width=80 height=40> {height:60px} 8 0 80 60 80 60 65 inline 1 "xy" true
+<img src="/nothing.png" alt="" width=80 height=40> {display:block} 0 20 80 40 80 40 80 block 1 "x\ny" true
+<img src="/nothing.png" alt="" width=80 height=40> {display:block;width:100px;height:60px} 0 20 100 60 100 60 100 block 1 "x\ny" true
+<img src="/nothing.png" alt="" width=80 height=40> {display:block;width:100%;height:auto} 0 20 200 100 200 100 140 block 1 "x\ny" true
+<img src="/nothing.png" alt="" width=80 height=40> {display:inline-block} 8 0 80 40 80 40 45 inline-block 1 "xy" true
+<img src="/nothing.png" alt="" width=80 height=40> {position:absolute} 8 0 80 40 80 40 20 block 1 "x\ny" true
+<img src="/nothing.png" alt="" width=80 height=40> {float:left} 0 0 80 40 80 40 20 block 1 "x\ny" true
+<img src="/nothing.png" alt="" width=80 height=40> {display:block;max-width:100%;height:auto} 0 20 80 40 80 40 80 block 1 "x\ny" true
+<img src="/nothing.png" alt="" width=80 height=40> {object-fit:cover;aspect-ratio:1;width:50px;height:50px} 8 0 50 50 50 50 55 inline 1 "xy" true
+<img src="/nothing.png" width=80 height=40> {} 8 0 80 40 80 40 45 inline 1 "xy" true
+<img src="/nothing.png" width=80 height=40> {width:100px} 8 0 100 40 100 40 45 inline 1 "xy" true
+<img src="/nothing.png" width=80 height=40> {display:inline-block} 8 0 80 40 80 40 45 inline-block 1 "xy" true
+<img src="/nothing.png" width=80 height=40> {position:absolute} 8 0 80 40 80 40 20 block 1 "x\ny" true
+<img src="/nothing.png" width=80 height=40> {float:left} 0 0 80 40 80 40 20 block 1 "x\ny" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {} 0 20 200 60 200 60 100 inline 1 "xy" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {width:100px;height:60px} 0 20 200 60 200 60 100 inline 1 "xy" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {width:100px} 0 20 200 60 200 60 100 inline 1 "xy" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {height:60px} 0 20 200 60 200 60 100 inline 1 "xy" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {display:block} 0 20 200 60 200 60 100 block 1 "x\ny" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {display:block;width:100px;height:60px} 0 20 100 60 100 60 100 block 1 "x\ny" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {display:block;width:100%;height:auto} 0 20 200 60 200 60 100 block 1 "x\ny" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {display:inline-block} 0 20 200 60 200 60 100 inline-block 1 "xy" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {position:absolute} 8 0 470.5 20 471 20 20 block 1 "x\ny" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {float:left} 0 20 200 60 200 60 20 block 1 "x\ny" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {max-width:100%;height:auto} 0 77 200 60 200 60 157 inline 1 "xy" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {display:block;max-width:100%;height:auto} 0 20 200 60 200 60 100 block 1 "x\ny" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {padding:4px;border:1px solid} 0 20 200 70 200 70 110 inline 1 "xy" true
+<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene"> {object-fit:cover;aspect-ratio:1;width:50px;height:50px} 0 20 200 60 200 60 100 inline 1 "xy" true

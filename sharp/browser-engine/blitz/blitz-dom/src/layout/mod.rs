@@ -318,6 +318,7 @@ impl LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
         let node = &mut self.nodes[dom_node_id(node_id)];
+        let is_lost = node.lost_image_text().is_some();
 
         match &mut node.data {
             NodeData::Text(data) => {
@@ -354,7 +355,7 @@ impl LayoutPassState<'_> {
                 // })
             }
             NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
-                if is_replaced_element(&element_data.name.local) {
+                if !is_lost && is_replaced_element(&element_data.name.local) {
                     // Width/height attributes are presentational hints mapped to the CSS
                     // width/height properties by
                     // `synthesize_presentational_hints_for_legacy_attributes`, so they
@@ -407,6 +408,11 @@ impl LayoutPassState<'_> {
                                     },
                                     DEFAULT_OBJECT_SIZE,
                                 )
+                            }
+                            // The sign of a picture that is not there, unless the page says that it says nothing.
+                            ImageData::None if element_data.attr(local_name!("alt")).is_none() => {
+                                let sign = IntrinsicSizes { width: Some(16.0), height: Some(16.0), ratio: None };
+                                (sign, taffy::Size::ZERO)
                             }
                             ImageData::None => (IntrinsicSizes::default(), taffy::Size::ZERO),
                         },
@@ -470,6 +476,7 @@ impl LayoutPassState<'_> {
                     let replaced_context = ReplacedContext {
                         intrinsic_sizes,
                         default_object_size,
+                        is_shape_auto: node.primary_styles().is_some_and(|styles| styles.get_position().aspect_ratio.auto),
                     };
 
                     let mut style = node.layout_style();

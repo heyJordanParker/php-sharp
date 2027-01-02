@@ -1,0 +1,16 @@
+<!doctype html><title>SVG elements as scripts read them</title><style>body { margin: 0 }</style>
+<svg id="s" width="200" height="100" viewBox="0 0 400 200"><g id="g"><rect id="r" x="10" y="20" width="50%" height="30" rx="4"/><circle id="c" cx="5" cy="6" r="7"/><ellipse id="e" cx="5" cy="6" rx="7" ry="8"/><line id="l" x1="1" y1="2" x2="3" y2="4"/><polygon id="p" points="0,0 10,0 10,10"/><polyline id="q" points="0 0 10 5"/><path id="d" d="M0 0h10"/><text id="t" x="4" y="50">text<tspan id="ts">span</tspan></text><use id="u" href="#r" x="3"/><image id="i" width="10" height="2em"/><a id="a" href="#x"><title id="ti">x</title></a></g><defs id="de"><linearGradient id="lg" x1="0" x2="1"><stop id="st" offset="50%"/></linearGradient><clipPath id="cp"/><marker id="m" markerWidth="3"/><symbol id="sy"/><mask id="ma"/><filter id="f"/><pattern id="pa"/></defs><foreignObject id="fo" width="20" height="20"/><style id="sty"></style></svg>
+<script>
+window.out = []; window.log = (...all) => out.push(all.join(" "));
+for (const one of document.querySelectorAll("svg, svg *")) {
+  const chain = []; for (let at = Object.getPrototypeOf(one); at !== Element.prototype; at = Object.getPrototypeOf(at)) chain.push(at.constructor.name);
+  const lengths = ["x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2"].filter((name) => one[name]?.baseVal && "unitType" in one[name].baseVal).map((name) => { const { value, unitType, valueAsString, valueInSpecifiedUnits } = one[name].baseVal; return `${name}=${Math.round(value * 100) / 100},${unitType},${valueAsString},${valueInSpecifiedUnits}`; });
+  log(one.id, chain.join("<"), Object.prototype.toString.call(one), lengths.join(" "));
+}
+log(s.viewBox.baseVal.x, s.viewBox.baseVal.width, s.viewBox.baseVal.height, String(s.viewBox), String(s.width), String(s.width.baseVal));
+log(p.points.numberOfItems, p.points.length, p.points.getItem(1).x, p.points[2].y, String(p.points), [...q.points].map((one) => `${one.x},${one.y}`).join(" "));
+log(u.href.baseVal, a.href.baseVal, String(u.href), c.className.baseVal === "", typeof r.transform?.baseVal?.numberOfItems);
+r.width.baseVal.value = 33; log(r.getAttribute("width"), r.width.baseVal.value); r.width.baseVal.valueAsString = "2em"; log(r.getAttribute("width")); r.setAttribute("width", "44"); log(r.width.baseVal.value, r.width.animVal.value);
+log(s.clientWidth, s.createSVGPoint().x, s.getElementById("r").id, s.preserveAspectRatio?.baseVal?.align, r instanceof SVGRectElement, r instanceof SVGElement, r.ownerSVGElement.id, d.getTotalLength(), d.pathLength?.baseVal);
+const made = document.createElementNS("http://www.w3.org/2000/svg", "rect"); log(made.constructor.name, made.width.baseVal.value, made.x.baseVal.valueAsString); made.width.baseVal.value = 5; log(made.outerHTML);
+</script>

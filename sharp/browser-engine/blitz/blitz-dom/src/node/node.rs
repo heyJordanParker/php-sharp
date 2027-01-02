@@ -218,6 +218,14 @@ universal_accessors! {
     selector_flags / selector_flags_mut: AtomicSelectorFlags,
 }
 
+/// Whether the style of an image says how wide and how high it is.
+fn has_size(styles: &ComputedValues) -> bool {
+    use style::values::generics::position::PreferredRatio;
+    let position = styles.get_position();
+    let (is_wide, is_high) = (!position.width.is_auto(), !position.height.is_auto());
+    is_wide && is_high || (is_wide || is_high) && !matches!(position.aspect_ratio.ratio, PreferredRatio::None)
+}
+
 impl Node {
     /// This node's layout output state, or a shared default if layout has
     /// never written to this node.
@@ -282,6 +290,34 @@ impl Node {
             self.clear_layout_cache();
             self.insert_damage(ALL_DAMAGE);
         }
+    }
+
+    /// Notes that this image could not be loaded, so that its text stands in its place.
+    pub(crate) fn lose_image(&mut self) {
+        if let Some(element) = self.element_data_mut() {
+            element.special_data = SpecialElementData::Image(Box::new(crate::node::ImageData::None));
+        }
+        self.clear_layout_cache();
+        self.insert_damage(ALL_DAMAGE);
+    }
+
+    /// Whether this is an image that has no picture to show, and waits for none.
+    pub(crate) fn is_lost_image(&self) -> bool {
+        self.element_data().is_some_and(|element| {
+            element.is_html_img()
+                && match &element.special_data {
+                    SpecialElementData::Image(data) => matches!(**data, crate::node::ImageData::None),
+                    _ => element.attr(local_name!("src")).is_none_or(str::is_empty) && element.attr(local_name!("srcset")).is_none(),
+                }
+        })
+    }
+
+    /// The text that stands in the place of an image which has no picture to show. It is empty when the page says so.
+    pub(crate) fn lost_image_text(&self) -> Option<&str> {
+        if !self.is_lost_image() {
+            return None;
+        }
+        self.attr(local_name!("alt")).or_else(|| self.attr(local_name!("title")).filter(|text| !text.is_empty()))
     }
 
     /// Clear this node's taffy layout cache without allocating `LayoutData`
@@ -549,7 +585,7 @@ impl Node {
     pub fn display_style(&self) -> Option<StyloDisplay> {
         let display = self.primary_styles().as_ref()?.clone_display();
         Some(
-            if self.element_data().is_some_and(|el| el.is_button_input()) {
+            if self.element_data().is_some_and(|el| el.is_button_input()) || display.is_inline_flow() && self.lost_image_text().is_some() {
                 stylo_taffy::convert::button_input_display(display)
             } else {
                 display
@@ -1285,7 +1321,16 @@ impl Node {
         let mut flags = stylo_taffy::StyleFlags::empty();
         if let Some(el) = self.data.downcast_element() {
             if crate::layout::replaced::is_replaced_element(&el.name.local) {
-                flags |= stylo_taffy::StyleFlags::IS_REPLACED;
+                let text = self.lost_image_text();
+                if text.is_none() {
+                    flags |= stylo_taffy::StyleFlags::IS_REPLACED;
+                }
+                if styles.clone_display().is_inline_flow() && self.is_lost_image() {
+                    flags |= stylo_taffy::StyleFlags::IS_LOST_IMAGE;
+                    if self.attr(local_name!("alt")).is_some_and(|text| !text.is_empty()) || !has_size(&styles) {
+                        flags |= stylo_taffy::StyleFlags::HAS_NO_SIZE;
+                    }
+                }
             }
             if el.name.local == local_name!("button") {
                 flags |= stylo_taffy::StyleFlags::IS_BUTTON;

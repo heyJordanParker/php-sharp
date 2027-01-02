@@ -168,7 +168,9 @@ impl InnerTextCollector {
             return;
         }
         let element_data = node.element_data();
-        if let Some(layout) = element_data.and_then(|el| el.inline_layout_data.as_deref()) {
+        if node.data.is_element_with_tag_name(&local_name!("img")) {
+            // The text in the place of a picture is none of the page's.
+        } else if let Some(layout) = element_data.and_then(|el| el.inline_layout_data.as_deref()) {
             self.visit_inline_layout(node, layout, filter);
         } else if node.flags.is_table_root() || is_internal_table_part(display.inside()) {
             // Table layout flattens the rows away, so walk the DOM to find them

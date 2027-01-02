@@ -36,6 +36,10 @@ bitflags! {
         const IS_BUTTON_INPUT = 1 << 4;
         /// Whether the node is the `body` whose overflow is the window's
         const GIVES_OVERFLOW = 1 << 5;
+        /// Whether the node is an image without a picture that stands in a line
+        const IS_LOST_IMAGE = 1 << 6;
+        /// Whether the width and the height of the node's style say nothing
+        const HAS_NO_SIZE = 1 << 7;
     }
 }
 
@@ -69,7 +73,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
     #[inline]
     pub fn effective_display(&self) -> stylo::Display {
         let display = self.style.clone_display();
-        if self.flags.contains(StyleFlags::IS_BUTTON_INPUT) {
+        if self.flags.intersects(StyleFlags::IS_BUTTON_INPUT | StyleFlags::IS_LOST_IMAGE) {
             convert::button_input_display(display)
         } else {
             display
@@ -264,6 +268,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn size(&self) -> taffy::Size<taffy::Dimension> {
+        if self.flags.contains(StyleFlags::HAS_NO_SIZE) {
+            return taffy::Size { width: taffy::Dimension::auto(), height: taffy::Dimension::auto() };
+        }
         let position_styles = self.style.get_position();
         self.size(taffy::Size {
             width: convert::dimension(&position_styles.width),
@@ -291,6 +298,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn aspect_ratio(&self) -> Option<f32> {
+        if self.flags.contains(StyleFlags::HAS_NO_SIZE) {
+            return None;
+        }
         let ratio = convert::aspect_ratio(self.style.get_position().aspect_ratio);
         self.layout_wm().logical_aspect_ratio(ratio)
     }

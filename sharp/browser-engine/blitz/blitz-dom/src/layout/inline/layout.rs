@@ -662,6 +662,7 @@ impl LayoutPassState<'_> {
             });
         }
 
+        let sign_room = crate::held::sign_room(&self.nodes[node_id]);
         let text_indent = self.nodes[node_id]
             .primary_styles()
             .map(|s| s.slow_clone_text_indent())
@@ -672,7 +673,7 @@ impl LayoutPassState<'_> {
         };
         // Percentage indents do not contribute to intrinsic widths.
         inline_layout.layout.set_text_indent(
-            text_indent.length.resolve(CSSPixelLength::new(0.0)).px() * scale,
+            (text_indent.length.resolve(CSSPixelLength::new(0.0)).px() + sign_room) * scale,
             indent_options,
         );
 
@@ -855,7 +856,7 @@ impl LayoutPassState<'_> {
             .px();
         inline_layout
             .layout
-            .set_text_indent(resolved_text_indent * scale, indent_options);
+            .set_text_indent((resolved_text_indent + sign_room) * scale, indent_options);
 
         // Content sized to fit exactly (e.g. shrink-to-fit) can end up a few ulps wider than
         // `width`: the width goes through round trips in CSS px, and the line breaker sums

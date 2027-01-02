@@ -1,0 +1,10 @@
+<!doctype html><title>Images that could not be loaded</title>
+<style>body{margin:0;font:16px/20px "Liberation Sans"}.s{width:200px;margin-bottom:3px}</style><body></body>
+<script>
+window.out=[];window.log=(...a)=>out.push(a.join(" "));
+const styles=["","width:100px;height:60px","width:100px","height:60px","display:block","display:block;width:100px;height:60px","display:block;width:100%;height:auto","display:inline-block","position:absolute","float:left","max-width:100%;height:auto","display:block;max-width:100%;height:auto","padding:4px;border:1px solid","object-fit:cover;aspect-ratio:1;width:50px;height:50px"];
+const tags=['<img src="/nothing.png" alt="two words">','<img src="/nothing.png" alt="">','<img src="/nothing.png">','<img src="/nothing.png" title="tip">','<img alt="two words">','<img src="" alt="two words">','<img src="/nothing.png" alt="two words" width=80 height=40>','<img src="/nothing.png" alt="" width=80 height=40>','<img src="/nothing.png" width=80 height=40>','<img src="/nothing.png" alt="a long text that does not fit in the two hundred pixels of its scene">'];
+
+const all=[];for(const t of tags)for(const s of styles){if(!t.includes("alt")&&(s.startsWith("display:block")||s.includes("height:60px")||s.includes("aspect")))continue;if(t.includes("width=80")&&!t.includes("two")&&/^(max|padding)/.test(s))continue;const d=document.createElement("div");d.className="s";d.innerHTML="x"+t+"y";d.children[0].style.cssText=s;document.body.append(d);all.push([t,s,d])}
+onload=()=>{for(const [t,s,d] of all){const i=d.children[0];const r=i.getBoundingClientRect(),o=d.getBoundingClientRect(),n=x=>Math.round(x*10)/10;log(t,"{"+s+"}",n(r.x),n(r.y-o.y),n(r.width),n(r.height),i.offsetWidth,i.offsetHeight,n(o.height),getComputedStyle(i).display,i.getClientRects().length,JSON.stringify(d.innerText),i.complete)}}
+</script>

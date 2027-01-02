@@ -84,15 +84,6 @@ class SVGElement extends Element {
 }
 Object.defineProperty(SVGElement.prototype, "dataset", Object.getOwnPropertyDescriptor(HTMLElement.prototype, "dataset"));
 handlers(SVGElement, HANDLED);
-class SVGGraphicsElement extends SVGElement {}
-class SVGSVGElement extends SVGGraphicsElement { createSVGPoint() { return new (geometry().DOMPoint)(); } createSVGMatrix() { return new (geometry().DOMMatrix)(); } createSVGRect() { return new DOMRect(); } }
-class SVGGeometryElement extends SVGGraphicsElement {}
-class SVGPathElement extends SVGGeometryElement {}
-svgClasses.svg = SVGSVGElement;
-svgClasses.path = SVGPathElement;
-for (const name of ["g", "a", "use", "image", "text", "tspan", "foreignObject", "switch", "defs"]) svgClasses[name] = SVGGraphicsElement;
-for (const name of ["rect", "circle", "ellipse", "line", "polygon", "polyline"]) svgClasses[name] = SVGGeometryElement;
-
 // Each interface of HTML with the properties the standards say only read and write an attribute, and with what is defined
 // for it below. Those that few pages use are made when a page first has one.
 const interfaces = { Element, HTMLElement }, definitions = {}, interfaceNames = Object.create(null);
@@ -180,13 +171,14 @@ define("HTMLSlotElement", (prototype) => { handlers(prototype, ["slotchange"]); 
 // ---- Images and media, which load but never play
 
 const isShown = (element) => element._isIn && element.getClientRects().length > 0;
+const shownSize = (element, side) => isShown(element) ? Math.round(native.contentBox(element._i)[side]) : parseInt(element.getAttribute(side === 2 ? "width" : "height"), 10) || 0;
 define("HTMLImageElement", () => ({
   get complete() { return !this.getAttribute("src") || native.image(this._i) !== null || !!this._failed; },
   get naturalWidth() { return native.image(this._i)?.[0] ?? 0; },
   get naturalHeight() { return native.image(this._i)?.[1] ?? 0; },
   get currentSrc() { return this.src; },
-  get width() { return isShown(this) ? Math.round(native.contentBox(this._i)[2]) : parseInt(this.getAttribute("width"), 10) || this.naturalWidth; },
-  get height() { return isShown(this) ? Math.round(native.contentBox(this._i)[3]) : parseInt(this.getAttribute("height"), 10) || this.naturalHeight; },
+  get width() { return shownSize(this, 2) || (isShown(this) ? 0 : this.naturalWidth); },
+  get height() { return shownSize(this, 3) || (isShown(this) ? 0 : this.naturalHeight); },
   decode() { return this._failed ? Promise.reject(new DOMException("The source image cannot be decoded.", "EncodingError")) : Promise.resolve(); },
 }));
 define("HTMLMediaElement", () => ({
@@ -274,6 +266,10 @@ const editing = {
 
 define("HTMLInputElement", () => editing);
 define("HTMLInputElement", () => ({
+  get width() { return this.type === "image" ? shownSize(this, 2) : 0; },
+  set width(value) { this.setAttribute("width", value); },
+  get height() { return this.type === "image" ? shownSize(this, 3) : 0; },
+  set height(value) { this.setAttribute("height", value); },
   get type() { const type = (this.getAttribute("type") ?? "text").toLowerCase(); return KINDS.has(type) ? type : "text"; },
   set type(value) { this.setAttribute("type", value); },
   get value() {

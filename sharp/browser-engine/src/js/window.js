@@ -471,7 +471,7 @@ const members = {
   window, self: window, top: window, parent: window, frames: window, name: "", closed: false, opener: null, frameElement: null, origin: "", isSecureContext: true, crossOriginIsolated: false, event: undefined,
   document, navigator, history, customElements, crypto, CSS, NodeFilter, performance: new Performance(), localStorage: storage("local"), sessionStorage: storage("session"), clientInformation: navigator, Intl,
   Date: PageDateCall, Image, Option, DOMException, EventTarget, ...events, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Attr, NamedNodeMap, DOMTokenList, NodeList, HTMLCollection, HTMLOptionsCollection, HTMLFormControlsCollection, RadioNodeList, FileList,
-  ...interfaces, ValidityState, SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGPathElement, SVGSVGElement, MathMLElement: class MathMLElement extends Element {}, Document, HTMLDocument, XMLDocument, Window,
+  ...interfaces, ValidityState, SVGElement, SVGGraphicsElement, MathMLElement: class MathMLElement extends Element {}, Document, HTMLDocument, XMLDocument, Window,
   MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, MediaQueryList,
   CSSStyleDeclaration, StyleSheetList, FontFace, DOMRect, DOMRectReadOnly, DOMParser, XMLSerializer, DocumentType, CDATASection, Range, Selection, 
   URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal, Blob, File, FormData, Headers, Request, Response, MessageChannel, MessagePort, Storage, History, Location,
@@ -496,6 +496,8 @@ members.scroll = members.scrollTo;
 const lates = Object.create(null);
 const late = (names, make) => { for (const name of names) lates[name] = make; };
 late(["StyleSheet", "CSSStyleSheet", "MediaList", "CSSRuleList", "CSSRule", "CSSGroupingRule", "CSSConditionRule", "CSSMediaRule", "CSSSupportsRule", "CSSContainerRule", "CSSLayerBlockRule", "CSSScopeRule", "CSSStartingStyleRule", "CSSPageRule", "CSSStyleRule", "CSSKeyframesRule", "CSSKeyframeRule", "CSSFontFaceRule", "CSSImportRule", "CSSNamespaceRule", "CSSLayerStatementRule", "CSSPropertyRule", "CSSCounterStyleRule", "CSSFontFeatureValuesRule", "CSSFontPaletteValuesRule", "CSSMarginRule", "CSSNestedDeclarations", "CSSPositionTryRule", "CSSViewTransitionRule"], sheeting);
+late(SVG_NAMES, svgNamed);
+late(SVG_VALUES, drawn);
 late(["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "ImageBitmapRenderingContext", "CanvasGradient", "CanvasPattern", "TextMetrics", "Path2D", "ImageData", "ImageBitmap", "OffscreenCanvas", "WebGLRenderingContext", "WebGL2RenderingContext", "createImageBitmap"], drawing);
 late(["DOMStringList", "IDBFactory", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBKeyRange", "IDBRequest", "IDBOpenDBRequest", "IDBVersionChangeEvent", "IDBRecord", "indexedDB"], indexing);
 late(["SharedWorker", "RTCPeerConnection", "Notification", "DataTransfer", "ClipboardItem"], sharing);

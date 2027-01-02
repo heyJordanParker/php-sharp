@@ -469,6 +469,12 @@ impl DocumentMutator<'_> {
                 && *attr == local_name!("href"))
         {
             self.load_image(node_id);
+        } else if (tag, attr) == tag_and_attr!("img", "alt") {
+            let node = &mut self.doc.nodes[node_id];
+            if node.is_lost_image() {
+                node.clear_layout_cache();
+                node.insert_damage(ALL_DAMAGE);
+            }
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
             self.load_custom_paint_src(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "href")

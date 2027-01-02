@@ -449,8 +449,18 @@ pub(crate) fn speaks(node: &Node, asked: &str) -> bool {
     false
 }
 
+/// How far the text in the place of a picture starts to the right, where the sign of a lost picture stands.
+pub(crate) fn sign_room(node: &Node) -> f32 {
+    if node.lost_image_text().is_some_and(|text| !text.is_empty()) { 16.0 } else { 0.0 }
+}
+
+/// Whether this box has a line also when nothing stands in it.
+pub(crate) fn has_own_line(node: &Node) -> bool {
+    is_editing_host(node) || node.lost_image_text().is_some_and(|text| !text.is_empty())
+}
+
 /// Whether a person edits this box as a whole. It has a line to write in, also when nothing stands in it yet.
-pub(crate) fn is_editing_host(node: &Node) -> bool {
+fn is_editing_host(node: &Node) -> bool {
     let is_editable = |node: &Node| {
         node.element_data()?.attrs().iter().find(|one| &*one.name.local == "contenteditable").map(|one| !one.value.eq_ignore_ascii_case("false"))
     };

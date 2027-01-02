@@ -21,7 +21,7 @@ function at(id) {
 }
 function elementClass(space, name) {
   if (space === 0) return classes[name] ??= name.includes("-") ? HTMLElement : interfaceOf(interfaceNames[name] ?? "HTMLUnknownElement");
-  return space === 1 ? svgClasses[name] ?? SVGElement : Element;
+  return space === 1 ? svgClasses[name] ?? svgClass(name) : Element;
 }
 const all = (ids) => {
   const found = new Array(ids.length);

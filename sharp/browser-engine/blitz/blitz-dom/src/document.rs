@@ -1959,6 +1959,7 @@ impl BaseDocument {
                 let is_html_img = element.is_html_img();
                 node.clear_image_data();
                 if is_html_img {
+                    node.lose_image();
                     self.queue_ua_event(node_id, DomEventData::Error, timestamp);
                 }
             }
