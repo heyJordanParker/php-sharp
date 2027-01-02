@@ -139,6 +139,10 @@ type Lowered = Result<(LoweredUnit, Translation), IssueCollection>;
 /// last compile kept of it, taken out of the last record, which the next record holds in its place.
 type KeptFile = (Option<Vec<u8>>, StoredFile);
 
+/// How many files a compile lowers at most for [`Folder::lowered`] to take them: with more, each of its threads has files
+/// to work on until the last is written.
+const FEW_LOWERED: usize = 8;
+
 /// A folder [`IncrementalAnalysisService::compile`] compiles into.
 pub struct Folder<'folder, Written = Vec<u8>> {
     /// The [`CompiledFiles`] the last compile into the folder kept, which the compile takes the record of each file it
@@ -153,10 +157,16 @@ pub struct Folder<'folder, Written = Vec<u8>> {
     /// and gives what [`Compilation::Accepted`] holds of them, a failed write included, so no file's bytes wait on
     /// another file's.
     pub write: &'folder CompiledWriter<'folder, Written>,
+    /// Takes each of the few files an edit has lowered, as soon as it is, with the compiled file it has before its inputs
+    /// are known, so what the caller makes of its tree is made meanwhile.
+    pub lowered: &'folder LoweredTaker<'folder>,
 }
 
 /// What gives a file's compiled file in a [`Folder`], or none when no file is there, from any thread.
 pub type CompiledReader<'folder> = dyn Fn(&File) -> Result<Option<Vec<u8>>, DatabaseError> + Sync + 'folder;
+
+/// What takes a file of a [`Folder`] once it is lowered.
+pub type LoweredTaker<'folder> = dyn Fn(&File, Vec<u8>) + Sync + 'folder;
 
 /// What takes the bytes of a file's compiled file in a [`Folder`], from any thread.
 pub type CompiledWriter<'folder, Written> = dyn Fn(&File, Vec<u8>) -> Written + Sync + 'folder;
@@ -1711,6 +1721,13 @@ impl IncrementalAnalysisService {
             )?;
         };
         lowering.end();
+        if first.lowered.len() <= FEW_LOWERED {
+            for file in &files {
+                if let Some(Ok(lowered)) = first.lowered.get(&file.id).map(|lowering| &lowerings[*lowering].0) {
+                    (first.folder.lowered)(file, encode(&lowered.unit, file.contents(), [0; 16], [0; 16], &[]));
+                }
+            }
+        }
 
         let forms_ahead = check.is_none().then(|| fingerprints.own.clone());
         let mut translated = Translated::default();

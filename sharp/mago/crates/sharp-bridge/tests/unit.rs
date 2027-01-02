@@ -55,6 +55,7 @@ use mago_sharp_bridge::unit::compiled_path;
 use mago_sharp_bridge::unit::encode;
 use mago_sharp_bridge::unit::generation_header;
 use mago_sharp_bridge::unit::generation_inputs;
+use mago_sharp_bridge::unit::have_one_tree;
 use mago_sharp_bridge::unit::header;
 use mago_sharp_bridge::unit::input_paths;
 use mago_sharp_bridge::unit::inputs_changed;
@@ -856,6 +857,19 @@ fn a_compiled_file_with_new_inputs_is_the_one_the_encoder_writes_with_them() {
     assert_eq!(changed, encode(&unit, SOURCE.as_bytes(), KEY, [1; 16], &other_inputs));
     assert_eq!(with_inputs(&changed, DECLARATIONS, &named()), Some(encoded(SOURCE)));
     assert_eq!(with_inputs(b"not a compiled file", DECLARATIONS, &named()), None);
+}
+
+/// The code of a tree compiled before its file's inputs were known serves the file with any inputs, and no other tree.
+#[test]
+fn two_compiled_files_have_one_tree_whatever_their_inputs_are() {
+    let early = encode(&lowered(SOURCE), SOURCE.as_bytes(), [0; 16], [0; 16], &[]);
+    let other = SOURCE.replace("10", "11") + "\n";
+
+    assert!(have_one_tree(&early, &encoded(SOURCE)));
+    assert!(!have_one_tree(&early, &encoded(&other)));
+    assert!(!have_one_tree(&early, b"not a compiled file"));
+    let coded = with_code(&encoded(SOURCE), b"code").expect("a compiled file takes code");
+    assert!(!have_one_tree(&early, &coded));
 }
 
 /// A generation's inputs list names the checker build that wrote it and the standard library its files compiled

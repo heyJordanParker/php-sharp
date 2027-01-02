@@ -552,6 +552,7 @@ fn compiled(server: &mut Server) -> (BTreeMap<String, Option<Input>>, Vec<u8>) {
                 compiled: &|_| Ok(None),
                 intact: &mut |_| false,
                 write: &|_, bytes| bytes,
+                lowered: &|_, _| {},
             },
             |path| {
                 let input = database.get(&FileId::new(path)).ok().map(|file| Input {
@@ -825,6 +826,7 @@ fn compiled_keeping(
                 compiled: &|file| Ok(previous.get(String::from_utf8_lossy(&file.name).as_ref()).cloned()),
                 intact: &mut |_| false,
                 write: &|_, bytes| bytes,
+                lowered: &|_, _| {},
             },
             |_| Ok(None),
             |_, _, _| Ok(Default::default()),

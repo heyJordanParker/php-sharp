@@ -627,6 +627,7 @@ fn compiled_consumer(
                 compiled: &|_| Ok(None),
                 intact: &mut |_| false,
                 write: &|_, bytes| bytes,
+                lowered: &|_, _| {},
             },
             |path| {
                 inputs.lock().unwrap().push(String::from_utf8_lossy(path).into_owned());
@@ -692,6 +693,7 @@ fn compiled_keeping(
                 compiled: &|file| Ok(previous.get(&file.id).cloned()),
                 intact: &mut |_| false,
                 write: &|_, bytes| bytes,
+                lowered: &|_, _| {},
             },
             |path| {
                 inputs.lock().unwrap().push(String::from_utf8_lossy(path).into_owned());

@@ -484,6 +484,26 @@ pub fn tree(bytes: &[u8]) -> Option<&[u8]> {
     (held.holds_tree && !held.holds_code).then_some(bytes)
 }
 
+/// Whether the compiled files `left` and `right` hold the same tree, which the engine compiles to the same code whatever
+/// their inputs are.
+#[must_use]
+pub fn have_one_tree(left: &[u8], right: &[u8]) -> bool {
+    let sections = |bytes: &[u8]| {
+        tree(bytes)?;
+        let header = decode_header(&bytes[..size_of::<sharp_unit_header>()]);
+        let start = tree_start(&header);
+
+        Some((header.source_hash, header.root, start..start + tree_length(&header) as usize))
+    };
+
+    match (sections(left), sections(right)) {
+        (Some((left_hash, left_root, left_tree)), Some((right_hash, right_root, right_tree))) => {
+            (left_hash, left_root, &left[left_tree]) == (right_hash, right_root, &right[right_tree])
+        }
+        _ => false,
+    }
+}
+
 /// The compiled file `bytes` with its engine code set to zero and its `sections_hash` stored anew, so it is a file this
 /// bridge reads, or none when `bytes` is no file this bridge reads or holds no code.
 ///

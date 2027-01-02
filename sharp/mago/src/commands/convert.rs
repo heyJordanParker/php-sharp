@@ -700,6 +700,7 @@ impl<'configuration> Session<'configuration> {
                 compiled: &|_| Ok(None),
                 intact: &mut |_| false,
                 write: &|_, _| (),
+                lowered: &|_, _| {},
             },
             |path| stamps.stamp(path),
             |_, _, _| Ok(Default::default()),

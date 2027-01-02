@@ -525,10 +525,11 @@ impl AnalyzeCommand {
         };
         issues.extend(refused);
         // A test refused for what it reaches is found by walking every test, which also hashes each.
-        let walked = server.walked_tests().clone();
-        issues.extend(walked.refusals);
+        let walked = server.walked_tests();
+        issues.extend(walked.refusals.iter().cloned());
+        let walked_tests = walked.tests.clone();
         issues.extend(failed_host);
-        let tests = runnable(server.database(), walked.tests);
+        let tests = runnable(server.database(), walked_tests);
         let service_run_duration = service_run_start.map(|s| s.elapsed());
         if let Some(saved) = saved {
             issues = saved.added_elsewhere(issues);

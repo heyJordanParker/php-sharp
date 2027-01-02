@@ -1091,7 +1091,7 @@ fn host_writes<'a, 'objects: 'a>(
     sources: &'a BTreeMap<String, Found>,
 ) -> impl Fn(&File, Vec<u8>) -> Result<Written, DatabaseError> + Sync + 'a {
     move |file: &File, bytes: Vec<u8>| {
-        let bytes = with_code(file, bytes, root)?;
+        let bytes = with_code(file, bytes, root, &CodesAhead::default())?;
         if let Some(compiled) = in_hosts_generation(generation, &hosts.current, root, sources, file)? {
             hosts.write(&compiled, &bytes)?;
         }
@@ -1340,7 +1340,7 @@ fn write_hosts_folder(
         );
         server.compile_ahead(
             reach.files.clone(),
-            Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
+            Folder { last, compiled: &compiled, intact: &mut intact, write: &write, lowered: &|_, _| {} },
             |path| {
                 let input = stamps.stamp(path)?;
                 stamped.lock().unwrap_or_else(PoisonError::into_inner).push(recorded(path, input.as_ref()));
@@ -1622,17 +1622,20 @@ fn failed_to_compile(path: &Path, error: &str) -> DatabaseError {
 /// The compiled file `bytes` of `file`, with the tree [`unit::encode`] wrote in it compiled to the code the engine loads,
 /// as the engine's `compile` gives it, or `bytes` as they are when they hold code already, as a compiled file the compile
 /// kept does. The code names the file by its name in the project, so a project run from another folder runs as it is
-/// there.
+/// there. A file `codes` compiled ahead takes its code from there.
 ///
 /// # Errors
 ///
 /// Returns the error of an engine that can't compile the tree.
-fn with_code(file: &File, bytes: Vec<u8>, root: &Path) -> Result<Vec<u8>, DatabaseError> {
+fn with_code(file: &File, bytes: Vec<u8>, root: &Path, codes: &CodesAhead) -> Result<Vec<u8>, DatabaseError> {
     let Some(tree) = unit::tree(&bytes) else {
         return Ok(bytes);
     };
     let path = source_path(root, file);
-    let code = compile_code(&path, tree, &file.name)?;
+    let code = match codes.take(file, &bytes) {
+        Some(code) => code?,
+        None => compile_code(&path, tree, &file.name)?,
+    };
 
     unit::with_code(&bytes, &code).ok_or_else(|| failed_to_compile(&path, "its compiled file holds no tree"))
 }
@@ -1653,19 +1656,62 @@ fn is_standard_library_package(root: &Path) -> bool {
 ///
 /// Returns the error of an engine that can't compile the tree.
 pub(crate) fn compile_code(path: &Path, tree: &[u8], name: &[u8]) -> Result<Vec<u8>, DatabaseError> {
-    let engine = code_engine()?;
-    let arguments = [Value::String(tree.to_vec()), Value::String(name.to_vec())];
-    let code = on_code_pool(move || {
-        engine.call("Mago\\Engine\\compile", &arguments, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
+    let (path, tree, name) = (path.to_path_buf(), tree.to_vec(), name.to_vec());
+
+    on_code_pool(move || compile_code_here(&path, tree, name))
+}
+
+/// What [`compile_code`] gives, compiled on the calling thread, one of [`code_pool`].
+fn compile_code_here(path: &Path, tree: Vec<u8>, name: Vec<u8>) -> Result<Vec<u8>, DatabaseError> {
+    let arguments = [Value::String(tree), Value::String(name)];
+    let code = code_engine()?
+        .call("Mago\\Engine\\compile", &arguments, CODE_DEADLINE, backstop(CODE_DEADLINE), &mut |_| {
             Err("a compile asks nothing".to_owned())
         })
-    })
-    .map_err(|error| failed_to_compile(path, &error.to_string()))?;
+        .map_err(|error| failed_to_compile(path, &error.to_string()))?;
     let Value::String(code) = code else {
         return Err(failed_to_compile(path, "it gave no code"));
     };
 
     Ok(code)
+}
+
+/// The code of each file that is compiled to it while the inputs of its compiled file are worked out.
+#[derive(Default)]
+struct CodesAhead(Mutex<HashMap<FileId, CodeAhead>>);
+
+struct CodeAhead {
+    /// The compiled file whose tree is compiled.
+    tree: Vec<u8>,
+    code: mpsc::Receiver<Result<Vec<u8>, DatabaseError>>,
+}
+
+impl CodesAhead {
+    /// Starts to compile the tree `bytes`, the compiled file of `file`, holds.
+    fn start(&self, file: &File, bytes: Vec<u8>, root: &Path) {
+        let (sender, code) = mpsc::sync_channel(1);
+        let (path, tree, name) = (source_path(root, file), bytes.clone(), file.name.to_vec());
+        code_pool().spawn(move || {
+            let _ = sender.send(compile_code_here(&path, tree, name));
+        });
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(file.id, CodeAhead { tree: bytes, code });
+    }
+
+    /// The code of the tree `bytes`, the compiled file of `file`, holds, when it is that [`Self::start`] took.
+    fn take(&self, file: &File, bytes: &[u8]) -> Option<Result<Vec<u8>, DatabaseError>> {
+        let CodeAhead { tree, code } = self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&file.id)?;
+
+        unit::have_one_tree(&tree, bytes).then(|| code.recv().ok())?
+    }
+}
+
+impl Drop for CodesAhead {
+    /// Waits for the code nothing took, as that of a file a law refused, so no thread compiles once the process ends.
+    fn drop(&mut self) {
+        for CodeAhead { code, .. } in self.0.get_mut().unwrap_or_else(PoisonError::into_inner).values() {
+            let _ = code.recv();
+        }
+    }
 }
 
 /// What a compile did with the bytes of an accepted file's compiled file, as [`Generation::write`] wrote them.
@@ -3435,12 +3481,18 @@ fn compiled_unless_overtaken(
             None => Ok(None),
         };
         let keeps_trees = is_standard_library_package(&root);
+        let codes = CodesAhead::default();
+        let lowered = |file: &File, bytes: Vec<u8>| {
+            if !keeps_trees {
+                codes.start(file, bytes, &root);
+            }
+        };
         let write = |file: &File, bytes: Vec<u8>| -> Result<Written, DatabaseError> {
             // The standard library's own compile keeps trees, since the code is of one engine build: `sharp publish`
             // writes it for the build of the engine it runs on. A library file a project compiles itself has its code,
             // and so does a test of the library, which the engine build doesn't hold.
             let is_shipped = file.is_standard_library && file.folder_namespace != Some(FolderNamespace::Test);
-            let bytes = if keeps_trees && is_shipped { bytes } else { with_code(file, bytes, &root)? };
+            let bytes = if keeps_trees && is_shipped { bytes } else { with_code(file, bytes, &root, &codes)? };
             if let (Some(compiled), Some(generation)) =
                 (compiled_path_of(&current, &root, &sources, file)?, &generation)
             {
@@ -3465,7 +3517,7 @@ fn compiled_unless_overtaken(
             server.persist_after_compile();
         }
         let compilations = server.compile(
-            Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
+            Folder { last, compiled: &compiled, intact: &mut intact, write: &write, lowered: &lowered },
             recording_stamp(&stamps, &stamped),
             |translations, reach, errored| {
                 lean.check(translations, reach, errored).map(|checked| {
@@ -3889,6 +3941,7 @@ fn compiled_unless_overtaken(
         };
         let kept =
             kept.map(|(marker, names)| Kept { marker, names, analysis: stored_tree, hosts_errors: None, pending });
+        drop_beside((listing, sources));
 
         Ok(Some((outcome, database, loaded, kept)))
     };

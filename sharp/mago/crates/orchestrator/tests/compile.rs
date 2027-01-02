@@ -255,8 +255,13 @@ fn fresh(
     standard_library: &Library,
     refusing: impl FnOnce(IssueCollection) -> IssueCollection,
 ) -> Result<Vec<(FileId, Compilation)>, OrchestratorError> {
-    let folder =
-        Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
+    let folder = Folder {
+        last: CompiledFiles::default(),
+        compiled: &uncompiled,
+        intact: &mut |_| false,
+        write: &unwritten,
+        lowered: &|_, _| {},
+    };
 
     service.compile(folder, stamp, check, standard_library, refusing).map(|(compiled, files)| stamped(compiled, &files))
 }
@@ -340,8 +345,13 @@ fn an_upgrade_that_changes_no_compiled_code_compiles_the_same_bytes() {
     let mut service = analyzed(&database);
     let library = Library { native_fingerprint: [0x2d; 16], version: b"0.3.2".to_vec() };
     let mut compile = || {
-        let folder =
-            Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
+        let folder = Folder {
+            last: CompiledFiles::default(),
+            compiled: &uncompiled,
+            intact: &mut |_| false,
+            write: &unwritten,
+            lowered: &|_, _| {},
+        };
 
         service
             .compile(folder, empty_stamp, proved, &library, |issues| issues)
@@ -2477,7 +2487,7 @@ fn compile_keeping_checked(
         asked.lock().unwrap().insert(name);
         Ok(bytes)
     };
-    let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten };
+    let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten, lowered: &|_, _| {} };
     let (compiled, kept) =
         service.compile(folder, stamp, check, &Library::default(), |issues| issues).expect("the compile runs");
     let database = service.database();
@@ -2605,7 +2615,7 @@ fn a_compile_whose_edit_no_law_reaches_reads_no_codex_translation() {
     service.analyze_incremental(None).expect("the warm path runs");
     let compiled = |_: &File| Ok::<Option<Vec<u8>>, DatabaseError>(None);
     let mut intact = |_: &File| false;
-    let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten };
+    let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten, lowered: &|_, _| {} };
 
     let Err(OrchestratorError::General(message)) =
         service.compile(folder, empty_stamp, check, &Library::default(), |issues| issues)
