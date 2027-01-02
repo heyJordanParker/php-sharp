@@ -2155,7 +2155,13 @@ pub extern "C" fn sharp_text_character_at(letters: ManuallyDrop<Text>, index: i6
 /// The bytes of the character between the two places of the text, as a number.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_character_of(text: ManuallyDrop<Text>, start: i64, end: i64) -> i64 {
-    text[start as usize..end as usize].iter().rev().fold(0, |number, byte| (number << 8) | i64::from(*byte))
+    if end == start + 1 { i64::from(text[start as usize]) } else { number_of(&text[start as usize..end as usize]) }
+}
+
+/// The bytes of a character of more than one as a number, which takes no room in the loops over the characters of a text.
+#[inline(never)]
+fn number_of(character: &[u8]) -> i64 {
+    character.iter().rev().fold(0, |number, byte| (number << 8) | i64::from(*byte))
 }
 
 /// Whether the text is the character whose bytes the number holds.
@@ -2163,8 +2169,14 @@ pub extern "C" fn sharp_text_character_of(text: ManuallyDrop<Text>, start: i64, 
 pub extern "C" fn sharp_text_is_character(text: ManuallyDrop<Text>, number: i64) -> bool {
     match **text {
         [byte] => i64::from(byte) == number,
-        _ => **text == *character_bytes(&number.to_le_bytes()),
+        _ => is_wide(&text, number),
     }
+}
+
+/// Whether the text, which has other than one byte, is the character whose bytes the number holds.
+#[inline(never)]
+fn is_wide(text: &[u8], number: i64) -> bool {
+    *text == *character_bytes(&number.to_le_bytes())
 }
 
 /// Whether the text holds the character whose bytes the number holds.
