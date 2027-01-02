@@ -9,15 +9,19 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::c_int;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Once;
 use std::time::Duration;
 
 use rusqlite::Connection;
 use rusqlite::ErrorCode;
 use rusqlite::OpenFlags;
+use rusqlite::config::DbConfig;
 use rusqlite::ffi;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::ToSql;
 use rusqlite::types::ValueRef;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::answer::Answer;
@@ -28,6 +32,7 @@ use super::answer::Failure;
 use super::answer::NAMED;
 use super::answer::Rows;
 use super::calls;
+use super::connect::Settings;
 use super::lanes;
 use crate::mixed::Mixed;
 use crate::value::Chars;
@@ -59,6 +64,9 @@ enum Work {
 
 pub(super) struct Wire {
     connection: Connection,
+    freed: Arc<Notify>,
+    /// How many rows the connection had changed when it last let go of SQLite's lock.
+    wrote: u64,
     builder: Builder,
     /// The work that waits for a lock, and what came after it.
     waiting: VecDeque<Work>,
@@ -68,10 +76,16 @@ pub(super) struct Wire {
 
 /// Opens the database's file, or ":memory:". The connection enforces foreign keys from the start, as every other database
 /// does.
-pub(super) fn open(pool: i64, path: &str) -> Result<Wire, Failure> {
+pub(super) fn open(pool: i64, settings: &Settings) -> Result<Wire, Failure> {
+    static CONFIGURED: Once = Once::new();
+    // SQLite counts what it allocates behind one lock, which every thread's statements would wait for.
+    CONFIGURED.call_once(|| {
+        // SAFETY: nothing of SQLite ran before the first connection, and a config that it refuses changes nothing.
+        unsafe { ffi::sqlite3_config(ffi::SQLITE_CONFIG_MEMSTATUS, 0) };
+    });
     let shared = format!("file:sharp-{pool}?mode=memory&cache=shared");
     // Each thread has a connection of its own, so those of one database in memory share it by a name.
-    let path = if path == ":memory:" { &shared } else { path };
+    let path = if settings.written == ":memory:" { &shared } else { &settings.written };
     let mut connection = Connection::open_with_flags(path, OpenFlags::default())?;
     connection.busy_handler(Some(|_| {
         LOCKED.set(true);
@@ -80,10 +94,14 @@ pub(super) fn open(pool: i64, path: &str) -> Result<Wire, Failure> {
     }))?;
     connection.set_prepared_statement_cache_capacity(KEPT);
     connection.execute_batch("PRAGMA foreign_keys = 1")?;
+    // A kept statement keeps its plan, where SQLite would prepare it again for each value it compares an index with.
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     add_regexp(&connection)?;
 
     Ok(Wire {
         connection,
+        freed: Arc::clone(&settings.freed),
+        wrote: 0,
         builder: Builder::default(),
         waiting: VecDeque::new(),
         until: Instant::now(),
@@ -171,17 +189,27 @@ impl Wire {
         self.closing = true;
     }
 
-    fn roll_back(&self) {
+    fn roll_back(&mut self) {
         if !self.connection.is_autocommit() {
             // It fails only where SQLite already ended the transaction.
             let _ = self.connection.execute_batch("ROLLBACK");
+            self.let_go();
+        }
+    }
+
+    /// Wakes a thread that waits for the lock, once what this connection wrote is in the database or taken back.
+    fn let_go(&mut self) {
+        let wrote = self.connection.total_changes();
+        if wrote != self.wrote && self.connection.is_autocommit() {
+            self.wrote = wrote;
+            self.freed.notify_one();
         }
     }
 
     fn hold(&mut self, lane: i64, work: Work) {
         if self.waiting.is_empty() {
             self.until = Instant::now() + LONGEST;
-            calls::event_loop().spawn(look_again(lane));
+            calls::event_loop().spawn(look_again(lane, Arc::clone(&self.freed)));
         }
         self.waiting.push_back(work);
     }
@@ -245,6 +273,7 @@ impl Wire {
             return false;
         }
         calls::end(call, answer.map_err(|(failure, _)| failure));
+        self.let_go();
 
         true
     }
@@ -293,11 +322,13 @@ impl Wire {
     }
 }
 
-/// Runs the lane's waiting work once the lock it met is gone.
-async fn look_again(lane: i64) {
+/// Runs the lane's waiting work once the lock it met is gone. A thread of this program says so, and another program does
+/// not, so the lane looks by itself too.
+async fn look_again(lane: i64, freed: Arc<Notify>) {
     let [mut pause, longest] = LOOKS;
     loop {
-        tokio::time::sleep(pause).await;
+        // Which of the two it was makes no difference.
+        let _ = tokio::time::timeout(pause, freed.notified()).await;
         pause = (pause * 2).min(longest);
         let done = lanes::with_sqlite(lane, |wire| wire.is_none_or(Wire::go_on));
         if done {

@@ -438,7 +438,7 @@ async fn open(number: i64, settings: Arc<Settings>, extra: bool) {
                 Ok(())
             }
             None => {
-                let wire = sqlite::open(number, &settings.written)?;
+                let wire = sqlite::open(number, &settings)?;
                 here.add(number, extra, Wire::Sqlite(Box::new(wire)));
 
                 Ok(())

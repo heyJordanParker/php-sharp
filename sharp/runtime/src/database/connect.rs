@@ -26,6 +26,7 @@ use tokio::io::AsyncWrite;
 use tokio::io::ReadBuf;
 use tokio::net::TcpStream;
 use tokio::net::UnixStream;
+use tokio::sync::Notify;
 use tokio_postgres::Config;
 use tokio_postgres::NoTls;
 use tokio_postgres::config::Host;
@@ -43,6 +44,8 @@ pub(super) struct Settings {
     pub(super) password: String,
     /// Whether the program sets up each connection itself before its first statement.
     pub(super) sets_up: AtomicBool,
+    /// Tells a thread that waits for SQLite's lock that another thread's connection may have let it go.
+    pub(super) freed: Arc<Notify>,
 }
 
 pub(super) enum Socket {

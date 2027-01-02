@@ -12,6 +12,7 @@ mod postgres;
 mod sqlite;
 
 use std::mem::ManuallyDrop;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use self::answer::Answer;
@@ -43,6 +44,7 @@ pub extern "C" fn sharp_database_pool(
     let text = |value: &Text| String::from_utf8_lossy(value).into_owned();
 
     lanes::pool(Settings {
+        freed: Arc::default(),
         driver: text(&driver),
         written: text(&settings),
         user: text(&user),

@@ -137,8 +137,10 @@ class Server:
         else:
             self.file = sqlite_file(kind)
             environment["DATABASE_URL"] = f"sqlite:{self.file}"
-            environment["DATABASE"] = environment["DATABASE_USER"] = environment["DATABASE_PASSWORD"] = ""
-        program = os.environ.get(kind.upper(), str(BUILD / kind))
+            environment["DATABASE"] = str(self.file)
+        # The PHP# app names its database in a module, so it is a program of its own for each.
+        built = "sharp-sqlite" if kind == "sharp" and self.file else kind
+        program = os.environ.get(kind.upper(), str(BUILD / built))
         arguments = ["--listen", f"127.0.0.1:{self.port}"] if kind == "sharp" else []
         self.log = open(f"/tmp/fullstack-{kind}.log", "w+b")
         self.process = subprocess.Popen(["taskset", "-c", SERVER, program, *arguments], env=environment,
