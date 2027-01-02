@@ -705,10 +705,9 @@ fn operation(head: &str, values: &[Value]) -> Option<Value> {
         }
         ("str.++", _) => Some(Value::Text(texts()?.concat().into())),
         ("str.len", [value]) => Some(Value::Int(value.text()?.chars().count() as i128)),
-        // A text of ASCII has as many characters as bytes, but for a line's end of two.
+        // A text of ASCII has as many characters as bytes.
         ("text.characters.of", [value]) => {
-            let text = value.text()?;
-            (text.is_ascii() && !text.contains('\r')).then_some(Value::Int(text.len() as i128))
+            value.text().filter(|text| text.is_ascii()).map(|text| Value::Int(text.len() as i128))
         }
         ("str.contains", _) => texts().map(|texts| Value::Bool(texts[0].contains(texts[1]))),
         ("str.prefixof", _) => texts().map(|texts| Value::Bool(texts[1].starts_with(texts[0]))),

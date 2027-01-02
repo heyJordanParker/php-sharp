@@ -19,6 +19,13 @@ use std::ffi::c_uint;
 use super::term::Term;
 use crate::z3::*;
 
+pub(crate) mod over;
+
+use over::Filtered;
+use over::Made;
+use over::Over;
+use over::Pair;
+
 pub(crate) enum Answer {
     Proven,
     /// The values of the case's constants that break it.
@@ -54,6 +61,22 @@ struct Constructor {
     tester: Ptr,
 }
 
+/// What a function of a datatype reads of a value.
+#[derive(Clone, Copy)]
+enum Reads {
+    /// Whether this constructor made it.
+    Is(Ptr),
+    /// The field at a place of what this constructor made.
+    Field(Ptr, usize),
+    /// The value of a result.
+    Result(Ptr),
+}
+
+/// The kinds of Z3's own functions that [`Builder::known`] tells apart.
+const TRUE: c_uint = 0x100;
+const FALSE: c_uint = 0x101;
+const ITE: c_uint = 0x104;
+
 /// A list as an array of its elements and a length.
 #[derive(Clone, Copy)]
 struct ListSort {
@@ -83,6 +106,9 @@ enum Global {
 
 /// The steps each check of the proof of a fact the questions state may take.
 const LEMMA_STEPS: u64 = 600_000;
+
+/// The steps the question whether two filters of a list are one may take.
+const PAIR_STEPS: u64 = 25_000;
 
 /// Ends the name of the constructor [`Builder::declare`] adds, which no value of a program has.
 pub(crate) const BASE: &str = "!none";
@@ -147,12 +173,19 @@ pub(crate) struct Builder {
     fulls: u32,
     /// What each open scope asserts.
     claims: Vec<Vec<Ptr>>,
+    /// What each open scope tells of the arrays it names, each asserted where a question names one of each row of names.
+    tellings: Vec<Vec<(Vec<Vec<Ptr>>, Ptr)>>,
+    /// The names that what is stated now is told with, and none where it is asserted in every question.
+    telling: Vec<Vec<Ptr>>,
     /// In the order of their names, so a sort two names mean is always named by the first.
     sorts: BTreeMap<String, Ptr>,
     generics: HashMap<String, (Vec<String>, Term)>,
     instances: HashMap<(String, Vec<Ptr>), Ptr>,
     data: HashMap<Ptr, Data>,
     constructors: HashMap<String, Constructor>,
+    /// What each test and each accessor of a datatype reads, and the function of each constructor.
+    reads: HashMap<Ptr, Reads>,
+    made_by: HashSet<Ptr>,
     globals: HashMap<String, Global>,
     /// The function of each method of a cycle, declared before the methods that call it.
     tied: HashMap<String, Ptr>,
@@ -169,6 +202,14 @@ pub(crate) struct Builder {
     /// The definitions whose bodies build a list or a map from others, each built again at every call, so the solver is
     /// told what the arrays of that call hold.
     builds: HashSet<String>,
+    /// Each `map` and `filter` of a lambda the questions define.
+    overs: HashMap<String, Over>,
+    /// How each list built from others was built.
+    made_of: HashMap<Ptr, Made>,
+    /// The filters each open scope tells the solver of.
+    filters: Vec<Vec<Filtered>>,
+    /// Each two of them that filter one list.
+    pairs: Vec<Vec<Pair>>,
     /// The constants each open scope declares, whose values show how a law fails.
     scopes: Vec<Vec<(String, Ptr)>>,
     /// The sorts that stand for a datatype not yet declared.
@@ -234,11 +275,15 @@ impl Builder {
                 fulls: 0,
                 c,
                 claims: vec![Vec::new()],
+                tellings: vec![Vec::new()],
+                telling: Vec::new(),
                 sorts,
                 generics: HashMap::new(),
                 instances: HashMap::new(),
                 data: HashMap::new(),
                 constructors: HashMap::new(),
+                reads: HashMap::new(),
+                made_by: HashSet::new(),
                 globals: HashMap::new(),
                 tied: HashMap::new(),
                 bound: Vec::new(),
@@ -247,6 +292,10 @@ impl Builder {
                 binders: Vec::new(),
                 stated: vec![HashMap::new()],
                 builds: HashSet::new(),
+                overs: HashMap::new(),
+                made_of: HashMap::new(),
+                filters: vec![Vec::new()],
+                pairs: vec![Vec::new()],
                 scopes: vec![Vec::new()],
                 open: HashSet::new(),
                 pending: Vec::new(),
@@ -443,6 +492,12 @@ impl Builder {
                     Z3_del_constructor(self.c, *handle);
                 }
                 let found = Constructor { function, tester };
+                self.made_by.insert(function);
+                self.reads.insert(tester, Reads::Is(function));
+                for (at, accessor) in accessors.iter().enumerate() {
+                    let reads = if constructor == "ok" { Reads::Result(function) } else { Reads::Field(function, at) };
+                    self.reads.insert(*accessor, reads);
+                }
                 data.constructors.insert(constructor.clone(), found);
                 self.constructors.insert(constructor.clone(), found);
                 for ((field, _), accessor) in fields.iter().zip(&accessors) {
@@ -543,9 +598,68 @@ impl Builder {
     }
 
     fn app(&mut self, function: Ptr, arguments: &[Ptr]) -> Result<Ptr, String> {
+        if let (Some(reads), [value]) = (self.reads.get(&function).copied(), arguments)
+            && let Some(known) = self.known(reads, *value)
+        {
+            return Ok(known);
+        }
         // SAFETY: a function and terms of this context.
         let term = unsafe { Z3_mk_app(self.c, function, count(arguments), arguments.as_ptr()) };
         self.made(term, "an application")
+    }
+
+    /// What `reads` gives of `value`, where the value's own term says which constructor made it. So a call's result is
+    /// the value the method returns, and how a list was built is known past the call that returns it.
+    fn known(&self, reads: Reads, value: Ptr) -> Option<Ptr> {
+        let (head, parts) = self.parts(value)?;
+        if let [test, then, otherwise] = parts.as_slice()
+            && self.kind(head) == ITE
+        {
+            let (then, otherwise) = (self.known(reads, *then), self.known(reads, *otherwise));
+            return match (then, otherwise, reads) {
+                (Some(then), Some(otherwise), _) => Some(self.either(*test, then, otherwise)),
+                // The value of a result is read only where it is one.
+                (Some(value), None, Reads::Result(_)) | (None, Some(value), Reads::Result(_)) => Some(value),
+                _ => None,
+            };
+        }
+        match reads {
+            Reads::Field(made, at) => parts.get(at).copied().filter(|_| made == head),
+            Reads::Result(made) => parts.first().copied().filter(|_| made == head),
+            // SAFETY: the context is live.
+            Reads::Is(made) => self
+                .made_by
+                .contains(&head)
+                .then(|| unsafe { if made == head { Z3_mk_true(self.c) } else { Z3_mk_false(self.c) } }),
+        }
+    }
+
+    /// The function `term` applies and what it is applied to, and none for a number, a bound name or a quantifier.
+    fn parts(&self, term: Ptr) -> Option<(Ptr, Vec<Ptr>)> {
+        // SAFETY: a term of this context, read as an application only where it is one.
+        unsafe {
+            if !Z3_is_app(self.c, term) {
+                return None;
+            }
+            let parts = (0..Z3_get_app_num_args(self.c, term)).map(|at| Z3_get_app_arg(self.c, term, at)).collect();
+
+            Some((Z3_get_app_decl(self.c, term), parts))
+        }
+    }
+
+    fn kind(&self, function: Ptr) -> c_uint {
+        // SAFETY: a function of this context.
+        unsafe { Z3_get_decl_kind(self.c, function) }
+    }
+
+    /// `test ? then : otherwise`, and the one of them it is where the test is known.
+    fn either(&self, test: Ptr, then: Ptr, otherwise: Ptr) -> Ptr {
+        match self.parts(test).map(|(head, _)| self.kind(head)) {
+            Some(TRUE) => then,
+            Some(FALSE) => otherwise,
+            // SAFETY: a claim and two values of one sort.
+            _ => unsafe { Z3_mk_ite(self.c, test, then, otherwise) },
+        }
     }
 
     /// A parameter or bound name's own constant, apart from every other.
@@ -865,8 +979,10 @@ impl Builder {
         };
         for (test, then) in chosen.into_iter().rev() {
             value = match test {
-                // SAFETY: a test and two values of one sort.
-                Some(test) => self.made(unsafe { Z3_mk_ite(self.c, test, then, value) }, "a match")?,
+                Some(test) => {
+                    let chosen = self.either(test, then, value);
+                    self.made(chosen, "a match")?
+                }
                 None => then,
             };
         }
@@ -892,6 +1008,9 @@ impl Builder {
     fn operation(&mut self, head: &str, whole: &Term, arguments: &[Ptr]) -> Result<Ptr, String> {
         if let Some(built) = self.called(head, arguments) {
             return built;
+        }
+        if let Some(over) = self.overs.get(head).cloned() {
+            return self.over(&over, whole, arguments);
         }
         if let Some(found) = self.globals.get(head).cloned() {
             let found = match found {
@@ -959,7 +1078,7 @@ impl Builder {
                 "=>" => Z3_mk_implies(c, at(0)?, at(1)?),
                 "=" if arguments.len() == 2 => Z3_mk_eq(c, at(0)?, at(1)?),
                 "distinct" => Z3_mk_distinct(c, n, array),
-                "ite" => Z3_mk_ite(c, at(0)?, at(1)?, at(2)?),
+                "ite" => self.either(at(0)?, at(1)?, at(2)?),
                 "+" => Z3_mk_add(c, n, array),
                 "-" if arguments.len() == 1 => Z3_mk_unary_minus(c, at(0)?),
                 "-" => Z3_mk_sub(c, n, array),
@@ -1056,6 +1175,8 @@ impl Builder {
             (sort, make, accessors)
         };
         let sort = self.made(sort, "a list sort")?;
+        self.made_by.insert(make);
+        self.reads.extend(accessors.iter().enumerate().map(|(at, accessor)| (*accessor, Reads::Field(make, at))));
         self.listed.insert(sort, ListSort { element, make, array: accessors[0], length: accessors[1] });
         self.list_of.insert(element, sort);
 
@@ -1120,17 +1241,18 @@ impl Builder {
         let (zero, one) = (self.numeral(0), self.numeral(1));
         // SAFETY: an array, a place and an element of this context.
         let array = unsafe { Z3_mk_store(self.c, junk, zero, item) };
-        self.list_make(sort, array, one)
+        let list = self.list_make(sort, array, one)?;
+        self.made_of.insert(list, Made::Unit(item));
+
+        Ok(list)
     }
 
-    /// `list` with the one item of the list `unit` after its last: a write at the place after the last.
-    fn list_push(&mut self, list: Ptr, unit: Ptr) -> Result<Ptr, String> {
+    /// `list` with `item` after its last: a write at the place after the last.
+    fn list_push(&mut self, list: Ptr, item: Ptr) -> Result<Ptr, String> {
         let (array, length) = (self.list_array(list)?, self.list_length(list)?);
-        let items = self.list_array(unit)?;
-        let (zero, one) = (self.numeral(0), self.numeral(1));
+        let one = self.numeral(1);
         // SAFETY: arrays and places of this context.
         let (written, total) = unsafe {
-            let item = Z3_simplify(self.c, Z3_mk_select(self.c, items, zero));
             let sizes = [length, one];
 
             (Z3_mk_store(self.c, array, length, item), Z3_mk_add(self.c, 2, sizes.as_ptr()))
@@ -1142,39 +1264,84 @@ impl Builder {
     /// The array `name` of `arguments`, which holds `value` at each `place`: a function of them, so two lists built alike
     /// are one, and a name for it, of which a statement says what it holds. As a lambda, each instance the solver makes of
     /// it is work its steps don't count, so a question ran long after its steps were to end it.
-    fn array_of(&mut self, name: &str, arguments: &[Ptr], place: Ptr, value: Ptr) -> Result<Ptr, String> {
+    ///
+    /// Each of `from` is an array the value reads, with how many places on it reads it: where the solver meets an item of
+    /// that array, it is told what this one holds of it.
+    fn array_of(
+        &mut self,
+        name: &str,
+        arguments: &[Ptr],
+        place: Ptr,
+        value: Ptr,
+        from: &[(Ptr, Option<Ptr>)],
+    ) -> Result<Ptr, String> {
         let domain: Vec<Ptr> = arguments.iter().map(|argument| self.sort_of(*argument)).collect();
         // SAFETY: sorts of this context.
-        let (function, sort) = unsafe {
+        let function = unsafe {
             let sort = Z3_mk_array_sort(self.c, self.sort_of(place), self.sort_of(value));
-            (Z3_mk_func_decl(self.c, self.symbol(name), count(&domain), domain.as_ptr(), sort), sort)
+            Z3_mk_func_decl(self.c, self.symbol(name), count(&domain), domain.as_ptr(), sort)
         };
         let made = self.app(function, arguments)?;
         if let Some(array) = self.stated.iter().find_map(|stated| stated.get(&made)) {
             return Ok(*array);
         }
 
-        // A name of its own, since a pattern takes no term with a condition in it, as a length has.
-        let mut names = self.binders.clone();
-        names.retain(|name| self.holds(made, *name));
-        let domain: Vec<Ptr> = names.iter().map(|name| self.sort_of(*name)).collect();
-        // SAFETY: sorts of this context.
-        let named =
-            unsafe { Z3_mk_fresh_func_decl(self.c, c_string(name).as_ptr(), count(&domain), domain.as_ptr(), sort) };
-        let array = self.app(named, &names)?;
-        // SAFETY: terms of this context, and constants of it to bind.
-        unsafe {
-            let same = Z3_mk_eq(self.c, array, made);
-            self.state(&names, array, same)?;
-            let read = Z3_mk_select(self.c, array, place);
-            names.push(place);
-            self.state(&names, read, Z3_mk_eq(self.c, read, value))?;
+        let names = self.around(made);
+        let array = self.name_of(name, &names, made)?;
+        let outer = std::mem::replace(&mut self.telling, told_with(&names, &[array]));
+        self.state(&names, array, self.equal(array, made))?;
+        let places = [names.as_slice(), &[place]].concat();
+        // SAFETY: an array of this context and a place in it.
+        let read = unsafe { Z3_mk_select(self.c, array, place) };
+        let holds = self.equal(read, value);
+        self.state(&places, read, holds)?;
+        for (source, on) in from {
+            let source = self.called_so(&format!("{name}.of"), &names, *source)?;
+            // SAFETY: terms of this context, and a place put in the place of another.
+            let (item, holds) = unsafe {
+                let held = on.map_or(place, |on| Z3_mk_add(self.c, 2, [place, on].as_ptr()));
+                let holds = Z3_substitute(self.c, holds, 1, [place].as_ptr(), [held].as_ptr());
+                (Z3_mk_select(self.c, source, place), holds)
+            };
+            self.state(&places, item, holds)?;
         }
+        self.telling = outer;
         if let Some(stated) = self.stated.last_mut() {
             stated.insert(made, array);
         }
 
         Ok(array)
+    }
+
+    /// The names bound around the term now built that `term` is of.
+    fn around(&mut self, term: Ptr) -> Vec<Ptr> {
+        let mut names = self.binders.clone();
+        names.retain(|name| self.holds(term, *name));
+
+        names
+    }
+
+    /// A name of its own for `term`, which is of `names`, since a pattern takes no term with a condition in it, as a
+    /// length has.
+    fn called_so(&mut self, name: &str, names: &[Ptr], term: Ptr) -> Result<Ptr, String> {
+        let named = self.name_of(name, names, term)?;
+        self.state(names, named, self.equal(named, term))?;
+
+        Ok(named)
+    }
+
+    /// A new name for `term`, which is of `names`, of which nothing is stated yet.
+    fn name_of(&mut self, name: &str, names: &[Ptr], term: Ptr) -> Result<Ptr, String> {
+        let domain: Vec<Ptr> = names.iter().map(|name| self.sort_of(*name)).collect();
+        let sort = self.sort_of(term);
+        // A fresh name of Z3's is one it never looks for when it picks where to use a `forall`, and this is the one to
+        // look for.
+        self.bindings += 1;
+        let symbol = self.kept(&format!("{name}!{}", self.bindings));
+        // SAFETY: sorts of this context.
+        let function = unsafe { Z3_mk_func_decl(self.c, symbol, count(&domain), domain.as_ptr(), sort) };
+
+        self.app(function, names)
     }
 
     /// States `claim` for every value of `names`, where the solver meets `read`.
@@ -1189,7 +1356,10 @@ impl Builder {
             }
         };
         let claim = self.made(claim, "what an array holds")?;
-        self.assert(claim);
+        match self.tellings.last_mut() {
+            Some(tellings) if !self.telling.is_empty() => tellings.push((self.telling.clone(), claim)),
+            _ => self.assert(claim),
+        }
 
         Ok(())
     }
@@ -1219,7 +1389,13 @@ impl Builder {
             (body, Z3_mk_add(c, 2, sizes.as_ptr()))
         };
         let held = self.kept_inside(place, total, held);
-        let array = self.array_of("list.join", &[before, left, after, total], place, held)?;
+        let array = self.array_of(
+            "list.join",
+            &[before, left, after, total],
+            place,
+            held,
+            &[(before, None), (after, Some(left))],
+        )?;
         let sort = self.sort_of(first);
         let joined = self.list_make(sort, array, total)?;
         let zero = self.numeral(0);
@@ -1229,7 +1405,10 @@ impl Builder {
             Z3_mk_ite(self.c, no_first, second, Z3_mk_ite(self.c, no_second, first, joined))
         };
 
-        self.made(held, "a join")
+        let held = self.made(held, "a join")?;
+        self.made_of.insert(held, Made::Join(first, second));
+
+        Ok(held)
     }
 
     /// `value`, the item at `place` of a list of `length` items, and [`Builder::junk`] where `place` is outside it.
@@ -1362,7 +1541,13 @@ impl Builder {
                 Z3_mk_and(self.c, 2, parts.as_ptr())
             };
             let is_held = self.app(some, &[held])?;
-            self.state(&keyed, held, holds(self, &[known, &[is_held]].concat(), listed))?;
+            // The key at the place of any key is at that place, where every key the map lacks has one place. So the solver
+            // ends at a key's place, before it knows whether the map has the key.
+            let back = self.app(place_of, &[names, &[select(self, array, found)]].concat())?;
+            let listed = holds(self, &[known, &[is_held]].concat(), listed);
+            // SAFETY: claims of this context.
+            let told = unsafe { Z3_mk_and(self.c, 2, [Z3_mk_eq(self.c, back, found), listed].as_ptr()) };
+            self.state(&keyed, held, told)?;
 
             let place = self.fresh("map.at", int);
             let item = select(self, array, place);
@@ -1422,7 +1607,7 @@ impl Builder {
         let has = self.app(tester, &[right])?;
         // SAFETY: terms of this context.
         let held = unsafe { Z3_mk_ite(self.c, has, right, left) };
-        let at = self.array_of("map.join", &[at_a, at_b], key, held)?;
+        let at = self.array_of("map.join", &[at_a, at_b], key, held, &[])?;
         let int = self.sorts["Int"];
         let (new, extra) = match self.merged.get(&sort) {
             Some(found) => *found,
@@ -1464,7 +1649,7 @@ impl Builder {
             (body, Z3_mk_add(c, 2, sizes.as_ptr()))
         };
         let held = self.kept_inside(place, total, held);
-        let array = self.array_of("map.join.keys", &[before, length_a, extra, total], place, held)?;
+        let array = self.array_of("map.join.keys", &[before, length_a, extra, total], place, held, &[])?;
         let keys = self.list_make(self.sort_of(keys_a), array, total)?;
 
         self.app(make, &[keys, at])
@@ -1491,7 +1676,7 @@ impl Builder {
         let value = self.app(held, &[entry])?;
         let element = self.sort_of(value);
         let value = self.kept_inside(place, length, value);
-        let array = self.array_of("map.values", &[key_array, at, length], place, value)?;
+        let array = self.array_of("map.values", &[key_array, at, length], place, value, &[(key_array, None)])?;
         let sort = self.list_sort(element)?;
         self.list_make(sort, array, length)
     }
@@ -1533,10 +1718,18 @@ impl Builder {
                 let mut joined = Ok(arguments[0]);
                 for (at, next) in arguments[1..].iter().enumerate() {
                     let single = parts.get(at + 2).is_some_and(|part| part.head() == Some("seq.unit"));
-                    joined =
-                        joined.and_then(
-                            |held| if single { self.list_push(held, *next) } else { self.list_join(held, *next) },
-                        );
+                    joined = joined.and_then(|held| {
+                        if !single {
+                            return self.list_join(held, *next);
+                        }
+                        let items = self.list_array(*next)?;
+                        let zero = self.numeral(0);
+                        // SAFETY: an array of this context and a place in it.
+                        let item = unsafe { Z3_simplify(self.c, Z3_mk_select(self.c, items, zero)) };
+                        let pushed = self.list_push(held, item)?;
+                        self.made_of.insert(pushed, Made::Join(held, *next));
+                        Ok(pushed)
+                    });
                 }
                 joined
             }
@@ -1583,7 +1776,7 @@ impl Builder {
                     (held, Z3_mk_ite(c, Z3_mk_and(c, 3, inside.as_ptr()), shorter, zero))
                 };
                 let held = self.kept_inside(place, size, held);
-                let moved = self.array_of("list.slice", &[array, from, size], place, held)?;
+                let moved = self.array_of("list.slice", &[array, from, size], place, held, &[])?;
                 let sort = self.sort_of(arguments[0]);
                 self.list_make(sort, moved, size)
             })(),
@@ -1647,6 +1840,9 @@ impl Builder {
                 self.claims.push(Vec::new());
                 self.scopes.push(Vec::new());
                 self.stated.push(HashMap::new());
+                self.tellings.push(Vec::new());
+                self.filters.push(Vec::new());
+                self.pairs.push(Vec::new());
             }
             "pop" => {
                 self.claims.pop();
@@ -1654,6 +1850,9 @@ impl Builder {
                     self.globals.remove(&name);
                 }
                 self.stated.pop();
+                self.tellings.pop();
+                self.filters.pop();
+                self.pairs.pop();
             }
             "declare-sort" => {
                 // SAFETY: a new sort of this context.
@@ -1709,6 +1908,11 @@ impl Builder {
                 let names = names.filter_map(|row| row.items()?.first()?.name().map(str::to_owned)).collect();
                 self.written.insert(name.to_owned(), (names, items[4].clone()));
             }
+            "define-over" => {
+                let over = Over::of(command).ok_or("a fold that is none")?;
+                self.overs.insert(name.to_owned(), over);
+                self.builds.insert(name.to_owned());
+            }
             "declare-fun-rec" => {
                 let mark = (self.bound.len(), self.binders.len());
                 let parameters = self.bind(&items[2])?;
@@ -1750,6 +1954,9 @@ impl Builder {
             // A lemma holds of every value, so it is asked without what the case asserts.
             let claims = std::mem::replace(&mut self.claims, vec![Vec::new()]);
             let stated = std::mem::replace(&mut self.stated, vec![HashMap::new()]);
+            let filters = std::mem::replace(&mut self.filters, vec![Vec::new()]);
+            let pairs = std::mem::replace(&mut self.pairs, vec![Vec::new()]);
+            let tellings = std::mem::replace(&mut self.tellings, vec![Vec::new()]);
             let mut proven = true;
             for step in steps {
                 self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
@@ -1759,6 +1966,9 @@ impl Builder {
             }
             self.claims = claims;
             self.stated = stated;
+            self.filters = filters;
+            self.pairs = pairs;
+            self.tellings = tellings;
             self.within = within;
             self.lemmas.insert(proof.clone(), proven);
         }
@@ -2082,11 +2292,66 @@ impl Builder {
         }
     }
 
+    /// `claims`, with what the open scopes tell of each array they name, and the filters of one list among them.
+    fn told(&mut self, mut claims: Vec<Ptr>) -> (Vec<Ptr>, Vec<Pair>) {
+        let mut waiting: Vec<(Vec<Vec<Ptr>>, Ptr)> = self.tellings.iter().flatten().cloned().collect();
+        let (mut named, mut read) = (HashSet::new(), 0);
+        let holds = |named: &HashSet<Ptr>, rows: &[Vec<Ptr>]| {
+            rows.iter().all(|row| row.iter().any(|name| named.contains(name)))
+        };
+        while read < claims.len() {
+            // SAFETY: claims of this context.
+            let new = unsafe { Z3_mk_and(self.c, count(&claims[read..]), claims[read..].as_ptr()) };
+            read = claims.len();
+            let names: HashSet<Ptr> = waiting.iter().flat_map(|(rows, _)| rows.iter().flatten().copied()).collect();
+            let mut names: Vec<Ptr> = names.into_iter().filter(|name| !named.contains(name)).collect();
+            names.retain(|name| self.holds(new, *name));
+            named.extend(names);
+            waiting.retain(|(rows, claim)| {
+                let told = holds(&named, rows);
+                claims.extend(told.then_some(*claim));
+                !told
+            });
+        }
+        let pairs = self.pairs.iter().flatten().filter(|pair| holds(&named, &pair.told_with)).cloned().collect();
+
+        (claims, pairs)
+    }
+
+    /// What the open scopes assert and tell.
+    ///
+    /// Two filters of one list are one where no item tells them apart. Whether one does is asked first, and alone, where
+    /// a proof is: among all the question holds, the solver tries much else before it.
+    fn asserted(&mut self, asked: Asked, left: &mut u64) -> Vec<Ptr> {
+        let stated: Vec<Ptr> = self.claims.iter().flatten().copied().collect();
+        let (mut claims, pairs) = self.told(stated.clone());
+        for pair in pairs {
+            let mut alone = PAIR_STEPS.min(*left);
+            let before = alone;
+            let one = asked == Asked::Proof && {
+                let apart = [stated.as_slice(), &self.told(vec![pair.apart]).0].concat();
+                matches!(self.solve(asked, apart, &mut alone), Answer::Proven)
+            };
+            *left -= before - alone;
+            // SAFETY: claims of this context.
+            let either = unsafe { Z3_mk_or(self.c, 2, [pair.apart, pair.one].as_ptr()) };
+            claims.push(if one { pair.one } else { either });
+        }
+
+        claims
+    }
+
     /// Asks a new solver what the open scopes assert, within `left` steps of its own count, which no clock or load
     /// changes, and which its own come out of. It has seen no other question, so an answer never turns on the order of
     /// them, and it finds values that a solver asked one question after another does not. The solver reads a limit of 0
     /// as none, so nothing is asked where no step is left.
     pub(crate) fn check(&mut self, asked: Asked, left: &mut u64) -> Answer {
+        let claims = self.asserted(asked, left);
+
+        self.solve(asked, claims, left)
+    }
+
+    fn solve(&mut self, asked: Asked, claims: Vec<Ptr>, left: &mut u64) -> Answer {
         if *left == 0 {
             return Answer::Unknown("canceled".to_owned());
         }
@@ -2105,8 +2370,8 @@ impl Builder {
             Z3_params_set_bool(self.c, params, extensional, asked != Asked::Values);
             Z3_solver_set_params(self.c, solver, params);
             Z3_params_dec_ref(self.c, params);
-            for claim in self.claims.iter().flatten() {
-                Z3_solver_assert(self.c, solver, *claim);
+            for claim in claims {
+                Z3_solver_assert(self.c, solver, claim);
             }
             solver
         };
@@ -2146,6 +2411,12 @@ impl Builder {
             values
         }
     }
+}
+
+/// The rows of names that what is stated of `named` is told with: none where it is of `names` a question binds, since it
+/// stands nowhere as itself there.
+fn told_with(names: &[Ptr], named: &[Ptr]) -> Vec<Vec<Ptr>> {
+    if names.is_empty() { vec![named.to_vec()] } else { Vec::new() }
 }
 
 /// `term` with each parameter's name in the place of the sort it stands for.

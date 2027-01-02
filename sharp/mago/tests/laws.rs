@@ -3643,6 +3643,146 @@ fn a_false_law_names_the_first_small_values_that_break_it() {
     }
 }
 
+/// What the laws over a `map` and a `filter` of a lambda read: each over values its lambda captures, over structs, lists of
+/// lists and maps, and in a method that calls itself.
+const KEPT: &str = "    public static List<int> under(List<int> l, int k) => l.filter(v => v < k);\n    public static List<int> raised(List<int> l, int k) => l.map(v => v + k);\n    public static List<Item> paid(List<Item> l) => l.filter(i => i.paid);\n    public static List<List<int>> filled(List<List<int>> l) => l.filter(x => x.filter(v => v > 0).isNotEmpty());\n    public static Map<string, int> cheap(Map<string, int> m, int k) => m.filter(v => v < k);\n    public static List<int> sorted(List<int> l) => match (l) {\n        [] => [],\n        [int first, ...List<int> rest] => [...Kept.sorted(rest).filter(v => v < first), first, ...Kept.sorted(rest).filter(v => v >= first)],\n    };\n";
+
+/// The project that states `laws` of [`KEPT`].
+fn kept(laws: &str) -> tempfile::TempDir {
+    lawful_project(&[
+        ("app/Shared/Kept.sharp", &format!("namespace App.Shared;\n\npublic final class Kept\n{{\n{KEPT}\n{laws}}}\n")),
+        (
+            "app/Shared/Item.sharp",
+            "namespace App.Shared;\n\npublic struct Item\n{\n    public Item(public int cents { get; }, public bool paid { get; }) { }\n}\n",
+        ),
+    ])
+}
+
+/// A `map` and a `filter` are proven by what they hold: which items a filter keeps, that it keeps them all or none, that
+/// it joins as its lists join, and that a filter of a filter is the filter of both, in either order. None needs a proof
+/// body, as an induction over the list would.
+#[test]
+fn a_law_over_what_a_map_or_a_filter_holds_is_proven_alone() {
+    let laws = [
+        "underCount(List<int> l, int k) => Kept.under(l, k).count() <= l.count();",
+        "underAll(List<int> l, int k) => Kept.under(l, k).all(v => v < k);",
+        "underJoin(List<int> a, List<int> b, int k) => Kept.under([...a, ...b], k) == [...Kept.under(a, k), ...Kept.under(b, k)];",
+        "underTwice(List<int> l, int k, int j) when j <= k => Kept.under(Kept.under(l, k), j) == Kept.under(l, j);",
+        "underSwap(List<int> l, int k, int j) => Kept.under(Kept.under(l, k), j) == Kept.under(Kept.under(l, j), k);",
+        "underSame(List<int> l, int k, int j) when k == j => Kept.under(l, k) == Kept.under(l, j);",
+        "underHas(List<int> l, int k, int x) when l.any(v => v == x) && x < k => Kept.under(l, k).any(v => v == x);",
+        "underEmpty(List<int> l, int k) when l.isEmpty() => Kept.under(l, k).isEmpty();",
+        "underOne(int x, int k) => Kept.under([x], k).isEmpty() == (x >= k);",
+        "underPush(List<int> l, int x, int k) when x >= k => Kept.under([...l, x], k) == Kept.under(l, k);",
+        "underRun(int unused) => Kept.under([1, 9, 3], 5) == [1, 3];",
+        "underMixed(int x) when x > 5 => Kept.under([1, x, 3], 5) == [1, 3];",
+        "raisedCount(List<int> l, int k) => Kept.raised(l, k).count() == l.count();",
+        "raisedJoin(List<int> a, List<int> b, int k) => Kept.raised([...a, ...b], k) == [...Kept.raised(a, k), ...Kept.raised(b, k)];",
+        "raisedTwice(List<int> l, int k) => l.map(v => v + k).map(v => v + k) == l.map(v => v + 2 * k);",
+        "raisedRun(int x) => [1, x].map(v => v * 2) == [2, x * 2];",
+        "paidAll(List<Item> l) => Kept.paid(l).all(i => i.paid);",
+        "paidTwice(List<Item> l) => Kept.paid(Kept.paid(l)) == Kept.paid(l);",
+        "filledAll(List<List<int>> l) => Kept.filled(l).all(x => x.isNotEmpty());",
+        "cheapHas(Map<string, int> m, string key, int k) when Kept.cheap(m, k).has(key) => m.has(key);",
+        "cheapKeeps(Map<string, int> m, string key, int v, int k) when v < k => Kept.cheap([...m, key: v], k).has(key);",
+        "cheapTwice(Map<string, int> m, int k) => Kept.cheap(Kept.cheap(m, k), k).keys() == Kept.cheap(m, k).keys();",
+        "boolCount(List<bool> l) => l.filter(b => b).all(b => b);",
+        "sortedRun(int unused) => Kept.sorted([3, 1, 2]) == [1, 2, 3];",
+        "firstIsKept(List<int> l) when l.all(v => v > 3) => l.filter(v => v > 3) == l;",
+        "noneIsKept(List<int> l) when l.all(v => v > 5) => l.filter(v => v < 5).isEmpty();",
+        "anyIsKept(List<int> l) => l.any(v => v > 3) == l.filter(v => v > 3).isNotEmpty();",
+        "bothAreKept(List<int> l) => l.filter(v => v < 5).filter(v => v > 0) == l.filter(v => v < 5 && v > 0);",
+        "allJoins(List<int> a, List<int> b) => [...a, ...b].all(v => v > 3) == (a.all(v => v > 3) && b.all(v => v > 3));",
+        "cheapCount(Map<string, int> m, int k) => Kept.cheap(m, k).count() <= m.count();",
+        "cheapAny(Map<string, int> m, int k) => Kept.cheap(m, k).isNotEmpty() == m.any(v => v < k);",
+    ];
+    let directory = kept(&laws.iter().map(|law| format!("    law {law}\n")).collect::<String>());
+
+    let output = compile(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
+/// A false law beside each of those is not proven, and names the first small values that break it.
+#[test]
+fn a_false_law_over_what_a_map_or_a_filter_holds_names_what_breaks_it() {
+    let laws = [
+        ("underCount(List<int> l, int k) => Kept.under(l, k).count() == l.count();", "l = [0], k = 0"),
+        (
+            "underWider(List<int> l, int k, int j) when k <= j => Kept.under(l, k) == Kept.under(l, j);",
+            "l = [0], k = 0, j = 1",
+        ),
+        (
+            "underFirst(List<int> l, int k) when Kept.under(l, k).isNotEmpty() => Kept.under(l, k)[0] == l[0];",
+            "l = [0, 1, -1], k = 0",
+        ),
+        (
+            "underLists(List<int> a, List<int> b, int k) when Kept.under(a, k) == Kept.under(b, k) => a == b;",
+            "a = [], b = [0], k = 0",
+        ),
+        (
+            "underCounts(List<int> a, List<int> b, int k) when Kept.under(a, k) == Kept.under(b, k) => a.count() == b.count();",
+            "a = [], b = [0], k = 0",
+        ),
+        ("underNone(List<int> l, int k) when Kept.under(l, k).isEmpty() => l.isEmpty();", "l = [0], k = 0"),
+        ("underSum(List<int> l, int k) when l.isNotEmpty() => Kept.under(l, k).count() < l.count();", "l = [0], k = 1"),
+        (
+            "underOrder(List<int> a, List<int> b, int k) => Kept.under([...a, ...b], k) == Kept.under([...b, ...a], k);",
+            "a = [0], b = [-1], k = 1",
+        ),
+        (
+            "raisedLists(List<int> a, List<int> b) when a.map(v => v * 0) == b.map(v => v * 0) => a == b;",
+            "a = [0], b = [1]",
+        ),
+        ("raisedSame(List<int> l, int k) => Kept.raised(l, k) == l;", "l = [0], k = 1"),
+        ("paidCount(List<Item> l) => Kept.paid(l).count() == l.count();", "l = [new Item(0, false)]"),
+        (
+            "paidSame(List<Item> a, List<Item> b) when Kept.paid(a) == Kept.paid(b) => a.count() == b.count();",
+            "a = [], b = [new Item(0, false)]",
+        ),
+        ("filledIsNotEmpty(List<List<int>> l) => Kept.filled(l) == l.filter(x => x.isNotEmpty());", "l = [[0]]"),
+        ("cheapAll(Map<string, int> m, int k) => Kept.cheap(m, k).count() == m.count();", "m = [\"\": 0], k = 0"),
+        (
+            "cheapHas(Map<string, int> m, string key, int k) when m.has(key) => Kept.cheap(m, k).has(key);",
+            "m = [\"\": 0], key = \"\", k = 0",
+        ),
+        ("boolCount(List<bool> l) => l.filter(b => b).count() == l.count();", "l = [false]"),
+        (
+            "boolSame(List<bool> a, List<bool> b) when a.filter(v => v) == b.filter(v => v) => a == b;",
+            "a = [], b = [false]",
+        ),
+        ("boolNone(List<bool> l) => l.filter(b => !b).count() == l.filter(b => b).count();", "l = [false]"),
+    ];
+    let directory = kept(&laws.iter().map(|(law, _)| format!("    law {law}\n")).collect::<String>());
+
+    let output = compile(directory.path());
+
+    let printed = printed(&output);
+    for (law, values) in laws {
+        let name = law.split('(').next().unwrap();
+        let shown = printed.split(&format!("law {name} is not proven\n")).nth(1).unwrap_or_else(|| panic!("{printed}"));
+        let shown = shown.split("error[").next().unwrap();
+        assert!(shown.contains(&format!(" = fails for: {values}\n")), "{law} {values}: {printed}");
+    }
+}
+
+/// The solver knows of `length()` only that equal strings have equal ones, so the values it finds for a law that turns on
+/// it are a guess, and the error names none.
+#[test]
+fn a_law_over_what_the_solver_does_not_know_names_no_values() {
+    let directory = lawful_project(&[(
+        "app/Shared/Label.sharp",
+        "namespace App.Shared;\n\npublic final class Label\n{\n    law lengthAdds(string a, string b) => (a + b).length() == a.length() + b.length();\n    law lengthIsOne(string a) => a.length() == 1;\n}\n",
+    )]);
+
+    let output = compile(directory.path());
+
+    let printed = printed(&output);
+    let adds = printed.split("law lengthAdds is not proven\n").nth(1).unwrap_or_else(|| panic!("{printed}"));
+    assert!(!adds.split("error[").next().unwrap().contains("fails for"), "{printed}");
+    assert!(printed.contains(" = fails for: a = \"\"\n"), "{printed}");
+}
+
 /// A law no small value breaks is still not proven, and says it may be true and needs a proof body.
 #[test]
 fn a_law_no_small_value_breaks_is_refused_as_needing_a_proof_body() {

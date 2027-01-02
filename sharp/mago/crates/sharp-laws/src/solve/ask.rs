@@ -2,6 +2,7 @@
 
 #![allow(clippy::float_arithmetic)]
 
+use mago_hash::HashSet;
 use mago_hash::HashSetExt as _;
 use serde::Deserialize;
 use serde::Serialize;
@@ -149,10 +150,38 @@ impl<'job> Asker<'job> {
 /// Whether `case`, or a definition of `shared`, writes the text of an int.
 fn writes_int(shared: &[&Term], case: &[Term]) -> bool {
     shared.iter().copied().filter(|command| command.declares() != Some("int.text")).chain(case).any(|command| {
-        let mut named = mago_hash::HashSet::new();
+        let mut named = HashSet::new();
         command.atoms(&mut named);
         named.contains("int.text")
     })
+}
+
+/// Each function of `written` that gives a value the solver knows no more of than that equal arguments give equal ones,
+/// with each definition that calls one.
+fn unknown_functions(written: &[Term]) -> HashSet<&str> {
+    let mut unknown = HashSet::new();
+    for command in written {
+        let (Some(name), Some(items)) = (command.declares(), command.items()) else {
+            continue;
+        };
+        let rests = match (command.head(), items) {
+            (Some("declare-fun"), [_, _, _, gives]) => matches!(gives.name(), Some("Int" | "Bool" | "String")),
+            (Some("define-fun" | "define-fun-rec"), [.., body]) => names_one(body, &unknown),
+            _ => false,
+        };
+        if rests {
+            unknown.insert(name);
+        }
+    }
+
+    unknown
+}
+
+fn names_one(term: &Term, of: &HashSet<&str>) -> bool {
+    let mut named = HashSet::new();
+    term.atoms(&mut named);
+
+    !named.is_disjoint(of)
 }
 
 /// Asks the commands of one job, whose laws have `counts` cases each, and gives how each law ended, in their order.
@@ -162,8 +191,13 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool) -> Result<Ve
     let definitions: Vec<Term> = written.iter().filter(|command| is_definition(command)).cloned().collect();
     let printer = Shown::new(written);
     let small = Small::new(written);
-    // A value found where a method is written out only a few calls deep is checked against the whole method.
-    let shallow = unfolded.iter().any(|command| command.declares().is_some_and(|name| name.ends_with("!step")));
+    // A value found where a method is written out only a few calls deep, or a fold is told by what it holds, is checked
+    // against the whole method.
+    let shallow = unfolded.iter().any(|command| {
+        command.head() == Some("define-over") || command.declares().is_some_and(|name| name.ends_with("!step"))
+    });
+
+    let unknown = unknown_functions(written);
 
     let mut asker = Asker::new(shared(&unfolded), false)?;
     let mut exact: Option<Asker<'_>> = None;
@@ -225,6 +259,10 @@ pub(crate) fn ask(written: &[Term], counts: &[usize], proofs: bool) -> Result<Ve
             let ended = match answer {
                 Answer::Proven => continue,
                 Answer::Unknown(why) => Ended::Unknown(why),
+                // The solver picks what a function it does not know gives, so its values can break no law of the code.
+                Answer::Broken(_) if as_written.iter().any(|command| names_one(command, &unknown)) => {
+                    Ended::Broken(None)
+                }
                 Answer::Broken(values) => {
                     let smallest = if values.is_empty() { None } else { builder.smallest(case, short, &mut left)? };
                     let mut broken = None;
@@ -266,7 +304,7 @@ fn states(shared: &[&Term], case: &[Term]) -> bool {
         .iter()
         .copied()
         .chain(facts)
-        .any(|command| matches!(command.head(), Some("assert" | "define-fun-rec" | "declare-fun-rec")))
+        .any(|command| matches!(command.head(), Some("assert" | "define-over" | "define-fun-rec" | "declare-fun-rec")))
 }
 
 /// Each of `values`, a name and what the solver prints for it, as PHP# writes it.

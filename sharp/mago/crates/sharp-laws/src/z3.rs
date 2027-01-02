@@ -30,6 +30,7 @@ unsafe extern "C" {
     pub(crate) fn Z3_mk_array_sort(c: Ptr, domain: Ptr, range: Ptr) -> Ptr;
     pub(crate) fn Z3_get_array_sort_domain(c: Ptr, sort: Ptr) -> Ptr;
     pub(crate) fn Z3_get_domain(c: Ptr, function: Ptr, at: c_uint) -> Ptr;
+    pub(crate) fn Z3_get_range(c: Ptr, function: Ptr) -> Ptr;
     pub(crate) fn Z3_get_domain_size(c: Ptr, function: Ptr) -> c_uint;
     pub(crate) fn Z3_get_array_sort_range(c: Ptr, sort: Ptr) -> Ptr;
     pub(crate) fn Z3_mk_tuple_sort(
@@ -81,6 +82,11 @@ unsafe extern "C" {
     pub(crate) fn Z3_mk_rec_func_decl(c: Ptr, name: Ptr, count: c_uint, domain: *const Ptr, range: Ptr) -> Ptr;
     pub(crate) fn Z3_add_rec_def(c: Ptr, function: Ptr, count: c_uint, parameters: *mut Ptr, body: Ptr);
     pub(crate) fn Z3_mk_app(c: Ptr, function: Ptr, count: c_uint, arguments: *const Ptr) -> Ptr;
+    pub(crate) fn Z3_is_app(c: Ptr, term: Ptr) -> bool;
+    pub(crate) fn Z3_get_app_decl(c: Ptr, term: Ptr) -> Ptr;
+    pub(crate) fn Z3_get_app_num_args(c: Ptr, term: Ptr) -> c_uint;
+    pub(crate) fn Z3_get_app_arg(c: Ptr, term: Ptr, at: c_uint) -> Ptr;
+    pub(crate) fn Z3_get_decl_kind(c: Ptr, function: Ptr) -> c_uint;
     pub(crate) fn Z3_mk_const(c: Ptr, name: Ptr, sort: Ptr) -> Ptr;
     pub(crate) fn Z3_mk_fresh_const(c: Ptr, prefix: *const c_char, sort: Ptr) -> Ptr;
     pub(crate) fn Z3_substitute(c: Ptr, term: Ptr, count: c_uint, from: *const Ptr, to: *const Ptr) -> Ptr;
