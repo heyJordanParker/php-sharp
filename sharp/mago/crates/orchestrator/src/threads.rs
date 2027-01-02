@@ -47,6 +47,18 @@ pub fn most() -> usize {
     EVERY.get().map_or_else(rayon::current_num_threads, |(settings, _)| settings.threads)
 }
 
+/// Runs `work` on one of the run's threads, unless there is only one.
+///
+/// A step that shares its work from one of them goes on with it at once, and the others take parts of it as they wake.
+/// From a thread of its own it would hand the whole step over and wait, and a run has many small ones.
+pub fn inside<T>(work: impl FnOnce() -> T + Send) -> T
+where
+    T: Send,
+{
+    // The command waits on a thread of its own for the walk of the tests, which a pool of one thread would never run.
+    if rayon::current_num_threads() > 1 { rayon::scope(|_| work()) } else { work() }
+}
+
 /// Runs `work`, which works on `items` items, on every thread the run may use when they are more than a few threads are
 /// for, and else where it is.
 pub fn spread<T>(items: usize, work: impl FnOnce() -> T + Send) -> T

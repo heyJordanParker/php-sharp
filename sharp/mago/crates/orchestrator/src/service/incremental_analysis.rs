@@ -1970,17 +1970,22 @@ impl IncrementalAnalysisService {
         let keys: Vec<&CodebaseEntryKeys> = owners.iter().map(|(_, state)| &state.entry_keys).collect();
         let batch = objects.batch().map_err(not_stored)?;
         // What the effects solve left is encoded while the codebase is taken apart.
-        let ((parts, rest, shared, maps, entries), solve) = rayon::join(
+        let (((parts, rest, shared, maps), entries), solve) = rayon::join(
             || {
-                let parts = codebase.parts(&keys);
-                let mut rest = parts.part(keys.len());
-                let mut shared = rest.split_off_shared_entries();
-                let maps = rest.split_off_derived_maps();
-                shared.remove_entries_shared_with(plain.map_or(&self.prelude_entries, |plain| &plain.prelude_entries));
-                let mut entries = codebase.file_entries(&keys);
-                entries.truncate(keys.len());
+                rayon::join(
+                    || {
+                        let parts = codebase.parts(&keys);
+                        let mut rest = parts.part(keys.len());
+                        let mut shared = rest.split_off_shared_entries();
+                        let maps = rest.split_off_derived_maps();
+                        shared.remove_entries_shared_with(
+                            plain.map_or(&self.prelude_entries, |plain| &plain.prelude_entries),
+                        );
 
-                (parts, rest, shared, maps, entries)
+                        (parts, rest, shared, maps)
+                    },
+                    || codebase.file_entries(&keys),
+                )
             },
             || self.store_solve(&batch, objects),
         );

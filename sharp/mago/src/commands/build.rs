@@ -14,6 +14,7 @@ use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::changes::Changes;
 use crate::commands::compile::Built;
+use crate::commands::compile::Storing;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::outcome::CommandOutcome;
@@ -92,6 +93,15 @@ impl BuildCommand {
         if self.watch {
             return watch(&configuration, |_| {}, without_watch());
         }
+        // An extension host keeps an interpreter for the thread the command is on.
+        if configuration.extension_hosts.values().any(|host| host.enabled) {
+            return self.build(configuration, color_choice);
+        }
+
+        threads::inside(|| self.build(configuration, color_choice))
+    }
+
+    fn build(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         let reporting = ReportingArgs { reporting_format: self.reporting_format, ..ReportingArgs::default() };
         let stdin_input = self.stdin_input.is_some();
         let whole_project = !self.staged && !stdin_input && self.path.is_empty();
@@ -110,6 +120,7 @@ impl BuildCommand {
             self.reporting_format,
             ReportingFormat::Rich | ReportingFormat::Medium | ReportingFormat::Short | ReportingFormat::Ariadne
         );
+        let goes_on = self.on_change.is_some();
         let keeps_build = whole_project && !self.keeps_server && !writes && !hosts && prints_issues_alone;
         let analyze = AnalyzeCommand {
             path: path.clone(),
@@ -135,9 +146,12 @@ impl BuildCommand {
 
             return Ok(outcome);
         }
+        let mut storing = outcome.carries.storing.take();
         let record = outcome.carries.record.filter(|_| keeps_build);
         let analyzed = outcome.carries.found_none.take();
         if outcome.exit_code != ExitCode::SUCCESS {
+            storing.map(Storing::end).transpose()?;
+
             return Ok(outcome);
         }
 
@@ -154,6 +168,7 @@ impl BuildCommand {
         let mut outcome = threads::spread(plain, || lint.execute(configuration.clone(), color_choice))?;
         if outcome.exit_code != ExitCode::SUCCESS {
             server.into_iter().for_each(|kept| kept.0.leak());
+            storing.map(Storing::end).transpose()?;
 
             return Ok(outcome);
         }
@@ -163,11 +178,27 @@ impl BuildCommand {
         let guard =
             GuardCommand { path, stdin_input, reporting, ends_without_rules: true, files, ..GuardCommand::default() };
         let mut outcome = guard.execute(configuration.clone(), color_choice)?;
-        if let (Some(record), Some(analyzed), Some(linted)) = (record, analyzed, linted)
+        if let (Some(analyzed), Some(linted)) = (analyzed, linted)
             && outcome.exit_code == ExitCode::SUCCESS
         {
-            Built::of(&configuration, record, vec![analyzed, linted], tests.clone().unwrap_or_default())
-                .keep(&configuration);
+            let tests = tests.clone().unwrap_or_default();
+            let keep = |configuration: &Configuration, record| {
+                Built::of(configuration, record, vec![analyzed, linted], tests).keep(configuration);
+            };
+            match (&mut storing, record) {
+                (Some(storing), _) => {
+                    let configuration = configuration.clone();
+                    storing.then(move |record| keep(&configuration, record));
+                }
+                (None, Some(record)) => keep(&configuration, record),
+                (None, None) => {}
+            }
+        }
+        // A command that goes on after the build ends the store itself.
+        if goes_on && outcome.exit_code == ExitCode::SUCCESS {
+            outcome.carries.storing = storing;
+        } else {
+            storing.map(Storing::end).transpose()?;
         }
         outcome.carries.tests = tests;
         if outcome.exit_code == ExitCode::SUCCESS && !writes {

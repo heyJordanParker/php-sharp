@@ -223,7 +223,7 @@ impl Server {
     }
 
     /// What each test of the last analysis reaches, worked out by the first caller. A caller on one of rayon's threads
-    /// would keep [`Self::walk_tests_ahead`] from that thread while it waits for it, so none calls it there.
+    /// keeps [`Self::walk_tests_ahead`] from that thread while it waits for it, so none calls it on a pool of one thread.
     pub fn walked_tests(&self) -> &Walked {
         self.walked.get_or_init(|| walk_tests(self.codebase(), self.symbol_references()))
     }
@@ -405,7 +405,8 @@ impl Server {
             Vec<Arc<Translation>>,
             &Reach,
             &HashSet<FileId>,
-        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+        ) -> std::io::Result<HashMap<FileId, IssueCollection>>
+        + Send,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<Compiled<Written>, ServerError>

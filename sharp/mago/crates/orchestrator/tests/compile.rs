@@ -250,7 +250,8 @@ fn unwritten(_: &File, code: Vec<u8>) -> Made {
 fn fresh(
     service: &mut IncrementalAnalysisService,
     stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
-    check: impl FnOnce(Vec<Arc<Translation>>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+    check: impl FnOnce(Vec<Arc<Translation>>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>
+    + Send,
     standard_library: &Library,
     refusing: impl FnOnce(IssueCollection) -> IssueCollection,
 ) -> Result<Vec<(FileId, Compilation)>, OrchestratorError> {
@@ -2464,7 +2465,8 @@ fn compile_keeping_checked(
     previous: &BTreeMap<String, Compilation>,
     stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
     mut intact: impl FnMut(&File) -> bool,
-    check: impl FnOnce(Vec<Arc<Translation>>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+    check: impl FnOnce(Vec<Arc<Translation>>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>
+    + Send,
 ) -> (BTreeMap<String, Compilation>, CompiledFiles, BTreeSet<String>) {
     let asked = std::sync::Mutex::new(BTreeSet::new());
     let compiled = |file: &File| {
@@ -2505,9 +2507,9 @@ fn a_compile_after_no_change_checks_no_law_again_and_keeps_each_refusal() {
         ),
         ("app/Order.sharp", ORDER),
     ]);
-    let checked = std::cell::RefCell::new(Vec::new());
+    let checked = std::sync::Mutex::new(Vec::new());
     let check = |translations: Vec<Arc<Translation>>, _: &Reach, errored: &HashSet<FileId>| {
-        checked.borrow_mut().push(translations.len());
+        checked.lock().unwrap().push(translations.len());
         Ok(refusals(&translations, errored))
     };
     let mut service = analyzed(&database);
@@ -2531,7 +2533,7 @@ fn a_compile_after_no_change_checks_no_law_again_and_keeps_each_refusal() {
         })
     };
     assert_eq!(refused(&second), refused(&first));
-    assert_eq!(checked.into_inner()[1], 0, "the second compile checks a law again");
+    assert_eq!(checked.into_inner().unwrap()[1], 0, "the second compile checks a law again");
 }
 
 /// A compile after an edit of a file no law reaches reads none of the standard library codex's translations, which
@@ -3606,7 +3608,7 @@ fn a_law_reaches_no_attribute_of_what_it_reaches_and_every_class_its_code_builds
         ),
         ("app/Bag.sharp", "namespace App;\n\npublic class Bag\n{\n    public int size() => 1;\n}\n"),
     ]);
-    let reached = std::cell::RefCell::new(Vec::new());
+    let reached = std::sync::Mutex::new(Vec::new());
     let mut warm = analyzed(&database);
 
     compile_keeping_checked(
@@ -3619,7 +3621,7 @@ fn a_law_reaches_no_attribute_of_what_it_reaches_and_every_class_its_code_builds
             let reads = |law: &str, file: &str| {
                 reach.files(FileId::new(law.as_bytes())).contains(&FileId::new(file.as_bytes()))
             };
-            *reached.borrow_mut() = vec![
+            *reached.lock().unwrap() = vec![
                 reads("app/Level.sharp", "app/Level.sharp"),
                 reads("app/Level.sharp", "app/Tag.sharp"),
                 reads("app/Level.sharp", "app/Bag.sharp"),
@@ -3630,7 +3632,7 @@ fn a_law_reaches_no_attribute_of_what_it_reaches_and_every_class_its_code_builds
         },
     );
 
-    assert_eq!(*reached.borrow(), [true, false, false, true, true]);
+    assert_eq!(*reached.lock().unwrap(), [true, false, false, true, true]);
 }
 
 /// Spec section 32: a file whose check resolves services through modules names the module files of every namespace

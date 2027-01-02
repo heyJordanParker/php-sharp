@@ -1521,7 +1521,8 @@ impl IncrementalAnalysisService {
             Vec<Arc<Translation>>,
             &Reach,
             &HashSet<FileId>,
-        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+        ) -> std::io::Result<HashMap<FileId, IssueCollection>>
+        + Send,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
     ) -> Result<Compiled<Written>, OrchestratorError>
@@ -1563,7 +1564,8 @@ impl IncrementalAnalysisService {
                 Vec<Arc<Translation>>,
                 &Reach,
                 &HashSet<FileId>,
-            ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+            ) -> std::io::Result<HashMap<FileId, IssueCollection>>
+            + Send,
         >,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
@@ -1658,63 +1660,105 @@ impl IncrementalAnalysisService {
 
         let forms_ahead = check.is_none().then(|| fingerprints.own.clone());
         let mut translated = Translated::default();
-        let refused = match check {
-            Some(check) => self.check_laws(
-                check,
-                &first,
-                &files,
-                &library,
-                &rest,
-                &forms,
-                &reach,
-                session.as_ref(),
-                declarations,
-                &errored,
-                &lowered_again,
-                &rechecked,
-                &mut lowerings,
-                &mut translated,
-            )?,
-            None => HashMap::default(),
+        let laws = Phase::start("laws");
+        let checking = match check {
+            Some(check) => {
+                let translations = self.law_translations(
+                    &first,
+                    &files,
+                    &library,
+                    &rest,
+                    &forms,
+                    &reach,
+                    session.as_ref(),
+                    declarations,
+                    &lowered_again,
+                    &rechecked,
+                    &mut lowerings,
+                    &mut translated,
+                )?;
+
+                Some((check, translations))
+            }
+            None => None,
         };
+        let is_checked = checking.is_some();
+        let (law_reach, errored) = (reach.as_ref(), &errored);
+        let check_laws = || checking.map(|(check, translations)| check(translations, law_reach, errored)).transpose();
+        // What the files' inputs are built from doesn't depend on a law, so it is gathered while the laws are checked.
+        let gather = || {
+            let read_by_every_file: HashSet<FileId> =
+                self.database.files().filter(|file| file.file_type.is_patch()).map(|file| file.id).collect();
+            let mut dependencies = Dependencies::new(self, declarations);
+            // A method whose return comes from its body can return another such method's return, and a body has the
+            // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.
+            dependencies.follow_bodies(&files.iter().map(|file| file.id).collect::<Vec<FileId>>(), &reads.bodies);
+            let modules = self.module_files();
+            let mut folder_files: HashMap<&[u8], Vec<&[u8]>> = HashMap::default();
+            let mut holds_markup = false;
+            for file in &files {
+                holds_markup |= is_markup_name(&file.name);
+                folder_files.entry(folder_of(&file.name)).or_default().push(&file.name);
+            }
+            let mut names = InputNames::default();
+            let composer_lock = names.id(Cow::Borrowed(COMPOSER_LOCK));
+            // Each input of every file, and each path a file a folder keeps unread names in its record, is stamped before any
+            // file's inputs are built, so a file none of whose inputs changed is kept with none built.
+            let markup_present = holds_markup.then(|| names.id(Cow::Borrowed(MARKUP_PRESENT)));
+            let mut stamped_first: BTreeMap<PathId, &[u8]> = BTreeMap::from([(composer_lock, COMPOSER_LOCK)]);
+            if let Some(id) = markup_present {
+                stamped_first.insert(id, MARKUP_PRESENT);
+            }
+            let every_file_paths: Vec<InputPath> = read_by_every_file
+                .iter()
+                .filter_map(|file_id| self.database.get_ref(file_id).ok())
+                .filter(|file| self.is_source(file))
+                .map(|file| {
+                    let id = names.id(Cow::Borrowed(file.name.as_ref()));
+                    stamped_first.insert(id, file.name.as_ref());
+                    (id, [0; 16])
+                })
+                .chain(std::iter::once((composer_lock, [0; 16])))
+                .chain(markup_present.map(|id| (id, [0; 16])))
+                .collect();
+            let first_recorded = first.recorded(&mut names, &mut stamped_first);
+            let stamps = stamp_each(&stamp, stamped_first.into_iter().collect())?;
+
+            Ok::<_, OrchestratorError>((
+                read_by_every_file,
+                dependencies,
+                modules,
+                folder_files,
+                holds_markup,
+                names,
+                every_file_paths,
+                first_recorded,
+                stamps,
+            ))
+        };
+        let mut refused = Ok(None);
+        let gathered = rayon::in_place_scope(|scope| {
+            scope.spawn(|_| refused = check_laws());
+
+            gather()
+        });
+        let refused = refused
+            .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?
+            .unwrap_or_default();
+        let (
+            read_by_every_file,
+            dependencies,
+            modules,
+            folder_files,
+            holds_markup,
+            mut names,
+            mut every_file_paths,
+            first_recorded,
+            mut stamps,
+        ) = gathered?;
+        laws.end();
 
         let inputs = Phase::start("inputs");
-        let read_by_every_file: HashSet<FileId> =
-            self.database.files().filter(|file| file.file_type.is_patch()).map(|file| file.id).collect();
-        let mut dependencies = Dependencies::new(self, declarations);
-        // A method whose return comes from its body can return another such method's return, and a body has the
-        // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.
-        dependencies.follow_bodies(&files.iter().map(|file| file.id).collect::<Vec<FileId>>(), &reads.bodies);
-        let modules = self.module_files();
-        let mut folder_files: HashMap<&[u8], Vec<&[u8]>> = HashMap::default();
-        let mut holds_markup = false;
-        for file in &files {
-            holds_markup |= is_markup_name(&file.name);
-            folder_files.entry(folder_of(&file.name)).or_default().push(&file.name);
-        }
-        let mut names = InputNames::default();
-        let composer_lock = names.id(Cow::Borrowed(COMPOSER_LOCK));
-        // Each input of every file, and each path a file a folder keeps unread names in its record, is stamped before any
-        // file's inputs are built, so a file none of whose inputs changed is kept with none built.
-        let markup_present = holds_markup.then(|| names.id(Cow::Borrowed(MARKUP_PRESENT)));
-        let mut stamped_first: BTreeMap<PathId, &[u8]> = BTreeMap::from([(composer_lock, COMPOSER_LOCK)]);
-        if let Some(id) = markup_present {
-            stamped_first.insert(id, MARKUP_PRESENT);
-        }
-        let mut every_file_paths: Vec<InputPath> = read_by_every_file
-            .iter()
-            .filter_map(|file_id| self.database.get_ref(file_id).ok())
-            .filter(|file| self.is_source(file))
-            .map(|file| {
-                let id = names.id(Cow::Borrowed(file.name.as_ref()));
-                stamped_first.insert(id, file.name.as_ref());
-                (id, [0; 16])
-            })
-            .chain(std::iter::once((composer_lock, [0; 16])))
-            .chain(markup_present.map(|id| (id, [0; 16])))
-            .collect();
-        let first_recorded = first.recorded(&mut names, &mut stamped_first);
-        let mut stamps = stamp_each(&stamp, stamped_first.into_iter().collect())?;
         let mut every_file_inputs: Vec<&Input> = every_file_paths.iter().map(|(id, _)| &stamps[id]).collect();
         every_file_inputs.sort_unstable_by(|left, right| left.path.cmp(&right.path));
         // Whether the inputs of every file a folder's last record names are this compile's, each with its stamp, and its
@@ -1782,6 +1826,9 @@ impl IncrementalAnalysisService {
         };
         stamps.extend(stamp_each(&stamp, read_paths)?);
         inputs.end();
+        if is_checked {
+            self.keep_law_checks(&first, &first_inputs.refused, &reach, declarations, &lowered_again);
+        }
         let write = Phase::start("write");
         let made_ahead = forms_ahead.map(|forms| (first.errors.clone(), first.lowered.clone(), forms));
         let compiled = self.compiled(
@@ -1804,16 +1851,11 @@ impl IncrementalAnalysisService {
         Ok(compiled)
     }
 
-    /// Checks again, through `check`, the laws of each law file a file of `lowered_again` reaches, keeps each law
-    /// file's check, and gives the issues of each file whose law is not proved.
+    /// The translations a check of the laws reads: of each file lowered again, and of each file the laws of `rechecked`
+    /// reach, with the library's declarations they take when one of them states a law. Each new one goes in `made`.
     #[allow(clippy::too_many_arguments)]
-    fn check_laws<Written>(
+    fn law_translations<Written>(
         &mut self,
-        check: impl FnOnce(
-            Vec<Arc<Translation>>,
-            &Reach,
-            &HashSet<FileId>,
-        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
         first: &Target<'_, Written>,
         files: &[Arc<File>],
         library: &[&Arc<File>],
@@ -1822,13 +1864,11 @@ impl IncrementalAnalysisService {
         reach: &Reach,
         session: Option<&ExternalAnalysisSession>,
         declarations: ObjectId,
-        errored: &HashSet<FileId>,
         lowered_again: &HashSet<FileId>,
         rechecked: &HashSet<FileId>,
         lowerings: &mut [Lowering],
         made: &mut Translated,
-    ) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
-        let laws = Phase::start("laws");
+    ) -> Result<Vec<Arc<Translation>>, OrchestratorError> {
         let (kept, last) = (&first.kept, &first.folder.last);
         let refusals = &first.errors;
         let effects = self.effects_over(declarations);
@@ -1938,8 +1978,20 @@ impl IncrementalAnalysisService {
         if states_laws {
             translations.extend(self.codex_translations(&translations)?);
         }
-        let refused = check(translations, reach, errored)
-            .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
+
+        Ok(translations)
+    }
+
+    /// Keeps each law file's check after a compile that checked the laws a file of `lowered_again` reaches, with
+    /// `refused`, the issues of each file whose law is not proved.
+    fn keep_law_checks<Written>(
+        &mut self,
+        first: &Target<'_, Written>,
+        refused: &HashMap<FileId, IssueCollection>,
+        reach: &Reach,
+        declarations: ObjectId,
+        lowered_again: &HashSet<FileId>,
+    ) {
         // Each law file's check: this one's for a law file whose laws were checked again, and its kept refusal for the
         // rest, which [`Self::law_refusals`] answers from until a file it reaches is analyzed again. When no law is
         // checked again over the reach the stored checks were made over, those are this compile's checks.
@@ -1968,9 +2020,6 @@ impl IncrementalAnalysisService {
                 self.checked_laws = LawChecks { held, reach: Some(declarations), stored: None };
             }
         }
-        laws.end();
-
-        Ok(refused)
     }
 
     /// Keeps in `target` each of `files` whose key holds in its folder, as [`Self::kept`] finds it with `reads`, `forms`

@@ -32,6 +32,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -83,6 +84,7 @@ use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
 use mago_objects::Batch;
 use mago_objects::Kind;
+use mago_objects::Mapped;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
 use mago_objects::Operation;
@@ -2292,7 +2294,8 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     // The run's one map of real paths, which every classification of a vendor file in the run reads.
     let folders = CanonicalFolders::default();
     if !configuration.extension_hosts.values().any(|host| host.enabled) {
-        let (outcome, database, ..) = compiled(configuration, color_choice, None, Keeping::Nothing, &folders, None)?;
+        let (outcome, database, ..) =
+            compiled(configuration, color_choice, None, Keeping::Nothing, &folders, Follows::default())?;
 
         return outcome.print(database, configuration, color_choice);
     }
@@ -2301,7 +2304,7 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let key = hosts_key(configuration);
     let keeping = Keeping::Hosts(key);
     let (outcome, compiled_database, loaded, started, mut kept) =
-        compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders, None)?;
+        compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders, Follows::default())?;
     if outcome.refused() {
         write_pending(configuration, kept)?;
 
@@ -2559,7 +2562,7 @@ fn hosted(
     let hosts_folder = hosts_folder_of(configuration, &root)?;
     let hosts = hosts_key(configuration);
     let mut server = match loaded {
-        Loaded::Analysis(server, _) => *server,
+        Loaded::Analysis(analyzed, _) => analyzed.own()?,
         _ => {
             let mut server = project_server(configuration, &orchestrator)?;
             if let Some(Kept { marker, analysis: Some(tree), .. }) = &kept {
@@ -2576,7 +2579,7 @@ fn hosted(
     if let Some(Kept { marker, analysis, pending, .. }) = kept {
         let _writing = mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK))?;
         store_analysis(&server, configuration, &hosts_folder, &root, &compiled_folder, marker, analysis)?;
-        sealed = pending.map(Pending::write).transpose()?.flatten();
+        sealed = pending.map(Pending::write).transpose()?.flatten().map(|(_, names)| names);
     }
 
     Ok((server, issues, sealed))
@@ -2672,7 +2675,7 @@ pub(crate) enum Loaded {
     /// no extension host enabled reports and the analysis with the hosts rechecks over, or else that analysis with the
     /// hosts, as [`hosted`] runs it. Its database holds each package's `.sharp` file as a file of the project, which
     /// the compile checks too, and it reports in every file but those, whose refusals the compile's outcome holds.
-    Analysis(Box<Server>, IssueCollection),
+    Analysis(Analyzed, IssueCollection),
     /// The listing of the project and the record, when the compile had nothing to do, so the run's load takes the one
     /// listing the compile's check made, each file's hash taken from the record, in place of listing the project again.
     Unchanged(Box<Unchanged>),
@@ -2732,14 +2735,141 @@ struct Pending {
 }
 
 impl Pending {
-    /// Writes the record, under the `.sharp` folder's write lock the caller holds. Gives the files and inputs it holds,
-    /// or none when it wrote none.
+    /// Writes the record, under the `.sharp` folder's write lock the caller holds. Gives its hash with the files and
+    /// inputs it holds, or none when it wrote none.
     ///
     /// # Errors
     ///
     /// Returns the error of reading a file or of writing the record.
-    fn write(self) -> Result<Option<Held>, Error> {
-        Ok(self.record.write(&self.path, self.outcome, &self.database, self.inputs)?.map(|(_, names)| names))
+    fn write(self) -> Result<Option<([u8; 16], Held)>, Error> {
+        self.record.write(&self.path, self.outcome, &self.database, self.inputs)
+    }
+}
+
+/// What the command that runs a compile does beside it and after it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Follows<'command> {
+    /// What starts once the compile finds that something it reads changed.
+    pub(crate) on_change: Option<&'command OnChange>,
+    /// Whether the command takes the [`Storing`] of a compile whose analysis it reports, and ends it.
+    pub(crate) ends_storing: bool,
+}
+
+/// The analysis a run reports, which the thread of its [`Storing`] may still read.
+pub(crate) struct Analyzed {
+    pub(crate) server: Arc<Server>,
+    pub(crate) storing: Option<Storing>,
+}
+
+impl Analyzed {
+    pub(crate) fn of(server: Server) -> Self {
+        Self { server: Arc::new(server), storing: None }
+    }
+
+    /// The analysis alone, once it is stored.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of storing it.
+    pub(crate) fn own(self) -> Result<Server, Error> {
+        self.storing.map(Storing::end).transpose()?;
+
+        Ok(Arc::into_inner(self.server).expect("only the thread that stores the analysis shares it"))
+    }
+}
+
+/// What a [`Storing`] does with the hash of the record it wrote.
+type Keeps = Box<dyn FnOnce([u8; 16]) + Send>;
+
+/// The thread that stores a compile's analysis and then writes its record, while the run goes on with what the compile
+/// wrote. It holds the `.sharp` folder's write lock until the record is written. A run that ends before that leaves no
+/// record, so the next compile starts from nothing.
+pub(crate) struct Storing {
+    /// Takes the record the compile finished, with the write lock.
+    record: Option<mpsc::Sender<(Pending, Option<std::fs::File>)>>,
+    keeps: Option<mpsc::Sender<Keeps>>,
+    thread: Option<JoinHandle<Result<(), Error>>>,
+}
+
+impl Storing {
+    /// Runs `store`, which stores the analysis in the `.sharp` folder `compiled_folder` and gives whether it did.
+    fn start(
+        compiled_folder: PathBuf,
+        store: impl FnOnce() -> Result<bool, Error> + Send + 'static,
+    ) -> Result<Self, Error> {
+        let (record, finished) = mpsc::channel::<(Pending, Option<std::fs::File>)>();
+        let (keeps, kept) = mpsc::channel::<Keeps>();
+        let thread = std::thread::Builder::new()
+            .name("store".to_owned())
+            .spawn(move || {
+                let stored = store()?;
+                // A compile that failed, or that another one overtook, finishes no record.
+                let Ok((pending, writing)) = finished.recv() else {
+                    return Ok(());
+                };
+                let objects = compiled_folder.join(ANALYSIS_OBJECTS);
+                if !stored && objects.is_dir() {
+                    delete_all_but(&objects, &BTreeSet::new(), None, SystemTime::now())?;
+                }
+                let written = pending.write()?;
+                drop(writing);
+                if let (Some((hash, _)), Ok(keep)) = (written, kept.recv()) {
+                    keep(hash);
+                }
+
+                Ok(())
+            })
+            .map_err(Error::BuildingRuntime)?;
+
+        Ok(Self { record: Some(record), keeps: Some(keeps), thread: Some(thread) })
+    }
+
+    /// Writes the record `pending` once the analysis is stored, and then gives the write lock back.
+    fn finish(&mut self, pending: Pending, writing: Option<std::fs::File>) {
+        if let Some(record) = self.record.take() {
+            // A thread that failed writes no record, and its end says why.
+            let _ = record.send((pending, writing));
+        }
+    }
+
+    /// Runs `keep` with the hash of the record once it is written.
+    pub(crate) fn then(&mut self, keep: impl FnOnce([u8; 16]) + Send + 'static) {
+        if let Some(keeps) = self.keeps.take() {
+            // A thread that failed keeps nothing, and its end says why.
+            let _ = keeps.send(Box::new(keep));
+        }
+    }
+
+    /// Waits until the analysis is stored and the record written.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of either.
+    pub(crate) fn end(mut self) -> Result<(), Error> {
+        self.join()
+    }
+
+    fn join(&mut self) -> Result<(), Error> {
+        (self.record, self.keeps) = (None, None);
+
+        self.thread
+            .take()
+            .map_or(Ok(()), |thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    }
+}
+
+impl std::fmt::Debug for Storing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Storing")
+    }
+}
+
+impl Drop for Storing {
+    fn drop(&mut self) {
+        // A run that failed says so itself, and the process never ends before the thread.
+        if !std::thread::panicking() {
+            let _ = self.join();
+        }
     }
 }
 
@@ -2771,7 +2901,7 @@ pub(crate) type Started = Option<Arc<ExternalAnalyzerHandle>>;
 /// the `.sharp` folder, and what the run reports from when `analysis` is set, as a run that analyzes the files as the
 /// compile reads them sets it: the compile's analysis when no host is enabled, and the whole project's analysis with
 /// the hosts after the compile, as [`hosted`] runs it, when one is. With `analysis` unset, the run reports from the
-/// files it loaded. `on_change` starts once the compile finds that something it reads changed.
+/// files it loaded.
 ///
 /// # Errors
 ///
@@ -2781,7 +2911,7 @@ pub(crate) fn compile_with_hosts(
     color_choice: ColorChoice,
     analysis: bool,
     keeps_hosts_run: bool,
-    on_change: Option<&OnChange>,
+    follows: Follows<'_>,
 ) -> Result<(Started, Outcome, Loaded), Error> {
     let hosts = HostsCompile::new(configuration)?;
     let keeping = match (analysis, hosts.enabled) {
@@ -2797,7 +2927,7 @@ pub(crate) fn compile_with_hosts(
         hosts.enabled.then_some(&hosts),
         keeping,
         &folders,
-        on_change,
+        follows,
     )?;
     if !(analysis && hosts.enabled) || outcome.refused {
         write_pending(configuration, kept)?;
@@ -2827,7 +2957,7 @@ pub(crate) fn compile_with_hosts(
         keep_hosts_run(configuration, *marker, held, hosts_key(configuration), &reads, &errors, &database)?;
     }
 
-    Ok((started, outcome, Loaded::Analysis(Box::new(server), issues)))
+    Ok((started, outcome, Loaded::Analysis(Analyzed::of(server), issues)))
 }
 
 /// Compiles the project with `configuration`, which enables no extension host, into its `.sharp` folder, as [`compile`]
@@ -2861,11 +2991,11 @@ fn compiled(
     hosts: Option<&HostsCompile>,
     keeping: Keeping,
     folders: &CanonicalFolders,
-    on_change: Option<&OnChange>,
+    follows: Follows<'_>,
 ) -> Result<CompiledProject, Error> {
     loop {
         if let Some(compiled) =
-            compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders, on_change)?
+            compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders, follows)?
         {
             return Ok(compiled);
         }
@@ -2980,7 +3110,7 @@ fn compiled_unless_overtaken(
     hosts: Option<&HostsCompile>,
     keeping: Keeping,
     folders: &CanonicalFolders,
-    on_change: Option<&OnChange>,
+    follows: Follows<'_>,
 ) -> Result<Option<CompiledProject>, Error> {
     let start = || {
         hosts.and_then(|hosts| {
@@ -3052,12 +3182,10 @@ fn compiled_unless_overtaken(
             record.source_hash(&name, sources.get(&name)?)
         });
     }
-    let all_but_the_sources = last
-        .as_ref()
-        .is_some_and(|record| every_input_but_the_sources_is_current(record, configuration, &root, &verdicts, &stamps));
-    if all_but_the_sources
-        && let Some(record) = last.as_mut()
+    // The sources are what changes most, so a run that finds one changed reads nothing else to know it.
+    if let Some(record) = last.as_mut()
         && the_sources_are_current(record, &root, &sources, &verdicts, &stamps)
+        && every_input_but_the_sources_is_current(record, configuration, &root, &verdicts, &stamps)
         && let Some(database) = record.outcome.report_database(&root)?
     {
         if writing.is_some() {
@@ -3119,17 +3247,15 @@ fn compiled_unless_overtaken(
             Some(Kept { marker, names, analysis, hosts_errors, pending: None }),
         )));
     }
-    if let Some(on_change) = on_change {
+    if let Some(on_change) = follows.on_change {
         on_change.start();
     }
     // A record whose analysis is current names it, which this compile restores
     // and rechecks the changed files from, as watch mode does, with the analysis of the hosts after it when one follows.
     let analysis = last
         .as_ref()
-        .filter(|record| the_analysis_is_current(record, configuration, &root, &stamps))
+        .filter(|record| record.build == BUILD_ID)
         .and_then(|record| Some((stored_analysis(&kept_folder)?, analysis_key(configuration, record.marker))));
-    // The tree the `.sharp` folder's ref names, as the run read it, which the store of this compile's analysis compares.
-    let stored_tree = analysis.as_ref().map(|(tree, _)| *tree);
     let hosts_key = match keeping {
         Keeping::Hosts(hosts) => Some(hosts),
         _ => None,
@@ -3159,7 +3285,10 @@ fn compiled_unless_overtaken(
     // Spec section 35: a file outside the project's shape refuses the compile here, before the analysis, as a library the
     // compile can't read does.
     let load_project = || -> Result<LoadedProject, Error> {
-        let (database, prelude) = rayon::join(|| orchestrator.load_listed(workspace, &listing), prelude_files);
+        let (database, (prelude, codex)) = rayon::join(
+            || orchestrator.load_listed(workspace, &listing),
+            || rayon::join(prelude_files, library_codex_beside_sharp),
+        );
         let database = database?.into_static();
         let loaded_files = (keeping == Keeping::Files).then(|| database.clone());
         let (database, included) = with_packages(database, prelude);
@@ -3174,7 +3303,7 @@ fn compiled_unless_overtaken(
             Some(outcome) => Err(Box::new(outcome)),
             None => standard_library(&root, &database)
                 .and_then(|library| {
-                    let codex = library_codex(&root, &database)?;
+                    let codex = library_codex_from(&root, &database, codex)?;
                     let classes = library_classes(&root, &database, codex.as_deref());
 
                     Ok((library, codex, classes))
@@ -3192,8 +3321,14 @@ fn compiled_unless_overtaken(
             rayon::join(
                 || {
                     let (tree, key) = analysis.as_ref()?;
+                    let record = last.as_ref()?;
+                    // Whether it stands is found out meanwhile, since it mostly does.
+                    let (read, stands) = rayon::join(
+                        || StoredAnalysis::read(&objects(&compiled_folder), *tree, key),
+                        || the_analysis_is_current(record, configuration, &root, &stamps),
+                    );
 
-                    StoredAnalysis::read(&objects(&compiled_folder), *tree, key)
+                    stands.then_some((*tree, read))
                 },
                 || {
                     let bytes = std::fs::read(&compiled_files_path).ok();
@@ -3255,10 +3390,12 @@ fn compiled_unless_overtaken(
     // analyze` reports them, so the one stored analysis holds what the compile and the analyze both report.
     let mut server = server.scoped_to(move |file: &File| !included.contains(&file.id)).recording_work();
     // The engine the changed files are compiled with starts meanwhile, and a file that needs it sooner waits for it.
-    rayon::spawn(|| {
+    code_pool().spawn(|| {
         let _ = code_engine();
     });
     let (last, compiled_files_hash) = last_compiled;
+    // The tree the `.sharp` folder's ref names, as the run read it, which the store of this compile's analysis compares.
+    let (stored_tree, last_analysis) = last_analysis.map_or((None, None), |(tree, read)| (Some(tree), read));
     let (library, codex, library_classes) = match library {
         Ok(library) => library,
         Err(outcome) => {
@@ -3316,6 +3453,7 @@ fn compiled_unless_overtaken(
     let (loaded_hosts, hosts_loaded) = mpsc::sync_channel::<bool>(1);
     let reach_of_the_hosts = reach.as_ref();
     let read_database = server.database().read_only();
+    let mut writing = writing;
     let tail = move || -> Result<WrittenProject, Error> {
         let hosts_failed = OnceCell::new();
         let hosts_failed = || *hosts_failed.get_or_init(|| hosts_loaded.recv().unwrap_or(false));
@@ -3387,12 +3525,26 @@ fn compiled_unless_overtaken(
             Some(sources) => Some(server.library_codex(|issues| issues)?.encode(VERSION, sources)?),
             None => None,
         };
+        let mut analyzed = Analyzed::of(server);
+        let server = Arc::clone(&analyzed.server);
         let write_phase = Phase::start("write");
         let database = server.database();
         // The analysis this compile ran, which a run that passes its analysis on leaves to the hosts' analysis, is stored
         // while the compile writes its files. The record, which names it, is written once both are.
         let stores_now = outcomes_kept && !matches!(keeping, Keeping::Hosts(_));
         let marker = record.as_ref().map(|record| record.marker).filter(|_| stores_now);
+        // The command that follows goes on while the analysis is stored.
+        let stores_later = follows.ends_storing && reports && hosts_key.is_none() && held.is_none();
+        let (marker, marker_later) = if stores_later { (None, marker) } else { (marker, None) };
+        if let Some(marker) = marker_later {
+            let (server, configuration) = (Arc::clone(&server), configuration.clone());
+            let (root, compiled_folder) = (root.clone(), compiled_folder.clone());
+            analyzed.storing = Some(Storing::start(compiled_folder.clone(), move || {
+                let hosts_folder = hosts_folder_of(&configuration, &root)?;
+
+                store_analysis(&server, &configuration, &hosts_folder, &root, &compiled_folder, marker, stored_tree)
+            })?);
+        }
         let store = |marker: i64| {
             let hosts_folder = hosts_folder_of(configuration, &root)?;
 
@@ -3587,6 +3739,7 @@ fn compiled_unless_overtaken(
             // both, unless a host failed to load, which refuses the run before that analysis, so the next edit restores this
             // one.
             let stored = match record.as_ref() {
+                Some(_) if analyzed.storing.is_some() => true,
                 Some(_) if stores_now => stored_now?.unwrap_or(false),
                 Some(record) if outcomes_kept && hosts_failed() => store(record.marker)?,
                 Some(_) => outcomes_kept && hosts_key.is_some(),
@@ -3680,6 +3833,18 @@ fn compiled_unless_overtaken(
 
                 (outcome, database.read_only(), Some((marker, Held::default())), Some(pending))
             }
+            Some(record) if let Some(storing) = &mut analyzed.storing => {
+                let pending = Pending {
+                    record,
+                    path: record_path,
+                    outcome: outcome.clone(),
+                    database: database.read_only(),
+                    inputs: inputs.collect(),
+                };
+                storing.finish(pending, writing.take());
+
+                (outcome, database.read_only(), None, None)
+            }
             record => {
                 let (outcome, database, kept) = finish(record, &record_path, outcome, database, inputs)?;
 
@@ -3695,15 +3860,20 @@ fn compiled_unless_overtaken(
             };
             hosts.hold(lock, held, exclusive, changed, recorded)?;
         }
-        let loaded = match loaded_files {
-            _ if reports => Loaded::Analysis(Box::new(server), issues),
-            _ if hosts_key.is_some() => Loaded::Analysis(Box::new(server.unscoped()), issues),
-            Some(files) => Loaded::Files(Box::new(files), server.take_scans()),
-            None if keeping == Keeping::Nothing => {
-                server.leak();
-                Loaded::Nothing
+        drop(server);
+        let loaded = if reports {
+            Loaded::Analysis(analyzed, issues)
+        } else {
+            let mut server = analyzed.own()?;
+            match loaded_files {
+                _ if hosts_key.is_some() => Loaded::Analysis(Analyzed::of(server.unscoped()), issues),
+                Some(files) => Loaded::Files(Box::new(files), server.take_scans()),
+                None if keeping == Keeping::Nothing => {
+                    server.leak();
+                    Loaded::Nothing
+                }
+                None => Loaded::Nothing,
             }
-            None => Loaded::Nothing,
         };
         let kept =
             kept.map(|(marker, names)| Kept { marker, names, analysis: stored_tree, hosts_errors: None, pending });
@@ -4933,6 +5103,27 @@ fn library_checker() -> [u8; 16] {
 /// `sharp/bin/package-library` lists what a package's `.sharp` folder ships for this function and the engine to read,
 /// so a change to what they read changes that list with it.
 pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Result<Option<Arc<LibraryCodex>>, String> {
+    library_codex_from(root, database, None)
+}
+
+/// A library's codex as its file holds it, with the hash of the sources it was compiled from, or none when no file is
+/// there.
+type CodexFile = Option<Result<(LibraryCodex, [u8; 16]), CodexError>>;
+
+/// Reads the codex file at `path`.
+fn codex_file(path: &Path) -> CodexFile {
+    // SAFETY: a compile writes the file under another name and renames it in, as an install unpacks a new one.
+    let file = unsafe { Mapped::new(path) }.ok()?;
+
+    Some(LibraryCodex::map(file, VERSION))
+}
+
+/// [`library_codex`], which takes the codex of `read` when that is the file at its path, read while the project loaded.
+fn library_codex_from(
+    root: &Path,
+    database: &impl DatabaseReader,
+    read: Option<(PathBuf, CodexFile)>,
+) -> Result<Option<Arc<LibraryCodex>>, String> {
     let library: Vec<Arc<File>> =
         database.files().filter(|file| file.is_standard_library && file.file_type == FileType::Builtin).collect();
     let Some(first) = library.first() else {
@@ -4944,10 +5135,14 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
     let folder = package.join(unit::COMPILED_FOLDER);
     let reinstall = "Reinstall PHP#.";
     let path = folder.join(LIBRARY_CODEX);
-    let Ok(bytes) = std::fs::read(&path) else {
+    let file = match read {
+        Some((read, file)) if read == path => file,
+        _ => codex_file(&path),
+    };
+    let Some(codex) = file else {
         return Err(format!("{} is missing, so the PHP# standard library can't be read. {reinstall}", path.display()));
     };
-    let (mut codex, sources) = LibraryCodex::decode(&bytes, VERSION).map_err(|error| match error {
+    let (mut codex, sources) = codex.map_err(|error| match error {
         CodexError::OtherRelease(release) => format!(
             "This project's PHP# standard library was compiled by PHP# {release}, and mago is {VERSION}. {reinstall}"
         ),
@@ -5357,6 +5552,14 @@ fn exports_script(compiled: &CompiledFiles) -> Vec<u8> {
     }
 
     script
+}
+
+/// The codex file of the library beside sharp, which a project compiles against unless it is the library's own package.
+fn library_codex_beside_sharp() -> Option<(PathBuf, CodexFile)> {
+    let path = crate::config::standard_library_folder()?.join(unit::COMPILED_FOLDER).join(LIBRARY_CODEX);
+    let file = codex_file(&path);
+
+    Some((path, file))
 }
 
 /// Each class of the standard library's `codex`, by its PHP name, with the name the project at `root` gives its source.
@@ -5780,7 +5983,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             compile(&configuration, ColorChoice::Never).unwrap();
         };
         let whole_analyze = || {
-            compile_with_hosts(&configuration, ColorChoice::Never, true, false, None).unwrap();
+            compile_with_hosts(&configuration, ColorChoice::Never, true, false, Follows::default()).unwrap();
         };
 
         mago_compile();
@@ -5796,10 +5999,10 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let (_directory, root, configuration) = boxed_project();
         let hosted = sources_folder(&configuration, &root.join(unit::COMPILED_FOLDER)).join(HOSTED);
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, false, None).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, false, Follows::default()).unwrap();
         assert!(!hosted.exists(), "the analyze that keeps nothing");
 
-        compile_with_hosts(&configuration, ColorChoice::Never, true, true, None).unwrap();
+        compile_with_hosts(&configuration, ColorChoice::Never, true, true, Follows::default()).unwrap();
         assert!(hosted.exists(), "the analyze that keeps the hosts' run");
     }
 

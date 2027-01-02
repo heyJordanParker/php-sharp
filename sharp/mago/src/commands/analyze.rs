@@ -37,6 +37,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
 use clap::ColorChoice;
@@ -74,6 +75,7 @@ use mago_word::word;
 
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::compile::Built;
+use crate::commands::compile::Follows;
 use crate::commands::compile::Loaded;
 use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::compile_with_hosts;
@@ -331,7 +333,7 @@ impl AnalyzeCommand {
                 color_choice,
                 analysis,
                 self.keeps_hosts_run,
-                self.on_change.as_ref(),
+                Follows { on_change: self.on_change.as_ref(), ends_storing: self.stands_for_last },
             )?;
             // A fix pass goes on without a host that failed, so the fix of what made it fail still runs.
             if let Some(host) = outcome.failed_host().filter(|_| self.reporting.fix) {
@@ -371,11 +373,13 @@ impl AnalyzeCommand {
             orchestrator.set_external_analyzer_handle(external_analyzer);
         }
         // The run reports from the compile's analysis, or from the analysis with the hosts that followed it.
+        let mut storing = None;
         let (mut server, mut issues) = match loaded {
-            Loaded::Analysis(server, issues) => {
+            Loaded::Analysis(analyzed, issues) => {
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 service_run_start = trace_enabled.then(Instant::now);
-                (*server, issues)
+                storing = analyzed.storing;
+                (analyzed.server, issues)
             }
             // A run over the whole project that reads the files as the compile reads them takes its analysis from the
             // one the last compile left, so it rechecks only what changed since.
@@ -391,7 +395,7 @@ impl AnalyzeCommand {
                 load.end();
                 service_run_start = trace_enabled.then(Instant::now);
                 let issues = server.analyze_changed()?.issues;
-                (server, issues)
+                (Arc::new(server), issues)
             }
             // A check of named files, staged files or standard input that reads the files as the compile reads them
             // rechecks, from the analysis the last compile left with its hosts' part, only what its files change, and
@@ -448,7 +452,7 @@ impl AnalyzeCommand {
                             .is_some_and(is_package_file)
                     })
                     .collect();
-                (server, issues)
+                (Arc::new(server), issues)
             }
             loaded => {
                 let (files, scans) = match loaded {
@@ -494,15 +498,17 @@ impl AnalyzeCommand {
                 let mut server = Server::new(database.into_static(), self.prelude(), server_settings(&orchestrator))
                     .with_scans(scans);
                 let issues = server.analyze()?.issues;
-                (server, issues)
+                (Arc::new(server), issues)
             }
         };
+        // The thread that stores the analysis of a build reads it too, and a build changes nothing in it.
+        let alone = "only a build's analysis is stored while the run goes on";
         let awaited_files = if self.reporting.fix {
             self.await_whole_chains(
                 &orchestrator,
                 &configuration,
                 color_choice,
-                &mut server,
+                Arc::get_mut(&mut server).expect(alone),
                 &mut issues,
                 scope.as_ref(),
             )?
@@ -512,6 +518,7 @@ impl AnalyzeCommand {
         // A whole project's compile ran the law checks, whose refusals its outcome holds below, so only a run with no
         // compile of its own checks the laws here.
         if compiled.is_none() {
+            let server = Arc::get_mut(&mut server).expect(alone);
             issues.extend(server.law_refusals(&lean_of(&configuration)?, in_scope(scope.as_ref()))?);
         }
         let report = Phase::start("report");
@@ -544,7 +551,13 @@ impl AnalyzeCommand {
         if let Some(saved) = saved {
             issues = saved.added_elsewhere(issues);
         }
-        let database = server.database_mut();
+        let mut shared;
+        let database = if storing.is_some() {
+            shared = server.database().clone();
+            &mut shared
+        } else {
+            Arc::get_mut(&mut server).expect(alone).database_mut()
+        };
 
         if let Some(scope) = &scope {
             issues = fixes_only_in(scope, database, issues);
@@ -591,10 +604,13 @@ impl AnalyzeCommand {
             && exit_code == ExitCode::SUCCESS
             && !configuration.extension_hosts.values().any(|host| host.enabled)
         {
-            outcome.carries.server = Some(KeptServer(server));
+            outcome.carries.server = Some(KeptServer(Arc::into_inner(server).expect(alone)));
+        } else if storing.is_some() {
+            std::mem::forget(server);
         } else {
-            server.leak();
+            Arc::into_inner(server).expect(alone).leak();
         }
+        outcome.carries.storing = storing;
         let drop_server_duration = drop_server_start.map(|s| s.elapsed());
 
         let drop_orchestrator_start = trace_enabled.then(Instant::now);

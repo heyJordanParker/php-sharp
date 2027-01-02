@@ -3733,8 +3733,8 @@ impl CodebaseMetadata {
     }
 
     /// The class-likes, their scans and the function-likes each file of `owners`, each file's keys in order, owns, as
-    /// [`CodebaseParts::part`] gives them, each the copy this codebase holds, then those no file owns. An entry the keys of
-    /// two files name belongs to the first.
+    /// [`CodebaseParts::part`] gives them, each the copy this codebase holds. An entry the keys of two files name belongs
+    /// to the first.
     #[must_use]
     pub fn file_entries(&self, owners: &[&CodebaseEntryKeys]) -> Vec<CodebaseEntries> {
         let empty = || CodebaseEntries {
@@ -3744,7 +3744,7 @@ impl CodebaseMetadata {
         };
         let mut named: HashSet<Word> = HashSet::default();
         let mut named_functions: HashSet<(Word, Word)> = HashSet::default();
-        let mut all = Vec::with_capacity(owners.len() + 1);
+        let mut all = Vec::with_capacity(owners.len());
         for keys in owners {
             let mut entries = empty();
             for name in &keys.class_like_names {
@@ -3767,17 +3767,6 @@ impl CodebaseMetadata {
             }
             all.push(entries);
         }
-        let mut left = empty();
-        for (name, class_like) in self.class_likes.iter().filter(|(name, _)| !named.contains(*name)) {
-            left.class_likes.insert(*name, Shared::clone(class_like));
-        }
-        for (name, class_like) in self.scanned_class_likes.iter().filter(|(name, _)| !named.contains(*name)) {
-            left.scanned_class_likes.insert(*name, Shared::clone(class_like));
-        }
-        for (key, function_like) in self.function_likes.iter().filter(|(key, _)| !named_functions.contains(*key)) {
-            left.function_likes.insert(*key, Shared::clone(function_like));
-        }
-        all.push(left);
 
         all
     }
@@ -3903,10 +3892,31 @@ impl CodebaseMetadata {
     /// [`Self::split_off_shared_entries`] split off a codebase this one is the rest of, so the codebase is the one they
     /// were taken from.
     pub fn join(&mut self, parts: impl IntoIterator<Item = CodebaseMetadata>) {
+        let mut parts: Vec<CodebaseMetadata> = parts.into_iter().collect();
+        // The maps that hold most of the entries are joined at once, then the rest.
+        let function_likes: Vec<_> = parts.iter_mut().map(|part| std::mem::take(&mut part.function_likes)).collect();
+        let class_likes: Vec<_> = parts.iter_mut().map(|part| std::mem::take(&mut part.class_likes)).collect();
+        let scanned: Vec<_> = parts.iter_mut().map(|part| std::mem::take(&mut part.scanned_class_likes)).collect();
+        let Self { function_likes: functions, class_likes: classes, scanned_class_likes: scans, .. } = &mut *self;
+        rayon::join(
+            || {
+                for part in function_likes {
+                    functions.extend(part);
+                }
+            },
+            || {
+                for part in class_likes {
+                    classes.extend(part);
+                }
+                for part in scanned {
+                    scans.extend(part);
+                }
+            },
+        );
         for part in parts {
             let CodebaseMetadata {
                 infer_types_from_usage: _,
-                class_likes,
+                class_likes: _,
                 short_names: _,
                 interop_names: _,
                 methods_by_attribute: _,
@@ -3919,7 +3929,7 @@ impl CodebaseMetadata {
                 class_like_aliases: _,
                 class_like_alias_declarations,
                 class_like_aliases_dirty: _,
-                function_likes,
+                function_likes: _,
                 symbols,
                 constants,
                 externs,
@@ -3944,12 +3954,9 @@ impl CodebaseMetadata {
                 test_files,
                 application_files,
                 dev_packages,
-                scanned_class_likes,
+                scanned_class_likes: _,
             } = part;
-            self.class_likes.extend(class_likes);
-            self.scanned_class_likes.extend(scanned_class_likes);
             self.class_like_alias_declarations.extend(class_like_alias_declarations);
-            self.function_likes.extend(function_likes);
             self.symbols.extend(symbols.into_inner());
             if !constants.is_empty() {
                 self.constants.extend(constants);

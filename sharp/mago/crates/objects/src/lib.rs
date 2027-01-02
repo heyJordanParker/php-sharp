@@ -242,6 +242,34 @@ const INDEX_SIGNATURE: &[u8; 4] = b"\xfftOc";
 /// The version of a pack and of its index, as Git's.
 const PACK_VERSION: u32 = 2;
 
+/// The bytes of a file, mapped into memory, so only the parts that are read come from the disk.
+#[derive(Debug)]
+pub struct Mapped(Mmap);
+
+impl Mapped {
+    /// Maps the file at `path`.
+    ///
+    /// # Safety
+    ///
+    /// The file is never written or truncated while it is mapped, only replaced by another or deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of opening or mapping the file.
+    pub unsafe fn new(path: &Path) -> io::Result<Self> {
+        // SAFETY: the caller vouches for the file.
+        Ok(Self(unsafe { Mmap::map(&fs::File::open(path)?)? }))
+    }
+}
+
+impl std::ops::Deref for Mapped {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// A pack of a store, as Git's packfile holds a store's objects in one file, with an index of where each one starts.
 ///
 /// It is Git's format without its compression and its deltas, with 32-byte BLAKE3 IDs, 64-bit offsets, and its numbers
@@ -250,7 +278,7 @@ const PACK_VERSION: u32 = 2;
 #[derive(Debug)]
 struct Pack {
     /// The pack's file, mapped.
-    map: Mmap,
+    map: Mapped,
     /// The ID of each object the pack holds, in ID order, with the offset of its entry in the pack.
     entries: Vec<(ObjectId, u64)>,
     /// The pack's file and its index's file.
@@ -279,10 +307,9 @@ impl Pack {
         let entries =
             ids.iter().zip(offsets).map(|(id, offset)| (ObjectId(*id), u64::from_le_bytes(*offset))).collect();
         let pack = index.with_extension("pack");
-        let file = fs::File::open(&pack).map_err(at(Operation::ReadFile, &pack))?;
         // SAFETY: a pack's file is never written or truncated once it is in the store's pack folder: a batch and a repack
         // each write a new file and rename it in, and a repack's delete of an old one leaves its mapping readable.
-        let map = unsafe { Mmap::map(&file).map_err(at(Operation::ReadFile, &pack))? };
+        let map = unsafe { Mapped::new(&pack).map_err(at(Operation::ReadFile, &pack))? };
 
         Ok(Self { map, entries, paths: [pack, index.to_path_buf()] })
     }

@@ -154,13 +154,20 @@ fn populate_keeping_unchanged(
     safe_symbol_members: HashSet<SymbolIdentifier>,
     dirty_symbols: HashSet<SymbolIdentifier>,
 ) {
-    let class_likes = copies(&codebase.class_likes);
-    let scanned_class_likes = copies(&codebase.scanned_class_likes);
-    let function_likes = copies(&codebase.function_likes);
+    let (function_likes, (class_likes, scanned_class_likes)) = rayon::join(
+        || copies(&codebase.function_likes),
+        || (copies(&codebase.class_likes), copies(&codebase.scanned_class_likes)),
+    );
     populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, dirty_symbols);
-    keep_unchanged(&mut codebase.class_likes, class_likes);
-    keep_unchanged(&mut codebase.scanned_class_likes, scanned_class_likes);
-    keep_unchanged(&mut codebase.function_likes, function_likes);
+    let CodebaseMetadata { class_likes: classes, scanned_class_likes: scanned, function_likes: functions, .. } =
+        codebase;
+    rayon::join(
+        || keep_unchanged(functions, function_likes),
+        || {
+            keep_unchanged(classes, class_likes);
+            keep_unchanged(scanned, scanned_class_likes);
+        },
+    );
 }
 
 /// The copy of each of `entries`, by its key.

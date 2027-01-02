@@ -58,14 +58,11 @@ const NAME: &str = "name";
 /// The file of a run's folder that lists the tests to run.
 const LIST: &str = "list.json";
 
-/// The most processes that start before the tests to run are known.
-const STARTED_AHEAD: usize = 2;
-
-/// How long the processes started ahead run a few cases alone before the run starts the others, which quick tests don't
+/// How long the process started ahead runs a few cases alone before the run starts the others, which quick tests don't
 /// need: about as long as one of the others takes to start.
 const ALONE: Duration = Duration::from_millis(10);
 
-/// The most cases that the processes started ahead run alone for that long.
+/// The most cases that the process started ahead runs alone for that long.
 const FEW_CASES: usize = 32;
 
 /// The most cases one line deals, which keeps a line shorter than the pipe holds.
@@ -303,14 +300,14 @@ fn extensions(root: &Path) -> Option<Vec<u8>> {
     sharp::generation_file(&generation, Path::new(EXTENSIONS)).ok().flatten()
 }
 
-/// The test processes of a `sharp test` that start while it builds the project, and wait for their tests, since an engine
+/// The test process of a `sharp test` that starts while it builds the project, and waits for its tests, since an engine
 /// takes as long to start as a small edit takes to build.
 #[derive(Default)]
 pub(crate) struct Ahead(Mutex<Option<JoinHandle<Option<StartedAhead>>>>);
 
 impl Drop for Ahead {
     fn drop(&mut self) {
-        // The processes no test ran in end before the command does.
+        // The process no test ran in ends before the command does.
         if let Some(started) = self.0.get_mut().unwrap_or_else(PoisonError::into_inner).take() {
             drop(started.join());
         }
@@ -318,16 +315,16 @@ impl Drop for Ahead {
 }
 
 struct StartedAhead {
-    processes: Vec<Started>,
+    process: Started,
     folder: RunFolder,
-    /// The extensions they loaded as they started.
+    /// The extensions it loaded as it started.
     extensions: Vec<u8>,
 }
 
 impl Ahead {
-    /// Starts the processes on a thread of their own. A project that was never built has none, since a process loads the
+    /// Starts the process on a thread of its own. A project that was never built has none, since a process loads the
     /// extensions of the last build. A process that can't start is started again with the run, which says why.
-    pub(crate) fn start(&self, install: Install, root: PathBuf, threads: usize, detailed: bool) {
+    pub(crate) fn start(&self, install: Install, root: PathBuf, detailed: bool) {
         let mut started = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if started.is_some() {
             return;
@@ -338,16 +335,14 @@ impl Ahead {
                 let extensions = extensions(&root)?;
                 write_runner(&root).ok()?;
                 let folder = RunFolder::new(&root).ok()?;
-                let processes = (0..threads.min(STARTED_AHEAD))
-                    .map_while(|place| Started::new(&install, &root, &folder.0, place, detailed).ok())
-                    .collect();
+                let process = Started::new(&install, &root, &folder.0, 0, detailed).ok()?;
 
-                Some(StartedAhead { processes, folder, extensions })
+                Some(StartedAhead { process, folder, extensions })
             })
             .ok();
     }
 
-    /// The processes that started, unless the build since changed the extensions the engine loads.
+    /// The process that started, unless the build since changed the extensions the engine loads.
     fn take(&self, root: &Path) -> Option<StartedAhead> {
         let started = self.0.lock().unwrap_or_else(PoisonError::into_inner).take()?;
 
@@ -357,9 +352,9 @@ impl Ahead {
 
 impl TestRun<'_> {
     /// Runs each test of `tests` that `skipped` does not name, on a fresh object for each case, in at most `threads`
-    /// processes of the install's engine host, those that started `ahead` first. Each runs the cases it is dealt in
+    /// processes of the install's engine host, the one that started `ahead` first. Each runs the cases it is dealt in
     /// turn. It prints each failed test as it fails and how the run ended, records in `passed` what each test of `tests`
-    /// did, and succeeds when every case did.
+    /// did, and succeeds when every case did. The processes may still be ending then, which [`Ran::end`] waits for.
     pub(crate) fn methods(
         &self,
         filter: Option<&str>,
@@ -368,14 +363,14 @@ impl TestRun<'_> {
         passed: &mut Passed,
         ahead: &Ahead,
         clock: &impl Clock,
-    ) -> ExitCode {
+    ) -> Ran {
         let Self { root, threads, .. } = *self;
         let cases: usize = skipped.values().sum();
         // With every test skipped, no test runs.
         if !tests.is_empty() && skipped.len() == tests.len() {
             println!("No test to run. Skipped {} this edit can't reach.", count_of(cases, "test"));
 
-            return ExitCode::SUCCESS;
+            return Ran::from(ExitCode::SUCCESS);
         }
         let listed: Vec<&TestHash> = tests
             .iter()
@@ -387,11 +382,11 @@ impl TestRun<'_> {
         if let Err(error) = write_runner(root) {
             eprintln!("error: sharp can't write {}: {error}.", root.join(COMPILED_FOLDER).join(RUNNER).display());
 
-            return ExitCode::FAILURE;
+            return Ran::from(ExitCode::FAILURE);
         }
-        let (mut processes, folder) = match ahead.take(root) {
-            Some(StartedAhead { processes, folder, .. }) => (processes, Ok(folder)),
-            None => (Vec::new(), RunFolder::new(root)),
+        let (first, folder) = match ahead.take(root) {
+            Some(StartedAhead { process, folder, .. }) => ((most > 0).then_some(process), Ok(folder)),
+            None => (None, RunFolder::new(root)),
         };
         let listing = folder.and_then(|folder| {
             let list = folder.0.join(LIST);
@@ -406,10 +401,9 @@ impl TestRun<'_> {
                 let folder = own_folder(&root.join(COMPILED_FOLDER));
                 eprintln!("error: sharp can't write {}: {error}.", folder.display());
 
-                return ExitCode::FAILURE;
+                return Ran::from(ExitCode::FAILURE);
             }
         };
-        processes.truncate(most);
 
         let started = clock.now();
         let mut run = Run {
@@ -427,60 +421,77 @@ impl TestRun<'_> {
             passed: 0,
             unnamed: 0,
         };
-        std::thread::scope(|scope| {
-            let (sender, receiver) = mpsc::channel();
-            let listen = |place: usize, reader: PipeReader| {
-                let sender = sender.clone();
-                scope.spawn(move || send_lines(reader, |sent| sender.send((place, sent)).is_ok()));
-            };
-            // The others start once those that started ahead had a moment to run every case alone.
-            let mut alone_until = (!processes.is_empty()).then(|| started + ALONE);
-            for process in processes {
-                let (place, reader) = run.add(process);
-                listen(place, reader);
+        let (sender, receiver) = mpsc::channel();
+        let listen = |place: usize, reader: PipeReader| {
+            let sender = sender.clone();
+            std::thread::spawn(move || send_lines(reader, |sent| sender.send((place, sent)).is_ok()));
+        };
+        // The others start once the one that started ahead had a moment to run every case alone.
+        let mut alone_until = first.is_some().then(|| started + ALONE);
+        if let Some(process) = first {
+            let (place, reader) = run.add(process);
+            listen(place, reader);
+        } else {
+            run.start_more(&listen);
+        }
+        while run.goes_on() && !run.stops() {
+            let now = clock.now();
+            let mut wait = run.overdue(now);
+            match alone_until {
+                Some(end) if now >= end || run.undealt.len() > FEW_CASES => {
+                    alone_until = None;
+                    run.start_more(&listen);
+                }
+                Some(end) => wait = wait.min(end - now),
+                None => {}
             }
-            if alone_until.is_none() {
-                run.start_more(&listen);
-            }
-            while run.goes_on() && !run.stops() {
-                run.end_unneeded();
-                let now = clock.now();
-                let mut wait = run.overdue(now);
-                match alone_until {
-                    Some(end) if now >= end || run.undealt.len() > FEW_CASES => {
-                        alone_until = None;
+            match clock.recv_timeout(&receiver, wait) {
+                Ok((place, Sent::Lines(lines))) => {
+                    let now = clock.now();
+                    for line in lines {
+                        if run.stops() {
+                            break;
+                        }
+                        run.read(place, &line, now);
+                    }
+                }
+                Ok((place, Sent::End)) => {
+                    run.ended(place, clock.now());
+                    if run.cases.is_some() && !run.undealt.is_empty() {
                         run.start_more(&listen);
                     }
-                    Some(end) => wait = wait.min(end - now),
-                    None => {}
                 }
-                match clock.recv_timeout(&receiver, wait) {
-                    Ok((place, Sent::Lines(lines))) => {
-                        let now = clock.now();
-                        for line in lines {
-                            if run.stops() {
-                                break;
-                            }
-                            run.read(place, &line, now);
-                        }
-                    }
-                    Ok((place, Sent::End)) => {
-                        run.ended(place, clock.now());
-                        if run.cases.is_some() && !run.undealt.is_empty() {
-                            run.start_more(&listen);
-                        }
-                    }
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
             }
-            // Dropping a group ends it, which closes its reader's pipe.
-            for worker in &mut run.workers {
-                worker.group = None;
-            }
-        });
+        }
+        let ending = run.end_processes();
 
-        run.finish(tests, passed, clock.now().duration_since(started), cases)
+        Ran { exit_code: run.finish(tests, passed, clock.now().duration_since(started), cases), ending }
+    }
+}
+
+/// How a run of the tests ended, and its processes that may still be ending.
+pub(crate) struct Ran {
+    exit_code: ExitCode,
+    ending: Vec<ProcessGroup>,
+}
+
+impl From<ExitCode> for Ran {
+    fn from(exit_code: ExitCode) -> Self {
+        Self { exit_code, ending: Vec::new() }
+    }
+}
+
+impl Ran {
+    /// How the run ended, once each of its processes has.
+    pub(crate) fn end(self) -> ExitCode {
+        for mut group in self.ending {
+            // One that can't be waited for has ended.
+            let _ = group.leader().wait();
+        }
+
+        self.exit_code
     }
 }
 
@@ -541,20 +552,31 @@ impl Run<'_> {
         }
     }
 
+    /// Whether a process runs, and a case may still run.
     fn goes_on(&self) -> bool {
-        self.workers.iter().any(|worker| worker.group.is_some())
+        let ran_all =
+            self.cases.is_some() && self.undealt.is_empty() && self.workers.iter().all(|worker| worker.left.is_empty());
+
+        !ran_all && self.workers.iter().any(|worker| worker.group.is_some())
     }
 
-    /// Ends each process that is still starting once every case was dealt and ran.
-    fn end_unneeded(&mut self) {
-        if self.cases.is_none() || !self.undealt.is_empty() || self.workers.iter().any(|worker| !worker.left.is_empty())
-        {
-            return;
-        }
-        for worker in self.workers.iter_mut().filter(|worker| !worker.ready && worker.deals.is_some()) {
-            worker.group = None;
-            worker.deals = None;
-        }
+    /// The processes of a run that is over. One that ran its last case ends by itself, unless the run stopped before
+    /// every case ran, and one that still starts has nothing to run.
+    fn end_processes(&mut self) -> Vec<ProcessGroup> {
+        let stopped = self.stops();
+
+        self.workers
+            .iter_mut()
+            .filter_map(|worker| {
+                let mut group = worker.group.take()?;
+                if stopped || !worker.ready {
+                    // One that already ended is waited for either way.
+                    let _ = group.end();
+                }
+
+                Some(group)
+            })
+            .collect()
     }
 
     /// Writes `line` to the process at `place`.
@@ -720,11 +742,7 @@ impl Run<'_> {
     fn ended(&mut self, place: usize, now: Instant) {
         let worker = &mut self.workers[place];
         worker.deals = None;
-        // The run ended a process it didn't need itself.
-        let Some(mut group) = worker.group.take() else {
-            return;
-        };
-        let status = group.leader().wait().ok();
+        let status = worker.group.take().and_then(|mut group| group.leader().wait().ok());
         let was_ready = std::mem::take(&mut worker.ready);
         let was_naming = self.cases.is_none() && self.naming == Some(place);
         if !was_ready || was_naming {
@@ -837,7 +855,7 @@ fn in_dealing_order(cases: &[Case], apart: usize) -> VecDeque<usize> {
 }
 
 /// Reads `pipe` to its end and hands `send` every whole line each read held at once, so a run of passed cases wakes the
-/// run once.
+/// run once. What a process writes once the run is over is read to nowhere, so the process never waits to write it.
 fn send_lines(pipe: PipeReader, send: impl Fn(Sent) -> bool) {
     let mut reader = BufReader::new(pipe);
     let mut line = Vec::new();
@@ -848,8 +866,9 @@ fn send_lines(pipe: PipeReader, send: impl Fn(Sent) -> bool) {
         }
         lines.push(String::from_utf8_lossy(&line).into_owned());
         line.clear();
-        // The run no longer listens once it stopped.
         if !reader.buffer().contains(&b'\n') && !send(Sent::Lines(std::mem::take(&mut lines))) {
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+
             return;
         }
     }

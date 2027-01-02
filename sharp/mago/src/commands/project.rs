@@ -19,6 +19,8 @@ use mago_database::clock::SystemClock;
 
 use crate::commands::build;
 use crate::commands::build::BuildCommand;
+use crate::commands::compile::Storing;
+use crate::commands::outcome::Carries;
 use crate::commands::outcome::OnChange;
 use crate::commands::restore::Install;
 use crate::commands::run::run_generated;
@@ -445,21 +447,26 @@ impl TestCommand {
             }
         };
         let threads = configuration.threads.max(1);
-        let sources = configuration.source.paths.clone();
         let detailed = self.output == TestOutput::Detailed;
         let ahead = Arc::new(Ahead::default());
         let starting = (Arc::clone(&ahead), install.clone(), root.clone());
         let on_change = OnChange::new(move || {
             let (ahead, install, root) = &starting;
-            ahead.start(install.clone(), root.clone(), threads, detailed);
+            ahead.start(install.clone(), root.clone(), detailed);
         });
         let build = BuildCommand { on_change: Some(on_change), ..BuildCommand::default() };
+        // What the last run left is read while the project builds.
+        let reading = {
+            let (root, sources) = (root.clone(), configuration.source.paths.clone());
+            std::thread::spawn(move || Passed::read(&root, project_key(&root, &sources)))
+        };
         let outcome = build.execute(configuration, color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
         }
-        let tests = outcome.carries.tests.unwrap_or_default();
-        let mut passed = Passed::read(&root, project_key(&root, &sources));
+        let Carries { tests, storing, .. } = outcome.carries;
+        let tests = tests.unwrap_or_default();
+        let mut passed = reading.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         // A developer who names a test wants it run.
         let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };
         let run = TestRun {
@@ -471,12 +478,13 @@ impl TestCommand {
             detailed,
         };
 
-        let exit_code = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed, &ahead, &SystemClock);
+        let ran = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed, &ahead, &SystemClock);
         if let Err(error) = passed.write(&root) {
             tracing::warn!("sharp can't keep which tests passed, so the next run runs them again: {error}.");
         }
+        storing.map(Storing::end).transpose()?;
 
-        Ok(exit_code)
+        Ok(ran.end())
     }
 }
 

@@ -18,6 +18,7 @@ use mago_orchestrator::OrchestratorError;
 use mago_server::Server;
 
 use crate::commands::compile::Built;
+use crate::commands::compile::Storing;
 use crate::error::Error;
 
 #[derive(Debug)]
@@ -45,6 +46,8 @@ pub(crate) struct Carries {
     pub(crate) built: Option<Built>,
     /// The analysis the run left, for the compile that follows it to start from instead of restoring it again.
     pub(crate) server: Option<KeptServer>,
+    /// What still stores the analysis, which the command that follows ends.
+    pub(crate) storing: Option<Storing>,
 }
 
 /// What a command does once the build before it finds that something changed, while that build goes on.
