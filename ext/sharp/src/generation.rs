@@ -27,10 +27,56 @@ use crate::native::sharp_native_str;
 /// The folder of the `.sharp` folder that holds the store of its generations' files.
 pub const OBJECTS: &str = "objects";
 
-/// A generation's store and the blob of each of its files, by its path under the generation, with `/` separators.
+/// A generation's store and the trees of its folders, each read once something in it is asked for, so a process that
+/// reads a few files reads the trees on their way alone.
 struct Files {
     objects: Objects,
-    blobs: HashMap<Vec<u8>, ObjectId>,
+    /// The root tree and the tree of each folder read so far, by its path under the generation, with `/` separators, or
+    /// none where the generation holds no such folder.
+    folders: Mutex<HashMap<Vec<u8>, Option<Arc<Tree>>>>,
+}
+
+impl Files {
+    /// The files of the generation whose root tree is `root`.
+    fn of(objects: Objects, root: ObjectId) -> io::Result<Self> {
+        let root = Arc::new(objects.read_tree(root)?);
+        let folders = Mutex::new(HashMap::from([(Vec::new(), Some(root))]));
+
+        Ok(Self { objects, folders })
+    }
+
+    /// The object of `kind` at `path` under the generation.
+    fn entry(&self, path: &[u8], kind: Kind) -> io::Result<Option<ObjectId>> {
+        let (folder, name) = match path.iter().rposition(|byte| *byte == b'/') {
+            Some(slash) => (&path[..slash], &path[slash + 1..]),
+            None => (&path[..0], path),
+        };
+        let held = self
+            .folders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(folder)
+            .cloned();
+        let tree = match held {
+            Some(tree) => tree,
+            None => {
+                let id = self.entry(folder, Kind::Tree)?;
+                let tree = id
+                    .map(|id| self.objects.read_tree(id))
+                    .transpose()?
+                    .map(Arc::new);
+                self.folders
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(folder.to_vec(), tree.clone());
+                tree
+            }
+        };
+
+        Ok(tree
+            .and_then(|tree| tree.get(name))
+            .and_then(|(found, id)| (found == kind).then_some(id)))
+    }
 }
 
 /// The folder of the `.sharp` folder that holds the ref of each generation under its number.
@@ -73,24 +119,7 @@ fn files(generation: &Path) -> io::Result<Option<Arc<Files>>> {
         return Ok(Some(Arc::clone(files)));
     }
     let objects = Objects::at(compiled.join(OBJECTS));
-    let mut blobs = HashMap::new();
-    let mut trees = vec![(Vec::new(), root)];
-    while let Some((folder, tree)) = trees.pop() {
-        for (name, kind, id) in objects.read_tree(tree)?.iter() {
-            let mut path = folder.clone();
-            if !path.is_empty() {
-                path.push(b'/');
-            }
-            path.extend_from_slice(name);
-            match kind {
-                Kind::Blob => {
-                    blobs.insert(path, id);
-                }
-                Kind::Tree => trees.push((path, id)),
-            }
-        }
-    }
-    let files = Arc::new(Files { objects, blobs });
+    let files = Arc::new(Files::of(objects, root)?);
     READ.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert_default()
@@ -132,8 +161,8 @@ pub fn generation_file(generation: &Path, relative: &Path) -> io::Result<Option<
     let Some(files) = files(generation)? else {
         return Ok(None);
     };
-    match files.blobs.get(relative.as_os_str().as_encoded_bytes()) {
-        Some(id) => files.objects.read_blob(*id).map(Some),
+    match files.entry(relative.as_os_str().as_encoded_bytes(), Kind::Blob)? {
+        Some(id) => files.objects.read_blob(id).map(Some),
         None => Ok(None),
     }
 }
@@ -144,11 +173,7 @@ pub fn generation_file(generation: &Path, relative: &Path) -> io::Result<Option<
 ///
 /// Returns the error of reading the generation's store.
 pub fn generation_has_file(generation: &Path, relative: &Path) -> io::Result<bool> {
-    Ok(files(generation)?.is_some_and(|files| {
-        files
-            .blobs
-            .contains_key(relative.as_os_str().as_encoded_bytes())
-    }))
+    generation_has_files(generation, [relative])
 }
 
 /// Whether the generation whose ref is at `generation` holds each file of `relatives`, paths under it, reading the
@@ -161,13 +186,19 @@ pub fn generation_has_files<'a>(
     generation: &Path,
     relatives: impl IntoIterator<Item = &'a Path>,
 ) -> io::Result<bool> {
-    Ok(files(generation)?.is_some_and(|files| {
-        relatives.into_iter().all(|relative| {
-            files
-                .blobs
-                .contains_key(relative.as_os_str().as_encoded_bytes())
-        })
-    }))
+    let Some(files) = files(generation)? else {
+        return Ok(false);
+    };
+    for relative in relatives {
+        if files
+            .entry(relative.as_os_str().as_encoded_bytes(), Kind::Blob)?
+            .is_none()
+        {
+            return Ok(false);
+        }
+    }
+
+    Ok(true)
 }
 
 /// Gives `bytes` the bytes of the file at `relative` under the generation whose ref is at `generation`, as
