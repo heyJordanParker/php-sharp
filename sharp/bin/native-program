@@ -17911,7 +17911,8 @@ seen = b''
 
 def until(text):
     global seen
-    end = time.time() + 20
+    # The first launch of a program just built can take a loaded Mac over ten seconds.
+    end = time.time() + 60
     while text not in seen:
         if not select.select([terminal], [], [], max(0, end - time.time()))[0]:
             print('MISSING', text, repr(seen[-600:]))
