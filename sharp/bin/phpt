@@ -65,10 +65,8 @@ if ($done === [] || count($done) >= count($tests)) {
             . "--profile minimal --component clippy --target $triple";
     }
     $commands[] = "cargo rustc -q --release -p mago-native --features interpret --lib --crate-type staticlib$for";
-    if (PHP_OS === 'Linux') {
-        foreach (['intl', 'curl'] as $library) {
-            $commands[] = escapeshellarg("$root/sharp/bin/$library-libraries") . ' ' . escapeshellarg(dirname($archive));
-        }
+    foreach (PHP_OS === 'Linux' ? ['intl', 'curl'] : ['intl'] as $library) {
+        $commands[] = escapeshellarg("$root/sharp/bin/$library-libraries") . ' ' . escapeshellarg(dirname($archive));
     }
     $commands[] = 'cargo build -q --release -p mago-native --features llvm,interpret --example phpt_host';
     $commands[] = "SHARP_SYSTEM_LIBRARIES=$libraries " . escapeshellarg($compiler) . ' '
