@@ -352,8 +352,9 @@ pub extern "C" fn sharp_response_status(code: i64) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_response_header(name: ManuallyDrop<Text>, value: ManuallyDrop<Text>) -> bool {
     HEAD.with_borrow_mut(|head| {
-        let is_type = name.eq_ignore_ascii_case(b"content-type");
-        if is_type && std::mem::replace(&mut head.is_typed, true) {
+        // The library writes names in lower case, which are told apart at once.
+        let is = |known: &[u8]| name.len() == known.len() && (name[..] == *known || name.eq_ignore_ascii_case(known));
+        if is(b"content-type") && std::mem::replace(&mut head.is_typed, true) {
             let mut kept = Vec::new();
             for line in head.headers.split_inclusive(|&byte| byte == b'\n') {
                 if !names(line, b"content-type") {
@@ -362,11 +363,14 @@ pub unsafe extern "C" fn sharp_response_header(name: ManuallyDrop<Text>, value: 
             }
             head.headers = kept;
         }
-        if name.eq_ignore_ascii_case(b"location") && head.status != 201 && !(300..400).contains(&head.status) {
+        if is(b"location") && head.status != 201 && !(300..400).contains(&head.status) {
             head.status = 302;
         }
-        // Room for the few headers that most responses have.
-        head.headers.reserve(if head.headers.is_empty() { 256 } else { name.len() + value.len() + 3 });
+        let length = name.len() + value.len() + 3;
+        if head.headers.capacity() - head.headers.len() < length {
+            // Room for the few headers that most responses have.
+            head.headers.reserve(length.max(256));
+        }
         for part in [&name[..], b": ", &value[..], b"\n"] {
             head.headers.extend_from_slice(part);
         }
