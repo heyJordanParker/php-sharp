@@ -50,15 +50,17 @@ fn a_copy_gets_memory() -> bool {
 /// A program that starts another one forks while its other threads run. The copies are made in a process that runs this
 /// test alone, since one holds what the other tests have open until it runs.
 #[test]
-fn a_forked_copy_gets_memory_while_other_threads_ask_for_it() {
+fn a_forked_copy_gets_memory_while_other_threads_ask_for_it() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var_os(COPIES).is_some() {
-        return make_copies_while_threads_ask_for_memory();
+        make_copies_while_threads_ask_for_memory();
+        return Ok(());
     }
     let test = "memory::a_forked_copy_gets_memory_while_other_threads_ask_for_it";
-    let ran = Command::new(std::env::current_exe().unwrap()).args(["--exact", test]).env(COPIES, "").output().unwrap();
+    let ran = Command::new(std::env::current_exe()?).args(["--exact", test]).env(COPIES, "").output()?;
     let printed = String::from_utf8_lossy(&ran.stdout);
 
     assert!(ran.status.success() && printed.contains("1 passed"), "{printed}");
+    Ok(())
 }
 
 fn make_copies_while_threads_ask_for_memory() {
