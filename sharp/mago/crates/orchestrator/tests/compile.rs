@@ -1571,10 +1571,10 @@ fn a_body_edit_that_adds_no_reference_edge_reads_the_stored_cascade_walk() {
     assert_eq!(bodies(&compiled), bodies(&compile(&mut analyzed(&edited), empty_stamp)));
 }
 
-/// A body edit in a later run names the codebase's declarations once in its recheck, once in its compile and once
-/// in its persist, and every query of the pass or the persist reads that name.
+/// A body edit in a later run names the codebase's declarations once in its recheck, and every query of its compile and
+/// of its persist reads that name.
 #[test]
-fn an_edit_names_its_declarations_once_per_persist_and_once_per_pass() {
+fn an_edit_names_its_declarations_once() {
     let base = metered_project(true, METERED_ORDER);
     let edited = metered_project(true, &format!("{METERED_ORDER}\n"));
     let mut first = analyzed(&base);
@@ -1597,7 +1597,7 @@ fn an_edit_names_its_declarations_once_per_persist_and_once_per_pass() {
     later.persist(b"key", 0, &objects).expect("the state is stored");
     let persisted = named(&later);
 
-    assert_eq!((rechecked, compiled, persisted), (1, 1, 1), "the recheck's, the compile's and the persist's names");
+    assert_eq!((rechecked, compiled, persisted), (1, 0, 0), "the recheck's, the compile's and the persist's names");
 }
 
 /// A body edit in a later run that adds a call of `Digits.keep`, whose class states a law, to `Money.kept`, which

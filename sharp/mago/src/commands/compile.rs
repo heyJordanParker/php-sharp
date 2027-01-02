@@ -3103,6 +3103,50 @@ struct Published {
     inputs: Vec<unit::Input>,
 }
 
+/// The tree of the analysis the compile `record` is of stored in `kept_folder`, and the key it stored it under, when this
+/// checker build wrote it.
+fn last_analysis_of(record: &Record, configuration: &Configuration, kept_folder: &Path) -> Option<(ObjectId, Vec<u8>)> {
+    (record.build == BUILD_ID).then_some(())?;
+
+    Some((stored_analysis(kept_folder)?, analysis_key(configuration, record.marker)))
+}
+
+/// Whether a source file of `record` no longer has the status it holds, which the run finds before it listed the project.
+fn a_source_changed(record: &Record, root: &Path) -> bool {
+    record.files.par_iter().any(|(name, (Found(status, _), _))| {
+        std::fs::metadata(root.join(name)).map_or(true, |metadata| Status::of(&metadata) != *status)
+    })
+}
+
+/// The last compile's analysis, which a run reads from the moment it finds that a source file changed, while it lists
+/// the project and takes the write lock. A run that stored another since then overtook this one.
+struct Reading {
+    tree: ObjectId,
+    key: Vec<u8>,
+    read: mpsc::Receiver<Option<StoredAnalysis>>,
+}
+
+impl Reading {
+    fn start(
+        record: &Record,
+        configuration: &Configuration,
+        kept_folder: &Path,
+        compiled_folder: &Path,
+    ) -> Option<Self> {
+        // On the one thread of a run that has no other, it would only come before what the run does itself.
+        (rayon::current_num_threads() > 1).then_some(())?;
+        let (tree, key) = last_analysis_of(record, configuration, kept_folder)?;
+        let (sender, read) = mpsc::channel();
+        let (objects, named) = (objects(compiled_folder), key.clone());
+        rayon::spawn(move || {
+            // A run that another publish overtook no longer waits for it.
+            let _ = sender.send(StoredAnalysis::read(&objects, tree, &named));
+        });
+
+        Some(Self { tree, key, read })
+    }
+}
+
 /// The compile [`compiled`] runs, or none when another publish overtook it.
 fn compiled_unless_overtaken(
     configuration: &Configuration,
@@ -3139,7 +3183,18 @@ fn compiled_unless_overtaken(
     let mut file = RecordFile::read(record_path.clone());
     // The one walk of the project: the record's source files come from it, and the load reads the files it lists. It
     // keeps the entries the last compile's walk read of each folder whose status holds.
-    let mut listing = orchestrator.list_database(workspace, &file.listed_folders())?;
+    let (listing, reading) = rayon::join(
+        || orchestrator.list_database(workspace, &file.listed_folders()),
+        || {
+            let record = file.record.as_ref().filter(|record| a_source_changed(record, &root))?;
+            if let Some(on_change) = follows.on_change {
+                on_change.start();
+            }
+
+            Reading::start(record, configuration, &kept_folder, &compiled_folder)
+        },
+    );
+    let mut listing = listing?;
     let mut sources = source_files(&root, &listing, autoloader.as_deref());
     // The run's one table of its outputs' verdicts, each taken the first time the run checks the output.
     let mut verdicts = Verdicts::new();
@@ -3252,10 +3307,7 @@ fn compiled_unless_overtaken(
     }
     // A record whose analysis is current names it, which this compile restores
     // and rechecks the changed files from, as watch mode does, with the analysis of the hosts after it when one follows.
-    let analysis = last
-        .as_ref()
-        .filter(|record| record.build == BUILD_ID)
-        .and_then(|record| Some((stored_analysis(&kept_folder)?, analysis_key(configuration, record.marker))));
+    let analysis = last.as_ref().and_then(|record| last_analysis_of(record, configuration, &kept_folder));
     let hosts_key = match keeping {
         Keeping::Hosts(hosts) => Some(hosts),
         _ => None,
@@ -3315,6 +3367,10 @@ fn compiled_unless_overtaken(
 
         Ok(LoadedProject { database, included, loaded_files, library })
     };
+    let reading = reading.filter(|reading| {
+        analysis.as_ref().is_some_and(|(tree, key)| (reading.tree, reading.key.as_slice()) == (*tree, key.as_slice()))
+    });
+    let unread = reading.is_none();
     // What the last compile left is read while the project loads, and so is what the analysis takes of no file.
     let ((last_analysis, last_compiled), ((mut record, settings), project)) = rayon::join(
         || {
@@ -3324,7 +3380,7 @@ fn compiled_unless_overtaken(
                     let record = last.as_ref()?;
                     // Whether it stands is found out meanwhile, since it mostly does.
                     let (read, stands) = rayon::join(
-                        || StoredAnalysis::read(&objects(&compiled_folder), *tree, key),
+                        || unread.then(|| StoredAnalysis::read(&objects(&compiled_folder), *tree, key)).flatten(),
                         || the_analysis_is_current(record, configuration, &root, &stamps),
                     );
 
@@ -3358,6 +3414,8 @@ fn compiled_unless_overtaken(
             )
         },
     );
+    // The run waits for it here, where no step of the read can be waiting for this thread in turn.
+    let last_analysis = last_analysis.map(|(tree, read)| (tree, read.or_else(|| reading?.read.recv().ok()?)));
     let LoadedProject { database, included, loaded_files, library } = project?;
     stamps.load(database.files());
     load.end();
@@ -3420,7 +3478,19 @@ fn compiled_unless_overtaken(
         server.take_stored(last, hosts_key.as_ref().map(<[u8; 16]>::as_slice), folders)?;
     }
     let mut server = server.with_library(codex.clone());
-    let issues = server.analyze_changed()?.issues;
+    let sharp_objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
+    // The generation of the `.sharp` folder the compile writes, while the project has a PHP# file to compile.
+    let start_generation = || -> Result<Option<Generation<'_>>, DatabaseError> {
+        if writing.is_none() {
+            return Ok(None);
+        }
+        let mut generation = Generation { from, ..Generation::start(&sharp_objects, &compiled_folder)? };
+        generation.add_own(&kept_folder);
+
+        Ok(Some(generation))
+    };
+    let (analyzed, generation) = rayon::join(|| server.analyze_changed(), start_generation);
+    let issues = analyzed?.issues;
     #[cfg(test)]
     record_analysis(&root, &server);
     let mut reach = None;
@@ -3464,15 +3534,7 @@ fn compiled_unless_overtaken(
         let mut outcomes_kept = true;
         let stamped = Mutex::new(Vec::new());
         let current = stamps.generation();
-        // The generation of the `.sharp` folder the compile writes, while the project has a PHP# file to compile.
-        let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
-        let mut generation = writing
-            .as_ref()
-            .map(|_| Generation::start(&objects, &compiled_folder).map(|started| Generation { from, ..started }))
-            .transpose()?;
-        if let Some(generation) = &mut generation {
-            generation.add_own(&kept_folder);
-        }
+        let generation = generation?;
         let compiled = |file: &File| match compiled_path_of(&current, &root, &sources, file)? {
             Some(compiled) => match &generation {
                 Some(generation) => generation.compiled(&compiled),
@@ -3567,66 +3629,77 @@ fn compiled_unless_overtaken(
             let mut refused_files = 0;
             let mut refused_php_files = 0;
             let mut packaged_refusals = Vec::new();
-            for (file_id, compilation) in compilations {
-                let file = database.get_ref(&file_id)?;
-                let name = String::from_utf8_lossy(&file.name);
-                let Some(compiled) = compiled_path_of(&current, &root, &sources, file)? else {
-                    let source = source_path(&root, file);
-                    errors.push(format!(
-                    "{name} is a link to {}, outside the project, so it was not compiled. Install the package as a copy instead of a link.",
-                    source
-                        .canonicalize()
-                        .map_err(|error| DatabaseError::io(IOAction::ResolvePath, &source, error))?
-                        .display()
-                ));
-                    continue;
-                };
+            let take_each = || -> Result<(), Error> {
+                for (file_id, compilation) in compilations {
+                    let file = database.get_ref(&file_id)?;
+                    let name = String::from_utf8_lossy(&file.name);
+                    let Some(compiled) = compiled_path_of(&current, &root, &sources, file)? else {
+                        let source = source_path(&root, file);
+                        errors.push(format!(
+                        "{name} is a link to {}, outside the project, so it was not compiled. Install the package as a copy instead of a link.",
+                        source
+                            .canonicalize()
+                            .map_err(|error| DatabaseError::io(IOAction::ResolvePath, &source, error))?
+                            .display()
+                    ));
+                        continue;
+                    };
 
-                match compilation {
-                    Compilation::Accepted(output) => {
-                        let Written { hash, .. } = output?;
-                        published.push((compiled, hash));
-                        accepted.insert(file_id);
-                    }
-                    Compilation::Kept => {
-                        let hash = outputs.get(&output_name(&root, &compiled)).map(|(_, hash)| *hash);
-                        if let Some(generation) = &generation {
-                            generation.keep(&compiled)?;
-                        }
-                        if let Some(hash) = hash {
+                    match compilation {
+                        Compilation::Accepted(output) => {
+                            let Written { hash, .. } = output?;
                             published.push((compiled, hash));
+                            accepted.insert(file_id);
                         }
-                        accepted.insert(file_id);
-                    }
-                    Compilation::Refused(issues) => {
-                        refused.extend(issues);
-                        if Dialect::of(file).is_sharp() {
-                            refused_files += 1;
-                        } else {
-                            refused_php_files += 1;
+                        Compilation::Kept => {
+                            let hash = outputs.get(&output_name(&root, &compiled)).map(|(_, hash)| *hash);
+                            if let Some(generation) = &generation {
+                                generation.keep(&compiled)?;
+                            }
+                            if let Some(hash) = hash {
+                                published.push((compiled, hash));
+                            }
+                            accepted.insert(file_id);
                         }
-                        if let Some(package) = package_of(&file.name) {
-                            packaged_refusals.push(packaged_refusal(&root, &name, &package));
+                        Compilation::Refused(issues) => {
+                            refused.extend(issues);
+                            if Dialect::of(file).is_sharp() {
+                                refused_files += 1;
+                            } else {
+                                refused_php_files += 1;
+                            }
+                            if let Some(package) = package_of(&file.name) {
+                                packaged_refusals.push(packaged_refusal(&root, &name, &package));
+                            }
                         }
                     }
                 }
-            }
 
-            let listeners = server.listeners();
-            let inputs = listener_inputs(database, |path| stamps.stamp(path))?;
+                Ok(())
+            };
+            // What the listener table lists is asked of the analysis meanwhile.
+            let (taken, (inputs, ((listeners, families, servers, modules), (externs, effects)))) =
+                rayon::join(take_each, || {
+                    rayon::join(
+                        || listener_inputs(database, |path| stamps.stamp(path)),
+                        || {
+                            rayon::join(
+                                || (server.listeners(), server.families(), server.mcp_servers(), server.modules()),
+                                || rayon::join(|| server.extern_attributes(), || server.extern_effects()),
+                            )
+                        },
+                    )
+                });
+            taken?;
+            let inputs = inputs?;
             if !inputs.is_empty() {
-                let externs = server.extern_attributes();
                 let tabled = |file_id: &FileId| in_listener_table(&accepted, server.database(), file_id);
                 let externs: Vec<&ExternAttributes> = externs.iter().filter(|line| tabled(&line.file_id)).collect();
-                let families = server.families();
                 let families: Vec<&Family> = families.iter().filter(|family| tabled(&family.file_id)).collect();
                 let accepted: Vec<&Listener> = listeners.iter().filter(|listener| tabled(&listener.file_id)).collect();
-                let servers = server.mcp_servers();
                 let servers: Vec<&McpServer> = servers.iter().filter(|served| tabled(&served.file_id)).collect();
-                let effects = server.extern_effects();
                 let table = current.join(LISTENERS);
                 let dispatcher = server.dispatcher_namespace();
-                let modules = server.modules();
                 let packages = package_folders(&root);
                 let bytes = listener_table(
                     &inputs,

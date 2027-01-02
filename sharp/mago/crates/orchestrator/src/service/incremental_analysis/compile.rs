@@ -416,6 +416,11 @@ impl StoredTranslation {
             .ok()
             .map(|(kept, _)| kept.into())
     }
+
+    /// The translation, when `reach` and `codebase` still answer what it asked as they did.
+    fn held(&self, reach: &Reach, codebase: &CodebaseMetadata) -> Option<Translation> {
+        self.read().filter(|translation| reach.answers(translation.asked(), codebase) == self.answers)
+    }
 }
 
 /// The text for the law checker a compile translated of each file, with the hash of the answers its translation read.
@@ -1599,66 +1604,91 @@ impl IncrementalAnalysisService {
         self.reach = Some(held_reach);
         self.reached_files = Some(held_cascade);
         let effects = self.effects_over(declarations);
-        let reads = self.reads(effects);
-        // A library file inlines the forms whose body is one call of an engine function, which call no other form, so
-        // no library file's lowering is needed to take them. Whether it keeps its compiled file reads their
-        // fingerprints, and the files that keep theirs give the forms the others' lowering and keys read.
-        let engine_calls = self.engine_call_forms(&library, &first.errors, effects, session.as_ref())?;
-        let engine_fingerprints = Fingerprints::of(&engine_calls, None);
-        let engine_forms: InlineForms = engine_calls.into_iter().collect();
-        self.keep(&mut first, &library, &reads, &engine_fingerprints, effects)?;
-        self.lower_into(&mut first, &library, &[], &engine_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
-        let forms = first.library_forms(&library, &lowerings);
-        let codex = self.library.as_deref();
-        let fingerprints = Fingerprints::of(&forms, codex);
-        let forms = self.inline_forms(forms);
-        self.keep(&mut first, &rest, &reads, &fingerprints, effects)?;
-        let taken: Vec<Taken<'_>> = ahead
-            .iter()
-            .filter(|(.., forms)| *forms == fingerprints.own)
-            .map(|(errors, lowered, _)| (errors, lowered))
-            .collect();
-        self.lower_into(&mut first, &rest, &taken, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
-        // The laws of a file are checked again when it or a file they reach was lowered again, with each file they reach
-        // that kept its compiled file translated beside them. A file that kept the refusal of a law checked again is
-        // lowered for that check, which may reach the laws of more files.
-        let (lowered_again, rechecked) = loop {
-            let lowered_again: HashSet<FileId> = first.lowered.keys().copied().collect();
-            let rechecked: HashSet<FileId> = reach
-                .law_files()
-                .map(|law_file| reach.files(law_file))
-                .filter(|reached| reached.iter().any(|file_id| lowered_again.contains(file_id)))
-                .flatten()
-                .copied()
-                .collect();
-            let refusals_checked_again: Vec<&Arc<File>> = rest
-                .iter()
-                .filter(|file| {
-                    rechecked.contains(&file.id)
-                        && matches!(first.kept_refusals.get(&file.id), Some(RefusedFile::Laws(..)))
-                })
-                .copied()
-                .collect();
-            if refusals_checked_again.is_empty() {
-                break (lowered_again, rechecked);
-            }
-            for file in &refusals_checked_again {
-                first.kept_refusals.remove(&file.id);
-            }
+        let is_checked = check.is_some();
+        let kept_translations = std::mem::take(&mut first.folder.last.translations);
+        let mut lower = || {
+            let reads = self.reads(effects);
+            // A library file inlines the forms whose body is one call of an engine function, which call no other form, so
+            // no library file's lowering is needed to take them. Whether it keeps its compiled file reads their
+            // fingerprints, and the files that keep theirs give the forms the others' lowering and keys read.
+            let engine_calls = self.engine_call_forms(&library, &first.errors, effects, session.as_ref())?;
+            let engine_fingerprints = Fingerprints::of(&engine_calls, None);
+            let engine_forms: InlineForms = engine_calls.into_iter().collect();
+            self.keep(&mut first, &library, &reads, &engine_fingerprints, effects)?;
             self.lower_into(
                 &mut first,
-                &refusals_checked_again,
+                &library,
                 &[],
-                &forms,
+                &engine_forms,
                 &reach,
                 effects,
                 session.as_ref(),
                 &mut lowerings,
             )?;
+            let forms = first.library_forms(&library, &lowerings);
+            let codex = self.library.as_deref();
+            let fingerprints = Fingerprints::of(&forms, codex);
+            let forms = self.inline_forms(forms);
+            self.keep(&mut first, &rest, &reads, &fingerprints, effects)?;
+            let taken: Vec<Taken<'_>> = ahead
+                .iter()
+                .filter(|(.., forms)| *forms == fingerprints.own)
+                .map(|(errors, lowered, _)| (errors, lowered))
+                .collect();
+            self.lower_into(&mut first, &rest, &taken, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
+            // The laws of a file are checked again when it or a file they reach was lowered again, with each file they reach
+            // that kept its compiled file translated beside them. A file that kept the refusal of a law checked again is
+            // lowered for that check, which may reach the laws of more files.
+            let (lowered_again, rechecked) = loop {
+                let lowered_again: HashSet<FileId> = first.lowered.keys().copied().collect();
+                let rechecked: HashSet<FileId> = reach
+                    .law_files()
+                    .map(|law_file| reach.files(law_file))
+                    .filter(|reached| reached.iter().any(|file_id| lowered_again.contains(file_id)))
+                    .flatten()
+                    .copied()
+                    .collect();
+                let refusals_checked_again: Vec<&Arc<File>> = rest
+                    .iter()
+                    .filter(|file| {
+                        rechecked.contains(&file.id)
+                            && matches!(first.kept_refusals.get(&file.id), Some(RefusedFile::Laws(..)))
+                    })
+                    .copied()
+                    .collect();
+                if refusals_checked_again.is_empty() {
+                    break (lowered_again, rechecked);
+                }
+                for file in &refusals_checked_again {
+                    first.kept_refusals.remove(&file.id);
+                }
+                self.lower_into(
+                    &mut first,
+                    &refusals_checked_again,
+                    &[],
+                    &forms,
+                    &reach,
+                    effects,
+                    session.as_ref(),
+                    &mut lowerings,
+                )?;
+            };
+            let forms_ahead = (!is_checked).then(|| fingerprints.own.clone());
+
+            Ok::<_, OrchestratorError>((reads, forms, forms_ahead, lowered_again, rechecked))
         };
+        let mut read_ahead = HashMap::default();
+        // What a law check takes of the files the last compile kept is read while the changed ones are lowered.
+        let lowered = rayon::in_place_scope(|scope| {
+            if is_checked {
+                scope.spawn(|_| read_ahead = self.translations_ahead(&reach, &kept_translations));
+            }
+
+            lower()
+        });
+        let (reads, forms, forms_ahead, lowered_again, rechecked) = lowered?;
         lowering.end();
 
-        let forms_ahead = check.is_none().then(|| fingerprints.own.clone());
         let mut translated = Translated::default();
         let laws = Phase::start("laws");
         let checking = match check {
@@ -1675,6 +1705,8 @@ impl IncrementalAnalysisService {
                     &lowered_again,
                     &rechecked,
                     &mut lowerings,
+                    &kept_translations,
+                    &read_ahead,
                     &mut translated,
                 )?;
 
@@ -1682,7 +1714,7 @@ impl IncrementalAnalysisService {
             }
             None => None,
         };
-        let is_checked = checking.is_some();
+        first.folder.last.translations = kept_translations;
         let (law_reach, errored) = (reach.as_ref(), &errored);
         let check_laws = || checking.map(|(check, translations)| check(translations, law_reach, errored)).transpose();
         // What the files' inputs are built from doesn't depend on a law, so it is gathered while the laws are checked.
@@ -1851,6 +1883,38 @@ impl IncrementalAnalysisService {
         Ok(compiled)
     }
 
+    /// The translations of `kept` that still hold of each file the laws reach that also reach a file the last analysis
+    /// analyzed, which a check of those laws takes while the files' compiled code holds too. It reads the library's
+    /// declarations they take with them, which the library's codex keeps.
+    fn translations_ahead(
+        &self,
+        reach: &Reach,
+        kept: &BTreeMap<Vec<u8>, StoredTranslation>,
+    ) -> HashMap<FileId, Arc<Translation>> {
+        let reached: HashSet<FileId> = reach
+            .law_files()
+            .map(|law_file| reach.files(law_file))
+            .filter(|reached| reached.iter().any(|file_id| self.analyzed_files.contains(file_id)))
+            .flatten()
+            .filter(|file_id| !self.analyzed_files.contains(file_id))
+            .copied()
+            .collect();
+        let read: HashMap<FileId, Arc<Translation>> = reached
+            .into_par_iter()
+            .filter_map(|file_id| {
+                let file = self.database.get_ref(&file_id).ok()?;
+
+                Some((file_id, Arc::new(kept.get(file.name.as_ref())?.held(reach, &self.codebase)?)))
+            })
+            .collect();
+        if read.values().any(|translation| translation.states_laws()) {
+            // The check reads them again and gives the error of one that doesn't decode.
+            let _ = self.codex_translations(&read.values().cloned().collect::<Vec<_>>());
+        }
+
+        read
+    }
+
     /// The translations a check of the laws reads: of each file lowered again, and of each file the laws of `rechecked`
     /// reach, with the library's declarations they take when one of them states a law. Each new one goes in `made`.
     #[allow(clippy::too_many_arguments)]
@@ -1867,9 +1931,11 @@ impl IncrementalAnalysisService {
         lowered_again: &HashSet<FileId>,
         rechecked: &HashSet<FileId>,
         lowerings: &mut [Lowering],
+        kept_translations: &BTreeMap<Vec<u8>, StoredTranslation>,
+        read_ahead: &HashMap<FileId, Arc<Translation>>,
         made: &mut Translated,
     ) -> Result<Vec<Arc<Translation>>, OrchestratorError> {
-        let (kept, last) = (&first.kept, &first.folder.last);
+        let kept = &first.kept;
         let refusals = &first.errors;
         let effects = self.effects_over(declarations);
         let law_files: HashSet<FileId> = reach.law_files().collect();
@@ -1882,17 +1948,16 @@ impl IncrementalAnalysisService {
                 .filter(|(_, file)| law_files.contains(&file.id) == hold_laws)
                 .filter_map(|(place, file)| {
                     let (_, record) = kept.get(&file.id).filter(|_| rechecked.contains(&file.id))?;
-                    let held = last
-                        .translations
+                    let held = kept_translations
                         .get(file.name.as_ref())
                         .filter(|held| held.key == record.key)
-                        .and_then(|held| {
-                            let translation = held.read()?;
-                            (reach.answers(translation.asked(), &self.codebase) == held.answers).then_some(translation)
+                        .and_then(|held| match read_ahead.get(&file.id) {
+                            Some(translation) => Some(Arc::clone(translation)),
+                            None => held.held(reach, &self.codebase).map(Arc::new),
                         });
 
                     Some(match held {
-                        Some(translation) => Either::Left((place, Arc::new(translation))),
+                        Some(translation) => Either::Left((place, translation)),
                         None => Either::Right((place, file)),
                     })
                 })

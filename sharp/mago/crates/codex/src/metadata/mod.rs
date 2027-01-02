@@ -3900,11 +3900,14 @@ impl CodebaseMetadata {
         let Self { function_likes: functions, class_likes: classes, scanned_class_likes: scans, .. } = &mut *self;
         rayon::join(
             || {
+                functions.reserve(function_likes.iter().map(|part| part.len()).sum());
                 for part in function_likes {
                     functions.extend(part);
                 }
             },
             || {
+                classes.reserve(class_likes.iter().map(|part| part.len()).sum());
+                scans.reserve(scanned.iter().map(|part| part.len()).sum());
                 for part in class_likes {
                     classes.extend(part);
                 }

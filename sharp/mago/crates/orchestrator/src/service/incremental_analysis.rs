@@ -827,6 +827,9 @@ impl StoredAnswer for (UseFindings, UseFindings) {
     }
 }
 
+/// The signature of each file a codebase holds.
+type FileSignatures = StableMap<FileId, Shared<FileSignature>>;
+
 /// The name of a project-wide query's answer: the hash of `declarations`, the name of every file's declarations, then
 /// of `inputs`, the other objects the query reads, so a stored answer stands for an analysis with the same name.
 fn query_name(declarations: ObjectId, inputs: &[u8]) -> ObjectId {
@@ -936,44 +939,6 @@ impl StoredAnalysis {
             .filter(|(name, ..)| !TREE_NAMES.contains(name))
             .map(|(name, _, id)| (name.to_vec(), id))
             .collect();
-        // What takes long to decode is decoded at once.
-        let (((state, rest), references), (prelude, parts)) = rayon::join(
-            || {
-                rayon::join(
-                    || {
-                        (
-                            bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>),
-                            read_part::<CodebaseMetadata>(objects, &tree, REST),
-                        )
-                    },
-                    || read_part::<ReferenceGraphs<'static>>(objects, &tree, REFERENCES),
-                )
-            },
-            || {
-                rayon::join(
-                    || decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES),
-                    || {
-                        named
-                            .into_par_iter()
-                            .map(|(name, id)| {
-                                let bytes = objects.read_blob(id).ok()?;
-                                let mut blob = decode_part::<PartBlob>(&bytes).ok()?;
-                                if let Some((_, call_targets, state, _)) = &mut blob.0 {
-                                    state.call_targets = std::mem::take(call_targets);
-                                }
-
-                                Some((name, id, blob))
-                            })
-                            .collect::<Option<Vec<_>>>()
-                    },
-                )
-            },
-        );
-        let (Some(Ok(state)), Some((rest_id, rest)), Some((references_id, references)), Ok(prelude), Some(parts)) =
-            (state, rest, references, prelude, parts)
-        else {
-            return None;
-        };
         let (maps, map_ids) = tree.get(MAPS).and_then(|(_, id)| {
             let named = objects.read_tree(id).ok()?;
             let maps = DerivedMaps::read(|name| objects.read_blob(named.get(name.as_bytes())?.1).ok())?;
@@ -981,6 +946,43 @@ impl StoredAnalysis {
 
             Some((maps, ids.collect::<Option<Vec<ObjectId>>>()?))
         })?;
+        let shared = || {
+            let state = bytes.strip_prefix(key).and_then(|state| decode_part::<Persisted<'static>>(state).ok())?;
+            let (rest_id, rest) = read_part::<CodebaseMetadata>(objects, &tree, REST)?;
+            let prelude = decode_part::<CodebaseMetadata>(mago_prelude::ENCODED_ENTRIES).ok()?;
+            let prelude_entries = prelude.shared_entries();
+            let mut codebase = rest.clone();
+            codebase.put_derived_maps(maps.clone());
+            codebase.join(std::iter::once(prelude));
+
+            Some((state, rest_id, rest, prelude_entries, codebase))
+        };
+        let decoded_parts = || {
+            named
+                .into_par_iter()
+                .map(|(name, id)| {
+                    let bytes = objects.read_blob(id).ok()?;
+                    let mut blob = decode_part::<PartBlob>(&bytes).ok()?;
+                    if let Some((_, call_targets, state, _)) = &mut blob.0 {
+                        state.call_targets = std::mem::take(call_targets);
+                    }
+
+                    Some((name, id, blob))
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        // What takes long to decode is decoded at once, with what the files' parts are joined into.
+        let ((shared, (references, ())), parts) = rayon::join(
+            || {
+                rayon::join(shared, || {
+                    rayon::join(|| read_part::<ReferenceGraphs<'static>>(objects, &tree, REFERENCES), || maps.decode())
+                })
+            },
+            decoded_parts,
+        );
+        let (state, rest_id, rest, prelude_entries, mut codebase) = shared?;
+        let (references_id, references) = references?;
+        let parts = parts?;
         let mut file_states = HashMap::default();
         let mut stored = HashMap::default();
         let mut joined = Vec::with_capacity(parts.len());
@@ -1004,13 +1006,8 @@ impl StoredAnalysis {
             stored.insert(name, StoredPart { id, state, entries: part.shared_entries(), hosted, hosted_entries });
             joined.push(part);
         }
-        let prelude_entries = prelude.shared_entries();
-        let mut codebase = rest.clone();
-        codebase.put_derived_maps(maps.clone());
-        let decoded = maps.clone();
+        codebase.join(joined);
         let stored_rest = StoredRest { id: rest_id, rest, maps, map_ids };
-        // What the parts are joined into is decoded meanwhile, with the other maps an edit reads.
-        rayon::join(|| codebase.join(std::iter::once(prelude).chain(joined)), || decoded.decode());
 
         Some(Self {
             objects: objects.clone(),
@@ -1536,6 +1533,9 @@ pub struct IncrementalAnalysisService {
     use_findings: Option<Held<(UseFindings, UseFindings)>>,
     /// The ID of the blob of the standard library's effect summaries, which [`Self::effects_name`] names.
     library_summaries: OnceLock<ObjectId>,
+    /// The signatures [`Self::declarations_name`] last named, and their name, which stands while the codebase holds the
+    /// same copy of them.
+    named_declarations: Mutex<Option<(Shared<FileSignatures>, ObjectId)>>,
     /// What the service did, which [`Self::work`] gives, held once a caller asks with [`Self::recording_work`].
     work: Option<Mutex<Work>>,
 }
@@ -1612,6 +1612,10 @@ impl std::fmt::Debug for IncrementalAnalysisService {
                     .map(|store| (store.effects, store.reach, store.use_findings, store.reached_files)),
             )
             .field("library_summaries", &self.library_summaries.get())
+            .field(
+                "named_declarations",
+                &self.named_declarations.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, name)| *name),
+            )
             .field("recording", &self.work.is_some());
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("reach", &self.reach.as_ref().map(|held| held.declarations));
@@ -1761,6 +1765,7 @@ impl IncrementalAnalysisService {
             checked_laws: compile::LawChecks::default(),
             use_findings: None,
             library_summaries: OnceLock::new(),
+            named_declarations: Mutex::default(),
             work: None,
         }
     }
@@ -1831,6 +1836,7 @@ impl IncrementalAnalysisService {
     #[must_use]
     pub fn with_library(mut self, library: Option<Arc<LibraryCodex>>) -> Self {
         self.library = library;
+        self.named_declarations = Mutex::default();
         self.effects.take();
         self.library_summaries.take();
         self
@@ -3114,9 +3120,15 @@ impl IncrementalAnalysisService {
 
     /// The name of the codebase's declarations: the hash of each file's declarations the standard library's codex
     /// doesn't hold, in file order, then the ID of the blob of the codex's, which a project-wide query's name starts
-    /// from. A pass and a persist each take it once, and give it to each query they name.
+    /// from. A pass, a compile and a persist of one analysis take the one name.
     #[allow(clippy::little_endian_bytes)]
     fn declarations_name(&self) -> ObjectId {
+        let mut named = self.named_declarations.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, name)) =
+            named.as_ref().filter(|(signatures, _)| Shared::ptr_eq(signatures, &self.codebase.file_signatures))
+        {
+            return *name;
+        }
         self.count(|work| work.declarations_names += 1);
         let library = self.library.as_ref().map(|library| &library.metadata.file_signatures);
         let mut signatures: Vec<(&FileId, &Shared<FileSignature>)> = self
@@ -3132,8 +3144,10 @@ impl IncrementalAnalysisService {
             bytes.extend(unit::declarations_hash(signature));
         }
         bytes.extend(self.library_declarations().as_bytes());
+        let name = ObjectId::of_blob(&bytes);
+        *named = Some((Shared::clone(&self.codebase.file_signatures), name));
 
-        ObjectId::of_blob(&bytes)
+        name
     }
 
     /// The ID of the blob of the declarations of each file of the standard library's codex, in file order, which the
@@ -5160,11 +5174,18 @@ impl IncrementalAnalysisService {
         self.forget_checked_laws();
         self.take_pass_reads(pass_reads, files_to_skip.is_empty());
         self.class_logs.extend(class_logs);
-        self.external_symbol_references =
-            kept_when_equal(std::mem::take(&mut self.external_symbol_references), external_symbol_references);
-        self.late_symbol_references =
-            kept_when_equal(std::mem::take(&mut self.late_symbol_references), late_symbol_references);
-        self.native_symbol_references = kept_when_equal(previous_native_symbol_references, native_symbol_references);
+        let last_external = std::mem::take(&mut self.external_symbol_references);
+        let last_late = std::mem::take(&mut self.late_symbol_references);
+        // Each graph holds every file's edges, so they are compared at once.
+        (self.native_symbol_references, (self.external_symbol_references, self.late_symbol_references)) = rayon::join(
+            || kept_when_equal(previous_native_symbol_references, native_symbol_references),
+            || {
+                rayon::join(
+                    || kept_when_equal(last_external, external_symbol_references),
+                    || kept_when_equal(last_late, late_symbol_references),
+                )
+            },
+        );
         self.lifecycle_issues = after_round(
             std::mem::take(&mut self.lifecycle_issues),
             std::mem::take(&mut analysis_result.issues),
