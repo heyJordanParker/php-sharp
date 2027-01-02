@@ -479,7 +479,7 @@ function tellSlots() {
 }
 // The sheets a script gave a document or a shadow root, which it may add to in place.
 function sheetList(root, sheets = []) {
-  const put = (all) => { for (const one of all) if (!(one instanceof CSSStyleSheet) || !one._made) throw new DOMException("Can't adopt non-constructed stylesheets.", "NotAllowedError"); native.adoptSheets(root._i, all.map((one) => one._element._i)); };
+  const put = (all) => { for (const one of all) if (!(one instanceof sheeting().CSSStyleSheet) || !one._made) throw new DOMException("Can't adopt non-constructed stylesheets.", "NotAllowedError"); native.adoptSheets(root._i, all.map((one) => one._element._i)); };
   const list = [...sheets];
   put(list);
   let waits = false;
@@ -545,42 +545,68 @@ const attributeMap = (element) => new Proxy(Object.create(NamedNodeMap.prototype
 const camel = (name) => name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
 const kebab = (name) => name.replace(/[A-Z]/g, (letter) => "-" + letter.toLowerCase());
 
-// The styles of an element's `style`, of a rule, or as they came out.
+// The styles of an element's `style`, of a rule, or as they came out, each with a way of its own to read and write them.
 class CSSStyleDeclaration {
+  _text() { return this._how.text(this); }
   get cssText() { return this._text(); }
-  set cssText(text) { this._replace(String(text)); }
+  set cssText(text) { this._how.put(this, native.styleText(String(text))); }
   get length() { return this._names().length; }
-  get parentRule() { return this._rule ?? null; }
+  get parentRule() { return this._how === RULED ? this._of : null; }
   item(index) { return this._names()[index] ?? ""; }
   getPropertyValue(name) { return this._get(String(name)); }
-  getPropertyPriority(name) { return new RegExp(`(^|;)\\s*${String(name).replace(/[^\w-]/g, "")}\\s*:[^;]*!important`).test(this._text()) ? "important" : ""; }
-  setProperty(name, value, priority = "") { value == null || value === "" ? this._remove(String(name)) : this._set(String(name), String(value), priority === "important"); }
-  removeProperty(name) { const old = this._get(String(name)); this._remove(String(name)); return old; }
+  getPropertyPriority(name) { return native.styleImportant(this._text(), String(name)) ? "important" : ""; }
+  setProperty(name, value, priority = "") {
+    if (value == null || value === "") { this.removeProperty(name); return; }
+    priority = String(priority ?? "").toLowerCase();
+    if (priority && priority !== "important") return;
+    const old = this._text(), text = native.styleSet(old, String(name), String(value), priority !== "");
+    if (text !== old || this._how === COMPUTED) this._how.put(this, text);
+  }
+  removeProperty(name) {
+    const old = this._get(String(name)), from = this._text(), text = from ? native.styleRemove(from, String(name)) : from;
+    if (text !== from || this._how === COMPUTED) this._how.put(this, text);
+    return old;
+  }
   *[Symbol.iterator]() { yield* this._names(); }
+  _names() { return this._how.names(this); }
+  _get(name) { return this._how.get(this, name); }
 }
-for (const name of [...native.styleNames(), ...native.styleShorthands()]) {
-  const member = { get() { return this._get(name); }, set(value) { this.setProperty(name, value); }, enumerable: true, configurable: true };
-  Object.defineProperty(CSSStyleDeclaration.prototype, name, member);
-  const short = camel(name.replace(/^-webkit-/, "webkit-"));
-  if (short !== name) Object.defineProperty(CSSStyleDeclaration.prototype, short, member);
+// Each property has a member, as `marginTop` and as `margin-top`. Those stand for them all.
+const styleMembers = new Map();
+function styleMember(key) {
+  let name = styleMembers.get(key);
+  if (name === undefined) styleMembers.set(key, name = key === "cssFloat" ? "float" : native.styleName(key));
+  return name;
 }
-Object.defineProperty(CSSStyleDeclaration.prototype, "cssFloat", { get() { return this._get("float"); }, set(value) { this.setProperty("float", value); }, configurable: true });
-
-const inlineStyle = (element) => Object.create(CSSStyleDeclaration.prototype, {
-  _text: { value: () => { const text = element.getAttribute("style"); return text ? native.styleText(text) : ""; } },
-  _replace: { value: (text) => { element.setAttribute("style", native.styleText(text)); } },
-  _names: { value: () => { const text = element.getAttribute("style"); return text ? native.styleList(text) : []; } },
-  _get: { value: (name) => { const text = element.getAttribute("style"); return text ? native.styleGet(text, name) : ""; } },
-  _set: { value: (name, value, important) => { const old = element.getAttribute("style") ?? "", text = native.styleSet(old, name, value, important); if (text !== old) element.setAttribute("style", text); } },
-  _remove: { value: (name) => { const old = element.getAttribute("style"); if (old) { const text = native.styleRemove(old, name); if (text !== old) element.setAttribute("style", text); } } },
-});
-const computedStyle = (element, pseudo) => {
-  const refuse = () => { throw new DOMException("These styles are computed, and therefore read-only.", "NoModificationAllowedError"); };
-  return Object.create(CSSStyleDeclaration.prototype, {
-    _text: { value: () => "" }, _replace: { value: refuse }, _set: { value: refuse }, _remove: { value: refuse },
-    _names: { value: () => native.styleNames() },
-    _get: { value: (name) => native.computed(element._i, name, pseudo) },
-  });
+Object.setPrototypeOf(CSSStyleDeclaration.prototype, new Proxy(Object.create(Object.prototype), {
+  has: (target, key) => typeof key === "string" && styleMember(key) !== null || key in target,
+  get(target, key, style) {
+    if (typeof key !== "string") return Reflect.get(target, key, style);
+    const name = styleMember(key);
+    if (name !== null) return style._how ? style._get(name) : undefined;
+    return /^\d+$/.test(key) && style._how ? style._names()[key] : Reflect.get(target, key, style);
+  },
+  set(target, key, value, style) {
+    const name = typeof key === "string" && style._how ? styleMember(key) : null;
+    if (name === null) return Reflect.defineProperty(style, key, { value, writable: true, enumerable: true, configurable: true });
+    style.setProperty(name, value);
+    return true;
+  },
+  ownKeys: () => [...new Set([...native.styleNames(), ...native.styleShorthands()].flatMap((name) => [name, camel(name.replace(/^-webkit-/, "webkit-"))]).concat("cssFloat"))],
+  getOwnPropertyDescriptor: (target, key) => typeof key === "string" && styleMember(key) !== null ? { get() { return this[key]; }, set(value) { this[key] = value; }, enumerable: true, configurable: true } : undefined,
+}));
+const styleOf = (how, of, pseudo) => Object.defineProperties(Object.create(CSSStyleDeclaration.prototype), { _how: { value: how }, _of: { value: of }, _pseudo: { value: pseudo } });
+const INLINE = {
+  text: ({ _of: element }) => { const text = element.getAttribute("style"); return text ? native.styleText(text) : ""; },
+  names: ({ _of: element }) => { const text = element.getAttribute("style"); return text ? native.styleList(text) : []; },
+  put: ({ _of: element }, text) => { element.setAttribute("style", text); },
+  get: ({ _of: element }, name) => { const text = element.getAttribute("style"); return text ? native.styleGet(text, name) : ""; },
+};
+const COMPUTED = {
+  text: () => "",
+  names: () => native.styleNames(),
+  put: () => { throw new DOMException("These styles are computed, and therefore read-only.", "NoModificationAllowedError"); },
+  get: ({ _of: element, _pseudo: pseudo }, name) => native.computed(element._i, name, pseudo),
 };
 
 class DOMRectReadOnly {

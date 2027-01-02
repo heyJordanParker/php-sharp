@@ -1,0 +1,35 @@
+<!doctype html><title>Style sheets and their rules</title>
+<style id="one">
+#a { color: red; margin: 1px 2px !important }
+@media (min-width: 100px) { #a { width: 50px } #b { width: 60px; height: 5px } }
+@supports (display: grid) { .g { display: grid } }
+@keyframes turn { from { opacity: 0 } 50% { opacity: .5 } to { opacity: 1 } }
+@font-face { font-family: "Own"; src: url("own.woff2") }
+@layer base { p { margin: 0 } }
+@layer one, two;
+.card { color: blue; &:hover { color: green } }
+</style><style media="print" title="Paper">b { color: black }</style>
+<div id="a">a</div><div id="b">b</div>
+<script>
+window.out = []; window.log = (...all) => out.push(all.map((one) => typeof one === "string" ? one : one === undefined ? "undefined" : JSON.stringify(one)).join(" "));
+const attempt = (run) => { try { const told = run(); if (told !== undefined) log(told); } catch (error) { log("!", error.name); } };
+const sheet = one.sheet, rules = sheet.cssRules, cs = (element, name) => getComputedStyle(element)[name];
+log(document.styleSheets.length, document.styleSheets[0] === sheet, rules === sheet.cssRules, rules[0] === rules[0], sheet.ownerNode === one, sheet.type, sheet.href, sheet.title, document.styleSheets[1].title, document.styleSheets[1].media.mediaText, document.styleSheets[1].media.length, document.styleSheets[1].media[0], sheet.media.mediaText === "", sheet.disabled);
+for (const rule of rules) log(rule.constructor.name, rule.type, String(rule), rule.cssText.replace(/\s+/g, " "), rule.parentStyleSheet === sheet, rule.parentRule, rule.cssRules?.length, rule.style?.length);
+const [plain, media, supports, frames, face, layer, names, nested] = rules;
+log(plain.selectorText, plain.style.color, plain.style.marginLeft, plain.style.getPropertyPriority("margin-left"), plain.style.cssText, plain.style.parentRule === plain, [...plain.style]);
+plain.style.color = "rgb(1, 2, 3)"; log(cs(a, "color"), plain.cssText); plain.style.setProperty("padding-left", "7px"); log(cs(a, "paddingLeft")); plain.style.removeProperty("color"); log(cs(a, "color"), plain.style.cssText);
+plain.selectorText = "#b"; log(plain.selectorText, cs(a, "paddingLeft"), cs(b, "paddingLeft")); plain.style.cssText = "top: 1px; nonsense: 2; color: blue"; log(plain.cssText, cs(b, "color"));
+log(media.conditionText, media.media.mediaText, media.media.length, media.cssRules[1].cssText, media.cssRules[0].parentRule === media, media.cssRules[0].parentStyleSheet === sheet); media.cssRules[0].style.width = "77px"; log(cs(a, "width"));
+log(media.insertRule("#a { height: 9px }", 2), media.cssRules.length, cs(a, "height")); const gone = media.cssRules[0]; media.deleteRule(0); log(media.cssRules.length, cs(a, "width") === "77px", gone.parentRule, gone.parentStyleSheet, gone.cssText, media.cssRules[0].selectorText);
+log(supports.conditionText, supports instanceof CSSConditionRule, supports instanceof CSSGroupingRule, supports.cssRules[0].style.display);
+log(frames.name, frames.cssRules.length, [...frames.cssRules].map((one) => one.keyText), frames.findRule("50%").style.opacity, frames.findRule("to").cssText, frames.findRule("3%")); frames.appendRule("60% { opacity: .6 }"); frames.deleteRule("from"); log([...frames.cssRules].map((one) => one.keyText));
+log(face.style.getPropertyValue("font-family"), layer.name, names.nameList, nested.cssRules.length, nested.cssRules[0].selectorText, nested.cssRules[0].parentRule === nested);
+attempt(() => sheet.insertRule("#a { top: 0 }")); log(rules.length, rules[1] === plain, rules[0].selectorText); attempt(() => sheet.insertRule("nonsense {", 99)); attempt(() => sheet.insertRule("}{")); attempt(() => sheet.deleteRule(50)); sheet.deleteRule(0); log(rules.length, rules[0] === plain, rules.item(0) === plain, rules.item(99), rules[99], 0 in rules, 99 in rules, Object.keys(rules).length);
+sheet.disabled = true; log(cs(b, "color"), sheet.disabled); sheet.disabled = false; log(cs(b, "color"));
+one.textContent = "#a { color: lime }"; log(one.sheet === sheet, one.sheet.cssRules.length, cs(a, "color"));
+const own = new CSSStyleSheet({ media: "all" }); own.replaceSync("#a { color: teal } #a { left: 1px }"); document.adoptedStyleSheets = [own]; log(cs(a, "color"), own.cssRules.length, own.ownerNode, own.ownerRule); own.cssRules[0].style.color = "navy"; log(cs(a, "color")); own.addRule("#a", "color: olive"); log(cs(a, "color")); own.removeRule(2); log(cs(a, "color")); attempt(() => one.sheet.replaceSync(""));
+const style = a.style; log("color" in style, "marginTop" in style, "margin-top" in style, "webkitTransform" in style, "WebkitTransform" in style, "nonsense" in style, "cssFloat" in style, style.color, style.nonsense); style.marginTop = "3px"; style["margin-left"] = "4px"; style.webkitTransform = "none"; style.cssFloat = "left"; style.nonsense = 5; log(style.cssText, style.marginTop, style.length, style[0], style[9], style.item(0), style.nonsense, style.cssFloat, style.float); style.color = "no color"; style.color = "red"; style.color = ""; style.marginTop = null; log(style.cssText, a.getAttribute("style"));
+log(Object.prototype.toString.call(style), style instanceof CSSStyleDeclaration, style === a.style, style.constructor.name, "toString" in style, typeof style.setProperty); let count = 0; for (const key in style) count += key === "marginTop" || key === "color" || key === "webkitTransform"; log(count); attempt(() => { getComputedStyle(a).color = "red"; }); attempt(() => getComputedStyle(a).removeProperty("color"));
+Object.assign(a.style, { top: "1px", zIndex: 3 }); log(a.style.cssText); a.style = "color: pink"; log(a.style.cssText); a.style.setProperty("--own", " x "); a.style.setProperty("color", "red", "important"); log(a.style.cssText, a.style.getPropertyValue("--own"), a.style.getPropertyPriority("color")); a.style.setProperty("color", "blue", "no"); log(a.style.color);
+</script>

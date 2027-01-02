@@ -81,7 +81,7 @@ pub use cssom::{CssRuleInfo, CssomError};
 pub use shadow::has_shadows;
 pub use held::{bullet, is_in_disabled_fieldset, load_fonts, start_anew};
 pub use resolved_style::{
-    style_shorthand_names,
+    is_style_property, style_shorthand_names,
     css_property_is_supported, parse_transform_matrix, resolved_style_property_names,
 };
 pub use stylo_taffy::CopyStyleGetters;

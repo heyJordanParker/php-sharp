@@ -307,16 +307,24 @@ function setHandler(target, type, value, isAttribute) {
   isAttribute ? list.unshift(one) : list.push(one);
 }
 
-// Gives a class the `on<event>` properties of these events.
+// Gives a class the `on<event>` properties of these events, which are the same ones in each class.
+const handlerMembers = new Map();
 function handlers(type, names) {
   for (const name of names) {
-    Object.defineProperty(type.prototype ?? type, "on" + name, {
+    if (!handlerMembers.has(name)) handlerMembers.set(name, {
       get() { if (this._i !== undefined) readHandlers(this, name); return this[HANDLERS]?.get(name) ?? null; },
       set(value) { setHandler(this, name, typeof value === "function" || typeof value === "object" ? value : null, false); },
       enumerable: true,
       configurable: true,
     });
+    Object.defineProperty(type.prototype ?? type, "on" + name, handlerMembers.get(name));
   }
+}
+// A part of the browser that few pages use is made once a page asks for it.
+const once = (make) => { let made; return () => made ??= make(); };
+// Each class says its name, as `[object DOMRect]`.
+function tagged(types) {
+  for (const type of Object.values(types)) if (typeof type === "function" && type.prototype && /^[A-Z]/.test(type.name) && !Object.hasOwn(type.prototype, Symbol.toStringTag)) Object.defineProperty(type.prototype, Symbol.toStringTag, { value: type.name, configurable: true });
 }
 
 // Compiles the `on<event>` attributes on an event's way, once for each text.

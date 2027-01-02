@@ -1,0 +1,48 @@
+2 true true true true text/css null null Paper print 1 print true false
+CSSStyleRule 1 [object CSSStyleRule] #a { color: red; margin: 1px 2px !important; } true null 0 5
+CSSMediaRule 4 [object CSSMediaRule] @media (min-width: 100px) { #a { width: 50px; } #b { width: 60px; height: 5px; } } true null 2 undefined
+CSSSupportsRule 12 [object CSSSupportsRule] @supports (display: grid) { .g { display: grid; } } true null 1 undefined
+CSSKeyframesRule 7 [object CSSKeyframesRule] @keyframes turn { 0% { opacity: 0; } 50% { opacity: 0.5; } 100% { opacity: 1; } } true null 3 undefined
+CSSFontFaceRule 5 [object CSSFontFaceRule] @font-face { font-family: Own; src: url("own.woff2"); } true null undefined 2
+CSSLayerBlockRule 0 [object CSSLayerBlockRule] @layer base { p { margin: 0px; } } true null 1 undefined
+CSSLayerStatementRule 0 [object CSSLayerStatementRule] @layer one, two; true null undefined undefined
+CSSStyleRule 1 [object CSSStyleRule] .card { color: blue; &:hover { color: green; } } true null 1 1
+#a red 2px important color: red; margin: 1px 2px !important; true ["color","margin-top","margin-right","margin-bottom","margin-left"]
+rgb(1, 2, 3) #a { color: rgb(1, 2, 3); margin: 1px 2px !important; }
+7px
+rgb(0, 0, 0) margin: 1px 2px !important; padding-left: 7px;
+#b 0px 7px
+#b { top: 1px; color: blue; } rgb(0, 0, 255)
+(min-width: 100px) (min-width: 100px) 1 #b { width: 60px; height: 5px; } true true
+77px
+2 3 9px
+2 false null null #a { width: 77px; } #b
+(display: grid) true true grid
+turn 3 ["0%","50%","100%"] 0.5 100% { opacity: 1; } null
+["50%","100%","60%"]
+Own base ["one","two"] 1 &:hover true
+0
+9 true #a
+! IndexSizeError
+! SyntaxError
+! IndexSizeError
+8 true true null undefined true false 8
+rgb(0, 0, 0) true
+rgb(0, 0, 255)
+false 1 rgb(0, 255, 0)
+rgb(0, 128, 128) 2 null null
+rgb(0, 0, 128)
+rgb(128, 128, 0)
+rgb(0, 0, 128)
+! NotAllowedError
+true true true true true false true  undefined
+margin-top: 3px; margin-left: 4px; transform: none; float: left; 3px 4 margin-top undefined margin-top 5 left left
+margin-left: 4px; transform: none; float: left; margin-left: 4px; transform: none; float: left;
+[object CSSStyleDeclaration] true true CSSStyleDeclaration true function
+3
+! NoModificationAllowedError
+! NoModificationAllowedError
+margin-left: 4px; transform: none; float: left; top: 1px; z-index: 3;
+color: pink;
+color: red !important; --own: x; x important
+red

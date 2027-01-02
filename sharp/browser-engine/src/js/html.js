@@ -1,7 +1,7 @@
 // The elements of HTML: what each one's properties read, and what a click, a form and a script do.
 
 class HTMLElement extends Element {
-  get style() { return this._style ??= inlineStyle(this); }
+  get style() { return this._style ??= styleOf(INLINE, this); }
   set style(text) { this.setAttribute("style", text); }
   get dataset() {
     return this._data ??= new Proxy({}, {
@@ -63,7 +63,7 @@ handlers(HTMLElement, HANDLED);
 class SVGAnimatedString {}
 Object.defineProperty(SVGAnimatedString.prototype, Symbol.toStringTag, { value: "SVGAnimatedString", configurable: true });
 class SVGElement extends Element {
-  get style() { return this._style ??= inlineStyle(this); }
+  get style() { return this._style ??= styleOf(INLINE, this); }
   set style(text) { this.setAttribute("style", text); }
   get className() { const element = this; return { __proto__: SVGAnimatedString.prototype, get baseVal() { return element.getAttribute("class") ?? ""; }, set baseVal(value) { element.setAttribute("class", value); }, get animVal() { return this.baseVal; } }; }
   get ownerSVGElement() { return this.parentElement?.closest("svg") ?? null; }

@@ -11,7 +11,7 @@ use cssparser::Parser;
 use selectors::matching::QuirksMode;
 use style::computed_values::box_sizing::T as BoxSizing;
 use style::computed_values::position::T as Position;
-use style::properties::declaration_block::{Importance, parse_style_attribute};
+use style::properties::declaration_block::{Importance, SourcePropertyDeclarationUpdate, parse_style_attribute};
 use style::properties::{
     ComputedValues, NonCustomPropertyId, PropertyDeclaration, PropertyDeclarationBlock,
     PropertyDeclarationId, PropertyId, ShorthandId, SourcePropertyDeclaration,
@@ -158,6 +158,11 @@ pub fn resolved_style_property_names() -> &'static [&'static str] {
     })
 }
 
+/// Whether this is the name of a property that content may use, in small letters.
+pub fn is_style_property(name: &str) -> bool {
+    !name.starts_with("--") && PropertyId::parse_enabled_for_all_content(name).is_ok()
+}
+
 /// The names of the shorthands and aliases that content may use.
 pub fn style_shorthand_names() -> Vec<&'static str> {
     NonCustomPropertyId::iter()
@@ -230,6 +235,12 @@ impl BaseDocument {
         css
     }
 
+    /// Whether `property` is `!important` in a `style` attribute string.
+    pub fn style_attr_is_important(&self, style_attr: &str, property: &str) -> bool {
+        PropertyId::parse_enabled_for_all_content(property)
+            .is_ok_and(|property| self.parse_style_attr_block(style_attr).property_priority(&property).important())
+    }
+
     /// Set `property` to `value` in a `style` attribute string
     /// (`CSSStyleDeclaration.setProperty()`), expanding shorthands.
     ///
@@ -269,7 +280,11 @@ impl BaseDocument {
             } else {
                 Importance::Normal
             };
-            block.extend(source.drain(), importance);
+            // One that is there keeps its place, as in Chrome.
+            let mut updates = SourcePropertyDeclarationUpdate::default();
+            if block.prepare_for_update(&source, importance, &mut updates) {
+                block.update(source.drain(), importance, &mut updates);
+            }
         }
 
         let mut css = CssStringWriter::new();

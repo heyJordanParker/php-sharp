@@ -108,45 +108,6 @@ for (const [type, holds] of [[Document, () => true], [HTMLDocument, (one) => !on
 
 class StyleSheetList { get length() { return this._items.length; } item(index) { return this[index] ?? null; } }
 Object.defineProperty(StyleSheetList.prototype, Symbol.iterator, { value: Array.prototype.values });
-class CSSRuleList { get length() { return this._items.length; } item(index) { return this[index] ?? null; } }
-Object.defineProperty(CSSRuleList.prototype, Symbol.iterator, { value: Array.prototype.values });
-class StyleSheet {}
-class CSSRule {}
-class CSSStyleRule extends CSSRule {}
-class CSSStyleSheet extends StyleSheet {
-  // Its text stands in a `<style>` of no document, which the engine reads.
-  constructor(options = {}) { super(); this._made = true; this._element = document.createElement("style"); native.makeSheet(this._element._i); if (options.media) this._element.setAttribute("media", typeof options.media === "string" ? options.media : options.media.mediaText); if (options.disabled) this.disabled = true; }
-  get type() { return "text/css"; }
-  get ownerNode() { return this._made ? null : this._element ?? null; }
-  get href() { return this._element?.localName === "link" ? this._element.href : null; }
-  get disabled() { return !!this._off; }
-  set disabled(value) { this._off = !!value; if (this._element) native.sheetOff(this._element._i, !!value); }
-  get media() { return { mediaText: this._element?.getAttribute("media") ?? "", length: 0 }; }
-  get cssRules() {
-    const sheet = this, count = this._element ? native.ruleCount(this._element._i) : 0;
-    return fixed(Array.from({ length: count }, (_, index) => {
-      const [kind, text, selector] = native.rule(sheet._element._i, index);
-      const rule = Object.create((kind === 1 ? CSSStyleRule : CSSRule).prototype);
-      return Object.assign(rule, { type: kind, cssText: text, selectorText: selector ?? undefined, parentStyleSheet: sheet, parentRule: null });
-    }), CSSRuleList);
-  }
-  get rules() { return this.cssRules; }
-  insertRule(text, index = 0) { const wrong = native.insertRule(this._element._i, String(text), index); if (wrong) throw new DOMException(`Failed to parse the rule '${text}'.`, wrong); changes += 1; return index; }
-  deleteRule(index) { const wrong = native.deleteRule(this._element._i, index); if (wrong) throw new DOMException("The index provided is larger than the maximum index.", wrong); changes += 1; }
-  addRule(selector, text) { this.insertRule(`${selector} {${text}}`, this.cssRules.length); return -1; }
-  removeRule(index = 0) { this.deleteRule(index); }
-  replaceSync(text) {
-    if (!this._made) throw new DOMException("Can't call replaceSync on non-constructed CSSStyleSheets.", "NotAllowedError");
-    this._element.textContent = String(text);
-    native.makeSheet(this._element._i);
-  }
-  replace(text) { this.replaceSync(text); return Promise.resolve(this); }
-}
-function sheetOf(element) {
-  if (!native.hasSheet(element._i)) return null;
-  if (!element._sheet) { element._sheet = new CSSStyleSheet(); element._sheet._element = element; }
-  return element._sheet;
-}
 const CSS = {
   escape(text) {
     text = String(text);
@@ -489,7 +450,7 @@ const members = {
   Date: PageDateCall, Image, Option, Audio, DOMException, EventTarget, ...events, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Attr, NamedNodeMap, DOMTokenList, NodeList, HTMLCollection, HTMLOptionsCollection, HTMLFormControlsCollection, RadioNodeList, FileList,
   ...interfaces, SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGPathElement, SVGSVGElement, MathMLElement: class MathMLElement extends Element {}, Document, HTMLDocument, XMLDocument, Window,
   MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, MediaQueryList,
-  CSSStyleDeclaration, CSSStyleSheet, StyleSheet, StyleSheetList, CSSRule, CSSStyleRule, CSSRuleList, FontFace, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, DOMParser, XMLSerializer, DocumentType, CDATASection, Range, Selection, TreeWalker, NodeIterator, Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, CSSAnimation, CSSTransition,
+  CSSStyleDeclaration, StyleSheetList, FontFace, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, DOMParser, XMLSerializer, DocumentType, CDATASection, Range, Selection, TreeWalker, NodeIterator, Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, CSSAnimation, CSSTransition,
   URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal, Blob, File, FileReader, FormData, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestUpload, XMLHttpRequestEventTarget, EventSource, MessageChannel, MessagePort, BroadcastChannel, Storage, History, Location,
   WebSocket, SharedWorker: missing("SharedWorker"), RTCPeerConnection: missing("RTCPeerConnection"), Notification: Object.assign(missing("Notification"), { permission: "default", requestPermission: async () => "denied" }), DataTransfer: class DataTransfer { constructor() { this._data = new Map(); this._files = []; this.dropEffect = "none"; this.effectAllowed = "all"; const files = this._files; this.items = { get length() { return files.length; }, add(file) { files.push(file); } }; } get files() { return fileList(this._files); } get types() { return [...this._data.keys(), ...this._files.length ? ["Files"] : []]; } setData(kind, text) { this._data.set(kind, String(text)); } getData(kind) { return this._data.get(kind === "text" ? "text/plain" : kind) ?? ""; } clearData(kind) { kind === undefined ? this._data.clear() : this._data.delete(kind); } setDragImage() {} },
   ClipboardItem: class ClipboardItem { constructor(items) { this._items = items; this.types = Object.keys(items); } async getType(kind) { const one = await this._items[kind]; return typeof one === "string" ? new Blob([one], { type: kind }) : one; } },
@@ -499,7 +460,7 @@ const members = {
   setTimeout: (run, wait, ...given) => setTimer(run, wait, false, given), clearTimeout: clearTimer, setInterval: (run, wait, ...given) => setTimer(run, wait, true, given), clearInterval: clearTimer,
   requestAnimationFrame: requestFrame, cancelAnimationFrame: cancelFrame,
   requestIdleCallback: (run) => setTimer(() => run({ didTimeout: false, timeRemaining: () => 50 }), 1, false, NONE), cancelIdleCallback: clearTimer,
-  getComputedStyle: (element, pseudo) => element._world === world ? computedStyle(element, pseudo || null) : element._world.window.getComputedStyle(element, pseudo), matchMedia: (query) => new MediaQueryList(query),
+  getComputedStyle: (element, pseudo) => element._world === world ? styleOf(COMPUTED, element, pseudo || null) : element._world.window.getComputedStyle(element, pseudo), matchMedia: (query) => new MediaQueryList(query),
   scrollTo: (x, y) => typeof x === "object" ? scrollTo(null, x?.left ?? window.scrollX, x?.top ?? window.scrollY) : scrollTo(null, x, y), scrollBy: (x, y) => typeof x === "object" ? scrollTo(null, window.scrollX + (x?.left ?? 0), window.scrollY + (x?.top ?? 0)) : scrollTo(null, window.scrollX + x, window.scrollY + y),
   postMessage: (data, target, ports) => sendTo(world.place, data, target, ports),
   alert: (text) => { ask("alert", text); }, confirm: (text) => ask("confirm", text) !== null, prompt: (text, value = "") => ask("prompt", text, value), print: () => { native.note("the page asked to print"); },
@@ -517,10 +478,10 @@ function late(global) {
     Object.defineProperty(global, name, { get() { const value = make()[name]; settle(value); return value; }, set: settle, configurable: true, enumerable: false });
   }
 }
-const LATE = [[drawing, ["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "ImageBitmapRenderingContext", "CanvasGradient", "CanvasPattern", "TextMetrics", "Path2D", "ImageData", "ImageBitmap", "OffscreenCanvas", "WebGLRenderingContext", "WebGL2RenderingContext", "createImageBitmap"]], [indexing, ["DOMStringList", "IDBFactory", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBKeyRange", "IDBRequest", "IDBOpenDBRequest", "IDBVersionChangeEvent", "IDBRecord", "indexedDB"]], [pathing, ["XPathEvaluator", "XPathExpression", "XPathResult"]]];
+const LATE = [[sheeting, ["StyleSheet", "CSSStyleSheet", "MediaList", "CSSRuleList", "CSSRule", "CSSGroupingRule", "CSSConditionRule", "CSSMediaRule", "CSSSupportsRule", "CSSContainerRule", "CSSLayerBlockRule", "CSSScopeRule", "CSSStartingStyleRule", "CSSPageRule", "CSSStyleRule", "CSSKeyframesRule", "CSSKeyframeRule", "CSSFontFaceRule", "CSSImportRule", "CSSNamespaceRule", "CSSLayerStatementRule", "CSSPropertyRule", "CSSCounterStyleRule", "CSSFontFeatureValuesRule", "CSSFontPaletteValuesRule", "CSSMarginRule", "CSSNestedDeclarations", "CSSPositionTryRule", "CSSViewTransitionRule"]], [drawing, ["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "ImageBitmapRenderingContext", "CanvasGradient", "CanvasPattern", "TextMetrics", "Path2D", "ImageData", "ImageBitmap", "OffscreenCanvas", "WebGLRenderingContext", "WebGL2RenderingContext", "createImageBitmap"]], [indexing, ["DOMStringList", "IDBFactory", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBKeyRange", "IDBRequest", "IDBOpenDBRequest", "IDBVersionChangeEvent", "IDBRecord", "indexedDB"]], [pathing, ["XPathEvaluator", "XPathExpression", "XPathResult"]]];
 late(window);
 for (const [name, value] of Object.entries(members)) Object.defineProperty(window, name, { value, writable: true, configurable: true, enumerable: typeof value !== "function" || !/^[A-Z]/.test(name) });
-for (const type of Object.values({ ...members })) if (typeof type === "function" && type.prototype && /^[A-Z]/.test(type.name) && !Object.hasOwn(type.prototype, Symbol.toStringTag)) Object.defineProperty(type.prototype, Symbol.toStringTag, { value: type.name, configurable: true });
+tagged(members);
 Object.defineProperties(window, {
   location: { get: () => location, set: (url) => { location.href = url; }, enumerable: true },
   innerWidth: { get: () => native.view(0), configurable: true, enumerable: true }, innerHeight: { get: () => native.view(1), configurable: true, enumerable: true },

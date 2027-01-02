@@ -1,7 +1,6 @@
 // Canvases. A context writes down what it is told to draw, and the browser draws it once somebody looks at the pixels.
 
 // What few pages use is made when a page first asks for it, so the others open as fast without it.
-const once = (make) => { let made; return () => made ??= make(); };
 
 const titled = (made) => { for (const [name, one] of Object.entries(made)) if (/^[A-Z]/.test(name) && !Object.hasOwn(one.prototype, Symbol.toStringTag)) Object.defineProperty(one.prototype, Symbol.toStringTag, { value: name, configurable: true }); return made; };
 

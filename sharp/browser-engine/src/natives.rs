@@ -47,7 +47,7 @@ natives! {
     "scrollIntoView" => scroll_into_view, "scrolled" => scrolled, "hit" => hit, "visible" => visible, "shown" => shown,
     "focusable" => focusable, "focus" => focus, "hover" => hover, "active" => active, "target" => target, "top" => top,
     "state" => state, "setValue" => set_value, "setChecked" => set_checked, "image" => image, "loading" => loading,
-    "loaded" => loaded, "computed" => computed, "styleNames" => style_names, "styleShorthands" => style_shorthands, "styleText" => style_text, "styleList" => style_list, "styleGet" => style_get,
+    "loaded" => loaded, "computed" => computed, "styleNames" => style_names, "styleName" => style_name, "styleImportant" => style_important, "ruleStyleNames" => rule_style_names, "ruleStyle" => rule_style, "ruleStyleSet" => rule_style_set, "ruleStyleGet" => rule_style_get, "ruleSelector" => rule_selector, "sheetMark" => sheet_mark, "styleShorthands" => style_shorthands, "styleText" => style_text, "styleList" => style_list, "styleGet" => style_get,
     "styleSet" => style_set, "styleRemove" => style_remove, "supports" => supports, "media" => media, "sheets" => sheets,
     "hasSheet" => has_sheet, "sheetOff" => sheet_off, "ruleCount" => rule_count, "rule" => rule, "insertRule" => insert_rule,
     "deleteRule" => delete_rule, "url" => url, "urlSet" => url_set, "encode" => encode, "decode" => decode, "digest" => digest,
@@ -1370,6 +1370,25 @@ fn style_names(scope: Scope, _: Args, mut give: Give) {
     give_texts(scope, &mut give, blitz_dom::resolved_style_property_names());
 }
 
+/// The property that a member of a style stands for: `marginTop`, `webkitAppearance` or `margin-top`.
+fn style_name(scope: Scope, args: Args, mut give: Give) {
+    let member = string(scope, &args, 0);
+    let mut name = String::with_capacity(member.len() + 2);
+    if member.starts_with("webkit") || member.starts_with("moz") {
+        name.push('-');
+    }
+    for letter in member.chars() {
+        if letter.is_ascii_uppercase() {
+            name.push('-');
+        }
+        name.push(letter.to_ascii_lowercase());
+    }
+    if member.contains('-') && member.contains(|letter: char| letter.is_ascii_uppercase()) || !blitz_dom::is_style_property(&name) {
+        return give.set_null();
+    }
+    give_text(scope, &mut give, &name);
+}
+
 fn style_shorthands(scope: Scope, _: Args, mut give: Give) {
     give_texts(scope, &mut give, blitz_dom::style_shorthand_names());
 }
@@ -1385,6 +1404,10 @@ fn style_list(scope: Scope, args: Args, mut give: Give) {
 fn style_get(scope: Scope, args: Args, mut give: Give) {
     let value = document().style_attr_get_property(&string(scope, &args, 0), &string(scope, &args, 1));
     give_text(scope, &mut give, &value);
+}
+
+fn style_important(scope: Scope, args: Args, mut give: Give) {
+    give.set_bool(document().style_attr_is_important(&string(scope, &args, 0), &string(scope, &args, 1)));
 }
 
 fn style_set(scope: Scope, args: Args, mut give: Give) {
@@ -1426,18 +1449,65 @@ fn sheet_off(scope: Scope, args: Args, _: Give) {
 }
 
 fn rule_count(scope: Scope, args: Args, mut give: Give) {
-    let count = document().stylesheet_rule_count(node(scope, &args, 0), &[]).unwrap_or_default();
+    let count = document().stylesheet_rule_count(node(scope, &args, 0), &way(scope, &args, 1)).unwrap_or_default();
     give.set_int32(i32::try_from(count).unwrap_or(i32::MAX));
 }
 
+/// The way to a rule, as `2,0` for the first rule in the sheet's third.
+fn way(scope: &v8::PinScope, args: &Args, at: i32) -> Vec<usize> {
+    maybe(scope, args, at).unwrap_or_default().split(',').filter_map(|one| one.parse().ok()).collect()
+}
+
+/// A rule's type, its text and its interface, and then the name and the text of each thing it tells.
 fn rule(scope: Scope, args: Args, mut give: Give) {
-    let at = usize::try_from(whole(scope, &args, 1)).unwrap_or_default();
-    let Some(rule) = document().stylesheet_rule_info(node(scope, &args, 0), &[at]) else { return give.set_null() };
-    let selector = rule.attributes.iter().find(|(name, _)| *name == "selectorText");
-    let kind = v8::Integer::new(scope, rule.rule_type.into());
-    let text = scripts::text(scope, &rule.css_text);
-    let selector = selector.map_or_else(|| v8::null(scope).into(), |(_, text)| scripts::text(scope, text).into());
-    give.set(array(scope, [kind.into(), text.into(), selector]).into());
+    let way = way(scope, &args, 1);
+    let Some(rule) = document().stylesheet_rule_info(node(scope, &args, 0), &way) else { return give.set_null() };
+    let mut told = vec![
+        v8::Integer::new(scope, rule.rule_type.into()).into(),
+        scripts::text(scope, &rule.css_text).into(),
+        scripts::text(scope, rule.interface).into(),
+    ];
+    for (name, value) in &rule.attributes {
+        told.push(scripts::text(scope, name).into());
+        told.push(scripts::text(scope, value).into());
+    }
+    give.set(array(scope, told).into());
+}
+
+fn rule_style(scope: Scope, args: Args, mut give: Give) {
+    let text = document().stylesheet_rule_style_css_text(node(scope, &args, 0), &way(scope, &args, 1));
+    give_text(scope, &mut give, &text.unwrap_or_default());
+}
+
+fn rule_style_get(scope: Scope, args: Args, mut give: Give) {
+    let value = document().stylesheet_rule_style_get_property(node(scope, &args, 0), &way(scope, &args, 1), &string(scope, &args, 2));
+    give_text(scope, &mut give, &value.unwrap_or_default().0);
+}
+
+fn rule_style_names(scope: Scope, args: Args, mut give: Give) {
+    let names = document().stylesheet_rule_style_property_names(node(scope, &args, 0), &way(scope, &args, 1));
+    give_texts(scope, &mut give, names.unwrap_or_default());
+}
+
+fn rule_style_set(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    if document().stylesheet_rule_style_set_css_text(id, &way(scope, &args, 1), &string(scope, &args, 2)).is_ok() {
+        document().sheet_changed(id);
+        page().version += 1;
+    }
+}
+
+fn rule_selector(scope: Scope, args: Args, _: Give) {
+    let id = node(scope, &args, 0);
+    if document().stylesheet_rule_set_selector_text(id, &way(scope, &args, 1), &string(scope, &args, 2)).is_ok() {
+        document().sheet_changed(id);
+        page().version += 1;
+    }
+}
+
+/// What tells one sheet of an element from the next.
+fn sheet_mark(scope: Scope, args: Args, mut give: Give) {
+    give.set_double(document().stylesheet_mark(node(scope, &args, 0)) as f64);
 }
 
 fn give_rule_error(scope: &v8::PinScope, give: &mut Give, id: NodeId, error: Option<blitz_dom::CssomError>) {
@@ -1449,7 +1519,7 @@ fn give_rule_error(scope: &v8::PinScope, give: &mut Give, id: NodeId, error: Opt
 fn insert_rule(scope: Scope, args: Args, mut give: Give) {
     let id = node(scope, &args, 0);
     let at = usize::try_from(whole(scope, &args, 2)).unwrap_or_default();
-    let error = document().stylesheet_insert_rule(id, &[], &string(scope, &args, 1), at).err();
+    let error = document().stylesheet_insert_rule(id, &way(scope, &args, 3), &string(scope, &args, 1), at).err();
     document().sheet_changed(id);
     page().version += 1;
     give_rule_error(scope, &mut give, id, error);
@@ -1458,7 +1528,7 @@ fn insert_rule(scope: Scope, args: Args, mut give: Give) {
 fn delete_rule(scope: Scope, args: Args, mut give: Give) {
     let id = node(scope, &args, 0);
     let at = usize::try_from(whole(scope, &args, 1)).unwrap_or_default();
-    let error = document().stylesheet_delete_rule(id, &[], at).err();
+    let error = document().stylesheet_delete_rule(id, &way(scope, &args, 2), at).err();
     document().sheet_changed(id);
     page().version += 1;
     give_rule_error(scope, &mut give, id, error);

@@ -299,6 +299,11 @@ impl BaseDocument {
         self.nodes_to_stylesheet.contains_key(&node_id)
     }
 
+    /// A number that differs between the stylesheets a node owns one after the other.
+    pub fn stylesheet_mark(&self, node_id: NodeId) -> usize {
+        self.nodes_to_stylesheet.get(&node_id).map_or(0, |sheet| std::ptr::from_ref(&*sheet.0).addr())
+    }
+
     /// A counter which changes whenever the set of stylesheets (or the
     /// stylesheet object owned by some node) changes. CSSOM wrappers use it to
     /// detect that rule data cached on the script side is stale.
