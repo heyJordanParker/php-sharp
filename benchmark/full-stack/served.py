@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Finds the functions that the suite's PHP# app runs, for the compiler to lay them side by side.
+"""Finds the functions that the suite's PHP# apps run, for the compiler to lay them side by side.
 
-Usage: served.py <app> > sharp/mago/crates/native/src/llvm/served.txt
+Usage: served.py <app>... > sharp/mago/crates/native/src/llvm/served.txt
 
-<app> is the app built with its names, as `sharp debug native <app> --ir <file>` builds it. It runs under valgrind and is
-asked for each page, so a function counts whether it takes long or not. A name leaves out what differs from one build to
-the next, as `steady` of bitcode.cpp does.
+Each <app> is one built with its names, as `sharp debug native <app> --ir <file>` builds it, for PostgreSQL and for SQLite.
+It runs under valgrind, in its own folder, and is asked for each page, so a function counts whether it takes long or not.
+A name leaves out what differs from one build to the next, as `steady` of bitcode.cpp does.
 """
 
 import os
@@ -13,7 +13,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.request
 
 ORDER = b'{"customerId":17,"lines":[{"productId":3,"quantity":2},{"productId":57,"quantity":1}]}'
@@ -35,21 +34,25 @@ def steady(name):
     return re.sub(r"[$.]\d+", "", re.sub(r"Cs[0-9A-Za-z]*_", "C", name))
 
 
-def main():
+def served(app):
     with tempfile.TemporaryDirectory() as folder:
         command = ["valgrind", "--tool=callgrind", "--trace-children=yes", f"--callgrind-out-file={folder}/%p"]
-        app = subprocess.Popen([*command, sys.argv[1], "--listen", f"127.0.0.1:{PORT}"], stderr=subprocess.DEVNULL, stdout=subprocess.PIPE)
-        app.stdout.readline()
+        command += [os.path.abspath(app), "--listen", f"127.0.0.1:{PORT}"]
+        running = subprocess.Popen(
+            command, cwd=os.path.dirname(os.path.abspath(app)), stderr=subprocess.DEVNULL, stdout=subprocess.PIPE
+        )
+        running.stdout.readline()
         for page in PAGES * 3:
             asked(page)
-        app.terminate()
-        app.wait(timeout=60)
+        running.terminate()
+        running.wait(timeout=60)
         names = set()
         for count in os.listdir(folder):
             with open(f"{folder}/{count}") as lines:
                 names.update(re.findall(r"^c?fn=\(\d+\) (\S+)", lines.read(), re.MULTILINE))
+
     # Code that valgrind knows no name of is the system's, or a part of a function written in assembly.
-    print("\n".join(sorted({steady(name) for name in names if not name.startswith("0x")})))
+    return {steady(name) for name in names if not name.startswith("0x")}
 
 
-main()
+print("\n".join(sorted(set().union(*map(served, sys.argv[1:])))))
