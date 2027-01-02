@@ -64,7 +64,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres columns families rules filtered saved included sqlite timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres columns families rules filtered saved included stores sqlite timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5057,6 +5057,97 @@ scored 0: 2
 OUTPUT
 echo "The native program read and saved the objects of joined rows."
 }
+
+stores() {
+# The library's locks and cache in a database, which a module names by class. Each gives what PHP's engine gives.
+cd "$project"
+"$sharp" new console stores-app
+cd stores-app
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Cache;
+import Sharp.Data.Database;
+import Sharp.Data.Locks;
+import Sharp.Data.SystemCache;
+import Sharp.Data.SystemLocks;
+import Sharp.Data.SystemSqliteDatabase;
+
+module
+{
+    singleton Database = new SystemSqliteDatabase(":memory:");
+    singleton Locks = SystemLocks;
+    singleton Cache = new SystemCache(":memory:");
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Cache;
+import Sharp.Data.Database;
+import Sharp.Data.Locks;
+import Sharp.Data.LockTakenError;
+import Sharp.IO.Console;
+import Sharp.Time.Duration;
+
+public class Commands
+{
+    public Commands(private Database database, private Console console, private Cache cache, private Locks locks) {}
+
+    public async void main()
+    {
+        await this.run("migrate", () => this.migrate());
+        await this.run("lock", () => this.lock());
+        await this.run("cache", () => this.cached());
+    }
+
+    private async void run(string name, Function<Async<string>()> work)
+    {
+        try {
+            this.console.writeLine(`${name}: ${await work()}`);
+        } catch (Throwable failure) {
+            this.console.writeLine(`${name} FAILED: ${failure.getMessage()}`);
+        }
+    }
+
+    private async string migrate() =>
+        `${await this.database.execute("CREATE TABLE sharp_locks (name TEXT PRIMARY KEY, owner TEXT, expires_at INTEGER)")}`;
+
+    private async string lock()
+    {
+        const held = await this.locks.run("job", Duration.ofMinutes(1), async () => {
+            try {
+                return await this.locks.run("job", Duration.ofMinutes(1), async () => "twice");
+            } catch (LockTakenError taken) {
+                return taken.getMessage();
+            }
+        });
+        const again = await this.locks.run("job", Duration.ofMinutes(1), async () => "again");
+
+        return `${held}, ${again}`;
+    }
+
+    private async string cached()
+    {
+        await this.cache.set("name", "lamp".toBytes(), Duration.ofMinutes(1), ["shop"]);
+        const held = (await this.cache.get("name"))?.toText() ?? "none";
+        const counted = await this.cache.increment("visits") + await this.cache.increment("visits", by: 2);
+        const made = await this.cache.getOrCreate("made", async () => "new".toBytes());
+        await this.cache.removeByTag("shop");
+
+        return `${held} ${counted} ${made.toText()} ${(await this.cache.get("name")) == null}`;
+    }
+}
+SHARP
+"$sharp" debug native "$project/stores" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/stores" 2>&1) - <<'OUTPUT'
+migrate: 0
+lock: The lock "job" is held by another run., again
+cache: lamp 4 new true
+OUTPUT
+echo "The native program held a lock and a cache in its database."
+}
+
 
 sqlite() {
 # `Database` on SQLite, which a native program holds itself: in memory for a console program, and in a file that every

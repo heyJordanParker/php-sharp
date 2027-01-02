@@ -567,6 +567,18 @@ impl Named {
             });
             self.bound.extend(bound);
         }
+        // A binding to a class makes it.
+        let built = Node::Program(program).filter_map(|node| match node {
+            Node::Binding(binding) => Some(match &binding.value {
+                BindingValue::Class(class) => vec![names.get(class).to_ascii_lowercase()],
+                BindingValue::Classes(classes) => {
+                    classes.classes.iter().map(|class| names.get(class).to_ascii_lowercase()).collect()
+                }
+                BindingValue::Expression(_) => Vec::new(),
+            }),
+            _ => None,
+        });
+        self.made.extend(built.into_iter().flatten());
         // What a class names after `:`, which the program compiles with it, its base class included.
         let heritage = Node::Program(program).filter_map(|node| match node {
             Node::Inheritance(inheritance) => Some(
@@ -609,16 +621,24 @@ impl Named {
             _ => None,
         });
         self.made.extend(attributes);
-        // `toBytes` of an extension gives a `Bytes`, which the app may never name.
-        let bytes = Node::Program(program).filter_map(|node| match node {
-            Node::MethodCall(call) if members => match &call.method {
-                ClassLikeMemberSelector::Identifier(name) if name.value == b"toBytes" => Some(()),
+        // `toBytes` of an extension gives a `Bytes`, which the app may never name, and so may no file name the value a
+        // service gives.
+        let given: [(&[u8], &[u8], bool); 3] = [
+            (b"toBytes", b"sharp\\bytes", members),
+            (b"nextBytes", b"sharp\\bytes", true),
+            (b"now", b"sharp\\time\\instant", true),
+        ];
+        for (method, class, counts) in given {
+            let calls = Node::Program(program).filter_map(|node| match node {
+                Node::MethodCall(call) if counts => match &call.method {
+                    ClassLikeMemberSelector::Identifier(name) if name.value == method => Some(()),
+                    _ => None,
+                },
                 _ => None,
-            },
-            _ => None,
-        });
-        if !bytes.is_empty() {
-            self.made.insert(b"sharp\\bytes".to_vec());
+            });
+            if !calls.is_empty() {
+                self.made.insert(class.to_vec());
+            }
         }
         // `enumCases` builds each `EnumCase`, which the app may never name.
         let cases = Node::Program(program).filter_map(|node| match node {
