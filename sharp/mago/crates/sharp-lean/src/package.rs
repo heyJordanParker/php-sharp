@@ -40,14 +40,29 @@ const OPTIONS: &str = "set_option match.ignoreUnusedAlts true\n";
 pub(crate) struct Program<'program> {
     translations: &'program [Arc<Translation>],
     declarations: HashMap<&'program str, (usize, &'program Declaration)>,
-    /// The declarations in a cycle of uses that Lean cannot see end: a recursion that does not get smaller, of methods,
-    /// or of types other than one type that holds itself, whose own translation refuses it unless it holds itself only
-    /// inside containers.
+    /// Each declaration the laws reach, which is all a proof reads.
+    reached: Vec<Reached<'program>>,
+    /// The position of each of `reached`, by its Lean name.
+    positions: HashMap<&'program str, usize>,
+    /// Of the declarations the laws reach, those in a cycle of uses that Lean cannot see end: a recursion that does not
+    /// get smaller, of methods, or of types other than one type that holds itself, whose own translation refuses it
+    /// unless it holds itself only inside containers.
     recursive: HashMap<&'program str, Unmodeled>,
-    /// The methods in a cycle of calls that each pass a smaller value, which Lean sees end by their measure.
+    /// Of the methods the laws reach, those in a cycle of calls that each pass a smaller value, which Lean sees end by
+    /// their measure.
     terminating: HashSet<&'program str>,
     /// The data cases' fields, whose value a proof reads through the theorem `{key}.«$held»`.
     held: HashSet<&'program str>,
+}
+
+/// A declaration the laws reach, and the position of each one it uses, so a walk from one law to all it uses looks up no
+/// name.
+struct Reached<'program> {
+    key: &'program str,
+    /// Each declaration it uses that a translation holds, and whether the use only names the type.
+    uses: Vec<(usize, bool)>,
+    /// Each it uses that no translation holds.
+    missing: Vec<&'program Use>,
 }
 
 /// Why a declaration cannot be written to Lean.
@@ -82,14 +97,25 @@ impl<'program> Program<'program> {
             }
         }
 
-        let keys: Vec<&str> = declarations.keys().copied().collect();
+        let by_laws = reached_by_laws(translations, &declarations);
+        let keys: Vec<&str> = declarations.keys().copied().filter(|key| by_laws.contains(key)).collect();
         let positions: HashMap<&str, usize> = keys.iter().enumerate().map(|(position, key)| (*key, position)).collect();
-        let successors: Vec<Vec<usize>> = keys
+        let reached: Vec<Reached<'program>> = keys
             .iter()
             .map(|key| {
-                declarations[key].1.uses.iter().filter_map(|used| positions.get(used.key.as_str()).copied()).collect()
+                let mut reached = Reached { key, uses: Vec::new(), missing: Vec::new() };
+                for used in &declarations[key].1.uses {
+                    match positions.get(used.key.as_str()) {
+                        Some(position) => reached.uses.push((*position, used.names_only)),
+                        None => reached.missing.push(used),
+                    }
+                }
+
+                reached
             })
             .collect();
+        let successors: Vec<Vec<usize>> =
+            reached.iter().map(|declaration| declaration.uses.iter().map(|(used, _)| *used).collect()).collect();
         let mut recursive = HashMap::default();
         let mut terminating = HashSet::default();
         for part in strongly_connected_parts(&successors) {
@@ -147,32 +173,29 @@ impl<'program> Program<'program> {
 
         let held = translations.iter().flat_map(|translation| &translation.held).map(String::as_str).collect();
 
-        Self { translations, declarations, recursive, terminating, held }
+        Self { translations, declarations, reached, positions, recursive, terminating, held }
     }
 
-    /// Every declaration `key` uses, transitively, `key`'s own included. With `reads`, only those it reads inside: a use
-    /// that only names a type reaches nothing of it, since the type is written as the values of an interface when its
-    /// own text has a problem.
+    /// Every declaration `key`, which a law reaches, uses, transitively, `key`'s own included. With `reads`, only those
+    /// it reads inside: a use that only names a type reaches nothing of it, since the type is written as the values of
+    /// an interface when its own text has a problem.
     fn closure(&self, key: &str, reads: bool) -> (Vec<&'program str>, Vec<Use>) {
         let mut reached = Vec::new();
         let mut missing: Vec<Use> = Vec::new();
-        let mut seen: HashSet<&str> = HashSet::default();
-        let mut pending = vec![key];
+        let mut seen = vec![false; self.reached.len()];
+        let mut pending: Vec<usize> = self.positions.get(key).copied().into_iter().collect();
         while let Some(next) = pending.pop() {
-            let Some((&key, (_, declaration))) = self.declarations.get_key_value(next) else {
-                continue;
-            };
-            if !seen.insert(key) {
+            if std::mem::replace(&mut seen[next], true) {
                 continue;
             }
-            reached.push(key);
-            for used in &declaration.uses {
-                if self.declarations.contains_key(used.key.as_str()) {
-                    if !(reads && used.names_only) {
-                        pending.push(used.key.as_str());
-                    }
-                } else if !missing.iter().any(|known| known.key == used.key) {
-                    missing.push(used.clone());
+            let declaration = &self.reached[next];
+            reached.push(declaration.key);
+            pending.extend(
+                declaration.uses.iter().filter(|(_, names_only)| !(reads && *names_only)).map(|(used, _)| *used),
+            );
+            for used in &declaration.missing {
+                if !missing.iter().any(|known| known.key == used.key) {
+                    missing.push((*used).clone());
                 }
             }
         }
@@ -378,6 +401,35 @@ impl<'program> Program<'program> {
             .map(|part| part.into_iter().map(|position| keys[position]).collect())
             .collect()
     }
+}
+
+/// Every declaration of `declarations` the laws of `translations` reach: each their statements and their searches for the
+/// small values that break them use, transitively, and the type that declares each member, as [`Program::reached`] gives
+/// them. A cycle of uses is reached whole or not at all.
+fn reached_by_laws<'program>(
+    translations: &'program [Arc<Translation>],
+    declarations: &HashMap<&'program str, (usize, &'program Declaration)>,
+) -> HashSet<&'program str> {
+    let laws = translations.iter().flat_map(|translation| &translation.laws);
+    let mut pending: Vec<&str> = laws
+        .flat_map(|law| {
+            let searched = law.breaking.iter().flat_map(|breaking| &breaking.uses);
+
+            std::iter::once(law.statement.as_str()).chain(searched.map(|used| used.key.as_str()))
+        })
+        .collect();
+    let mut reached = HashSet::default();
+    while let Some(key) = pending.pop() {
+        let Some((_, declaration)) = declarations.get(key) else {
+            continue;
+        };
+        if reached.insert(key) {
+            pending.extend(declaration.uses.iter().map(|used| used.key.as_str()));
+            pending.extend(key.rsplit_once('.').map(|(owner, _)| owner));
+        }
+    }
+
+    reached
 }
 
 /// Whether the methods `part`, of one class, each make one parameter smaller by one step on every call among them, and

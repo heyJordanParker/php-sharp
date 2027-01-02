@@ -1,6 +1,7 @@
 //! The Lean step of `mago compile`: proves each law from its `.sharp` file, and refuses each `.sharp` file whose law is
 //! not proven.
 
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -323,19 +324,8 @@ impl Lean {
             .filter_map(|(_, law)| Some((law.statement.as_str(), scripted(law, &program)?)))
             .collect();
         let settings = settings(&library::sources(), HEARTBEATS, STEPS_HEARTBEATS);
-        let receivers: HashMap<String, bool> = translations
-            .iter()
-            .flat_map(|translation| &translation.receivers)
-            .map(|(member, property)| (names::unescaped(member), *property))
-            .collect();
-        let declared: HashSet<String> = translations
-            .iter()
-            .flat_map(|translation| &translation.declarations)
-            .map(|declaration| names::unescaped(&declaration.key))
-            .collect();
-        let sealed: HashSet<String> =
-            reach.sealed().map(|interface| names::unescaped(&names::full_name(interface.as_bytes()))).collect();
-        let names = Names { receivers: &receivers, declared: &declared, sealed: &sealed, arguments: &[] };
+        let held = LazyCell::new(|| HeldNames::of(&translations, reach));
+        let names = || held.names();
         let mut keys: HashMap<&str, String> = HashMap::default();
         let mut claimed = ProvedTests::default();
         let mut work: Vec<(&Translation, Vec<&Law>)> = Vec::new();
@@ -484,6 +474,36 @@ impl<'tests> ProvedTests<'tests> {
                 reported.entry(claim.span.file_id).or_default().push(issues::test_a_law_proves(claim));
             }
         }
+    }
+}
+
+/// What the [`Names`] of a goal read, which only a law left unproven needs.
+struct HeldNames {
+    receivers: HashMap<String, bool>,
+    declared: HashSet<String>,
+    sealed: HashSet<String>,
+}
+
+impl HeldNames {
+    fn of(translations: &[Arc<Translation>], reach: &Reach) -> Self {
+        let receivers = translations
+            .iter()
+            .flat_map(|translation| &translation.receivers)
+            .map(|(member, property)| (names::unescaped(member), *property))
+            .collect();
+        let declared = translations
+            .iter()
+            .flat_map(|translation| &translation.declarations)
+            .map(|declaration| names::unescaped(&declaration.key))
+            .collect();
+        let sealed =
+            reach.sealed().map(|interface| names::unescaped(&names::full_name(interface.as_bytes()))).collect();
+
+        Self { receivers, declared, sealed }
+    }
+
+    fn names(&self) -> Names<'_> {
+        Names { receivers: &self.receivers, declared: &self.declared, sealed: &self.sealed, arguments: &[] }
     }
 }
 
@@ -889,7 +909,7 @@ impl Proofs<'_> {
 
 /// The issues of `law` the runner's `judgment` gives: one for each case and each call whose goal it left open, with
 /// the goal in PHP#, which names the code as `names` holds it.
-fn judged(law: &Law, judgment: Judgment, names: &Names<'_>) -> Vec<Issue> {
+fn judged<'names>(law: &Law, judgment: Judgment, names: &impl Fn() -> Names<'names>) -> Vec<Issue> {
     match judgment {
         Judgment::Proved => Vec::new(),
         Judgment::Through(called) => vec![issues::through(law, &called)],
@@ -913,7 +933,7 @@ fn judged(law: &Law, judgment: Judgment, names: &Names<'_>) -> Vec<Issue> {
                     .iter()
                     .filter_map(|step| Some((step, law.proof.after.get(step.index - 1)?)))
                     .map(|(step, after)| {
-                        let (split, goal) = goal::case(&step.goal, names);
+                        let (split, goal) = goal::case(&step.goal, &names());
                         let issue = issues::unproven_invariant(law, after, &split, goal.as_deref());
 
                         if step.out_of_time { issues::out_of_time(issue) } else { issue }
@@ -930,11 +950,11 @@ fn judged(law: &Law, judgment: Judgment, names: &Names<'_>) -> Vec<Issue> {
             for step in &steps {
                 let (issue, split) = if step.condition {
                     let call = &law.proof.calls[step.index - 1];
-                    let names = Names { arguments: &call.arguments, ..*names };
+                    let names = Names { arguments: &call.arguments, ..names() };
                     (issues::unshown_condition(law, call, goal::conjunction(&step.goal, &names).as_deref()), Vec::new())
                 } else {
                     let case = &law.proof.cases[step.index - 1];
-                    let (split, goal) = goal::case(&step.goal, names);
+                    let (split, goal) = goal::case(&step.goal, &names());
                     (issues::unproven_case(law, case, &split, goal.as_deref()), split)
                 };
                 let key = (step.index, step.condition, split);
@@ -1107,11 +1127,10 @@ mod tests {
     #[test]
     fn a_proof_or_a_module_the_checker_wrote_wrong_names_no_lean() {
         let (receivers, declared, sealed) = (HashMap::default(), HashSet::default(), HashSet::default());
-        let rejected = judged(
-            &law(),
-            Judgment::Rejected("unknown identifier 'Code.App.Shared.Money.add'".to_owned()),
-            &Names { receivers: &receivers, declared: &declared, sealed: &sealed, arguments: &[] },
-        );
+        let rejected =
+            judged(&law(), Judgment::Rejected("unknown identifier 'Code.App.Shared.Money.add'".to_owned()), &|| {
+                Names { receivers: &receivers, declared: &declared, sealed: &sealed, arguments: &[] }
+            });
         let refused = issues::generated_module_refused(
             &law(),
             "Code.App.Shared.Money",
