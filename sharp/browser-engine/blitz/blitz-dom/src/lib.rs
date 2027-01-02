@@ -93,6 +93,7 @@ mod accessibility;
 pub use crate::layout::LayoutPassState;
 pub use crate::layout::paint_tree::{HoistedPaintChild, StackingContext, hoisted_child_position};
 pub use crate::layout::replaced::IntrinsicSizes;
+pub use crate::layout::table::TableLine;
 #[cfg(feature = "custom-widget")]
 pub use crate::node::Widget;
 pub use parley_web::{full_size_kana, full_width};

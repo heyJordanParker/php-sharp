@@ -1852,18 +1852,15 @@ impl Node {
             .unwrap_or(crate::util::Point { x, y })
     }
 
-    /// Whether this node can act as an [`offset_parent`](Self::offset_parent): a positioned
-    /// element, or one of the elements that always qualify (`body`, `td`, `th`).
-    pub(crate) fn is_offset_parent(&self) -> bool {
-        let Some(styles) = self.primary_styles() else {
+    /// Whether this node can act as an [`offset_parent`](Self::offset_parent) of `child`: a positioned
+    /// element, `body`, or a table or a cell around one that is not positioned itself.
+    pub(crate) fn is_offset_parent(&self, child: &Self) -> bool {
+        let is_static = |node: &Self| node.primary_styles().is_some_and(|styles| styles.get_box().position == Position::Static);
+        if self.primary_styles().is_none() {
             return false;
-        };
-        if styles.get_box().position != Position::Static {
-            return true;
         }
-        self.data.is_element_with_tag_name(&local_name!("body"))
-            || self.data.is_element_with_tag_name(&local_name!("td"))
-            || self.data.is_element_with_tag_name(&local_name!("th"))
+        let is = |name: LocalName| self.data.is_element_with_tag_name(&name);
+        !is_static(self) || is(local_name!("body")) || is_static(child) && (is(local_name!("td")) || is(local_name!("th")) || is(local_name!("table")))
     }
 
     /// Whether this node is a non-positioned `body` element. When such an element is the
@@ -1882,7 +1879,7 @@ impl Node {
         let mut node = self;
         loop {
             node = self.with(node.containing_block()?);
-            if node.is_offset_parent() {
+            if node.is_offset_parent(self) {
                 return Some(node);
             }
         }
@@ -2039,7 +2036,7 @@ impl Node {
             let Some(inline_root) = self.inline_root_ancestor() else {
                 return crate::util::Point { x, y };
             };
-            if inline_root.is_offset_parent() && !inline_root.is_static_body() {
+            if inline_root.is_offset_parent(self) && !inline_root.is_static_body() {
                 let border = inline_root.final_layout().border;
                 return crate::util::Point {
                     x: x - border.left,
@@ -2058,8 +2055,8 @@ impl Node {
                 break;
             };
             let parent = self.with(parent_id);
-            if parent.is_offset_parent() && !parent.is_static_body() {
-                let border = parent.final_layout().border;
+            if parent.is_offset_parent(self) && !parent.is_static_body() {
+                let border = if parent.collapsed_border.get().is_some() { parent.unrounded_layout() } else { parent.final_layout() }.border;
                 x -= border.left;
                 y -= border.top;
                 break;
@@ -2073,6 +2070,14 @@ impl Node {
     /// borders and scrollbar)
     pub fn client_width(&self) -> f32 {
         let layout = self.final_layout();
+        // A table's own borders count, as Chrome has it.
+        if self.flags.is_table_root() {
+            return layout.size.width;
+        }
+        if self.collapsed_border.get().is_some() {
+            let inner = self.unrounded_layout();
+            return (inner.size.width - inner.border.left - inner.border.right).round() - layout.scrollbar_size.width;
+        }
         layout.size.width - layout.border.left - layout.border.right - layout.scrollbar_size.width
     }
 
@@ -2080,6 +2085,9 @@ impl Node {
     /// borders and scrollbar)
     pub fn client_height(&self) -> f32 {
         let layout = self.final_layout();
+        if self.flags.is_table_root() {
+            return layout.size.height;
+        }
         let inner = self.unrounded_layout();
         (inner.size.height - inner.border.top - inner.border.bottom).round() - layout.scrollbar_size.height
     }

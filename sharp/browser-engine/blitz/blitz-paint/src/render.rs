@@ -94,24 +94,6 @@ impl<'a> PhysicalTracks<'a> {
     pub(crate) fn iter(self) -> impl ExactSizeIterator<Item = taffy::Line<f32>> + 'a {
         (0..self.positions.len()).map(move |index| self.get(index))
     }
-
-    /// The physical start position of the first track
-    pub(crate) fn origin(self) -> f32 {
-        if self.positions.is_empty() {
-            0.0
-        } else {
-            self.get(0).start
-        }
-    }
-
-    /// Total distance from the start of the first track to the end of the last track
-    pub(crate) fn span(self) -> f32 {
-        if self.positions.is_empty() {
-            0.0
-        } else {
-            self.get(self.positions.len() - 1).end - self.get(0).start
-        }
-    }
 }
 
 /// A short-lived struct which holds a bunch of parameters for rendering a scene so
@@ -708,15 +690,17 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         } else {
                             let is_native = paints_own_box && cx.draw_native_box(scene);
                             let paints_own_box = paints_own_box && !is_native;
+                            let whole = cx.without_captions();
                             if paints_own_box {
                                 cx.draw_background(scene);
                                 cx.draw_inset_box_shadow(scene);
                             }
                             cx.draw_table_row_backgrounds(scene);
-                            cx.draw_table_borders(scene);
-                            if paints_own_box {
+                            // The table draws the lines that its cells share.
+                            if paints_own_box && cx.node.collapsed_border.get().is_none() {
                                 cx.draw_border(scene);
                             }
+                            cx.frame = whole;
                         }
                         cx.stroke_devtools(scene);
 
@@ -754,6 +738,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_marker(scene, content_position);
                                 cx.draw_label(scene, content_position);
                                 cx.draw_children(scene, cx.transform, child_clip_rect);
+                                cx.draw_table_borders(scene);
                             },
                         );
 
@@ -1173,6 +1158,17 @@ impl ElementCx<'_, '_> {
                 &mut draw_text_context,
             );
         }
+    }
+
+    /// Leaves a table's captions out of its own box, and gives the box with them.
+    fn without_captions(&mut self) -> CssBox {
+        let whole = self.frame.clone();
+        if let blitz_dom::node::SpecialElementData::TableRoot(table) = &self.element.special_data {
+            let (above, below) = *table.around.borrow();
+            self.frame.border_box.y0 += f64::from(above) * self.scale;
+            self.frame.border_box.y1 -= f64::from(below) * self.scale;
+        }
+        whole
     }
 
     /// Draws a fieldset's own box, whose upper border goes through the middle of its legend and leaves that free.

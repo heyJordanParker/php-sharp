@@ -1,5 +1,6 @@
 use anyrender::{AntiAliasing, PaintScene};
 use blitz_dom::CopyStyleGetters;
+use blitz_dom::TableLine;
 use blitz_dom::node::SpecialElementData;
 use kurbo::{BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _, Stroke, Vec2};
 use peniko::{Color, Fill};
@@ -531,80 +532,90 @@ impl ElementCx<'_, '_> {
             return;
         }
 
-        let Some(grid_info) = &mut *table.computed_grid_info.borrow_mut() else {
+        let Some(grid_info) = &*table.computed_grid_info.borrow() else {
             return;
         };
-        let Some(border_style) = table.border_style.as_deref() else {
-            return;
+        let top = f64::from(table.around.borrow().0);
+        let lines = |tracks: PhysicalTracks<'_>, before: f64| -> Vec<f64> {
+            let starts = tracks.iter().map(|track| before + f64::from(track.start));
+            starts.chain(tracks.iter().last().map(|track| before + f64::from(track.end))).collect()
         };
-
-        let outer_border_style = self.style.get_border();
-
-        let cols = PhysicalTracks::from_tracks(&grid_info.columns);
-        let rows = PhysicalTracks::from_tracks(&grid_info.rows);
-
-        // TODO: support different colors for different borders
-        let current_color = self.style.clone_color();
-        let border_color = border_style
-            .border_top_color
-            .resolve_to_absolute(&current_color)
-            .as_srgb_color();
-
-        // No need to draw transparent borders (as they won't be visible anyway)
-        if border_color == Color::TRANSPARENT {
-            return;
-        }
-
-        // Border widths are not adjusted for border-style in computed styles,
-        // so a border with `none`/`hidden` style must be treated as zero-width.
-        if border_style.border_top_style.none_or_hidden() {
-            return;
-        }
-
-        // The borders are laid out as the gutters between the tracks, and as the border
-        // of the table around them. Track positions are relative to the table's border box.
-        let border_width = table.style.gap.map(|gap| gap.into_raw().value() as f64);
-        let left = cols.origin() as f64 - border_width.width;
-        let right = (cols.origin() + cols.span()) as f64 + border_width.width;
-        let top = rows.origin() as f64 - border_width.height;
-        let bottom = (rows.origin() + rows.span()) as f64 + border_width.height;
-
-        let mut fill = |x0: f64, y0: f64, x1: f64, y1: f64| {
-            let shape = Rect::new(x0, y0, x1, y1).scale_from_origin(self.scale);
-            scene.fill(
-                Fill::NonZero,
-                self.transform,
-                border_color,
-                None,
-                &shape,
-                AntiAliasing::Enabled,
-            );
+        let (columns, rows) = (lines(PhysicalTracks::from_tracks(&grid_info.columns), 0.0), lines(PhysicalTracks::from_tracks(&grid_info.rows), top));
+        let [across, down] = &table.edges;
+        let half = |lines: &[Vec<Option<TableLine>>], row: Option<usize>, at: Option<usize>| -> f64 {
+            let line = row.zip(at).and_then(|(row, at)| *lines.get(row)?.get(at)?);
+            line.map_or(0.0, |line| f64::from(line.width) / 2.0)
         };
+        // Where lines meet, the widest goes through and the others end at it.
+        let end = |own: f64, others: f64| if own >= others { others } else { -others };
 
-        // Horizontal borders: the outer edges, then the gutters between adjacent row tracks.
-        // The vertical borders are drawn between them so that no corner is painted twice.
-        if outer_border_style.border_top_style != BorderStyle::Hidden {
-            fill(left, top, right, top + border_width.height);
+        for (row, (y, edges)) in rows.iter().zip(across).enumerate() {
+            for (at, edge) in edges.iter().enumerate() {
+                let (Some(edge), Some(&left), Some(&right)) = (edge, columns.get(at), columns.get(at + 1)) else { continue };
+                let wide = f64::from(edge.width) / 2.0;
+                let meets = |at: usize| end(wide, half(down, row.checked_sub(1), Some(at)).max(half(down, Some(row), Some(at))));
+                self.draw_edge(scene, edge, Rect::new(left - meets(at), y - wide, right + meets(at + 1), y + wide), true);
+            }
         }
-        if outer_border_style.border_bottom_style != BorderStyle::Hidden {
-            fill(left, bottom - border_width.height, right, bottom);
+        for (at, edges) in down.iter().enumerate() {
+            let (Some(&above), Some(&below)) = (rows.get(at), rows.get(at + 1)) else { continue };
+            for (column, edge) in edges.iter().enumerate() {
+                let (Some(edge), Some(&x)) = (edge, columns.get(column)) else { continue };
+                let wide = f64::from(edge.width) / 2.0;
+                let meets = |row: usize| end(wide, half(across, Some(row), column.checked_sub(1)).max(half(across, Some(row), Some(column))));
+                self.draw_edge(scene, edge, Rect::new(x - wide, above - meets(at), x + wide, below + meets(at + 1)), false);
+            }
         }
-        for (prev, next) in rows.iter().zip(rows.iter().skip(1)) {
-            fill(left, prev.end as f64, right, next.start as f64);
-        }
+    }
 
-        // Vertical borders, one segment per row
-        for row in rows.iter() {
-            let (y0, y1) = (row.start as f64, row.end as f64);
-            if outer_border_style.border_left_style != BorderStyle::Hidden {
-                fill(left, y0, left + border_width.width, y1);
+    /// Draws one line between two cells in the color and the style of the border that won it.
+    fn draw_edge(&self, scene: &mut impl PaintScene, edge: &TableLine, place: Rect, is_across: bool) {
+        let Some(styles) = self.context.dom.get_node(edge.node_id).and_then(|node| node.primary_styles()) else { return };
+        let border = styles.get_border();
+        let (color, style) = match edge.side {
+            0 => (&border.border_top_color, border.border_top_style),
+            1 => (&border.border_right_color, border.border_right_style),
+            2 => (&border.border_bottom_color, border.border_bottom_style),
+            _ => (&border.border_left_color, border.border_left_style),
+        };
+        let color = color.resolve_to_absolute(&styles.clone_color()).as_srgb_color();
+        if color == Color::TRANSPARENT || edge.width <= 0.0 {
+            return;
+        }
+        let place = Rect::new(place.x0.round(), place.y0.round(), place.x1.round(), place.y1.round());
+        let mut fill = |part: Rect| scene.fill(Fill::NonZero, self.transform, color, None, &part.scale_from_origin(self.scale), AntiAliasing::Enabled);
+        let (long, wide) = if is_across { (place.width(), place.height()) } else { (place.height(), place.width()) };
+        let mut part = |from: f64, to: f64, before: f64, after: f64| {
+            fill(if is_across {
+                Rect::new(place.x0 + from, place.y0 + before, place.x0 + to, place.y0 + after)
+            } else {
+                Rect::new(place.x0 + before, place.y0 + from, place.x0 + after, place.y0 + to)
+            });
+        };
+        match style {
+            BorderStyle::Double if wide >= 3.0 => {
+                let line = (wide / 3.0).round().max(1.0);
+                part(0.0, long, 0.0, line);
+                part(0.0, long, wide - line, wide);
             }
-            if outer_border_style.border_right_style != BorderStyle::Hidden {
-                fill(right - border_width.width, y0, right, y1);
+            BorderStyle::Dashed | BorderStyle::Dotted => {
+                let (dash, gap) = match style {
+                    BorderStyle::Dotted => (wide, wide),
+                    _ if wide >= 3.0 => (wide * 2.0, wide),
+                    _ => (wide * 3.0, wide * 2.0),
+                };
+                // As many dashes as bring the gaps nearest to what they should be, with one at each end.
+                let fewer = ((long + gap) / (dash + gap)).floor();
+                let gap_of = |dashes: f64| (long - dashes * dash) / (dashes - 1.0);
+                let (wider, closer) = (gap_of(fewer), gap_of(fewer + 1.0));
+                let gap = if closer <= 0.0 || (wider - gap).abs() < (closer - gap).abs() { wider } else { closer };
+                let mut at = 0.0;
+                while at < long {
+                    part(at.round(), (at + dash).min(long).round(), 0.0, wide);
+                    at += dash + if gap > 0.0 && gap.is_finite() { gap } else { long };
+                }
             }
-            for (prev, next) in cols.iter().zip(cols.iter().skip(1)) {
-                fill(prev.end as f64, y0, next.start as f64, y1);
-            }
+            _ => part(0.0, long, 0.0, wide),
         }
     }
 

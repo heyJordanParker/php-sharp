@@ -1,0 +1,61 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Tables of every kind</title><style>
+body { font: 16px/20px "Liberation Sans"; margin: 8px; width: 800px } td, th { background: #eee } .c { border-collapse: collapse } .c td, .c th { border: 1px solid } section { margin-bottom: 6px } .p0 td, .p0 th { padding: 0 } </style></head><body>
+<section><table><caption>A caption</caption><tr><td>1</td><td>2</td></tr></table></section>
+<section><table style="width: 300px"><caption style="caption-side: bottom; padding: 5px">Below, and long enough that it wraps around in this table of its own</caption><tr><td>1</td><td>2</td></tr></table></section>
+<section><table style="width: 400px"><tr><td style="width: 25%">a</td><td>b</td><td style="width: 50%">c</td></tr><tr><td>longer</td><td>x</td><td>y</td></tr></table></section>
+<section><table><tr><td style="width: 50%">some words</td><td>b</td></tr></table></section>
+<section><table style="width: 100%"><tr><td style="width: 1%">narrow words</td><td>wide</td><td width="100">attr</td></tr></table></section>
+<section><table><tr><td colspan="2">A cell over two columns, and longer than both</td></tr><tr><td>a</td><td>bbbb</td></tr></table></section>
+<section><table style="width: 500px"><tr><td colspan="2" style="width: 300px">over two</td><td>c</td></tr><tr><td>a</td><td>bbbb</td><td>cc</td></tr></table></section>
+<section><table style="width: 300px"><colgroup><col style="width: 50px"><col><col style="width: 30%"></colgroup><tr><td>a</td><td>b</td><td>c</td></tr></table></section>
+<section><table style="width: 300px"><colgroup span="2" width="40"></colgroup><tr><td>a</td><td>b</td><td>c</td></tr></table></section>
+<section><table style="height: 200px"><tr><td>a</td></tr><tr><td>b<br>c</td></tr><tr><td>d</td></tr></table></section>
+<section><table style="height: 200px"><thead><tr><td>head</td></tr></thead><tbody><tr><td>a</td></tr><tr><td>b</td></tr></tbody><tfoot><tr><td>foot</td></tr></tfoot></table></section>
+<section><table style="height: 200px"><thead><tr><td>head</td></tr></thead><tbody><tr style="height: 100%"><td>a</td></tr></tbody></table></section>
+<section><table style="height: 200px"><tr style="height: 30%"><td>a</td></tr><tr><td>b</td></tr><tr style="height: 40px"><td>c</td></tr></table></section>
+<section><table style="height: 200px"><tr style="height: 40px"><td>a</td></tr><tr style="height: 60px"><td>b</td></tr></table></section>
+<section><table><tr><td style="height: 50px">a</td><td>b</td></tr><tr style="height: 10px"><td>c</td><td>d<br>e</td></tr></table></section>
+<section><table><tr><td rowspan="2" style="height: 100px">a</td><td>b</td></tr><tr><td>c</td></tr></table></section>
+<section><table><tr><td rowspan="3">a<br>a<br>a<br>a<br>a</td><td>b</td></tr><tr><td>c</td></tr><tr style="height: 30px"><td>d</td></tr></table></section>
+<section><table class="c"><tr><td style="border-width: 5px">a</td><td>b</td></tr><tr><td>c</td><td style="border-width: 3px">d</td></tr></table></section>
+<section><table class="c" style="border: 10px solid red; width: 200px"><tr><td>a</td><td>b</td></tr></table></section>
+<section><table class="c" style="border: hidden"><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table></section>
+<section><table class="c"><tr><td style="border-right-style: hidden">a</td><td style="border-left-width: 9px">b</td></tr></table></section>
+<section><table style="border-spacing: 10px 4px; border: 3px solid; padding: 7px"><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table></section>
+<section><table style="table-layout: fixed; width: 300px"><tr><td style="width: 50px">a long text that wraps</td><td>b</td><td>c</td></tr><tr><td>x</td><td colspan="2">y</td></tr></table></section>
+<section><table style="table-layout: fixed; width: 300px"><col style="width: 20%"><col><tr><td>a</td><td colspan="2">b</td></tr></table></section>
+<section><table style="width: 200px"><tr><td>unbreakablelongword</td><td>some words that wrap as they have little room here</td></tr></table></section>
+<section style="width: 250px"><table><tr><td>some words that wrap here and there</td><td>other words that are also there</td></tr></table></section>
+<section style="width: 250px"><table><tr><td style="white-space: nowrap">never wraps at all</td><td>other words that are also there</td></tr></table></section>
+<section><table><tr><td style="min-width: 120px">a</td><td style="max-width: 30px">bbb bbb bbb</td><td style="width: 60px; padding: 10px">c</td></tr></table></section>
+<section><table style="width: 300px"><tr><td style="vertical-align: top">a</td><td style="vertical-align: bottom">b</td><td style="height: 60px; vertical-align: middle">c</td><td style="vertical-align: baseline; font-size: 30px; line-height: 40px">d</td><td style="vertical-align: baseline">e</td></tr></table></section>
+<section><table><tr><td></td><td>b</td></tr><tr><td></td><td></td></tr></table></section>
+<section><table><tr></tr><tr><td>after an empty row</td></tr></table></section>
+<section><table></table></section>
+<section style="display: flex"><table><tr><td>in flex</td></tr></table><table style="flex: 1"><tr><td>grows</td><td>x</td></tr></table></section>
+<section><table style="min-width: 300px"><tr><td>a</td><td>bb</td></tr></table></section>
+<section><table style="max-width: 100px"><tr><td>some words that wrap</td></tr></table></section>
+<section><table style="width: 50%; margin: 0 auto"><tr><td>centered</td></tr></table></section>
+<section><div style="display: table; width: 200px"><div style="display: table-row"><div style="display: table-cell">a</div><div style="display: table-cell">b</div></div></div></section>
+<section><div style="display: table-cell; width: 90px">lone cell</div></section>
+<section><table style="width: 300px"><tr><td><div style="width: 100%">a</div></td><td><input style="width: 100%"></td></tr></table></section>
+<section><table style="height: 100px"><tr><td><div style="height: 100%; background: red">fills</div></td></tr></table></section>
+<section><table style="width: 300px"><tr><td>1</td><td>22</td><td>333</td></tr><tr><td colspan="3">all</td></tr></table></section>
+<section><table style="width: 400px"><tr><td width="100">a</td><td width="100">b</td></tr></table></section>
+<section><table style="width: 400px"><tr><td width="100">a</td><td>b</td><td width="25%">c</td></tr></table></section>
+<section><table border="1" cellpadding="5" cellspacing="0" width="300" align="right"><tr><th>H</th><td align="right" valign="top">x</td></tr></table></section>
+<section><table class="c" id="k" style="width: 200px"><colgroup><col id="c1" style="background: #fdd"><col span="2"></colgroup><thead id="h"><tr id="r1"><th>a</th><th style="border: 4px double #00f">b</th><th>c</th></tr></thead><tbody><tr id="r2" style="height: 40px"><td style="border-bottom: 5px dashed red">d</td><td>e</td><td>f</td></tr><tr><td>g</td><td colspan="2" style="border: 3px dotted green">h</td></tr></tbody></table></section>
+<section><table style="width: 200px; position: relative; top: 4px"><tr><td>x</td><td style="position: relative"><i style="position: absolute; right: 0; bottom: 0; width: 4px; height: 4px; background: red"></i>y</td></tr></table></section>
+<section><table dir="rtl" style="width: 200px"><tr><td>one</td><td>t</td></tr></table></section>
+<section><table style="width: 200px"><tr style="display: none"><td>none</td></tr><tr style="visibility: collapse"><td>collapse</td></tr><tr><td>row</td></tr></table></section>
+<section><table><tr><td colspan="100">over many</td></tr><tr><td>1</td><td>2</td></tr></table></section>
+<section><table><tr><td rowspan="0">all</td><td>1</td></tr><tr><td>2</td></tr></table></section>
+<section><table style="width: 300px"><tbody style="height: 100px"><tr><td>1</td></tr><tr><td>2</td></tr></tbody></table></section>
+<script>
+  window.out = []; const round = (n) => Math.round(n * 2) / 2;
+  document.querySelectorAll("section").forEach((section, index) => { const all = [...section.querySelectorAll("table, caption, tr, td, th, tbody, div, input")], [x, y] = [section.getBoundingClientRect().x, section.getBoundingClientRect().y]; out.push(`${index + 1}: ${round(section.getBoundingClientRect().height)}`); for (const one of all) { const r = one.getBoundingClientRect(); out.push(`  ${one.localName} ${[r.x - x, r.y - y, r.width, r.height].map(round).join(" ")}`); } });
+  for (const id of ["k", "c1", "h", "r1", "r2"]) { const one = document.getElementById(id), style = getComputedStyle(one), r = one.getBoundingClientRect(); out.push(`${id} ${one.offsetLeft} ${one.offsetTop} ${one.offsetWidth} ${one.offsetHeight} ${one.offsetParent?.localName} ${one.clientWidth} ${one.clientHeight} ${style.width} ${style.height} ${round(r.width)} ${round(r.height)}`); }
+  document.querySelectorAll("#k td, #k th").forEach((one) => { const style = getComputedStyle(one); out.push(`${one.textContent} ${style.borderWidth} ${style.borderStyle} ${one.clientWidth} ${one.clientHeight} ${one.clientLeft} ${one.clientTop} ${style.width} ${style.height}`); });
+  document.querySelectorAll("table").forEach((one) => out.push(`${one.clientLeft} ${one.clientTop} ${one.clientWidth} ${one.clientHeight} ${one.offsetWidth} ${one.offsetHeight} ${round(parseFloat(getComputedStyle(one).width))} ${getComputedStyle(one).height}`));
+  out.push(JSON.stringify(k.innerText));
+</script></body></html>

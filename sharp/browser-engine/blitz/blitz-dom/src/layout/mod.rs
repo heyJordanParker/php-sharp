@@ -39,6 +39,7 @@ pub(crate) mod paint_tree;
 pub(crate) mod replaced;
 pub(crate) mod round;
 pub(crate) mod table;
+mod table_size;
 #[cfg(feature = "writing-mode")]
 pub(crate) mod writing_mode;
 
@@ -496,11 +497,22 @@ impl LayoutPassState<'_> {
                         doc: self,
                         ctx: context,
                         style: None,
+                        top: 0.0,
                     };
-                    let wide = table_wrapper.size_columns(inputs);
+                    let (sizes, size) = table_wrapper.size(inputs);
+                    let (above, below) = table_wrapper.captions(size, inputs.run_mode);
+                    if inputs.run_mode != RunMode::PerformLayout {
+                        return taffy::LayoutOutput::from_outer_size(taffy::Size { width: size.width, height: size.height + above + below });
+                    }
+                    table_wrapper.set_tracks(&sizes);
+                    table_wrapper.top = above;
                     let mut inputs = inputs;
-                    inputs.known_dimensions.width = wide.or(inputs.known_dimensions.width);
+                    inputs.known_dimensions = size.map(Some);
                     let mut output = compute_grid_layout(&mut table_wrapper, node_id, inputs);
+                    table_wrapper.place_parts(dom_node_id(node_id));
+                    output.size.height += above + below;
+                    output.baselines.first = output.baselines.first.map(|line| line + above);
+                    output.baselines.last = output.baselines.last.map(|line| line + above);
 
                     // Absolutely positioned children take no part in the table grid. Their
                     // static position is the top-left of the table's content box.
@@ -517,7 +529,7 @@ impl LayoutPassState<'_> {
                             .resolve_or_zero(parent_width, resolve_calc_value);
                         let static_position = taffy::Point {
                             x: padding.left + border.left,
-                            y: padding.top + border.top,
+                            y: padding.top + border.top + above,
                         }
                         .map(|pos| AxisStaticPosition::from_edge(pos, AxisStaticEdge::Start));
                         let in_flow_count = context.cells.len();

@@ -3214,13 +3214,6 @@ impl BaseDocument {
         }
 
         let node = self.get_node(node_id)?;
-        // a row and a row group are as large as their cells
-        if let Some(d) = node.primary_styles().map(|s| s.clone_display()) {
-            use style::values::specified::box_::DisplayInside as D;
-            if matches!(d.inside(), D::TableRow | D::TableRowGroup | D::TableHeaderGroup | D::TableFooterGroup) {
-                return node.children.iter().filter_map(|&c| self.get_node(c).filter(|c| c.is_element()).and_then(|_| self.get_client_bounding_rect(c))).reduce(BoundingRect::union);
-            }
-        }
         if let Some(rect) = self.shape_in_window(node) {
             return Some(rect);
         }
@@ -3311,7 +3304,7 @@ impl BaseDocument {
         let scroll = self.client_scroll_offset(inline_root);
         let mut x = bounds.x + scroll.x;
         let mut y = bounds.y + scroll.y;
-        let offset_parent = if inline_root.is_offset_parent() {
+        let offset_parent = if inline_root.is_offset_parent(node) {
             Some(inline_root)
         } else {
             inline_root.offset_parent()
