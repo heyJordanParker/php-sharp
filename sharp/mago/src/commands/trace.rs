@@ -95,10 +95,11 @@ const HELPER_SHARE: usize = 40;
                   of its methods. Where a call can run several classes, one that a symbol names is the one that runs, as \
                   `StripePayments` in `sharp trace Checkout.pay StripePayments.charge`.\n\n\
                   A text that is no name, as a route's path or an error's message, stands for the methods it leads to, as \
-                  in `sharp trace \"/orders/{id}\"`."
+                  in `sharp trace \"/orders/{id}\"`. A file and a line, as `app/Shop/Checkout.sharp:12` in an error, stand for the \
+                  method there."
 )]
 pub struct TraceCommand {
-    /// The names of methods, functions or classes, or a text of the code. With none, the code the app starts at, each `main` of the project.
+    /// The names of methods, functions or classes, a file and a line, or a text of the code. With none, the code the app starts at, each `main` of the project.
     #[arg(value_name = "SYMBOL")]
     pub symbols: Vec<String>,
 
@@ -132,7 +133,9 @@ impl TraceCommand {
         let mut registered: Vec<Registration> = Vec::new();
         for symbol in &self.symbols {
             let (mut starts, mut refused) = starts(&server, symbol, &namespaces);
-            if is_text(&server, symbol) {
+            if let Some(declaration) = at_line(&server, symbol) {
+                (starts, refused) = (vec![declaration], None);
+            } else if is_text(&server, symbol) {
                 let places = places_of(&server, symbol);
                 if places.len() > PLACES {
                     let places: Vec<String> = places.iter().map(|place| place.shown()).collect();
@@ -333,6 +336,29 @@ fn starts(server: &Server, symbol: &str, namespaces: &HashSet<String>) -> (Vec<D
     }
 
     (namesakes, Some(refused))
+}
+
+/// The declaration whose code holds the line `symbol` names, as `app/Shop/Checkout.sharp:12` in an error does. The path
+/// may be absolute.
+fn at_line(server: &Server, symbol: &str) -> Option<Declaration> {
+    let (path, line) = symbol.rsplit_once(':')?;
+    let line: u32 = line.parse().ok()?;
+    let file = server.database().files().filter(|file| file.file_type == FileType::Host).find(|file| {
+        let name = String::from_utf8_lossy(&file.name);
+
+        path.strip_suffix(&*name).is_some_and(|before| before.is_empty() || before.ends_with('/'))
+    })?;
+    let source = file.sharp_source();
+    let mut start = 0;
+    for text in source.split_inclusive(|byte| *byte == b'\n') {
+        let at = u32::try_from(start + text.len() - text.trim_ascii_start().len()).ok()?;
+        if file.line_number(file.contents_offset(at, false)) + 1 == line && !text.trim_ascii().is_empty() {
+            return declaration_at(server, file.id, at);
+        }
+        start += text.len();
+    }
+
+    None
 }
 
 /// Whether `symbol` may be a text an agent read, as a route's path or an error's message, since nothing of the project

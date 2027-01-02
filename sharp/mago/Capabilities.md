@@ -118,3 +118,4 @@
 - A PHP# developer can run parallel searches with enclosing files via `sharp search`.
 - A PHP# developer can read all the code a call of a method runs with `sharp trace`.
 - A PHP# developer can read the code a route's path or an error's message leads to with `sharp trace`.
+- A PHP# developer can read the code of the line an error names with `sharp trace`.

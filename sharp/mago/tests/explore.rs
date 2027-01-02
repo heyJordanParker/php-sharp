@@ -918,3 +918,17 @@ fn trace_prints_a_static_field_that_runs_code_of_the_project_when_its_class_is_f
     assert!(!count.contains("lamp") && !count.contains("What a shop sells."), "{count}");
     assert!(count.contains("    // How many were made.\n"), "{count}");
 }
+
+#[test]
+fn trace_of_a_file_and_a_line_prints_the_method_there() {
+    let project = desk();
+    let absolute = project.path().join("app/Shop/Desk.sharp:14").display().to_string();
+
+    let guard = stdout(&sharp(project.path(), &["trace", "app/Shop/Desk.sharp:10"]));
+    let refund = stdout(&sharp(project.path(), &["trace", &absolute]));
+    let nowhere = sharp(project.path(), &["trace", "app/Shop/Desk.sharp:900"]);
+
+    assert!(guard.starts_with("# App.Shop.Desk.guard, called by "), "{guard}");
+    assert!(refund.starts_with("# App.Shop.Desk.refund, called by "), "{refund}");
+    assert!(!nowhere.status.success(), "{}", printed(&nowhere));
+}
