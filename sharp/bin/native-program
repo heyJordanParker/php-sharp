@@ -12090,8 +12090,21 @@ cp "$sharp" "$install/bin/sharp"
 ln -s "$(dirname "$sharp")/library" "$install/libexec/sharp/library"
 ln -s "$SHARP_EVAL_ARCHIVE" "$install/libexec/sharp/native/libmago_native.a"
 ln -s "$SHARP_SYSTEM_LIBRARIES" "$install/libexec/sharp/native/system"
-"$install/bin/sharp" build
+# The linter runs for a plain PHP file, after the analyzer, and both take the host one compile makes.
+cat > app/Checks/Old.php <<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Checks;
+
+final class Old {}
+PHP
+"$install/bin/sharp" build 2>&1 | tail -12 || echo without-log-failed
+MAGO_LOG=mago::extensions=debug,sharp::extensions=debug "$install/bin/sharp" build 2>&1 | tee "$project/checked.log" | tail -12
 [[ $(< reached) == 'the hook' ]]
+echo "compiles: $(grep -c 'Compiled the extension host' "$project/checked.log")"
+[[ $(grep -c 'Compiled the extension host' "$project/checked.log") == 1 ]]
 echo "The native sharp build compiled an extension host and ran its hook."
 }
 

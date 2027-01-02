@@ -40,6 +40,33 @@ type Running = Vec<(BTreeMap<String, ExtensionHostConfiguration>, Weak<Hosts>)>;
 
 static RUNNING: Mutex<Running> = Mutex::new(Vec::new());
 
+/// The programs compiled for each configuration since the build that runs now started, or none between builds.
+#[cfg(feature = "native")]
+type Programs = Option<Vec<(BTreeMap<String, ExtensionHostConfiguration>, Vec<HostProgram>)>>;
+
+#[cfg(feature = "native")]
+static PROGRAMS: Mutex<Programs> = Mutex::new(None);
+
+/// One build, whose analyzer and linter run the programs it compiled once for each configuration.
+#[cfg(feature = "native")]
+pub(crate) struct Build;
+
+#[cfg(feature = "native")]
+impl Build {
+    pub(crate) fn start() -> Self {
+        *PROGRAMS.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vec::new());
+
+        Self
+    }
+}
+
+#[cfg(feature = "native")]
+impl Drop for Build {
+    fn drop(&mut self) {
+        *PROGRAMS.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
 /// What the hosts running for `extension_hosts` read from outside the engine since they started, or none when no hosts
 /// run for that configuration.
 pub(crate) fn host_reads(extension_hosts: &BTreeMap<String, ExtensionHostConfiguration>) -> Option<Reads> {
@@ -122,7 +149,19 @@ fn hosts(
     }
 
     #[cfg(feature = "native")]
-    return compiled(&enabled, first.directory(), environment).map(Some);
+    return {
+        let mut programs = PROGRAMS.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = programs.iter().flatten().find(|(configuration, _)| configuration == extension_hosts);
+        let compiled = match kept {
+            Some((_, compiled)) => compiled.clone(),
+            None => compiled(&enabled, first.directory(), environment)?,
+        };
+        if let Some(programs) = programs.as_mut() {
+            programs.push((extension_hosts.clone(), compiled.clone()));
+        }
+
+        Ok(Some(compiled.into_iter().map(|program| Box::new(ProcessHost::new(program)) as _).collect()))
+    };
 
     #[cfg(not(feature = "native"))]
     {
@@ -150,7 +189,7 @@ fn compiled(
     enabled: &[(&String, &ExtensionHostConfiguration)],
     directory: &Path,
     environment: &Environment,
-) -> Result<Vec<Box<dyn ExtensionHost>>, WorkerError> {
+) -> Result<Vec<HostProgram>, WorkerError> {
     let mut project = DefaultHasher::new();
     directory.hash(&mut project);
     let cache = mago_sharp_lean::cache_root(environment).map_err(WorkerError::Sdk)?;
@@ -176,15 +215,14 @@ fn compiled(
             placed
                 .ok_or_else(|| unloaded(String::from_utf8_lossy(&output.stderr).into_owned()))?
                 .map_err(WorkerError::Sdk)?;
-            let program = HostProgram {
+            tracing::debug!("Compiled the extension host `{name}`.");
+            Ok(HostProgram {
                 name: host.name,
                 executable,
                 file,
                 directory: directory.to_path_buf(),
                 environment: host.environment,
-            };
-
-            Ok(Box::new(ProcessHost::new(program)) as Box<dyn ExtensionHost>)
+            })
         })
         .collect()
 }

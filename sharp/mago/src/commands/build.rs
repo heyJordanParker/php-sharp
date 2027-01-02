@@ -126,6 +126,8 @@ impl BuildCommand {
             .flatten();
         #[cfg(not(feature = "native"))]
         let entry: Option<&str> = None;
+        #[cfg(feature = "native")]
+        let _hosts = crate::extensions::Build::start();
         let writes = entry.is_some();
         let analyze = AnalyzeCommand {
             path: path.clone(),
