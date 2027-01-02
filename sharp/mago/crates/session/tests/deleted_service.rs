@@ -27,7 +27,8 @@ fn a_service_whose_folder_was_deleted_is_ended() {
         environment: Vec::new(),
         port,
     }
-    .write(&service).unwrap();
+    .write(&service)
+    .unwrap();
     let running = Service::new(service.clone());
     running.start().unwrap();
     fs::remove_dir_all(&service).unwrap();
