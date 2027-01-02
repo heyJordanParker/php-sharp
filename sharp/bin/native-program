@@ -13034,7 +13034,7 @@ public class Commands
         return "text";
     }
 
-    // A union of a class and a built-in type, as `Markup.text` takes.
+    // A union of a class and a built-in type, as `PagePart.text` shows.
     private string name(Badge|string value) => value is Badge badge ? badge.kind : "text";
 
     // What `??` gives of a union that holds null is a union too.
