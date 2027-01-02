@@ -758,6 +758,22 @@ impl Named {
             _ => None,
         });
         self.made.extend(narrowed);
+        // The program holds each field of a library class it compiles, so it compiles the class the field's type names.
+        if !members {
+            let fields = Node::Program(program).filter_map(|node| {
+                let hint = match node {
+                    Node::PlainProperty(property) => property.hint.as_ref(),
+                    Node::HookedProperty(property) => property.hint.as_ref(),
+                    Node::FunctionLikeParameter(parameter) if parameter.is_promoted_property() => parameter.hint.as_ref(),
+                    _ => None,
+                }?;
+                match hint {
+                    Hint::Nullable(nullable) => named(&names, nullable.hint),
+                    _ => named(&names, hint),
+                }
+            });
+            self.made.extend(fields);
+        }
         // A library class that holds what reflection gives names its class in a type, whose template it needs. So does
         // one that takes a query's lambda, which the compiler makes an `Expression`.
         if !members {
