@@ -30,7 +30,7 @@ const REFUSED: &[u8] = b"Sharp.Result.Err::__construct";
 const CONSTRUCTS: &[u8] = b"::__construct";
 
 /// The runtime's functions that an error's message asks, which only give a value.
-const QUIET: [&str; 3] = ["sharp_int_digits", "sharp_int_read", "sharp_trim_text"];
+const QUIET: [&str; 4] = ["sharp_float_is_written", "sharp_int_digits", "sharp_int_read", "sharp_trim_text"];
 
 /// What an `ok()` gives.
 #[derive(Debug, Clone, Copy)]
