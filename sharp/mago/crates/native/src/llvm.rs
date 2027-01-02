@@ -388,6 +388,14 @@ fn flatten<'body>(parts: &'body [Expression], flat: &mut Vec<&'body Expression>)
     }
 }
 
+/// Whether working the part of a text out runs no code but its own and lets no object go.
+fn is_quiet_part(part: &Expression) -> bool {
+    match borrow::without_site(part) {
+        Expression::IntToText(value) => borrow::is_quiet(value),
+        part => borrow::is_quiet(letters::part(part).unwrap_or(part)),
+    }
+}
+
 /// How many bytes the part of a text has at least.
 fn least_length(part: &Expression) -> usize {
     match borrow::without_site(part) {
@@ -4795,6 +4803,78 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.goes_on_at(written)
     }
 
+    /// As [`Self::append_text`], for a text that the list of a local holds, where what follows it runs no other code.
+    fn append_element(
+        &mut self,
+        place: &'body Place,
+        index: &'body Expression,
+        value: &'body Expression,
+    ) -> Result<bool, Failure> {
+        let (Expression::Join(parts), Place::Local(list)) = (borrow::without_site(value), place) else {
+            return Ok(false);
+        };
+        let (held, at) = match borrow::without_site(index) {
+            Expression::Assign(held, at) => (Some(*held), borrow::without_site(at)),
+            at => (None, at),
+        };
+        let mut flat = Vec::new();
+        flatten(parts, &mut flat);
+        let Some((first, added)) = flat.split_first() else {
+            return Ok(false);
+        };
+        let is_same = |other: &Expression| {
+            matches!(borrow::without_site(other), Expression::Local(local) if Some(*local) == held)
+                || borrow::without_site(other) == at
+        };
+        let reads = matches!(borrow::without_site(first), Expression::Index(of, other, Type::Text)
+            if *borrow::without_site(of) == Expression::Local(*list) && is_same(other));
+        let stays = |part: &Expression| {
+            let mut names = false;
+            borrow::each(part, &mut |node| borrow::each_named(node, &mut |local| names |= local == *list));
+
+            is_quiet_part(part) && !names
+        };
+        if !reads
+            || added.is_empty()
+            || !matches!(at, Expression::Local(_) | Expression::Int(_))
+            || !added.iter().all(|part| stays(part))
+            || self.lender.as_ref().is_some_and(|lender| lender.local(*list))
+        {
+            return Ok(false);
+        }
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let memory = Memory::of_element(Element::Counted);
+        let at = self.value(index)?;
+        let length = match self.known(&Expression::Local(*list)) {
+            Some(header) => header.length,
+            None => {
+                let slot = self.locals[list.0];
+                let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+
+                self.elements_in(slot, list)?.1
+            }
+        };
+        if !self.proven.is_inside(index) {
+            self.within(at.into_int_value(), length)?;
+        }
+        let (_, slot) = self.element_slot(place, at, &[])?;
+        let text = self.builder.build_load(pointer, slot, "")?;
+        self.tag(text, memory)?;
+        let given = self.room(pointer.into())?;
+        self.builder.build_store(given, text)?;
+        let is_added = match added {
+            [part] => self.append_one(given, part, None)?,
+            _ => false,
+        };
+        if !is_added {
+            self.append_together(given, added)?;
+        }
+        let longer = self.builder.build_load(pointer, given, "")?;
+        self.tag_store(self.builder.build_store(slot, longer)?, memory)?;
+
+        Ok(true)
+    }
+
     /// As [`Self::append_text`], for a text that a field holds. The object is one that a local holds.
     fn append_field(
         &mut self,
@@ -4831,10 +4911,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         // The text is held while the parts are worked out, so what a call in them adds to the field goes to a copy.
         let text = self.builder.build_load(pointer, slot, "")?;
         self.tag(text, memory)?;
-        let quiet = added.iter().all(|part| match borrow::without_site(part) {
-            Expression::IntToText(value) => borrow::is_quiet(value),
-            part => borrow::is_quiet(part),
-        });
+        let quiet = added.iter().all(|part| is_quiet_part(part));
         if !quiet {
             self.retain(text)?;
             self.keep(text);
@@ -5173,7 +5250,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 self.set_field(object, (*class, *index), value, false).map(drop)
             }
-            Expression::SetElement(place, index, value) => self.set_element(place, index, value, false).map(drop),
+            Expression::SetElement(place, index, value) => {
+                if self.append_element(place, index, value)? {
+                    return Ok(());
+                }
+
+                self.set_element(place, index, value, false).map(drop)
+            }
             Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind, false).map(drop),
             Expression::Then(first, second) => {
                 self.evaluate(first)?;

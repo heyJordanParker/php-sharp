@@ -63,7 +63,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield counted_in_place cased_letters written_texts ordered_letters passed_functions parsed_parts matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested causes child_processes command_lines console_questions console_streams kinds commands tasks atonce access given delegates cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums case_numbers powers library_calls members json collections parse text_parse text_calls processes files getters accessors objects hashed cases gstat named variants library indexer yield longer_rows counted_in_place cased_letters written_texts ordered_letters passed_functions parsed_parts matched_values walked_trees yielded_loops lazy_operations constant_lists grouped_by_hand hashed_bytes moments_as_text filled_lists walked_nodes walked_points single_letters passed_letters held_letters fields_of_bases taken_values cut_texts lists_of_tuples queues joined_parts filled_lists cut_lists ended_turns parallel_texts asked_lengths compared_values joined_loops chained_values added_parts scattered_objects texts_of_lists lists_of_objects rows_of_lists read_statics values_again told_functions reversed_lists laid_objects number_ranges sorted_keys compared_letters late_fields both_ends emptied_lists roomy_loops letter_keys growing_texts short_texts small_rooms read_patterns taken_lists ordered_values unread_fields walks paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics postgres timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -6044,6 +6044,96 @@ teajam
 xy
 OUTPUT
 echo "The native program's yields ran as expected."
+}
+
+# The texts of a list that a program adds to where they lie.
+longer_rows() {
+cd "$project"
+"$sharp" new console longerrows-app
+cd longerrows-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.ArgumentOutOfRangeException;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string zigzag(string text, int count)
+    {
+        List<string> rows = [];
+        for (let at = 0; at < count; at++) {
+            rows.add("");
+        }
+        let row = 0;
+        let step = 1;
+        for (const letter of text.characters()) {
+            rows[row] = rows[row] + letter;
+            step = row == 0 ? 1 : row == count - 1 ? -1 : step;
+            row += step;
+        }
+
+        return rows.join("/");
+    }
+
+    private static List<string> numbered(List<string> given, int times)
+    {
+        let rows = given;
+        for (let at = 0; at < times; at++) {
+            const place = at % rows.count();
+            rows[place] = `${rows[place]}-${at * 7}${at % 3 == 0 ? "a part that is longer than sixteen" : ""}`;
+            rows[place] = `${rows[place]}${rows[0].length() % 10}`;
+            rows[0] = rows[0] + "é";
+        }
+
+        return rows;
+    }
+
+    public ExitCode main()
+    {
+        for (let count = 2; count < 5; count++) {
+            this.console.writeLine(Commands.zigzag("a text that goes up and down 漢字 the rows of it, and on", count));
+        }
+        const given = ["", "x", "one of more than sixteen letters"];
+        this.console.writeLine(Commands.numbered(given, 11).join("|"));
+        this.console.writeLine(given.join("|"));
+        List<string> rows = ["a", "b"];
+        const before = rows;
+        const first = rows[0];
+        rows[0] = rows[0] + "1";
+        rows[1] = rows[1] + rows[1];
+        rows[1] = rows[1] + first;
+        this.console.writeLine(`${rows.join(" ")} ${before.join(" ")} ${first}`);
+        for (let at = 1; at < 4; at++) {
+            try {
+                rows[at] = rows[at] + "z";
+            } catch (ArgumentOutOfRangeException error) {
+                this.console.writeLine(`${error.getMessage()} ${rows.join(" ")}`);
+            }
+        }
+
+        return ExitCode.success;
+    }
+}
+SHARP
+"$sharp" debug native "$project/longerrows" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/longerrows" > longerrows.out
+diff - longerrows.out <<'OUTPUT'
+atx htge paddw 字terw fi,ado/ etta osu n on漢 h oso t n n
+axhg ad tr iao/ etta osu n on漢 h oso t n n/t tepdw字ewf,d
+a gpd字rfa/ tt ou  o漢  oo  nn/txhte adw tew i,do/easnnhst 
+-0a part that is longer than sixteen6ééé-21a part that is longer than sixteen7ééé-42a part that is longer than sixteen8ééé-63a part that is longer than sixteen9éé|x-78-289-490-701|one of more than sixteen letters-149-350-561
+|x|one of more than sixteen letters
+a1 bba a b a
+Undefined array key 2 a1 bbaz
+Undefined array key 3 a1 bbaz
+OUTPUT
+echo "The native program's texts of a list that grow ran as expected."
 }
 
 # The numbers of a map that a change works out from the one there, and from what else the program reads.
