@@ -541,6 +541,9 @@ pub fn str_replace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8],
         let replacement = replace.get(at).copied().unwrap_or_default();
         let replaced = match **needle {
             [byte] => replaced(&text, memchr_iter(byte, &text), 1, replacement, count),
+            _ if text.len() <= NEAR => {
+                replaced(&text, Places { text: &text, needle, from: 0 }, needle.len(), replacement, count)
+            }
             _ => replaced(&text, memmem::find_iter(&text, needle), needle.len(), replacement, count),
         };
         if let Some(replaced) = replaced {
@@ -549,6 +552,28 @@ pub fn str_replace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8],
     }
 
     text.into_owned()
+}
+
+/// The longest text in which [`find`] is done before a search of a long text has begun.
+const NEAR: usize = 128;
+
+/// Each place that `needle` starts at in `text` from `from` on, the next one past the end of the one before.
+#[derive(Clone)]
+struct Places<'text> {
+    text: &'text [u8],
+    needle: &'text [u8],
+    from: usize,
+}
+
+impl Iterator for Places<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let at = self.from + find(&self.text[self.from..], self.needle)?;
+        self.from = at + self.needle.len();
+
+        Some(at)
+    }
 }
 
 /// `text` with `replacement` for the `length` bytes at each place of `found`, or `None` where there is none.
