@@ -7385,6 +7385,7 @@ Import a standard library class from its domain under `Sharp`, as `import Sharp.
 - `Sharp.Time` holds `Clock`, `Instant`, `Duration`, `Date`, `DateTime`, `TimeZone`, `Weekday` and `Month`.
 - `Sharp.IO` holds `Files`, `Path`, `Console` and `ZipArchive`.
 - `Sharp.IO.Storage` holds `ObjectStorage` and its stores `S3Storage`, `LocalStorage` and `MemoryStorage`, with `S3Config`, `ObjectMeta`, `ListPage`, `StorageError` and `StorageErrorKind`.
+- `Sharp.Cloud.Aws` holds `AwsCredentials`, `AwsCredentialProvider`, `AwsSignature`, `AwsError`, `AwsSesMail`, `AwsSqsClient`, `SqsMessage`, `AwsSecretsClient` and `AwsRdsAuth`.
 - `Sharp.System` holds `Process`, `ProcessResult`, `ChildProcess`, `PosixSignal` and `Environment`.
 - `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage`, `MailAddress` and `SignedLinks`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
 - `Sharp.Net.Webhooks` holds `Webhooks`, `WebhookSecret`, `WebhookHeaders`, `VerifiedWebhook` and `WebhookError`.
