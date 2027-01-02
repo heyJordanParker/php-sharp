@@ -645,6 +645,22 @@ pub unsafe extern "C" fn sharp_function_is(value: *const Slot, wanted: ManuallyD
     }
 }
 
+/// Whether the value of any type is a closure of plain PHP, which holds no class value that says its type.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_closure_is_plain(value: *const Slot) -> bool {
+    // SAFETY: the caller's contract above.
+    let held = Mixed::of_slot(&unsafe { value.read() });
+    let Mixed::Object(object) = &held else {
+        return false;
+    };
+
+    object.class_value().is_none() && crate::names::is_a(&held, b"Closure")
+}
+
 #[cfg(test)]
 mod tests {
     use super::arguments;
