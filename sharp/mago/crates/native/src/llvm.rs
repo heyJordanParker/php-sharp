@@ -1765,6 +1765,8 @@ impl<'context, 'module> Counting<'context, 'module> {
             let entry = context.append_basic_block(function, "entry");
             let counts = context.append_basic_block(function, "counts");
             let done = context.append_basic_block(function, "done");
+            // Where a thread finds itself the only holder, and so counts alone.
+            let mut alone = None;
             builder.position_at_end(entry);
             let object = function.get_nth_param(0).ok_or(Failure::new("a count takes no object"))?.into_pointer_value();
             let missing = builder.build_is_null(object, "")?;
@@ -1783,6 +1785,21 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let changes = context.append_basic_block(function, "changes");
                 builder.build_conditional_branch(lasts, done, changes)?;
                 builder.position_at_end(changes);
+                // No other thread reaches an object that one holder has, which is here, so its last count needs no lock.
+                if step < 0 {
+                    let (last, others) =
+                        (context.append_basic_block(function, "last"), context.append_basic_block(function, "others"));
+                    let one = integer.const_int(lists::HOLDER, false);
+                    let lone = builder.build_int_compare(IntPredicate::ULT, held, one, "")?;
+                    builder.build_conditional_branch(lone, last, others)?;
+                    builder.position_at_end(last);
+                    let store = builder.build_store(object, builder.build_int_add(held, by, "")?)?;
+                    store
+                        .set_atomic_ordering(AtomicOrdering::Monotonic)
+                        .map_err(|_| Failure::new("a store takes no ordering"))?;
+                    alone = Some(last);
+                    builder.position_at_end(others);
+                }
             }
             // A count is atomic where threads share objects: the copy that `parallel()` runs, and the requests of a web
             // program, which share its app state.
@@ -1802,6 +1819,10 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let one = integer.const_int(lists::HOLDER, false);
                 let last = builder.build_int_compare(IntPredicate::ULT, before, one, "")?;
                 builder.build_conditional_branch(last, dies, lives)?;
+                if let Some(alone) = alone {
+                    builder.position_at_end(alone);
+                    builder.build_unconditional_branch(dies)?;
+                }
                 builder.position_at_end(dies);
                 // What frees the object sees every write its other holders made.
                 builder.build_fence(AtomicOrdering::Acquire, false, "")?;

@@ -185,7 +185,13 @@ impl Header {
         if holders > 0 {
             return held_by(self.holders.fetch_add(holders * HOLDER, Ordering::Relaxed)) + holders;
         }
-        let left = held_by(self.holders.fetch_add(holders * HOLDER, Ordering::Release)) + holders;
+        // No other thread reaches an object that one holder has, which is here, so its last count needs no lock.
+        let left = if held == -holders {
+            self.set_word(self.word() + holders * HOLDER);
+            0
+        } else {
+            held_by(self.holders.fetch_add(holders * HOLDER, Ordering::Release)) + holders
+        };
         if left == 0 {
             // What frees the object sees every write its other holders made.
             fence(Ordering::Acquire);

@@ -10,6 +10,7 @@
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
@@ -233,6 +234,27 @@ void run(TargetMachine &target, Module &module, const PipelineTuningOptions &tun
   passes(builder).run(module, modules);
   target.Options.ThreadModel = threads;
 }
+
+// Takes out each call that counts a holder of null, which a slot holds before its first write. Most of them show only
+// once the inliner is done, which would drop them.
+struct NullCounts : PassInfoMixin<NullCounts> {
+  PreservedAnalyses run(Function &function, FunctionAnalysisManager &) {
+    SmallVector<CallInst *> counts;
+    for (Instruction &instruction : instructions(function))
+      if (auto *call = dyn_cast<CallInst>(&instruction))
+        if (Function *called = call->getCalledFunction(); called && call->arg_size() == 1)
+          if (isa<ConstantPointerNull>(call->getArgOperand(0)) &&
+              is_contained({"retain", "release", "release.plain"}, called->getName()))
+            counts.push_back(call);
+    for (CallInst *call : counts)
+      call->eraseFromParent();
+    if (counts.empty())
+      return PreservedAnalyses::all();
+    PreservedAnalyses kept;
+    kept.preserveSet<CFGAnalyses>();
+    return kept;
+  }
+};
 
 // Writes the code that gives and takes back memory into each function that calls it.
 ModulePassManager takeMemoryIn(Module &module) {
@@ -539,6 +561,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       cleans.addPass(SimplifyCFGPass());
       cleans.addPass(GVNPass());
       cleans.addPass(JumpThreadingPass());
+      cleans.addPass(NullCounts());
       cleans.addPass(SimplifyCFGPass());
       cleans.addPass(InstCombinePass());
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(cleans)));
@@ -557,6 +580,7 @@ extern "C" char *sharp_optimize(LLVMTargetMachineRef machine, LLVMModuleRef prog
       FunctionPassManager last;
       last.addPass(Divisions());
       last.addPass(EarlyCSEPass());
+      last.addPass(NullCounts());
       passes.addPass(createModuleToFunctionPassAdaptor(std::move(last)));
     });
     return builder.buildPerModuleDefaultPipeline(OptimizationLevel::O3);
