@@ -509,6 +509,14 @@ fn short(name: &[u8]) -> &[u8] {
     name.rsplit(|byte| *byte == b'\\').next().unwrap_or(name)
 }
 
+/// The innermost declaration whose code holds `offset` of the file `file_id`.
+pub(crate) fn declaration_at(server: &Server, file_id: FileId, offset: u32) -> Option<Declaration> {
+    let holds =
+        |_: &[u8], span: Span| span.file_id == file_id && span.start.offset <= offset && offset < span.end.offset;
+
+    declarations(server, holds).min_by_key(|declaration| declaration.span.length())
+}
+
 /// Every class, interface, trait and enum of the codebase that has a name.
 fn classes<'s>(server: &'s Server, keep: impl Keep + 's) -> impl Iterator<Item = Declaration> + 's {
     server.codebase().class_likes.values().filter_map(move |metadata| {
@@ -924,7 +932,7 @@ pub(crate) fn family(server: &Server, what: What) -> HashSet<Word> {
 }
 
 /// The line `offset` of `file` stands on, as a use.
-fn used_at(server: &Server, file: &File, offset: u32) -> Use {
+pub(crate) fn used_at(server: &Server, file: &File, offset: u32) -> Use {
     let line = line_of(file, offset);
     let text =
         String::from_utf8_lossy(file.contents()).lines().nth(line as usize).unwrap_or_default().trim().to_owned();

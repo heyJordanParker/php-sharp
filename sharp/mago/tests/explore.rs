@@ -788,3 +788,67 @@ fn trace_prints_the_hash_a_map_keys_by_and_the_full_name_of_a_class_two_namespac
     assert!(board.contains("Complete:"), "{board}");
     assert!(desk.contains("prints them by name: App.Shop.Shelf.count\n"), "{desk}");
 }
+
+/// A shop that registers a method for each path, as a web app does for its routes.
+fn desk() -> tempfile::TempDir {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Paths.sharp",
+        "namespace App.Shop;\n\npublic static class Paths\n{\n    public static string order { get; } = \"/orders/{id}\";\n\n    public static string refund { get; } = \"/refunds\";\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Table.sharp",
+        "namespace App.Shop;\n\npublic class Table\n{\n    public Table on(string path, Function<int()> handler)\n    {\n        if (path == \"\") {\n            throw new Exception(\"Table.on: the path is empty\");\n        }\n\n        return this;\n    }\n\n    public Table group(Function<int()> guard, Function<Table(Table)> routes) => routes(this);\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Desk.sharp",
+        "namespace App.Shop;\n\npublic class Desk\n{\n    public Table map() =>\n        new Table()\n            .group(this.guard, (Table guarded) => guarded.on(Paths.order, this.order))\n            .on(Paths.refund, this.refund);\n\n    private int guard() => 1;\n\n    private int order() => 2;\n\n    private int refund() => 3;\n}\n",
+    );
+
+    project
+}
+
+#[test]
+fn trace_of_a_routes_path_prints_the_method_it_runs_with_the_one_that_guards_it() {
+    let project = desk();
+
+    let order = stdout(&sharp(project.path(), &["trace", "/orders/{id}"]));
+    let refund = stdout(&sharp(project.path(), &["trace", "/refunds"]));
+    let seventh = stdout(&sharp(project.path(), &["trace", "/orders/7?page=2"]));
+
+    assert!(
+        order.starts_with("# \"/orders/{id}\" (app/Shop/Paths.sharp:5), used in Desk.map (app/Shop/Desk.sharp:7)\n"),
+        "{order}"
+    );
+    assert!(order.contains("guarded.on(Paths.order, this.order)"), "{order}");
+    assert!(order.contains("10\t    private int guard() => 1;\n"), "{order}");
+    assert!(order.contains("12\t    private int order() => 2;\n"), "{order}");
+    assert!(!order.contains("private int refund()"), "{order}");
+    assert!(refund.contains("14\t    private int refund() => 3;\n"), "{refund}");
+    assert!(!refund.contains("private int guard()"), "{refund}");
+    assert!(seventh.contains("12\t    private int order() => 2;\n"), "{seventh}");
+    assert!(!seventh.contains("private int refund()"), "{seventh}");
+}
+
+#[test]
+fn trace_of_an_errors_message_prints_the_method_that_throws_it_and_who_calls_it() {
+    let project = desk();
+
+    let thrown = stdout(&sharp(project.path(), &["trace", "the path is empty"]));
+    let nowhere = sharp(project.path(), &["trace", "no such text"]);
+    write(
+        project.path(),
+        "app/Shop/Rows.sharp",
+        "namespace App.Shop;\n\npublic class Rows\n{\n    public string all() => \"SELECT id FROM rows\";\n}\n",
+    );
+    let selected = stdout(&sharp(project.path(), &["trace", "SELECT"]));
+
+    assert!(thrown.starts_with("# App.Shop.Table.on, called by Desk.map (app/Shop/Desk.sharp:7), "), "{thrown}");
+    assert!(thrown.contains("7\t        if (path == \"\") {\n"), "{thrown}");
+    assert!(selected.starts_with("# App.Shop.Rows.all\n"), "{selected}");
+    assert!(!nowhere.status.success(), "{}", printed(&nowhere));
+    assert!(String::from_utf8_lossy(&nowhere.stderr).contains("no such text"), "{}", printed(&nowhere));
+}

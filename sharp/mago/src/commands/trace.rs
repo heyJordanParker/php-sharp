@@ -37,10 +37,14 @@ use crate::commands::graph::is_own;
 use crate::commands::graph::is_test;
 use crate::commands::read::declaration;
 use crate::commands::show::Declaration;
+use crate::commands::show::Use;
 use crate::commands::show::What;
 use crate::commands::show::analyzed;
+use crate::commands::show::declaration_at;
 use crate::commands::show::dotted;
+use crate::commands::show::name_offset;
 use crate::commands::show::named;
+use crate::commands::show::used_at;
 use crate::commands::show::uses;
 use crate::commands::show::words;
 use crate::config::Configuration;
@@ -51,6 +55,9 @@ const DISPOSABLE: &str = "Sharp\\Disposable";
 
 /// The methods that run when a class is made, and when its statics are first used.
 const CONSTRUCTORS: [&[u8]; 2] = [b"__construct", b"#statics"];
+
+/// The most places of a text an answer starts from.
+const PLACES: usize = 8;
 
 /// The most callers an answer names.
 const CALLERS: usize = 8;
@@ -83,10 +90,12 @@ const HELPER_SHARE: usize = 40;
                   named.\n\n\
                   A symbol is a class and a method, as `Checkout.pay`, and the class may inherit the method. A class is each \
                   of its methods. Where a call can run several classes, one that a symbol names is the one that runs, as \
-                  `StripePayments` in `sharp trace Checkout.pay StripePayments.charge`."
+                  `StripePayments` in `sharp trace Checkout.pay StripePayments.charge`.\n\n\
+                  A text that is no name, as a route's path or an error's message, stands for the methods it leads to, as \
+                  in `sharp trace \"/orders/{id}\"`."
 )]
 pub struct TraceCommand {
-    /// The names of methods, functions or classes. With none, the code the app starts at, each `main` of the project.
+    /// The names of methods, functions or classes, or a text of the code. With none, the code the app starts at, each `main` of the project.
     #[arg(value_name = "SYMBOL")]
     pub symbols: Vec<String>,
 
@@ -113,8 +122,25 @@ impl TraceCommand {
             }
         }
         let namespaces = self.namespaces(&server);
+        let mut registered: Vec<Registration> = Vec::new();
         for symbol in &self.symbols {
-            let (starts, refused) = starts(&server, symbol, &namespaces);
+            let (mut starts, mut refused) = starts(&server, symbol, &namespaces);
+            if is_text(&server, symbol) {
+                let places = places_of(&server, symbol);
+                if places.len() > PLACES {
+                    let places: Vec<String> = places.iter().map(|place| place.shown()).collect();
+                    refused = Some(format!("{} places use `{symbol}`: {}.", places.len(), first_of(&places, LEFT)));
+                } else if !places.is_empty() {
+                    refused = None;
+                    starts.clear();
+                    for place in places {
+                        match Registration::at(&server, symbol, &place) {
+                            Some(registration) => registered.push(registration),
+                            None => starts.extend(declaration_at(&server, place.used.file, place.used.at)),
+                        }
+                    }
+                }
+            }
             if let Some(refused) = refused {
                 eprintln!("error: {refused}");
                 if starts.is_empty() {
@@ -128,7 +154,7 @@ impl TraceCommand {
             }
         }
 
-        if starting.is_empty() {
+        if starting.is_empty() && registered.is_empty() {
             let mains: Vec<String> = mains(&server).into_iter().map(|main| main.name).collect();
             if !mains.is_empty() && self.symbols.iter().all(|symbol| named(&server, symbol).is_empty()) {
                 eprintln!("The project starts at {}.", first_of(&mains, NAMESAKES));
@@ -140,6 +166,10 @@ impl TraceCommand {
         let mut trace =
             Trace::of(&server, self.symbols.iter().filter_map(|symbol| class_in(&server, symbol)).collect());
         let mut shown = String::new();
+        for registration in &registered {
+            trace.register(registration);
+            let _ = writeln!(shown, "# {}", registration.shown);
+        }
         for declaration in &starting {
             trace.start(declaration);
             let callers: Vec<String> = uses(&server, declaration)
@@ -261,6 +291,178 @@ fn starts(server: &Server, symbol: &str, namespaces: &HashSet<String>) -> (Vec<D
     }
 
     (namesakes, Some(refused))
+}
+
+/// Whether `symbol` may be a text an agent read, as a route's path or an error's message, since nothing of the project
+/// has its last name.
+fn is_text(server: &Server, symbol: &str) -> bool {
+    named(server, symbol.rsplit('.').next().unwrap_or(symbol))
+        .iter()
+        .all(|declaration| !is_own(server, declaration.span))
+}
+
+/// The strings that hold the path of a route which serves `path`, as `"/orders/{id}"` serves `/orders/7`.
+fn route_of(path: &str) -> Option<String> {
+    let path = path.split('?').next().unwrap_or(path).strip_prefix('/')?;
+    let parts: Vec<String> =
+        path.split('/').map(|part| format!(r"/(?:{}|\{{[^}}/]+\}})", regex::escape(part))).collect();
+
+    Some(format!("\"{}\"", parts.concat()))
+}
+
+/// A place of the project that uses a text.
+struct Place {
+    /// Where the text is written, as `app/Paths.sharp:12`.
+    written: String,
+    used: Use,
+}
+
+impl Place {
+    fn shown(&self) -> String {
+        let used = format!("{} ({}:{})", self.used.within, self.used.path, self.used.line);
+
+        used.trim_start().to_owned()
+    }
+}
+
+/// Each place of the project that uses `text`: where a method writes it, or, when a field or a constant holds it, where
+/// the code reads that one. A string that is the whole text goes before one that holds it.
+fn places_of(server: &Server, text: &str) -> Vec<Place> {
+    let written = places_matching(server, &regex::escape(text));
+    match route_of(text) {
+        Some(route) if written.is_empty() => places_matching(server, &route),
+        _ => written,
+    }
+}
+
+/// Each place of the project that uses a text `pattern` matches, as [`places_of`] says.
+fn places_matching(server: &Server, pattern: &str) -> Vec<Place> {
+    let Ok(pattern) = regex::bytes::Regex::new(pattern) else {
+        return Vec::new();
+    };
+    let mut files: Vec<Arc<File>> = server
+        .database()
+        .files()
+        .filter(|file| file.file_type == FileType::Host && !is_test(&String::from_utf8_lossy(&file.name)))
+        .collect();
+    files.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let mut whole: Vec<(Arc<File>, u32)> = Vec::new();
+    let mut within: Vec<(Arc<File>, u32)> = Vec::new();
+    for file in files {
+        let source = file.sharp_source();
+        for (at, end) in pattern.find_iter(source).map(|found| (found.start(), found.end())) {
+            let quoted = |byte: Option<&u8>| byte.is_some_and(|byte| matches!(byte, b'"' | b'\'' | b'`'));
+            let is_whole = at > 0 && quoted(source.get(at - 1)) && quoted(source.get(end));
+            let found = if is_whole { &mut whole } else { &mut within };
+            found.extend(u32::try_from(at).ok().map(|at| (Arc::clone(&file), at)));
+        }
+    }
+
+    let mut places: Vec<Place> = Vec::new();
+    for (file, at) in if whole.is_empty() { within } else { whole } {
+        let Some(holder) = declaration_at(server, file.id, at) else {
+            continue;
+        };
+        let here = used_at(server, &file, at);
+        let written = format!("{}:{}", here.path, here.line);
+        let mut used: Vec<Use> = match holder.what {
+            What::Member { .. } => uses(server, &holder).uses.into_iter().filter(|used| !is_test(&used.path)).collect(),
+            What::Callee(_) | What::Class(_) => Vec::new(),
+        };
+        if used.is_empty() {
+            used.push(here);
+        }
+        places.extend(used.into_iter().map(|used| Place { written: written.clone(), used }));
+    }
+
+    places
+}
+
+/// A call that is given a text and the method to run for it, as `.get(Paths.order, this.order)` is for a route's path,
+/// with each call around it that is given a method too, as a group's is.
+struct Registration {
+    shown: String,
+    file: FileId,
+    /// The code of those calls, without the calls beside them.
+    spans: Vec<Span>,
+    /// What those calls run.
+    callees: Vec<(Word, Word)>,
+    holder: Option<Word>,
+}
+
+impl Registration {
+    fn at(server: &Server, text: &str, place: &Place) -> Option<Self> {
+        let used = &place.used;
+        let file = server.database().get(&used.file).ok()?;
+        let source = file.sharp_source();
+        // Each call with parentheses, by where its arguments start and end.
+        let calls: Vec<(u32, u32, &[CallTarget])> = server
+            .call_targets(used.file)
+            .filter(|((_, end), _)| source[..*end as usize].ends_with(b")"))
+            .map(|((start, end), targets)| (name_offset(source, start, end) + 1, end, targets))
+            .collect();
+        let values: Vec<u32> = server
+            .call_targets(used.file)
+            .filter(|((start, _), targets)| {
+                targets.iter().any(|target| {
+                    matches!(target, CallTarget::Member { class, member }
+                        if is_method_value(server, *class, *member, &source[..*start as usize]))
+                })
+            })
+            .map(|((start, _), _)| start)
+            .collect();
+        let holds = |call: &(u32, u32, &[CallTarget]), at: u32| call.0 <= at && at < call.1;
+        let mut around: Vec<&(u32, u32, &[CallTarget])> = calls.iter().filter(|call| holds(call, used.at)).collect();
+        around.sort_unstable_by_key(|(start, end, _)| end - start);
+        // A lambda's code is no argument of the call that is given the lambda.
+        let innermost = *around.first()?;
+        if source[innermost.0 as usize..used.at as usize].windows(2).any(|pair| pair == b"=>") {
+            return None;
+        }
+
+        let (mut spans, mut callees, mut is_given) = (Vec::new(), Vec::new(), false);
+        for call in around {
+            let beside: Vec<_> = calls
+                .iter()
+                .filter(|other| other.0 > call.0 && other.1 <= call.1 && (other.0, other.1) != (call.0, call.1))
+                .filter(|_| (call.0, call.1) != (innermost.0, innermost.1))
+                .collect();
+            let given =
+                values.iter().any(|value| holds(call, *value) && !beside.iter().any(|call| holds(call, *value)));
+            if !given && (call.0, call.1) != (innermost.0, innermost.1) {
+                continue;
+            }
+            is_given |= given;
+            let line = source[..call.0 as usize].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+            let mut from = u32::try_from(line).ok()?;
+            let mut held: Vec<(u32, u32)> = beside.iter().map(|other| (other.0, other.1)).collect();
+            held.sort_unstable();
+            for (start, end) in held.into_iter().chain([(call.1, call.1)]) {
+                if from < start {
+                    spans.push(Span::new(used.file, Position::new(from), Position::new(start)));
+                }
+                from = from.max(end);
+            }
+            callees.extend(call.2.iter().filter_map(|target| match target {
+                CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, method), .. } => {
+                    Some((*class, *method))
+                }
+                _ => None,
+            }));
+        }
+        let holder = match declaration_at(server, used.file, used.at)?.what {
+            What::Callee(FunctionLikeIdentifier::Method(class, _)) => Some(class),
+            _ => None,
+        };
+
+        is_given.then(|| Self {
+            shown: format!("\"{text}\" ({}), used in {}", place.written, place.shown()),
+            file: used.file,
+            spans,
+            callees,
+            holder,
+        })
+    }
 }
 
 /// The method `symbol` names on a class that inherits it, as `RedisLocks.run` is `Locks.run`.
@@ -401,6 +603,29 @@ impl<'s> Trace<'s> {
             What::Callee(FunctionLikeIdentifier::Function(function)) => self.reach(Part::Method(word(""), function)),
             What::Callee(FunctionLikeIdentifier::Closure(..)) => {}
             What::Class(class) | What::Member { class, .. } => self.whole_class(class),
+        }
+    }
+
+    /// Prints the calls of `registration`, and reaches what they run and what they are given.
+    fn register(&mut self, registration: &Registration) {
+        let file = registration.file;
+        self.load(file);
+        let Some(written) = self.files.get(&file) else {
+            return;
+        };
+        let header = if self.printed.contains_key(&file) { 0 } else { written.file.name.len() + 9 };
+        self.size += header + registration.spans.iter().map(|span| span.length() as usize + 6).sum::<usize>();
+        if header > 0 {
+            self.order.push(file);
+        }
+        self.printed.entry(file).or_default().extend(&registration.spans);
+        self.within = registration.holder;
+        if let Some(holder) = registration.holder {
+            self.reach(Part::Class(holder));
+        }
+        self.scan(file, &registration.spans);
+        for (class, method) in &registration.callees {
+            self.call(*class, *method);
         }
     }
 
@@ -802,7 +1027,7 @@ impl<'s> Trace<'s> {
                     }
                     // A method read as a value, as a route's handler, runs where the value is called.
                     CallTarget::Member { class, member }
-                        if self.is_method_value(*class, *member, &source[..*at as usize]) =>
+                        if is_method_value(self.server, *class, *member, &source[..*at as usize]) =>
                     {
                         reached.push((*at, Part::Method(*class, *member)));
                     }
@@ -847,15 +1072,6 @@ impl<'s> Trace<'s> {
             .get_class_like(class)
             .and_then(|class| class.properties.get(&property))
             .is_some_and(|property| !property.hooks.is_empty())
-    }
-
-    /// Whether `member` is a method of `class` that the code reads as a value, and no name a `nameof` writes. `before`
-    /// is the code before the member's name.
-    fn is_method_value(&self, class: Word, member: Word, before: &[u8]) -> bool {
-        let name = before.iter().rposition(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'.'));
-
-        self.server.codebase().get_method(class, member).is_some()
-            && !name.is_some_and(|at| before[..=at].ends_with(b"nameof("))
     }
 
     /// Notes the helper `part` the printed code calls, unless its code is printed.
@@ -1079,6 +1295,14 @@ impl Helpers {
             classes: classes.into_iter().filter(|(_, files)| *files > most).map(|(class, _)| class).collect(),
         }
     }
+}
+
+/// Whether `member` is a method of `class` that the code reads as a value, and no name a `nameof` writes. `before` is the
+/// code before the member's name.
+fn is_method_value(server: &Server, class: Word, member: Word, before: &[u8]) -> bool {
+    let name = before.iter().rposition(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'.'));
+
+    server.codebase().get_method(class, member).is_some() && !name.is_some_and(|at| before[..=at].ends_with(b"nameof("))
 }
 
 /// The last part of a name, as `Order` of `App.Shop.Order`.

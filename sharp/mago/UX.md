@@ -216,6 +216,8 @@ Sees: past 28,000 characters, or the `--limit` given, "Called too, and past the 
 Sees: `sharp trace Checkout.pay StripePayments.charge`, where several classes are `Payments`, prints the code of `StripePayments` alone among them.
 Sees: `sharp trace Basket.pay`, where no Basket has a `pay`, prints the error with the nearest names, then the code of each `pay` of the project, up to three. With more it prints their names, and exits 1.
 Sees: `sharp trace Basket.refund`, where nothing has a `refund`, prints the error with the nearest names and "The project starts at App.Web.main.", and exits 1.
+Sees: `sharp trace "/orders/{id}"` prints `# "/orders/{id}" (app/Paths.sharp:12), used in Web.main (app/Web.sharp:20)`, the call that registers the route, then the code of the method it runs and of the guard of its group.
+Sees: `sharp trace "the cart is empty"` prints the method that throws that message, after the ones that call it.
 Sees: `sharp trace` alone prints the code the project's `main` runs.
 Sees: last, the lines of `app/Module.sharp` that build the services the printed code takes, as `singleton Payments = StripePayments;`.
 Goes to: the shell.
