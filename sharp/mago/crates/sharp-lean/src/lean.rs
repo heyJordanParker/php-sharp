@@ -244,11 +244,14 @@ impl Record {
     }
 
     /// Keeps each proof of a law that a file of `law_files` states and whose key `keys` doesn't replace, as it holds
-    /// each law of this compile's translations by its statement.
-    fn keep(&mut self, law_files: &HashSet<FileId>, keys: &HashMap<&str, String>) {
+    /// each law of this compile's translations by its statement, and each proof of a file the compile leaves out, as
+    /// `is_left_out` says, which a compile that reads it checks.
+    fn keep(&mut self, law_files: &HashSet<FileId>, keys: &HashMap<&str, String>, is_left_out: impl Fn(&str) -> bool) {
         self.proofs.retain(|key, recorded| {
-            law_files.contains(&FileId::new(recorded.file.as_bytes()))
-                && keys.get(recorded.statement.as_str()).is_none_or(|current| current == key)
+            let holds = law_files.contains(&FileId::new(recorded.file.as_bytes()))
+                && keys.get(recorded.statement.as_str()).is_none_or(|current| current == key);
+
+            holds || is_left_out(&recorded.file)
         });
     }
 
@@ -282,7 +285,11 @@ impl Lean {
     /// next compile. The rest are proved by one runner on the compile's threads,
     /// sent only the generated modules its checks reach: each law without a body with fixed steps, and each law with a
     /// body, and each one those steps leave unproven, with Lean's search. No Lean process starts when every law's key
-    /// is kept. When no file states a law, `.sharp/.lean/` and [`PROOFS`] are deleted.
+    /// is kept.
+    ///
+    /// `reads` says whether the compile reads the file at a workspace-relative path. [`PROOFS`] keeps the proofs of a
+    /// file it leaves out, as a build leaves out the tests, until that file is gone. Once no file states a law,
+    /// `.sharp/.lean/` and [`PROOFS`] are deleted.
     ///
     /// # Errors
     ///
@@ -293,13 +300,22 @@ impl Lean {
         translations: Vec<Arc<Translation>>,
         reach: &Reach,
         errored: &HashSet<FileId>,
+        reads: impl Fn(&str) -> bool,
     ) -> io::Result<Checked> {
         let package = Package::new(&self.root);
         let record_path = package.directory.with_file_name(PROOFS);
         let mut issues: HashMap<FileId, IssueCollection> = HashMap::default();
 
+        let is_left_out = |file: &str| !reads(file) && self.root.join(file).is_file();
         let law_files: HashSet<FileId> = reach.law_files().collect();
         if law_files.is_empty() {
+            let mut record = Record::read(&record_path);
+            record.keep(&law_files, &HashMap::default(), is_left_out);
+            if !record.proofs.is_empty() {
+                record.write(&record_path)?;
+
+                return Ok(Checked { issues, outcomes_kept: true });
+            }
             match fs::remove_dir_all(&package.directory) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {
                     return Err(DatabaseError::io(IOAction::DeleteFolder, &package.directory, error).into());
@@ -372,7 +388,7 @@ impl Lean {
                 work.push((translation, proving));
             }
         }
-        record.keep(&law_files, &keys);
+        record.keep(&law_files, &keys, is_left_out);
         tracing::debug!("Found the proof keys of {} laws in {:.2} s.", keys.len(), keying.elapsed().as_secs_f64());
         tracing::debug!(
             "{} laws keep the outcome of their proof, and {} laws are proved.",
@@ -1188,7 +1204,7 @@ mod tests {
     }
 
     /// A recorded proof stands for the law while its key holds, and the record drops a proof whose law's file states no
-    /// law any more or whose law has a new key.
+    /// law any more or whose law has a new key, but keeps those of a file the compile leaves out.
     #[test]
     fn the_record_keeps_each_proof_of_a_law_file_whose_key_holds() {
         let recorded = |file: &str, statement: &str| Recorded {
@@ -1200,12 +1216,13 @@ mod tests {
         record.proofs.insert("kept".to_owned(), recorded("app/Money.sharp", "App.Money.kept"));
         record.proofs.insert("old".to_owned(), recorded("app/Money.sharp", "App.Money.edited"));
         record.proofs.insert("gone".to_owned(), recorded("app/Gone.sharp", "App.Gone.law"));
+        record.proofs.insert("test".to_owned(), recorded("tests/MoneyTests.sharp", "App.MoneyTests.adds"));
         let law_files: HashSet<FileId> = HashSet::from_iter([FileId::new(b"app/Money.sharp")]);
         let keys: HashMap<&str, String> = HashMap::from_iter([("App.Money.edited", "new".to_owned())]);
 
-        record.keep(&law_files, &keys);
+        record.keep(&law_files, &keys, |file| file == "tests/MoneyTests.sharp");
 
-        assert_eq!(record.proofs.keys().collect::<Vec<_>>(), ["kept"]);
+        assert_eq!(record.proofs.keys().collect::<Vec<_>>(), ["kept", "test"]);
     }
 
     /// A check that keeps the proofs the record holds leaves the record's file as it was, and one that adds a proof

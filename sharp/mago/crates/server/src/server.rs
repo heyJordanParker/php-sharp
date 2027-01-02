@@ -490,7 +490,11 @@ impl Server {
         let database = &self.database;
         let refused = self.service.law_refusals(
             |file_id| database.get_ref(&file_id).is_ok_and(&in_scope),
-            |translations, reach, errored| lean.check(translations, reach, errored).map(|checked| checked.issues),
+            |translations, reach, errored| {
+                let reads = |file: &str| database.get_by_name(file.as_bytes()).is_ok();
+
+                lean.check(translations, reach, errored, reads).map(|checked| checked.issues)
+            },
         )?;
 
         Ok(refused.into_values().flatten().collect())

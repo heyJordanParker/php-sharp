@@ -3415,7 +3415,8 @@ fn compiled_unless_overtaken(
             Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
             recording_stamp(&stamps, &stamped),
             |translations, reach, errored| {
-                let checked = lean.check(translations, reach, errored)?;
+                let reads = |file: &str| server.database().get_by_name(file.as_bytes()).is_ok();
+                let checked = lean.check(translations, reach, errored, reads)?;
                 outcomes_kept.set(checked.outcomes_kept);
 
                 Ok(checked.issues)
