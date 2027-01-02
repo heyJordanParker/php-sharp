@@ -68,9 +68,6 @@ mod templates;
 ///
 /// It fills and derives only the entries that need it: those not populated yet, and the user-defined ones that are not
 /// safe. On a codebase built on a populated base, such as the prelude, that is the entries its own files added.
-///
-/// An entry population writes and leaves equal to what it was keeps the copy it had, as in
-/// [`populate_codebase_targeted`].
 #[allow(clippy::implicit_hasher)]
 pub fn populate_codebase(
     codebase: &mut CodebaseMetadata,
@@ -79,7 +76,7 @@ pub fn populate_codebase(
     safe_symbol_members: HashSet<SymbolIdentifier>,
 ) {
     let unpopulated = unpopulated_symbols(codebase, &safe_symbols, &safe_symbol_members);
-    populate_keeping_unchanged(codebase, symbol_references, safe_symbols, safe_symbol_members, unpopulated);
+    populate_codebase_targeted(codebase, symbol_references, safe_symbols, safe_symbol_members, unpopulated);
 }
 
 /// The symbols a population must fill, by the criteria its steps apply: a class-like or a constant that is not populated,
@@ -133,73 +130,8 @@ fn is_safe_function_like(
 /// When `dirty_symbols` is provided, function-like, class-type, and constant repopulation
 /// uses targeted `get_mut()` lookups instead of scanning the entire HashMap — O(dirty) instead of O(all).
 /// This is critical for incremental mode where only a few symbols change per cycle.
-///
-/// An entry population writes and leaves equal to what it was keeps the copy it had, as a recomputed value that
-/// compares equal keeps its old revision, so a store that holds that copy still holds the entry.
 #[allow(clippy::implicit_hasher)]
 pub fn populate_codebase_targeted(
-    codebase: &mut CodebaseMetadata,
-    symbol_references: &mut SymbolReferences,
-    safe_symbols: WordSet,
-    safe_symbol_members: HashSet<SymbolIdentifier>,
-    dirty_symbols: HashSet<SymbolIdentifier>,
-) {
-    populate_keeping_unchanged(codebase, symbol_references, safe_symbols, safe_symbol_members, dirty_symbols);
-}
-
-fn populate_keeping_unchanged(
-    codebase: &mut CodebaseMetadata,
-    symbol_references: &mut SymbolReferences,
-    safe_symbols: WordSet,
-    safe_symbol_members: HashSet<SymbolIdentifier>,
-    dirty_symbols: HashSet<SymbolIdentifier>,
-) {
-    let class_likes = copies(&codebase.class_likes);
-    let scanned_class_likes = copies(&codebase.scanned_class_likes);
-    let function_likes = copies(&codebase.function_likes);
-    populate_codebase_inner(codebase, symbol_references, safe_symbols, safe_symbol_members, dirty_symbols);
-    keep_unchanged(&mut codebase.class_likes, class_likes);
-    keep_unchanged(&mut codebase.scanned_class_likes, scanned_class_likes);
-    keep_unchanged(&mut codebase.function_likes, function_likes);
-}
-
-/// The copy of each of `entries`, by its key.
-fn copies<K, T>(entries: &HashMap<K, Shared<T>>) -> Vec<(K, Shared<T>)>
-where
-    K: Copy,
-{
-    entries.iter().map(|(key, entry)| (*key, Shared::clone(entry))).collect()
-}
-
-/// Gives each of `entries` back the copy `before` holds for its key when it is another copy now with an equal value.
-fn keep_unchanged<K, T>(entries: &mut HashMap<K, Shared<T>>, before: Vec<(K, Shared<T>)>)
-where
-    K: Eq + std::hash::Hash,
-    T: PartialEq,
-{
-    // A population adds and removes few entries, so most stand where they stood when they were copied, and need no lookup.
-    let mut others = Vec::new();
-    let mut places = entries.iter_mut();
-    for (key, copy) in before {
-        match places.next() {
-            Some((at, entry)) if *at == key => keep_when_equal(entry, copy),
-            _ => others.push((key, copy)),
-        }
-    }
-    for (key, copy) in others {
-        if let Some(entry) = entries.get_mut(&key) {
-            keep_when_equal(entry, copy);
-        }
-    }
-}
-
-fn keep_when_equal<T: PartialEq>(entry: &mut Shared<T>, copy: Shared<T>) {
-    if !Shared::ptr_eq(entry, &copy) && **entry == *copy {
-        *entry = copy;
-    }
-}
-
-fn populate_codebase_inner(
     codebase: &mut CodebaseMetadata,
     symbol_references: &mut SymbolReferences,
     safe_symbols: WordSet,
@@ -278,7 +210,6 @@ fn populate_codebase_inner(
             );
         }
     }
-    visited.retain(|key| codebase.function_likes.contains_key(key));
     let populated = Mutex::new(Vec::new());
     let populate_function_like = |name: &(Word, Word),
                                   function_like_metadata: &mut Shared<FunctionLikeMetadata>,
@@ -311,10 +242,7 @@ fn populate_codebase_inner(
             populated.push(*name);
         }
     };
-    let references = populate_in_chunks(
-        codebase.function_likes.iter_mut().filter(|(key, _)| visited.contains(*key)),
-        populate_function_like,
-    );
+    let references = populate_each(&mut codebase.function_likes, &visited, populate_function_like);
     symbol_references.extend(references);
     for key in populated.into_inner().unwrap_or_default() {
         codebase.mark_function_like_written(key);
@@ -322,8 +250,9 @@ fn populate_codebase_inner(
 
     // Each class-like's types read only the symbols too, so they are populated at once the same way. A population visits
     // only the class-likes it fills again.
-    let references = populate_in_chunks(
-        codebase.class_likes.iter_mut().filter(|(name, _)| class_likes_to_repopulate.contains(*name)),
+    let references = populate_each(
+        &mut codebase.class_likes,
+        &class_likes_to_repopulate,
         |name: &Word, metadata: &mut Shared<ClassLikeMetadata>, references: &mut SymbolReferences| {
             hierarchy::populate_class_like_types(*name, metadata, &codebase.symbols, references, true);
         },
@@ -424,6 +353,27 @@ fn populate_extern_signatures(codebase: &mut CodebaseMetadata, symbol_references
 /// every such thread stack: splitting down to one entry overflowed rayon's default 2 MiB threads when twelve
 /// populations ran at once.
 const POPULATED_TOGETHER: usize = 256;
+
+/// The references of populating each entry of `entries` that `keys` names with `populate`.
+fn populate_each<K, V>(
+    entries: &mut HashMap<K, V>,
+    keys: &HashSet<K>,
+    populate: impl Fn(&K, &mut V, &mut SymbolReferences) + Sync,
+) -> SymbolReferences
+where
+    K: Copy + Eq + std::hash::Hash + Sync,
+    V: Send,
+{
+    // The few an edit names are looked up, where a walk of all would read every entry of the codebase.
+    if keys.len() * 8 > entries.len() {
+        return populate_in_chunks(entries.iter_mut().filter(|(key, _)| keys.contains(*key)), populate);
+    }
+    let mut taken: Vec<(K, V)> = keys.iter().filter_map(|key| entries.remove_entry(key)).collect();
+    let references = populate_in_chunks(taken.iter_mut().map(|(key, entry)| (&*key, entry)), populate);
+    entries.extend(taken);
+
+    references
+}
 
 /// The references of populating each of `entries` with `populate` on rayon's threads, each thread a chunk of them in a
 /// loop, into references of its own, which join after.

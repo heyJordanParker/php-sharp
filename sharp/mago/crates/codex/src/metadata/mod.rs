@@ -419,13 +419,13 @@ pub struct JoinedPart {
 }
 
 impl CodebaseEntries {
-    /// Whether these entries and `other` hold the same class-likes, scans of them and function-likes, each the same
-    /// copy of its entry, so no write changed one since one codebase was cloned from the other.
+    /// Whether these entries and `other` hold the same class-likes, scans of them and function-likes. Most are the same
+    /// copy in both, and only an entry a population wrote again since, which most leave as it was, is compared.
     #[must_use]
     pub fn shares_entries_with(&self, other: &CodebaseEntries) -> bool {
-        same_copies(&self.class_likes, &other.class_likes)
-            && same_copies(&self.scanned_class_likes, &other.scanned_class_likes)
-            && same_copies(&self.function_likes, &other.function_likes)
+        *self.class_likes == *other.class_likes
+            && *self.scanned_class_likes == *other.scanned_class_likes
+            && *self.function_likes == *other.function_likes
     }
 }
 
@@ -3897,15 +3897,12 @@ impl CodebaseMetadata {
         }
     }
 
-    /// Removes each class-like, scan and function-like that is the same copy as the entry `entries` holds under its key,
-    /// so what stays is what a write changed since `entries` were cloned from a codebase.
+    /// Removes each class-like, scan and function-like that is the entry `entries` holds under its key, so what stays is
+    /// what a write changed since `entries` were cloned from a codebase.
     pub fn remove_entries_shared_with(&mut self, entries: &CodebaseEntries) {
-        self.class_likes
-            .retain(|name, entry| !entries.class_likes.get(name).is_some_and(|own| Shared::ptr_eq(entry, own)));
-        self.scanned_class_likes
-            .retain(|name, entry| !entries.scanned_class_likes.get(name).is_some_and(|own| Shared::ptr_eq(entry, own)));
-        self.function_likes
-            .retain(|key, entry| !entries.function_likes.get(key).is_some_and(|own| Shared::ptr_eq(entry, own)));
+        self.class_likes.retain(|name, entry| entries.class_likes.get(name) != Some(entry));
+        self.scanned_class_likes.retain(|name, entry| entries.scanned_class_likes.get(name) != Some(entry));
+        self.function_likes.retain(|key, entry| entries.function_likes.get(key) != Some(entry));
     }
 
     /// Decodes each stored class-like, function-like and constant now, on every thread, for a caller that reads them all.
@@ -4342,14 +4339,6 @@ fn template_types<'metadata>(template: &'metadata GenericTemplate, unions: &mut 
 /// Adds `incoming` to `sorted`, which stays sorted with no duplicate. One file's entries sort together, so a file's
 /// entries land in one gap of the others and move only the entries after them, where sorting the whole on each of the
 /// project's files made merging them quadratic.
-/// Whether `a` and `b` hold the same keys, each with the same copy of its entry.
-fn same_copies<K, T>(a: &HashMap<K, Shared<T>>, b: &HashMap<K, Shared<T>>) -> bool
-where
-    K: Eq + std::hash::Hash,
-{
-    a.len() == b.len() && a.iter().all(|(key, entry)| b.get(key).is_some_and(|other| Shared::ptr_eq(entry, other)))
-}
-
 fn merge_sorted<T>(sorted: &mut Vec<T>, incoming: impl IntoIterator<Item = T>)
 where
     T: Ord + Copy,
