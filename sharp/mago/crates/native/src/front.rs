@@ -16208,8 +16208,11 @@ impl<'program, 'check> Front<'program, 'check> {
         let Some(instance) = self.class_of(body, access.object) else {
             return Ok(None);
         };
-        let is_field = self.info(body.tables, &instance).is_none_or(|class| class.fields.contains_key(name.value));
-        let found = (!is_field).then(|| self.method_of(body.tables, &instance, name.value, Vec::new())).flatten();
+        // A field is read as one, and so is an `extern` property, which may share its name with a method.
+        let read = [name.value, READS].concat();
+        let is_property = self.info(body.tables, &instance).is_none_or(|class| class.fields.contains_key(name.value))
+            || self.method_of(body.tables, &instance, &read, Vec::new()).is_some();
+        let found = (!is_property).then(|| self.method_of(body.tables, &instance, name.value, Vec::new())).flatten();
         let (Some(signature), Some((called, ..))) = (found, self.accessor(body.tables, &instance, name.value)) else {
             return Ok(None);
         };
