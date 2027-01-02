@@ -31,6 +31,7 @@
 //! accepts no new connection, closes each connection that waits for a request, lets each request in flight finish
 //! within `[server] shutdown-timeout`, 30 s by default, then exits 0, or 1 when one was cut.
 
+mod lanes;
 mod replace;
 
 pub use replace::first_process;
@@ -70,6 +71,8 @@ use socket2::{Domain, SockRef, Socket, Type};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, Semaphore};
+
+use crate::lanes::{Lane, Left, Shared};
 
 /// How long a transfer may run below its data rate as it starts, Kestrel's `MinDataRate` grace period.
 const DATA_RATE_GRACE: Duration = Duration::from_secs(5);
@@ -470,12 +473,26 @@ impl Drop for Looping {
 }
 
 /// Starts a worker thread on a loop of its own, and gives the loop's handle once the thread has run its start.
-fn looping(generation: Weak<Generation>, workers: Workers) -> std::io::Result<(tokio::runtime::Handle, Looping)> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build()?;
+fn looping(
+    generation: Weak<Generation>,
+    workers: Workers,
+    own: usize,
+    lanes: Arc<Vec<Arc<Lane>>>,
+) -> std::io::Result<(tokio::runtime::Handle, Looping)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .on_thread_park(|| {
+            help(Instant::now());
+            lanes::waits();
+        })
+        .on_thread_unpark(|| lanes::runs(Instant::now()))
+        .build()?;
     let handle = runtime.handle().clone();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let thread = std::thread::Builder::new().name("php-http-worker".to_owned()).spawn(move || {
         start_thread(&generation, workers);
+        lanes::run(own, lanes);
         let _ = runtime.block_on(stopped);
         drop(runtime);
         app().stop_worker();
@@ -509,6 +526,8 @@ struct Generation {
     runtime: Mutex<Option<Loops>>,
     /// Each loop's handle: one for a shared runtime.
     handles: OnceLock<Vec<tokio::runtime::Handle>>,
+    /// What each loop says of itself, for an app whose requests wait.
+    lanes: OnceLock<Arc<Vec<Arc<Lane>>>>,
     /// The connections spawned so far, which spreads them over the loops.
     spawned: AtomicUsize,
     /// The permits to run PHP, one fewer than the runtime's threads, so one thread is always outside PHP.
@@ -538,6 +557,7 @@ impl Generation {
         Arc::new(Self {
             runtime: Mutex::new(None),
             handles: OnceLock::new(),
+            lanes: OnceLock::new(),
             spawned: AtomicUsize::new(0),
             php: Semaphore::new(permits),
             connections: AtomicUsize::new(0),
@@ -558,10 +578,12 @@ impl Generation {
         if app().waits() {
             let generation = Self::new(workers.permits, workers.permits);
             generation.failed.fetch_add(usize::from(!built), Ordering::SeqCst);
+            let lanes: Arc<Vec<Arc<Lane>>> = Arc::new((0..workers.permits).map(|_| Arc::new(Lane::new())).collect());
             let (handles, loops) = (0..workers.permits)
-                .map(|_| looping(Arc::downgrade(&generation), workers))
+                .map(|own| looping(Arc::downgrade(&generation), workers, own, Arc::clone(&lanes)))
                 .collect::<std::io::Result<(Vec<_>, Vec<_>)>>()?;
             let _ = generation.handles.set(handles);
+            let _ = generation.lanes.set(lanes);
             *lock(&generation.runtime) = Some(Loops::Each(loops));
             return Ok(generation);
         }
@@ -584,11 +606,15 @@ impl Generation {
         Ok(generation)
     }
 
-    /// The handle the next connection is spawned through.
+    /// The handle the next connection is spawned through: the next loop's that does not stand still, where one runs.
     fn handle(&self) -> Option<&tokio::runtime::Handle> {
         let handles = self.handles.get()?;
+        let next = || self.spawned.fetch_add(1, Ordering::Relaxed) % handles.len().max(1);
+        let Some(lanes) = self.lanes.get() else { return handles.get(next()) };
+        let now = Instant::now();
+        let runs = |at: &usize| lanes.get(*at).is_some_and(|lane| !lane.stands_still(now));
 
-        handles.get(self.spawned.fetch_add(1, Ordering::Relaxed) % handles.len().max(1))
+        handles.get((0..handles.len()).map(|_| next()).find(runs).unwrap_or_else(next))
     }
 
     /// Whether its connections end: it retires, or the server stops.
@@ -906,6 +932,8 @@ thread_local! {
     static WRITING: RefCell<Writing> = const { RefCell::new(Writing::new(false, false, true)) };
     /// The second the worker last wrote a `date` header in, and its text.
     static DATE: RefCell<(u64, [u8; 29])> = const { RefCell::new((0, [b' '; 29])) };
+    /// The buffers of requests the worker answered for another's loop, for the next ones.
+    static HELPED: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
     /// The worker as the heartbeat times it, when the settings give a `request-timeout`.
     static WORKER: RefCell<Option<Arc<Worker>>> = const { RefCell::new(None) };
 }
@@ -1314,6 +1342,21 @@ struct Head {
 enum Body {
     Length(usize),
     Chunked,
+}
+
+impl Head {
+    const fn new() -> Self {
+        Self {
+            method: 0..0,
+            target: 0..0,
+            fields: Vec::new(),
+            length: 0,
+            old: false,
+            body: Body::Length(0),
+            keep_alive: true,
+            continues: false,
+        }
+    }
 }
 
 /// What the bytes read so far hold.
@@ -2045,7 +2088,7 @@ async fn connection(
     peer: &Peer,
     generation: &Arc<Generation>,
 ) -> std::io::Result<()> {
-    let transport = match tls {
+    let mut own = match tls {
         Some(config) => {
             let Ok(accepted) = tokio::time::timeout(settings().keep_alive_timeout, handshake(config, stream)).await
             else {
@@ -2059,21 +2102,20 @@ async fn connection(
             // A worker's writes stay in the session as Writing.queued holds them on a plain connection, until the
             // connection writes them.
             session.set_buffer_limit(None);
-            Transport { stream, tls: Some(Mutex::new(session)) }
+            Some(Transport { stream, tls: Some(Mutex::new(session)) })
         }
-        None => Transport { stream, tls: None },
+        None => Some(Transport { stream, tls: None }),
     };
+    // Another loop answers for this one while it stands still, as `lanes` says. It knows nothing of a TLS session.
+    let listed = if own.as_ref().is_some_and(|transport| transport.tls.is_none()) {
+        lanes::list(|| own.take().map(|transport| Shared::new(transport, peer.clone(), Arc::clone(generation))))
+    } else {
+        None
+    };
+    let shared = listed.as_ref().map(|listed| &*listed.shared);
+    let Some(transport) = own.as_ref().or(shared.map(|shared| &shared.transport)) else { return Ok(()) };
     let mut buffer = Vec::with_capacity(16 * 1024);
-    let mut head = Head {
-        method: 0..0,
-        target: 0..0,
-        fields: Vec::new(),
-        length: 0,
-        old: false,
-        body: Body::Length(0),
-        keep_alive: true,
-        continues: false,
-    };
+    let mut head = Head::new();
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
     let mut answered = false;
     let mut timer = Timer::new(tokio::time::Instant::now() + settings().keep_alive_timeout);
@@ -2084,28 +2126,58 @@ async fn connection(
     let mut waits = false;
     loop {
         if buffer.is_empty() {
-            let idle = tokio::time::Instant::now() + settings().keep_alive_timeout;
+            let now = tokio::time::Instant::now();
+            let idle = now + settings().keep_alive_timeout;
+            if shared.is_some() {
+                help(now.into_std());
+            }
             if STOPPING.load(Ordering::SeqCst) || (answered && generation.closing()) {
                 return Ok(());
             }
-            let mut reading = std::pin::pin!(read_by(&transport, &mut buffer, idle, &mut timer));
-            let read = std::future::poll_fn(|context| {
-                while (!waits || generation.closing()) && closing.as_mut().poll(context).is_ready() {
-                    if answered || STOPPING.load(Ordering::SeqCst) {
-                        return std::task::Poll::Ready(None);
+            let next = {
+                let mut reading = std::pin::pin!(read_by(transport, &mut buffer, idle, &mut timer));
+                std::future::poll_fn(|context| {
+                    // The loop that uses it wakes this task as it gives it back.
+                    if let Some(shared) = shared {
+                        if !shared.own(context.waker()) {
+                            return Poll::Pending;
+                        }
+                        if let Some(left) = shared.left() {
+                            return Poll::Ready(Next::Helped(left));
+                        }
                     }
-                    closing.set(generation.closing.notified());
-                    closing.as_mut().enable();
-                    waits = false;
+                    while (!waits || generation.closing()) && closing.as_mut().poll(context).is_ready() {
+                        if answered || STOPPING.load(Ordering::SeqCst) {
+                            return Poll::Ready(Next::Closing);
+                        }
+                        closing.set(generation.closing.notified());
+                        closing.as_mut().enable();
+                        waits = false;
+                    }
+                    waits = true;
+                    let read = reading.as_mut().poll(context);
+                    if let (Some(shared), true) = (shared, read.is_pending()) {
+                        shared.leave();
+                    }
+
+                    read.map(Next::Read)
+                })
+                .await
+            };
+            match next {
+                Next::Closing => return Ok(()),
+                Next::Read(read) => match read? {
+                    None | Some(0) => return Ok(()),
+                    Some(_) => {}
+                },
+                Next::Helped(left) => {
+                    if left.ended {
+                        return Ok(());
+                    }
+                    answered |= left.answered;
+                    buffer.extend_from_slice(&left.rest);
+                    continue;
                 }
-                waits = true;
-                reading.as_mut().poll(context).map(Some)
-            })
-            .await;
-            let Some(read) = read else { return Ok(()) };
-            match read? {
-                None | Some(0) => return Ok(()),
-                Some(_) => {}
             }
         }
         let counted = Window::open();
@@ -2115,21 +2187,21 @@ async fn connection(
                 Parsed::Complete => break,
                 Parsed::Partial => {}
                 Parsed::TooLarge => {
-                    refuse(&transport, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE).await;
+                    refuse(transport, StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE).await;
                     return Ok(());
                 }
                 Parsed::LineTooLong => {
-                    refuse(&transport, StatusCode::URI_TOO_LONG).await;
+                    refuse(transport, StatusCode::URI_TOO_LONG).await;
                     return Ok(());
                 }
                 Parsed::Malformed => {
-                    refuse(&transport, StatusCode::BAD_REQUEST).await;
+                    refuse(transport, StatusCode::BAD_REQUEST).await;
                     return Ok(());
                 }
             }
-            match read_by(&transport, &mut buffer, head_deadline, &mut timer).await? {
+            match read_by(transport, &mut buffer, head_deadline, &mut timer).await? {
                 None => {
-                    refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
+                    refuse(transport, StatusCode::REQUEST_TIMEOUT).await;
                     return Ok(());
                 }
                 Some(0) => return Ok(()),
@@ -2138,7 +2210,7 @@ async fn connection(
         }
         let too_large = matches!(head.body, Body::Length(length) if length > settings().max_request_body_size);
         if too_large {
-            write_all(&transport, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
+            write_all(transport, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
             if head.continues {
                 return Ok(());
             }
@@ -2151,7 +2223,7 @@ async fn connection(
             buffer.clear();
             while left > 0 {
                 let deadline = settings().min_request_body_data_rate.deadline(started, drained);
-                if !matches!(read_by(&transport, &mut buffer, deadline, &mut timer).await?, Some(read) if read > 0) {
+                if !matches!(read_by(transport, &mut buffer, deadline, &mut timer).await?, Some(read) if read > 0) {
                     return Ok(());
                 }
                 drained += buffer.len();
@@ -2162,7 +2234,7 @@ async fn connection(
         }
         let has_body = matches!(head.body, Body::Chunked) || matches!(head.body, Body::Length(length) if length > 0);
         if head.continues && has_body && !head.old {
-            write_all(&transport, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+            write_all(transport, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
         }
         let body_started = tokio::time::Instant::now();
         let consumed = match head.body {
@@ -2170,9 +2242,9 @@ async fn connection(
                 while buffer.len() < head.length + length {
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
+                    match read_by(transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
-                            refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
+                            refuse(transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
                         }
                         Some(0) => return Ok(()),
@@ -2188,7 +2260,7 @@ async fn connection(
                 chunks.ended = false;
                 loop {
                     if !decode(&buffer, &mut chunks) {
-                        refuse(&transport, StatusCode::BAD_REQUEST).await;
+                        refuse(transport, StatusCode::BAD_REQUEST).await;
                         return Ok(());
                     }
                     if chunks.ended {
@@ -2196,9 +2268,9 @@ async fn connection(
                     }
                     let deadline =
                         settings().min_request_body_data_rate.deadline(body_started, buffer.len() - head.length);
-                    match read_by(&transport, &mut buffer, deadline, &mut timer).await? {
+                    match read_by(transport, &mut buffer, deadline, &mut timer).await? {
                         None => {
-                            refuse(&transport, StatusCode::REQUEST_TIMEOUT).await;
+                            refuse(transport, StatusCode::REQUEST_TIMEOUT).await;
                             return Ok(());
                         }
                         Some(0) => return Ok(()),
@@ -2206,7 +2278,7 @@ async fn connection(
                     }
                 }
                 if chunks.length > settings().max_request_body_size {
-                    write_all(&transport, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
+                    write_all(transport, &refusal(StatusCode::PAYLOAD_TOO_LARGE)).await?;
                     return Ok(());
                 }
                 chunks.position
@@ -2216,53 +2288,7 @@ async fn connection(
             Body::Length(_) => &buffer[head.length..consumed],
             Body::Chunked => &chunks.body[..],
         };
-        let method = &buffer[head.method.clone()];
-        if !METHODS.contains(&method) {
-            refuse(&transport, StatusCode::NOT_IMPLEMENTED).await;
-            return Ok(());
-        }
-        let file =
-            if method == b"GET" || method == b"HEAD" { file_of(origin(&buffer[head.target.clone()])) } else { None };
-        let response =
-            file.and_then(|(file, content_type)| file_response(&file, content_type, &head, method == b"HEAD"));
-        let keep_alive = match response {
-            Some(response) => {
-                write_all(&transport, &response).await?;
-                head.keep_alive
-            }
-            None => {
-                {
-                    // A request that waits leaves its worker free, so no permit bounds how many are in flight.
-                    let _permit = if app().waits() { None } else { generation.php.acquire().await.ok() };
-                    let incoming = Incoming {
-                        method,
-                        target: &buffer[head.target.clone()],
-                        authority: None,
-                        protocol: if head.old { c"HTTP/1.0" } else { c"HTTP/1.1" },
-                        secure: transport.tls.is_some(),
-                        old: head.old,
-                        keep_alive: head.keep_alive,
-                        body,
-                    };
-                    let received =
-                        head.fields.iter().map(|(name, value)| (&buffer[name.clone()], &buffer[value.clone()]));
-                    let output = Output::Http1(&raw const transport);
-                    if app().waits() {
-                        Stays(waiting(|| respond(output, &incoming, peer, received))).await;
-                    } else {
-                        respond(output, &incoming, peer, received);
-                    }
-                }
-                let (queued, keep_alive) = WRITING.with(|writing| {
-                    let mut writing = writing.borrow_mut();
-                    (std::mem::take(&mut writing.queued), writing.keep_alive)
-                });
-                if !queued.is_empty() || transport.tls.is_some() {
-                    write_all(&transport, &queued).await?;
-                }
-                keep_alive
-            }
-        };
+        let Some(keep_alive) = answer(transport, &head, &buffer, body, peer, generation).await? else { return Ok(()) };
         answered = true;
         Window::close(counted);
         if !keep_alive || generation.closing() {
@@ -2271,6 +2297,113 @@ async fn connection(
         buffer.drain(..consumed);
         tokio::task::yield_now().await;
     }
+}
+
+/// What ends a connection's wait for its next request.
+enum Next {
+    /// Bytes came, none within `keep-alive-timeout`, or the client's end.
+    Read(std::io::Result<Option<usize>>),
+    /// Another loop used the connection, and left this.
+    Helped(Left),
+    /// The server stops, or its generation retires.
+    Closing,
+}
+
+/// Runs the request `head` says, whose bytes `buffer` holds, and writes its response. Gives whether the connection
+/// serves another request after it, or none for one it refused, after which the connection ends.
+async fn answer(
+    transport: &Transport,
+    head: &Head,
+    buffer: &[u8],
+    body: &[u8],
+    peer: &Peer,
+    generation: &Generation,
+) -> std::io::Result<Option<bool>> {
+    let method = &buffer[head.method.clone()];
+    if !METHODS.contains(&method) {
+        refuse(transport, StatusCode::NOT_IMPLEMENTED).await;
+        return Ok(None);
+    }
+    let file = if method == b"GET" || method == b"HEAD" { file_of(origin(&buffer[head.target.clone()])) } else { None };
+    let response = file.and_then(|(file, content_type)| file_response(&file, content_type, head, method == b"HEAD"));
+    Ok(Some(match response {
+        Some(response) => {
+            write_all(transport, &response).await?;
+            head.keep_alive
+        }
+        None => {
+            {
+                // A request that waits leaves its worker free, so no permit bounds how many are in flight.
+                let _permit = if app().waits() { None } else { generation.php.acquire().await.ok() };
+                let incoming = Incoming {
+                    method,
+                    target: &buffer[head.target.clone()],
+                    authority: None,
+                    protocol: if head.old { c"HTTP/1.0" } else { c"HTTP/1.1" },
+                    secure: transport.tls.is_some(),
+                    old: head.old,
+                    keep_alive: head.keep_alive,
+                    body,
+                };
+                let received = head.fields.iter().map(|(name, value)| (&buffer[name.clone()], &buffer[value.clone()]));
+                let output = Output::Http1(std::ptr::from_ref(transport));
+                if app().waits() {
+                    Stays(waiting(|| respond(output, &incoming, peer, received))).await;
+                } else {
+                    respond(output, &incoming, peer, received);
+                }
+            }
+            let (queued, keep_alive) = WRITING.with(|writing| {
+                let mut writing = writing.borrow_mut();
+                (std::mem::take(&mut writing.queued), writing.keep_alive)
+            });
+            if !queued.is_empty() || transport.tls.is_some() {
+                write_all(transport, &queued).await?;
+            }
+            keep_alive
+        }
+    }))
+}
+
+/// Answers a request of each connection that arrived on a loop that stands still at `now`, on the calling worker's own.
+fn help(now: Instant) {
+    for shared in lanes::passes(now) {
+        tokio::task::spawn(Stays(helped(shared)));
+    }
+}
+
+/// Reads one request of a connection of another loop, and answers it where it came whole. What else it read is that
+/// loop's to go on with.
+async fn helped(shared: Arc<Shared>) {
+    let Shared { transport, peer, generation, .. } = &*shared;
+    let mut buffer = HELPED.with_borrow_mut(Vec::pop).unwrap_or_default();
+    buffer.reserve(16 * 1024);
+    let mut left = Left::default();
+    if let Ok(read) = SockRef::from(&transport.stream).recv(buffer.spare_capacity_mut()) {
+        // SAFETY: recv filled that many bytes of the buffer's room.
+        unsafe { buffer.set_len(read) };
+    }
+    let mut head = Head::new();
+    let whole = match parse(&buffer, &mut head) {
+        Parsed::Complete => match head.body {
+            Body::Length(length) if length <= settings().max_request_body_size => Some(head.length + length),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(consumed) = whole.filter(|consumed| *consumed <= buffer.len()) {
+        let counted = Window::open();
+        let body = &buffer[head.length..consumed];
+        let kept = answer(transport, &head, &buffer, body, peer, generation).await;
+        Window::close(counted);
+        left.answered = true;
+        left.ended = !matches!(kept, Ok(Some(true)));
+        buffer.drain(..consumed);
+    }
+    left.rest.extend_from_slice(&buffer);
+    buffer.clear();
+    HELPED.with_borrow_mut(|buffers| buffers.push(buffer));
+    shared.give_back(left);
 }
 
 /// A TLS stream whose writes keep `min-response-data-rate`, as Kestrel applies `MinResponseDataRate` to its HTTP/2
@@ -3184,6 +3317,80 @@ mod tests {
         app.wait().expect("the first process ends");
         let _ = std::fs::remove_dir_all(&generations);
         assert_eq!(served, "empty", "a new worker listens within 2 s");
+    }
+
+    /// Set on the process `a_loop_that_stands_still_leaves_its_connections_to_the_others` starts.
+    const STANDS: &str = "SHARP_TEST_STANDS";
+
+    /// An app whose requests may wait, which never ends a request of `/still` and answers every other.
+    struct Stands;
+
+    impl App for Stands {
+        fn waits(&self) -> bool {
+            true
+        }
+
+        fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
+            if request.uri == b"/still" {
+                println!("stands still");
+                loop {
+                    std::thread::park();
+                }
+            }
+            end(200, b"", b"answered");
+        }
+    }
+
+    /// Not a test of its own: the app `a_loop_that_stands_still_leaves_its_connections_to_the_others` runs.
+    #[test]
+    fn serves_as_an_app_that_stands_still() {
+        if std::env::var_os(STANDS).is_some() {
+            let serving = Serving { listen: Some("127.0.0.1:0".to_owned()), public: None, builds: None };
+            run_replaceable(&Stands, serde_json::from_str(DEFAULTS).expect("the settings"), serving);
+        }
+    }
+
+    #[test]
+    fn a_loop_that_stands_still_leaves_its_connections_to_the_others() {
+        let loops = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        if loops == 1 {
+            return;
+        }
+        let binary = std::env::current_exe().expect("this binary");
+        let (mut app, mut output, address) =
+            serving(&binary, "tests::serves_as_an_app_that_stands_still", (STANDS, "1".as_ref()));
+        // Each loop keeps two of these from before one stands still, and as many come after. Each is asked again as it
+        // answers, so the other loops run.
+        let request = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let opened = || (0..loops * 2).map(|_| (sent(&address, request), false));
+        let mut clients: Vec<_> = opened().collect();
+        let _still = sent(&address, b"GET /still HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let mut line = String::new();
+        while !line.contains("stands still") {
+            line.clear();
+            assert_ne!(std::io::BufRead::read_line(&mut output, &mut line).expect("a line"), 0, "the request runs");
+        }
+
+        clients.extend(opened());
+        for (client, _) in &clients {
+            client.set_nonblocking(true).expect("a non-blocking client");
+        }
+        let ceiling = Instant::now() + Duration::from_secs(10);
+        while clients.iter().any(|(_, answered)| !answered) && Instant::now() < ceiling {
+            for (client, answered) in &mut clients {
+                let (reply, closed) = received(client);
+                assert!(!closed, "{reply}");
+                if reply.ends_with("answered") {
+                    *answered = true;
+                    client.write_all(request).expect("the next request is sent");
+                }
+            }
+        }
+        let left = clients.iter().filter(|(_, answered)| !answered).count();
+
+        app.kill().expect("the first process is killed");
+        app.wait().expect("the first process ends");
+        assert_eq!(left, 0, "connections no loop answered");
     }
 
     #[test]
