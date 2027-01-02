@@ -14,4 +14,9 @@ public class Halts // expect: too-wide-member, unused-class
         return;
         return; // expect: unevaluated-code
     }
+
+    public void gives() // expect: too-wide-member
+    {
+        return 1; // expect: invalid-return-statement
+    }
 }

@@ -218,7 +218,8 @@ public class Commands
         }
     }
 
-    // Walks a body of bare `return;` statements, which nothing else then walks, spec section 23.
+    // Walks a body of `return` statements, which nothing else then walks, spec section 23. Only the first of
+    // them may give a value: an int, float or string literal into its own type, or into `void`.
     private void walk(int method)
     {
         const body = this.child(method, Kind.METHOD_BODY);
@@ -230,28 +231,65 @@ public class Commands
             return;
         }
         const end = global.sharp_rules_end(block);
-        for (let statement = block + 1; statement < end; statement = global.sharp_rules_end(statement)) {
-            if (global.sharp_rules_kind(statement) != Kind.RETURN || global.sharp_rules_end(statement) != statement + 1) {
-                return;
-            }
-        }
         const hint = this.child(method, Kind.FUNCTION_LIKE_RETURN_TYPE_HINT);
         if (hint >= 0 && this.writes(hint, Word.NEVER)) {
             return;
         }
         const nothing = hint < 0 || this.writes(hint, Word.VOID);
+        let value = false;
+        for (let statement = block + 1; statement < end; statement = global.sharp_rules_end(statement)) {
+            if (global.sharp_rules_kind(statement) != Kind.RETURN) {
+                return;
+            }
+            if (global.sharp_rules_end(statement) == statement + 1) {
+                continue;
+            }
+            const word = this.literal(statement);
+            if (statement != block + 1 || word == 0 || hint < 0 || !nothing && !this.only(hint, word)) {
+                return;
+            }
+            value = true;
+        }
         if (block + 1 < end) {
-            if (!nothing) {
+            if (value ? nothing : !nothing) {
                 global.sharp_rules_report(block + 1, Code.INVALID_RETURN_STATEMENT);
             }
             // The first statement after it is the one nothing reaches.
-            if (block + 2 < end) {
-                global.sharp_rules_report(block + 2, Code.UNEVALUATED_CODE);
+            const after = global.sharp_rules_end(block + 1);
+            if (after < end) {
+                global.sharp_rules_report(after, Code.UNEVALUATED_CODE);
             }
         } else if (!nothing) {
             global.sharp_rules_report(method, Code.MISSING_RETURN_STATEMENT);
         }
         global.sharp_rules_walked(method);
+    }
+
+    // The name of the type of the literal a `return` gives, or 0 where it gives anything else.
+    private int literal(int statement)
+    {
+        const last = global.sharp_rules_end(statement) - 1;
+        for (let row = statement + 1; row < last; row++) {
+            const kind = global.sharp_rules_kind(row);
+            if (kind != Kind.EXPRESSION && kind != Kind.LITERAL) {
+                return 0;
+            }
+        }
+        const kind = global.sharp_rules_kind(last);
+        if (kind == Kind.LITERAL_INTEGER) {
+            return Word.INT;
+        }
+        if (kind == Kind.LITERAL_FLOAT) {
+            return Word.FLOAT;
+        }
+
+        return kind == Kind.LITERAL_STRING ? Word.STRING : 0;
+    }
+
+    // Whether the return type at the row `hint` is the one name `word` and nothing else.
+    private bool only(int hint, int word)
+    {
+        return global.sharp_rules_end(hint) == hint + 3 && this.writes(hint, word);
     }
 
     // Only the standard library's methods have native bodies. A test method proves something, spec section 32.

@@ -19,6 +19,11 @@ public class Kind
     public const int LOCAL_IDENTIFIER = 160;
     public const int METHOD = 53;
     public const int ON = 57;
+    public const int EXPRESSION = 136;
+    public const int LITERAL = 165;
+    public const int LITERAL_FLOAT = 174;
+    public const int LITERAL_INTEGER = 175;
+    public const int LITERAL_STRING = 176;
     public const int BLOCK = 28;
     public const int METHOD_BODY = 55;
     public const int METHOD_CALL = 32;

@@ -30,7 +30,7 @@ pub const CODES: [&str; 10] = [
 ];
 
 /// The names a rule looks for, as `Word.sharp` numbers them from 1. PHP's exception names stand together at the end.
-pub const WORDS: [&str; 29] = [
+pub const WORDS: [&str; 32] = [
     "Any",
     "Object",
     "public",
@@ -49,6 +49,9 @@ pub const WORDS: [&str; 29] = [
     "protected",
     "never",
     "async",
+    "int",
+    "float",
+    "string",
     "ArithmeticError",
     "DivisionByZeroError",
     "Exception",
