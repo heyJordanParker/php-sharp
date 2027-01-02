@@ -1,5 +1,11 @@
 namespace Sharp.Data;
 
+import ReflectionFunction;
+import ReflectionFunctionAbstract;
+
+extern ReflectionFunctionAbstract.getClosureThis uses none;
+extern ReflectionFunctionAbstract.getClosureUsedVariables uses none;
+
 /// The code the build writes for each entity class, which each build reaches in its own way.
 internal static class EntityCode
 {
@@ -45,6 +51,26 @@ internal static class EntityCode
     /// What each column's property of the object holds, null for one with no value yet, or nothing where the build writes
     /// no such code and each is read by its name.
     internal static List<Any?> values(string written, Object entity) => [];
+
+    /// The number of the object whose method wrote the lambda of a filter's values, which `boundTo` gives another in place
+    /// of, or null for a lambda that reads no object.
+    internal static int? holderOf(Function<List<Any?>() uses none> values)
+    {
+        const holder = new ReflectionFunction(values).getClosureThis();
+
+        return holder == null ? null : global.spl_object_id(holder);
+    }
+
+    /// Whether the lambda reads a local of the method that wrote it, so it belongs to that one call.
+    internal static bool readsLocals(Function<List<Any?>() uses none> values) =>
+        global.count(new ReflectionFunction(values).getClosureUsedVariables()) > 0;
+
+    internal static Any? boundTo(Any? values, Object context) =>
+        global.call_user_func("Closure::bind", values, context);
+
+    // A bound closure passes no `as Function<…>` check, so plain PHP calls it.
+    internal static List<Any?> valuesOf(Any? values) =>
+        global.call_user_func("call_user_func", values) as List<Any?> ?? [];
 
     private static List<List<Any?>> listed(Any answer) =>
         answer is ListRows rows ? rows.all : throw new InvalidOperationException("Database: an answer with no rows.");

@@ -10,18 +10,21 @@ internal final class QueryFilter
         private string mysql,
         private string postgres,
         private List<string> decimals,
-        private Any? values,
+        private Function<List<Any?>()>? values,
+        // The same lambda once it was bound, which a `Function<…>` no longer takes.
+        private Any? bound,
         private int? holder,
         private bool readsLocals,
     ) {}
 
     internal QueryText text(Object context)
     {
-        // A bound closure passes no `as Function<…>` check, so plain PHP calls it.
-        const values =
-            global.call_user_func("call_user_func", this.holder == null ? this.values : this.boundTo(context));
+        const declared = this.values;
+        const values = this.holder == null && declared != null
+            ? declared()
+            : EntityCode.valuesOf(EntityCode.boundTo(this.bound, context));
 
-        return new QueryText(this.sqlite, this.mysql, this.postgres, values as List<Any?> ?? [], this.decimals);
+        return new QueryText(this.sqlite, this.mysql, this.postgres, values, this.decimals);
     }
 
     // Whether a model kept for `context`'s class can read this filter for another context of the class: its values come
@@ -39,10 +42,9 @@ internal final class QueryFilter
                 this.mysql,
                 this.postgres,
                 this.decimals,
-                this.boundTo(blank),
+                null,
+                EntityCode.boundTo(this.bound, blank),
                 this.holder,
                 this.readsLocals,
             );
-
-    private Any? boundTo(Object context) => global.call_user_func("Closure::bind", this.values, context);
 }

@@ -676,7 +676,7 @@ public class DbContext
         const sql = query.count(model, writer);
         const total = await this.database.scalar(sql, writer.values());
 
-        return total is int rows ? rows : global.intval(total);
+        return DbContext.asInt(total);
     }
 
     internal async bool exists(Class<Object> type, Query query)
@@ -1566,7 +1566,7 @@ public class DbContext
         }
     }
 
-    private static int asInt(Any? value) => value is int number ? number : global.intval(value as string ?? "");
+    internal static int asInt(Any? value) => value is int number ? number : global.intval(value as string ?? "");
 
     private Object? relatedOf(Object entity, EntityRelation relation) =>
         relation.property.isInitialized(entity) && relation.property.read(entity) is Object related ? related : null;

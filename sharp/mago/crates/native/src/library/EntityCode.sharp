@@ -44,6 +44,17 @@ internal static class EntityCode
 
     internal static List<Any?> values(string written, Object entity) => Internal.entityValues(written, entity);
 
+    // A native function holds what it reads, and gets no other object in place of one, so each query has its context
+    // declare its filters.
+    internal static int? holderOf(Function<List<Any?>() uses none> values) => null;
+
+    internal static bool readsLocals(Function<List<Any?>() uses none> values) => true;
+
+    internal static Any? boundTo(Any? values, Object context) => values;
+
+    internal static List<Any?> valuesOf(Any? values) =>
+        throw new InvalidOperationException("A query filter of a native program is bound to no other context.");
+
     private static List<List<Any?>> listed(Any answer) =>
         answer is ListRows rows ? rows.all : throw new InvalidOperationException("Database: an answer with no rows.");
 }

@@ -19,7 +19,7 @@ internal final class Upsert
         if (hidden == null || written == rows) {
             return rows;
         }
-        const count = global.intval(await database.scalar(hidden.sql, hidden.values));
+        const count = DbContext.asInt(await database.scalar(hidden.sql, hidden.values));
 
         return rows - global.min(rows - written, count);
     }
