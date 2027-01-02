@@ -20,6 +20,8 @@ function sharp_rules_of_sharp(int $row): int {}
 
 function sharp_rules_named(int $row, int $other): int {}
 
+function sharp_rules_walked(int $row): int {}
+
 function sharp_rules_library(): int {}
 
 function sharp_rules_plain(): int {}

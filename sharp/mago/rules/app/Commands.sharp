@@ -10,6 +10,7 @@ extern global.sharp_rules_qualified uses none;
 extern global.sharp_rules_imported uses none;
 extern global.sharp_rules_of_sharp uses none;
 extern global.sharp_rules_named uses none;
+extern global.sharp_rules_walked uses none;
 extern global.sharp_rules_library uses none;
 extern global.sharp_rules_plain uses none;
 extern global.sharp_rules_declared uses none;
@@ -26,6 +27,9 @@ public class Commands
             const kind = global.sharp_rules_kind(row);
             if (kind == Kind.METHOD) {
                 this.method(row, library);
+                if (!plain) {
+                    this.walk(row);
+                }
             } else if (!library && (kind == Kind.CLASS_NODE || kind == Kind.INTERFACE || kind == Kind.STRUCT
                 || kind == Kind.ENUM || kind == Kind.EVENT)) {
                 if (this.modified(row, Word.PUBLIC)) {
@@ -212,6 +216,42 @@ public class Commands
         if (global.sharp_rules_short(named) >= Word.ARITHMETIC_ERROR) {
             global.sharp_rules_report(named, Code.PHP_EXCEPTION_NAME);
         }
+    }
+
+    // Walks a body of bare `return;` statements, which nothing else then walks, spec section 23.
+    private void walk(int method)
+    {
+        const body = this.child(method, Kind.METHOD_BODY);
+        if (body < 0 || this.modified(method, Word.ASYNC)) {
+            return;
+        }
+        const block = body + 1;
+        if (block >= global.sharp_rules_end(body) || global.sharp_rules_kind(block) != Kind.BLOCK) {
+            return;
+        }
+        const end = global.sharp_rules_end(block);
+        for (let statement = block + 1; statement < end; statement = global.sharp_rules_end(statement)) {
+            if (global.sharp_rules_kind(statement) != Kind.RETURN || global.sharp_rules_end(statement) != statement + 1) {
+                return;
+            }
+        }
+        const hint = this.child(method, Kind.FUNCTION_LIKE_RETURN_TYPE_HINT);
+        if (hint >= 0 && this.writes(hint, Word.NEVER)) {
+            return;
+        }
+        const nothing = hint < 0 || this.writes(hint, Word.VOID);
+        if (block + 1 < end) {
+            if (!nothing) {
+                global.sharp_rules_report(block + 1, Code.INVALID_RETURN_STATEMENT);
+            }
+            // The first statement after it is the one nothing reaches.
+            if (block + 2 < end) {
+                global.sharp_rules_report(block + 2, Code.UNEVALUATED_CODE);
+            }
+        } else if (!nothing) {
+            global.sharp_rules_report(method, Code.MISSING_RETURN_STATEMENT);
+        }
+        global.sharp_rules_walked(method);
     }
 
     // Only the standard library's methods have native bodies. A test method proves something, spec section 32.

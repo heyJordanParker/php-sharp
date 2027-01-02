@@ -10,4 +10,7 @@ public class Code
     public const int TEST_EARLY_RETURN = 5;
     public const int TEST_WITHOUT_EXPECT = 6;
     public const int INVALID_EVENT = 7;
+    public const int MISSING_RETURN_STATEMENT = 8;
+    public const int INVALID_RETURN_STATEMENT = 9;
+    public const int UNEVALUATED_CODE = 10;
 }

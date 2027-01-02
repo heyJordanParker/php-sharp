@@ -131,6 +131,8 @@ pub type Compile<'run> = dyn FnMut(u32, Answers, &Classes<'_>) + 'run;
 
 pub struct Report {
     pub bodies: usize,
+    /// The bodies the rules walked, which nothing else walks.
+    pub walked: usize,
     pub expressions: usize,
     pub unknown: usize,
     pub types: usize,
@@ -204,6 +206,8 @@ type Given = Vec<(TypeId, TypeId)>;
 struct Checker<'tables> {
     /// The plain PHP classes of the app, by their names in lower case.
     /// The answers of the files not yet handed to compiling.
+    /// The methods whose bodies the rules walked, by their files and rows.
+    walked: HashSet<(u32, u32)>,
     answers: HashMap<u32, Answers>,
     handed: HashSet<u32>,
     app_plain: HashSet<Vec<u8>>,
@@ -408,9 +412,11 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
         in_law: false,
         app_plain: HashSet::default(),
         answers: HashMap::default(),
+        walked: HashSet::default(),
         handed: HashSet::default(),
         report: Report {
             bodies: 0,
+            walked: 0,
             expressions: 0,
             unknown: 0,
             types: 0,
@@ -437,6 +443,10 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
     }
     // Before the walk, which goes up each header until it ends.
     checker.cycles();
+    // Before the walk, which passes over each body the rules take.
+    if wanted.is_none() {
+        checker.written_rules();
+    }
     for class in 1..declared {
         let file = checker.declarations.classes[class as usize].at.file;
         if skipped(file) {
@@ -476,7 +486,6 @@ fn run(tables: &mut Tables, plain: &dyn load::Plain, wanted: Option<&[bool]>, co
     checker.behaviors();
     checker.machines();
     checker.check_runs_app();
-    checker.written_rules();
     checker.refuse_effects();
     // A name a pattern compares with is no type it fails to find.
     let compared = std::mem::take(&mut checker.compared_names);
@@ -1980,7 +1989,9 @@ impl Checker<'_> {
         let returns = self.value_of(member);
         self.returns = returns;
         self.routes.clear();
-        self.body(inner, at);
+        if !self.walked.contains(&(at.file, at.row)) {
+            self.body(inner, at);
+        }
         self.route_chains(at);
         self.keep_calls(member);
     }

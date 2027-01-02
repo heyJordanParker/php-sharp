@@ -16,7 +16,7 @@ use crate::Tables;
 use super::Checker;
 
 /// The codes the rules report, as `Code.sharp` numbers them from 1.
-pub const CODES: [&str; 7] = [
+pub const CODES: [&str; 10] = [
     "constant-expectation",
     "imprecise-type",
     "native-body-outside-library",
@@ -24,10 +24,13 @@ pub const CODES: [&str; 7] = [
     "test-early-return",
     "test-without-expect",
     "invalid-event",
+    "missing-return-statement",
+    "invalid-return-statement",
+    "unevaluated-code",
 ];
 
 /// The names a rule looks for, as `Word.sharp` numbers them from 1. PHP's exception names stand together at the end.
-pub const WORDS: [&str; 27] = [
+pub const WORDS: [&str; 29] = [
     "Any",
     "Object",
     "public",
@@ -44,6 +47,8 @@ pub const WORDS: [&str; 27] = [
     "abstract",
     "private",
     "protected",
+    "never",
+    "async",
     "ArithmeticError",
     "DivisionByZeroError",
     "Exception",
@@ -83,6 +88,8 @@ struct Checked {
     /// The number of each of [`WORDS`] among the file's names.
     words: HashMap<Name, i64>,
     found: Vec<(u32, &'static str)>,
+    /// The rows of the methods whose bodies the rules walked.
+    walked: Vec<u32>,
 }
 
 thread_local! {
@@ -104,13 +111,15 @@ impl Checker<'_> {
                 checked.file = file as usize;
             });
             let code = sharp_rules();
-            let found = CHECKED.with_borrow_mut(|checked| {
+            let (found, walked) = CHECKED.with_borrow_mut(|checked| {
                 *self.tables = std::mem::take(&mut checked.tables);
                 self.declarations.by_name = std::mem::take(&mut checked.classes);
                 self.declarations.imports = std::mem::take(&mut checked.imports);
-                std::mem::take(&mut checked.found)
+                (std::mem::take(&mut checked.found), std::mem::take(&mut checked.walked))
             });
             assert!(code == 0, "the rules of sharp/mago/rules ended with {code}");
+            self.report.walked += walked.len();
+            self.walked.extend(walked.into_iter().map(|row| (file, row)));
             for (row, code) in found {
                 self.found(code, crate::declarations::At { file, row });
             }
@@ -238,6 +247,19 @@ pub extern "C" fn sharp_rules_plain() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_rules_declared(at: i64) -> i64 {
     row(at, 0, |checked, row| i64::from(checked.classes.contains_key(&{ row.name })))
+}
+
+/// Says the rules walked the body of the method at the row `at`, or gives -1 for a number no row has.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_rules_walked(at: i64) -> i64 {
+    CHECKED.with_borrow_mut(|checked| match u32::try_from(at) {
+        Ok(row) => {
+            checked.walked.push(row);
+
+            at
+        }
+        Err(_) => -1,
+    })
 }
 
 /// Reports the code of the number `code` at the row `at`, or gives -1 for a number no code has.

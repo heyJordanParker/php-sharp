@@ -15229,6 +15229,7 @@ impl<'program, 'check> Front<'program, 'check> {
             b"sharp_rules_imported" => ("sharp_rules_imported", Type::Int),
             b"sharp_rules_of_sharp" => ("sharp_rules_of_sharp", Type::Int),
             b"sharp_rules_named" => ("sharp_rules_named", Type::Int),
+            b"sharp_rules_walked" => ("sharp_rules_walked", Type::Int),
             b"sharp_rules_library" => ("sharp_rules_library", Type::Int),
             b"sharp_rules_plain" => ("sharp_rules_plain", Type::Int),
             b"sharp_rules_declared" => ("sharp_rules_declared", Type::Int),

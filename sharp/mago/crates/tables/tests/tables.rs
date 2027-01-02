@@ -380,3 +380,19 @@ fn the_numbers_the_rules_name_are_the_ones_sharp_gives() {
         }
     }
 }
+
+/// A body the rules have every row's rule for is walked by them, and no other by them.
+#[test]
+fn the_rules_walk_a_body_of_bare_returns() {
+    let source = "namespace App;\n\npublic class Bare\n{\n    public void empty() { }\n\n    public void stops()\n    {\n        \
+                  return;\n    }\n\n    public int counted()\n    {\n        return 1;\n    }\n}\n";
+    let mut tables = Tables::default();
+    let mut arena = LocalArena::new();
+    tables.read(&arena, &File::ephemeral(b"app/Bare.sharp".to_vec().into(), source.as_bytes().to_vec().into()));
+    arena.reset();
+    let plain = Planted(PathBuf::from("none"));
+
+    let report = mago_tables::check::check(&mut tables, &plain, &mut |_, _, _| {});
+
+    assert_eq!(report.walked, 2);
+}

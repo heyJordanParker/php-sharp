@@ -1,0 +1,17 @@
+namespace App;
+
+public class Halts // expect: too-wide-member, unused-class
+{
+    public int silent() { } // expect: missing-return-statement, too-wide-member
+
+    public int bare() // expect: too-wide-member
+    {
+        return; // expect: invalid-return-statement
+    }
+
+    public void twice() // expect: too-wide-member
+    {
+        return;
+        return; // expect: unevaluated-code
+    }
+}
