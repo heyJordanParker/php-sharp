@@ -72,16 +72,16 @@ class SVGElement extends Element {
   focus(options) { focusOn(this, !options?.preventScroll); }
   blur() { if (focus === this) focusOn(null); }
   getBBox() { return new DOMRect(...native.shape(this._i)); }
-  getCTM() { const matrix = native.shapeMatrix(this._i); return matrix ? new DOMMatrix(matrix.slice(0, 6)) : null; }
-  getScreenCTM() { const matrix = native.shapeMatrix(this._i); return matrix ? new DOMMatrix([1, 0, 0, 1, ...matrix.slice(6)]).multiply(this.getCTM()) : null; }
+  getCTM() { const matrix = native.shapeMatrix(this._i); return matrix ? new (geometry().DOMMatrix)(matrix.slice(0, 6)) : null; }
+  getScreenCTM() { const matrix = native.shapeMatrix(this._i); return matrix ? new (geometry().DOMMatrix)([1, 0, 0, 1, ...matrix.slice(6)]).multiply(this.getCTM()) : null; }
   getTotalLength() { return native.shapeLength(this._i, 0)[0]; }
-  getPointAtLength(along) { const [, x, y] = native.shapeLength(this._i, along); return new DOMPoint(x, y); }
+  getPointAtLength(along) { const [, x, y] = native.shapeLength(this._i, along); return new (geometry().DOMPoint)(x, y); }
   getComputedTextLength() { return native.box(this._i)[2]; }
 }
 Object.defineProperty(SVGElement.prototype, "dataset", Object.getOwnPropertyDescriptor(HTMLElement.prototype, "dataset"));
 handlers(SVGElement, HANDLED);
 class SVGGraphicsElement extends SVGElement {}
-class SVGSVGElement extends SVGGraphicsElement { createSVGPoint() { return new DOMPoint(); } createSVGMatrix() { return new DOMMatrix(); } createSVGRect() { return new DOMRect(); } }
+class SVGSVGElement extends SVGGraphicsElement { createSVGPoint() { return new (geometry().DOMPoint)(); } createSVGMatrix() { return new (geometry().DOMMatrix)(); } createSVGRect() { return new DOMRect(); } }
 class SVGGeometryElement extends SVGGraphicsElement {}
 class SVGPathElement extends SVGGeometryElement {}
 svgClasses.svg = SVGSVGElement;

@@ -135,20 +135,23 @@ class Blob {
   async text() { return decoder.decode(this._bytes); }
   async arrayBuffer() { return this._bytes.slice().buffer; }
   async bytes() { return this._bytes.slice(); }
-  stream() { const bytes = this._bytes; return new ReadableStream({ start(controller) { if (bytes.length) controller.enqueue(bytes.slice()); controller.close(); } }); }
+  stream() { const bytes = this._bytes; return new (streaming().ReadableStream)({ start(controller) { if (bytes.length) controller.enqueue(bytes.slice()); controller.close(); } }); }
 }
 class File extends Blob {
   constructor(parts, name, options = {}) { super(parts, options); this.name = String(name); this.lastModified = options.lastModified ?? clock.now; this.webkitRelativePath = ""; }
 }
-class FileReader extends EventTarget {
-  constructor() { super(); this.readyState = 0; this.result = null; this.error = null; }
-  _read(make) { this.readyState = 1; task(() => { this.readyState = 2; this.result = make(); for (const type of ["load", "loadend"]) { const event = trusted("ProgressEvent", type, {}); this["on" + type]?.(event); dispatch(this, event); } }); }
-  readAsText(blob) { this._read(() => decoder.decode(blob._bytes)); }
-  readAsArrayBuffer(blob) { this._read(() => blob._bytes.slice().buffer); }
-  readAsDataURL(blob) { this._read(() => `data:${blob.type || "application/octet-stream"};base64,${btoa(Array.from(blob._bytes, (one) => String.fromCharCode(one)).join(""))}`); }
-  readAsBinaryString(blob) { this._read(() => Array.from(blob._bytes, (one) => String.fromCharCode(one)).join("")); }
-  abort() {}
-}
+const reading = once(() => {
+  class FileReader extends EventTarget {
+    constructor() { super(); this.readyState = 0; this.result = null; this.error = null; }
+    _read(make) { this.readyState = 1; task(() => { this.readyState = 2; this.result = make(); for (const type of ["load", "loadend"]) { const event = trusted("ProgressEvent", type, {}); this["on" + type]?.(event); dispatch(this, event); } }); }
+    readAsText(blob) { this._read(() => decoder.decode(blob._bytes)); }
+    readAsArrayBuffer(blob) { this._read(() => blob._bytes.slice().buffer); }
+    readAsDataURL(blob) { this._read(() => `data:${blob.type || "application/octet-stream"};base64,${btoa(Array.from(blob._bytes, (one) => String.fromCharCode(one)).join(""))}`); }
+    readAsBinaryString(blob) { this._read(() => Array.from(blob._bytes, (one) => String.fromCharCode(one)).join("")); }
+    abort() {}
+  }
+  return tagged({ FileReader });
+});
 
 class FormData {
   constructor(form, submitter) {
@@ -193,79 +196,82 @@ const random = (size) => Array.from({ length: size }, () => "ABCDEFGHIJKLMNOPQRS
 
 // ---- Streams
 
-class ReadableStream {
-  constructor(source = {}, strategy = {}) {
-    this._queue = [];
-    this._waiting = [];
-    this._state = "readable";
-    this._source = source;
-    this._room = strategy.highWaterMark ?? 1;
-    this.locked = false;
-    const stream = this;
-    this._controller = {
-      get desiredSize() { return stream._state === "readable" ? stream._room - stream._queue.length : stream._state === "closed" ? 0 : null; },
-      enqueue(chunk) { if (stream._state !== "readable" || stream._closing) throw new TypeError("The stream is closed"); const reader = stream._waiting.shift(); reader ? reader.resolve({ done: false, value: chunk }) : stream._queue.push(chunk); },
-      close() { stream._closing = true; if (!stream._queue.length) stream._end(); },
-      error(reason) { if (stream._state !== "readable") return; stream._state = "errored"; stream._reason = reason; stream._queue = []; for (const reader of stream._waiting.splice(0)) reader.reject(reason); stream._closedReject?.(reason); },
-    };
-    this._started = Promise.resolve(source.start?.(this._controller)).then(() => this._pull(), (reason) => this._controller.error(reason));
+const streaming = once(() => {
+  class ReadableStream {
+    constructor(source = {}, strategy = {}) {
+      this._queue = [];
+      this._waiting = [];
+      this._state = "readable";
+      this._source = source;
+      this._room = strategy.highWaterMark ?? 1;
+      this.locked = false;
+      const stream = this;
+      this._controller = {
+        get desiredSize() { return stream._state === "readable" ? stream._room - stream._queue.length : stream._state === "closed" ? 0 : null; },
+        enqueue(chunk) { if (stream._state !== "readable" || stream._closing) throw new TypeError("The stream is closed"); const reader = stream._waiting.shift(); reader ? reader.resolve({ done: false, value: chunk }) : stream._queue.push(chunk); },
+        close() { stream._closing = true; if (!stream._queue.length) stream._end(); },
+        error(reason) { if (stream._state !== "readable") return; stream._state = "errored"; stream._reason = reason; stream._queue = []; for (const reader of stream._waiting.splice(0)) reader.reject(reason); stream._closedReject?.(reason); },
+      };
+      this._started = Promise.resolve(source.start?.(this._controller)).then(() => this._pull(), (reason) => this._controller.error(reason));
+    }
+    _end() { this._state = "closed"; for (const reader of this._waiting.splice(0)) reader.resolve({ done: true, value: undefined }); this._closedResolve?.(); }
+    async _pull() { if (this._pulling || !this._source.pull || this._state !== "readable" || this._closing || (this._controller.desiredSize <= 0 && !this._waiting.length)) return; this._pulling = true; try { await this._source.pull(this._controller); } catch (reason) { this._controller.error(reason); } this._pulling = false; if (this._waiting.length) this._pull(); }
+    _read() {
+      if (this._queue.length) { const value = this._queue.shift(); if (this._closing && !this._queue.length) this._end(); else this._started.then(() => this._pull()); return Promise.resolve({ done: false, value }); }
+      if (this._state === "closed") return Promise.resolve({ done: true, value: undefined });
+      if (this._state === "errored") return Promise.reject(this._reason);
+      return new Promise((resolve, reject) => { this._waiting.push({ resolve, reject }); this._started.then(() => this._pull()); });
+    }
+    getReader() {
+      if (this.locked) throw new TypeError("ReadableStream is locked");
+      this.locked = true;
+      const stream = this;
+      const closed = this._state === "closed" ? Promise.resolve() : this._state === "errored" ? Promise.reject(this._reason) : new Promise((resolve, reject) => { this._closedResolve = resolve; this._closedReject = reject; });
+      closed.catch(() => {});
+      return { closed, read: () => stream._read(), releaseLock() { stream.locked = false; }, cancel: (reason) => stream._cancel(reason) };
+    }
+    async _cancel(reason) { if (this._state === "readable") { this._queue = []; this._end(); await this._source.cancel?.(reason); } }
+    cancel(reason) { return this.locked ? Promise.reject(new TypeError("ReadableStream is locked")) : this._cancel(reason); }
+    tee() {
+      const reader = this.getReader(), out = [];
+      const pull = async () => { const { value, done } = await reader.read(); for (const controller of out) done ? controller.close() : controller.enqueue(value); };
+      return [0, 1].map(() => new ReadableStream({ start(controller) { out.push(controller); }, pull }));
+    }
+    async pipeTo(target, options = {}) { const reader = this.getReader(), writer = target.getWriter(); for (;;) { options.signal?.throwIfAborted(); const { value, done } = await reader.read(); if (done) break; await writer.write(value); } reader.releaseLock(); if (!options.preventClose) await writer.close(); }
+    pipeThrough(pair, options) { this.pipeTo(pair.writable, options).catch(() => {}); return pair.readable; }
+    async *[Symbol.asyncIterator]() { const reader = this.getReader(); try { for (;;) { const { value, done } = await reader.read(); if (done) return; yield value; } } finally { reader.releaseLock(); } }
+    values() { return this[Symbol.asyncIterator](); }
+    static from(items) { const all = items[Symbol.asyncIterator]?.() ?? items[Symbol.iterator](); return new ReadableStream({ async pull(controller) { const { value, done } = await all.next(); done ? controller.close() : controller.enqueue(value); } }); }
   }
-  _end() { this._state = "closed"; for (const reader of this._waiting.splice(0)) reader.resolve({ done: true, value: undefined }); this._closedResolve?.(); }
-  async _pull() { if (this._pulling || !this._source.pull || this._state !== "readable" || this._closing || (this._controller.desiredSize <= 0 && !this._waiting.length)) return; this._pulling = true; try { await this._source.pull(this._controller); } catch (reason) { this._controller.error(reason); } this._pulling = false; if (this._waiting.length) this._pull(); }
-  _read() {
-    if (this._queue.length) { const value = this._queue.shift(); if (this._closing && !this._queue.length) this._end(); else this._started.then(() => this._pull()); return Promise.resolve({ done: false, value }); }
-    if (this._state === "closed") return Promise.resolve({ done: true, value: undefined });
-    if (this._state === "errored") return Promise.reject(this._reason);
-    return new Promise((resolve, reject) => { this._waiting.push({ resolve, reject }); this._started.then(() => this._pull()); });
+  class WritableStream {
+    constructor(sink = {}) { this._sink = sink; this.locked = false; this._controller = { error: (reason) => { this._reason = reason; this._failed = true; }, signal: new AbortSignal() }; this._last = Promise.resolve(sink.start?.(this._controller)); }
+    getWriter() {
+      if (this.locked) throw new TypeError("WritableStream is locked");
+      this.locked = true;
+      const stream = this;
+      const next = (run) => { const done = stream._last.then(() => { if (stream._failed) throw stream._reason; return run(); }); stream._last = done.catch((reason) => stream._controller.error(reason)); return done; };
+      return { ready: Promise.resolve(), closed: new Promise((resolve) => { stream._closed = resolve; }), desiredSize: 1, write: (chunk) => next(() => stream._sink.write?.(chunk, stream._controller)), close: () => next(() => stream._sink.close?.()).then(() => stream._closed?.()), abort: (reason) => next(() => stream._sink.abort?.(reason)), releaseLock() { stream.locked = false; } };
+    }
+    close() { return this.getWriter().close(); }
+    abort(reason) { return Promise.resolve(this._sink.abort?.(reason)); }
   }
-  getReader() {
-    if (this.locked) throw new TypeError("ReadableStream is locked");
-    this.locked = true;
-    const stream = this;
-    const closed = this._state === "closed" ? Promise.resolve() : this._state === "errored" ? Promise.reject(this._reason) : new Promise((resolve, reject) => { this._closedResolve = resolve; this._closedReject = reject; });
-    closed.catch(() => {});
-    return { closed, read: () => stream._read(), releaseLock() { stream.locked = false; }, cancel: (reason) => stream._cancel(reason) };
+  class TransformStream {
+    constructor(transformer = {}) {
+      let out;
+      this.readable = new ReadableStream({ start(controller) { out = controller; } }, { highWaterMark: Infinity });
+      const controller = { enqueue: (chunk) => out.enqueue(chunk), error: (reason) => out.error(reason), terminate: () => out.close(), get desiredSize() { return 1; } };
+      this.writable = new WritableStream({
+        start: () => transformer.start?.(controller),
+        write: (chunk) => transformer.transform ? transformer.transform(chunk, controller) : controller.enqueue(chunk),
+        close: async () => { await transformer.flush?.(controller); out.close(); },
+        abort: (reason) => out.error(reason),
+      });
+    }
   }
-  async _cancel(reason) { if (this._state === "readable") { this._queue = []; this._end(); await this._source.cancel?.(reason); } }
-  cancel(reason) { return this.locked ? Promise.reject(new TypeError("ReadableStream is locked")) : this._cancel(reason); }
-  tee() {
-    const reader = this.getReader(), out = [];
-    const pull = async () => { const { value, done } = await reader.read(); for (const controller of out) done ? controller.close() : controller.enqueue(value); };
-    return [0, 1].map(() => new ReadableStream({ start(controller) { out.push(controller); }, pull }));
-  }
-  async pipeTo(target, options = {}) { const reader = this.getReader(), writer = target.getWriter(); for (;;) { options.signal?.throwIfAborted(); const { value, done } = await reader.read(); if (done) break; await writer.write(value); } reader.releaseLock(); if (!options.preventClose) await writer.close(); }
-  pipeThrough(pair, options) { this.pipeTo(pair.writable, options).catch(() => {}); return pair.readable; }
-  async *[Symbol.asyncIterator]() { const reader = this.getReader(); try { for (;;) { const { value, done } = await reader.read(); if (done) return; yield value; } } finally { reader.releaseLock(); } }
-  values() { return this[Symbol.asyncIterator](); }
-  static from(items) { const all = items[Symbol.asyncIterator]?.() ?? items[Symbol.iterator](); return new ReadableStream({ async pull(controller) { const { value, done } = await all.next(); done ? controller.close() : controller.enqueue(value); } }); }
-}
-class WritableStream {
-  constructor(sink = {}) { this._sink = sink; this.locked = false; this._controller = { error: (reason) => { this._reason = reason; this._failed = true; }, signal: new AbortSignal() }; this._last = Promise.resolve(sink.start?.(this._controller)); }
-  getWriter() {
-    if (this.locked) throw new TypeError("WritableStream is locked");
-    this.locked = true;
-    const stream = this;
-    const next = (run) => { const done = stream._last.then(() => { if (stream._failed) throw stream._reason; return run(); }); stream._last = done.catch((reason) => stream._controller.error(reason)); return done; };
-    return { ready: Promise.resolve(), closed: new Promise((resolve) => { stream._closed = resolve; }), desiredSize: 1, write: (chunk) => next(() => stream._sink.write?.(chunk, stream._controller)), close: () => next(() => stream._sink.close?.()).then(() => stream._closed?.()), abort: (reason) => next(() => stream._sink.abort?.(reason)), releaseLock() { stream.locked = false; } };
-  }
-  close() { return this.getWriter().close(); }
-  abort(reason) { return Promise.resolve(this._sink.abort?.(reason)); }
-}
-class TransformStream {
-  constructor(transformer = {}) {
-    let out;
-    this.readable = new ReadableStream({ start(controller) { out = controller; } }, { highWaterMark: Infinity });
-    const controller = { enqueue: (chunk) => out.enqueue(chunk), error: (reason) => out.error(reason), terminate: () => out.close(), get desiredSize() { return 1; } };
-    this.writable = new WritableStream({
-      start: () => transformer.start?.(controller),
-      write: (chunk) => transformer.transform ? transformer.transform(chunk, controller) : controller.enqueue(chunk),
-      close: async () => { await transformer.flush?.(controller); out.close(); },
-      abort: (reason) => out.error(reason),
-    });
-  }
-}
-class TextDecoderStream extends TransformStream { constructor(label, options) { const text = new TextDecoder(label, options); super({ transform(chunk, out) { const part = text.decode(chunk, { stream: true }); if (part) out.enqueue(part); }, flush(out) { const part = text.decode(); if (part) out.enqueue(part); } }); } }
-class TextEncoderStream extends TransformStream { constructor() { super({ transform(chunk, out) { out.enqueue(encoder.encode(chunk)); } }); } }
+  class TextDecoderStream extends TransformStream { constructor(label, options) { const text = new TextDecoder(label, options); super({ transform(chunk, out) { const part = text.decode(chunk, { stream: true }); if (part) out.enqueue(part); }, flush(out) { const part = text.decode(); if (part) out.enqueue(part); } }); } }
+  class TextEncoderStream extends TransformStream { constructor() { super({ transform(chunk, out) { out.enqueue(encoder.encode(chunk)); } }); } }
+  return tagged({ ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream });
+});
 
 // ---- Requests, each of which the test's app answers
 
@@ -293,11 +299,11 @@ function bodyOf(body) {
   if (body instanceof FormData) return multipart(body);
   if (body instanceof Blob) return { bytes: body._bytes, type: body.type || null };
   if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { bytes: bytesOf(body).slice(), type: null };
-  if (body instanceof ReadableStream) return { stream: body, type: null };
+  if (body instanceof streaming().ReadableStream) return { stream: body, type: null };
   return { bytes: encoder.encode(String(body)), type: "text/plain;charset=UTF-8" };
 }
 const withBody = {
-  get body() { if (this._stream === undefined) { const bytes = this._bytes; this._stream = bytes === null ? null : new ReadableStream({ start(controller) { if (bytes.length) controller.enqueue(bytes.slice()); controller.close(); } }); } return this._stream; },
+  get body() { if (this._stream === undefined) { const bytes = this._bytes; this._stream = bytes === null ? null : new (streaming().ReadableStream)({ start(controller) { if (bytes.length) controller.enqueue(bytes.slice()); controller.close(); } }); } return this._stream; },
   get bodyUsed() { return !!this._used; },
   async bytes() {
     if (this._used || this._stream?.locked) throw new TypeError("body stream already read");
@@ -381,80 +387,86 @@ function fetch(input, init) {
   });
 }
 
-class XMLHttpRequestEventTarget extends EventTarget {}
-class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
-class XMLHttpRequest extends XMLHttpRequestEventTarget {
-  constructor() { super(); this.readyState = 0; this.status = 0; this.statusText = ""; this.responseType = ""; this.responseURL = ""; this.timeout = 0; this.withCredentials = false; this.upload = new XMLHttpRequestUpload(); this._headers = new Headers(); this._answer = null; }
-  open(method, url, async = true) { this._method = String(method).toUpperCase(); this._url = new URL(String(url), document.baseURI).href; this._async = async !== false; this._headers = new Headers(); this._answer = null; this.status = 0; this._step(1); }
-  setRequestHeader(name, value) { if (this.readyState !== 1) throw new DOMException("The object's state must be OPENED.", "InvalidStateError"); this._headers.append(name, value); }
-  overrideMimeType() {}
-  _step(state) { this.readyState = state; this._tell("readystatechange", "Event"); }
-  _tell(type, kind = "ProgressEvent") { const size = this._answer?.bytes?.length ?? 0; dispatch(this, trusted(kind, type, { loaded: size, total: size, lengthComputable: size > 0 })); }
-  send(body) {
-    if (this.readyState !== 1) throw new DOMException("The object's state must be OPENED.", "InvalidStateError");
-    const { bytes, type } = bodyOf(/^(GET|HEAD)$/.test(this._method) ? null : body);
-    if (type && !this._headers.has("content-type")) this._headers.set("content-type", type);
-    const sent = this._sent = {};
-    const go = () => {
-      if (this._sent !== sent) return;
-      const answer = request(this._method, this._url, [...this._headers], bytes, "xhr");
-      if (answer.failed) { this._fail("error"); return; }
-      this._answer = answer;
-      this.status = answer.status; this.statusText = answer.statusText; this.responseURL = answer.url;
-      this._step(2); this._step(3); this._tell("progress"); this._step(4); this._tell("load"); this._tell("loadend");
-    };
-    if (!this._async) { go(); return; }
-    this._tell("loadstart");
-    if (bytes) for (const name of ["loadstart", "progress", "load", "loadend"]) dispatch(this.upload, trusted("ProgressEvent", name, { loaded: bytes.length, total: bytes.length, lengthComputable: true }));
-    task(go);
+const requesting = once(() => {
+  class XMLHttpRequestEventTarget extends EventTarget {}
+  class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
+  class XMLHttpRequest extends XMLHttpRequestEventTarget {
+    constructor() { super(); this.readyState = 0; this.status = 0; this.statusText = ""; this.responseType = ""; this.responseURL = ""; this.timeout = 0; this.withCredentials = false; this.upload = new XMLHttpRequestUpload(); this._headers = new Headers(); this._answer = null; }
+    open(method, url, async = true) { this._method = String(method).toUpperCase(); this._url = new URL(String(url), document.baseURI).href; this._async = async !== false; this._headers = new Headers(); this._answer = null; this.status = 0; this._step(1); }
+    setRequestHeader(name, value) { if (this.readyState !== 1) throw new DOMException("The object's state must be OPENED.", "InvalidStateError"); this._headers.append(name, value); }
+    overrideMimeType() {}
+    _step(state) { this.readyState = state; this._tell("readystatechange", "Event"); }
+    _tell(type, kind = "ProgressEvent") { const size = this._answer?.bytes?.length ?? 0; dispatch(this, trusted(kind, type, { loaded: size, total: size, lengthComputable: size > 0 })); }
+    send(body) {
+      if (this.readyState !== 1) throw new DOMException("The object's state must be OPENED.", "InvalidStateError");
+      const { bytes, type } = bodyOf(/^(GET|HEAD)$/.test(this._method) ? null : body);
+      if (type && !this._headers.has("content-type")) this._headers.set("content-type", type);
+      const sent = this._sent = {};
+      const go = () => {
+        if (this._sent !== sent) return;
+        const answer = request(this._method, this._url, [...this._headers], bytes, "xhr");
+        if (answer.failed) { this._fail("error"); return; }
+        this._answer = answer;
+        this.status = answer.status; this.statusText = answer.statusText; this.responseURL = answer.url;
+        this._step(2); this._step(3); this._tell("progress"); this._step(4); this._tell("load"); this._tell("loadend");
+      };
+      if (!this._async) { go(); return; }
+      this._tell("loadstart");
+      if (bytes) for (const name of ["loadstart", "progress", "load", "loadend"]) dispatch(this.upload, trusted("ProgressEvent", name, { loaded: bytes.length, total: bytes.length, lengthComputable: true }));
+      task(go);
+    }
+    _fail(type) { this._answer = null; this.status = 0; this._step(4); this._tell(type); this._tell("loadend"); }
+    abort() { if (!this._sent) return; this._sent = null; if (this.readyState > 1 && this.readyState < 4 || this.readyState === 1) this._fail("abort"); this.readyState = 0; }
+    getResponseHeader(name) { return this._answer ? new Headers(this._answer.headers).get(name) : null; }
+    getAllResponseHeaders() { return this._answer ? [...new Headers(this._answer.headers)].map(([name, value]) => `${name}: ${value}\r\n`).join("") : ""; }
+    get responseText() { return this._answer ? this._answer.text() : ""; }
+    get responseXML() { return null; }
+    get response() {
+      if (this.responseType === "" || this.responseType === "text") return this.responseText;
+      if (!this._answer || this.readyState !== 4) return null;
+      if (this.responseType === "json") { try { return JSON.parse(this._answer.text()); } catch { return null; } }
+      if (this.responseType === "arraybuffer") return this._answer.bytes.slice().buffer;
+      if (this.responseType === "blob") return new Blob([this._answer.bytes], { type: this.getResponseHeader("content-type") ?? "" });
+      return lack(`XMLHttpRequest.responseType of ${this.responseType}`);
+    }
   }
-  _fail(type) { this._answer = null; this.status = 0; this._step(4); this._tell(type); this._tell("loadend"); }
-  abort() { if (!this._sent) return; this._sent = null; if (this.readyState > 1 && this.readyState < 4 || this.readyState === 1) this._fail("abort"); this.readyState = 0; }
-  getResponseHeader(name) { return this._answer ? new Headers(this._answer.headers).get(name) : null; }
-  getAllResponseHeaders() { return this._answer ? [...new Headers(this._answer.headers)].map(([name, value]) => `${name}: ${value}\r\n`).join("") : ""; }
-  get responseText() { return this._answer ? this._answer.text() : ""; }
-  get responseXML() { return null; }
-  get response() {
-    if (this.responseType === "" || this.responseType === "text") return this.responseText;
-    if (!this._answer || this.readyState !== 4) return null;
-    if (this.responseType === "json") { try { return JSON.parse(this._answer.text()); } catch { return null; } }
-    if (this.responseType === "arraybuffer") return this._answer.bytes.slice().buffer;
-    if (this.responseType === "blob") return new Blob([this._answer.bytes], { type: this.getResponseHeader("content-type") ?? "" });
-    return lack(`XMLHttpRequest.responseType of ${this.responseType}`);
-  }
-}
-for (const [index, name] of ["UNSENT", "OPENED", "HEADERS_RECEIVED", "LOADING", "DONE"].entries()) { XMLHttpRequest[name] = index; XMLHttpRequest.prototype[name] = index; }
-handlers(XMLHttpRequestEventTarget, ["abort", "error", "load", "loadend", "loadstart", "progress", "timeout"]);
-handlers(XMLHttpRequest, ["readystatechange"]);
+  for (const [index, name] of ["UNSENT", "OPENED", "HEADERS_RECEIVED", "LOADING", "DONE"].entries()) { XMLHttpRequest[name] = index; XMLHttpRequest.prototype[name] = index; }
+  handlers(XMLHttpRequestEventTarget, ["abort", "error", "load", "loadend", "loadstart", "progress", "timeout"]);
+  handlers(XMLHttpRequest, ["readystatechange"]);
+  return tagged({ XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest });
+});
 
 // The events an app's answer holds, each delivered in turn. The stream ends with the answer, and isn't asked for again.
-class EventSource extends EventTarget {
-  constructor(url, options = {}) {
-    super();
-    this.url = new URL(String(url), document.baseURI).href;
-    this.withCredentials = !!options.withCredentials;
-    this.readyState = 0;
-    task(() => {
-      if (this.readyState === 2) return;
-      const answer = request("GET", this.url, [["accept", "text/event-stream"]], null, "eventsource");
-      if (answer.failed || answer.status !== 200) { this.readyState = 2; dispatch(this, trusted("Event", "error")); return; }
-      this.readyState = 1;
-      dispatch(this, trusted("Event", "open"));
-      for (const block of answer.text().split(/\r?\n\r?\n/)) {
-        let type = "message", id = "";
-        const data = [];
-        for (const line of block.split(/\r?\n/)) {
-          const [, name, value] = /^([^:]*):? ?(.*)$/.exec(line);
-          if (name === "data") data.push(value); else if (name === "event") type = value; else if (name === "id") id = value;
+const listening = once(() => {
+  class EventSource extends EventTarget {
+    constructor(url, options = {}) {
+      super();
+      this.url = new URL(String(url), document.baseURI).href;
+      this.withCredentials = !!options.withCredentials;
+      this.readyState = 0;
+      task(() => {
+        if (this.readyState === 2) return;
+        const answer = request("GET", this.url, [["accept", "text/event-stream"]], null, "eventsource");
+        if (answer.failed || answer.status !== 200) { this.readyState = 2; dispatch(this, trusted("Event", "error")); return; }
+        this.readyState = 1;
+        dispatch(this, trusted("Event", "open"));
+        for (const block of answer.text().split(/\r?\n\r?\n/)) {
+          let type = "message", id = "";
+          const data = [];
+          for (const line of block.split(/\r?\n/)) {
+            const [, name, value] = /^([^:]*):? ?(.*)$/.exec(line);
+            if (name === "data") data.push(value); else if (name === "event") type = value; else if (name === "id") id = value;
+          }
+          if (data.length) task(() => { if (this.readyState === 1) dispatch(this, trusted("MessageEvent", type, { data: data.join("\n"), origin: location.origin, lastEventId: id })); });
         }
-        if (data.length) task(() => { if (this.readyState === 1) dispatch(this, trusted("MessageEvent", type, { data: data.join("\n"), origin: location.origin, lastEventId: id })); });
-      }
-    });
+      });
+    }
+    close() { this.readyState = 2; }
   }
-  close() { this.readyState = 2; }
-}
-Object.assign(EventSource, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
-handlers(EventSource, ["open", "message", "error"]);
+  Object.assign(EventSource, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
+  handlers(EventSource, ["open", "message", "error"]);
+  return tagged({ EventSource });
+});
 
 // ---- Messages, copies and storage
 
@@ -478,16 +490,19 @@ handlers(MessagePort, ["message", "messageerror"]);
   Object.defineProperty(MessagePort.prototype, "onmessage", { get, set(value) { set.call(this, value); this.start(); }, enumerable: true, configurable: true });
 }
 class MessageChannel { constructor() { this.port1 = new MessagePort(); this.port2 = new MessagePort(); this.port1._other = this.port2; this.port2._other = this.port1; } }
-class BroadcastChannel extends EventTarget {
-  constructor(name) { super(); this.name = String(name); this._of = world; loop.channels.add(this); }
-  postMessage(data) {
-    const copy = structuredClone(data), origin = world.origin;
-    for (const other of loop.channels) if (other !== this && other.name === this.name && other._of.origin === origin) loop.tasks.push({ world: other._of, order: loop.order += 1, run: () => other._hear(copy, origin) });
+const broadcasting = once(() => {
+  class BroadcastChannel extends EventTarget {
+    constructor(name) { super(); this.name = String(name); this._of = world; loop.channels.add(this); }
+    postMessage(data) {
+      const copy = structuredClone(data), origin = world.origin;
+      for (const other of loop.channels) if (other !== this && other.name === this.name && other._of.origin === origin) loop.tasks.push({ world: other._of, order: loop.order += 1, run: () => other._hear(copy, origin) });
+    }
+    _hear(data, origin) { if (loop.channels.has(this)) dispatch(this, trusted("MessageEvent", "message", { data: structuredClone(data), origin })); }
+    close() { loop.channels.delete(this); }
   }
-  _hear(data, origin) { if (loop.channels.has(this)) dispatch(this, trusted("MessageEvent", "message", { data: structuredClone(data), origin })); }
-  close() { loop.channels.delete(this); }
-}
-handlers(BroadcastChannel, ["message", "messageerror"]);
+  handlers(BroadcastChannel, ["message", "messageerror"]);
+  return tagged({ BroadcastChannel });
+});
 
 function structuredClone(value, _options, seen = new Map()) {
   if (typeof value === "function" || typeof value === "symbol") throw new DOMException(`${String(value).slice(0, 60)} could not be cloned.`, "DataCloneError");
@@ -562,28 +577,31 @@ class PerformanceObserver { static supportedEntryTypes = ["mark", "measure"]; ob
 // What every browser has and the engine doesn't yet: using one names it, asking whether it is there finds it.
 const missing = (name) => ({ [name]: class { constructor() { lack(name); } } })[name];
 // The test's app answers requests and keeps no line open, so a socket fails as it does where nobody listens.
-class WebSocket extends EventTarget {
-  constructor(url) {
-    super();
-    this.url = String(url);
-    this.readyState = 0;
-    this.protocol = this.extensions = "";
-    this.bufferedAmount = 0;
-    this.binaryType = "blob";
-    native.gap(`The page opens the WebSocket ${this.url}, which nothing answers in a test.`);
-    task(() => this._end());
+const socketing = once(() => {
+  class WebSocket extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = String(url);
+      this.readyState = 0;
+      this.protocol = this.extensions = "";
+      this.bufferedAmount = 0;
+      this.binaryType = "blob";
+      native.gap(`The page opens the WebSocket ${this.url}, which nothing answers in a test.`);
+      task(() => this._end());
+    }
+    _end() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      dispatch(this, trusted("Event", "error"));
+      dispatch(this, trusted("CloseEvent", "close", { code: 1006 }));
+    }
+    send() { if (this.readyState === 0) throw new DOMException("Still in CONNECTING state.", "InvalidStateError"); }
+    close() { task(() => this._end()); }
   }
-  _end() {
-    if (this.readyState === 3) return;
-    this.readyState = 3;
-    dispatch(this, trusted("Event", "error"));
-    dispatch(this, trusted("CloseEvent", "close", { code: 1006 }));
-  }
-  send() { if (this.readyState === 0) throw new DOMException("Still in CONNECTING state.", "InvalidStateError"); }
-  close() { task(() => this._end()); }
-}
-Object.assign(WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
-handlers(WebSocket, ["open", "message", "error", "close"]);
+  Object.assign(WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+  handlers(WebSocket, ["open", "message", "error", "close"]);
+  return tagged({ WebSocket });
+});
 
 // Compiles on the page's own thread, so a module is there at the same moment in every run.
 function steadyWebAssembly() {

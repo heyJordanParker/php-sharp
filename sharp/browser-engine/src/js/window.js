@@ -52,7 +52,7 @@ class Document extends Node {
   get adoptedStyleSheets() { return this._adopted ??= sheetList(this); }
   set adoptedStyleSheets(sheets) { this._adopted = sheetList(this, sheets); }
   get fonts() { return fonts; }
-  get timeline() { return timeline; }
+  get timeline() { return animating().timeline; }
   get implementation() { return this._implementation ??= implementation(); }
   getElementById(id) { return at(native.byId(String(id))); }
   getElementsByName(name) { const selector = `[name="${CSS.escape(String(name))}"]`; return live(() => all(native.query(0, selector, true)), NodeList); }
@@ -72,15 +72,15 @@ class Document extends Node {
   createAttributeNS(_space, name) { return new Attr(null, String(name), ""); }
   createEvent(kind) { const name = { event: "Event", events: "Event", htmlevents: "Event", customevent: "CustomEvent", mouseevent: "MouseEvent", mouseevents: "MouseEvent", uievent: "UIEvent", uievents: "UIEvent", keyboardevent: "KeyboardEvent", messageevent: "MessageEvent" }[String(kind).toLowerCase()]; if (!name) throw new DOMException("The provided event type is invalid.", "NotSupportedError"); return new (eventNamed(name))(""); }
   createRange() { return new Range(); }
-  createTreeWalker(root, show = -1, filter = null) { return new TreeWalker(root, show, filter); }
-  createNodeIterator(root, show = -1, filter = null) { return new NodeIterator(root, show, filter); }
+  createTreeWalker(root, show = -1, filter = null) { return new (walking().TreeWalker)(root, show, filter); }
+  createNodeIterator(root, show = -1, filter = null) { return new (walking().NodeIterator)(root, show, filter); }
   importNode(node, deep) { if (node.nodeType === 9) throw new DOMException("The node provided is a document, which may not be imported.", "NotSupportedError"); const copy = node.cloneNode(deep); if (copy._world !== world) adopt(copy); if (node.ownerDocument !== document) { copy._owner = undefined; native.still(copy._i, false); loads(); } return copy; }
   adoptNode(node) { if (node._world !== world) adopt(node); else remove(node); node._owner = undefined; return node; }
   elementFromPoint(x, y) { return seenAt(x, y, this)[0] ?? null; }
   elementsFromPoint(x, y) { return seenAt(x, y, this); }
   getSelection() { return selection; }
   hasFocus() { return true; }
-  getAnimations() { return animationsOf(null); }
+  getAnimations() { return animating().animationsOf(null); }
   exitFullscreen() { return Promise.resolve(); }
   execCommand(name, _ui, value) { return execCommand(name, value); }
   queryCommandSupported(name) { return Object.keys(commands).some((one) => one.toLowerCase() === String(name).toLowerCase()) || /^(copy|cut|selectall|stylewithcss|defaultparagraphseparator)$/i.test(name); }
@@ -133,70 +133,73 @@ class FontFace { constructor(family, source) { this.family = family; this.source
 const SHOW = (show, node) => show === -1 || show === 0xffffffff || !!(show & (1 << (node.nodeType - 1)));
 const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_FRAGMENT: 1024 };
 const judge = (walker, node) => !SHOW(walker.whatToShow, node) ? 3 : !walker.filter ? 1 : typeof walker.filter === "function" ? walker.filter(node) : walker.filter.acceptNode(node);
-class TreeWalker {
-  constructor(root, show, filter) { this.root = root; this.whatToShow = show; this.filter = filter; this.currentNode = root; }
-  _to(node) { if (node) this.currentNode = node; return node; }
-  parentNode() { let node = this.currentNode; while (node && node !== this.root) { node = node.parentNode; if (node && judge(this, node) === 1) return this._to(node); } return null; }
-  _child(first) { const go = (parent) => { for (let node = first ? parent.firstChild : parent.lastChild; node; node = first ? node.nextSibling : node.previousSibling) { const answer = judge(this, node); if (answer === 1) return node; if (answer === 3) { const inner = go(node); if (inner) return inner; } } return null; }; return this._to(go(this.currentNode)); }
-  firstChild() { return this._child(true); }
-  lastChild() { return this._child(false); }
-  _sibling(forward) { let node = this.currentNode; if (node === this.root) return null; for (;;) { let next = forward ? node.nextSibling : node.previousSibling; while (next) { node = next; const answer = judge(this, node); if (answer === 1) return this._to(node); next = answer === 2 ? null : forward ? node.firstChild : node.lastChild; if (!next) next = forward ? node.nextSibling : node.previousSibling; } node = node.parentNode; if (!node || node === this.root || judge(this, node) === 1) return null; } }
-  nextSibling() { return this._sibling(true); }
-  previousSibling() { return this._sibling(false); }
-  nextNode() {
-    let node = this.currentNode, answer = 1;
-    for (;;) {
-      while (answer !== 2 && node.firstChild) { node = node.firstChild; answer = judge(this, node); if (answer === 1) return this._to(node); }
-      let up = node;
-      for (;;) { if (!up || up === this.root) return null; if (up.nextSibling) { node = up.nextSibling; break; } up = up.parentNode; }
-      answer = judge(this, node);
-      if (answer === 1) return this._to(node);
+const walking = once(() => {
+  class TreeWalker {
+    constructor(root, show, filter) { this.root = root; this.whatToShow = show; this.filter = filter; this.currentNode = root; }
+    _to(node) { if (node) this.currentNode = node; return node; }
+    parentNode() { let node = this.currentNode; while (node && node !== this.root) { node = node.parentNode; if (node && judge(this, node) === 1) return this._to(node); } return null; }
+    _child(first) { const go = (parent) => { for (let node = first ? parent.firstChild : parent.lastChild; node; node = first ? node.nextSibling : node.previousSibling) { const answer = judge(this, node); if (answer === 1) return node; if (answer === 3) { const inner = go(node); if (inner) return inner; } } return null; }; return this._to(go(this.currentNode)); }
+    firstChild() { return this._child(true); }
+    lastChild() { return this._child(false); }
+    _sibling(forward) { let node = this.currentNode; if (node === this.root) return null; for (;;) { let next = forward ? node.nextSibling : node.previousSibling; while (next) { node = next; const answer = judge(this, node); if (answer === 1) return this._to(node); next = answer === 2 ? null : forward ? node.firstChild : node.lastChild; if (!next) next = forward ? node.nextSibling : node.previousSibling; } node = node.parentNode; if (!node || node === this.root || judge(this, node) === 1) return null; } }
+    nextSibling() { return this._sibling(true); }
+    previousSibling() { return this._sibling(false); }
+    nextNode() {
+      let node = this.currentNode, answer = 1;
+      for (;;) {
+        while (answer !== 2 && node.firstChild) { node = node.firstChild; answer = judge(this, node); if (answer === 1) return this._to(node); }
+        let up = node;
+        for (;;) { if (!up || up === this.root) return null; if (up.nextSibling) { node = up.nextSibling; break; } up = up.parentNode; }
+        answer = judge(this, node);
+        if (answer === 1) return this._to(node);
+      }
+    }
+    previousNode() {
+      let node = this.currentNode;
+      while (node !== this.root) {
+        let before = node.previousSibling;
+        while (before) { node = before; let answer = judge(this, node); while (answer !== 2 && node.lastChild) { node = node.lastChild; answer = judge(this, node); } if (answer === 1) return this._to(node); before = node.previousSibling; }
+        if (node === this.root || !node.parentNode) return null;
+        node = node.parentNode;
+        if (judge(this, node) === 1) return this._to(node);
+      }
+      return null;
     }
   }
-  previousNode() {
-    let node = this.currentNode;
-    while (node !== this.root) {
-      let before = node.previousSibling;
-      while (before) { node = before; let answer = judge(this, node); while (answer !== 2 && node.lastChild) { node = node.lastChild; answer = judge(this, node); } if (answer === 1) return this._to(node); before = node.previousSibling; }
-      if (node === this.root || !node.parentNode) return null;
-      node = node.parentNode;
-      if (judge(this, node) === 1) return this._to(node);
-    }
+  const following = (node, root) => {
+    if (node.firstChild) return node.firstChild;
+    for (; node && node !== root; node = node.parentNode) if (node.nextSibling) return node.nextSibling;
     return null;
-  }
-}
-const following = (node, root) => {
-  if (node.firstChild) return node.firstChild;
-  for (; node && node !== root; node = node.parentNode) if (node.nextSibling) return node.nextSibling;
-  return null;
-};
-class NodeIterator {
-  constructor(root, show, filter) { this.root = root; this.whatToShow = show; this.filter = filter; this.referenceNode = root; this.pointerBeforeReferenceNode = true; this._before = root; }
-  nextNode() {
-    let last = this.referenceNode, node = last;
-    if (this.pointerBeforeReferenceNode) this.pointerBeforeReferenceNode = false;
-    else {
-      // A script may have taken out the node it was given, and then goes on from the one before that.
-      if (last !== this.root && !this.root.contains(last)) last = this._before;
-      node = following(last, this.root);
+  };
+  class NodeIterator {
+    constructor(root, show, filter) { this.root = root; this.whatToShow = show; this.filter = filter; this.referenceNode = root; this.pointerBeforeReferenceNode = true; this._before = root; }
+    nextNode() {
+      let last = this.referenceNode, node = last;
+      if (this.pointerBeforeReferenceNode) this.pointerBeforeReferenceNode = false;
+      else {
+        // A script may have taken out the node it was given, and then goes on from the one before that.
+        if (last !== this.root && !this.root.contains(last)) last = this._before;
+        node = following(last, this.root);
+      }
+      for (; node; last = node, node = following(node, this.root)) {
+        if (judge(this, node) !== 1) continue;
+        this._before = last;
+        return this.referenceNode = node;
+      }
+      return null;
     }
-    for (; node; last = node, node = following(node, this.root)) {
-      if (judge(this, node) !== 1) continue;
-      this._before = last;
-      return this.referenceNode = node;
+    previousNode() {
+      let node = this.referenceNode;
+      while (node && node !== this.root) {
+        if (node.previousSibling) { node = node.previousSibling; while (node.lastChild) node = node.lastChild; } else node = node.parentNode;
+        if (node && judge(this, node) === 1) return this.referenceNode = node;
+      }
+      return null;
     }
-    return null;
+    detach() {}
   }
-  previousNode() {
-    let node = this.referenceNode;
-    while (node && node !== this.root) {
-      if (node.previousSibling) { node = node.previousSibling; while (node.lastChild) node = node.lastChild; } else node = node.parentNode;
-      if (node && judge(this, node) === 1) return this.referenceNode = node;
-    }
-    return null;
-  }
-  detach() {}
-}
+  return tagged({ TreeWalker, NodeIterator });
+});
 
 // ---- What watches boxes, sight and the screen
 
@@ -449,17 +452,19 @@ const navigator = {
 };
 const document = Object.create(HTMLDocument.prototype);
 
+const sharing = once(() => tagged({
+  SharedWorker: missing("SharedWorker"), RTCPeerConnection: missing("RTCPeerConnection"), Notification: Object.assign(missing("Notification"), { permission: "default", requestPermission: async () => "denied" }), DataTransfer: class DataTransfer { constructor() { this._data = new Map(); this._files = []; this.dropEffect = "none"; this.effectAllowed = "all"; const files = this._files; this.items = { get length() { return files.length; }, add(file) { files.push(file); } }; } get files() { return fileList(this._files); } get types() { return [...this._data.keys(), ...this._files.length ? ["Files"] : []]; } setData(kind, text) { this._data.set(kind, String(text)); } getData(kind) { return this._data.get(kind === "text" ? "text/plain" : kind) ?? ""; } clearData(kind) { kind === undefined ? this._data.clear() : this._data.delete(kind); } setDragImage() {} },
+  ClipboardItem: class ClipboardItem { constructor(items) { this._items = items; this.types = Object.keys(items); } async getType(kind) { const one = await this._items[kind]; return typeof one === "string" ? new Blob([one], { type: kind }) : one; } },
+}));
 const members = {
   window, self: window, top: window, parent: window, frames: window, name: "", closed: false, opener: null, frameElement: null, origin: "", isSecureContext: true, crossOriginIsolated: false, event: undefined,
   document, navigator, history, customElements, crypto, CSS, NodeFilter, performance: new Performance(), localStorage: storage("local"), sessionStorage: storage("session"), clientInformation: navigator, Intl,
   Date: PageDateCall, Image, Option, DOMException, EventTarget, ...events, Node, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Attr, NamedNodeMap, DOMTokenList, NodeList, HTMLCollection, HTMLOptionsCollection, HTMLFormControlsCollection, RadioNodeList, FileList,
   ...interfaces, ValidityState, SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGPathElement, SVGSVGElement, MathMLElement: class MathMLElement extends Element {}, Document, HTMLDocument, XMLDocument, Window,
   MutationObserver, MutationRecord, ResizeObserver, ResizeObserverEntry, IntersectionObserver, IntersectionObserverEntry, PerformanceObserver, Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, MediaQueryList,
-  CSSStyleDeclaration, StyleSheetList, FontFace, DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly, DOMMatrix, DOMMatrixReadOnly, WebKitCSSMatrix: DOMMatrix, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint, DOMParser, XMLSerializer, DocumentType, CDATASection, Range, Selection, TreeWalker, NodeIterator, Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, CSSAnimation, CSSTransition,
-  URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal, Blob, File, FileReader, FormData, ReadableStream, WritableStream, TransformStream, TextDecoderStream, TextEncoderStream, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestUpload, XMLHttpRequestEventTarget, EventSource, MessageChannel, MessagePort, BroadcastChannel, Storage, History, Location,
-  WebSocket, SharedWorker: missing("SharedWorker"), RTCPeerConnection: missing("RTCPeerConnection"), Notification: Object.assign(missing("Notification"), { permission: "default", requestPermission: async () => "denied" }), DataTransfer: class DataTransfer { constructor() { this._data = new Map(); this._files = []; this.dropEffect = "none"; this.effectAllowed = "all"; const files = this._files; this.items = { get length() { return files.length; }, add(file) { files.push(file); } }; } get files() { return fileList(this._files); } get types() { return [...this._data.keys(), ...this._files.length ? ["Files"] : []]; } setData(kind, text) { this._data.set(kind, String(text)); } getData(kind) { return this._data.get(kind === "text" ? "text/plain" : kind) ?? ""; } clearData(kind) { kind === undefined ? this._data.clear() : this._data.delete(kind); } setDragImage() {} },
-  ClipboardItem: class ClipboardItem { constructor(items) { this._items = items; this.types = Object.keys(items); } async getType(kind) { const one = await this._items[kind]; return typeof one === "string" ? new Blob([one], { type: kind }) : one; } },
-  SVGAnimatedString,
+  CSSStyleDeclaration, StyleSheetList, FontFace, DOMRect, DOMRectReadOnly, DOMParser, XMLSerializer, DocumentType, CDATASection, Range, Selection, 
+  URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal, Blob, File, FormData, Headers, Request, Response, MessageChannel, MessagePort, Storage, History, Location,
+    SVGAnimatedString,
   devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0,
   atob, btoa, fetch, structuredClone, reportError: report, getSelection: () => selection, queueMicrotask,
   setTimeout: (run, wait, ...given) => setTimer(run, wait, false, given), clearTimeout: clearTimer, setInterval: (run, wait, ...given) => setTimer(run, wait, true, given), clearInterval: clearTimer,
@@ -482,6 +487,16 @@ const late = (names, make) => { for (const name of names) lates[name] = make; };
 late(["StyleSheet", "CSSStyleSheet", "MediaList", "CSSRuleList", "CSSRule", "CSSGroupingRule", "CSSConditionRule", "CSSMediaRule", "CSSSupportsRule", "CSSContainerRule", "CSSLayerBlockRule", "CSSScopeRule", "CSSStartingStyleRule", "CSSPageRule", "CSSStyleRule", "CSSKeyframesRule", "CSSKeyframeRule", "CSSFontFaceRule", "CSSImportRule", "CSSNamespaceRule", "CSSLayerStatementRule", "CSSPropertyRule", "CSSCounterStyleRule", "CSSFontFeatureValuesRule", "CSSFontPaletteValuesRule", "CSSMarginRule", "CSSNestedDeclarations", "CSSPositionTryRule", "CSSViewTransitionRule"], sheeting);
 late(["CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "ImageBitmapRenderingContext", "CanvasGradient", "CanvasPattern", "TextMetrics", "Path2D", "ImageData", "ImageBitmap", "OffscreenCanvas", "WebGLRenderingContext", "WebGL2RenderingContext", "createImageBitmap"], drawing);
 late(["DOMStringList", "IDBFactory", "IDBDatabase", "IDBTransaction", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBKeyRange", "IDBRequest", "IDBOpenDBRequest", "IDBVersionChangeEvent", "IDBRecord", "indexedDB"], indexing);
+late(["SharedWorker", "RTCPeerConnection", "Notification", "DataTransfer", "ClipboardItem"], sharing);
+late(["DOMPointReadOnly", "DOMPoint", "DOMMatrixReadOnly", "DOMMatrix", "WebKitCSSMatrix", "SVGMatrix", "SVGPoint"], geometry);
+late(["ReadableStream", "WritableStream", "TransformStream", "TextDecoderStream", "TextEncoderStream"], streaming);
+late(["XMLHttpRequestEventTarget", "XMLHttpRequestUpload", "XMLHttpRequest"], requesting);
+late(["EventSource"], listening);
+late(["BroadcastChannel"], broadcasting);
+late(["FileReader"], reading);
+late(["WebSocket"], socketing);
+late(["TreeWalker", "NodeIterator"], walking);
+late(["Animation", "AnimationEffect", "KeyframeEffect", "AnimationTimeline", "DocumentTimeline", "CSSAnimation", "CSSTransition"], animating);
 late(["Audio"], sounding);
 late(["XPathEvaluator", "XPathExpression", "XPathResult"], pathing);
 late(Object.keys(standards().reflect).filter((name) => !interfaces[name]), (name) => ({ [name]: interfaceOf(name) }));

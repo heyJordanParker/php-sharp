@@ -239,7 +239,12 @@ Object.assign(page, {
   world,
   // Makes this world a worker's, where nothing of a page is.
   work(tell, close) {
-    for (const name of UNSEEN) delete window[name];
+    for (const name of UNSEEN) { delete window[name]; delete lates[name]; }
+    for (const name in lates) if (/^(HTML|CSS|StyleSheet|MediaList|XPath|TreeWalker|NodeIterator)/.test(name)) delete lates[name];
+    Object.setPrototypeOf(WorkerGlobalScope.prototype, new Proxy(EventTarget.prototype, {
+      has: (target, key) => key in target || key in lates,
+      get: (target, key, self) => key in target ? Reflect.get(target, key, self) : key in lates ? lateNamed(key) : undefined,
+    }));
     Object.setPrototypeOf(window, DedicatedWorkerGlobalScope.prototype);
     Object.assign(window, {
       WorkerGlobalScope, DedicatedWorkerGlobalScope, close,

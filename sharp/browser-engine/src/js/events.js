@@ -334,6 +334,7 @@ const once = (make) => { let made; return () => made ??= make(); };
 // Each class says its name, as `[object DOMRect]`.
 function tagged(types) {
   for (const type of Object.values(types)) if (typeof type === "function" && type.prototype && /^[A-Z]/.test(type.name) && !Object.hasOwn(type.prototype, Symbol.toStringTag)) Object.defineProperty(type.prototype, Symbol.toStringTag, { value: type.name, configurable: true });
+  return types;
 }
 
 // Compiles the `on<event>` attributes on an event's way, once for each text.

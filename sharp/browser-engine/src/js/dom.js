@@ -449,7 +449,7 @@ class ShadowRoot extends DocumentFragment {
   elementFromPoint(x, y) { return seenAt(x, y, this)[0] ?? null; }
   elementsFromPoint(x, y) { return seenAt(x, y, this); }
   getSelection() { return selection; }
-  getAnimations() { return animationsOf(this).filter((one) => one.effect.target.getRootNode() === this); }
+  getAnimations() { return animating().animationsOf(this).filter((one) => one.effect.target.getRootNode() === this); }
 }
 
 // ---- Shadow trees
@@ -619,84 +619,87 @@ class DOMRectReadOnly {
   static fromRect({ x, y, width, height } = {}) { return new this(x, y, width, height); }
 }
 class DOMRect extends DOMRectReadOnly {}
-class DOMPointReadOnly {
-  constructor(x = 0, y = 0, z = 0, w = 1) { Object.assign(this, { x, y, z, w }); }
-  matrixTransform(matrix) { return DOMMatrix.fromMatrix(matrix).transformPoint(this); }
-  toJSON() { const { x, y, z, w } = this; return { x, y, z, w }; }
-  static fromPoint({ x, y, z, w } = {}) { return new this(x, y, z, w); }
-}
-class DOMPoint extends DOMPointReadOnly {}
-// Sixteen numbers, a column after the other.
-const FLAT = { a: 0, b: 1, c: 4, d: 5, e: 12, f: 13 }, SAME = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-const times = (one, other) => one.map((_, at) => { const row = at % 4, column = at - row; return one[row] * other[column] + one[row + 4] * other[column + 1] + one[row + 8] * other[column + 2] + one[row + 12] * other[column + 3]; });
-const turned = (x, y, z, degrees) => {
-  const long = Math.hypot(x, y, z), angle = degrees * Math.PI / 180, sin = Math.sin(angle), cos = Math.cos(angle), rest = 1 - cos;
-  if (!long) return SAME;
-  [x, y, z] = [x / long, y / long, z / long];
-  return [cos + x * x * rest, y * x * rest + z * sin, z * x * rest - y * sin, 0, x * y * rest - z * sin, cos + y * y * rest, z * y * rest + x * sin, 0, x * z * rest + y * sin, y * z * rest - x * sin, cos + z * z * rest, 0, 0, 0, 0, 1];
-};
-const sixteen = (all) => all.length === 6 ? [all[0], all[1], 0, 0, all[2], all[3], 0, 0, 0, 0, 1, 0, all[4], all[5], 0, 1] : all;
-const ANGLES = { deg: 1, rad: 180 / Math.PI, grad: 0.9, turn: 360 };
-function matrixOf(text) {
-  let all = SAME;
-  for (const [, name, inner] of text.matchAll(/([a-z0-9]+)\(([^)]*)\)/gi)) {
-    const [x = 0, y, z] = inner.split(",").map((one) => parseFloat(one) * (ANGLES[/[a-z]+$/.exec(one.trim())?.[0]] ?? 1)), skew = (angle) => Math.tan(angle * Math.PI / 180);
-    const made = { matrix: () => sixteen(inner.split(",").map(Number)), matrix3d: () => inner.split(",").map(Number), translate: () => [...SAME.slice(0, 12), x, y ?? 0, 0, 1], translate3d: () => [...SAME.slice(0, 12), x, y, z, 1],
-      translateX: () => [...SAME.slice(0, 12), x, 0, 0, 1], translateY: () => [...SAME.slice(0, 12), 0, x, 0, 1], translateZ: () => [...SAME.slice(0, 12), 0, 0, x, 1], scale: () => sixteen([x, 0, 0, y ?? x, 0, 0]), scaleX: () => sixteen([x, 0, 0, 1, 0, 0]), scaleY: () => sixteen([1, 0, 0, x, 0, 0]),
-      rotate: () => turned(0, 0, 1, x), rotateZ: () => turned(0, 0, 1, x), rotateX: () => turned(1, 0, 0, x), rotateY: () => turned(0, 1, 0, x), skewX: () => sixteen([1, 0, skew(x), 1, 0, 0]), skewY: () => sixteen([1, skew(x), 0, 1, 0, 0]) }[name];
-    if (!made) throw new DOMException(`Failed to parse '${text}'.`, "SyntaxError");
-    all = times(all, made());
+const geometry = once(() => {
+  class DOMPointReadOnly {
+    constructor(x = 0, y = 0, z = 0, w = 1) { Object.assign(this, { x, y, z, w }); }
+    matrixTransform(matrix) { return DOMMatrix.fromMatrix(matrix).transformPoint(this); }
+    toJSON() { const { x, y, z, w } = this; return { x, y, z, w }; }
+    static fromPoint({ x, y, z, w } = {}) { return new this(x, y, z, w); }
   }
-  return all;
-}
-class DOMMatrixReadOnly {
-  constructor(from) { const all = typeof from === "string" ? matrixOf(from) : from ? sixteen([...from]) : SAME; if (all.length !== 16) throw new TypeError("The sequence must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix."); this._all = [...all]; }
-  get is2D() { return [2, 3, 6, 7, 8, 9, 11, 14].every((at) => this._all[at] === 0) && this._all[10] === 1 && this._all[15] === 1; }
-  get isIdentity() { return this._all.every((one, at) => one === SAME[at]); }
-  multiply(other) { return new DOMMatrix(times(this._all, DOMMatrix.fromMatrix(other)._all)); }
-  translate(x = 0, y = 0, z = 0) { return this.multiply(new DOMMatrix([...SAME.slice(0, 12), x, y, z, 1])); }
-  scale(x = 1, y = x, z = 1, aroundX = 0, aroundY = 0, aroundZ = 0) { return this.translate(aroundX, aroundY, aroundZ).multiply(new DOMMatrix([x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1])).translate(-aroundX, -aroundY, -aroundZ); }
-  rotate(x = 0, y, z) { if (y === undefined && z === undefined) [x, z] = [0, x]; return this.rotateAxisAngle(0, 0, 1, z ?? 0).rotateAxisAngle(0, 1, 0, y ?? 0).rotateAxisAngle(1, 0, 0, x); }
-  rotateAxisAngle(x = 0, y = 0, z = 0, angle = 0) { return this.multiply(new DOMMatrix(turned(x, y, z, angle))); }
-  rotateFromVector(x = 0, y = 0) { return this.rotateAxisAngle(0, 0, 1, Math.atan2(y, x) * 180 / Math.PI); }
-  skewX(angle = 0) { return this.multiply(new DOMMatrix([1, 0, Math.tan(angle * Math.PI / 180), 1, 0, 0])); }
-  skewY(angle = 0) { return this.multiply(new DOMMatrix([1, Math.tan(angle * Math.PI / 180), 0, 1, 0, 0])); }
-  flipX() { return this.multiply(new DOMMatrix([-1, 0, 0, 1, 0, 0])); }
-  flipY() { return this.multiply(new DOMMatrix([1, 0, 0, -1, 0, 0])); }
-  inverse() {
-    // Gauss and Jordan: what makes this matrix the one that changes nothing makes that one the inverse.
-    const rows = [0, 1, 2, 3].map((row) => [0, 1, 2, 3].map((column) => this._all[column * 4 + row]).concat([0, 1, 2, 3].map((column) => Number(row === column))));
-    for (let at = 0; at < 4; at += 1) {
-      const best = rows.reduce((found, row, place) => place >= at && Math.abs(row[at]) > Math.abs(rows[found][at]) ? place : found, at);
-      if (!rows[best][at]) return new DOMMatrix(Array(16).fill(NaN));
-      [rows[at], rows[best]] = [rows[best], rows[at]];
-      const by = rows[at][at];
-      rows[at] = rows[at].map((one) => one / by);
-      rows.forEach((row, place) => { const much = row[at]; if (place !== at && much) rows[place] = row.map((one, column) => one - much * rows[at][column]); });
+  class DOMPoint extends DOMPointReadOnly {}
+  // Sixteen numbers, a column after the other.
+  const FLAT = { a: 0, b: 1, c: 4, d: 5, e: 12, f: 13 }, SAME = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const times = (one, other) => one.map((_, at) => { const row = at % 4, column = at - row; return one[row] * other[column] + one[row + 4] * other[column + 1] + one[row + 8] * other[column + 2] + one[row + 12] * other[column + 3]; });
+  const turned = (x, y, z, degrees) => {
+    const long = Math.hypot(x, y, z), angle = degrees * Math.PI / 180, sin = Math.sin(angle), cos = Math.cos(angle), rest = 1 - cos;
+    if (!long) return SAME;
+    [x, y, z] = [x / long, y / long, z / long];
+    return [cos + x * x * rest, y * x * rest + z * sin, z * x * rest - y * sin, 0, x * y * rest - z * sin, cos + y * y * rest, z * y * rest + x * sin, 0, x * z * rest + y * sin, y * z * rest - x * sin, cos + z * z * rest, 0, 0, 0, 0, 1];
+  };
+  const sixteen = (all) => all.length === 6 ? [all[0], all[1], 0, 0, all[2], all[3], 0, 0, 0, 0, 1, 0, all[4], all[5], 0, 1] : all;
+  const ANGLES = { deg: 1, rad: 180 / Math.PI, grad: 0.9, turn: 360 };
+  function matrixOf(text) {
+    let all = SAME;
+    for (const [, name, inner] of text.matchAll(/([a-z0-9]+)\(([^)]*)\)/gi)) {
+      const [x = 0, y, z] = inner.split(",").map((one) => parseFloat(one) * (ANGLES[/[a-z]+$/.exec(one.trim())?.[0]] ?? 1)), skew = (angle) => Math.tan(angle * Math.PI / 180);
+      const made = { matrix: () => sixteen(inner.split(",").map(Number)), matrix3d: () => inner.split(",").map(Number), translate: () => [...SAME.slice(0, 12), x, y ?? 0, 0, 1], translate3d: () => [...SAME.slice(0, 12), x, y, z, 1],
+        translateX: () => [...SAME.slice(0, 12), x, 0, 0, 1], translateY: () => [...SAME.slice(0, 12), 0, x, 0, 1], translateZ: () => [...SAME.slice(0, 12), 0, 0, x, 1], scale: () => sixteen([x, 0, 0, y ?? x, 0, 0]), scaleX: () => sixteen([x, 0, 0, 1, 0, 0]), scaleY: () => sixteen([1, 0, 0, x, 0, 0]),
+        rotate: () => turned(0, 0, 1, x), rotateZ: () => turned(0, 0, 1, x), rotateX: () => turned(1, 0, 0, x), rotateY: () => turned(0, 1, 0, x), skewX: () => sixteen([1, 0, skew(x), 1, 0, 0]), skewY: () => sixteen([1, skew(x), 0, 1, 0, 0]) }[name];
+      if (!made) throw new DOMException(`Failed to parse '${text}'.`, "SyntaxError");
+      all = times(all, made());
     }
-    return new DOMMatrix([0, 1, 2, 3].flatMap((column) => rows.map((row) => row[column + 4])));
+    return all;
   }
-  transformPoint({ x = 0, y = 0, z = 0, w = 1 } = {}) { const all = this._all; return new DOMPoint(...[0, 1, 2, 3].map((row) => all[row] * x + all[row + 4] * y + all[row + 8] * z + all[row + 12] * w)); }
-  toFloat32Array() { return new Float32Array(this._all); }
-  toFloat64Array() { return new Float64Array(this._all); }
-  toString() { return this.is2D ? `matrix(${Object.values(FLAT).map((at) => this._all[at]).join(", ")})` : `matrix3d(${this._all.join(", ")})`; }
-  toJSON() { return { ...Object.fromEntries(Object.entries(FLAT).map(([name, at]) => [name, this._all[at]])), ...Object.fromEntries(this._all.map((one, at) => [`m${(at >> 2) + 1}${at % 4 + 1}`, one])), is2D: this.is2D, isIdentity: this.isIdentity }; }
-  static fromMatrix(from) { return from instanceof DOMMatrixReadOnly ? new this(from._all) : new this(from?.m11 === undefined ? [from?.a ?? 1, from?.b ?? 0, from?.c ?? 0, from?.d ?? 1, from?.e ?? 0, from?.f ?? 0] : SAME.map((one, at) => from[`m${(at >> 2) + 1}${at % 4 + 1}`] ?? one)); }
-  static fromFloat32Array(all) { return new this(all); }
-  static fromFloat64Array(all) { return new this(all); }
-}
-class DOMMatrix extends DOMMatrixReadOnly {
-  _take(made) { this._all = made._all; return this; }
-  multiplySelf(other) { return this._take(this.multiply(other)); }
-  preMultiplySelf(other) { return this._take(DOMMatrix.fromMatrix(other).multiply(this)); }
-  invertSelf() { return this._take(this.inverse()); }
-  setMatrixValue(text) { return this._take(new DOMMatrix(text)); }
-}
-for (const name of ["translate", "scale", "rotate", "rotateAxisAngle", "rotateFromVector", "skewX", "skewY"]) DOMMatrix.prototype[`${name}Self`] = function (...given) { return this._take(this[name](...given)); };
-for (const [name, at] of [...Object.entries(FLAT), ...SAME.map((_, at) => [`m${(at >> 2) + 1}${at % 4 + 1}`, at])]) {
-  Object.defineProperty(DOMMatrixReadOnly.prototype, name, { get() { return this._all[at]; }, configurable: true, enumerable: true });
-  Object.defineProperty(DOMMatrix.prototype, name, { get() { return this._all[at]; }, set(value) { this._all[at] = Number(value); }, configurable: true, enumerable: true });
-}
+  class DOMMatrixReadOnly {
+    constructor(from) { const all = typeof from === "string" ? matrixOf(from) : from ? sixteen([...from]) : SAME; if (all.length !== 16) throw new TypeError("The sequence must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix."); this._all = [...all]; }
+    get is2D() { return [2, 3, 6, 7, 8, 9, 11, 14].every((at) => this._all[at] === 0) && this._all[10] === 1 && this._all[15] === 1; }
+    get isIdentity() { return this._all.every((one, at) => one === SAME[at]); }
+    multiply(other) { return new DOMMatrix(times(this._all, DOMMatrix.fromMatrix(other)._all)); }
+    translate(x = 0, y = 0, z = 0) { return this.multiply(new DOMMatrix([...SAME.slice(0, 12), x, y, z, 1])); }
+    scale(x = 1, y = x, z = 1, aroundX = 0, aroundY = 0, aroundZ = 0) { return this.translate(aroundX, aroundY, aroundZ).multiply(new DOMMatrix([x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1])).translate(-aroundX, -aroundY, -aroundZ); }
+    rotate(x = 0, y, z) { if (y === undefined && z === undefined) [x, z] = [0, x]; return this.rotateAxisAngle(0, 0, 1, z ?? 0).rotateAxisAngle(0, 1, 0, y ?? 0).rotateAxisAngle(1, 0, 0, x); }
+    rotateAxisAngle(x = 0, y = 0, z = 0, angle = 0) { return this.multiply(new DOMMatrix(turned(x, y, z, angle))); }
+    rotateFromVector(x = 0, y = 0) { return this.rotateAxisAngle(0, 0, 1, Math.atan2(y, x) * 180 / Math.PI); }
+    skewX(angle = 0) { return this.multiply(new DOMMatrix([1, 0, Math.tan(angle * Math.PI / 180), 1, 0, 0])); }
+    skewY(angle = 0) { return this.multiply(new DOMMatrix([1, Math.tan(angle * Math.PI / 180), 0, 1, 0, 0])); }
+    flipX() { return this.multiply(new DOMMatrix([-1, 0, 0, 1, 0, 0])); }
+    flipY() { return this.multiply(new DOMMatrix([1, 0, 0, -1, 0, 0])); }
+    inverse() {
+      // Gauss and Jordan: what makes this matrix the one that changes nothing makes that one the inverse.
+      const rows = [0, 1, 2, 3].map((row) => [0, 1, 2, 3].map((column) => this._all[column * 4 + row]).concat([0, 1, 2, 3].map((column) => Number(row === column))));
+      for (let at = 0; at < 4; at += 1) {
+        const best = rows.reduce((found, row, place) => place >= at && Math.abs(row[at]) > Math.abs(rows[found][at]) ? place : found, at);
+        if (!rows[best][at]) return new DOMMatrix(Array(16).fill(NaN));
+        [rows[at], rows[best]] = [rows[best], rows[at]];
+        const by = rows[at][at];
+        rows[at] = rows[at].map((one) => one / by);
+        rows.forEach((row, place) => { const much = row[at]; if (place !== at && much) rows[place] = row.map((one, column) => one - much * rows[at][column]); });
+      }
+      return new DOMMatrix([0, 1, 2, 3].flatMap((column) => rows.map((row) => row[column + 4])));
+    }
+    transformPoint({ x = 0, y = 0, z = 0, w = 1 } = {}) { const all = this._all; return new DOMPoint(...[0, 1, 2, 3].map((row) => all[row] * x + all[row + 4] * y + all[row + 8] * z + all[row + 12] * w)); }
+    toFloat32Array() { return new Float32Array(this._all); }
+    toFloat64Array() { return new Float64Array(this._all); }
+    toString() { return this.is2D ? `matrix(${Object.values(FLAT).map((at) => this._all[at]).join(", ")})` : `matrix3d(${this._all.join(", ")})`; }
+    toJSON() { return { ...Object.fromEntries(Object.entries(FLAT).map(([name, at]) => [name, this._all[at]])), ...Object.fromEntries(this._all.map((one, at) => [`m${(at >> 2) + 1}${at % 4 + 1}`, one])), is2D: this.is2D, isIdentity: this.isIdentity }; }
+    static fromMatrix(from) { return from instanceof DOMMatrixReadOnly ? new this(from._all) : new this(from?.m11 === undefined ? [from?.a ?? 1, from?.b ?? 0, from?.c ?? 0, from?.d ?? 1, from?.e ?? 0, from?.f ?? 0] : SAME.map((one, at) => from[`m${(at >> 2) + 1}${at % 4 + 1}`] ?? one)); }
+    static fromFloat32Array(all) { return new this(all); }
+    static fromFloat64Array(all) { return new this(all); }
+  }
+  class DOMMatrix extends DOMMatrixReadOnly {
+    _take(made) { this._all = made._all; return this; }
+    multiplySelf(other) { return this._take(this.multiply(other)); }
+    preMultiplySelf(other) { return this._take(DOMMatrix.fromMatrix(other).multiply(this)); }
+    invertSelf() { return this._take(this.inverse()); }
+    setMatrixValue(text) { return this._take(new DOMMatrix(text)); }
+  }
+  for (const name of ["translate", "scale", "rotate", "rotateAxisAngle", "rotateFromVector", "skewX", "skewY"]) DOMMatrix.prototype[`${name}Self`] = function (...given) { return this._take(this[name](...given)); };
+  for (const [name, at] of [...Object.entries(FLAT), ...SAME.map((_, at) => [`m${(at >> 2) + 1}${at % 4 + 1}`, at])]) {
+    Object.defineProperty(DOMMatrixReadOnly.prototype, name, { get() { return this._all[at]; }, configurable: true, enumerable: true });
+    Object.defineProperty(DOMMatrix.prototype, name, { get() { return this._all[at]; }, set(value) { this._all[at] = Number(value); }, configurable: true, enumerable: true });
+  }
+  return tagged({ DOMPointReadOnly, DOMPoint, DOMMatrixReadOnly, DOMMatrix, WebKitCSSMatrix: DOMMatrix, SVGMatrix: DOMMatrix, SVGPoint: DOMPoint });
+});
 
 class Element extends Node {
   get localName() { return this._name ??= native.name(this._i); }
@@ -825,7 +828,7 @@ class Element extends Node {
   requestPointerLock() { return lack("Element.requestPointerLock"); }
   computedStyleMap() { const style = getComputedStyle(this); return { get: (name) => ({ toString: () => style.getPropertyValue(name), value: style.getPropertyValue(name) }) }; }
   animate(keyframes, options) { return animate(this, keyframes, options); }
-  getAnimations(options) { return animationsOf(this, options); }
+  getAnimations(options) { return animating().animationsOf(this, options); }
 }
 mix(Element, childNode, sibling, parentNode, byName);
 let captured = null;

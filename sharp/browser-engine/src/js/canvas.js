@@ -100,7 +100,7 @@ const drawing = once(() => {
     _to() { return PLAIN; }
     addPath(path, place) { this._path.push(...moved(path._path, place ? matrixOf(place) : PLAIN)); }
   }
-  const matrixOf = (from) => { const made = from instanceof DOMMatrixReadOnly ? from : DOMMatrix.fromMatrix?.(from) ?? new DOMMatrix([from.a ?? from.m11 ?? 1, from.b ?? from.m12 ?? 0, from.c ?? from.m21 ?? 0, from.d ?? from.m22 ?? 1, from.e ?? from.m41 ?? 0, from.f ?? from.m42 ?? 0]); return [made.a, made.b, made.c, made.d, made.e, made.f]; };
+  const matrixOf = (from) => { const made = from instanceof geometry().DOMMatrixReadOnly ? from : geometry().DOMMatrix.fromMatrix?.(from) ?? new (geometry().DOMMatrix)([from.a ?? from.m11 ?? 1, from.b ?? from.m12 ?? 0, from.c ?? from.m21 ?? 0, from.d ?? from.m22 ?? 1, from.e ?? from.m41 ?? 0, from.f ?? from.m42 ?? 0]); return [made.a, made.b, made.c, made.d, made.e, made.f]; };
   const mix = (type) => { for (const [name, one] of Object.entries(Object.getOwnPropertyDescriptors(building))) Object.defineProperty(type.prototype, name, { ...one, enumerable: name[0] !== "_" }); };
   mix(Path2D);
 
@@ -233,7 +233,7 @@ const drawing = once(() => {
     transform(a, b, c, d, e, f) { if (finite(a, b, c, d, e, f)) this._move(times(this._state.place, [+a, +b, +c, +d, +e, +f])); }
     setTransform(a, b, c, d, e, f) { if (a === undefined) this._move(PLAIN); else if (typeof a === "object") this._move(matrixOf(a ?? {})); else if (finite(a, b, c, d, e, f)) this._move([+a, +b, +c, +d, +e, +f]); }
     resetTransform() { this._move(PLAIN); }
-    getTransform() { return new DOMMatrix(this._state.place); }
+    getTransform() { return new (geometry().DOMMatrix)(this._state.place); }
 
     // Writes down what changed since the last call, and then the call.
     _tell(...call) {
