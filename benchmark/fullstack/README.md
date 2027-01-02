@@ -98,9 +98,11 @@ What PHP# doesn't win over PostgreSQL:
 
 - `updates` is a tie at 64 connections, and behind Go at 512. A save sends 20 `UPDATE`s in one round trip, where the
   other two send one `UPDATE` written by hand for 20 rows.
+  Eight later rounds with 512 connections gave both the same rate, and Go the lower p99 in six.
 - The p99 of `product`, `order` and `catalog` is above axum's at full load, and that of `json` too with 512 connections.
   At the same rate all four are below. A request stays on the thread that started it while it waits for the database, so
-  it waits too while the system gives that thread's processor to another program.
+  it waits too while the system gives that thread's processor to another program. Twice as
+  many threads on the same 8 processors, and a shorter scheduler slice for them, lowered no p99 in repeated rounds.
 - The p99 of `queries` and `updates` at the same rate is above both, and that of `buy` above axum's.
 - axum's resident memory is less on most tests, by 1 to 15 MB. That is the PHP# program's file, whose pages the system
   takes back when it needs them: its own memory, which `run.py` prints as `own MB`, was 2 to 11 MB, where
