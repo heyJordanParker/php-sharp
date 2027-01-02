@@ -413,6 +413,7 @@ mod text {
     use crate::value::List;
     use crate::value::Slot;
     use crate::value::Text;
+    use crate::value::add;
     use crate::value::places;
 
     type Taken = ManuallyDrop<Text>;
@@ -1349,8 +1350,8 @@ mod text {
         let mut replaced = Vec::with_capacity(text.len());
         let mut from = 0;
         for at in places {
-            replaced.extend_from_slice(&text[from..at]);
-            replaced.extend_from_slice(replacement);
+            add(&mut replaced, &text[from..at]);
+            add(&mut replaced, replacement);
             from = at + length;
         }
         replaced.extend_from_slice(&text[from..]);

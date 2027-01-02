@@ -389,6 +389,18 @@ unsafe fn copy(from: *const u8, to: *mut u8, length: usize) {
     }
 }
 
+/// Adds the piece to the bytes, with no call where it is short and they have room.
+#[inline]
+pub(crate) fn add(bytes: &mut Vec<u8>, piece: &[u8]) {
+    bytes.reserve(piece.len());
+    let length = bytes.len();
+    // SAFETY: there is room for the piece behind the bytes, which it is none of.
+    unsafe {
+        copy(piece.as_ptr(), bytes.as_mut_ptr().add(length), piece.len());
+        bytes.set_len(length + piece.len());
+    }
+}
+
 /// Writes the bytes from `to` on, with zeros up to the end of the last word. It writes whole words, since a processor
 /// waits to read a word it just wrote in parts, as the hash of a text reads it.
 ///

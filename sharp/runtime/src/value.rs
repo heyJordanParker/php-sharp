@@ -41,6 +41,7 @@ pub use text::Chars;
 pub(crate) use text::INT_MOST;
 pub use text::STRING;
 pub use text::Text;
+pub(crate) use text::add;
 pub(crate) use text::digits_in;
 pub(crate) use text::push_int;
 pub use text::sharp_text_append;
