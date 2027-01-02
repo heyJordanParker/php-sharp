@@ -4,18 +4,24 @@
 //! compiled once for each. Its full name ends in [`MARK`] and the hash of its declaration's text, by which the
 //! statement that runs finds it.
 
+use std::cmp::Ordering;
+
 use mago_allocator::Arena;
 use mago_allocator::LocalArena;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
+use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::IfBody;
+use mago_syntax::cst::Literal;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
+use mago_syntax::cst::UnaryPrefixOperator;
 
 use super::Declared;
 use super::NEW;
@@ -23,6 +29,8 @@ use super::Unit;
 use super::Unsupported;
 use super::find;
 use super::mir;
+use crate::constants::Constant;
+use crate::constants::constant;
 
 /// Stands between a class's name and what sets its declaration apart. No name PHP writes holds it.
 pub(super) const MARK: u8 = 1;
@@ -144,8 +152,108 @@ pub(super) fn find_guarded<'program>(
         places.push(found.len());
         find(std::slice::from_ref(statement), unit, found);
     }
+    if never(node) {
+        return;
+    }
     let guarded = guarded || matches!(node, Node::If(_));
     node.visit_children(&mut |child| find_guarded(child, guarded, unit, found, places));
+}
+
+/// Adds the interfaces, traits and enums declared inside an `if`, as a polyfill declares them.
+pub(super) fn find_types<'program>(
+    node: Node<'program, 'program>,
+    guarded: bool,
+    unit: &Unit<'_, 'program>,
+    found: &mut Vec<Declared<'program>>,
+) {
+    let declares = |statement: &Statement<'_>| {
+        matches!(statement, Statement::Interface(_) | Statement::Trait(_) | Statement::Enum(_))
+    };
+    if guarded
+        && let Node::Statement(statement) = node
+        && declares(statement)
+    {
+        find(std::slice::from_ref(statement), unit, found);
+    }
+    if never(node) {
+        return;
+    }
+    let guarded = guarded || matches!(node, Node::If(_));
+    node.visit_children(&mut |child| find_types(child, guarded, unit, found));
+}
+
+/// Adds each of those to the program's classes, where no file declares the name with no `if` around it, no earlier one
+/// has it, and it is none of PHP's own. The program has one declaration of such a name, so no statement chooses one.
+pub(super) fn keep_types<'program>(types: Vec<Declared<'program>>, classes: &mut Vec<Declared<'program>>) {
+    for declared in types {
+        let taken = classes.iter().any(|held| held.full.eq_ignore_ascii_case(declared.full));
+        if !taken && !super::classes::is_runtime_class(declared.full) {
+            classes.push(declared);
+        }
+    }
+}
+
+/// Whether the node is an `if` whose condition the version of PHP alone makes false, with nothing else to run.
+fn never(node: Node<'_, '_>) -> bool {
+    let Node::If(held) = node else {
+        return false;
+    };
+    let alone = match &held.body {
+        IfBody::Statement(body) => body.else_if_clauses.is_empty() && body.else_clause.is_none(),
+        IfBody::ColonDelimited(body) => body.else_if_clauses.is_empty() && body.else_clause.is_none(),
+    };
+
+    alone && of_version(held.condition) == Some(false)
+}
+
+/// What the condition says, where the version of PHP alone decides it.
+fn of_version(condition: &Expression<'_>) -> Option<bool> {
+    match condition {
+        Expression::Parenthesized(held) => of_version(held.expression),
+        Expression::UnaryPrefix(unary) if matches!(unary.operator, UnaryPrefixOperator::Not(_)) => {
+            of_version(unary.operand).map(|says| !says)
+        }
+        Expression::Binary(binary) => {
+            let compared = || Some(version(binary.lhs)?.cmp(&version(binary.rhs)?));
+            match binary.operator {
+                BinaryOperator::And(_) | BinaryOperator::LowAnd(_) => {
+                    match (of_version(binary.lhs), of_version(binary.rhs)) {
+                        (Some(false), _) | (_, Some(false)) => Some(false),
+                        (Some(true), Some(true)) => Some(true),
+                        _ => None,
+                    }
+                }
+                BinaryOperator::Or(_) | BinaryOperator::LowOr(_) => {
+                    match (of_version(binary.lhs), of_version(binary.rhs)) {
+                        (Some(true), _) | (_, Some(true)) => Some(true),
+                        (Some(false), Some(false)) => Some(false),
+                        _ => None,
+                    }
+                }
+                BinaryOperator::LessThan(_) => compared().map(Ordering::is_lt),
+                BinaryOperator::LessThanOrEqual(_) => compared().map(Ordering::is_le),
+                BinaryOperator::GreaterThan(_) => compared().map(Ordering::is_gt),
+                BinaryOperator::GreaterThanOrEqual(_) => compared().map(Ordering::is_ge),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The number, or the version of PHP the constant gives.
+fn version(value: &Expression<'_>) -> Option<u64> {
+    match value {
+        Expression::Literal(Literal::Integer(number)) => number.value,
+        Expression::ConstantAccess(access) => {
+            let name = access.name.value();
+            match constant(name.strip_prefix(b"\\").unwrap_or(name)) {
+                Some(Constant::Int(number)) if name.ends_with(b"_VERSION_ID") => u64::try_from(number).ok(),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Gives each guarded declaration its own full name, and each class below one a copy for each of them. It returns the

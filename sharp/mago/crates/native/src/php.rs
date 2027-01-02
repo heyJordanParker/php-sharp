@@ -270,6 +270,7 @@ fn lower_reached(
     let mut references = 0;
     let mut constants = constant::Declared::default();
     let mut places = Vec::new();
+    let mut types = Vec::new();
     // For each file, whether it does more than declare.
     let mut runs = Vec::new();
     let mut included = Vec::new();
@@ -286,6 +287,7 @@ fn lower_reached(
         runs.push(guarded::runs_more(program.statements.as_slice()));
         loaded::included(Node::Program(program), false, &mut included);
         guarded::find_guarded(Node::Program(program), false, &unit, &mut classes, &mut places);
+        guarded::find_types(Node::Program(program), false, &unit, &mut types);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
         anonymous::find_anonymous(Node::Program(program), &unit, &arena, &mut classes);
         // Before the classes of PHP are read, which what a class extends asks for.
@@ -303,6 +305,7 @@ fn lower_reached(
         texts.push(source);
         place += 1;
         if place == sources.len() + 1 {
+            guarded::keep_types(std::mem::take(&mut types), &mut classes);
             read.extend(extended::sources(&classes, sources).into_iter().map(|source| (BUILT_IN, source)));
         }
     }
@@ -3797,6 +3800,7 @@ impl<'program> Front<'program> {
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
             Statement::Class(node) if self.script => written.extend(self.declare_now(node)),
+            Statement::Interface(_) | Statement::Trait(_) | Statement::Enum(_) if self.script => {}
             Statement::Function(node) if self.script => written.extend(self.declare_function_now(node)),
             Statement::Constant(constant) => written.extend(self.declared_constants(body, constant)?),
             Statement::Unset(unset) if unset.values.iter().all(|value| self.loose_property(body, value)) => {

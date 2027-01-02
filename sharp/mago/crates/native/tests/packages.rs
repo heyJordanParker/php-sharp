@@ -1215,6 +1215,78 @@ final class Main
 }
 
 #[test]
+fn a_polyfill_declares_an_enum_an_interface_and_a_trait_in_an_if() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+final class Step implements Told
+{
+    use Loud;
+
+    public function __construct(private readonly Way|string $way)
+    {
+    }
+
+    public function told(): string
+    {
+        return $this->way instanceof Way ? $this->way->turned()->name : Way::from($this->way)->name;
+    }
+}
+final class Main
+{
+    public static function run(): int
+    {
+        foreach ([new Step(Way::Up), new Step('u')] as $step) {
+            echo $step->told(), $step->loud(), $step instanceof Told ? 'yes' : 'no', ' ';
+        }
+        echo count(Way::cases()), enum_exists('Lost') ? 'lost' : 'none', "\n";
+
+        return 0;
+    }
+}
+"#;
+
+    let polyfill = r#"<?php
+if (\PHP_VERSION_ID < 99900 && \PHP_VERSION_ID >= 80100) {
+    enum Way: string
+    {
+        case Up = 'u';
+        case Down = 'd';
+
+        public function turned(): self
+        {
+            return $this === self::Up ? self::Down : self::Up;
+        }
+    }
+}
+if (\PHP_VERSION_ID < 70000) {
+    enum Lost
+    {
+        case None;
+    }
+}
+if (!interface_exists(Told::class)) {
+    interface Told
+    {
+        public const MARK = '*';
+
+        public function told(): string;
+    }
+}
+if (!trait_exists(Loud::class)) {
+    trait Loud
+    {
+        public function loud(): string
+        {
+            return strtoupper($this->told()) . self::MARK;
+        }
+    }
+}
+"#;
+    assert_eq!(printed(&[("Main.php", source), ("polyfill.php", polyfill)])?, "DownDOWN*yes UpUP*yes 2none\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_readonly_property_keeps_its_first_value() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 class Shop

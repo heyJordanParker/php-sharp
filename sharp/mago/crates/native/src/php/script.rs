@@ -207,6 +207,8 @@ pub struct Compiled {
     pub class: fn(&[u8]) -> bool,
     /// Whether an interface of the name is declared, which a class of the text may implement.
     pub interface: fn(&[u8]) -> bool,
+    /// Whether a class, an interface, a trait or an enum of the name is declared.
+    pub declared: fn(&[u8]) -> bool,
     /// Which arguments PHP's function of the name writes, a bit for each place, and which of those it reads first.
     pub writes: Writes,
     /// Whether the program compiled the declaration whose text has this hash.
@@ -271,6 +273,11 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         find(program.statements.as_slice(), &unit, &mut classes);
         if place == 0 {
             nested = find_nested(Node::Program(program), &unit, &mut classes);
+            // What an `if` declares of these, it declares where the program has none of the name.
+            let mut types = Vec::new();
+            super::guarded::find_types(Node::Program(program), false, &unit, &mut types);
+            types.retain(|held| !(compiled.declared)(super::guarded::shown(held.full)));
+            super::guarded::keep_types(types, &mut classes);
         }
         find_anonymous(Node::Program(program), &unit, &arena, &mut classes);
         names.push(resolved);

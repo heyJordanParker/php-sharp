@@ -150,6 +150,7 @@ impl std::error::Error for Unparsed {}
 const COMPILED: php::Compiled = php::Compiled {
     class: names::makes,
     interface: names::is_interface,
+    declared: names::is_declared,
     writes: library::writes,
     declares: names::declares_variant,
 };

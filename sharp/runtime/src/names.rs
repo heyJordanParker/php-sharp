@@ -1156,6 +1156,14 @@ pub fn is_enum(name: &[u8]) -> bool {
     held.is_some_and(|held| held.declares == Declares::Class && held.above.iter().any(|above| above == b"unitenum"))
 }
 
+/// Whether a class, an interface, a trait or an enum of the name is declared.
+#[must_use]
+pub fn is_declared(name: &[u8]) -> bool {
+    let names = known();
+
+    names.classes.contains_key(&names.named(name))
+}
+
 /// Whether an interface of the name is declared.
 #[must_use]
 pub fn is_interface(name: &[u8]) -> bool {
