@@ -1,7 +1,6 @@
 //! A service whose folder was deleted is ended all the same, by what the session that started it remembers.
 
 use std::fs;
-use std::io;
 use std::net::Ipv4Addr;
 use std::net::TcpListener;
 use std::net::TcpStream;
@@ -13,10 +12,10 @@ use mago_session::service::Definition;
 use mago_session::service::Service;
 
 #[test]
-fn a_service_whose_folder_was_deleted_is_ended() -> io::Result<()> {
-    let folder = tempfile::tempdir()?;
+fn a_service_whose_folder_was_deleted_is_ended() {
+    let folder = tempfile::tempdir().unwrap();
     let service = folder.path().join("service");
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port();
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
     let listens = format!(
         "exec perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 8, LocalAddr => q(127.0.0.1:{port})) \
          or die; while (my $c = $s->accept) {{ close $c }}'"
@@ -28,10 +27,10 @@ fn a_service_whose_folder_was_deleted_is_ended() -> io::Result<()> {
         environment: Vec::new(),
         port,
     }
-    .write(&service)?;
+    .write(&service).unwrap();
     let running = Service::new(service.clone());
-    running.start()?;
-    fs::remove_dir_all(&service)?;
+    running.start().unwrap();
+    fs::remove_dir_all(&service).unwrap();
 
     running.stop();
 
@@ -40,6 +39,4 @@ fn a_service_whose_folder_was_deleted_is_ended() -> io::Result<()> {
         assert!(Instant::now() < deadline, "the service whose folder was deleted still listens");
         std::thread::yield_now();
     }
-
-    Ok(())
 }

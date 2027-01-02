@@ -1,7 +1,6 @@
 //! A server too slow to start or to stop is ended, so no process is left behind that nothing knows of.
 
 use std::fs;
-use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -41,8 +40,8 @@ fn gone(file: &Path) -> bool {
 }
 
 #[test]
-fn a_redis_that_never_answers_is_ended() -> io::Result<()> {
-    let folder = tempfile::tempdir()?;
+fn a_redis_that_never_answers_is_ended() {
+    let folder = tempfile::tempdir().unwrap();
     let programs = folder.path().join("programs");
     // A daemon, as `daemonize yes` makes Redis, which writes its process number and never listens.
     program(
@@ -54,54 +53,48 @@ fn a_redis_that_never_answers_is_ended() -> io::Result<()> {
 
     let started = Redis::new(programs, data.clone(), "secret".to_owned()).with_patience(PATIENCE).start();
 
-    assert!(started.is_err());
+    drop(started.unwrap_err());
     assert!(gone(&data.join("redis.pid")), "the Redis that never answered still runs");
-
-    Ok(())
 }
 
 #[test]
-fn a_mysql_that_never_answers_is_ended() -> io::Result<()> {
-    let folder = tempfile::tempdir()?;
+fn a_mysql_that_never_answers_is_ended() {
+    let folder = tempfile::tempdir().unwrap();
     let programs = folder.path().join("programs");
     let process = folder.path().join("mysqld.process");
     program(&programs, "mysqld", &format!("echo $$ > '{}'\nexec sleep 300", process.display()));
     program(&programs, "mysql", "exit 1");
     // The empty data folder this computer made before, which a new one is a copy of.
-    fs::create_dir_all(programs.with_extension("empty"))?;
+    fs::create_dir_all(programs.with_extension("empty")).unwrap();
 
     let started =
         Mysql::new(programs, folder.path().join("mysql"), "secret".to_owned()).with_patience(PATIENCE).start();
 
-    assert!(started.is_err());
+    drop(started.unwrap_err());
     assert!(gone(&process), "the MySQL that never answered still runs");
-
-    Ok(())
 }
 
 #[test]
-fn a_mysql_that_never_stops_is_ended() -> io::Result<()> {
-    let folder = tempfile::tempdir()?;
+fn a_mysql_that_never_stops_is_ended() {
+    let folder = tempfile::tempdir().unwrap();
     let programs = folder.path().join("programs");
     let data = folder.path().join("mysql");
     let process = data.join("mysqld.pid");
     // It shrugs off the signal that asks it to end, as one whose data folder was deleted does.
     program(&programs, "mysqld", &format!("trap '' TERM\necho $$ > '{}'\nexec sleep 300", process.display()));
     program(&programs, "mysql", &format!("test -s '{}'", process.display()));
-    fs::create_dir_all(programs.with_extension("empty"))?;
+    fs::create_dir_all(programs.with_extension("empty")).unwrap();
     let mysql = Mysql::new(programs, data, "secret".to_owned()).with_patience(PATIENCE);
-    mysql.start()?;
+    mysql.start().unwrap();
 
     mysql.stop();
 
     assert!(gone(&process), "the MySQL that never stopped still runs");
-
-    Ok(())
 }
 
 #[test]
-fn a_mysql_whose_data_is_deleted_is_ended_without_being_asked_to() -> io::Result<()> {
-    let folder = tempfile::tempdir()?;
+fn a_mysql_whose_data_is_deleted_is_ended_without_being_asked_to() {
+    let folder = tempfile::tempdir().unwrap();
     let programs = folder.path().join("programs");
     let data = folder.path().join("mysql");
     let process = folder.path().join("mysqld.process");
@@ -118,15 +111,13 @@ fn a_mysql_whose_data_is_deleted_is_ended_without_being_asked_to() -> io::Result
         ),
     );
     program(&programs, "mysql", &format!("test -s '{}'", process.display()));
-    fs::create_dir_all(programs.with_extension("empty"))?;
+    fs::create_dir_all(programs.with_extension("empty")).unwrap();
     let mysql = Mysql::new(programs, data.clone(), "secret".to_owned()).with_patience(PATIENCE);
-    mysql.start()?;
-    fs::remove_dir_all(data.join("data"))?;
+    mysql.start().unwrap();
+    fs::remove_dir_all(data.join("data")).unwrap();
 
     mysql.stop();
 
     assert!(gone(&process), "the MySQL whose data is deleted still runs");
     assert!(!asked.exists(), "it was asked to write what is deleted");
-
-    Ok(())
 }
