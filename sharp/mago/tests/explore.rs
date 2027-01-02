@@ -447,13 +447,48 @@ fn trace_names_what_runs_past_the_limit() {
 
     assert!(shown.contains("10\t        await emit new OrderPaid(3);\n"), "{shown}");
     assert!(!shown.contains("=== app/Shop/StripePayments.sharp"), "{shown}");
-    assert!(
-        shown.contains(
-            "Called too, and past the limit, so `sharp trace` prints them by name: OrderPaid, Payments.charge"
-        ),
-        "{shown}"
-    );
+    assert!(shown.contains("Called too, on the next pages: OrderPaid, Payments.charge"), "{shown}");
     assert!(!shown.contains("Complete:"), "{shown}");
+}
+
+#[test]
+fn trace_prints_each_part_of_the_code_on_one_page_and_the_last_says_it_is_complete() {
+    let project = shop();
+    let page =
+        |page: &str| stdout(&sharp(project.path(), &["trace", "Checkout.pay", "--limit", "450", "--page", page]));
+    let whole = stdout(&sharp(project.path(), &["trace", "Checkout.pay"]));
+
+    let first = page("1");
+    let count: usize = first
+        .split_once("\nPage 1 of ")
+        .and_then(|(_, rest)| rest.split_once(','))
+        .and_then(|(count, _)| count.parse().ok())
+        .expect("the first page says how many there are");
+    let pages: Vec<String> = (1..=count).map(|number| page(&number.to_string())).collect();
+    let past = sharp(project.path(), &["trace", "Checkout.pay", "--limit", "450", "--page", "99"]);
+
+    let code = |text: &str| {
+        let mut lines: Vec<String> = text
+            .lines()
+            .filter(|line| line.starts_with(|first: char| first.is_ascii_digit()))
+            .map(str::to_owned)
+            .collect();
+        lines.sort();
+        lines
+    };
+    assert!(count > 1, "{first}");
+    assert!(
+        first.contains("To read on, run `sharp trace Checkout.pay --limit 450 --page 2`")
+            && first.contains(&format!("--page {count}`")),
+        "{first}"
+    );
+    assert_eq!(code(&pages.concat()), code(&whole));
+    assert!(pages[1].starts_with(&format!("# Page 2 of {count}\n")), "{}", pages[1]);
+    assert!(
+        pages[count - 1].contains(&format!("Complete: every method of the project the code on these {count} pages"))
+    );
+    assert!(!past.status.success());
+    assert!(String::from_utf8_lossy(&past.stderr).contains(&format!("the code takes {count} pages")));
 }
 
 #[test]
@@ -752,7 +787,7 @@ fn trace_past_the_limit_names_the_methods_to_ask_for_and_not_their_whole_class()
     let shown = stdout(&sharp(project.path(), &["trace", "Desk.serve", "--limit", "330"]));
 
     assert!(shown.contains("7\t    public int serve() => this.till.ring();\n"), "{shown}");
-    assert!(shown.contains("prints them by name: Till.count\n"), "{shown}");
+    assert!(shown.contains("Called too, on the next pages: Till.count\n"), "{shown}");
 }
 
 #[test]
@@ -786,7 +821,7 @@ fn trace_prints_the_hash_a_map_keys_by_and_the_full_name_of_a_class_two_namespac
 
     assert!(board.contains("9\t    public int hash() => this.row;\n"), "{board}");
     assert!(board.contains("Complete:"), "{board}");
-    assert!(desk.contains("prints them by name: App.Shop.Shelf.count\n"), "{desk}");
+    assert!(desk.contains("Called too, on the next pages: App.Shop.Shelf.count\n"), "{desk}");
 }
 
 /// A shop that registers a method for each path, as a web app does for its routes.

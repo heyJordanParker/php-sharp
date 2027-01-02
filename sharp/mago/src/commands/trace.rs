@@ -56,6 +56,9 @@ const DISPOSABLE: &str = "Sharp\\Disposable";
 /// The methods that run when a class is made, and when its statics are first used.
 const CONSTRUCTORS: [&[u8]; 2] = [b"__construct", b"#statics"];
 
+/// How many characters a page takes, which an agent's shell returns whole.
+const LIMIT: usize = 28_000;
+
 /// The most places of a text an answer starts from.
 const PLACES: usize = 8;
 
@@ -99,9 +102,13 @@ pub struct TraceCommand {
     #[arg(value_name = "SYMBOL")]
     pub symbols: Vec<String>,
 
-    /// How many characters the answer takes at most. The nearest calls are printed first, and the rest is named.
-    #[arg(long, value_name = "N", default_value_t = 28_000)]
+    /// How many characters a page takes at most. The nearest calls are on the first page.
+    #[arg(long, value_name = "N", default_value_t = LIMIT)]
     pub limit: usize,
+
+    /// The page to print, when the code takes more than one.
+    #[arg(long, value_name = "N", default_value = "1", value_parser = clap::value_parser!(u32).range(1..))]
+    pub page: u32,
 }
 
 impl TraceCommand {
@@ -185,12 +192,47 @@ impl TraceCommand {
             shown.push('\n');
         }
         trace.follow(self.limit.saturating_sub(shown.len() + self.limit / END_SHARE));
-        trace.write(&mut shown)?;
+        let page = self.page as usize;
+        if page > trace.pages.len() {
+            eprintln!("error: the code takes {} pages.", trace.pages.len());
+
+            return Ok(ExitCode::FAILURE);
+        }
+        if page > 1 {
+            shown = format!("# Page {page} of {}\n", trace.pages.len());
+        }
+        trace.write(page - 1, &mut shown)?;
+        if page == 1 && trace.pages.len() > 1 {
+            let count = trace.pages.len();
+            let last = if count > 2 { format!(" to `--page {count}`") } else { String::new() };
+            let _ = writeln!(
+                shown,
+                "Page 1 of {count}, the nearest calls first. To read on, run {}{last}{}.",
+                self.command(2),
+                if count > 2 { " together" } else { "" }
+            );
+        }
         print!("{shown}");
         // The process ends here, so the analysis is left for the system to free.
         std::mem::forget(server);
 
         Ok(exit)
+    }
+
+    /// The command that prints the page `page` of this trace.
+    fn command(&self, page: usize) -> String {
+        let mut command = "`sharp trace".to_owned();
+        for symbol in &self.symbols {
+            let is_plain =
+                symbol.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'/'));
+            let quoted = if is_plain { symbol.clone() } else { format!("'{}'", symbol.replace('\'', r"'\''")) };
+            let _ = write!(command, " {quoted}");
+        }
+        if self.limit != LIMIT {
+            let _ = write!(command, " --limit {}", self.limit);
+        }
+
+        format!("{command} --page {page}`")
     }
 
     /// The namespaces that settle a symbol several declarations end in: those of the symbols that name one declaration,
@@ -506,6 +548,26 @@ struct Written {
     names: Vec<(u32, Word)>,
 }
 
+/// One page of the code.
+#[derive(Default)]
+struct Page {
+    /// The files to print, in the order the calls reach them.
+    order: Vec<FileId>,
+    printed: HashMap<FileId, Vec<Span>>,
+    /// How many characters the printed code takes.
+    size: usize,
+    /// The parts that are past its end, with how many calls from one class to another away they are.
+    left: Vec<(Part, usize)>,
+    /// The helpers the printed code calls.
+    helped: Vec<Part>,
+    /// Each call on a value whose type is unknown.
+    unknown: Vec<String>,
+    /// Each call of a function a property holds.
+    held: Vec<String>,
+    /// The printed methods of plain PHP files, where a string can name what a call runs.
+    plain: Vec<Part>,
+}
+
 /// The parts of the project some calls run, the nearest first.
 struct Trace<'s> {
     server: &'s Server,
@@ -521,26 +583,14 @@ struct Trace<'s> {
     /// How many such calls away the part is that is being followed, and its class.
     distance: usize,
     within: Option<Word>,
-    /// How many characters the printed code takes.
-    size: usize,
     helpers: Helpers,
     /// The last names several classes have.
     shared: HashSet<String>,
-    /// The files to print, in the order the calls reach them.
-    order: Vec<FileId>,
-    printed: HashMap<FileId, Vec<Span>>,
-    /// The parts that are past the limit.
-    left: Vec<Part>,
-    /// The helpers the printed code calls.
-    helped: Vec<Part>,
+    /// The page that is being filled, and the ones before it.
+    page: Page,
+    pages: Vec<Page>,
     /// The classes the printed code names.
     named: Vec<Word>,
-    /// Each call on a value whose type is unknown.
-    unknown: Vec<String>,
-    /// Each call of a function a property holds.
-    held: Vec<String>,
-    /// The printed methods of plain PHP files, where a string can name what a call runs.
-    plain: Vec<Part>,
 }
 
 impl<'s> Trace<'s> {
@@ -580,17 +630,11 @@ impl<'s> Trace<'s> {
             seen: HashSet::default(),
             distance: 0,
             within: None,
-            size: 0,
             helpers: Helpers::of(server),
             shared,
-            order: Vec::new(),
-            printed: HashMap::default(),
-            left: Vec::new(),
-            helped: Vec::new(),
+            page: Page::default(),
+            pages: Vec::new(),
             named: Vec::new(),
-            unknown: Vec::new(),
-            held: Vec::new(),
-            plain: Vec::new(),
         }
     }
 
@@ -623,12 +667,12 @@ impl<'s> Trace<'s> {
         let Some(written) = self.files.get(&file) else {
             return;
         };
-        let header = if self.printed.contains_key(&file) { 0 } else { written.file.name.len() + 9 };
-        self.size += header + registration.spans.iter().map(|span| span.length() as usize + 6).sum::<usize>();
+        let header = if self.page.printed.contains_key(&file) { 0 } else { written.file.name.len() + 9 };
+        self.page.size += header + registration.spans.iter().map(|span| span.length() as usize + 6).sum::<usize>();
         if header > 0 {
-            self.order.push(file);
+            self.page.order.push(file);
         }
-        self.printed.entry(file).or_default().extend(&registration.spans);
+        self.page.printed.entry(file).or_default().extend(&registration.spans);
         self.within = registration.holder;
         if let Some(holder) = registration.holder {
             self.reach(Part::Class(holder));
@@ -686,8 +730,23 @@ impl<'s> Trace<'s> {
         }
     }
 
-    /// Prints the code every call runs, then the data that code names, when all of the code fits.
+    /// Fills pages of at most `limit` characters until they hold the code every call runs.
     fn follow(&mut self, limit: usize) {
+        loop {
+            self.fill(limit);
+            let page = std::mem::take(&mut self.page);
+            for (part, distance) in &page.left {
+                self.queue.entry(*distance).or_default().push_back(*part);
+            }
+            self.pages.push(page);
+            if self.queue.is_empty() {
+                return;
+            }
+        }
+    }
+
+    /// Prints the code the next calls run on one page, then the data the code names, when all of the code fits.
+    fn fill(&mut self, limit: usize) {
         self.follow_calls(limit);
         loop {
             let reached = self.seen.len();
@@ -698,7 +757,7 @@ impl<'s> Trace<'s> {
                 break;
             }
         }
-        if self.left.is_empty() {
+        if self.page.left.is_empty() {
             self.print_data(limit);
             self.follow_calls(limit);
         }
@@ -717,7 +776,7 @@ impl<'s> Trace<'s> {
                 continue;
             }
             if let Some((file, spans, size)) = self.code_of(part)
-                && self.size + size <= limit
+                && self.page.size + size <= limit
             {
                 self.seen.insert(part);
                 self.print(part, file, &spans, size);
@@ -778,16 +837,19 @@ impl<'s> Trace<'s> {
             let Ok(read) = self.server.database().get(&file) else {
                 continue;
             };
-            let header = if self.printed.contains_key(&file) { 0 } else { read.name.len() + 9 };
+            let header = if self.page.printed.contains_key(&file) { 0 } else { read.name.len() + 9 };
             let size = binding.span.length() as usize + 6 + header;
-            if self.size + size > limit {
+            if self.is_on_a_page(file, binding.span) {
+                continue;
+            }
+            if self.page.size + size > limit {
                 return;
             }
-            self.size += size;
+            self.page.size += size;
             if header > 0 {
-                self.order.push(file);
+                self.page.order.push(file);
             }
-            self.printed.entry(file).or_default().push(binding.span);
+            self.page.printed.entry(file).or_default().push(binding.span);
         }
     }
 
@@ -823,9 +885,9 @@ impl<'s> Trace<'s> {
             let Some((file, spans, size)) = self.code_of(part) else {
                 continue;
             };
-            if distance > furthest || (self.size > 0 && self.size + size > limit) {
+            if distance > furthest || (self.page.size > 0 && self.page.size + size > limit) {
                 furthest = furthest.min(distance);
-                self.left.push(part);
+                self.page.left.push((part, distance));
 
                 continue;
             }
@@ -849,26 +911,26 @@ impl<'s> Trace<'s> {
             .filter(|line| !line.trim_ascii().is_empty())
             .map(|line| line.len() + 6)
             .sum();
-        let header = if self.printed.contains_key(&file) { 0 } else { written.file.name.len() + 9 };
+        let header = if self.page.printed.contains_key(&file) { 0 } else { written.file.name.len() + 9 };
 
         Some((file, spans, code + header + self.left_out_size(part)))
     }
 
     /// Adds the code of `part` to the answer, and reaches what it calls.
     fn print(&mut self, part: Part, file: FileId, spans: &[Span], size: usize) {
-        self.size += size;
+        self.page.size += size;
         let class = part.class();
         self.within = Some(class);
-        if !self.printed.contains_key(&file) {
-            self.order.push(file);
+        if !self.page.printed.contains_key(&file) {
+            self.page.order.push(file);
         }
-        self.printed.entry(file).or_default().extend(spans);
+        self.page.printed.entry(file).or_default().extend(spans);
         if !class.is_empty() {
             self.reach(Part::Class(class));
         }
         self.scan(file, spans);
         if matches!(part, Part::Method(..)) && self.is_plain(file) {
-            self.plain.push(part);
+            self.page.plain.push(part);
         }
     }
 
@@ -1147,11 +1209,11 @@ impl<'s> Trace<'s> {
                             .strip_prefix(member.as_bytes())
                             .is_some_and(|after| after.starts_with(b"(")) =>
                     {
-                        self.unknown.push(format!("{} ({path}:{})", dotted(member.as_bytes()), line_of(*at)));
+                        self.page.unknown.push(format!("{} ({path}:{})", dotted(member.as_bytes()), line_of(*at)));
                     }
                     CallTarget::Property { property, .. } => {
                         let property = dotted(property.as_bytes());
-                        self.held.push(format!("{} ({path}:{})", property.trim_start_matches('$'), line_of(*at)));
+                        self.page.held.push(format!("{} ({path}:{})", property.trim_start_matches('$'), line_of(*at)));
                     }
                     _ => {}
                 }
@@ -1189,8 +1251,11 @@ impl<'s> Trace<'s> {
 
     /// Notes the helper `part` the printed code calls, unless its code is printed.
     fn help(&mut self, part: Part) {
-        if !self.seen.contains(&part) && !self.helped.contains(&part) && !self.spans(part).is_empty() {
-            self.helped.push(part);
+        if !self.seen.contains(&part)
+            && !self.all_pages().any(|page| page.helped.contains(&part))
+            && !self.spans(part).is_empty()
+        {
+            self.page.helped.push(part);
         }
     }
 
@@ -1262,11 +1327,22 @@ impl<'s> Trace<'s> {
         Some(format!("{name} ({}:{line})", String::from_utf8_lossy(&file.name)))
     }
 
-    /// The parts past the limit to ask for next. A class by its name is all of its methods, so one that has any is left
-    /// out beside the methods that are called.
-    fn next_names(&self) -> Vec<String> {
+    fn all_pages(&self) -> impl Iterator<Item = &Page> {
+        self.pages.iter().chain([&self.page])
+    }
+
+    /// Whether a page holds the code at `span` of `file`.
+    fn is_on_a_page(&self, file: FileId, span: Span) -> bool {
+        self.all_pages().any(|page| page.printed.get(&file).is_some_and(|spans| spans.contains(&span)))
+    }
+
+    /// The parts on the pages after `page`. A class by its name is all of its methods, so one that has any is left out
+    /// beside the methods that are called.
+    fn next_names(&self, page: &Page) -> Vec<String> {
         let names = |keep: &dyn Fn(Part) -> bool| {
-            self.left.iter().filter(|part| keep(**part)).filter_map(|part| self.name_of(*part)).collect::<Vec<_>>()
+            let left = page.left.iter().map(|(part, _)| *part).filter(|part| keep(*part));
+
+            left.filter_map(|part| self.name_of(part)).collect::<Vec<_>>()
         };
         let methods = names(&|part| match part {
             Part::Method(..) => true,
@@ -1279,23 +1355,23 @@ impl<'s> Trace<'s> {
         if methods.is_empty() { names(&|_| true) } else { methods }
     }
 
-    /// Whether the printed code calls no method that isn't printed.
+    /// Whether the code on the pages calls no method that isn't on one.
     fn is_complete(&self) -> bool {
-        self.left.is_empty()
-            && self.helped.is_empty()
-            && self.unknown.is_empty()
-            && self.held.is_empty()
-            && self.plain.is_empty()
+        self.pages.iter().all(|page| {
+            page.helped.is_empty() && page.unknown.is_empty() && page.held.is_empty() && page.plain.is_empty()
+        })
     }
 
-    /// Writes each file's printed code, then what the answer leaves out.
-    fn write(&self, shown: &mut String) -> Result<(), Error> {
+    /// Writes each file's code on the page at `index`, then what the pages leave out.
+    fn write(&self, index: usize, shown: &mut String) -> Result<(), Error> {
         let codebase = self.server.codebase();
-        for id in &self.order {
+        let page = &self.pages[index];
+        let is_last = index + 1 == self.pages.len();
+        for id in &page.order {
             let file = self.server.database().get(id)?;
             let _ = writeln!(shown, "=== {} ===", String::from_utf8_lossy(&file.name));
 
-            let spans = &self.printed[id];
+            let spans = &page.printed[id];
             let contents = String::from_utf8_lossy(file.contents());
             let contents: Vec<&str> = contents.lines().collect();
             let line_of = |offset: u32| file.line_number(file.contents_offset(offset, false));
@@ -1311,13 +1387,13 @@ impl<'s> Trace<'s> {
                 let skipped: Vec<String> = self
                     .methods(class)
                     .into_iter()
-                    .filter(|(_, method)| !spans.contains(method))
+                    .filter(|(_, method)| !self.is_on_a_page(*id, *method))
                     .map(|(name, _)| dotted(name.as_bytes()))
                     .collect();
                 let unread: Vec<String> = self
                     .shared_fields(class)
                     .into_iter()
-                    .filter(|(_, field)| !spans.contains(field))
+                    .filter(|(_, field)| !self.is_on_a_page(*id, *field))
                     .map(|(name, _)| dotted(name.as_bytes()).trim_start_matches('$').to_owned())
                     .collect();
                 let (run, read) =
@@ -1337,23 +1413,28 @@ impl<'s> Trace<'s> {
         }
 
         let _ = writeln!(shown, "===");
-        if self.is_complete() {
-            let _ = writeln!(shown, "Complete: every method of the project the code above calls is printed.");
+        if is_last && self.is_complete() {
+            let code = match self.pages.len() {
+                1 => "above".to_owned(),
+                pages => format!("on these {pages} pages"),
+            };
+            let _ = writeln!(shown, "Complete: every method of the project the code {code} calls is printed.");
         }
         let names = |parts: &[Part]| parts.iter().filter_map(|part| self.name_of(*part)).collect::<Vec<_>>();
         let named: Vec<Part> = self
             .named
             .iter()
             .filter_map(|name| codebase.get_class_like(*name))
-            .filter(|class| is_printed(self.server, class) && !self.seen.contains(&Part::Class(class.name)))
+            .filter(|class| is_last && is_printed(self.server, class))
+            .filter(|class| !self.seen.contains(&Part::Class(class.name)))
             .map(|class| Part::Class(class.name))
             .collect();
-        let plain: Vec<String> = self.plain.iter().filter_map(|part| self.place_of(*part)).collect();
+        let plain: Vec<String> = page.plain.iter().filter_map(|part| self.place_of(*part)).collect();
         for (why, names, most) in [
-            ("Called too, and past the limit, so `sharp trace` prints them by name", self.next_names(), LEFT),
-            ("Called too, and helpers of the whole project", names(&self.helped), SKIPPED),
-            ("Not followed, because its type is unknown", self.unknown.clone(), LEFT),
-            ("Not followed, because a property holds the function", self.held.clone(), LEFT),
+            ("Called too, on the next pages", self.next_names(page), LEFT),
+            ("Called too, and helpers of the whole project", names(&page.helped), SKIPPED),
+            ("Not followed, because its type is unknown", page.unknown.clone(), LEFT),
+            ("Not followed, because a property holds the function", page.held.clone(), LEFT),
             ("Plain PHP, where a call by a name in a string is not followed", plain, SKIPPED),
             ("Named above", names(&named), SKIPPED),
         ] {
