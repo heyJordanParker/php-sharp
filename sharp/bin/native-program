@@ -17653,7 +17653,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
@@ -17705,7 +17705,7 @@ namespace App;
 
 import Sharp.Interop.Int32;
 import Sharp.Interop.Pointer;
-import Sharp.IO.Console;
+import Sharp.CommandLine.Console;
 
 public class Commands
 {
