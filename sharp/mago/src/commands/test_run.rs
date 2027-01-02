@@ -3,7 +3,8 @@
 //!
 //! The processes are copies of one that holds a running engine. They take their work from one pipe, as the programs GNU
 //! make starts take their turns from its jobserver, so a free process never waits while another holds work. The run
-//! starts one copy, and adds others once the tests left take longer than a copy takes to start.
+//! starts with one copy, or a few for many tests, and adds others once the tests left take longer than a copy takes to
+//! start.
 
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -267,6 +268,19 @@ impl Pace {
     /// also loads the code the others loaded, and takes its processor from them on a busy computer.
     const WORTH: u32 = 2;
 
+    /// How many of the quickest tests a process runs in the time another one takes to start and to load their code.
+    const QUICKEST: usize = 128;
+
+    /// The most processes a run starts before it knows how long its tests take. More of them make the quickest tests no
+    /// faster, since they then wait for the processor and for memory.
+    const FIRST: usize = 8;
+
+    /// How many of `threads` processes a run of `tests` starts with. Each has more tests to run than it takes to start,
+    /// were they the quickest there are.
+    fn first(tests: usize, threads: usize) -> usize {
+        (tests / Self::QUICKEST).clamp(1, Self::FIRST).min(threads.max(1))
+    }
+
     /// Takes the first job of a process `start` after it started.
     fn took(&mut self, start: Duration, now: Instant) {
         if self.start.is_none() {
@@ -481,7 +495,9 @@ impl TestRun<'_> {
             waiting: None,
         };
         if !run.is_done() {
-            run.start(0, clock.now());
+            for at in 0..Pace::first(run.cases + run.unnamed_tests, self.threads) {
+                run.start(at, clock.now());
+            }
         }
         while run.runs() && !run.stops() {
             let now = clock.now();
@@ -1124,6 +1140,16 @@ mod tests {
         assert_eq!(jobs.took([3, 4, 5, 0]), Some(job));
         assert_eq!(jobs.took([3, 4, 5, 0]), None);
         assert!(jobs.is_empty());
+    }
+
+    #[test]
+    fn a_run_starts_with_a_process_for_each_share_of_its_tests() {
+        assert_eq!(Pace::first(0, 32), 1);
+        assert_eq!(Pace::first(200, 32), 1);
+        assert_eq!(Pace::first(300, 32), 2);
+        assert_eq!(Pace::first(100_000, 32), 8);
+        assert_eq!(Pace::first(100_000, 4), 4);
+        assert_eq!(Pace::first(100_000, 0), 1);
     }
 
     #[test]
