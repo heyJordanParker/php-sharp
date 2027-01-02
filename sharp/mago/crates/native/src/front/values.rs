@@ -271,7 +271,7 @@ impl<'program> Front<'program, '_> {
             mir::Expression::Text([b" to property ".as_slice(), &property, b" of type "].concat()),
             mir::Expression::Text(assigned_type(tables, kind)?),
         ];
-        let message = Box::new(mir::Expression::Join(parts));
+        let message = Box::new(tables.joined(parts));
         let error = Box::new(mir::Expression::Exception(Exception::Type, message));
 
         Some(mir::Expression::Throw(error, Type::Bool))
@@ -400,7 +400,7 @@ impl<'program> Front<'program, '_> {
                 mir::Expression::Local(NAME),
                 mir::Expression::Text(b" is not compiled yet.".to_vec()),
             ];
-            let error = mir::Expression::Exception(Exception::Error, Box::new(mir::Expression::Join(message)));
+            let error = mir::Expression::Exception(Exception::Error, Box::new(tables.joined(message)));
 
             mir::Expression::Throw(Box::new(error), gives)
         };
@@ -703,7 +703,7 @@ impl<'program> Front<'program, '_> {
             mir::Expression::ClassOf(receiver()),
             mir::Expression::Text(b"`.".to_vec()),
         ];
-        let message = Box::new(mir::Expression::Join(parts));
+        let message = Box::new(tables.joined(parts));
         let error = Box::new(mir::Expression::Exception(Exception::Type, message));
         let other = mir::Expression::Throw(error, gives);
         let boxed = mir::Expression::Boxed(Type::Object, receiver());

@@ -27,6 +27,7 @@ use crate::mir::Element;
 use crate::mir::Type;
 
 const CONSTRUCTORS: &str = "constructor";
+const JOINED: &str = "joined";
 const DEFAULT_VALUE: &str = "defaultValue";
 
 /// Each method of a class by its name, with the name of each of its parameters and its default, where it has one, and
@@ -358,6 +359,26 @@ impl Tables {
     /// Keeps the number of the function that reads `what`, so each later read of it calls that function.
     pub(super) fn keep_reflection(&self, what: String, function: mir::FunctionId) {
         self.added.lock().unwrap_or_else(PoisonError::into_inner).reflections.insert(what, function);
+    }
+
+    /// The text the parts make, joined in a function of its own. Each `Join` takes room on the stack of its function for
+    /// its parts, and a function with an arm for each property of a program would take it for them all.
+    pub(super) fn joined(&self, mut parts: Vec<mir::Expression>) -> mir::Expression {
+        const AT_ONCE: usize = 4;
+
+        let function = self.reflection(JOINED).unwrap_or_else(|| {
+            let locals = vec![Type::Text; AT_ONCE];
+            let read = (0..AT_ONCE).map(|at| mir::Expression::Local(mir::Local(at))).collect();
+
+            self.reflecting(JOINED, AT_ONCE, locals, Type::Text, mir::Expression::Join(read))
+        });
+        if parts.len() > AT_ONCE {
+            let rest = parts.split_off(AT_ONCE - 1);
+            parts.push(self.joined(rest));
+        }
+        parts.resize(AT_ONCE, mir::Expression::Text(Vec::new()));
+
+        mir::Expression::Call(function, parts)
     }
 
     /// Writes the function of the number, which [`Self::number_function`] gave.

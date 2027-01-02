@@ -83,7 +83,7 @@ impl<'program> Front<'program, '_> {
             let start = [b"`createInstance` cannot create ".as_slice(), text, b": "].concat();
             let parts = std::iter::once(mir::Expression::Text(start)).chain(reason);
             let message = parts.chain([mir::Expression::Text(b".".to_vec())]).collect();
-            let error = mir::Expression::Exception(mir::Exception::Argument, Box::new(mir::Expression::Join(message)));
+            let error = mir::Expression::Exception(mir::Exception::Argument, Box::new(tables.joined(message)));
 
             mir::Expression::Throw(Box::new(error), Type::Object)
         };
