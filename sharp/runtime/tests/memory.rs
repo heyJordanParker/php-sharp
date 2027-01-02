@@ -1,10 +1,14 @@
 use std::hint::black_box;
+use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use sharp_runtime::memory::memory_get_peak_usage;
 use sharp_runtime::memory::memory_get_usage;
 use sharp_runtime::memory::memory_reset_peak_usage;
+
+/// Set in the process that makes the copies.
+const COPIES: &str = "SHARP_TEST_COPIES";
 
 #[test]
 fn memory_is_what_the_allocator_holds() {
@@ -32,11 +36,6 @@ fn a_copy_gets_memory() -> bool {
         // A copy that waits for a thread it does not have ends by this alarm.
         // SAFETY: the call takes a number of seconds.
         unsafe { libc::alarm(5) };
-        // The copy holds what the other tests have open, and a port one of them closes has to stop answering.
-        for descriptor in 3..1024 {
-            // SAFETY: the call takes a number, and nothing of the copy holds it.
-            unsafe { libc::close(descriptor) };
-        }
         churn();
         // SAFETY: the call ends the copy.
         unsafe { libc::_exit(0) };
@@ -48,9 +47,21 @@ fn a_copy_gets_memory() -> bool {
     libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
 }
 
-/// A program that starts another one forks while its other threads run.
+/// A program that starts another one forks while its other threads run. The copies are made in a process that runs this
+/// test alone, since one holds what the other tests have open until it runs.
 #[test]
 fn a_forked_copy_gets_memory_while_other_threads_ask_for_it() {
+    if std::env::var_os(COPIES).is_some() {
+        return make_copies_while_threads_ask_for_memory();
+    }
+    let test = "memory::a_forked_copy_gets_memory_while_other_threads_ask_for_it";
+    let ran = Command::new(std::env::current_exe().unwrap()).args(["--exact", test]).env(COPIES, "").output().unwrap();
+    let printed = String::from_utf8_lossy(&ran.stdout);
+
+    assert!(ran.status.success() && printed.contains("1 passed"), "{printed}");
+}
+
+fn make_copies_while_threads_ask_for_memory() {
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
         for _ in 0..4 {
