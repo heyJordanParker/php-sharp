@@ -14,10 +14,15 @@ A page is warmed for a tenth of a round first. It prints, of each page and app, 
 requests a second, the 99th percentile of their latency, and the processor time of the app for each request, then the
 most memory its processes held, as the sum of their resident sets with what they share counted once. Any answer that is
 no 2xx, and any socket error, counts as an error and ends the run with exit code 1.
+
+What a machine with other work on it shows of one round says little, so it then sets each round of PHP# beside the same
+round of each other app: the middle of those ratios for the requests a second and the 99th percentile, between what 95 %
+of the samples drawn again from the rounds give, and in how many rounds PHP# was ahead.
 """
 
 import argparse
 import os
+import random
 import re
 import shlex
 import shutil
@@ -85,6 +90,7 @@ done = function(summary, latency, requests)
 end
 """
 CUSTOMERS = 1000
+DRAWN = 2000
 # How many requests a client sends before it reads their answers, as TechEmpower's plaintext test does.
 DEPTH = {"pipelined": 16}
 
@@ -123,6 +129,18 @@ def memory(process):
 def started(command, folder, quiet):
     """The app, with what it writes left out."""
     return subprocess.Popen(command, cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL if quiet else None)
+
+
+def beside(ours, theirs, more_is_better):
+    """The middle of the rounds' ratios, where 95 % of the samples drawn again have it, and the rounds that were won."""
+    ratios = [our / their for our, their in zip(ours, theirs) if our and their]
+    if not ratios:
+        return "-"
+    draw = random.Random(1)
+    middles = sorted(statistics.median(draw.choices(ratios, k=len(ratios))) for _ in range(DRAWN))
+    low, high = middles[DRAWN // 40], middles[-DRAWN // 40]
+    won = sum((ratio > 1) == more_is_better for ratio in ratios)
+    return f"{statistics.median(ratios):5.2f} ({low:.2f} to {high:.2f}), {won} of {len(ratios)}"
 
 
 def main():
@@ -200,7 +218,7 @@ def main():
         idle = {name: memory(process.pid) for name, (process, _) in running.items()}
         print(f"{kind}, {asked.workers} processors for the app, {asked.connections} connections\n")
         print(f"{'page':10} {'app':12} {'req/s':>9} {'p99 ms':>8} {'cpu us':>8} {'MB':>7} {'errors':>7}")
-        won = {}
+        won, rounds = {}, {}
         for page in pages:
             seen = {name: [] for name in names}
             for turn in range(asked.rounds):
@@ -212,6 +230,7 @@ def main():
                     requests, duration, tail, errors = load(name, page, int(asked.seconds))
                     used = (ticks(process) - before) / clock * 1e6 / max(requests, 1)
                     seen[name].append((requests / duration * 1e6, tail / 1000, used, memory(process) / 1024, errors))
+            rounds.update(((page, name), list(zip(*seen[name]))) for name in names)
             for name in names:
                 rate, tail, used, held, _ = (statistics.median(column) for column in zip(*seen[name]))
                 errors = sum(each[4] for each in seen[name])
@@ -231,6 +250,12 @@ def main():
                         f"{label} {ours[at] / theirs[at]:5.2f}{' ' if (ours[at] >= theirs[at]) == (at == 0) else '!'}"
                         if ours[at] and theirs[at] else f"{label}     - "
                         for at, label in enumerate(("req/s", "p99", "cpu", "memory"))))
+            print("\nPHP# beside each, round by round")
+            for other in names:
+                for page in pages if other != "sharp" else []:
+                    ours, theirs = rounds[page, "sharp"], rounds[page, other]
+                    rate, tail = beside(ours[0], theirs[0], True), beside(ours[1], theirs[1], False)
+                    print(f"{page:10} {other:6} req/s {rate}   p99 {tail}")
     finally:
         for process, _ in running.values():
             for each in reversed(family(process.pid)):
