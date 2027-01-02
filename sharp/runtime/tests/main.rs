@@ -47,6 +47,7 @@ mod rows;
 mod scan;
 mod scope;
 mod shared;
+mod socket;
 mod stream;
 mod string;
 mod string_members;

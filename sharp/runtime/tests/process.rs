@@ -4,6 +4,9 @@ use sharp_runtime::file::is_dir;
 use sharp_runtime::file::pathinfo_extension;
 use sharp_runtime::file::pathinfo_filename;
 use sharp_runtime::process;
+use sharp_runtime::runs::sharp_run_answer;
+use sharp_runtime::runs::sharp_run_start;
+use sharp_runtime::value::Text;
 
 #[test]
 fn pathinfo_answers_the_last_parts_name_and_extension() {
@@ -71,4 +74,14 @@ fn escapeshellcmd_escapes_what_a_shell_reads() {
     let escaped = sharp_runtime::process::escapeshellcmd(b"a \"b\" c'd ; $ \n");
 
     assert_eq!(escaped, b"a \"b\" c\\'d \\; \\$ \\\n");
+}
+
+#[test]
+fn a_run_hands_the_program_the_file_its_steps_go_in() {
+    let code = "printf %s \"$SHARP_STEPS\"";
+    let request = format!("process\n\n/steps/file\n2:sh2:-c{}:{code}", code.len());
+
+    let answer = sharp_run_answer(sharp_run_start(Text::new(request.into_bytes())));
+
+    assert_eq!(&*answer, b"+0\n11:/steps/file0:");
 }

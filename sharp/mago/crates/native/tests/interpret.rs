@@ -424,6 +424,140 @@ return 0;
     Ok(())
 }
 
+/// A `yield` of a function declared with `&` gives a reference, which a loop by reference writes through.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_yields_by_reference_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        return (int) require $view;
+    }
+}
+";
+    let folder = tempfile::tempdir()?;
+    // macOS reaches its temporary folder through a link, and a notice names the file itself.
+    let view = folder.path().canonicalize()?.join("view.php");
+    std::fs::write(
+        &view,
+        "<?php
+
+function &each_of(array &$list) {
+    foreach ($list as $key => &$value) {
+        yield $key => $value;
+    }
+}
+
+function &first(array &$list) {
+    yield $list[0];
+}
+
+function &same(&$var) {
+    return $var;
+}
+
+function &through(&$var) {
+    yield same($var);
+}
+
+function &made() {
+    yield $v = 1;
+}
+
+class Box implements IteratorAggregate
+{
+    private $held = [1, 2];
+
+    public function &getIterator(): Traversable {
+        foreach ($this->held as &$value) {
+            yield $value;
+        }
+    }
+
+    public function shown() {
+        return implode(',', $this->held);
+    }
+}
+
+$list = [1, 2, 3];
+foreach (each_of($list) as $key => &$value) {
+    $value *= 10;
+}
+unset($value);
+echo implode(',', $list), \"\\n\";
+
+$walk = first($list);
+foreach ($walk as &$one) {
+    $one += 1;
+}
+unset($one);
+echo $list[0], ' ', first($list)->current(), \"\\n\";
+
+$word = 'foo';
+foreach (through($word) as &$one) {
+    $one = 'bar';
+}
+unset($one);
+$kept = &same($word);
+$kept .= '!';
+echo $word, \"\\n\";
+
+$box = new Box();
+foreach ($box as &$value) {
+    $value *= -1;
+}
+unset($value);
+echo $box->shown(), \"\\n\";
+
+foreach (each_of($list) as $value) {
+    echo $value, ';';
+}
+echo \"\\n\";
+
+foreach (made() as $value) {
+    echo $value, \"\\n\";
+}
+
+function plain() {
+    yield 1;
+}
+
+try {
+    foreach (plain() as &$value) {
+    }
+} catch (Exception $caught) {
+    echo $caught->getMessage(), \"\\n\";
+}
+$held = [1, 2];
+foreach ($held as &$one) {
+}
+var_dump($held);
+unset($one);
+var_dump($held);
+return 0;
+",
+    )?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let said = format!(
+        "10,20,30\n11 11\nbar!\n-1,-2\n11;20;30;\n\nNotice: Only variable references should be yielded by \
+         reference in {} on line 22\n1\nYou can only iterate a generator by-reference if it declared that it yields \
+         by-reference\narray(2) {{\n  [0]=>\n  int(1)\n  [1]=>\n  &int(2)\n}}\narray(2) {{\n  [0]=>\n  \
+         int(1)\n  [1]=>\n  int(2)\n}}\n0\n",
+        view.display()
+    );
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
 #[test]
 fn an_eval_writes_arrays_and_returns_a_value() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
@@ -6209,6 +6343,56 @@ echo PHP_EOL;
          inner x\nCannot get return value of a generator that hasn't returned\n\
          1 finally after\nfinally after in out 1\na=1 b=2 closed end\na=1 b=2 x=3 \n0\n"
     );
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_yields_by_reference_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Box
+{
+    private $held = [1, 2];
+
+    public function &walk()
+    {
+        foreach ($this->held as &$value) {
+            yield $value;
+        }
+    }
+
+    public function shown()
+    {
+        return implode(',', $this->held);
+    }
+}
+
+class Made
+{
+    public static function start(): int
+    {
+        $box = new Box();
+        foreach ($box->walk() as &$value) {
+            $value *= 10;
+        }
+        unset($value);
+        echo $box->shown(), PHP_EOL;
+        foreach ($box->walk() as $value) {
+            echo $value, ';';
+        }
+        echo PHP_EOL;
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new(), acyclic: false };
+    assert_eq!(compiled(&program)?, "10,20\n10;20;\n0\n");
 
     Ok(())
 }

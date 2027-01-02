@@ -575,7 +575,11 @@ fn dump_entries(array: &Array, indent: usize, open: &mut Vec<Reference>, written
             Key::Object(_) => no_object_key(),
         }
         written.extend_from_slice(b"]=>\n");
+        let line = written.len();
         dump(&value, indent + 2, open, written);
+        if array.referenced(&key) {
+            written.insert(line + indent + 2, b'&');
+        }
     }
 }
 

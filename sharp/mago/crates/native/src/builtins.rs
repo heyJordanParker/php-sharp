@@ -258,6 +258,7 @@ pub(crate) fn internal(name: &[u8], arguments: usize) -> Option<Builtin> {
             returns: Type::List(Element::Counted),
             missing: false,
         }),
+        b"activity" => Some(Builtin { symbol: "sharp_activity", parameters: &[], returns: Type::Int, missing: false }),
         b"processorCount" => {
             Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int, missing: false })
         }

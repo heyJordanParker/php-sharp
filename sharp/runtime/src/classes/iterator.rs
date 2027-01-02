@@ -14,12 +14,54 @@ use crate::value::Slot;
 /// Goes to a generator's first entry, or past the one it waits at, and gives the entry there.
 pub type Step = fn(&Reference, bool) -> Option<(Mixed, Mixed)>;
 
-/// The number a generator's object says its class by, and how one is stepped.
-static GENERATOR: OnceLock<(u32, Step)> = OnceLock::new();
+/// Gives the reference a generator waits at, or null once it has thrown that it yields none.
+pub type Yielded = fn(&Reference) -> Mixed;
 
-/// Says how a `foreach` steps a generator, which it does with no call by name.
-pub fn declare_generator(class: u32, step: Step) {
-    let _ = GENERATOR.set((class, step));
+/// The number a generator's object says its class by, how one is stepped, and how its reference is taken.
+static GENERATOR: OnceLock<(u32, Step, Yielded)> = OnceLock::new();
+
+/// Says how a `foreach` walks a generator, which it does with no call by name.
+pub fn declare_generator(class: u32, step: Step, yielded: Yielded) {
+    let _ = GENERATOR.set((class, step, yielded));
+}
+
+/// What a compiled `yield` of a generator declared with `&` gives for a value that has no variable, after PHP's notice.
+///
+/// # Safety
+///
+/// `value`, `file` and `line` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_unreferenced(value: *const Words, file: *const Words, line: *const Words) -> Words {
+    // SAFETY: the caller's contract above.
+    let [value, file, line] = [value, file, line].map(|held| unsafe { &*held }.value());
+    if let (Mixed::String(file), Mixed::Int(line)) = (&file, &line) {
+        names::calling_at(file, *line, b"", b"", || {
+            names::notice("Only variable references should be yielded by reference");
+        });
+    }
+
+    Words::new(value)
+}
+
+/// The reference a compiled loop by reference takes from what it walks, or null where that is no generator.
+///
+/// # Safety
+///
+/// `walked`, `file` and `line` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_yielded(walked: *const Words, file: *const Words, line: *const Words) -> Words {
+    // SAFETY: the caller's contract above.
+    let [walked, file, line] = [walked, file, line].map(|held| unsafe { &*held }.value());
+    if let Mixed::Object(walked) = walked
+        && let Mixed::String(file) = file
+        && let Mixed::Int(line) = line
+        && let Some(&(class, _, yielded)) = GENERATOR.get()
+        && walked.declared() == Some(class)
+    {
+        return Words::new(names::calling_at(&file, line, b"", b"", || yielded(&walked)));
+    }
+
+    Words::new(Mixed::Null)
 }
 
 fn has(value: &Mixed, method: &[u8]) -> bool {
@@ -49,7 +91,7 @@ pub extern "C" fn sharp_iterator(value: &Slot) -> Words {
 /// The entry an `Iterator` of the program gives after `from` turns, where the object is one.
 pub(crate) fn walked(value: &Mixed, from: usize, keyed: bool) -> Option<Option<(usize, Option<Mixed>, Mixed)>> {
     if let Mixed::Object(object) = value
-        && let Some(&(class, step)) = GENERATOR.get()
+        && let Some(&(class, step, _)) = GENERATOR.get()
         && object.declared() == Some(class)
     {
         let entry = step(object, from == 0);
