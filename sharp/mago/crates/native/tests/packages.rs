@@ -1534,6 +1534,104 @@ Value of type int is not callable
 }
 
 #[test]
+fn classes_php_has_are_written_as_php_code() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+final class Lines extends SplFileInfo
+{
+    public function __construct(string $path, private readonly string $tag)
+    {
+        parent::__construct($path);
+    }
+
+    public function told(): string
+    {
+        return $this->tag . $this->getFilename() . ' ' . $this->getBasename('.txt') . ' ' . $this->getExtension();
+    }
+}
+final class Main
+{
+    private static function files(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'sharp') . '.txt';
+        file_put_contents($path, "one\ntwo\n\nthree,\"x y\",4\nlast");
+        $info = new Lines($path, '#');
+        echo $info->told() === '#' . basename($path) . ' ' . basename($path, '.txt') . ' txt' ? 'same ' : 'other ';
+        echo $info->getSize(), $info->isFile() ? 'file' : 'none', $info instanceof SplFileInfo ? ' info' : ' other', "\n";
+        foreach ([0, 1, 7, 15] as $flags) {
+            $file = new SplFileObject($path);
+            $file->setFlags($flags);
+            foreach ($file as $number => $line) {
+                echo $number, json_encode($line), ' ';
+            }
+            echo "\n";
+        }
+        $file = new SplFileObject($path);
+        $file->seek(3);
+        echo $file->key(), json_encode($file->current());
+        $file->rewind();
+        echo json_encode($file->fgets()), $file->fread(3), $file->ftell(), $file->eof() ? 'end' : 'more', "\n";
+        unlink($path);
+        try {
+            (new SplFileInfo($path))->getSize();
+        } catch (RuntimeException $error) {
+            echo str_replace($path, 'the file', $error->getMessage()), "\n";
+        }
+    }
+
+    private static function iterators(): void
+    {
+        foreach (new RegexIterator(new ArrayIterator(['apple', 'bob', 'avocado']), '/^a(.)/') as $key => $value) {
+            echo $key, $value, ' ';
+        }
+        $words = new ArrayIterator(['a1b2', 'zz']);
+        foreach (new RegexIterator($words, '/\d/', RegexIterator::GET_MATCH) as $key => $value) {
+            echo $key, json_encode($value), ' ';
+        }
+        $pairs = new MultipleIterator(MultipleIterator::MIT_KEYS_ASSOC);
+        $pairs->attachIterator(new ArrayIterator([1, 2, 3]), 'x');
+        $pairs->attachIterator(new ArrayIterator([4, 5]), 'y');
+        foreach ($pairs as $pair) {
+            echo json_encode($pair);
+        }
+        echo $pairs->countIterators(), "\n";
+    }
+
+    public static function run(): int
+    {
+        self::files();
+        self::iterators();
+        $random = new Random\Randomizer();
+        $picked = $random->pickArrayKeys(['a' => 1, 'b' => 2, 'c' => 3], 2);
+        echo in_array($random->getInt(3, 5), [3, 4, 5], true) ? 'in' : 'out', strlen($random->getBytes(7)), count($picked);
+        echo array_sum($random->shuffleArray([1, 2, 3])), strlen($random->getBytesFromString('abc', 9)), "\n";
+        echo round(2.5, 0, RoundingMode::HalfEven), round(-2.5, mode: RoundingMode::HalfTowardsZero);
+        echo round(1.21, 1, RoundingMode::AwayFromZero), round(-1.5, 0, RoundingMode::PositiveInfinity), "\n";
+        $modifiers = (new ReflectionMethod(self::class, 'files'))->getModifiers();
+        echo implode(' ', Reflection::getModifierNames($modifiers)), PropertyHookType::from('get')->name, "\n";
+
+        return 0;
+    }
+}
+"#;
+    let expected = r#"same 27file info
+0"one\n" 1"two\n" 2"\n" 3"three,\"x y\",4\n" 4"last" 
+0"one" 1"two" 2"" 3"three,\"x y\",4" 4"last" 
+0"one" 1"two" 2"three,\"x y\",4" 3"last" 
+0["one"] 1["two"] 3["three","x y","4"] 4["last"] 
+3"three,\"x y\",4\n""one\n"two7more
+SplFileInfo::getSize(): stat failed for the file
+0apple 2avocado 0["1"] {"x":1,"y":4}{"x":2,"y":5}{"x":3,"y":null}2
+in7269
+2-21.3-1
+private staticGet
+"#;
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}
+
+#[test]
 fn clone_gives_a_copy_new_properties() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 class Point

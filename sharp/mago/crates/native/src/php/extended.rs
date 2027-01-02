@@ -24,9 +24,49 @@ const DATE_TIME: &[u8] = include_bytes!("extended/date_time.php");
 const DATE_ZONE: &[u8] = include_bytes!("extended/date_zone.php");
 const DATE_INTERVAL: &[u8] = include_bytes!("extended/date_interval.php");
 const DATE_PERIOD: &[u8] = include_bytes!("extended/date_period.php");
+const FILE_INFO: &[u8] = include_bytes!("extended/file_info.php");
+const FILE_OBJECT: &[u8] = include_bytes!("extended/file_object.php");
+const MULTIPLE_ITERATOR: &[u8] = include_bytes!("extended/multiple_iterator.php");
+const PROPERTY_HOOK_TYPE: &[u8] = include_bytes!("extended/property_hook_type.php");
+const RANDOMIZER: &[u8] = include_bytes!("extended/randomizer.php");
+const REFLECTION: &[u8] = include_bytes!("extended/reflection.php");
+const REGEX_ITERATOR: &[u8] = include_bytes!("extended/regex_iterator.php");
+const ROUNDING_MODE: &[u8] = include_bytes!("extended/rounding_mode.php");
+
+type Names = &'static [&'static [u8]];
+
+/// The classes that are PHP code whole, by the last part of each name, and the files that write them. A file comes
+/// where a word of the program is one of its names.
+const WHOLE: [(Names, &[&[u8]]); 8] = [
+    (&[b"DatePeriod"], &[DATE_PERIOD]),
+    (&[b"SplFileObject", b"SplTempFileObject"], &[FILE_INFO, FILE_OBJECT]),
+    (&[b"MultipleIterator"], &[MULTIPLE_ITERATOR]),
+    (&[b"PropertyHookType"], &[PROPERTY_HOOK_TYPE]),
+    (&[b"Randomizer", b"IntervalBoundary"], &[RANDOMIZER]),
+    (&[b"Reflection"], &[REFLECTION]),
+    (&[b"RegexIterator"], &[REGEX_ITERATOR]),
+    (&[b"RoundingMode"], &[ROUNDING_MODE]),
+];
+
+/// The full name of each class those files write.
+const WHOLLY: [&[u8]; 13] = [
+    b"DatePeriod",
+    b"SharpDatePeriodIterator",
+    b"SplFileObject",
+    b"SplTempFileObject",
+    b"MultipleIterator",
+    b"PropertyHookType",
+    b"Random\\IntervalBoundary",
+    b"Random\\Engine",
+    b"Random\\Engine\\Secure",
+    b"Random\\Randomizer",
+    b"Reflection",
+    b"RegexIterator",
+    b"RoundingMode",
+];
 
 /// The name of each class written, in the order `WRITTEN` names the built-ins.
-const NAMED: [&[u8]; 17] = [
+const NAMED: [&[u8]; 18] = [
     b"SharpArrayObject",
     b"SharpSplObjectStorage",
     b"SharpSplDoublyLinkedList",
@@ -44,9 +84,10 @@ const NAMED: [&[u8]; 17] = [
     b"SharpDateTimeImmutable",
     b"SharpDateTimeZone",
     b"SharpDateInterval",
+    b"SharpSplFileInfo",
 ];
 
-const WRITTEN: [(&[&[u8]], &[u8]); 11] = [
+const WRITTEN: [(&[&[u8]], &[u8]); 12] = [
     (&[b"ArrayObject"], ARRAY_OBJECT),
     (&[b"SplObjectStorage"], OBJECT_STORAGE),
     (&[b"SplDoublyLinkedList", b"SplStack", b"SplQueue"], LISTS),
@@ -58,24 +99,38 @@ const WRITTEN: [(&[&[u8]], &[u8]); 11] = [
     (&[b"DateTime", b"DateTimeImmutable"], DATE_TIME),
     (&[b"DateTimeZone"], DATE_ZONE),
     (&[b"DateInterval"], DATE_INTERVAL),
+    (&[b"SplFileInfo"], FILE_INFO),
 ];
 
 fn is(name: &[u8], wanted: &[u8]) -> bool {
     name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(wanted)
 }
 
-/// The file of each built-in class that one of these classes extends, and of `DatePeriod`, which is PHP code whole,
-/// where one of the program's files names it.
+/// The file of each built-in class that one of these classes extends, and of each that is PHP code whole, where one of
+/// the program's files names it.
 pub(super) fn sources(classes: &[Declared<'_>], written: &[(&str, &[u8])]) -> Vec<&'static [u8]> {
     let extended = |names: &[&[u8]]| {
         names.iter().any(|name| classes.iter().any(|class| class.parent.is_some_and(|parent| is(parent, name))))
     };
-
-    let period =
-        written.iter().any(|(_, source)| source.windows(10).any(|word| word.eq_ignore_ascii_case(b"DatePeriod")));
+    let mut named = [false; WHOLE.len()];
+    for (_, source) in written {
+        for word in source.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_') {
+            let wanted = |names: &[&[u8]]| names.iter().any(|name| word.eq_ignore_ascii_case(name));
+            if let Some(at) = WHOLE.iter().position(|(names, _)| wanted(names)) {
+                named[at] = true;
+            }
+        }
+    }
     let extended = WRITTEN.iter().filter(|(names, _)| extended(names)).map(|(_, source)| *source);
+    let whole = WHOLE.iter().zip(named).filter(|(_, named)| *named).flat_map(|((_, sources), _)| *sources);
+    let mut files: Vec<&'static [u8]> = Vec::new();
+    for source in extended.chain(whole.copied()) {
+        if !files.contains(&source) {
+            files.push(source);
+        }
+    }
 
-    extended.chain(period.then_some(DATE_PERIOD)).collect()
+    files
 }
 
 /// Has each class that extends a built-in class extend the one written in its place, which is named `Sharp` before
@@ -99,9 +154,14 @@ pub(super) fn built_in_of(class: &[u8]) -> Option<&'static [u8]> {
     written.zip(NAMED).find(|(_, named)| class == *named).map(|(name, _)| name)
 }
 
+/// Whether the class is a built-in that is PHP code whole.
+pub(super) fn is_whole(class: &[u8]) -> bool {
+    WHOLLY.contains(&class)
+}
+
 /// Whether the class is PHP code that stands for a built-in class, which a text declares where no program compiled it.
 pub(super) fn stands_for_built_in(class: &[u8]) -> bool {
-    built_in_of(class).is_some() || matches!(class, b"DatePeriod" | b"SharpDatePeriodIterator")
+    built_in_of(class).is_some() || is_whole(class)
 }
 
 impl Front<'_> {

@@ -4615,10 +4615,12 @@ impl<'program> Front<'program> {
         kind == Some(Type::Mixed) && self.asks_entries()
     }
 
-    /// Whether `[...]` on a value of no known type asks what the value is. A text's does not yet, and PHP's own
-    /// classes hold nothing there but arrays.
+    /// Whether `[...]` on a value of no known type asks what the value is. A text's does not yet, and the classes
+    /// written in a built-in's place hold nothing there but arrays.
     fn asks_entries(&self) -> bool {
-        !self.script && !self.scoped && self.classes[self.class].file != BUILT_IN
+        let class = &self.classes[self.class];
+
+        !self.script && !self.scoped && (class.file != BUILT_IN || extended::is_whole(class.full))
     }
 
     /// The write of the value to the key, or to the end, of what the place holds.

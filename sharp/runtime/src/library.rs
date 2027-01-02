@@ -955,6 +955,23 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("strtr(string $string, array|string $from, ?string $to=)", strtr),
     ("round(int|float $num, int $precision=, int|RoundingMode $mode=)", |a| {
+        const MODES: [&[u8]; 8] = [
+            b"HalfAwayFromZero",
+            b"HalfTowardsZero",
+            b"HalfEven",
+            b"HalfOdd",
+            b"TowardsZero",
+            b"AwayFromZero",
+            b"NegativeInfinity",
+            b"PositiveInfinity",
+        ];
+        if let Some(Mixed::Object(mode)) = a.get(2) {
+            let case = names::property_value(mode, b"name").unwrap_or(Mixed::Null);
+            let place = MODES.iter().position(|held| *held == bytes(&case).as_slice()).unwrap_or_default();
+            let mode = RoundingMode::of(i64::try_from(place).unwrap_or_default());
+
+            return Ok(Mixed::Float(math::round(float(at(a, 0)), a.get(1).map_or(0, int), mode)));
+        }
         let mode = match a.get(2).map_or(1, int) {
             1 => RoundingMode::HalfAwayFromZero,
             2 => RoundingMode::HalfTowardsZero,
