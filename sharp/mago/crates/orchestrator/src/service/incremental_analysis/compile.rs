@@ -1721,40 +1721,64 @@ impl IncrementalAnalysisService {
         let gather = || {
             let read_by_every_file: HashSet<FileId> =
                 self.database.files().filter(|file| file.file_type.is_patch()).map(|file| file.id).collect();
-            let mut dependencies = Dependencies::new(self, declarations);
-            // A method whose return comes from its body can return another such method's return, and a body has the
-            // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.
-            dependencies.follow_bodies(&files.iter().map(|file| file.id).collect::<Vec<FileId>>(), &reads.bodies);
-            let modules = self.module_files();
-            let mut folder_files: HashMap<&[u8], Vec<&[u8]>> = HashMap::default();
-            let mut holds_markup = false;
-            for file in &files {
-                holds_markup |= is_markup_name(&file.name);
-                folder_files.entry(folder_of(&file.name)).or_default().push(&file.name);
-            }
-            let mut names = InputNames::default();
-            let composer_lock = names.id(Cow::Borrowed(COMPOSER_LOCK));
-            // Each input of every file, and each path a file a folder keeps unread names in its record, is stamped before any
-            // file's inputs are built, so a file none of whose inputs changed is kept with none built.
-            let markup_present = holds_markup.then(|| names.id(Cow::Borrowed(MARKUP_PRESENT)));
-            let mut stamped_first: BTreeMap<PathId, &[u8]> = BTreeMap::from([(composer_lock, COMPOSER_LOCK)]);
-            if let Some(id) = markup_present {
-                stamped_first.insert(id, MARKUP_PRESENT);
-            }
-            let every_file_paths: Vec<InputPath> = read_by_every_file
-                .iter()
-                .filter_map(|file_id| self.database.get_ref(file_id).ok())
-                .filter(|file| self.is_source(file))
-                .map(|file| {
-                    let id = names.id(Cow::Borrowed(file.name.as_ref()));
-                    stamped_first.insert(id, file.name.as_ref());
-                    (id, [0; 16])
-                })
-                .chain(std::iter::once((composer_lock, [0; 16])))
-                .chain(markup_present.map(|id| (id, [0; 16])))
-                .collect();
-            let first_recorded = first.recorded(&mut names, &mut stamped_first);
-            let stamps = stamp_each(&stamp, stamped_first.into_iter().collect())?;
+            let follow = || {
+                let mut dependencies = Dependencies::new(self, declarations);
+                // A method whose return comes from its body can return another such method's return, and a body has the
+                // effects of each body it calls, so a file's inputs close over the files whose bodies it reads.
+                dependencies.follow_bodies(&files.iter().map(|file| file.id).collect::<Vec<FileId>>(), &reads.bodies);
+
+                (dependencies, self.module_files())
+            };
+            let name_and_stamp = || {
+                let mut folder_files: HashMap<&[u8], Vec<&[u8]>> = HashMap::default();
+                let mut holds_markup = false;
+                for file in &files {
+                    holds_markup |= is_markup_name(&file.name);
+                    folder_files.entry(folder_of(&file.name)).or_default().push(&file.name);
+                }
+                let mut names = InputNames::default();
+                let composer_lock = names.id(Cow::Borrowed(COMPOSER_LOCK));
+                // Each input of every file, and each path a file a folder keeps unread names in its record, is stamped before any
+                // file's inputs are built, so a file none of whose inputs changed is kept with none built.
+                let markup_present = holds_markup.then(|| names.id(Cow::Borrowed(MARKUP_PRESENT)));
+                let mut stamped_first: BTreeMap<PathId, &[u8]> = BTreeMap::from([(composer_lock, COMPOSER_LOCK)]);
+                if let Some(id) = markup_present {
+                    stamped_first.insert(id, MARKUP_PRESENT);
+                }
+                let every_file_paths: Vec<InputPath> = read_by_every_file
+                    .iter()
+                    .filter_map(|file_id| self.database.get_ref(file_id).ok())
+                    .filter(|file| self.is_source(file))
+                    .map(|file| {
+                        let id = names.id(Cow::Borrowed(file.name.as_ref()));
+                        stamped_first.insert(id, file.name.as_ref());
+                        (id, [0; 16])
+                    })
+                    .chain(std::iter::once((composer_lock, [0; 16])))
+                    .chain(markup_present.map(|id| (id, [0; 16])))
+                    .collect();
+                let first_recorded = first.recorded(&mut names, &mut stamped_first);
+                let stamps = stamp_each(&stamp, stamped_first.into_iter().collect())?;
+
+                Ok::<_, OrchestratorError>((
+                    folder_files,
+                    holds_markup,
+                    names,
+                    every_file_paths,
+                    first_recorded,
+                    stamps,
+                ))
+            };
+            let mut followed = None;
+            let stamped = rayon::in_place_scope(|scope| {
+                scope.spawn(|_| followed = Some(follow()));
+
+                name_and_stamp()
+            });
+            let Some((dependencies, modules)) = followed else {
+                unreachable!("the scope ends once the files' bodies are followed");
+            };
+            let (folder_files, holds_markup, names, every_file_paths, first_recorded, stamps) = stamped?;
 
             Ok::<_, OrchestratorError>((
                 read_by_every_file,
@@ -1879,6 +1903,8 @@ impl IncrementalAnalysisService {
         if let Some((errors, lowered, forms)) = made_ahead {
             self.lowered_ahead = Some(Ahead { lowerings, errors, lowered, forms });
         }
+        // What many threads read takes one thread long to free, so the caller goes on meanwhile.
+        rayon::spawn(move || drop((reads, translated, read_ahead)));
 
         Ok(compiled)
     }
@@ -2111,7 +2137,7 @@ impl IncrementalAnalysisService {
             _ => target.folder.last.files.get(file.name.as_ref()).map(|stored| &stored.file),
         };
         let asked: Vec<&File> = files
-            .iter()
+            .par_iter()
             .map(|file| file.as_ref())
             .filter(|file| recorded(file).is_some_and(|record| changed(file, record)))
             .collect();

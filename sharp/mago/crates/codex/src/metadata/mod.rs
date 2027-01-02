@@ -3980,7 +3980,9 @@ impl CodebaseMetadata {
             for (name, members) in extensions {
                 self.extensions.entry(name).or_default().extend(members);
             }
-            self.file_signatures.extend(file_signatures);
+            if !file_signatures.is_empty() {
+                self.file_signatures.extend(file_signatures);
+            }
             self.patch_class_likes.extend(patch_class_likes);
             self.patch_function_likes.extend(patch_function_likes);
             self.patch_constants.extend(patch_constants);

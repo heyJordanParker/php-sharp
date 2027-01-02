@@ -24,6 +24,9 @@ use std::time::Instant;
 use mago_analyzer::reach::TestHash;
 use mago_database::clock::Clock;
 use mago_extension_api::ProcessGroup;
+use mago_objects::ObjectId;
+use mago_objects::Objects;
+use mago_objects::read_ref;
 use mago_sharp_bridge::unit;
 use mago_sharp_bridge::unit::COMPILED_FOLDER;
 
@@ -293,11 +296,14 @@ fn write_runner(root: &Path) -> std::io::Result<()> {
     std::fs::write(&runner, TEST_RUNNER)
 }
 
-/// The list of the engine's extensions the newest build of the project at `root` loads.
-fn extensions(root: &Path) -> Option<Vec<u8>> {
-    let generation = unit::newest_generation(&root.join(COMPILED_FOLDER));
+/// The list of the engine's extensions the newest build of the project at `root` loads, as its generation's root tree
+/// names it.
+fn extensions(root: &Path) -> Option<ObjectId> {
+    let compiled_folder = root.join(COMPILED_FOLDER);
+    let generation = read_ref(&unit::newest_generation(&compiled_folder))?;
+    let files = Objects::at(compiled_folder.join(sharp::OBJECTS)).read_tree(generation).ok()?;
 
-    sharp::generation_file(&generation, Path::new(EXTENSIONS)).ok().flatten()
+    files.get(EXTENSIONS.as_bytes()).map(|(_, list)| list)
 }
 
 /// The test process of a `sharp test` that starts while it builds the project, and waits for its tests, since an engine
@@ -318,7 +324,7 @@ struct StartedAhead {
     process: Started,
     folder: RunFolder,
     /// The extensions it loaded as it started.
-    extensions: Vec<u8>,
+    extensions: ObjectId,
 }
 
 impl Ahead {
@@ -346,7 +352,7 @@ impl Ahead {
     fn take(&self, root: &Path) -> Option<StartedAhead> {
         let started = self.0.lock().unwrap_or_else(PoisonError::into_inner).take()?;
 
-        started.join().ok().flatten().filter(|ahead| extensions(root).as_ref() == Some(&ahead.extensions))
+        started.join().ok().flatten().filter(|ahead| extensions(root) == Some(ahead.extensions))
     }
 }
 

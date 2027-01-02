@@ -935,11 +935,11 @@ impl StoredAnalysis {
             .get(STATE)
             .and_then(|(_, id)| objects.read_blob(id).ok())
             .filter(|bytes| bytes.strip_prefix(key).is_some())?;
-        let named: Vec<(Vec<u8>, ObjectId)> = tree
-            .iter()
-            .filter(|(name, ..)| !TREE_NAMES.contains(name))
-            .map(|(name, _, id)| (name.to_vec(), id))
-            .collect();
+        // The part no file owns holds more than all the others, so its decode starts first and ends beside theirs.
+        let (shared_part, files): (Vec<_>, Vec<_>) =
+            tree.iter().filter(|(name, ..)| !TREE_NAMES.contains(name)).partition(|(name, ..)| *name == SHARED);
+        let named: Vec<(Vec<u8>, ObjectId)> =
+            shared_part.into_iter().chain(files).map(|(name, _, id)| (name.to_vec(), id)).collect();
         let (maps, map_ids) = tree.get(MAPS).and_then(|(_, id)| {
             let named = objects.read_tree(id).ok()?;
             let maps = DerivedMaps::read(|name| objects.read_blob(named.get(name.as_bytes())?.1).ok())?;
@@ -1056,7 +1056,13 @@ impl StoredReferences {
 /// `references`, a pass's graph, as the copy `previous` when it equals that, so a store that holds the copy still holds
 /// the graph.
 fn kept_when_equal(previous: Shared<SymbolReferences>, references: SymbolReferences) -> Shared<SymbolReferences> {
-    if *previous == references { previous } else { Shared::new(references) }
+    if !previous.equals(&references) {
+        return Shared::new(references);
+    }
+    // A graph takes long to free, so the caller goes on meanwhile.
+    rayon::spawn(move || drop(references));
+
+    previous
 }
 
 /// What a codebase part's blob holds: the ID of the file that owns the part, the call targets and the state of the file,
@@ -1650,6 +1656,23 @@ impl IncrementalAnalysisService {
         } else {
             self.pass_reads.extend(pass_reads);
         }
+    }
+
+    /// Holds a pass's graphs, each as the copy the service held before when the two are equal, `last_native` the native
+    /// one. Each graph holds every file's edges, so they are compared at once.
+    fn take_references(
+        &mut self,
+        last_native: Shared<SymbolReferences>,
+        native: SymbolReferences,
+        external: SymbolReferences,
+        late: SymbolReferences,
+    ) {
+        let last_external = std::mem::take(&mut self.external_symbol_references);
+        let last_late = std::mem::take(&mut self.late_symbol_references);
+        (self.native_symbol_references, (self.external_symbol_references, self.late_symbol_references)) = rayon::join(
+            || kept_when_equal(last_native, native),
+            || rayon::join(|| kept_when_equal(last_external, external), || kept_when_equal(last_late, late)),
+        );
     }
 
     /// Records what the service does, which [`Self::work`] gives, as salsa calls an event callback only when the
@@ -3124,9 +3147,9 @@ impl IncrementalAnalysisService {
     /// from. A pass, a compile and a persist of one analysis take the one name.
     #[allow(clippy::little_endian_bytes)]
     fn declarations_name(&self) -> ObjectId {
-        let mut named = self.named_declarations.lock().unwrap_or_else(PoisonError::into_inner);
+        let named = || self.named_declarations.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, name)) =
-            named.as_ref().filter(|(signatures, _)| Shared::ptr_eq(signatures, &self.codebase.file_signatures))
+            named().as_ref().filter(|(signatures, _)| Shared::ptr_eq(signatures, &self.codebase.file_signatures))
         {
             return *name;
         }
@@ -3139,14 +3162,16 @@ impl IncrementalAnalysisService {
             .filter(|(file_id, _)| library.is_none_or(|held| !held.contains_key(*file_id)))
             .collect();
         signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
+        let hashes: Vec<[u8; 16]> =
+            signatures.par_iter().map(|(_, signature)| unit::declarations_hash(signature)).collect();
         let mut bytes = Vec::with_capacity(signatures.len() * 24 + 32);
-        for (file_id, signature) in signatures {
+        for ((file_id, _), hash) in signatures.into_iter().zip(hashes) {
             bytes.extend(file_id.as_u64().to_le_bytes());
-            bytes.extend(unit::declarations_hash(signature));
+            bytes.extend(hash);
         }
         bytes.extend(self.library_declarations().as_bytes());
         let name = ObjectId::of_blob(&bytes);
-        *named = Some((Shared::clone(&self.codebase.file_signatures), name));
+        *named() = Some((Shared::clone(&self.codebase.file_signatures), name));
 
         name
     }
@@ -3978,16 +4003,14 @@ impl IncrementalAnalysisService {
                 }
             }
         } else {
-            let all_hashes: HashMap<FileId, [u8; 16]> = source_files
-                .par_iter()
-                .map(|file| {
-                    let hash = file.source_hash();
-                    (file.id, hash)
-                })
-                .collect();
+            // The loader gave most files the hash their last compile recorded, and each other file is read for its own.
+            let unhashed: Vec<&Arc<File>> = source_files.iter().filter(|file| !file.is_hashed()).collect();
+            unhashed.into_par_iter().for_each(|file| {
+                let _ = file.source_hash();
+            });
 
             for file in &source_files {
-                let current_hash = all_hashes[&file.id];
+                let current_hash = file.source_hash();
                 file_hashes.insert(file.id, current_hash);
 
                 if let Some(prev_state) = self.file_states.get(&file.id) {
@@ -4541,32 +4564,42 @@ impl IncrementalAnalysisService {
 
         if body_only {
             let mut merged_codebase = std::mem::take(&mut self.codebase);
-            // Two-pass update: remove all old entries first, then add all new entries.
-            for (file_id, _new_metadata) in &new_file_scans {
-                if let Some(prev_state) = self.file_states.get(file_id) {
-                    merged_codebase.remove_entries_by_keys(&prev_state.entry_keys);
-                }
-            }
-            self.apply_scan_results(&mut merged_codebase, &new_file_scans);
-
             let files_to_skip: HashSet<FileId> = unchanged_file_ids.iter().copied().collect();
             let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
-            let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
-            symbol_references.retain_references_from_files(&current_file_names);
-            self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
+            let merge = || {
+                // Two-pass update: remove all old entries first, then add all new entries.
+                for (file_id, _new_metadata) in &new_file_scans {
+                    if let Some(prev_state) = self.file_states.get(file_id) {
+                        merged_codebase.remove_entries_by_keys(&prev_state.entry_keys);
+                    }
+                }
+                self.apply_scan_results(&mut merged_codebase, &new_file_scans);
+                let scanned_classes = scanned_class_likes(&new_file_scans);
 
-            // Collect file names for file-level reference cleanup
-            let changed_file_names: Vec<mago_word::Word> = new_file_scans
-                .iter()
-                .filter_map(|(file_id, _)| self.database.get(file_id).ok())
-                .map(|file| mago_word::word(&file.name))
-                .collect();
+                merged_codebase
+                    .class_likes
+                    .keys()
+                    .copied()
+                    .filter(|name| !scanned_classes.contains(name))
+                    .collect::<WordSet>()
+            };
+            let keep_references = || {
+                let mut symbol_references = previous_native_symbol_references.copy();
+                symbol_references.retain_references_from_files(&current_file_names);
+                self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
 
-            symbol_references.remove_body_references_for_symbols(&declared, &changed_file_names);
+                // Collect file names for file-level reference cleanup
+                let changed_file_names: Vec<mago_word::Word> = new_file_scans
+                    .iter()
+                    .filter_map(|(file_id, _)| self.database.get(file_id).ok())
+                    .map(|file| mago_word::word(&file.name))
+                    .collect();
 
-            let scanned_classes = scanned_class_likes(&new_file_scans);
-            let safe_symbols: WordSet =
-                merged_codebase.class_likes.keys().copied().filter(|name| !scanned_classes.contains(name)).collect();
+                symbol_references.remove_body_references_for_symbols(&declared, &changed_file_names);
+
+                symbol_references
+            };
+            let (safe_symbols, mut symbol_references) = rayon::join(merge, keep_references);
             populate_codebase_targeted(
                 &mut merged_codebase,
                 &mut symbol_references,
@@ -4609,12 +4642,12 @@ impl IncrementalAnalysisService {
                 Some(PassChange { deleted, diff: changed, modules: changed_modules, bindings: pass_bindings });
             #[cfg(not(target_arch = "wasm32"))]
             self.forget_checked_laws();
-            self.external_symbol_references =
-                kept_when_equal(std::mem::take(&mut self.external_symbol_references), external_symbol_references);
-            self.late_symbol_references =
-                kept_when_equal(std::mem::take(&mut self.late_symbol_references), late_symbol_references);
-            self.native_symbol_references =
-                kept_when_equal(previous_native_symbol_references, native_symbol_references);
+            self.take_references(
+                previous_native_symbol_references,
+                native_symbol_references,
+                external_symbol_references,
+                late_symbol_references,
+            );
             self.lifecycle_issues = after_round(
                 std::mem::take(&mut self.lifecycle_issues),
                 std::mem::take(&mut analysis_result.issues),
@@ -4780,7 +4813,7 @@ impl IncrementalAnalysisService {
         dirty_symbols.extend(declared);
 
         let previous_native_symbol_references = std::mem::take(&mut self.native_symbol_references);
-        let mut symbol_references = SymbolReferences::clone(&previous_native_symbol_references);
+        let mut symbol_references = previous_native_symbol_references.copy();
         symbol_references.retain_references_from_files(&current_file_names);
         self.forget_inherits_of_changed_files(&mut symbol_references, &new_file_scans);
         symbol_references.remove_dirty_symbol_references(&dirty_symbols);
@@ -5175,17 +5208,11 @@ impl IncrementalAnalysisService {
         self.forget_checked_laws();
         self.take_pass_reads(pass_reads, files_to_skip.is_empty());
         self.class_logs.extend(class_logs);
-        let last_external = std::mem::take(&mut self.external_symbol_references);
-        let last_late = std::mem::take(&mut self.late_symbol_references);
-        // Each graph holds every file's edges, so they are compared at once.
-        (self.native_symbol_references, (self.external_symbol_references, self.late_symbol_references)) = rayon::join(
-            || kept_when_equal(previous_native_symbol_references, native_symbol_references),
-            || {
-                rayon::join(
-                    || kept_when_equal(last_external, external_symbol_references),
-                    || kept_when_equal(last_late, late_symbol_references),
-                )
-            },
+        self.take_references(
+            previous_native_symbol_references,
+            native_symbol_references,
+            external_symbol_references,
+            late_symbol_references,
         );
         self.lifecycle_issues = after_round(
             std::mem::take(&mut self.lifecycle_issues),

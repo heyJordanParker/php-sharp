@@ -445,6 +445,12 @@ impl File {
         self.lines.get_or_init(|| line_starts(self.contents()))
     }
 
+    /// Whether [`Self::source_hash`] is known, so it reads no contents.
+    #[must_use]
+    pub fn is_hashed(&self) -> bool {
+        self.source_hash.get().is_some()
+    }
+
     /// The xxh3-128 of the file's contents, in canonical big-endian order.
     #[must_use]
     #[allow(clippy::big_endian_bytes)]

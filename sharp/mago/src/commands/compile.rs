@@ -3343,25 +3343,30 @@ fn compiled_unless_overtaken(
         let database = database?.into_static();
         let loaded_files = (keeping == Keeping::Files).then(|| database.clone());
         let (database, included) = with_packages(database, prelude);
-        let outside = outside_the_shape(
-            &database,
-            &configuration.source.workspace,
-            &configuration.project,
-            configuration.is_sharp_toml_project,
-            host_entries,
-        );
-        let library = match outside {
-            Some(outcome) => Err(Box::new(outcome)),
-            None => standard_library(&root, &database)
-                .and_then(|library| {
+        let (outside, library) = rayon::join(
+            || {
+                outside_the_shape(
+                    &database,
+                    &configuration.source.workspace,
+                    &configuration.project,
+                    configuration.is_sharp_toml_project,
+                    host_entries,
+                )
+            },
+            || {
+                standard_library(&root, &database).and_then(|library| {
                     let codex = library_codex_from(&root, &database, codex)?;
                     let classes = library_classes(&root, &database, codex.as_deref());
 
                     Ok((library, codex, classes))
                 })
-                .map_err(|refusal| {
-                    Box::new(Outcome { summary: refusal, failed: true, refused: true, ..Outcome::default() })
-                }),
+            },
+        );
+        let library = match outside {
+            Some(outcome) => Err(Box::new(outcome)),
+            None => library.map_err(|refusal| {
+                Box::new(Outcome { summary: refusal, failed: true, refused: true, ..Outcome::default() })
+            }),
         };
 
         Ok(LoadedProject { database, included, loaded_files, library })
@@ -3435,9 +3440,8 @@ fn compiled_unless_overtaken(
     let checker = if releases_library { library_checker() } else { BUILD_ID };
     let reports = keeping == Keeping::Analysis
         && database.files().any(|file| file.file_type == FileType::Host && !included.contains(&file.id));
-    let server = Server::new(database.clone().into_static(), decode_prelude, settings)
-        .keeping_lowering_inputs()
-        .with_included_files(included.clone());
+    let server =
+        Server::new(database, decode_prelude, settings).keeping_lowering_inputs().with_included_files(included.clone());
     // The analysis after this one, which reads the files this compile loaded or rechecks over this one, takes this
     // analysis's scan of each when it analyzes from scratch.
     let server = if loaded_files.is_some() || hosts_key.is_some() { server.keeping_scans() } else { server };
@@ -3456,7 +3460,7 @@ fn compiled_unless_overtaken(
     let (library, codex, library_classes) = match library {
         Ok(library) => library,
         Err(outcome) => {
-            let (outcome, database, kept) = finish(record, &record_path, *outcome, &database, Vec::new())?;
+            let (outcome, database, kept) = finish(record, &record_path, *outcome, server.database(), Vec::new())?;
             drop(writing);
             if let Some((hosts, lock, held, exclusive, recorded)) = held {
                 hosts.hold(lock, held, exclusive, None, recorded)?;
@@ -3612,15 +3616,18 @@ fn compiled_unless_overtaken(
             store_analysis(&server, configuration, &hosts_folder, &root, &compiled_folder, marker, stored_tree)
         };
         let publish = || -> Result<Option<Published>, Error> {
-            // A sharp.toml project lists no autoload folders, so its class map holds its plain PHP classes too.
-            let plain_classes = if configuration.is_sharp_toml_project {
-                plain_classes(database, server.codebase())
-            } else {
-                Vec::new()
-            };
-            let mut stamped = in_path_order(stamped);
-            stamped.extend(served_stamps(&stamps, database, autoloader.as_deref())?);
+            let list_read = || -> Result<_, Error> {
+                // A sharp.toml project lists no autoload folders, so its class map holds its plain PHP classes too.
+                let plain_classes = if configuration.is_sharp_toml_project {
+                    plain_classes(database, server.codebase())
+                } else {
+                    Vec::new()
+                };
+                let mut stamped = in_path_order(stamped);
+                stamped.extend(served_stamps(&stamps, database, autoloader.as_deref())?);
 
+                Ok((plain_classes, stamped))
+            };
             // Each file of the generation and the hash of its bytes, which the record keeps once the generation is current.
             let mut published = Vec::new();
             let mut accepted = HashSet::new();
@@ -3677,18 +3684,22 @@ fn compiled_unless_overtaken(
                 Ok(())
             };
             // What the listener table lists is asked of the analysis meanwhile.
-            let (taken, (inputs, ((listeners, families, servers, modules), (externs, effects)))) =
-                rayon::join(take_each, || {
-                    rayon::join(
-                        || listener_inputs(database, |path| stamps.stamp(path)),
-                        || {
-                            rayon::join(
-                                || (server.listeners(), server.families(), server.mcp_servers(), server.modules()),
-                                || rayon::join(|| server.extern_attributes(), || server.extern_effects()),
-                            )
-                        },
-                    )
-                });
+            let ((listed, taken), (inputs, ((listeners, families, servers, modules), (externs, effects)))) =
+                rayon::join(
+                    || rayon::join(list_read, take_each),
+                    || {
+                        rayon::join(
+                            || listener_inputs(database, |path| stamps.stamp(path)),
+                            || {
+                                rayon::join(
+                                    || (server.listeners(), server.families(), server.mcp_servers(), server.modules()),
+                                    || rayon::join(|| server.extern_attributes(), || server.extern_effects()),
+                                )
+                            },
+                        )
+                    },
+                );
+            let (plain_classes, stamped) = listed?;
             taken?;
             let inputs = inputs?;
             if !inputs.is_empty() {

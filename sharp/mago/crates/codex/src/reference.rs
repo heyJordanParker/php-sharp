@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 use mago_hash::FixedState;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
+use rayon::prelude::*;
+
 use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
 use mago_word::word;
@@ -219,6 +221,22 @@ where
 {
     if let Ok(at) = list.binary_search(item) {
         list.remove(at);
+    }
+}
+
+impl<K: Referrer + Send + Sync> References<K> {
+    /// [`SymbolReferences::copy`] of these references.
+    fn copy(&self) -> Self {
+        let (to, (referrers, by_class)) =
+            rayon::join(|| self.to.clone(), || rayon::join(|| self.referrers.clone(), || self.by_class.clone()));
+
+        Self { to, referrers, by_class }
+    }
+
+    /// [`SymbolReferences::equals`] of these references.
+    fn equals(&self, other: &Self) -> bool {
+        self.to.len() == other.to.len()
+            && self.to.par_iter().all(|(source, targets)| other.to.get(source) == Some(targets))
     }
 }
 
@@ -482,6 +500,83 @@ impl<T: Eq + Hash> TargetSet<T> for StableSet<T> {
 
     fn count(&self) -> usize {
         self.len()
+    }
+}
+
+impl SymbolReferences {
+    /// A clone made on the threads that are free, for a graph that holds a whole project's references.
+    #[must_use]
+    pub fn copy(&self) -> Self {
+        let mut copy = Self::default();
+        rayon::scope(|scope| {
+            scope.spawn(|_| copy.symbol_references_to_symbols = self.symbol_references_to_symbols.copy());
+            scope.spawn(|_| {
+                copy.symbol_references_to_symbols_in_signature = self.symbol_references_to_symbols_in_signature.copy();
+            });
+            scope.spawn(|_| copy.attribute_references = self.attribute_references.copy());
+            scope.spawn(|_| copy.attribute_references_in_signature = self.attribute_references_in_signature.copy());
+            scope.spawn(|_| {
+                copy.symbol_references_to_overridden_members = self.symbol_references_to_overridden_members.clone();
+            });
+            scope.spawn(|_| copy.member_reads = self.member_reads.clone());
+            scope.spawn(|_| {
+                copy.functionlike_references_to_functionlike_returns =
+                    self.functionlike_references_to_functionlike_returns.clone();
+            });
+            scope.spawn(|_| copy.file_references_to_symbols = self.file_references_to_symbols.copy());
+            scope.spawn(|_| {
+                copy.file_references_to_symbols_in_signature = self.file_references_to_symbols_in_signature.copy();
+            });
+            scope.spawn(|_| copy.property_write_references = self.property_write_references.clone());
+            scope.spawn(|_| copy.property_read_references = self.property_read_references.clone());
+            scope.spawn(|_| copy.file_property_write_references = self.file_property_write_references.clone());
+            scope.spawn(|_| copy.file_property_read_references = self.file_property_read_references.clone());
+            scope.spawn(|_| copy.class_like_parents = self.class_like_parents.clone());
+        });
+
+        copy
+    }
+
+    /// Whether the graph equals `other`, compared on the threads that are free as [`Self::copy`] clones it.
+    #[must_use]
+    pub fn equals(&self, other: &Self) -> bool {
+        let Self {
+            symbol_references_to_symbols,
+            symbol_references_to_symbols_in_signature,
+            attribute_references,
+            attribute_references_in_signature,
+            symbol_references_to_overridden_members,
+            member_reads,
+            functionlike_references_to_functionlike_returns,
+            file_references_to_symbols,
+            file_references_to_symbols_in_signature,
+            property_write_references,
+            property_read_references,
+            file_property_write_references,
+            file_property_read_references,
+            class_like_parents,
+        } = self;
+        let each: [&(dyn Fn() -> bool + Sync); 14] = [
+            &|| symbol_references_to_symbols.equals(&other.symbol_references_to_symbols),
+            &|| symbol_references_to_symbols_in_signature.equals(&other.symbol_references_to_symbols_in_signature),
+            &|| attribute_references.equals(&other.attribute_references),
+            &|| attribute_references_in_signature.equals(&other.attribute_references_in_signature),
+            &|| *symbol_references_to_overridden_members == other.symbol_references_to_overridden_members,
+            &|| *member_reads == other.member_reads,
+            &|| {
+                *functionlike_references_to_functionlike_returns
+                    == other.functionlike_references_to_functionlike_returns
+            },
+            &|| file_references_to_symbols.equals(&other.file_references_to_symbols),
+            &|| file_references_to_symbols_in_signature.equals(&other.file_references_to_symbols_in_signature),
+            &|| *property_write_references == other.property_write_references,
+            &|| *property_read_references == other.property_read_references,
+            &|| *file_property_write_references == other.file_property_write_references,
+            &|| *file_property_read_references == other.file_property_read_references,
+            &|| *class_like_parents == other.class_like_parents,
+        ];
+
+        each.par_iter().all(|same| same())
     }
 }
 

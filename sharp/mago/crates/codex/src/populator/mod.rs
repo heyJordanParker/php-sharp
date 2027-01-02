@@ -9,6 +9,8 @@ use mago_word::StableMap;
 use mago_word::Word;
 use mago_word::WordSet;
 use mago_word::empty_word;
+use rayon::iter::IntoParallelIterator;
+use rayon::iter::IntoParallelRefIterator;
 use rayon::iter::ParallelIterator;
 use rayon::slice::ParallelSliceMut;
 
@@ -173,25 +175,23 @@ fn populate_keeping_unchanged(
 /// The copy of each of `entries`, by its key.
 fn copies<K, T>(entries: &HashMap<K, Shared<T>>) -> Vec<(K, Shared<T>)>
 where
-    K: Copy,
+    K: Copy + Eq + std::hash::Hash + Send + Sync,
+    T: Send + Sync,
 {
-    entries.iter().map(|(key, entry)| (*key, Shared::clone(entry))).collect()
+    entries.par_iter().map(|(key, entry)| (*key, Shared::clone(entry))).collect()
 }
 
 /// Gives each of `entries` back the copy `before` holds for its key when it is another copy now with an equal value.
 fn keep_unchanged<K, T>(entries: &mut HashMap<K, Shared<T>>, before: Vec<(K, Shared<T>)>)
 where
-    K: Eq + std::hash::Hash,
-    T: PartialEq,
+    K: Eq + std::hash::Hash + Send + Sync,
+    T: PartialEq + Send + Sync,
 {
-    for (key, copy) in before {
-        if let Some(entry) = entries.get_mut(&key)
-            && !Shared::ptr_eq(entry, &copy)
-            && **entry == *copy
-        {
-            *entry = copy;
-        }
-    }
+    let unchanged: Vec<(K, Shared<T>)> = before
+        .into_par_iter()
+        .filter(|(key, copy)| entries.get(key).is_some_and(|entry| !Shared::ptr_eq(entry, copy) && **entry == **copy))
+        .collect();
+    entries.extend(unchanged);
 }
 
 fn populate_codebase_inner(
