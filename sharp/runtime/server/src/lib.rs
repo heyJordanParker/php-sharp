@@ -1140,6 +1140,12 @@ fn send(writing: &mut Writing, extra: &[u8]) {
             *gone = [&out[..], extra].into_iter().any(|bytes| session.writer().write_all(bytes).is_err())
                 || write_records(&mut session, &mut stream).is_none();
         } else {
+            // What goes behind other bytes goes out in their write.
+            let mut extra = extra;
+            if !queued.is_empty() && extra.len() <= 64 * 1024 {
+                queued.append(out);
+                queued.extend_from_slice(std::mem::take(&mut extra));
+            }
             let drained = write_some(&mut stream, queued);
             *gone = drained.is_none();
             queued.drain(..drained.unwrap_or(0));
