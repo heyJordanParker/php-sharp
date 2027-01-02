@@ -1,0 +1,55 @@
+#!/usr/bin/env php
+<?php
+// Judges the interpreter's processor time against a release's PHP engine on benchmark/interpreted/is-prime.php: the
+// median of 5 runs of each, run in turn. It exits 1 when the interpreter takes more, or the two print differently.
+// The interpreter is the program `sharp/bin/phpt` builds, sharp/build/phpt/host, which runs its folder's `zc.php`.
+
+const ROUNDS = 5;
+
+if ($argc !== 3 || !is_executable($argv[1]) || !is_executable($argv[2])) {
+    exit("usage: sharp/bin/interpreter-speed <sharp/build/phpt/host> <sharp of a release>\n");
+}
+$host = realpath($argv[1]);
+$release = realpath($argv[2]);
+$folder = sys_get_temp_dir() . '/interpreter-speed-' . getmypid();
+mkdir($folder);
+copy(dirname(__DIR__, 2) . '/benchmark/interpreted/is-prime.php', "$folder/zc.php");
+file_put_contents("$folder/zc.ini.php", "<?php\n");
+
+/** The processor seconds the command and its children took, and what it printed. */
+function timed(array $command, string $folder): array
+{
+    $used = function (): float {
+        $usage = getrusage(1);
+
+        return $usage['ru_utime.tv_sec'] + $usage['ru_stime.tv_sec']
+            + ($usage['ru_utime.tv_usec'] + $usage['ru_stime.tv_usec']) / 1e6;
+    };
+    $before = $used();
+    $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['file', "$folder/said", 'w']], $pipes, $folder);
+    $printed = stream_get_contents($pipes[1]);
+    $status = proc_close($process);
+    $status === 0 || exit("$command[0] exited $status: " . file_get_contents("$folder/said"));
+
+    return [$used() - $before, trim($printed)];
+}
+
+$seconds = [];
+$printed = [];
+for ($round = 0; $round < ROUNDS; $round++) {
+    foreach (['interpreter' => [$host], 'release' => [$release, 'run', 'zc.php']] as $side => $command) {
+        [$seconds[$side][], $printed[$side]] = timed($command, $folder);
+    }
+}
+array_map(unlink(...), glob("$folder/{,.}[!.]*", GLOB_BRACE) ?: []);
+@rmdir($folder);
+
+// A release's build lines come before what the program prints.
+str_ends_with($printed['release'], $printed['interpreter'])
+    || exit("the interpreter printed {$printed['interpreter']}, and the release {$printed['release']}\n");
+foreach ($seconds as $side => $times) {
+    sort($times);
+    $seconds[$side] = $times[intdiv(ROUNDS, 2)];
+    printf("%s %.2f s\n", $side, $seconds[$side]);
+}
+exit($seconds['interpreter'] <= $seconds['release'] ? 0 : 1);
