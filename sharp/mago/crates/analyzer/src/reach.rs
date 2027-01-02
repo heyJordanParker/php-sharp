@@ -84,16 +84,7 @@ impl Bits {
 
     /// The numbers the set holds, from the lowest.
     fn iter(&self) -> impl Iterator<Item = u32> {
-        Self::numbers(self.0.iter().copied())
-    }
-
-    /// The numbers the set holds and `before`, a set of the same length, doesn't.
-    fn iter_beside(&self, before: &Self) -> impl Iterator<Item = u32> {
-        Self::numbers(self.0.iter().zip(&before.0).map(|(word, before)| word & !before))
-    }
-
-    fn numbers(words: impl Iterator<Item = u64>) -> impl Iterator<Item = u32> {
-        words.zip((0u32..).step_by(64)).flat_map(|(word, first)| {
+        self.0.iter().zip((0u32..).step_by(64)).flat_map(|(&word, first)| {
             std::iter::successors((word != 0).then_some(word), |rest| {
                 let rest = rest & (rest - 1);
 
@@ -222,9 +213,10 @@ struct Built<'graph, 'codebase> {
 }
 
 impl<'graph, 'codebase> Built<'graph, 'codebase> {
-    fn of(walk: Walk<'graph, 'codebase>) -> Self {
-        let hashes = walk.graph.hashes(walk.reach.declarations.iter());
-        let real = walk.graph.is_real(&walk.reach, walk.reach.created.iter(), walk.reach.declarations.iter());
+    fn of(mut walk: Walk<'graph, 'codebase>) -> Self {
+        let (reached, made) = (std::mem::take(&mut walk.reached), std::mem::take(&mut walk.made));
+        let hashes = walk.graph.hashes(reached.iter().copied());
+        let real = walk.graph.is_real(&walk.reach, &made, &reached);
 
         Self { walk, hashes, real }
     }
@@ -254,16 +246,14 @@ fn test_of<'codebase>(
 ) -> (TestHash, Vec<Issue>) {
     let codebase = graph.codebase;
     let declared = metadata.original_name;
-    let reach = built.walk.clone().to(codebase.class_key(class.name), method);
-    let before = &built.walk.reach;
-    let declarations = || reach.declarations.iter_beside(&before.declarations);
-    let real = built.real || graph.is_real(&reach, reach.created.iter_beside(&before.created), declarations());
+    let Walk { reach, reached, made, .. } = built.walk.clone().to(codebase.class_key(class.name), method);
+    let real = built.real || graph.is_real(&reach, &made, &reached);
     let refusals = metadata.name_span.map_or_else(Vec::new, |at| {
         let test = format!("{}.{declared}", short_name(class.original_name));
 
         reach.unbound.iter().map(|unbound| refusal(codebase, &test, at, unbound)).collect()
     });
-    let hash = (!real).then(|| graph.fingerprint_of(&reach, built.hashes.with(graph.hashes(declarations()))));
+    let hash = (!real).then(|| graph.fingerprint_of(&reach, built.hashes.with(graph.hashes(reached.into_iter()))));
 
     let name = format!("{}::{declared}", class.original_name);
 
@@ -606,17 +596,12 @@ impl<'codebase> ReferenceGraph<'codebase> {
             .fold(Hashes::default(), |hashes, hash| hashes.with(Hashes { count: 1, sum: hash }))
     }
 
-    /// Whether what `reach` holds may do anything, or a real effect, as far as `created`, its classes, and
-    /// `declarations`, its declarations, say.
-    fn is_real(
-        &self,
-        reach: &Reach,
-        mut created: impl Iterator<Item = u32>,
-        mut declarations: impl Iterator<Item = u32>,
-    ) -> bool {
+    /// Whether what `reach` holds may do anything, or a real effect, as far as the classes `made` and the declarations
+    /// `reached` of it say.
+    fn is_real(&self, reach: &Reach, made: &[u32], reached: &[u32]) -> bool {
         reach.any_effect
-            || created.any(|class| self.facts(class).is_some_and(|facts| facts.real_effect))
-            || declarations.any(|declaration| self.any_effect(declaration))
+            || made.iter().any(|class| self.facts(*class).is_some_and(|facts| facts.real_effect))
+            || reached.iter().any(|declaration| self.any_effect(*declaration))
     }
 
     /// [`Self::fingerprint`] of `reach`, whose declarations have `hashes`.
@@ -653,7 +638,7 @@ impl<'codebase> ReferenceGraph<'codebase> {
             None => Served { services: TestServices::new(self.codebase, None), module: None },
         };
 
-        self.built(&services, class).to(class, method)
+        self.built(&services, class).to(class, method).reach
     }
 
     fn services(&self, file: FileId) -> Served<'codebase> {
@@ -680,6 +665,8 @@ impl<'codebase> ReferenceGraph<'codebase> {
                 modules: HashSet::default(),
                 unbound: Vec::new(),
             },
+            reached: Vec::new(),
+            made: Vec::new(),
             pending: Vec::new(),
             called: Bits::new(self.declarations.len()),
             called_on: HashMap::default(),
@@ -801,6 +788,9 @@ struct Walk<'graph, 'codebase> {
     graph: &'graph ReferenceGraph<'codebase>,
     services: &'graph Served<'codebase>,
     reach: Reach,
+    /// Each declaration and each class of the reach, in the order the walk came to them.
+    reached: Vec<u32>,
+    made: Vec<u32>,
     pending: Vec<u32>,
     /// Each member a reached body calls.
     called: Bits,
@@ -815,13 +805,13 @@ struct Walk<'graph, 'codebase> {
 }
 
 impl Walk<'_, '_> {
-    /// Everything `method`, which the runner calls on an object of the class keyed `class`, reaches beside what the walk
-    /// reached already. The method may be a parent's.
-    fn to(mut self, class: Word, method: Word) -> Reach {
+    /// The walk gone on from `method`, which the runner calls on an object of the class keyed `class`, to all it reaches.
+    /// The method may be a parent's.
+    fn to(mut self, class: Word, method: Word) -> Self {
         self.run(runs(self.graph.codebase, &self.graph.numbers, class, method));
         self.finish();
 
-        self.reach
+        self
     }
 
     fn finish(&mut self) {
@@ -832,6 +822,7 @@ impl Walk<'_, '_> {
 
     fn visit(&mut self, declaration: u32) {
         if self.reach.declarations.insert(declaration) {
+            self.reached.push(declaration);
             self.pending.push(declaration);
         }
     }
@@ -988,6 +979,7 @@ impl Walk<'_, '_> {
         if !self.reach.created.insert(class) {
             return;
         }
+        self.made.push(class);
         let graph = self.graph;
         self.visit(graph.classes[class as usize].declaration);
         let Some(facts) = graph.facts(class) else {
