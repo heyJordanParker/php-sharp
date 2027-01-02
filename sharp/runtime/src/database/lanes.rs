@@ -36,9 +36,6 @@ const LANES: usize = 4;
 const EXTRA: usize = 32;
 /// How many statements are on their way on a connection before the thread opens another.
 const DEEP: usize = 4;
-/// How many statements are on their way on a connection at most, where a thread has more than one. PostgreSQL answers them
-/// one after another, so those behind a slow one wait with it, and the next goes to whichever connection is done first.
-const DEEPEST: usize = 8;
 /// How long a thread that was refused one more connection asks for none.
 const REFUSED: Duration = Duration::from_secs(10);
 
@@ -259,7 +256,7 @@ impl Here {
         }
         let (load, number) = best?;
         // One that is opened for it has no statements before the transaction's.
-        if alone && load >= DEEP && pool.opening || load >= DEEPEST && pool.most() > 1 {
+        if alone && load >= DEEP && pool.opening {
             return None;
         }
 
@@ -501,16 +498,6 @@ pub(super) fn lost(lane: i64) {
             here.remove(number);
         }
         here.serve(pool);
-    });
-}
-
-/// The lane's connection answered statements, so it takes what waited for one.
-pub(super) fn answered(lane: i64) {
-    HERE.with_borrow_mut(|here| {
-        let Some(pool) = Number::of(lane).and_then(|number| here.lane(number)).map(|lane| lane.pool) else { return };
-        if here.pools.get(&pool).is_some_and(|pool| !pool.waiting.is_empty()) {
-            here.serve(pool);
-        }
     });
 }
 
