@@ -1037,8 +1037,15 @@ pub enum Binary {
 /// A C type that a call of an `extern "C"` method passes or gets back, of the width its declaration gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CType {
-    Integer { bytes: u8, signed: bool },
-    Float { bytes: u8 },
+    Integer {
+        bytes: u8,
+        signed: bool,
+    },
+    Float {
+        bytes: u8,
+    },
+    /// An address a C function takes or gives as a pointer, so that LLVM sees the memory it reaches.
+    Pointer,
     Void,
 }
 

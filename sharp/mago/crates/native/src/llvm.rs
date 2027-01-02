@@ -4871,6 +4871,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                             .builder
                             .build_float_trunc(argument.into_float_value(), self.context.f32_type(), "")?
                             .into(),
+                        CType::Pointer => self
+                            .builder
+                            .build_int_to_ptr(
+                                argument.into_int_value(),
+                                self.context.ptr_type(AddressSpace::default()),
+                                "",
+                            )?
+                            .into(),
                         _ => argument,
                     });
                 }
@@ -4881,6 +4889,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     CType::Integer { bytes, .. } => Some(self.c_integer(*bytes).into()),
                     CType::Float { bytes: 4 } => Some(self.context.f32_type().into()),
                     CType::Float { .. } => Some(self.context.f64_type().into()),
+                    CType::Pointer => Some(self.context.ptr_type(AddressSpace::default()).into()),
                     CType::Void => None,
                 };
                 let function = self.module.get_function(symbol).unwrap_or_else(|| {
@@ -4905,6 +4914,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     }
                     CType::Float { bytes: 4 } => {
                         self.builder.build_float_ext(result.into_float_value(), self.context.f64_type(), "")?.into()
+                    }
+                    CType::Pointer => {
+                        self.builder.build_ptr_to_int(result.into_pointer_value(), self.context.i64_type(), "")?.into()
                     }
                     _ => result,
                 }));

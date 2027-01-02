@@ -5327,21 +5327,7 @@ impl<'program, 'check> Front<'program, 'check> {
         if !method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::ExternC(..))) {
             return Ok(None);
         }
-        let names = self.checked.names();
-        let c_type = |hint: &Hint<'_>| -> Option<mir::CType> {
-            if let Hint::Generic(generic) = hint {
-                return (generic.name.value == b"Pointer").then_some(mir::CType::Integer { bytes: 8, signed: false });
-            }
-            let Hint::Identifier(name) = hint else { return matches!(hint, Hint::Void(_)).then_some(mir::CType::Void) };
-            let name = names.get(name);
-            if let Some((bytes, signed)) = c_integer(name) {
-                return Some(mir::CType::Integer { bytes, signed });
-            }
-            match c_backing(name) {
-                Some(CBacking::Float) => Some(mir::CType::Float { bytes: if name.ends_with(b"32") { 4 } else { 8 } }),
-                _ => None,
-            }
-        };
+        let c_type = |hint: &Hint<'_>| self.c_hint(hint);
         let parameters = &method.parameter_list;
         let mut checks = Vec::new();
         let (mut types, mut values) = (Vec::new(), Vec::new());
@@ -5372,7 +5358,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     Box::new(beyond(mir::Binary::Greater, high)),
                 );
                 let written = match &parameter.hint {
-                    Some(Hint::Identifier(name)) => names.get(name),
+                    Some(Hint::Identifier(name)) => self.checked.names().get(name),
                     _ => b"",
                 };
                 let short = written.rsplit(|byte| *byte == b'\\').next().unwrap_or(written);
@@ -5427,9 +5413,48 @@ impl<'program, 'check> Front<'program, 'check> {
         name.eq_ignore_ascii_case(POINTER.as_bytes()).then_some(mir::CType::Integer { bytes: 8, signed: false })
     }
 
+    /// The C type of the elements of the `Pointer` that a class `expression` names with its type argument, and its size.
+    fn written_element(&self, expression: &Expression<'_>) -> Option<(mir::CType, i64)> {
+        let Expression::GenericClass(generic) = expression else { return None };
+        let element = self.c_hint(generic.type_arguments.arguments.iter().next()?)?;
+        let size = match element {
+            mir::CType::Integer { bytes, .. } | mir::CType::Float { bytes } => i64::from(bytes),
+            mir::CType::Void | mir::CType::Pointer => return None,
+        };
+
+        Some((element, size))
+    }
+
+    /// Whether `class` names `Sharp.Interop.Pointer`, as `Pointer` or `Pointer<Int32>` does before its `.`.
+    fn names_pointer(&self, class: &Expression<'_>) -> bool {
+        let name = match class {
+            Expression::Identifier(name) => name,
+            Expression::ConstantAccess(access) => &access.name,
+            _ => return false,
+        };
+
+        self.checked.names().resolve(name).is_some_and(|resolved| resolved.eq_ignore_ascii_case(POINTER.as_bytes()))
+    }
+
+    /// The C type a written `hint` names.
+    fn c_hint(&self, hint: &Hint<'_>) -> Option<mir::CType> {
+        if let Hint::Generic(generic) = hint {
+            return (generic.name.value == b"Pointer").then_some(mir::CType::Pointer);
+        }
+        let Hint::Identifier(name) = hint else { return matches!(hint, Hint::Void(_)).then_some(mir::CType::Void) };
+        let name = self.checked.names().get(name);
+        if let Some((bytes, signed)) = c_integer(name) {
+            return Some(mir::CType::Integer { bytes, signed });
+        }
+        match c_backing(name) {
+            Some(CBacking::Float) => Some(mir::CType::Float { bytes: if name.ends_with(b"32") { 4 } else { 8 } }),
+            _ => None,
+        }
+    }
+
     /// The C type of the elements of the `Pointer` that `expression` is, and its size in bytes.
     fn pointer_element(&self, expression: &Expression<'_>) -> Option<(mir::CType, i64)> {
-        let found = self.checked.types().expression_type(expression);
+        let found = self.checked.types().found_expression_type(expression)?;
         let pointer = found.get_single_named_object()?;
         if !pointer.name.as_bytes().eq_ignore_ascii_case(POINTER.as_bytes()) {
             return None;
@@ -5437,7 +5462,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let element = Self::c_element(pointer.type_parameters.as_deref()?.first()?)?;
         let size = match element {
             mir::CType::Integer { bytes, .. } | mir::CType::Float { bytes } => i64::from(bytes),
-            mir::CType::Void => return None,
+            mir::CType::Void | mir::CType::Pointer => return None,
         };
 
         Some((element, size))
@@ -5496,12 +5521,15 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 Ok(Some(self.expression(body, access.object)?))
             }
-            Expression::Call(Call::Method(call)) if let Some((_, size)) = self.pointer_element(call.object) => {
+            Expression::Call(Call::Method(call))
+                if !self.names_pointer(Self::without_type_arguments(call.object))
+                    && let Some((_, size)) = self.pointer_element(call.object) =>
+            {
                 let ClassLikeMemberSelector::Identifier(name) = &call.method else { return Ok(None) };
                 let pointer = self.expression(body, call.object)?;
                 let mut arguments = call.argument_list.arguments.iter();
                 Ok(match (name.value, arguments.next()) {
-                    (b"free", None) => Some(c_call("free", vec![word], mir::CType::Void, vec![pointer])),
+                    (b"free", None) => Some(c_call("free", vec![mir::CType::Pointer], mir::CType::Void, vec![pointer])),
                     (b"offset", Some(Argument::Positional(count))) => {
                         let count = self.expression_as(body, count.value, Some(Type::Int))?;
                         let step = mir::Expression::Binary(
@@ -5517,14 +5545,18 @@ impl<'program, 'check> Front<'program, 'check> {
                     _ => None,
                 })
             }
-            Expression::Call(Call::StaticMethod(call))
-                if self.names_class(call.class, POINTER.as_bytes())
-                    && let Some((_, size)) = self.pointer_element(expression) =>
+            Expression::Call(Call::Method(call))
+                if self.names_pointer(Self::without_type_arguments(call.object))
+                    && let Some((_, size)) =
+                        self.pointer_element(expression).or_else(|| self.written_element(call.object)) =>
             {
                 let ClassLikeMemberSelector::Identifier(name) = &call.method else { return Ok(None) };
                 let mut arguments = call.argument_list.arguments.iter();
-                let Some(Argument::Positional(first)) = arguments.next() else { return Ok(None) };
-                let first = self.expression_as(body, first.value, Some(Type::Int))?;
+                let first = match arguments.next() {
+                    Some(Argument::Positional(first)) => self.expression_as(body, first.value, Some(Type::Int))?,
+                    None if name.value != b"fromAddress" => mir::Expression::Int(1),
+                    _ => return Ok(None),
+                };
                 let allocated = match name.value {
                     b"fromAddress" => return Ok(Some(first)),
                     b"allocate" => {
@@ -5534,10 +5566,10 @@ impl<'program, 'check> Front<'program, 'check> {
                             Box::new(first),
                             Box::new(mir::Expression::Int(size)),
                         );
-                        c_call("malloc", vec![word], word, vec![bytes])
+                        c_call("malloc", vec![word], mir::CType::Pointer, vec![bytes])
                     }
                     b"allocateZeroed" => {
-                        c_call("calloc", vec![word, word], word, vec![first, mir::Expression::Int(size)])
+                        c_call("calloc", vec![word, word], mir::CType::Pointer, vec![first, mir::Expression::Int(size)])
                     }
                     _ => return Ok(None),
                 };
@@ -15674,6 +15706,16 @@ impl<'program, 'check> Front<'program, 'check> {
         matches!(expression, Expression::ConstantAccess(name)
             if matches!(self.checked.names().binding(&name.name), Some(Binding::Class))
                 && self.checked.names().get(&name.name).eq_ignore_ascii_case(class))
+    }
+
+    /// The class `expression` names, less the type arguments written after it.
+    fn without_type_arguments<'expression>(
+        expression: &'expression Expression<'expression>,
+    ) -> &'expression Expression<'expression> {
+        match expression {
+            Expression::GenericClass(generic) => generic.class,
+            other => other,
+        }
     }
 
     /// Calls the function value `callee` of the function type `kind`.

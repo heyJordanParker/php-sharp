@@ -17642,7 +17642,7 @@ public class Commands
         const numbers = Pointer<Int32>.allocateZeroed(4);
         numbers[1] = 7;
         numbers[3] = -2;
-        const copy = Pointer<Int32>.allocate(4);
+        Pointer<Int32> copy = Pointer.allocate(4);
         copy[0] = 0;
         copy[1] = 7;
         copy[2] = 0;
@@ -17651,6 +17651,10 @@ public class Commands
         copy[2] = 5;
         const different = Libc.memcmp(numbers, copy, 16).value != 0;
         this.console.writeLine(`${numbers[1].value} ${numbers.offset(3)[0].value} ${same} ${different}`);
+        const one = Pointer<Int32>.allocateZeroed();
+        one[0] = 9;
+        this.console.writeLine(`${one[0].value}`);
+        one.free();
         numbers.free();
         copy.free();
     }
@@ -17659,7 +17663,7 @@ SHARP
 "$sharp" debug native "$project/c-pointers.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 local output
 output="$("$project/c-pointers.out")"
-if [[ $output != '7 -2 0 true' ]]; then
+if [[ $output != $'7 -2 0 true\n9' ]]; then
   echo "The native program's pointers printed: $output" >&2
   exit 1
 fi

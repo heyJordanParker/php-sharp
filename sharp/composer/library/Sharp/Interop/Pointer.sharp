@@ -14,10 +14,10 @@ public final class Pointer<T>
     public static Pointer<T> fromAddress(int address) =>
         throw new InvalidOperationException("A `Pointer` is made by the native build.");
 
-    public static Pointer<T> allocate(int count) =>
+    public static Pointer<T> allocate(int count = 1) =>
         throw new InvalidOperationException("A `Pointer` is made by the native build.");
 
-    public static Pointer<T> allocateZeroed(int count) =>
+    public static Pointer<T> allocateZeroed(int count = 1) =>
         throw new InvalidOperationException("A `Pointer` is made by the native build.");
 
     public Pointer<T> offset(int count) =>
