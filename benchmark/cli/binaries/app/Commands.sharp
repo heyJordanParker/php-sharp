@@ -1,0 +1,50 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string binary(int number)
+    {
+        if (number == 0) {
+            return "0";
+        }
+        let digits = "";
+        let left = number;
+        while (left > 0) {
+            digits = `${left % 2}${digits}`;
+            left = left / 2;
+        }
+
+        return digits;
+    }
+
+    private static int worth(string digits)
+    {
+        let sum = 0;
+        for (const digit of digits.characters()) {
+            sum = sum * 2 + Int.parse(digit).unwrap();
+        }
+
+        return sum;
+    }
+
+    public ExitCode main()
+    {
+        let sum = 0;
+        let length = 0;
+        for (let number = 0; number < 12000; number++) {
+            const digits = Commands.binary(number * 37);
+            length += digits.length();
+            sum = (sum * 7 + Commands.worth(digits)) % 1000003;
+        }
+        this.console.writeLine(`${length} ${sum}`);
+
+        return ExitCode.success;
+    }
+}

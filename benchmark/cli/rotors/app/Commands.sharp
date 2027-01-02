@@ -1,0 +1,48 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private static string turned(string text, List<string> rotors)
+    {
+        const letters = "abcdefghijklmnopqrstuvwxyz";
+        let made = "";
+        let turn = 0;
+        for (const letter of text.characters()) {
+            let place = letters.indexOf(letter);
+            if (place == null) {
+                made += letter;
+                continue;
+            }
+            let at = place;
+            for (const rotor of rotors) {
+                const from = (at + turn) % 26;
+                at = letters.indexOf(rotor.substring(from, from + 1)) ?? 0;
+            }
+            made += letters.substring(at, at + 1);
+            turn++;
+        }
+
+        return made;
+    }
+
+    public ExitCode main()
+    {
+        const rotors = "ekmflgdqvzntowyhxuspaibrcj,ajdksiruxblhwtmcqgznpyfvoe,bdfhjlcprtxvznyeiwgakmusqo".split(",");
+        let text = "the quick brown fox jumps over the lazy dog";
+        let sum = 0;
+        for (let round = 0; round < 1500; round++) {
+            text = Commands.turned(text, rotors);
+            sum += text.indexOf("e") ?? 0;
+        }
+        this.console.writeLine(`${text} ${sum}`);
+
+        return ExitCode.success;
+    }
+}
