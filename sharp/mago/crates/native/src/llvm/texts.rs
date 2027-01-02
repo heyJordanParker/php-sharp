@@ -49,9 +49,8 @@ const KNOWN: u64 = layouts::TEXT_UTF8 | layouts::TEXT_ASCII;
 /// Parts worked out for the runtime: two words of each, and the objects to let go of after it read them.
 struct Parts<'context> {
     words: Vec<BasicValueEnum<'context>>,
-    /// Where the bytes of each start and how many there are, where they are few and none is an `int`. A text then grows
-    /// by one after the other.
-    pieces: Vec<[BasicValueEnum<'context>; 2]>,
+    /// Each of them, where they are few and none is an `int`. A text then grows by one after the other.
+    pieces: Vec<Piece<'context>>,
     owned: Vec<BasicValueEnum<'context>>,
 }
 
@@ -71,11 +70,20 @@ impl Parts<'_> {
     }
 }
 
+/// What a text grows by at once.
+enum Piece<'context> {
+    /// Where the bytes start, and how many there are with what is known of them.
+    Bytes([BasicValueEnum<'context>; 2]),
+    Letter(IntValue<'context>),
+}
+
 /// A part as it is worked out.
 enum Value<'context> {
     Text(PointerValue<'context>),
     /// Where the bytes start, and how many there are with what is known of them.
     Bytes([BasicValueEnum<'context>; 2]),
+    /// A character, which the number holds the bytes of.
+    Letter(IntValue<'context>),
     Int(BasicValueEnum<'context>),
     /// An `int` with zeros before it, up to as many digits.
     Padded(BasicValueEnum<'context>, u64),
@@ -502,12 +510,50 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let signature = pointer.fn_type(&[pointer.into(), pointer.into(), self.context.i64_type().into()], false);
         let append = self.runtime_function("sharp_text_append_one", signature);
         let mut longer = text;
-        for [start, word] in &parts.pieces {
-            let start = self.builder.build_int_to_ptr(start.into_int_value(), pointer, "")?;
-            longer = self.append_piece(longer, start, word.into_int_value(), append)?;
+        for piece in &parts.pieces {
+            longer = match piece {
+                Piece::Bytes([start, word]) => {
+                    let start = self.builder.build_int_to_ptr(start.into_int_value(), pointer, "")?;
+                    self.append_piece(longer, start, word.into_int_value(), append)?
+                }
+                Piece::Letter(letter) => self.append_letter(longer, *letter, append)?,
+            };
         }
 
         Ok(longer)
+    }
+
+    /// The text with the character after it, which most have one byte of.
+    fn append_letter(
+        &self,
+        text: BasicValueEnum<'context>,
+        letter: IntValue<'context>,
+        append: FunctionValue<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        /// The first number of a character of more bytes.
+        const MORE: u64 = 1 << 8;
+        let (pointer, byte) = (self.context.ptr_type(AddressSpace::default()), self.context.i8_type());
+        let more = letter.get_type().const_int(MORE, false);
+        let is_one = self.builder.build_int_compare(IntPredicate::ULT, letter, more, "")?;
+        let (one, several, after) = (self.block("letter"), self.block("part"), self.block("after"));
+        self.builder.build_conditional_branch(is_one, one, several)?;
+        self.builder.position_at_end(one);
+        let append_byte =
+            self.runtime_function("sharp_text_append_byte", pointer.fn_type(&[pointer.into(), byte.into()], false));
+        let own = self.builder.build_int_truncate(letter, byte, "")?;
+        let with_one = self.called(append_byte, &[text.into(), own.into()])?;
+        let from_one = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(several);
+        let [start, word] = self.character_bytes(letter)?;
+        let with_several = self.called(append, &[text.into(), start.into(), word.into()])?;
+        let from_several = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let longer = self.builder.build_phi(pointer, "")?;
+        longer.add_incoming(&[(&with_one, from_one), (&with_several, from_several)]);
+
+        Ok(longer.as_basic_value())
     }
 
     /// The text with the bytes of a part after it, of which most are one character of one byte.
@@ -797,8 +843,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn parts(&mut self, leaves: &[&'body Expression]) -> Result<Parts<'context>, Failure> {
         let (values, owned) = self.values_of(leaves)?;
         let words = self.words_of(&values)?;
-        let are_bytes = values.iter().all(|value| matches!(value, Value::Text(_) | Value::Bytes(_)));
-        let pieces = if are_bytes && values.len() <= PIECES { words.as_chunks().0.to_vec() } else { Vec::new() };
+        let are_bytes = values.iter().all(|value| !matches!(value, Value::Int(_) | Value::Padded(..)));
+        let few = if are_bytes && values.len() <= PIECES { words.as_chunks().0 } else { &[] };
+        let pieces = few.iter().zip(&values).map(|(words, value)| match value {
+            Value::Letter(letter) => Piece::Letter(*letter),
+            _ => Piece::Bytes(*words),
+        });
+        let pieces = pieces.collect();
 
         Ok(Parts { words, pieces, owned })
     }
@@ -844,7 +895,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             if let Expression::Runtime(characters::WRITTEN, _, taken) = leaf {
                 let number = self.value(&taken[0])?.into_int_value();
-                values.push(Value::Bytes(self.character_bytes(number)?));
+                values.push(Value::Letter(number));
                 continue;
             }
             // Code that runs for a later part can write the field or the element that holds the text.
@@ -883,13 +934,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn words_of(&self, values: &[Value<'context>]) -> Result<Vec<BasicValueEnum<'context>>, Failure> {
         let integer = self.context.i64_type();
         let mut words = Vec::with_capacity(values.len() * 2);
+        let words_at = |[start, length]: [BasicValueEnum<'context>; 2]| -> Result<_, Failure> {
+            let start = self.builder.build_ptr_to_int(start.into_pointer_value(), integer, "")?;
+
+            Ok([start.into(), length])
+        };
         for value in values {
             match *value {
                 Value::Text(text) => words.extend(self.known_words(text)?),
-                Value::Bytes([start, length]) => {
-                    let start = self.builder.build_ptr_to_int(start.into_pointer_value(), integer, "")?;
-                    words.extend([start.into(), length]);
-                }
+                Value::Bytes(bytes) => words.extend(words_at(bytes)?),
+                Value::Letter(letter) => words.extend(words_at(self.character_bytes(letter)?)?),
                 Value::Int(value) => words.extend([value, integer.const_int(INT, false).into()]),
                 Value::Padded(value, width) => words.extend([value, integer.const_int(INT - width, false).into()]),
             }
