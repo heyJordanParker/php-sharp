@@ -10,6 +10,7 @@ use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::Keyword;
 use mago_syntax::cst::LocalIdentifier;
 use mago_syntax::cst::Method;
+use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Sequence;
 use mago_syntax::cst::TraitUseAdaptation;
@@ -40,6 +41,28 @@ pub(super) fn adapt<'program>(
     }
 
     Ok(())
+}
+
+/// Takes out each abstract method of a trait that another trait gives with a body.
+fn settle_abstract(groups: &mut [Vec<Given<'_>>]) {
+    let members = || groups.iter().flatten().flat_map(|held| &held.members);
+    let written: Vec<Vec<u8>> = members()
+        .filter_map(|member| match member {
+            ClassLikeMember::Method(method) if matches!(method.body, MethodBody::Concrete(_)) => {
+                Some(method.name.value.to_ascii_lowercase())
+            }
+            _ => None,
+        })
+        .collect();
+    for held in groups.iter_mut().flatten() {
+        held.members.retain(|member| match member {
+            ClassLikeMember::Method(method) => {
+                matches!(method.body, MethodBody::Concrete(_))
+                    || !written.contains(&method.name.value.to_ascii_lowercase())
+            }
+            _ => true,
+        });
+    }
 }
 
 fn adapt_one<'program>(
@@ -101,6 +124,7 @@ fn adapt_one<'program>(
             }
         }
     }
+    settle_abstract(&mut adapted);
     collides(classes, at, &adapted)?;
     let mut traits = Vec::new();
     for held in adapted.into_iter().flatten() {

@@ -1158,6 +1158,73 @@ Argument #3 must be of type Shown, int given
 }
 
 #[test]
+fn a_class_has_the_methods_its_traits_ask_for() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+trait Asks
+{
+    abstract public function name(): string;
+
+    public function greet(): string
+    {
+        return 'hi ' . $this->name();
+    }
+}
+trait Gives
+{
+    public function name(): string
+    {
+        return 'given';
+    }
+}
+class First
+{
+    use Asks, Gives;
+}
+class Second
+{
+    use Gives;
+    use Asks;
+}
+class Base
+{
+    public function name(): string
+    {
+        return 'base';
+    }
+}
+class Third extends Base
+{
+    use Asks;
+}
+class Fourth extends Base
+{
+    use Asks;
+
+    public function name(): string
+    {
+        return 'own ' . parent::name();
+    }
+}
+final class Main
+{
+    public static function run(): int
+    {
+        foreach ([new First(), new Second(), new Third(), new Fourth()] as $one) {
+            echo $one->greet(), ', ';
+        }
+        echo (new First())->name(), (new Third())->name(), "\n";
+
+        return 0;
+    }
+}
+"#;
+
+    assert_eq!(printed(&[("Main.php", source)])?, "hi given, hi given, hi base, hi own base, givenbase\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_pipe_passes_its_left_side_to_the_callable() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"<?php
 final class Maker

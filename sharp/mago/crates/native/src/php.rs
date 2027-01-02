@@ -2382,7 +2382,14 @@ impl<'program> Front<'program> {
 
         // A class's method, its own or one it extends, comes before an interface's declaration of it, wherever the
         // interface stands among what the class has.
-        found().find(|(at, _)| !self.is_interface(*at)).or_else(|| found().next())
+        // So does one it extends, before the abstract one a trait asks for.
+        let asked = |(at, method): &(usize, &Method<'_>)| {
+            matches!(method.body, MethodBody::Abstract(_)) && self.declaring(*at, name).is_some_and(|(of, _)| of != *at)
+        };
+        found()
+            .find(|held| !self.is_interface(held.0) && !asked(held))
+            .or_else(|| found().find(|(at, _)| !self.is_interface(*at)))
+            .or_else(|| found().next())
     }
 
     /// Whether a class below this one declares the method again, so the object's class picks which runs.
