@@ -193,6 +193,16 @@ impl Front<'_, '_> {
                     }
                 }
                 [StringPart::Literal(kind), number, StringPart::Literal(end)]
+                    if kind.value == Some(b"signal\n".as_slice()) && end.value == Some(b"\ncount".as_slice()) =>
+                {
+                    if let Some(number) = value(number) {
+                        let signal = self.expression(body, number)?;
+                        let seen = mir::Expression::Runtime("sharp_signal_count", Type::Int, vec![signal]);
+
+                        return Ok(mir::Expression::IntToText(Box::new(seen)));
+                    }
+                }
+                [StringPart::Literal(kind), number, StringPart::Literal(end)]
                     if kind.value == Some(b"signal\n".as_slice()) && end.value == Some(b"\nwait".as_slice()) =>
                 {
                     if let Some(number) = value(number) {

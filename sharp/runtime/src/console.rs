@@ -4,8 +4,10 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::io::StdoutLock;
 use std::io::Write;
+use std::mem::ManuallyDrop;
 
 use crate::Warn;
+use crate::value::Text;
 
 /// Writes `length` bytes at `text` to standard output. A closed standard output ends the process with the exit code of
 /// an uncaught exception.
@@ -24,6 +26,12 @@ pub unsafe extern "C" fn sharp_console_write(text: *const u8, length: usize) {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_console_write_int(value: i64) {
     log(|output| write!(output, "{value}"));
+}
+
+/// Writes the text to standard error, and says whether it took all of it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_console_write_error(text: ManuallyDrop<Text>) -> bool {
+    std::io::stderr().write_all(&text).is_ok()
 }
 
 thread_local! {

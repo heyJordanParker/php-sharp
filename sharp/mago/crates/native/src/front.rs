@@ -1072,8 +1072,9 @@ struct DeclaredMethod {
     variadic: bool,
     /// The value of each of its last parameters that have one, which a call that leaves them out gives.
     optional: Vec<Fallback>,
-    /// Whether it is a constructor that takes a `Console`, which only the program's start can give.
-    takes_console: bool,
+    /// The places of the parameters of a constructor that take a `Console`. The program writes to the system's itself, so
+    /// compiled code passes none.
+    consoles: Vec<usize>,
     /// Whether it is compiled only for a program that calls it: a member of an `extension` block, or a method of a
     /// library class that declares more than any one program uses.
     when_used: bool,
@@ -1237,7 +1238,8 @@ struct Signature {
     variadic: Option<Type>,
     optional: Vec<Fallback>,
     is_static: bool,
-    takes_console: bool,
+    /// The places of the parameters that take a `Console`, which are no parameters of the compiled code.
+    consoles: Vec<usize>,
     /// The type of each type parameter of the class, then of the method.
     arguments: Vec<(Vec<u8>, Concrete)>,
 }
@@ -1351,7 +1353,7 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
         variadic,
         optional: method.optional.clone(),
         is_static: method.is_static,
-        takes_console: method.takes_console,
+        consoles: method.consoles.clone(),
         arguments,
     })
 }
@@ -1417,6 +1419,9 @@ pub fn bindings(
             BindingValueMetadata::Expression(name) => {
                 let mut parameters = Vec::new();
                 for parameter in written.parameter_list.iter().flat_map(|list| list.parameters.iter()) {
+                    if front.is_console(parameter) {
+                        continue;
+                    }
                     let Some(hint) = &parameter.hint else {
                         return front.refuse(written, "A binding's parameter with no type");
                     };
@@ -5046,6 +5051,28 @@ fn received_by_ref(checked: &CheckedProgram<'_>, tables: &Tables) -> HashSet<Vec
         .collect()
 }
 
+/// The statement that writes the parts to standard error, and throws where that is closed.
+fn error_write(parts: Vec<mir::Part>) -> mir::Statement {
+    let text = mir::Expression::Join(
+        parts
+            .into_iter()
+            .map(|part| match part {
+                mir::Part::Text(text) => mir::Expression::Text(text),
+                mir::Part::Int(value) => mir::Expression::IntToText(Box::new(value)),
+                mir::Part::Value(value) => value,
+            })
+            .collect(),
+    );
+    let written = mir::Expression::Runtime("sharp_console_write_error", Type::Bool, vec![text]);
+    let closed = mir::Expression::Text(b"Console.writeError: standard error is closed".to_vec());
+
+    mir::Statement::If {
+        condition: mir::Expression::Unary(mir::Unary::Not, Box::new(written)),
+        then: vec![mir::Statement::Throw(mir::Expression::Exception(mir::Exception::Io, Box::new(closed)))],
+        otherwise: Vec::new(),
+    }
+}
+
 /// The `int?` of the place `at` gives, which is below 0 for none.
 fn place_or_null(body: &mut Body<'_>, at: mir::Expression) -> mir::Expression {
     let found = body.temporary(Type::Int);
@@ -5478,7 +5505,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         yields: false,
                         variadic: false,
                         optional: Vec::new(),
-                        takes_console: false,
+                        consoles: Vec::new(),
                         when_used: false,
                         receives: false,
                         by_ref: false,
@@ -5652,7 +5679,7 @@ impl<'program, 'check> Front<'program, 'check> {
             yields: false,
             variadic: false,
             optional: Vec::new(),
-            takes_console: false,
+            consoles: Vec::new(),
             when_used: false,
             receives: false,
             by_ref: false,
@@ -5699,7 +5726,7 @@ impl<'program, 'check> Front<'program, 'check> {
             },
             variadic: method.parameter_list.parameters.iter().any(|parameter| parameter.ellipsis.is_some()),
             optional: self.optional(method)?,
-            takes_console: false,
+            consoles: Vec::new(),
             when_used: false,
             receives: false,
             by_ref: false,
@@ -5737,7 +5764,7 @@ impl<'program, 'check> Front<'program, 'check> {
             yields: false,
             variadic: constructor.parameter_list.parameters.iter().any(|parameter| parameter.ellipsis.is_some()),
             optional: self.optional_of(&constructor.parameter_list)?,
-            takes_console: false,
+            consoles: Vec::new(),
             when_used: false,
             receives: false,
             by_ref: false,
@@ -5846,7 +5873,7 @@ impl<'program, 'check> Front<'program, 'check> {
             yields: false,
             variadic: false,
             optional: Vec::new(),
-            takes_console: false,
+            consoles: Vec::new(),
         };
         let mut methods = Vec::new();
         if indexer.get().is_some() {
@@ -5926,7 +5953,7 @@ impl<'program, 'check> Front<'program, 'check> {
             yields: false,
             variadic: false,
             optional: Vec::new(),
-            takes_console: false,
+            consoles: Vec::new(),
             when_used: false,
             receives: false,
             by_ref: false,
@@ -6828,7 +6855,7 @@ impl<'program, 'check> Front<'program, 'check> {
             yields: false,
             variadic: false,
             optional: Vec::new(),
-            takes_console: false,
+            consoles: Vec::new(),
             when_used: !union && self.key(class).starts_with(b"sharp\\"),
             receives: false,
             by_ref: false,
@@ -6979,9 +7006,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     empty_constructor =
                         matches!(&method.body, MethodBody::Concrete(block) if block.statements.is_empty());
                     constructor.optional = self.optional(method)?;
-                    for parameter in &method.parameter_list.parameters {
+                    for (place, parameter) in method.parameter_list.parameters.iter().enumerate() {
                         if self.is_console(parameter) {
-                            constructor.takes_console = true;
+                            constructor.consoles.push(place);
                             continue;
                         }
                         let written = self.parameter(parameter, &type_parameters)?;
@@ -7416,7 +7443,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         yields: false,
                         variadic: false,
                         optional: Vec::new(),
-                        takes_console: false,
+                        consoles: Vec::new(),
                         when_used: false,
                         receives: false,
                         by_ref: false,
@@ -8967,7 +8994,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let MethodBody::Concrete(block) = &named.body else {
             return self.refuse(named, "A named constructor with no body");
         };
-        if initializer.is_super() || constructor.takes_console || constructor.variadic.is_some() {
+        if initializer.is_super() || !constructor.consoles.is_empty() || constructor.variadic.is_some() {
             return self.refuse(named, "A named constructor that does not call the main constructor with `this(…)`");
         }
         if !Node::Block(block).filter_map(|node| matches!(node, Node::Return(_)).then_some(())).is_empty() {
@@ -11238,6 +11265,7 @@ impl<'program, 'check> Front<'program, 'check> {
         match target.name.as_bytes() {
             b"write" => Some(mir::Statement::Write),
             b"writeLine" => Some(mir::Statement::WriteLine),
+            b"writeError" => Some(error_write),
             _ => None,
         }
     }
@@ -11864,14 +11892,12 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                     return self.refuse(expression, "A `new` of other than a class of the program");
                 };
-                if constructor.takes_console {
-                    return self.refuse(expression, "A `new` of a class that takes a `Console`");
-                }
                 let values = match &instantiation.argument_list {
-                    Some(arguments) => self.arguments(
+                    Some(arguments) => self.arguments_but(
                         body,
                         expression,
                         arguments,
+                        &constructor.consoles,
                         &constructor.parameters,
                         constructor.variadic,
                         &constructor.optional,
@@ -14149,7 +14175,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 && let Some(Argument::Positional(first)) = arguments.arguments.first()
                 && self.type_of(body, first.value)? != Type::Text
             {
-                return self.refuse(expression, "`intval` of other than a `string`");
+                return match self.table_call(body, expression, name.value, arguments)? {
+                    Some(call) => Ok(call),
+                    None => self.refuse(expression, "`intval` of other than a `string`"),
+                };
             }
             let mut variadic = matches!(builtin.symbol, "sharp_sprintf_values" | "sharp_pack").then_some(Type::Mixed);
             // `pack` of a spread `List<int>` takes the list as it is.
@@ -15771,6 +15800,9 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let mut declared = Vec::new();
         for parameter in binding.parameter_list.iter().flat_map(|list| list.parameters.iter()) {
+            if self.is_console(parameter) {
+                continue;
+            }
             let name = variable_name(parameter.variable.name);
             let local = body.declare(&name, Type::Object);
             declared.push((name, parameter.variable.span.start.offset, local));
@@ -16263,12 +16295,35 @@ impl<'program, 'check> Front<'program, 'check> {
         variadic: Option<Type>,
         optional: &[Fallback],
     ) -> Result<Vec<mir::Expression>, Unsupported> {
+        self.arguments_but(body, expression, arguments, &[], parameters, variadic, optional)
+    }
+
+    /// [`Self::arguments`] but those at the places `consoles`, each a `Console` that compiled code is passed none of.
+    fn arguments_but(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        arguments: &ArgumentList<'_>,
+        consoles: &[usize],
+        parameters: &[Type],
+        variadic: Option<Type>,
+        optional: &[Fallback],
+    ) -> Result<Vec<mir::Expression>, Unsupported> {
         let fixed = parameters.len() - usize::from(variadic.is_some());
         let mut given = Vec::with_capacity(arguments.arguments.len());
         // Each named argument with the parameter it fills, in the order written.
         let mut named = Vec::new();
-        for argument in &arguments.arguments {
+        for (place, argument) in arguments.arguments.iter().enumerate() {
             match argument {
+                Argument::Named(_) if !consoles.is_empty() => {
+                    return self.refuse(expression, "A named argument beside a `Console`");
+                }
+                Argument::Positional(argument) if consoles.contains(&place) => {
+                    let read = argument.value.unparenthesized();
+                    if !matches!(read, Expression::ConstantAccess(_) | Expression::Access(Access::Property(_))) {
+                        return self.refuse(expression, "A `Console` other than one that was taken");
+                    }
+                }
                 Argument::Positional(argument) => given.push((argument.ellipsis.is_some(), argument.value)),
                 Argument::Named(argument) => {
                     let filled = self.checked.types().named_parameter(argument);
@@ -16970,7 +17025,7 @@ fn declared_accessor(name: Vec<u8>, kind: Written, is_static: bool) -> DeclaredM
         yields: false,
         variadic: false,
         optional: Vec::new(),
-        takes_console: false,
+        consoles: Vec::new(),
         when_used: false,
         receives: false,
         by_ref: false,

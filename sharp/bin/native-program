@@ -64,7 +64,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web visitors requests statics lazy_properties shared waits postgres columns families rules filtered saved included stores searches widened sqlite timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web visitors requests statics lazy_properties shared waits postgres columns families rules filtered saved included stores searches widened queued sqlite timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -5094,6 +5094,82 @@ diff <("$project/widened" 2>&1) - <<'OUTPUT'
 1 {"ada":36}
 OUTPUT
 echo "The native program read lists of one type as lists of any."
+}
+
+queued() {
+# Jobs queued at once, after another and for later, by a class that a module gives the `Console`, and a line on standard
+# error.
+cd "$project"
+"$sharp" new console queued-app
+cd queued-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+import Sharp.Jobs.Jobs;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+public class Commands
+{
+    public Commands(private Console console, private Database database, private Jobs jobs, private Clock clock) {}
+
+    public async void main()
+    {
+        await this.database.execute(
+            "CREATE TABLE sharp_jobs (id INTEGER PRIMARY KEY, event TEXT, payload TEXT, run_at INTEGER, attempts INTEGER, state TEXT, taken_at INTEGER, error TEXT, parent_id INTEGER)",
+        );
+        const first = await this.jobs.enqueue(new Placed("lamp", 2));
+        await this.jobs.continueWith(new Placed("chair", 1), first);
+        await this.jobs.enqueue(new Placed("late", 1), this.clock.now().plus(Duration.ofHours(1)));
+        const asked = [1, 3];
+        for (const row of await this.database.query(
+            "SELECT id, event, payload, state, parent_id, run_at > strftime('%s') + 60 AS later FROM sharp_jobs WHERE id >= ? AND id <= ?",
+            asked,
+        )) {
+            this.console.writeLine(Json.encode(row));
+        }
+        this.console.writeError("queued\n");
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemSqliteDatabase;
+import Sharp.IO.Console;
+import Sharp.Jobs.Jobs;
+import Sharp.Random;
+import Sharp.Time.Clock;
+
+module
+{
+    singleton Database = new SystemSqliteDatabase(":memory:");
+    singleton Jobs(Database database, Clock clock, Console console, Random random) = new Jobs(
+        database,
+        clock,
+        console,
+        random,
+    );
+}
+SHARP
+cat > app/Placed.sharp <<'SHARP'
+namespace App;
+
+internal event Placed(string sku, int count);
+SHARP
+"$sharp" debug native "$project/queued" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/queued" > queued.out 2> queued.err
+diff <(cat queued.out queued.err) - <<'OUTPUT'
+{"id":1,"event":"App.Placed","payload":"{\u0022sku\u0022:\u0022lamp\u0022,\u0022count\u0022:2}","state":"queued","parent_id":null,"later":0}
+{"id":2,"event":"App.Placed","payload":"{\u0022sku\u0022:\u0022chair\u0022,\u0022count\u0022:1}","state":"awaiting","parent_id":1,"later":0}
+{"id":3,"event":"App.Placed","payload":"{\u0022sku\u0022:\u0022late\u0022,\u0022count\u0022:1}","state":"queued","parent_id":null,"later":1}
+queued
+OUTPUT
+echo "The native program queued jobs."
 }
 
 stores() {
