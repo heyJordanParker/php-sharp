@@ -31,12 +31,16 @@ pub const LIBRARY_CODEX: &str = "library.codex";
 /// from, which no release holds.
 const MAGIC: &[u8; 8] = b"SHARPCDX";
 
-type Tables = (Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body, Vec<Body>)>);
+/// Each class-like of the library by its name as written, with the file the release named as its declaring file and
+/// whether it is PHP#, in name order.
+type Classes = Vec<(Word, FileId, bool)>;
 
-/// The codex's first section, which every analysis reads whole: the scan, the offset of each effect summary by its body
-/// and of each inline form by its name in the entries that follow, the library bodies that override each body, and how
-/// many bytes the entries take.
-type Head = (CodebaseMetadata, Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body, Vec<Body>)>, u64);
+type Tables = (Classes, Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body, Vec<Body>)>);
+
+/// The codex's first section, which every analysis reads whole: the scan, its class-likes, the offset of each effect
+/// summary by its body and of each inline form by its name in the entries that follow, the library bodies that override
+/// each body, and how many bytes the entries take.
+type Head = (CodebaseMetadata, Classes, Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body, Vec<Body>)>, u64);
 
 /// The standard library as one release compiled it.
 ///
@@ -54,6 +58,8 @@ type Head = (CodebaseMetadata, Vec<(Body, u32)>, Vec<(Vec<u8>, u32)>, Vec<(Body,
 #[derive(Debug)]
 pub struct LibraryCodex {
     pub(crate) metadata: CodebaseMetadata,
+    /// What [`Self::classes`] gives, so naming the library's class-likes decodes none of them.
+    classes: Classes,
     /// The ID of the blob of the effect summaries, which every edit's effects name starts from, so no edit encodes and
     /// hashes the whole library's summaries again.
     pub(crate) summaries: ObjectId,
@@ -76,7 +82,7 @@ pub struct LibraryCodex {
     /// Where [`Self::relocate`] moved each file the translations name, which [`Self::translations`] applies as it
     /// decodes them.
     moved: HashMap<FileId, (FileId, Vec<u8>)>,
-    translations: OnceLock<Vec<Arc<Translation>>>,
+    translations: OnceLock<Option<Vec<Arc<Translation>>>>,
 }
 
 /// Why a codex can't be read.
@@ -125,15 +131,21 @@ impl LibraryCodex {
         }
 
         let declarations = declarations_blob(&metadata);
+        let mut classes: Classes = metadata
+            .class_likes
+            .values()
+            .map(|class| (class.original_name, class.span.file_id, class.flags.is_sharp()))
+            .collect();
+        classes.sort_unstable();
 
         Self::assembled(
             metadata,
             ObjectId::of_blob(&summaries_blob(&effect_summaries)),
             declarations,
             entries.into(),
-            (summary_table, form_table, overriders),
+            (classes, summary_table, form_table, overriders),
             Bytes::new(),
-            OnceLock::from(translations),
+            OnceLock::from(Some(translations)),
         )
     }
 
@@ -143,12 +155,13 @@ impl LibraryCodex {
         summaries: ObjectId,
         declarations: ObjectId,
         entries: Bytes,
-        (summary_table, form_table, overriders): Tables,
+        (classes, summary_table, form_table, overriders): Tables,
         stored: Bytes,
-        translations: OnceLock<Vec<Arc<Translation>>>,
+        translations: OnceLock<Option<Vec<Arc<Translation>>>>,
     ) -> Self {
         Self {
             metadata,
+            classes,
             summaries,
             declarations,
             summary_index: summary_table.iter().enumerate().map(|(slot, (body, _))| (*body, slot)).collect(),
@@ -184,16 +197,12 @@ impl LibraryCodex {
 
     /// Each class-like of the library, by its PHP name, with the file the release named as its declaring file.
     pub fn classes(&self) -> impl Iterator<Item = (Word, FileId)> {
-        self.metadata.class_like_rows().values().map(|class| (class.original_name, class.file_id))
+        self.classes.iter().map(|(name, file_id, _)| (*name, *file_id))
     }
 
     /// Each class-like of the library, by its name as written and whether it is PHP#, in order.
-    pub(crate) fn declared(&self) -> Vec<(Word, bool)> {
-        let rows = self.metadata.class_like_rows().values();
-        let mut declared: Vec<(Word, bool)> = rows.map(|class| (class.original_name, class.flags.is_sharp())).collect();
-        declared.sort_unstable();
-
-        declared
+    pub(crate) fn declared(&self) -> impl Iterator<Item = (Word, bool)> {
+        self.classes.iter().map(|(name, _, is_sharp)| (*name, *is_sharp))
     }
 
     /// Keeps `moved`, which names each file the codex's translations name as [`Translation::relocate`] takes it: the
@@ -228,18 +237,19 @@ impl LibraryCodex {
     ///
     /// Returns [`CodexError::Unreadable`] when the codex's translations are damaged.
     pub fn translations(&self) -> Result<&[Arc<Translation>], CodexError> {
-        if let Some(translations) = self.translations.get() {
-            return Ok(translations);
-        }
-        let (mut translations, _) =
-            bincode::serde::decode_from_slice::<Vec<Translation>, _>(&self.stored, bincode::config::standard())
-                .map_err(|_| CodexError::Unreadable)?;
-        let moved = |file_id| self.moved.get(&file_id).cloned();
-        for translation in &mut translations {
-            translation.relocate(moved);
-        }
+        let read = || {
+            let (mut translations, _) =
+                bincode::serde::decode_from_slice::<Vec<Translation>, _>(&self.stored, bincode::config::standard())
+                    .ok()?;
+            let moved = |file_id| self.moved.get(&file_id).cloned();
+            for translation in &mut translations {
+                translation.relocate(moved);
+            }
 
-        Ok(self.translations.get_or_init(|| translations.into_iter().map(Arc::new).collect()))
+            Some(translations.into_iter().map(Arc::new).collect())
+        };
+
+        self.translations.get_or_init(read).as_deref().ok_or(CodexError::Unreadable)
     }
 
     /// The bytes [`Self::decode`] reads back, which name `release`, the PHP# release that wrote them, and `sources`, the
@@ -258,13 +268,20 @@ impl LibraryCodex {
         let encoded = |error| OrchestratorError::General(format!("The library's codex does not encode: {error}."));
         bytes.extend(
             bincode::serde::encode_to_vec(
-                (&self.metadata, &self.summary_table, &self.form_table, &self.overriders, self.entries.len() as u64),
+                (
+                    &self.metadata,
+                    &self.classes,
+                    &self.summary_table,
+                    &self.form_table,
+                    &self.overriders,
+                    self.entries.len() as u64,
+                ),
                 bincode::config::standard(),
             )
             .map_err(encoded)?,
         );
         bytes.extend(&self.entries);
-        match self.translations.get() {
+        match self.translations.get().and_then(Option::as_ref) {
             Some(translations) => {
                 bytes
                     .extend(bincode::serde::encode_to_vec(translations, bincode::config::standard()).map_err(encoded)?);
@@ -293,7 +310,7 @@ impl LibraryCodex {
         let (summaries, rest) = rest.split_first_chunk::<32>().ok_or(CodexError::Unreadable)?;
         let (declarations, rest) = rest.split_first_chunk::<32>().ok_or(CodexError::Unreadable)?;
 
-        let ((metadata, summary_table, form_table, overriders, entries_size), read) =
+        let ((metadata, classes, summary_table, form_table, overriders, entries_size), read) =
             sharing(bytes, || bincode::serde::decode_from_slice::<Head, _>(rest, bincode::config::standard()))
                 .map_err(|_| CodexError::Unreadable)?;
         let after = rest.get(read..).ok_or(CodexError::Unreadable)?;
@@ -310,7 +327,7 @@ impl LibraryCodex {
                 ObjectId::from_bytes(*summaries),
                 ObjectId::from_bytes(*declarations),
                 bytes.slice_ref(entries),
-                (summary_table, form_table, overriders),
+                (classes, summary_table, form_table, overriders),
                 bytes.slice_ref(stored),
                 OnceLock::new(),
             ),

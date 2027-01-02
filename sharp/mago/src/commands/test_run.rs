@@ -40,6 +40,9 @@ const TEST_DETAILED: &str = "SHARP_TEST_DETAILED";
 /// How long a process that was asked what it was doing may stay silent before it is killed.
 const SILENCE: Duration = Duration::from_secs(1);
 
+/// The work that is worth a test process of its own, about what the start of one takes.
+const WORTH_A_PROCESS: Duration = Duration::from_millis(20);
+
 /// The lines of what a test printed that its block holds, without `--output detailed`.
 const PRINTED_LINES: usize = 10;
 
@@ -158,6 +161,8 @@ struct Failed {
 #[derive(Default)]
 struct Outcome {
     cases: usize,
+    /// How long its cases took together.
+    took: Duration,
     passed: usize,
     failed: usize,
     first: Option<Failed>,
@@ -192,8 +197,8 @@ impl Drop for ListFile {
 }
 
 impl TestRun<'_> {
-    /// Runs each test of `tests` that `skipped` does not name, on a fresh object for each case, in at most `threads`
-    /// processes of the install's engine host, each running its share of the cases in turn. It prints each failed test
+    /// Runs each test of `tests` that `skipped` does not name, on a fresh object for each case, in as many processes of
+    /// the install's engine host as [`workers`] says, each running its share of the cases in turn. It prints each failed test
     /// as it fails and how the run ended, records in `passed` what each test of `tests` did, and succeeds when every
     /// case did.
     pub(crate) fn methods(
@@ -217,8 +222,7 @@ impl TestRun<'_> {
             .filter(|test| !skipped.contains_key(&test.name))
             .filter(|test| filter.is_none_or(|filter| test.name.contains(filter)))
             .collect();
-        // Only a test with arguments has more than one case.
-        let workers = if listed.iter().any(|test| test.takes_arguments) { threads } else { threads.min(listed.len()) };
+        let workers = workers(&listed, passed, threads);
         let runner = root.join(".sharp/tests.php");
         if !std::fs::read_to_string(&runner).is_ok_and(|current| current == TEST_RUNNER)
             && let Err(error) = std::fs::write(&runner, TEST_RUNNER)
@@ -295,6 +299,20 @@ impl TestRun<'_> {
 
         run.finish(tests, passed, clock.now().duration_since(started), cases)
     }
+}
+
+/// How many processes run the tests `listed`, at most `threads`: as many as the time they took when they last passed
+/// fills. A test that never passed may take any time, so each of its cases counts as the work of a process, and only a
+/// test with arguments has more than one case.
+fn workers(listed: &[&TestHash], passed: &Passed, threads: usize) -> usize {
+    let work = listed.iter().map(|test| {
+        let cases = if test.takes_arguments { threads } else { 1 };
+
+        passed.took(&test.name).unwrap_or(WORTH_A_PROCESS * u32::try_from(cases).unwrap_or(u32::MAX))
+    });
+    let filled = work.sum::<Duration>().as_millis().div_ceil(WORTH_A_PROCESS.as_millis());
+
+    usize::try_from(filled).unwrap_or(threads).clamp(listed.len().min(1), threads.max(1))
 }
 
 /// One run as it goes.
@@ -435,6 +453,7 @@ impl Run<'_> {
         let Some(outcome) = self.tests.get_mut(&case.test) else {
             return;
         };
+        outcome.took += time;
         if let Some(failure) = failure {
             outcome.failed += 1;
             self.failed += 1;
@@ -528,12 +547,14 @@ impl Run<'_> {
             print_block(name, outcome);
         }
         // Which tests an unnamed process held is unknown, so no test is known to have passed every one of its cases.
-        let ran: BTreeMap<String, Option<usize>> = if self.unnamed > 0 {
+        let ran: BTreeMap<String, Option<(usize, Duration)>> = if self.unnamed > 0 {
             self.with_arguments.keys().map(|name| ((*name).to_owned(), None)).collect()
         } else {
             self.tests
                 .iter()
-                .map(|(name, outcome)| (name.clone(), (outcome.passed == outcome.cases).then_some(outcome.cases)))
+                .map(|(name, outcome)| {
+                    (name.clone(), (outcome.passed == outcome.cases).then_some((outcome.cases, outcome.took)))
+                })
                 .collect()
         };
         passed.record(tests, &ran);
@@ -660,6 +681,8 @@ fn count_of(count: usize, noun: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use mago_database::file::FileId;
+
     use super::*;
 
     #[test]
@@ -667,6 +690,29 @@ mod tests {
         assert_eq!(count_of(1, "test"), "1 test");
         assert_eq!(count_of(998, "test"), "998 tests");
         assert_eq!(count_of(10_001, "test"), "10,001 tests");
+    }
+
+    /// Fast tests share one process, slow ones get one each up to the threads, and so do those that never passed.
+    #[test]
+    fn a_run_starts_as_many_processes_as_its_tests_last_took_to_fill() {
+        let tests: Vec<TestHash> = ["A::a", "A::b", "A::c"]
+            .map(|name| TestHash { name: name.to_owned(), hash: Some(1), file: FileId::zero(), takes_arguments: false })
+            .into();
+        let listed: Vec<&TestHash> = tests.iter().collect();
+        let after = |milliseconds: u64| {
+            let took = Some((1, Duration::from_millis(milliseconds)));
+            let mut passed = Passed::default();
+            passed.record(&tests, &tests.iter().map(|test| (test.name.clone(), took)).collect());
+
+            passed
+        };
+
+        assert_eq!(workers(&listed, &after(0), 8), 1);
+        assert_eq!(workers(&listed, &after(1), 8), 1);
+        assert_eq!(workers(&listed, &after(1000), 8), 8);
+        assert_eq!(workers(&listed, &Passed::default(), 8), 3);
+        assert_eq!(workers(&listed, &Passed::default(), 2), 2);
+        assert_eq!(workers(&[], &Passed::default(), 8), 0);
     }
 
     #[test]

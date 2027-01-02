@@ -672,7 +672,7 @@ sharp test --all
 
 - **A test that has to be skipped after an unrelated edit binds each effect it reaches to a fake,** as `singleton Clock = FakeClock;`, and names a library's effects in place of `uses any`. A test on a real database runs every time, so it holds only what the database itself decides, such as a constraint or row security.
 - **PHP# makes no database for a test.** The test module binds the real one, as `singleton Database = new SystemPostgresDatabase(…);`. Tests run at the same time in several processes, so each test makes rows of its own, or a database of its own when it writes what every test reads.
-- **`sharp test` starts one process for each processor of the computer.** `--threads 4` lowers it. Two checkouts of one app share none of PHP#'s files. They share the databases, caches and ports the app names, so an app with several checkouts takes those names from the checkout.
+- **`sharp test` starts at most one process for each processor of the computer.** `--threads 4` lowers it. Tests that last ran in a few milliseconds share a process, and one that never passed counts as a slow one. Two checkouts of one app share none of PHP#'s files. They share the databases, caches and ports the app names, so an app with several checkouts takes those names from the checkout.
 
 ### Code a framework calls
 

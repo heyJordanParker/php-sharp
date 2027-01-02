@@ -51,6 +51,8 @@ use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_analyzer::plugin::PluginError;
+use mago_analyzer::reach::Walked;
+use mago_analyzer::reach::walk_tests;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_composer::autoload::MAPS;
 use mago_composer::autoload::vendor_folder;
@@ -2566,7 +2568,7 @@ fn hosted(
     let hosts_folder = hosts_folder_of(configuration, &root)?;
     let hosts = hosts_key(configuration);
     let mut server = match loaded {
-        Loaded::Analysis(server, _) => *server,
+        Loaded::Analysis(server, ..) => *server,
         _ => {
             let mut server = project_server(configuration, &orchestrator)?;
             if let Some(Kept { marker, analysis: Some(tree), .. }) = &kept {
@@ -2678,8 +2680,9 @@ pub(crate) enum Loaded {
     /// The analysis the run reports instead of analyzing again, and its issues: the compile's own, which a project with
     /// no extension host enabled reports and the analysis with the hosts rechecks over, or else that analysis with the
     /// hosts, as [`hosted`] runs it. Its database holds each package's `.sharp` file as a file of the project, which
-    /// the compile checks too, and it reports in every file but those, whose refusals the compile's outcome holds.
-    Analysis(Box<Server>, IssueCollection),
+    /// the compile checks too, and it reports in every file but those, whose refusals the compile's outcome holds. What
+    /// the walk of each test found comes with the analysis that was walked beside the compile.
+    Analysis(Box<Server>, IssueCollection, Option<Walked>),
     /// The listing of the project and the record, when the compile had nothing to do, so the run's load takes the one
     /// listing the compile's check made, each file's hash taken from the record, in place of listing the project again.
     Unchanged(Box<Unchanged>),
@@ -2882,7 +2885,7 @@ pub(crate) fn compile_with_hosts(
         keep_hosts_run(configuration, *marker, held, hosts_key(configuration), &reads, &errors, &database)?;
     }
 
-    Ok((started, outcome, Loaded::Analysis(Box::new(server), issues)))
+    Ok((started, outcome, Loaded::Analysis(Box::new(server), issues, None)))
 }
 
 /// Compiles the project with `configuration`, which enables no extension host, into its `.sharp` folder, as [`compile`]
@@ -3197,6 +3200,12 @@ fn compiled_unless_overtaken(
         }
     };
     let (library, codex) = library;
+    // A project whose last compile kept proofs checks its laws again, which takes what the library's code says to them.
+    let _library_laws = codex.clone().filter(|_| compiled_folder.join(PROOFS).is_file()).and_then(|codex| {
+        Alongside::start("library-laws", configuration, move || {
+            let _ = codex.translations();
+        })
+    });
     let library_classes = library_classes(&root, &database, codex.as_deref());
     // The library's own package, whose root is the project's, compiles the library once for every platform, as PHP#
     // releases it, so each of its compiled files names the release in place of this checker build.
@@ -3322,6 +3331,13 @@ fn compiled_unless_overtaken(
             let (beside, server) = (Arc::clone(beside), Arc::clone(&server));
 
             Alongside::start("native", configuration, move || beside.compile(&server))
+        });
+        let walked = reports.then(|| {
+            let server = Arc::clone(&server);
+
+            Alongside::start("tests-walk", configuration, move || {
+                walk_tests(server.codebase(), server.symbol_references())
+            })
         });
         let split = (is_final && record.is_some()).then(|| {
             let server = Arc::clone(&server);
@@ -3612,6 +3628,7 @@ fn compiled_unless_overtaken(
             }
         };
         drop((native, engine));
+        let walked = walked.flatten().and_then(Alongside::end);
         let Some(mut server) = Arc::into_inner(server) else {
             unreachable!("Each thread that reads the server ended.")
         };
@@ -3625,8 +3642,8 @@ fn compiled_unless_overtaken(
             hosts.hold(lock, held, exclusive, changed, recorded)?;
         }
         let loaded = match loaded_files {
-            _ if reports => Loaded::Analysis(Box::new(server), issues),
-            _ if hosts_key.is_some() => Loaded::Analysis(Box::new(server.unscoped()), issues),
+            _ if reports => Loaded::Analysis(Box::new(server), issues, walked),
+            _ if hosts_key.is_some() => Loaded::Analysis(Box::new(server.unscoped()), issues, None),
             Some(files) => Loaded::Files(Box::new(files), server.take_scans()),
             None if keeping == Keeping::Nothing => {
                 server.leak();

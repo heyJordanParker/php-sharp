@@ -1309,6 +1309,30 @@ impl CodebaseMetadata {
         Shared::head(self.method_entry(class, self.method_key(class, method))?).file_id
     }
 
+    /// The kind of the class-like [`Self::get_class_like`] finds, which decodes none that no write left stale.
+    #[must_use]
+    pub fn kind_of(&self, name: Word) -> Option<SymbolKind> {
+        let key = self.class_key(name);
+
+        self.class_like_kind(key).or_else(|| self.class_like_kind(*self.class_like_aliases.get(&key)?))
+    }
+
+    /// Each class-like that declares or inherits the method `name`, which decodes those below one that declares it.
+    #[must_use]
+    pub fn class_likes_with_method(&self, name: Word) -> Vec<Word> {
+        let declaring = self.function_likes.keys().filter(|(class, method)| *method == name && !class.is_empty());
+        let classes: WordSet = declaring
+            .flat_map(|(class, _)| {
+                std::iter::once(*class).chain(self.all_class_like_descendants.get(class).into_iter().flatten().copied())
+            })
+            .filter(|class| {
+                self.class_likes.get(class).is_some_and(|metadata| metadata.declaring_method_ids.contains_key(&name))
+            })
+            .collect();
+
+        classes.into_iter().collect()
+    }
+
     /// The flags of the method [`Self::get_method`] finds, which decodes none.
     #[must_use]
     pub fn method_flags(&self, class: Word, method: Word) -> Option<MetadataFlags> {

@@ -21,6 +21,7 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
+use rayon::prelude::*;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest;
@@ -318,7 +319,7 @@ impl Lean {
         let laws = Laws::new(&translations);
         let scripts: HashMap<&str, String> = laws
             .ordered
-            .iter()
+            .par_iter()
             .filter_map(|(_, law)| Some((law.statement.as_str(), scripted(law, &program)?)))
             .collect();
         let settings = settings(&library::sources(), HEARTBEATS, STEPS_HEARTBEATS);
@@ -338,20 +339,32 @@ impl Lean {
         let mut keys: HashMap<&str, String> = HashMap::default();
         let mut claimed = ProvedTests::default();
         let mut work: Vec<(&Translation, Vec<&Law>)> = Vec::new();
+        let stating: Vec<(&Arc<Translation>, &Law)> = translations
+            .iter()
+            .flat_map(|translation| translation.laws.iter().map(move |law| (translation, law)))
+            .collect();
+        // Each law's refusals, or its key where it has none.
+        let mut keyed = stating
+            .par_iter()
+            .map(|(_, law)| {
+                let refusals = refused(law, &program, &laws, errored);
+                let key = refusals.is_empty().then(|| proof_key(law, &program, &laws, &scripts, &settings));
+
+                (refusals, key)
+            })
+            .collect::<Vec<_>>()
+            .into_iter();
         for translation in translations.iter().filter(|translation| !translation.laws.is_empty()) {
             let mut proving = Vec::new();
-            for law in &translation.laws {
-                let refusals = refused(law, &program, &laws, errored);
-                if !refusals.is_empty() {
+            for (law, (refusals, key)) in translation.laws.iter().zip(&mut keyed) {
+                let Some(key) = key else {
                     if law.test.is_none() {
                         for issue in refusals {
                             report(&mut issues, translation, issue);
                         }
                     }
                     continue;
-                }
-
-                let key = proof_key(law, &program, &laws, &scripts, &settings);
+                };
                 match record.proofs.get(&key) {
                     Some(recorded) => match &law.test {
                         Some(claim) => claimed.add(claim, &recorded.judgment),

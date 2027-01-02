@@ -2887,6 +2887,7 @@ dependencies = [
  "mago-syntax",
  "mago-text-edit",
  "mago-word",
+ "rayon",
  "serde",
  "serde_json",
  "sha2 0.11.0",

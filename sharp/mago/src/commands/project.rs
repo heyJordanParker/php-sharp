@@ -444,12 +444,17 @@ impl TestCommand {
         let threads = configuration.threads.max(1);
         let sources = configuration.source.paths.clone();
         let build = BuildCommand { hashes_tests: true, ..BuildCommand::default() };
+        // Read beside the build, which writes none of the files it reads.
+        let passed = {
+            let root = root.clone();
+            std::thread::spawn(move || Passed::read(&root, project_key(&root, &sources)))
+        };
         let outcome = build.execute(configuration, color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
         }
         let tests = outcome.carries.tests.unwrap_or_default();
-        let mut passed = Passed::read(&root, project_key(&root, &sources));
+        let mut passed = passed.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         // A developer who names a test wants it run.
         let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };
         let run = TestRun {

@@ -1818,29 +1818,23 @@ impl IncrementalAnalysisService {
         made: &mut Translated,
     ) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
         let laws = Phase::start("laws");
-        let mut stored = Vec::new();
-        let translated_only: Vec<&Arc<File>> = files
+        let reached: Vec<(&Arc<File>, _)> = files
             .iter()
-            .filter(|file| {
-                let Some((_, record)) = first.kept.get(&file.id).filter(|_| rechecked.contains(&file.id)) else {
-                    return false;
-                };
-                let held = first
-                    .folder
-                    .last
-                    .translations
-                    .get(file.name.as_ref())
-                    .filter(|held| held.key == record.key)
-                    .and_then(|held| {
-                        let translation = held.read()?;
-                        (reach.answers(translation.asked(), &self.codebase) == held.answers).then_some(translation)
-                    });
-                let translate = held.is_none();
-                stored.extend(held);
-
-                translate
+            .filter(|file| rechecked.contains(&file.id))
+            .filter_map(|file| Some((file, &first.kept.get(&file.id)?.1)))
+            .collect();
+        let last = &first.folder.last.translations;
+        let held: Vec<Option<Translation>> = reached
+            .par_iter()
+            .map(|(file, record)| {
+                last.get(file.name.as_ref()).filter(|held| held.key == record.key).and_then(|held| {
+                    let translation = held.read()?;
+                    (reach.answers(translation.asked(), &self.codebase) == held.answers).then_some(translation)
+                })
             })
             .collect();
+        let translated_only: Vec<&Arc<File>> =
+            reached.iter().zip(&held).filter(|(_, held)| held.is_none()).map(|((file, _), _)| *file).collect();
         let refusals = &first.errors;
         let effects = self.effects_over(declarations);
         let translation = Phase::start("translation");
@@ -1896,7 +1890,7 @@ impl IncrementalAnalysisService {
                 translations.push(translation);
             }
         }
-        translations.extend(stored.into_iter().map(Arc::new));
+        translations.extend(held.into_iter().flatten().map(Arc::new));
         // The codex's translations are the library's declarations a law takes, so only a law checked again reads them.
         if !rechecked.is_empty() {
             translations.extend(self.codex_translations()?);

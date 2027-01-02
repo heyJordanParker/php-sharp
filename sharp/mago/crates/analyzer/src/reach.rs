@@ -37,6 +37,7 @@ use mago_word::WordSet;
 use mago_word::empty_word;
 use mago_word::word;
 use rayon::iter::IntoParallelIterator;
+use rayon::iter::IntoParallelRefIterator;
 use rayon::iter::ParallelIterator;
 use rayon::slice::ParallelSliceMut;
 
@@ -397,11 +398,8 @@ impl<'codebase> ReferenceGraph<'codebase> {
         names.extend(references.keys().copied());
         names.extend(references.values().flatten().map(|(target, _)| *target));
         names.extend(listening_rows.iter().map(|(key, _)| *key));
-        for (name, class) in codebase.class_likes.iter() {
-            if class.declaring_method_ids.contains_key(&word(PROGRAM_ENTRY)) {
-                names.insert((*name, word(PROGRAM_ENTRY)));
-            }
-        }
+        let entry = word(PROGRAM_ENTRY);
+        names.extend(codebase.class_likes_with_method(entry).into_iter().map(|class| (class, entry)));
         let mut class_names_used: WordSet = codebase.class_likes.keys().copied().collect();
         class_names_used.extend(names.iter().map(|(class, _)| *class).filter(|class| *class != empty_word()));
         class_names_used.extend(listening_rows.iter().flat_map(|(_, events)| events.iter().copied()));
@@ -422,7 +420,7 @@ impl<'codebase> ReferenceGraph<'codebase> {
 
         let empty: Vec<(SymbolIdentifier, SymbolReferenceKind)> = Vec::new();
         let declarations = names
-            .iter()
+            .par_iter()
             .map(|name| {
                 let (class, member) = *name;
                 let references = references.get(name).unwrap_or(&empty);
@@ -637,7 +635,7 @@ fn edges(
             } else {
                 // An enum's cases are its objects, which no `new` creates.
                 let creates = (member == word("__construct") && *kind == SymbolReferenceKind::Body)
-                    || codebase.get_class_like(class).is_some_and(|class| class.kind.is_enum());
+                    || codebase.kind_of(class).is_some_and(|kind| kind.is_enum());
 
                 Does::Calls { creates }
             };
@@ -890,17 +888,13 @@ fn definition_hashes(codebase: &CodebaseMetadata) -> HashMap<SymbolIdentifier, u
     let mut hashes = HashMap::default();
     for node in codebase.file_signatures.values().flat_map(|signature| &signature.ast_nodes) {
         let class = codebase.class_key(node.name);
-        if node.is_function || codebase.get_class_like(class).is_none() {
+        if node.is_function || codebase.class_like_flags(class).is_none() {
             hashes.insert((empty_word(), node.name), node.hash);
             continue;
         }
         hashes.insert((class, empty_word()), node.signature_hash);
-        let metadata = codebase.get_class_like(class);
         for member in &node.children {
-            let name = match metadata {
-                Some(metadata) if member.is_function => metadata.method_key(member.name),
-                _ => member.name,
-            };
+            let name = if member.is_function { codebase.method_key(class, member.name) } else { member.name };
             hashes.insert((class, name), member.hash);
         }
     }

@@ -1130,6 +1130,20 @@ fn two_compiles_of_the_same_library_write_the_same_codex() {
     assert_eq!(codex(), codex());
 }
 
+/// A codex a release wrote names each class of the library with the file that declares it, which the class map of every
+/// project's build lists.
+#[test]
+fn a_codex_read_back_names_each_class_of_the_library_and_its_file() {
+    let name = "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part.sharp";
+    let service = analyzed(&project(&[(name, "namespace Sharp;\n\npublic class Part { public int value() => 1; }\n")]));
+    let codex = service.library_codex(|issues| issues).expect("the library compiles");
+    let bytes = codex.encode("1.2.3", [0; 16]).expect("the codex encodes");
+
+    let (read, _) = LibraryCodex::decode(&Bytes::from(bytes), "1.2.3").expect("the codex decodes");
+
+    assert_eq!(read.classes().collect::<Vec<_>>(), [(word("Sharp\\Part"), FileId::new(name.as_bytes()))]);
+}
+
 /// A compile of the library after an edit writes the codex a compile of the edited library from scratch writes, so
 /// a library file added since the last compile is in it with every other.
 #[test]

@@ -370,8 +370,10 @@ impl AnalyzeCommand {
             orchestrator.set_external_analyzer_handle(external_analyzer);
         }
         // The run reports from the compile's analysis, or from the analysis with the hosts that followed it.
+        let mut walked = None;
         let (mut server, mut issues) = match loaded {
-            Loaded::Analysis(server, issues) => {
+            Loaded::Analysis(server, issues, tests) => {
+                walked = tests;
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 service_run_start = trace_enabled.then(Instant::now);
                 (*server, issues)
@@ -527,7 +529,10 @@ impl AnalyzeCommand {
         };
         issues.extend(refused);
         // A test refused for what it reaches is found by walking every test, which also hashes each.
-        let walked = walk_tests(server.codebase(), server.symbol_references());
+        // A file the async fixes changed was analyzed again, so a walk made before says nothing of it.
+        let walked = walked
+            .filter(|_| awaited_files.is_empty())
+            .unwrap_or_else(|| walk_tests(server.codebase(), server.symbol_references()));
         issues.extend(walked.refusals);
         issues.extend(failed_host);
         // The runner runs the tests that a PHP# file of the project's test folders declares.

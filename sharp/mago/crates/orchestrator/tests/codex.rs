@@ -8,6 +8,7 @@ use mago_hash::HashMap;
 use mago_orchestrator::service::incremental_analysis::codex::CodexError;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
 use mago_sharp_lean::Translation;
+use mago_word::Word;
 use mago_word::word;
 use std::sync::Arc;
 
@@ -82,6 +83,7 @@ fn a_codex_decodes_an_effect_summary_or_form_only_when_it_is_read() {
     let empty_head = bincode::serde::encode_to_vec(
         (
             CodebaseMetadata::default(),
+            Vec::<(Word, FileId, bool)>::new(),
             Vec::<(Body, u32)>::new(),
             Vec::<(Vec<u8>, u32)>::new(),
             Vec::<(Body, Vec<Body>)>::new(),
@@ -96,6 +98,7 @@ fn a_codex_decodes_an_effect_summary_or_form_only_when_it_is_read() {
     let head = bincode::serde::encode_to_vec(
         (
             CodebaseMetadata::default(),
+            Vec::<(Word, FileId, bool)>::new(),
             vec![(body, 0u32)],
             vec![(b"Sharp\\Part0::value".to_vec(), 1u32)],
             Vec::<(Body, Vec<Body>)>::new(),

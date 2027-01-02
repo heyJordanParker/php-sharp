@@ -25,6 +25,7 @@ mago-span = { workspace = true, features = ["serde"] }
 mago-syntax = { workspace = true }
 mago-text-edit = { workspace = true }
 mago-word = { workspace = true }
+rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
