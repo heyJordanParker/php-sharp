@@ -55,7 +55,7 @@ struct Run {
 const USED: u32 = u32::MAX;
 
 /// The free runs, those of 2^n pages and more in the n-th list.
-struct Free {
+pub(super) struct Free {
     lists: [*mut Run; LISTS],
     /// The pages given back in this while, and the fewest that were free and written to in it.
     given: usize,
@@ -70,7 +70,7 @@ const LISTS: usize = PAGES.ilog2() as usize + 1;
 // SAFETY: the runs are the program's, and only who holds the lock reads or writes the table.
 unsafe impl Send for Free {}
 
-static FREE: Lock<Free> = Lock::new(Free { lists: [null_mut(); LISTS], given: 0, fewest: 0 });
+pub(super) static FREE: Lock<Free> = Lock::new(Free { lists: [null_mut(); LISTS], given: 0, fewest: 0 });
 
 thread_local! {
     /// One free run of each length up to [`OWN`] pages, which no other thread sees.

@@ -53,17 +53,17 @@ struct Head {
 }
 
 /// The chunks that are in no use.
-static EMPTY: Lock<Empty> = Lock::new(Empty(null_mut()));
+pub(super) static EMPTY: Lock<Empty> = Lock::new(Empty(null_mut()));
 
-struct Empty(*mut Head);
+pub(super) struct Empty(*mut Head);
 
 // SAFETY: a chunk in no use is no thread's until one takes it.
 unsafe impl Send for Empty {}
 
 /// The part of the program's last area that is in no chunk yet, and the part of the last mixed chunk in no run.
-static AREA: Lock<Area> = Lock::new(Area { start: 0, left: 0, size: 512 * 1024, run: 0, run_left: 0 });
+pub(super) static AREA: Lock<Area> = Lock::new(Area { start: 0, left: 0, size: 512 * 1024, run: 0, run_left: 0 });
 
-struct Area {
+pub(super) struct Area {
     start: usize,
     left: usize,
     /// The bytes of the area before it.

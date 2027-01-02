@@ -38,6 +38,16 @@ impl<T> Lock<T> {
 
         Held(self)
     }
+
+    /// Takes the lock until [`release`](Self::release), as a fork does.
+    pub(super) fn hold(&self) {
+        std::mem::forget(self.lock());
+    }
+
+    /// Lets go of a lock that [`hold`](Self::hold) took.
+    pub(super) fn release(&self) {
+        self.held.store(false, Ordering::Release);
+    }
 }
 
 pub(super) struct Held<'lock, T>(&'lock Lock<T>);

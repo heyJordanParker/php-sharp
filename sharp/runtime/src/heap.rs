@@ -554,6 +554,36 @@ fn mapping_grew(old: usize, start: usize, more: usize) {
     }
 }
 
+/// Has every fork hold each of the heap's locks, so the copy, which has the forking thread alone, finds none held by a
+/// thread it doesn't have. The copy asks for memory before it starts its program.
+pub(crate) fn hold_over_forks() {
+    // SAFETY: the handlers take and let go of the heap's locks, and do nothing else.
+    unsafe { libc::pthread_atfork(Some(hold_locks), Some(release_locks), Some(release_locks)) };
+}
+
+/// Takes the heap's locks, a lock before each one that is taken while it is held.
+extern "C" fn hold_locks() {
+    for handed in &HANDED {
+        handed.hold();
+    }
+    chunks::AREA.hold();
+    chunks::EMPTY.hold();
+    SPARES.hold();
+    GROWN.hold();
+    pages::FREE.hold();
+}
+
+extern "C" fn release_locks() {
+    for handed in &HANDED {
+        handed.release();
+    }
+    chunks::AREA.release();
+    chunks::EMPTY.release();
+    SPARES.release();
+    GROWN.release();
+    pages::FREE.release();
+}
+
 static LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 static EXHAUSTED: OnceLock<fn()> = OnceLock::new();

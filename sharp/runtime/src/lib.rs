@@ -109,8 +109,9 @@ mod width;
 #[global_allocator]
 static HEAP: heap::Heap = heap::Heap;
 
-/// A program spawned as a keeper of a terminal runs that before `main`, and never reaches `main`.
+/// What runs before `main`. A program spawned as a keeper of a terminal is one from here on, and never reaches `main`.
 extern "C" fn start() {
+    heap::hold_over_forks();
     terminal::keeper::run_if_asked();
 }
 
