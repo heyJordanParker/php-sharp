@@ -55,6 +55,7 @@ use rayon::iter::ParallelIterator;
 
 use mago_database::Database;
 use mago_database::DatabaseReader;
+use mago_database::ReadDatabase;
 use mago_database::change::ChangeLog;
 use mago_database::file::File;
 use mago_orchestrator::Orchestrator;
@@ -325,7 +326,8 @@ impl IssueProcessor {
     /// The exit code is determined by the highest severity level of reported
     /// issues compared to the `--minimum-fail-level` threshold.
     fn handle_report_mode<'d>(&self, database: &'d Database<'d>, issues: IssueCollection) -> Result<ExitCode, Error> {
-        let read_database = database.read_only();
+        // Only an issue names a file.
+        let read_database = if issues.is_empty() { ReadDatabase::empty() } else { database.read_only() };
 
         let issues_to_report = issues;
 

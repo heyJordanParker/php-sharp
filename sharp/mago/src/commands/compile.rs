@@ -3223,7 +3223,7 @@ fn compiled_unless_overtaken(
     let library = match refusal {
         Ok(library) => library,
         Err(outcome) => {
-            let (outcome, database, kept) = finish(record, &record_path, outcome, &database, Vec::new())?;
+            let (outcome, database, kept) = finish(record, &record_path, outcome, &database, Vec::new(), keeping)?;
             drop(writing);
             if let Some((hosts, lock, held, exclusive, recorded)) = held {
                 hosts.hold(lock, held, exclusive, None, recorded)?;
@@ -3714,7 +3714,7 @@ fn compiled_unless_overtaken(
                 (outcome, database.read_only(), Some((marker, Held::default())), Some(pending))
             }
             record => {
-                let (outcome, database, kept) = finish(record, &record_path, outcome, database, inputs)?;
+                let (outcome, database, kept) = finish(record, &record_path, outcome, database, inputs, keeping)?;
 
                 (outcome, database, kept, None)
             }
@@ -3745,6 +3745,8 @@ fn compiled_unless_overtaken(
         };
         let kept =
             kept.map(|(marker, names)| Kept { marker, names, analysis: stored_tree, hosts_errors: None, pending });
+        // Most runs end next, which frees these at once.
+        std::thread::spawn(move || drop((compiled_files, stamps, sources, listing, outputs)));
 
         Ok(Some((outcome, database, loaded, kept)))
     };
@@ -3897,8 +3899,9 @@ fn shape_refusals<'a>(
 
 /// Keeps `record` at `path`, the record of a compile whose `outcome` it prints again while every input and output is as
 /// it was, with `inputs`, the stamps the compile took. An output that changes after the compile differs from the status
-/// the record holds, so the next compile finds it and writes it again. Gives `outcome`, with `database`, which holds the
-/// files it names, and the marker of the record it kept, or none when it kept none.
+/// the record holds, so the next compile finds it and writes it again. Gives `outcome`, with the files of
+/// `database` where an issue of it, or of an analysis that `keeping` says follows, names one, and the marker of the
+/// record it kept, or none when it kept none.
 ///
 /// # Errors
 ///
@@ -3909,6 +3912,7 @@ fn finish(
     outcome: Outcome,
     database: &Database<'_>,
     inputs: impl IntoIterator<Item = Stamp>,
+    keeping: Keeping,
 ) -> Result<(Outcome, ReadDatabase, Option<Marked>), Error> {
     let kept = match record {
         Some(record) => {
@@ -3917,8 +3921,14 @@ fn finish(
         }
         None => None,
     };
+    // The analysis with the hosts after this compile may find an issue in any file.
+    let named = if outcome.issues.is_empty() && !matches!(keeping, Keeping::Hosts(_)) {
+        ReadDatabase::empty()
+    } else {
+        database.read_only()
+    };
 
-    Ok((outcome, database.read_only(), kept))
+    Ok((outcome, named, kept))
 }
 
 /// What a compile printed once it was done, which [`Record`] keeps, so a compile with nothing to do prints it again,
