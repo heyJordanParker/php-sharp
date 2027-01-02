@@ -15,6 +15,7 @@ executables.
 """
 
 import argparse
+import atexit
 import json
 import os
 import pathlib
@@ -146,6 +147,8 @@ class Server:
         self.log = open(f"/tmp/fullstack-{kind}.log", "w+b")
         self.process = subprocess.Popen(["taskset", "-c", SERVER, program, *arguments], env=environment,
                                         stdout=subprocess.PIPE, stderr=self.log)
+        # A run that fails leaves no server on the port.
+        atexit.register(self.process.kill)
         # Each server writes one line to its standard output once it listens.
         if not self.process.stdout.readline():
             self.log.seek(0)
@@ -167,10 +170,11 @@ class Server:
                    "-d", f"{seconds}s", "-s", str(HERE / "load.lua"), f"http://127.0.0.1:{self.port}", test]
         run = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         peak = (0, 0)
-        while run.poll() is None:
+        while True:
             peak = max(peak, memory(self.process.pid))
             try:
                 output, error = run.communicate(timeout=0.2)
+                break
             except subprocess.TimeoutExpired:
                 pass
         used = busy(self.process.pid) - before
