@@ -506,8 +506,8 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     run('diskfreespace', $size, 'diskfreespace("/tmp")');
     $hash = password_hash('secret', PASSWORD_BCRYPT, ['cost' => 4]);
     run('crypt', $size, 'crypt($data, "rl")', $given, $same);
-    run('password_hash', $size, 'password_hash($data, PASSWORD_BCRYPT, ["cost" => 4])', $given);
-    run('password_verify', $size, 'password_verify("secret", $hash)', ['hash' => $hash]);
+    run('password_hash_bcrypt', $size, 'password_hash($data, PASSWORD_BCRYPT, ["cost" => 4])', $given);
+    run('password_verify_bcrypt', $size, 'password_verify("secret", $hash)', ['hash' => $hash]);
     run('password_get_info', $size, 'password_get_info($hash)', ['hash' => $hash]);
     run('password_needs_rehash', $size, 'password_needs_rehash($hash, PASSWORD_BCRYPT)', ['hash' => $hash]);
     run('substr_compare', $size, "substr_compare(\$data, 'Hello', 0, 5)", $given, $same);

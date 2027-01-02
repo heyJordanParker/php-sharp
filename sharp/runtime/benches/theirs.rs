@@ -838,10 +838,10 @@ fn main() {
         for name in ["disk_total_space", "disk_free_space", "diskfreespace"] {
             case(name, size, None, || std::fs::metadata(black_box("/tmp")));
         }
-        for name in ["crypt", "password_hash"] {
+        for name in ["crypt", "password_hash_bcrypt"] {
             case(name, size, None, || black_box(string).bytes().map(u64::from).sum::<u64>());
         }
-        for name in ["password_verify", "password_get_info", "password_needs_rehash"] {
+        for name in ["password_verify_bcrypt", "password_get_info", "password_needs_rehash"] {
             case(name, size, None, || black_box("$2y$04$").split('$').nth(2));
         }
         answered!("strnatcmp", size, |v| text(v), i64::from(black_box(data).cmp(black_box(data)) as i8));
