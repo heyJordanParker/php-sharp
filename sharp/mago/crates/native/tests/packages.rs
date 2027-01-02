@@ -2229,3 +2229,50 @@ deeper 7\n"
 
     Ok(())
 }
+
+#[test]
+fn a_loop_by_reference_writes_an_objects_properties() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"<?php
+final class Main
+{
+    /** @return list<int> */
+    private static function made(): array
+    {
+        return [1, 2];
+    }
+
+    public static function run(): int
+    {
+        $held = json_decode('{"a": 1, "b": {"c": 2}, "d": [1]}');
+        foreach ($held as $name => &$part) {
+            if (is_object($part)) {
+                foreach ($part as &$inner) {
+                    $inner *= 10;
+                }
+                unset($inner);
+            } elseif ($name === 'a') {
+                $part = 5;
+            } else {
+                $part[] = 2;
+            }
+        }
+        unset($part);
+        echo json_encode($held), "\n";
+        foreach (self::made() as &$one) {
+            $one++;
+            echo $one, ' ';
+        }
+        echo "\n";
+
+        return 0;
+    }
+}
+"#;
+    let expected = r#"{"a":5,"b":{"c":20},"d":[1,2]}
+2 3 
+"#;
+
+    assert_eq!(printed(&[("Main.php", source)])?, expected);
+
+    Ok(())
+}

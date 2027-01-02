@@ -340,9 +340,14 @@ pub(super) fn calls(node: Node<'_, '_>) -> bool {
 }
 
 /// The shared value the array's entry at the key comes to hold.
-fn entry_shared(body: &Body, place: mir::Place, key: mir::Local) -> mir::Expression {
+fn entry_shared(script: bool, body: &Body, place: mir::Place, key: mir::Local) -> mir::Expression {
     let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
-    let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
+    let symbol = match any {
+        // A compiled loop may walk an object, whose properties it binds.
+        true if !script => "sharp_walked_share",
+        true => "sharp_mixed_share",
+        false => "sharp_array_share",
+    };
     let at = mir::Expression::Local(key);
     let at = if body.locals[key.0] == Type::Mixed { at } else { boxed(body.locals[key.0], at) };
 
@@ -364,7 +369,7 @@ impl Front<'_> {
         };
         body.set.insert(name.to_vec());
 
-        Ok(vec![mir::Statement::Set(holder, entry_shared(body, mir::Place::Local(array), key))])
+        Ok(vec![mir::Statement::Set(holder, entry_shared(self.script, body, mir::Place::Local(array), key))])
     }
 
     /// What a turn of `foreach ($array as &$value)` does first: `$value` comes to hold the entry's shared value.
@@ -388,7 +393,7 @@ impl Front<'_> {
             self.with_shared(body, array.name, true, &mut turn, |front, body, turn| {
                 let place = front.array_place(body, each.expression)?;
                 body.set.insert(name.to_vec());
-                turn.push(mir::Statement::Set(holder, entry_shared(body, place, key)));
+                turn.push(mir::Statement::Set(holder, entry_shared(front.script, body, place, key)));
 
                 Ok(())
             })?;
@@ -415,7 +420,7 @@ impl Front<'_> {
             }
             _ => return self.refuse(each.expression, "A loop by reference over what is not a variable"),
         };
-        let shared = entry_shared(body, place, key);
+        let shared = entry_shared(self.script, body, place, key);
         body.set.insert(name.to_vec());
         turn.push(mir::Statement::Set(holder, shared));
         if let Some((variable, array)) = named {

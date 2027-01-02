@@ -4297,6 +4297,8 @@ impl<'program> Front<'program> {
             let read = *key.get_or_insert_with(|| body.temporary((Type::Mixed, None)));
             // The loop's variable that is also its array walks the array it started with, which nothing else names.
             let own = matches!(each.expression, Expression::Variable(Variable::Direct(array)) if array.name == name);
+            // So does what a call gives.
+            let own = own || matches!(each.expression, Expression::Call(_) | Expression::Array(_)) && !self.script;
             let entry = if own {
                 self.bound_own_entry(body, each, name, (held, read))?
             } else {

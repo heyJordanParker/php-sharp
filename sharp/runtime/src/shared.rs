@@ -270,6 +270,24 @@ pub extern "C" fn sharp_mixed_share(slot: &mut Slot, word: u64, tag: u64) -> Sha
     within(slot, |array| sharp_array_share(array, word, tag))
 }
 
+/// What a turn of `foreach ($value as $key => &$part)` binds, where the value is an array or an object.
+///
+/// # Panics
+///
+/// Panics for an object whose class declares its properties, and for a value of any other type.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_walked_share(slot: &mut Slot, word: u64, tag: u64) -> Shared {
+    if let Mixed::Object(object) = &*borrowed(slot) {
+        let mut shared = None;
+        object.edit_properties(|properties| shared = Some(sharp_array_share(properties, word, tag)));
+
+        return shared
+            .unwrap_or_else(|| panic!("A loop by reference over an object of this class is not compiled yet"));
+    }
+
+    within(slot, |array| sharp_array_share(array, word, tag))
+}
+
 /// `$array[$key] = &$value` on a local or property that holds an array.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_bind(array: &mut Array, word: u64, tag: u64, shared: ManuallyDrop<Shared>) {
