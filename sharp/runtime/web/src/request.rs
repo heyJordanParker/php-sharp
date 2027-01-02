@@ -62,7 +62,7 @@ pub(crate) struct Held {
     request: Option<NonNull<Request<'static>>>,
     started: SystemTime,
     head: Head,
-    posted: upload::Posted,
+    posted: Option<Box<upload::Posted>>,
     routed: routing::Routed,
 }
 

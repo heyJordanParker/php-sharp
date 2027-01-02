@@ -303,21 +303,32 @@ fn first_of(name: &[u8]) -> Mixed {
 
 /// The values the statics and globals of one request hold. The places of the globals' names are the code's.
 pub struct Statics {
-    held: HashMap<Vec<u8>, Shared>,
-    globals: Vec<Global>,
+    /// None for a request with neither, which most are.
+    tables: Option<Box<Tables>>,
     in_function: bool,
+}
+
+type Tables = (HashMap<Vec<u8>, Shared>, Vec<Global>);
+
+fn is_empty() -> bool {
+    HELD.with_borrow(HashMap::is_empty) && GLOBALS.with_borrow(Vec::is_empty)
 }
 
 /// Takes the running request's values off the thread.
 #[must_use]
 pub fn take() -> Statics {
-    Statics { held: HELD.take(), globals: GLOBALS.take(), in_function: IN_FUNCTION.replace(true) }
+    let tables = if is_empty() { None } else { Some(Box::new((HELD.take(), GLOBALS.take()))) };
+
+    Statics { tables, in_function: IN_FUNCTION.replace(true) }
 }
 
 /// Gives the thread the values of the request that runs again.
 pub fn put(statics: Statics) {
-    HELD.set(statics.held);
-    GLOBALS.set(statics.globals);
+    if statics.tables.is_some() || !is_empty() {
+        let (held, globals) = statics.tables.map(|tables| *tables).unwrap_or_default();
+        HELD.set(held);
+        GLOBALS.set(globals);
+    }
     IN_FUNCTION.set(statics.in_function);
 }
 

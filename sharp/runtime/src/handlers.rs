@@ -39,6 +39,8 @@ thread_local! {
     static LAST: RefCell<Option<Reported>> = const { RefCell::new(None) };
     /// Whether an error handler runs, during which PHP has none.
     static HANDLING: Cell<bool> = const { Cell::new(false) };
+    /// Whether any of the above but the autoloaders was written since a request last took them off the thread.
+    static WRITTEN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Runs what `register_shutdown_function` was given.
@@ -56,7 +58,10 @@ static ON_ERROR: Hook<Handles> = Hook::new();
 /// The handlers and shutdown functions one request has set. The autoloaders are the thread's, which every request
 /// loads by.
 #[derive(Default)]
-pub struct Handlers {
+pub struct Handlers(Option<Box<Written>>);
+
+#[derive(Default)]
+struct Written {
     errors: Vec<(Mixed, i64)>,
     exceptions: Vec<Mixed>,
     shutting: bool,
@@ -69,7 +74,11 @@ pub struct Handlers {
 /// Takes the running request's handlers off the thread.
 #[must_use]
 pub fn take() -> Handlers {
-    Handlers {
+    if !WRITTEN.replace(false) {
+        return Handlers(None);
+    }
+
+    Handlers(Some(Box::new(Written {
         errors: ERRORS.take(),
         exceptions: EXCEPTIONS.take(),
         shutting: SHUTTING.take(),
@@ -77,11 +86,17 @@ pub fn take() -> Handlers {
         loading: LOADING.take(),
         last: LAST.take(),
         handling: HANDLING.take(),
-    }
+    })))
 }
 
 /// Gives the thread the handlers of the request that runs again.
 pub fn put(handlers: Handlers) {
+    // Another request may have left some of its own.
+    if handlers.0.is_none() && !WRITTEN.get() {
+        return;
+    }
+    WRITTEN.set(handlers.0.is_some());
+    let handlers = handlers.0.map(|written| *written).unwrap_or_default();
     ERRORS.set(handlers.errors);
     EXCEPTIONS.set(handlers.exceptions);
     SHUTTING.set(handlers.shutting);
@@ -122,6 +137,7 @@ pub fn get_error_handler() -> Mixed {
 pub fn set_error_handler(handler: Mixed, levels: i64) -> Mixed {
     let was = get_error_handler();
     ON_ERROR.set(handle_error);
+    WRITTEN.set(true);
     ERRORS.with_borrow_mut(|set| set.push((handler, levels)));
 
     was
@@ -145,6 +161,7 @@ pub fn get_exception_handler() -> Mixed {
 pub fn set_exception_handler(handler: Mixed) -> Mixed {
     let was = get_exception_handler();
     ON_EXCEPTION.set(handle);
+    WRITTEN.set(true);
     EXCEPTIONS.with_borrow_mut(|set| set.push(handler));
 
     was
@@ -163,6 +180,7 @@ pub fn report(level: i64, message: &str, file: &[u8], line: i64) {
         return;
     }
     let reported = Reported { level, message: message.as_bytes().to_vec(), file: file.to_vec(), line };
+    WRITTEN.set(true);
     LAST.set(Some(reported));
     if ini::error_reporting(None) & level == 0 {
         return;
@@ -188,6 +206,7 @@ fn handle_error(level: i64, message: &str, file: &[u8], line: i64) -> bool {
     let Some(handler) = handler else {
         return false;
     };
+    WRITTEN.set(true);
     HANDLING.set(true);
     let given = vec![Mixed::Int(level), Mixed::text(message.as_bytes()), Mixed::text(file), Mixed::Int(line)];
     let answer = names::call_value(&handler, given);
@@ -273,6 +292,7 @@ pub fn load_class(name: &[u8]) {
     if LOADING.with_borrow(|loading| loading.contains(&folded)) {
         return;
     }
+    WRITTEN.set(true);
     LOADING.with_borrow_mut(|loading| loading.push(folded));
     for loader in LOADERS.with_borrow(Clone::clone) {
         drop(loader.call(vec![Mixed::text(name)]));
@@ -315,6 +335,7 @@ pub fn exit(status: &Mixed) {
 /// PHP's `register_shutdown_function`.
 pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
     AT_SHUTDOWN.set(run_shutdown);
+    WRITTEN.set(true);
     SHUTDOWN.with_borrow_mut(|functions| functions.push_back((Kept::new(function), arguments)));
 }
 
@@ -332,6 +353,7 @@ fn run_shutdown() {
 /// registers too, and then writes what the output buffers still hold.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_shutdown() {
+    WRITTEN.set(true);
     SHUTTING.set(true);
     if let Some(run) = AT_SHUTDOWN.get() {
         run();

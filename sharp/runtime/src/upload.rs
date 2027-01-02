@@ -46,16 +46,17 @@ pub struct Posted {
 }
 
 thread_local! {
-    static POSTED: RefCell<Posted> = RefCell::default();
+    /// None for a request with no form, which most are.
+    static POSTED: RefCell<Option<Box<Posted>>> = const { RefCell::new(None) };
 }
 
 /// What a waiting request takes off its thread.
 #[must_use]
-pub fn take() -> Posted {
+pub fn take() -> Option<Box<Posted>> {
     POSTED.take()
 }
 
-pub fn put(posted: Posted) {
+pub fn put(posted: Option<Box<Posted>>) {
     POSTED.set(posted);
 }
 
@@ -70,11 +71,11 @@ pub fn read(content_type: &[u8], body: &[u8]) -> Result<(), i32> {
     let media = &content_type[..end];
     if media.eq_ignore_ascii_case(b"application/x-www-form-urlencoded") {
         let fields = url::post_variables(body, &mut names::warn);
-        POSTED.with_borrow_mut(|posted| posted.fields = fields);
+        POSTED.with_borrow_mut(|posted| posted.get_or_insert_default().fields = fields);
     } else if media.eq_ignore_ascii_case(b"multipart/form-data") {
         let mut posted = Posted::default();
         let read = multipart(&mut posted, content_type, body);
-        POSTED.set(posted);
+        POSTED.set(Some(Box::new(posted)));
         return read;
     }
 
@@ -83,45 +84,50 @@ pub fn read(content_type: &[u8], body: &[u8]) -> Result<(), i32> {
 
 /// Forgets what the request posted, and deletes the files nothing moved.
 pub fn end() {
-    for path in POSTED.take().uploaded {
+    for path in POSTED.take().map(|posted| posted.uploaded).unwrap_or_default() {
         let _ = std::fs::remove_file(OsStr::from_bytes(&path));
     }
+}
+
+fn posted<T>(read: impl FnOnce(&Posted) -> T) -> T
+where
+    T: Default,
+{
+    POSTED.with_borrow(|posted| posted.as_deref().map(read).unwrap_or_default())
 }
 
 /// What `$_POST` starts as.
 #[must_use]
 pub fn posted_fields() -> Array {
-    POSTED.with_borrow(|posted| posted.fields.clone())
+    posted(|posted| posted.fields.clone())
 }
 
 /// What `$_FILES` starts as.
 #[must_use]
 pub fn posted_files() -> Array {
-    POSTED.with_borrow(|posted| posted.superglobal.clone())
+    posted(|posted| posted.superglobal.clone())
 }
 
 /// The fields of the form, as compiled code holds a `Map<int|string, Any?>`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_form() -> Keyed {
-    POSTED.with_borrow(|posted| {
-        let mut map = Keyed::of_mixed();
-        for (key, value) in &posted.fields {
-            map.put(key, value.into_slot());
-        }
+    let mut map = Keyed::of_mixed();
+    for (key, value) in &posted_fields() {
+        map.put(key, value.into_slot());
+    }
 
-        map
-    })
+    map
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_file_count() -> i64 {
-    POSTED.with_borrow(|posted| posted.files.len() as i64)
+    posted(|posted| posted.files.len() as i64)
 }
 
 /// The field, the file name, the content type or the path of the file at `index`, as `part` is 0 to 3.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_file(index: i64, part: i64) -> Text {
-    POSTED.with_borrow(|posted| {
+    let bytes = posted(|posted| {
         let file = usize::try_from(index).ok().and_then(|index| posted.files.get(index));
         let bytes = file.map(|file| match part {
             0 => &file.name,
@@ -130,15 +136,15 @@ pub extern "C" fn sharp_request_file(index: i64, part: i64) -> Text {
             _ => &file.path,
         });
 
-        Text::new(bytes.cloned().unwrap_or_default())
-    })
+        bytes.cloned().unwrap_or_default()
+    });
+
+    Text::new(bytes)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_file_size(index: i64) -> i64 {
-    POSTED.with_borrow(|posted| {
-        usize::try_from(index).ok().and_then(|index| posted.files.get(index)).map_or(0, |file| file.size)
-    })
+    posted(|posted| usize::try_from(index).ok().and_then(|index| posted.files.get(index)).map_or(0, |file| file.size))
 }
 
 /// The next line of `rest`, without its `\n` or `\r\n`, or `None` once no line ends in it.
@@ -460,7 +466,7 @@ mod tests {
             Content-Type: text/plain; charset=utf-8\r\n\r\nsec\r\nond\r\n--x--\r\n";
 
         assert_eq!(read(KIND, body), Ok(()));
-        let path = POSTED.with_borrow(|posted| {
+        let path = posted(|posted| {
             let fields: Vec<_> = (&posted.fields).into_iter().map(|(key, _)| key).collect();
             assert_eq!(fields, [Key::Text(Text::new(b"a_b".to_vec()))]);
             let [file] = posted.files.as_slice() else { panic!("one file") };
