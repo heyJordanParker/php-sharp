@@ -813,6 +813,8 @@ pub struct Request<'a> {
     pub remote_port: &'a CStr,
     pub server_port: &'a CStr,
     pub fields: &'a [Field],
+    /// The bytes an HTTP/1 request wrote `fields` in, or nothing for an HTTP/2 one.
+    pub block: &'a [u8],
     pub content_type: &'a [u8],
     pub body: &'a [u8],
 }
@@ -1353,10 +1355,29 @@ struct Head {
     fields: Vec<(Range<usize>, Range<usize>)>,
     /// The head's length, with its blank line.
     length: usize,
+    /// The bytes of the fields, up to the head's end, or nothing where no later head is read by them.
+    block: Vec<u8>,
     old: bool,
     body: Body,
     keep_alive: bool,
     continues: bool,
+}
+
+impl Head {
+    /// That of a connection that read none yet.
+    const fn new() -> Self {
+        Self {
+            method: 0..0,
+            target: 0..0,
+            fields: Vec::new(),
+            length: 0,
+            block: Vec::new(),
+            old: false,
+            body: Body::Length(0),
+            keep_alive: true,
+            continues: false,
+        }
+    }
 }
 
 /// How a request frames its body.
@@ -1390,9 +1411,14 @@ const HEADERS_ON_STACK: usize = 100;
 /// head with no `Host` are malformed, and a
 /// `Transfer-Encoding` beside a `Content-Length` frames the body and ends the connection after it.
 fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
+    if parse_again(buffer, head) {
+        return Parsed::Complete;
+    }
     let settings = settings();
-    let line = buffer.iter().position(|byte| *byte == b'\n').map_or(buffer.len(), |end| end + 1);
-    if line > settings.max_request_line_size {
+    if buffer.len() > settings.max_request_line_size
+        && buffer.iter().position(|byte| *byte == b'\n').map_or(buffer.len(), |end| end + 1)
+            > settings.max_request_line_size
+    {
         return Parsed::LineTooLong;
     }
     let mut on_stack = [const { MaybeUninit::<httparse::Header>::uninit() }; HEADERS_ON_STACK];
@@ -1427,7 +1453,9 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
     let (Some(method), Some(target), Some(version)) = (request.method, request.path, request.version) else {
         return Parsed::Malformed;
     };
-    if std::str::from_utf8(target.as_bytes()).is_err() {
+    // What holds no byte past ASCII needs no look at each part.
+    let is_ascii = buffer[..length].is_ascii();
+    if !is_ascii && std::str::from_utf8(target.as_bytes()).is_err() {
         return Parsed::Malformed;
     }
     head.method = range(method.as_bytes());
@@ -1442,7 +1470,7 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
     let mut hosts = 0;
     head.continues = false;
     for header in request.headers.iter() {
-        if std::str::from_utf8(header.value).is_err() {
+        if !is_ascii && std::str::from_utf8(header.value).is_err() {
             return Parsed::Malformed;
         }
         head.fields.push((range(header.name.as_bytes()), range(header.value)));
@@ -1484,7 +1512,67 @@ fn parse(buffer: &[u8], head: &mut Head) -> Parsed {
         (None, length) => Body::Length(length.unwrap_or(0)),
     };
     head.keep_alive = !close && (!head.old || keep_alive);
+    head.block.clear();
+    let block = head.fields.first().map_or(head.length, |(name, _)| name.start)..head.length;
+    if !head.old && block.len() <= MOST_KEPT {
+        head.block.extend_from_slice(&buffer[block]);
+    }
     Parsed::Complete
+}
+
+/// The most bytes of fields a connection keeps, to read the next head by.
+const MOST_KEPT: usize = 4096;
+
+/// Parses the head at the start of `buffer` by the one before it on the connection, where the two differ in their request
+/// line alone, as those of most clients do. It says whether it did, and leaves `head` as it was where it did not.
+fn parse_again(buffer: &[u8], head: &mut Head) -> bool {
+    /// What a target holds that needs no look by the parser.
+    const PLAIN: [bool; 256] = {
+        let mut plain = [false; 256];
+        let others = b"-._~/?&=%+,:;@!$'()*[]";
+        let mut at = 0;
+        while at < 256 {
+            plain[at] = (at as u8).is_ascii_alphanumeric();
+            at += 1;
+        }
+        at = 0;
+        while at < others.len() {
+            plain[others[at] as usize] = true;
+            at += 1;
+        }
+
+        plain
+    };
+    const END: &[u8] = b" HTTP/1.1\r\n";
+
+    let Some(method) = METHODS.iter().find(|method| buffer.starts_with(method)).map(|method| method.len()) else {
+        return false;
+    };
+    let Some(rest) = buffer.get(method..).and_then(|rest| rest.strip_prefix(b" ")) else { return false };
+    let Some(length) = rest.iter().position(|byte| !PLAIN[usize::from(*byte)]) else { return false };
+    let Some(block) = rest[length..].strip_prefix(END) else { return false };
+    let line = buffer.len() - block.len();
+    let whole = line + head.block.len();
+    let settings = settings();
+    if length == 0
+        || head.block.is_empty()
+        || !block.starts_with(&head.block)
+        || line > settings.max_request_line_size
+        || whole > settings.max_request_headers_total_size
+    {
+        return false;
+    }
+    let before = head.length - head.block.len();
+    if before != line {
+        for part in head.fields.iter_mut().flat_map(|(name, value)| [name, value]) {
+            *part = part.start - before + line..part.end - before + line;
+        }
+    }
+    head.method = 0..method;
+    head.target = method + 1..method + 1 + length;
+    head.length = whole;
+
+    true
 }
 
 /// Where a chunked body's decoding stands: the offset of the next chunk's size line in the buffer, the body so far,
@@ -1832,6 +1920,8 @@ struct Incoming<'a> {
     method: &'a [u8],
     /// The request target, whose path and query the app sees.
     target: &'a [u8],
+    /// The bytes its header fields came in, where they came as one.
+    block: &'a [u8],
     /// The authority an HTTP/2 request names, which a `host` field overrides as it does the connection's local address.
     authority: Option<&'a [u8]>,
     /// The protocol `$_SERVER` names: `HTTP/1.0`, `HTTP/1.1` or `HTTP/2`.
@@ -1898,6 +1988,7 @@ fn respond<'a>(
             remote_port: &peer.remote_port,
             server_port: &peer.server_port,
             fields: &fields,
+            block: incoming.block,
             content_type,
             body: incoming.body,
         };
@@ -2122,16 +2213,7 @@ async fn connection(
         None => Transport { stream, tls: None },
     };
     let mut buffer = Vec::with_capacity(16 * 1024);
-    let mut head = Head {
-        method: 0..0,
-        target: 0..0,
-        fields: Vec::new(),
-        length: 0,
-        old: false,
-        body: Body::Length(0),
-        keep_alive: true,
-        continues: false,
-    };
+    let mut head = Head::new();
     let mut chunks = Chunks { position: 0, body: Vec::new(), length: 0, ended: false };
     let mut answered = false;
     let mut timer = Timer::new(tokio::time::Instant::now() + settings().keep_alive_timeout);
@@ -2281,7 +2363,7 @@ async fn connection(
             Body::Chunked => &chunks.body[..],
         };
         let method = &buffer[head.method.clone()];
-        if !METHODS.contains(&method) {
+        if method != b"GET" && !METHODS.contains(&method) {
             refuse(&transport, StatusCode::NOT_IMPLEMENTED).await;
             return Ok(());
         }
@@ -2301,6 +2383,7 @@ async fn connection(
                     let incoming = Incoming {
                         method,
                         target: &buffer[head.target.clone()],
+                        block: &buffer[head.length - head.block.len()..head.length],
                         authority: None,
                         protocol: if head.old { c"HTTP/1.0" } else { c"HTTP/1.1" },
                         secure: transport.tls.is_some(),
@@ -2618,6 +2701,7 @@ async fn http2_stream(
         return;
     }
     let incoming = Incoming {
+        block: b"",
         method,
         target,
         authority,
@@ -2977,6 +3061,59 @@ mod tests {
         for value in ["200", "a:3", "200:", ""] {
             let error = Window::parse(value).err().expect("no window");
             assert!(error.contains("no <warmup>:<requests>"), "{error}");
+        }
+    }
+
+    /// What `parse` says of a head, as the texts of its parts, or nothing where it is not whole.
+    fn parsed(buffer: &[u8], head: &mut Head) -> Option<String> {
+        if !matches!(parse(buffer, head), Parsed::Complete) {
+            return None;
+        }
+        let text = |part: &Range<usize>| String::from_utf8_lossy(&buffer[part.clone()]).into_owned();
+        let fields: Vec<String> =
+            head.fields.iter().map(|(name, value)| format!("{}={}", text(name), text(value))).collect();
+        let body = match head.body {
+            Body::Length(length) => length.to_string(),
+            Body::Chunked => "chunked".to_owned(),
+        };
+
+        Some(format!(
+            "{} {} [{}] {} {body} {}",
+            text(&head.method),
+            text(&head.target),
+            fields.join(", "),
+            head.length,
+            head.keep_alive
+        ))
+    }
+
+    #[test]
+    fn a_head_is_read_the_same_by_the_one_before_it_as_alone() {
+        let block = "Host: a\r\nX-Long-Name: some value\r\n\r\n";
+        let heads = [
+            format!("GET / HTTP/1.1\r\n{block}"),
+            format!("GET / HTTP/1.1\r\n{block}"),
+            format!("DELETE /a/longer?path=1&b=%20 HTTP/1.1\r\n{block}GET /next HTTP/1.1\r\n{block}"),
+            format!("GET /b HTTP/1.1\r\nHost: b\r\n\r\n"),
+            format!("POST /b HTTP/1.1\r\nHost: b\r\nContent-Length: 3\r\n\r\nabc"),
+            format!("POST /cd HTTP/1.1\r\nHost: b\r\nContent-Length: 3\r\n\r\nabc"),
+            format!("GET /cd HTTP/1.1\r\nHost: b\r\nContent-Length: 3\r\n"),
+            format!("GET /<odd>\u{e9} HTTP/1.1\r\nHost: b\r\nContent-Length: 3\r\n\r\n"),
+            format!("GET /  HTTP/1.1\r\nHost: b\r\nContent-Length: 3\r\n\r\n"),
+            format!("BREW /pot HTTP/1.1\r\nHost: b\r\n\r\n"),
+            format!("GET /old HTTP/1.0\r\nHost: b\r\n\r\n"),
+            format!("GET /new HTTP/1.1\r\nHost: b\r\n\r\n"),
+            format!("GET /none HTTP/1.1\r\n\r\n"),
+            format!("\r\nGET /led HTTP/1.1\r\nHost: b\r\n\r\n"),
+            format!("GET /led HTTP/1.1\r\nHost: b\r\n\r\n"),
+            format!("GET /end HTTP/1.1\r\nHost: b\r\nConnection: close\r\n\r\n"),
+            format!("GET /end HTTP/1.1\r\nHost: b\r\nConnection: close\r\n\r\n"),
+        ];
+
+        SETTINGS.get_or_init(|| serde_json::from_str(DEFAULTS).expect("the default settings"));
+        let mut kept = Head::new();
+        for head in heads {
+            assert_eq!(parsed(head.as_bytes(), &mut kept), parsed(head.as_bytes(), &mut Head::new()), "{head}");
         }
     }
 

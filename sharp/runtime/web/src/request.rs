@@ -24,6 +24,8 @@ thread_local! {
     static METHOD: Cell<Option<Text>> = const { Cell::new(None) };
     static ADDRESS: Cell<Option<Text>> = const { Cell::new(None) };
     static HOST: Cell<Option<Text>> = const { Cell::new(None) };
+    /// The bytes that header fields came in, and the lines made of them, which the next request often has too.
+    static LINES: RefCell<Option<(Vec<u8>, Text)>> = const { RefCell::new(None) };
 }
 
 /// When a request came in: by the clock its deadline is read on, until the program asks for the time of day.
@@ -198,7 +200,17 @@ pub extern "C" fn sharp_request_url() -> Text {
 /// once: the fields of one name are joined by ", ", and the Cookie fields by "; " (RFC 9113 section 8.2.3).
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_request_headers() -> Words {
-    let lines = read(|request| {
+    let known = read(|request| {
+        LINES.with_borrow(|known| {
+            let (block, lines) = known.as_ref()?;
+
+            (!request.block.is_empty() && *block == *request.block).then(|| lines.clone())
+        })
+    });
+    if let Some(lines) = known {
+        return Words::new(Mixed::String(lines));
+    }
+    let (block, lines) = read(|request| {
         let length = request.fields.iter().map(|field| field.name.bytes().len() + field.value.bytes().len() + 2).sum();
         let mut lines = Vec::with_capacity(length);
         for (index, field) in request.fields.iter().enumerate() {
@@ -220,10 +232,14 @@ pub extern "C" fn sharp_request_headers() -> Words {
             lines.push(b'\n');
         }
 
-        lines
+        (request.block.to_vec(), lines)
     });
+    let lines = Text::new(lines);
+    if !block.is_empty() && block.len() <= MOST_LINES {
+        LINES.set(Some((block, lines.clone())));
+    }
 
-    Words::new(Mixed::String(Text::new(lines)))
+    Words::new(Mixed::String(lines))
 }
 
 #[unsafe(no_mangle)]
