@@ -399,7 +399,7 @@ fn analyze_refined(
         let mut all = AnalysisResult::new(result.symbol_references.clone());
         for (file, program, names) in &programs[1..] {
             if !program.has_errors() {
-                let _ = Analyzer::new(&arena, file, names, &metadata, registry, settings.clone())
+                let _ = Analyzer::new(&arena, file, names, &metadata, &PLUGIN_REGISTRY, settings.clone())
                     .analyze(program, &mut all);
             }
         }
