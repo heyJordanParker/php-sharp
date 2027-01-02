@@ -32,13 +32,13 @@ internal class CloudflareApi
         return await this.http.send(new HttpRequest(method, CloudflareApi.BASE + path, headers, body));
     }
 
-    public async Result<JsonValue, CloudflareError> call(HttpMethod method, string path, Any? json = null)
+    public async Result<JsonValue, CloudflareError> call(HttpMethod method, string path, Map<string, Any?>? json = null)
     {
         return CloudflareApi.result(await this.send(method, path, json == null ? null : Json.encode(json).toBytes()));
     }
 
     /// The same call for a caller that throws: an effect's methods give no `Result`.
-    public async JsonValue expect(string caller, HttpMethod method, string path, Any? json = null)
+    public async JsonValue expect(string caller, HttpMethod method, string path, Map<string, Any?>? json = null)
     {
         const answer = await this.call(method, path, json);
         if (answer is Result.Err(CloudflareError error)) {

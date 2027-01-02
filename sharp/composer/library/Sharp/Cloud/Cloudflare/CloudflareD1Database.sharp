@@ -15,7 +15,7 @@ public effect class CloudflareD1Database : Database
     private string endpoint;
     private bool open = false;
     private bool reading = false;
-    private List<Map<string, Any?>> held = [];
+    private List<Map<string, Any?>> statements = [];
     private Map<string, int> marks = [:];
 
     public CloudflareD1Database(Http http, string accountId, string databaseId, Secret<string> apiToken)
@@ -46,7 +46,7 @@ public effect class CloudflareD1Database : Database
         }
         const statement = CloudflareD1Database.statement(sql, parameters);
         if (this.open) {
-            this.held.add(statement);
+            this.statements.add(statement);
 
             return 0;
         }
@@ -59,7 +59,7 @@ public effect class CloudflareD1Database : Database
     protected override async void begin()
     {
         this.open = true;
-        this.held = [];
+        this.statements = [];
         this.marks = [:];
     }
 
@@ -71,7 +71,7 @@ public effect class CloudflareD1Database : Database
 
     protected override async void commit()
     {
-        const batch = this.held;
+        const batch = this.statements;
         this.finish();
         if (batch.isNotEmpty()) {
             await this.api.expect("CloudflareD1Database.commit", HttpMethod.Post, this.endpoint, ["batch": batch]);
@@ -85,7 +85,7 @@ public effect class CloudflareD1Database : Database
 
     protected override async void savepoint(string name)
     {
-        this.marks[name] = this.held.count();
+        this.marks[name] = this.statements.count();
     }
 
     protected override async void releaseSavepoint(string name)
@@ -95,7 +95,7 @@ public effect class CloudflareD1Database : Database
 
     protected override async void rollbackToSavepoint(string name)
     {
-        this.held = this.held.slice(0, this.marks.get(name) ?? 0);
+        this.statements = this.statements.slice(0, this.marks.get(name) ?? 0);
     }
 
     protected override bool conflicted(Throwable failure) => false;
@@ -104,7 +104,7 @@ public effect class CloudflareD1Database : Database
     {
         this.open = false;
         this.reading = false;
-        this.held = [];
+        this.statements = [];
     }
 
     private async List<Map<string, Any?>> rows(string caller, string sql, List<Any?> parameters)
