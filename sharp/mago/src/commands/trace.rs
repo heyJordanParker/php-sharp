@@ -617,6 +617,8 @@ struct Trace<'s> {
     pages: Vec<Page>,
     /// The classes the printed code names.
     named: Vec<Word>,
+    /// Whether those of them that hold data alone are reached.
+    is_data_reached: bool,
 }
 
 impl<'s> Trace<'s> {
@@ -661,6 +663,7 @@ impl<'s> Trace<'s> {
             page: Page::default(),
             pages: Vec::new(),
             named: Vec::new(),
+            is_data_reached: false,
         }
     }
 
@@ -759,20 +762,21 @@ impl<'s> Trace<'s> {
     /// Fills pages of at most `limit` characters until they hold the code every call runs.
     fn follow(&mut self, limit: usize) {
         loop {
-            self.fill(limit);
+            let is_whole = self.fill(limit);
             let page = std::mem::take(&mut self.page);
             for (part, distance) in &page.left {
                 self.queue.entry(*distance).or_default().push_back(*part);
             }
             self.pages.push(page);
-            if self.queue.is_empty() {
+            if is_whole {
                 return;
             }
         }
     }
 
-    /// Prints the code the next calls run on one page, then the data the code names, when all of the code fits.
-    fn fill(&mut self, limit: usize) {
+    /// Prints the code the next calls run on one page, and after all of the code the data it names. Gives whether nothing
+    /// is left for another page.
+    fn fill(&mut self, limit: usize) -> bool {
         self.follow_calls(limit);
         loop {
             let reached = self.seen.len();
@@ -783,29 +787,23 @@ impl<'s> Trace<'s> {
                 break;
             }
         }
-        if self.page.left.is_empty() {
-            self.print_data(limit);
+        if self.page.left.is_empty() && !self.is_data_reached {
+            self.is_data_reached = true;
+            self.reach_data();
             self.follow_calls(limit);
         }
-        self.print_bindings(limit);
+
+        self.print_bindings(limit) && self.page.left.is_empty()
     }
 
-    /// Prints each class the printed code names that has no method, which holds data alone, as the fields of a row or the
-    /// paths of the routes, while they fit.
-    fn print_data(&mut self, limit: usize) {
+    /// Reaches each class the printed code names that has no method, which holds data alone, as the fields of a row or the
+    /// paths of the routes.
+    fn reach_data(&mut self) {
         for name in self.named.clone() {
-            let Some(class) = self.server.codebase().get_class_like(name) else {
-                continue;
-            };
-            let part = Part::Class(class.name);
-            if self.seen.contains(&part) || !self.methods(class).is_empty() {
-                continue;
-            }
-            if let Some((file, spans, size)) = self.code_of(part)
-                && self.page.size + size <= limit
+            if let Some(class) = self.server.codebase().get_class_like(name)
+                && self.methods(class).is_empty()
             {
-                self.seen.insert(part);
-                self.print(part, file, &spans, size);
+                self.reach_at(Part::Class(class.name), self.distance);
             }
         }
     }
@@ -857,8 +855,8 @@ impl<'s> Trace<'s> {
     }
 
     /// Prints the line of each module that says how a class the printed code is or names is built, and how long it is
-    /// kept, while they fit.
-    fn print_bindings(&mut self, limit: usize) {
+    /// kept. Gives whether they all fit.
+    fn print_bindings(&mut self, limit: usize) -> bool {
         for (file, binding) in self.bindings() {
             let Ok(read) = self.server.database().get(&file) else {
                 continue;
@@ -868,8 +866,8 @@ impl<'s> Trace<'s> {
             if self.is_on_a_page(file, binding.span) {
                 continue;
             }
-            if self.page.size + size > limit {
-                return;
+            if self.page.size > 0 && self.page.size + size > limit {
+                return false;
             }
             self.page.size += size;
             if header > 0 {
@@ -877,6 +875,8 @@ impl<'s> Trace<'s> {
             }
             self.page.printed.entry(file).or_default().push(binding.span);
         }
+
+        true
     }
 
     /// Each binding of the project's modules that builds a class the printed code is or names, with its file.
