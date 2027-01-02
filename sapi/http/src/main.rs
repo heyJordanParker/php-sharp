@@ -6,7 +6,9 @@
 //! it listens.
 
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::ptr::{null, null_mut};
@@ -232,11 +234,16 @@ fn load_extensions(generation: &Path) -> Vec<CString> {
     names.into_iter().filter_map(|name| CString::new(name).ok()).collect()
 }
 
+/// The option of `php-http run` that starts the engine ahead of its file.
+const WHEN_TOLD: &str = "--when-told";
+
 const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
-       php-http run <file> [argument...]
+       php-http run [--when-told] <file> [argument...]
 
 `php-http run` runs <file>, a PHP# program or a PHP script, with its arguments, on the same engine and functions as the
-web host, and exits with its exit code. The program's output goes to standard output.
+web host, and exits with its exit code. The program's output goes to standard output. With `--when-told` the engine
+starts at once, and runs <file> from the project's newest build once a line comes on standard input, which the program
+then finds empty. It runs nothing when its input ends first.
 
 Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, else on the listen of
 composer.json's extra.sharp.server, 127.0.0.1:8080 by default, and over HTTPS alone with the certificate of its
@@ -255,28 +262,67 @@ fn compiled_folder_above(file: &Path) -> Option<PathBuf> {
         .find(|compiled| compiled.join("autoload.php").is_file())
 }
 
+/// The project of a file the engine runs.
+struct Project {
+    /// Its `.sharp` folder.
+    compiled: Option<PathBuf>,
+    /// Its newest build.
+    build: Option<PathBuf>,
+    /// The extensions that build lists, which the engine loads as it starts.
+    extensions: Vec<CString>,
+}
+
+impl Project {
+    fn of(file: &Path) -> Self {
+        let compiled = compiled_folder_above(file);
+        let newest = compiled.as_ref().and_then(|compiled| sharp_server::newest_build(&compiled.join("generations")));
+        let extensions = compiled.as_ref().zip(newest.as_ref()).map_or_else(Vec::new, |(compiled, (number, _))| {
+            load_extensions(&compiled.join("generations").join(number.to_string()))
+        });
+
+        Self { compiled, build: newest.map(|(_, build)| build), extensions }
+    }
+}
+
+/// Waits until a line comes on standard input, which the program then finds empty. Returns whether one came: the input
+/// of a caller that has nothing to run ends without one.
+fn is_told_to_run() -> std::io::Result<bool> {
+    let told = std::io::stdin().read_line(&mut String::new())? > 0;
+    let empty = std::fs::File::open("/dev/null")?;
+    // SAFETY: both descriptors are open, and nothing reads standard input meanwhile.
+    if unsafe { libc::dup2(empty.as_raw_fd(), 0) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    Ok(told)
+}
+
 /// `php-http run <file> [argument...]`: runs the file as the engine's one request, with the program's arguments, and
 /// returns its exit code. Its own path out of `main`: no generations, no listener, no workers.
 fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
-    let Some(file) = arguments.next() else {
-        eprintln!("usage: php-http run <file> [argument...]");
+    let mut file = arguments.next();
+    let waits = file.as_deref() == Some(WHEN_TOLD);
+    if waits {
+        file = arguments.next();
+    }
+    let Some(file) = file else {
+        eprintln!("usage: php-http run [{WHEN_TOLD}] <file> [argument...]");
         return ExitCode::from(2);
     };
-    let file = match std::fs::canonicalize(&file) {
-        Ok(file) => file,
+    // A file the caller is still to write has no canonical path yet.
+    let path = if waits { std::path::absolute(&file) } else { std::fs::canonicalize(&file) };
+    let path = match path {
+        Ok(path) => path,
         Err(error) => {
             eprintln!("php-http: {file}: {error}");
             return ExitCode::FAILURE;
         }
     };
-    let compiled = compiled_folder_above(&file);
-    let running = compiled.as_ref().and_then(|compiled| sharp_server::newest_build(&compiled.join("generations")));
-    let extensions = compiled.as_ref().zip(running.as_ref()).map_or_else(Vec::new, |(compiled, (number, _))| {
-        load_extensions(&compiled.join("generations").join(number.to_string()))
-    });
-    let names: Vec<*const c_char> = extensions.iter().map(|name| name.as_ptr()).collect();
-    let file = file.to_string_lossy().into_owned();
-    let words: Vec<CString> = std::iter::once(file.clone()).chain(arguments).map(|word| text(&word)).collect();
+    let mut project = Project::of(&path);
+    let names: Vec<*const c_char> = project.extensions.iter().map(|name| name.as_ptr()).collect();
+    let file = path.to_string_lossy().into_owned();
+    let arguments: Vec<String> = arguments.collect();
+    let words: Vec<CString> = std::iter::once(&file).chain(&arguments).map(|word| text(word)).collect();
     let mut argv: Vec<*mut c_char> = words.iter().map(|word| word.as_ptr().cast_mut()).collect();
     argv.push(null_mut());
     let Ok(argc) = c_int::try_from(words.len()) else {
@@ -284,7 +330,7 @@ fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
         return ExitCode::from(2);
     };
     let file = text(&file);
-    let compiled_text = compiled.as_ref().map(|compiled| text(&compiled.to_string_lossy()));
+    let compiled_text = project.compiled.as_ref().map(|compiled| text(&compiled.to_string_lossy()));
     // SAFETY: the SAPI's callbacks and the extension names go in before the engine starts, once, on the main thread, and
     // the names, the words and argv live until the process exits.
     unsafe {
@@ -296,7 +342,28 @@ fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
         }
         http_fetch_init();
     }
-    if let Some((_, build)) = &running {
+    if waits {
+        match is_told_to_run() {
+            Ok(true) => {}
+            Ok(false) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("php-http: standard input: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        let now = Project::of(&path);
+        // Only a new engine loads other extensions than the ones it started with.
+        if now.compiled != project.compiled || now.extensions != project.extensions {
+            let error = std::env::current_exe().map_or_else(
+                |error| error,
+                |engine| std::process::Command::new(engine).arg("run").arg(&path).args(&arguments).exec(),
+            );
+            eprintln!("php-http: the engine failed to start again: {error}");
+            return ExitCode::FAILURE;
+        }
+        project.build = now.build;
+    }
+    if let Some(build) = &project.build {
         Engine.take_build(build);
     }
     // SAFETY: the engine started on this thread, which runs the one request, and file lives past the call.

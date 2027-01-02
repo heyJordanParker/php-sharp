@@ -7,9 +7,12 @@ use std::collections::VecDeque;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::PipeReader;
+use std::io::Write;
 use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::ChildStdin;
+use std::process::Command;
 use std::process::ExitCode;
 use std::process::ExitStatus;
 use std::process::Stdio;
@@ -193,20 +196,76 @@ impl Drop for RunFile {
     }
 }
 
+/// A test process that starts its engine while the project builds, and waits to be told that the tests are there.
+pub(crate) struct Ahead {
+    group: ProcessGroup,
+    /// What it prints.
+    reader: PipeReader,
+    /// Where it is told. It ends when this closes before.
+    told: ChildStdin,
+}
+
 impl TestRun<'_> {
+    /// Starts the engine of a run's first process, which takes as long as the tests most edits reach. None when the
+    /// project has no build yet, or when the process can't start, so the run starts one of its own.
+    pub(crate) fn ahead(&self) -> Option<Ahead> {
+        if !self.root.join(".sharp/autoload.php").is_file() {
+            return None;
+        }
+        let (reader, mut command) = self.process(&["--when-told"]).ok()?;
+        let mut group = ProcessGroup::spawn(command.stdin(Stdio::piped())).ok()?;
+        let told = group.leader().stdin.take()?;
+
+        Some(Ahead { group, reader, told })
+    }
+
+    /// The script each process runs.
+    fn runner(&self) -> PathBuf {
+        self.root.join(".sharp/tests.php")
+    }
+
+    /// The file that lists the tests to run, and the one the processes take their cases by. Each run has its own, so two
+    /// runs of one project don't read each other's.
+    fn files(&self) -> [PathBuf; 2] {
+        ["json", "next"].map(|kind| self.root.join(format!(".sharp/tests-{}.{kind}", std::process::id())))
+    }
+
+    /// A process of the run, which the engine host starts with `options`, and the one pipe it writes both its outputs
+    /// to.
+    fn process(&self, options: &[&str]) -> std::io::Result<(PipeReader, Command)> {
+        let (reader, writer) = std::io::pipe()?;
+        let [list, next] = self.files();
+        let mut command = self.install.program();
+        command
+            .args(options)
+            .arg(self.runner())
+            .arg("run")
+            .current_dir(self.root)
+            .env(TEST_LIST, list)
+            .env(TEST_NEXT, next)
+            .stdin(Stdio::null())
+            .stdout(writer.try_clone()?)
+            .stderr(writer);
+        if self.detailed {
+            command.env(TEST_DETAILED, "1");
+        }
+
+        Ok((reader, command))
+    }
+
     /// Runs each test of `tests` that `skipped` does not name, on a fresh object for each case, in processes of the
     /// install's engine host: one, and twice as many each time cases are left for [`WORTH_A_PROCESS`], up to `threads`.
-    /// It prints each failed test as it fails and how the run ended, records in `passed` what each test of `tests` did,
-    /// and succeeds when every case did.
+    /// The first is `ahead`, when one waits. It prints each failed test as it fails and how the run ended, records in
+    /// `passed` what each test of `tests` did, and succeeds when every case did.
     pub(crate) fn methods(
         &self,
+        ahead: Option<Ahead>,
         filter: Option<&str>,
         tests: &[TestHash],
         skipped: &BTreeMap<String, usize>,
         passed: &mut Passed,
         clock: &impl Clock,
     ) -> ExitCode {
-        let root = self.root;
         let cases: usize = skipped.values().sum();
         // With every test skipped, no engine process starts.
         if !tests.is_empty() && skipped.len() == tests.len() {
@@ -219,7 +278,7 @@ impl TestRun<'_> {
             .filter(|test| !skipped.contains_key(&test.name))
             .filter(|test| filter.is_none_or(|filter| test.name.contains(filter)))
             .collect();
-        let runner = root.join(".sharp/tests.php");
+        let runner = self.runner();
         if !std::fs::read_to_string(&runner).is_ok_and(|current| current == TEST_RUNNER)
             && let Err(error) = std::fs::write(&runner, TEST_RUNNER)
         {
@@ -227,9 +286,7 @@ impl TestRun<'_> {
 
             return ExitCode::FAILURE;
         }
-        // Each run has its own files, so two runs of one project don't read each other's.
-        let list = RunFile(root.join(format!(".sharp/tests-{}.json", std::process::id())));
-        let next = RunFile(root.join(format!(".sharp/tests-{}.next", std::process::id())));
+        let [list, next] = self.files().map(RunFile);
         let names: Vec<&str> = listed.iter().map(|test| test.name.as_str()).collect();
         for (file, text) in [(&list, serde_json::Value::from(names).to_string()), (&next, String::new())] {
             if let Err(error) = std::fs::write(&file.0, text) {
@@ -242,8 +299,7 @@ impl TestRun<'_> {
         let started = clock.now();
         let mut run = Run {
             run: self,
-            runner,
-            list: list.0.clone(),
+            ahead,
             next: next.0.clone(),
             workers: Vec::new(),
             cases: None,
@@ -318,8 +374,7 @@ impl TestRun<'_> {
 /// One run as it goes.
 struct Run<'run> {
     run: &'run TestRun<'run>,
-    runner: PathBuf,
-    list: PathBuf,
+    ahead: Option<Ahead>,
     next: PathBuf,
     workers: Vec<Worker>,
     /// Each case that has not run, by its position among all of them. None until a process named them.
@@ -342,22 +397,17 @@ impl Run<'_> {
     /// Starts the process of `share`, in a group of its own, so stopping `sharp` ends it and every process it started
     /// in the group, and returns the one pipe it writes both its outputs to.
     fn start(&mut self, share: usize) -> std::io::Result<PipeReader> {
-        let (reader, writer) = std::io::pipe()?;
-        let mut command = self.run.install.program();
-        command
-            .current_dir(self.run.root)
-            .env(TEST_LIST, &self.list)
-            .env(TEST_NEXT, &self.next)
-            .args([self.runner.as_os_str(), "run".as_ref()])
-            .stdin(Stdio::null())
-            .stdout(writer.try_clone()?)
-            .stderr(writer);
-        if self.run.detailed {
-            command.env(TEST_DETAILED, "1");
-        }
         if share == self.workers.len() {
             self.workers.push(Worker::default());
         }
+        if let Some(Ahead { group, reader, mut told }) = self.ahead.take()
+            && told.write_all(b"\n").is_ok()
+        {
+            self.workers[share] = Worker { group: Some(group), ..Worker::default() };
+
+            return Ok(reader);
+        }
+        let (reader, mut command) = self.run.process(&[])?;
         let group = Some(ProcessGroup::spawn(&mut command)?);
         self.workers[share] = Worker { group, ..Worker::default() };
 

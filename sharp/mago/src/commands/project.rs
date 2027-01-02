@@ -449,14 +449,6 @@ impl TestCommand {
             let root = root.clone();
             std::thread::spawn(move || Passed::read(&root, project_key(&root, &sources)))
         };
-        let outcome = build.execute(configuration, color_choice)?;
-        if outcome.exit_code != ExitCode::SUCCESS {
-            return Ok(outcome.exit_code);
-        }
-        let tests = outcome.carries.tests.unwrap_or_default();
-        let mut passed = passed.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        // A developer who names a test wants it run.
-        let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };
         let run = TestRun {
             install: &install,
             root: &root,
@@ -465,8 +457,17 @@ impl TestCommand {
             maximum_failed: self.maximum_failed_tests,
             detailed: self.output == TestOutput::Detailed,
         };
+        let ahead = run.ahead();
+        let outcome = build.execute(configuration, color_choice)?;
+        if outcome.exit_code != ExitCode::SUCCESS {
+            return Ok(outcome.exit_code);
+        }
+        let tests = outcome.carries.tests.unwrap_or_default();
+        let mut passed = passed.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        // A developer who names a test wants it run.
+        let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };
 
-        let exit_code = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed, &SystemClock);
+        let exit_code = run.methods(ahead, self.filter.as_deref(), &tests, &skipped, &mut passed, &SystemClock);
         if let Err(error) = passed.write(&root) {
             tracing::warn!("sharp can't keep which tests passed, so the next run runs them again: {error}.");
         }

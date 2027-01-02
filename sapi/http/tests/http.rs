@@ -2305,6 +2305,36 @@ fn run_a_saved_script(jit: &str, index: &str, name: &str) {
     );
 }
 
+/// An engine started ahead of its file runs the file as it is once it is told to, with the newest build of the project and
+/// an empty standard input, and runs nothing when nobody tells it to.
+#[test]
+fn run_when_told_runs_the_file_written_since_the_engine_started() {
+    let index = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    public void main(HttpContext context)\n    {\n        \
+                 context.response.write(\"ok\");\n    }\n}\n";
+    let project = Project::new("run-when-told", &[("app/Web.sharp", index)]);
+    let script = project.root.join("script.php");
+    let engine = || {
+        Command::new(std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test"))
+            .args(["run", "--when-told"])
+            .arg(&script)
+            .arg("given")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("php-http starts")
+    };
+
+    let mut told = engine();
+    project
+        .write("script.php", "<?php echo $argv[1], strlen(stream_get_contents(fopen('php://stdin', 'r'))); exit(3);");
+    told.stdin.take().expect("its input").write_all(b"\nmore").expect("the engine reads its input");
+    let told = told.wait_with_output().expect("php-http runs");
+    let untold = engine().wait_with_output().expect("php-http ends");
+
+    assert_eq!((told.status.code(), String::from_utf8_lossy(&told.stdout).as_ref()), (Some(3), "given0"));
+    assert_eq!((untold.status.code(), untold.stdout.len()), (Some(0), 0));
+}
+
 /// Every worker compiles the same plain PHP files at start, which declare constants, while opcache's file cache stores
 /// them. A compile that declares a constant interns its name twice, and a worker that stored the name between the two
 /// lookups made the compile free a name it still registered, so the start corrupted the heap. 200 starts of 60 such
