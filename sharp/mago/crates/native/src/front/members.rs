@@ -501,7 +501,7 @@ impl<'program> Front<'program, '_> {
                 }
                 let written = self.info(tables, &declaring).and_then(|class| {
                     let (index, _) = class.fields.get(&member.name)?;
-                    let classes = self.classes_extending(tables, &declaring.class)?;
+                    let classes = self.classes_extending(tables, &declaring)?;
                     let value = || Box::new(mir::Expression::Local(receiver));
                     let boxed = mir::Expression::Boxed(Type::Object, value());
                     let held = mir::Expression::IsOf(classes, Box::new(boxed));

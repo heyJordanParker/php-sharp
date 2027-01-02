@@ -120,7 +120,7 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The `value` of the object of the backed struct `instance` that `object` gives, and its type.
-    fn backed_value(
+    pub(super) fn backed_value(
         &self,
         tables: &Tables,
         instance: &Instance,
@@ -496,6 +496,8 @@ impl<'program> Front<'program, '_> {
             .collect();
         if every {
             named.extend([&b"int"[..], b"float", b"bool", b"string"].map(<[u8]>::to_vec));
+            let text = |held: &Concrete| type_text(&body.tables.templates, &body.tables.interfaces, held);
+            named.extend(body.tables.named.iter().filter_map(text));
             // `typeof(int?)` is a class value of its own, as the type of a column that may hold null.
             let nullable: Vec<Vec<u8>> = named.iter().map(|name| [name.as_slice(), b"?"].concat()).collect();
             named.extend(nullable);
@@ -760,7 +762,7 @@ impl<'program> Front<'program, '_> {
 
 /// Whether a value of any type is the `List`, `Map` or `Set` of built-in values `found` names, and reads it into
 /// `read`, where `problems` holds each part that does not fit. None for a type no shape reads.
-fn collection_test(
+pub(super) fn collection_test(
     found: &Concrete,
     value: mir::Expression,
     read: mir::Local,
@@ -942,7 +944,7 @@ fn within(held: &Concrete, wanted: &Concrete) -> bool {
 
 /// The shape of a collection held as `kind`. A native such as `preg_split` gives a `List` of `string`s or `false`, which
 /// the checker types as any value.
-fn shape_of_held(shape: Vec<u8>, kind: Type) -> Vec<u8> {
+pub(super) fn shape_of_held(shape: Vec<u8>, kind: Type) -> Vec<u8> {
     match kind {
         Type::List(Element::Counted) if shape == b"a" => b"Ls".to_vec(),
         _ => shape,
@@ -976,7 +978,7 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
 
 /// Whether `kind` is a `List` or a `Map` of `int`s, `bool`s, `string`s and values of any type, keyed by `int`s or
 /// `string`s, or a `Set` of `int`s or `string`s.
-fn is_built_in(kind: &Concrete) -> bool {
+pub(super) fn is_built_in(kind: &Concrete) -> bool {
     let built_in = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Bool | Type::Text));
     let held = |kind: &Concrete| {
         built_in(kind)

@@ -4,6 +4,7 @@ use std::sync::PoisonError;
 
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Hint;
 use mago_word::word;
 
 use super::Body;
@@ -114,6 +115,35 @@ impl<'program> Front<'program, '_> {
         }
 
         Ok(Some(Reflected { declaring: self.key(class), visibility, parameters }))
+    }
+
+    /// What `constructor()` gives of the one a struct with a backing type has where it declares none: it takes the value.
+    pub(super) fn reflected_backing(
+        &self,
+        class: Item<'program>,
+        backing: &Hint<'program>,
+        type_parameters: &[Vec<u8>],
+    ) -> Result<Reflected, Unsupported> {
+        let name = self.codebase.class_key(word(self.checked.names().get(class.name)));
+        let owner = self.codebase.get_class_like(name);
+        let internal = owner.is_some_and(|owner| owner.flags.is_internal_reach());
+        let value = Taken {
+            name: b"value".to_vec(),
+            written: self.written(backing, type_parameters)?,
+            spelled: match backing {
+                Hint::Integer(_) => Some(b"int".to_vec()),
+                Hint::String(_) => Some(b"string".to_vec()),
+                _ => self.checked.types().declared_text(backing).map(String::into_bytes),
+            },
+            variadic: false,
+            default: None,
+        };
+
+        Ok(Reflected {
+            declaring: self.key(class),
+            visibility: if internal { b"Internal" } else { b"Public" },
+            parameters: vec![value],
+        })
     }
 
     /// The default of the parameter at `position` of the constructor the class `declaring` declares, as

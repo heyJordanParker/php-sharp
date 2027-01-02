@@ -28,6 +28,8 @@ use super::any::any_shape;
 use super::case_classes;
 use super::is_case_key;
 use super::reflect::by_text;
+use super::type_of::type_text;
+use super::values::boxed;
 use crate::mir;
 use crate::mir::Type;
 
@@ -322,11 +324,13 @@ impl Front<'_, '_> {
         else {
             return self.refuse(expression, "A `parse` without the library's `Result`");
         };
+        let any = class.is_some() && read == Concrete::Value(Type::Mixed);
         let below = class.is_some().then(|| self.classes_below(tables, &read)).flatten();
-        let name = format!("parse {read:?} {} {from_text}", below.is_some());
+        let chosen = any || below.is_some();
+        let name = format!("parse {read:?} {chosen} {from_text}");
         let call = |function, class: Option<mir::Expression>, value| {
             let arguments = match class {
-                Some(class) if below.is_some() => vec![class, value],
+                Some(class) if chosen => vec![class, value],
                 Some(class) => return then(class, mir::Expression::Call(function, vec![value])),
                 None => vec![value],
             };
@@ -337,7 +341,7 @@ impl Front<'_, '_> {
             return Ok(call(function, class, value));
         }
 
-        let parameters = if below.is_some() { vec![Type::Text, Type::Mixed] } else { vec![Type::Mixed] };
+        let parameters = if chosen { vec![Type::Text, Type::Mixed] } else { vec![Type::Mixed] };
         let taken = parameters.len();
         let mut written = Written { locals: parameters, body: Vec::new() };
         let input = mir::Local(taken - 1);
@@ -348,6 +352,26 @@ impl Front<'_, '_> {
         let reading =
             |function| mir::Expression::Call(function, vec![local(input), text(""), local(problems), local(walk)]);
         let held = match &below {
+            // A `Class<Any?>` names any type: the program reads each whose class value it holds.
+            None if any => {
+                let scalars = [Type::Int, Type::Float, Type::Bool, Type::Text].map(Concrete::Value);
+                let mut arms = Vec::new();
+                for named in tables.named.iter().filter(|named| !scalars.contains(named)).chain(&scalars) {
+                    let Some(class_text) = type_text(&tables.templates, &tables.interfaces, named) else {
+                        continue;
+                    };
+                    let shown = String::from_utf8_lossy(&class_text).into_owned();
+                    let arm = self.reader(tables, named, false, from).ok().and_then(|reader| {
+                        let value = written.local(named.kind());
+                        let read = mir::Expression::Assign(value, Box::new(reading(reader)));
+
+                        Some(then(read, boxed(named, local(value))?))
+                    });
+                    arms.push((class_text, arm.unwrap_or_else(|| not_compiled(&shown, Type::Mixed))));
+                }
+
+                by_text(arms, mir::Local(0), &not_compiled("this type", Type::Mixed))
+            }
             None => {
                 let reader = self
                     .reader(tables, &read, false, from)
@@ -411,7 +435,7 @@ impl Front<'_, '_> {
             }
             let instance = Instance { class: key.clone(), arguments: Vec::new() };
             let class = Concrete::Object(instance.clone());
-            if let Some(text) = super::type_of::type_text(&tables.templates, &tables.interfaces, &class) {
+            if let Some(text) = type_text(&tables.templates, &tables.interfaces, &class) {
                 found.push((text, instance));
             }
         }

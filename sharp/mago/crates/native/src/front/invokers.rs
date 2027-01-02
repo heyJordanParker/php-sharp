@@ -961,7 +961,7 @@ impl<'program> Front<'program, '_> {
         receiver: mir::Local,
     ) -> Option<(mir::Expression, Exception, Vec<mir::Expression>)> {
         let held = mir::Expression::Boxed(Type::Object, Box::new(mir::Expression::Local(receiver)));
-        let own = self.classes_extending(tables, &instance.class)?;
+        let own = self.classes_extending(tables, instance)?;
         let is = mir::Expression::IsOf(own, Box::new(held.clone()));
         let start = format!(
             "{name} takes a receiver of `{}`, and was given ",
@@ -1064,7 +1064,8 @@ impl<'program> Front<'program, '_> {
                 }
             };
             let object = mir::Expression::Boxed(Type::Object, Box::new(mir::Expression::Local(mir::Local(1))));
-            let is = mir::Expression::IsOf(self.classes_extending(tables, key)?, Box::new(object));
+            let of = Instance { class: key.clone(), arguments: Vec::new() };
+            let is = mir::Expression::IsOf(self.classes_extending(tables, &of)?, Box::new(object));
             statements.push(mir::Statement::If { condition: is, then: goes, otherwise: Vec::new() });
         }
 

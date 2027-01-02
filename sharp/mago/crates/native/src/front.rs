@@ -6385,11 +6385,12 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         let instance = Instance { class: class.clone(), arguments: Vec::new() };
         let constructor = self.method_of(tables, &instance, CONSTRUCTOR, Vec::new())?;
-        if constructor.parameters.len() != arguments.len() {
-            return None;
-        }
+        // The constructor's last parameters, whose own defaults stand for the arguments left out.
+        let missing = constructor.parameters.len().checked_sub(arguments.len())?;
+        let left_out = constructor.optional.get(constructor.optional.len().checked_sub(missing)?..)?;
         let arguments = arguments
             .iter()
+            .chain(left_out)
             .zip(&constructor.parameters)
             .map(|(argument, kind)| self.filled_default(tables, argument, *kind))
             .collect::<Option<_>>()?;
@@ -7096,7 +7097,11 @@ impl<'program, 'check> Front<'program, 'check> {
         }
 
         let bounds = self.bounds_of(class.type_parameters, &type_parameters);
-        let reflected = self.reflected(class, &type_parameters)?;
+        let given = class.backing.filter(|_| backed_struct && !constructs && holds_value(class));
+        let reflected = match given {
+            Some(backing) => Some(self.reflected_backing(class, backing, &type_parameters)?),
+            None => self.reflected(class, &type_parameters)?,
+        };
         let members = self.declared_members(class, &type_parameters);
         let reflected_methods = self.declared_reflected_methods(class, &type_parameters);
         let reflected_constants = self.declared_constants(class.members);

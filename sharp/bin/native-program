@@ -64,7 +64,7 @@ build_library() {
 
 # One section of the run a function each, which run beside each other.
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres filtered saved included sqlite timeouts budgets closed kept)
+sections=(interpreter spec programs modules defaults tested web_tested causes commands tasks atonce access given delegates held_methods cycles attributes inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers library_calls members json documents collections parse text_parse text_calls kept_runs changed_fields handed_values wide_characters first_elements changed_entries captured_counters matched_or_null cases_or_null cut_texts enum_numbers small_maps regex_walks chosen_parts compact_numbers object_pairs small_numbers number_ranges base_fields fixed_lambdas lists_of_classes iterable_members object_groups nested_lists taken_lists growing_lists map_of_shared_structs map_of_structs spent_lists spreads letters pieces read_once exchanges processes files php_globals php_command second_program hosts getters accessors objects hashed cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson typedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs schema_reads initial_values static_values secret regex keys web statics lazy_properties shared waits postgres columns families rules filtered saved included sqlite timeouts budgets closed kept)
 tests=(--features mago-native/llvm,mago-native/interpret,mago-allocator/rayon --test interpret --example phpt_host)
 
 # --sections prints the sections' names, --bin builds sharp with the compiler, --build builds the rest of what every
@@ -3217,6 +3217,1351 @@ for ((request = 0; request < 64; request++)); do
   fi
 done
 echo "Package code of the native web program read each request's own superglobals."
+}
+
+columns() {
+# Each kind of column an object of a native program is stored in, an enum's, a time's, a list's and a struct's among
+# them, and each call of `DbSet`. PHP's engine prints the same of this app.
+cd "$project"
+"$sharp" new console columns-app
+cd columns-app
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemSqliteDatabase;
+
+module
+{
+    singleton Database = new SystemSqliteDatabase(":memory:");
+}
+SHARP
+cat > app/Size.sharp <<'SHARP'
+namespace App;
+
+internal struct Size
+{
+    public Size(
+        public int width { get; },
+        public int height { get; },
+    ) {}
+}
+SHARP
+cat > app/Status.sharp <<'SHARP'
+namespace App;
+
+internal enum Status : string
+{
+    case Open = "open";
+    case Done = "done";
+}
+SHARP
+cat > app/Task.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Index;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+import Sharp.Data.ToJson;
+import Sharp.Time.Date;
+import Sharp.Time.Instant;
+
+[Table("tasks")]
+[Index("name", isUnique: true)]
+internal class Task
+{
+    [Key]
+    public late int id { get; private set; }
+    public string name { get; set; } = "";
+    public int cost { get; set; } = 0;
+    public float? weight { get; set; } = null;
+    public bool done { get; set; } = false;
+    public Status status { get; set; } = Status.Open;
+    public Instant? at { get; set; } = null;
+    public Date? day { get; set; } = null;
+    [ToJson]
+    public List<string> tags { get; set; } = [];
+    public Size size { get; set; } = new Size(1, 2);
+}
+SHARP
+cat > app/Work.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+
+internal class Work : DbContext
+{
+    public Work(Database database) : super(database) {}
+
+    internal DbSet<Task> tasks => this.set<Task>();
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.EntityState;
+import Sharp.IO.Console;
+import Sharp.Time.Instant;
+
+public class Commands
+{
+    public Commands(private Database database, private Console console) {}
+
+    public async void main()
+    {
+        await this.database.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY, name TEXT UNIQUE, cost INTEGER, weight REAL, done INTEGER, status TEXT, at TEXT, day TEXT, tags TEXT, size_width INTEGER, size_height INTEGER)");
+        await this.run("add", () => this.add());
+        await this.run("read", () => this.read());
+        await this.run("count", () => this.count());
+        await this.run("any", () => this.any());
+        await this.run("page", () => this.page());
+        await this.run("update", () => this.update());
+        await this.run("change", () => this.change());
+        await this.run("entry", () => this.entry());
+        await this.run("reload", () => this.reload());
+        await this.run("entries", () => this.entries());
+        await this.run("upsert", () => this.upsert());
+        await this.run("upsert one", () => this.upsertOne());
+        await this.run("raw", () => this.raw());
+        await this.run("status", () => this.status());
+        await this.run("dates", () => this.dates());
+        await this.run("json", () => this.json());
+        await this.run("text", () => this.text());
+        await this.run("database page", () => this.databasePage());
+        await this.run("read transaction", () => this.readTransaction());
+        await this.run("delete", () => this.delete());
+    }
+
+    private async void run(string name, Function<Async<string>()> work)
+    {
+        try {
+            this.console.writeLine(`${name}: ${await work()}`);
+        } catch (Throwable failure) {
+            this.console.writeLine(`${name} FAILED: ${failure.getMessage()}`);
+        }
+    }
+
+    private async string add()
+    {
+        const work = new Work(this.database);
+        for (let number = 1; number <= 5; number++) {
+            const task = new Task();
+            task.name = `task ${number}`;
+            task.cost = number * 10;
+            task.weight = number == 3 ? null : 1.5;
+            task.tags = ["a", `t${number}`];
+            task.size = new Size(number, 3);
+            work.tasks.add(task);
+        }
+
+        return `${await work.saveChanges()}`;
+    }
+
+    private async string read()
+    {
+        const all = await new Work(this.database).tasks.sortedBy(task => task.id).toList();
+
+        return all.map(task => `${task.name} ${task.size.width} ${task.tags.join("")}`).join(",");
+    }
+
+    private async string count() => `${await new Work(this.database).tasks.filter(task => task.cost > 20).count()}`;
+
+    private async string any() => `${await new Work(this.database).tasks.filter(task => task.cost > 200).any()}`;
+
+    private async string page()
+    {
+        const page = await new Work(this.database).tasks.sortedBy(task => task.id).page(2, 2);
+
+        return `${page.items.map(task => task.name).join(",")} ${page.total}`;
+    }
+
+    private async string update()
+    {
+        const tasks = new Work(this.database).tasks;
+
+        return `${await tasks.filter(task => task.cost > 40).executeUpdate(to => to.set(task => task.cost, task => 41).set(task => task.done, task => true))}`;
+    }
+
+    private async string change()
+    {
+        const work = new Work(this.database);
+        const name = this.named(2);
+        const task = await work.tasks.filter(row => row.name == name).first();
+        task.size = new Size(9, 9);
+        task.tags = [];
+        task.status = Status.Done;
+        task.at = Instant.parse("2026-01-02T03:04:05Z").unwrap();
+
+        return `${await work.saveChanges()}`;
+    }
+
+    private async string entry()
+    {
+        const work = new Work(this.database);
+        const task = await work.tasks.first();
+        task.cost = 11;
+        const entry = work.entry(task);
+
+        return `${entry.state == EntityState.Unchanged} ${entry.property(row => row.cost).isModified}`;
+    }
+
+    private async string reload()
+    {
+        const work = new Work(this.database);
+        const task = await work.tasks.first();
+        task.cost = 12;
+        await work.entry(task).reload();
+
+        return `${task.cost}`;
+    }
+
+    private async string entries()
+    {
+        const work = new Work(this.database);
+        const tasks = await work.tasks.toList();
+        tasks[0].cost = 99;
+
+        return `${work.entries<Task>().filter(entry => entry.state == EntityState.Modified).count()}`;
+    }
+
+    private async string upsert()
+    {
+        const one = new Task();
+        one.name = "task 1";
+        one.cost = 7;
+        const other = new Task();
+        other.name = "task 6";
+
+        return `${await new Work(this.database).tasks.executeUpsert([one, other], by => by.match(old => old.name, added => added.name))}`;
+    }
+
+    private async string upsertOne()
+    {
+        const one = new Task();
+        one.name = "task 1";
+        one.cost = 8;
+
+        return `${await new Work(this.database).tasks.executeUpsert([one], by => by.match(old => old.name, added => added.name), write => write.whenMatched(row => row.set(old => old.cost, (old, added) => 9)))}`;
+    }
+
+    private async string raw()
+    {
+        const found = await new Work(this.database).tasks.fromSql("SELECT * FROM tasks WHERE cost = ?", [30]).toList();
+
+        return found.map(task => task.name).join(",");
+    }
+
+    private async string status()
+    {
+        const found = await new Work(this.database).tasks.filter(task => task.status == Status.Done).toList();
+
+        return found.map(task => task.name).join(",");
+    }
+
+    private async string dates()
+    {
+        const since = Instant.parse("2026-01-02T03:04:05Z").unwrap();
+        const found = await new Work(this.database).tasks.filter(task => task.at == since).toList();
+
+        return found.map(task => task.at?.toString() ?? "none").join(",");
+    }
+
+    private string named(int number) => `task ${number}`;
+
+    private async string json()
+    {
+        const tag = `t${this.named(3).length() - 3}`;
+        const found = await new Work(this.database).tasks.filter(task => task.tags.contains(tag)).toList();
+
+        return found.map(task => task.name).join(",");
+    }
+
+    private async string text()
+    {
+        const found = await new Work(this.database).tasks.filter(task => task.name.startsWith("task") && task.name.contains("4")).toList();
+
+        return found.map(task => task.name).join(",");
+    }
+
+    private async string databasePage()
+    {
+        const page = await this.database.page("SELECT name FROM tasks ORDER BY id", [], 1, 2);
+
+        return `${page.items.count()} ${page.total}`;
+    }
+
+    private async string readTransaction() =>
+        await this.database.readTransaction(async () => `${await new Work(this.database).tasks.count()}`);
+
+    private async string delete()
+    {
+        const work = new Work(this.database);
+
+        return `${await work.tasks.filter(task => task.cost < 10).executeDelete()} ${await work.tasks.count()}`;
+    }
+}
+SHARP
+"$sharp" debug native "$project/columns" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/columns" 2>&1) - <<'OUTPUT'
+add: 5
+read: task 1 1 at1,task 2 2 at2,task 3 3 at3,task 4 4 at4,task 5 5 at5
+count: 3
+any: false
+page: task 3,task 4 5
+update: 1
+change: 1
+entry: false true
+reload: 10
+entries: 1
+upsert: 2
+upsert one: 1
+raw: task 3
+status: task 2
+dates: 2026-01-02T03:04:05Z
+json: task 3
+text: task 4
+database page: 2 6
+read transaction: 6
+delete: 2 4
+OUTPUT
+echo "The native program stored each kind of column and ran each call of a set."
+}
+
+families() {
+# The cases and the classes one table of a native program holds, its JSON columns, and the objects related to each row.
+# PHP's engine prints the same of this app.
+cd "$project"
+"$sharp" new console families-app
+cd families-app
+mkdir -p app/Data
+cat > app/Data/Account.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("accounts")]
+public class Account
+{
+    public Account(
+        public string name { get; set; },
+        public Subscription status { get; set; },
+    ) {}
+
+    [Key]
+    public late int id { get; private set; }
+}
+SHARP
+cat > app/Data/Active.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Key;
+
+[Key("active")]
+public struct Active : Subscription
+{
+    public Active(public string plan { get; }) {}
+}
+SHARP
+cat > app/Data/Customer.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("customers")]
+public class Customer
+{
+    public Customer(
+        public string name { get; set; },
+        public string email { get; set; },
+        public string? note { get; set; } = null,
+    ) {}
+
+    [Key]
+    public late int id { get; private set; }
+}
+SHARP
+cat > app/Data/Integration.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("integrations")]
+[Tag("type")]
+public abstract class Integration
+{
+    [Key]
+    public late int id { get; private set; }
+
+    public string name { get; set; } = "";
+}
+SHARP
+cat > app/Data/MailgunIntegration.sharp <<'SHARP'
+namespace App.Data;
+
+[Key("mailgun")]
+public class MailgunIntegration : Integration
+{
+    public string domain { get; set; } = "";
+    public int sent { get; set; } = 0;
+}
+SHARP
+cat > app/Data/Order.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Data.Column;
+import Sharp.Data.ForeignKey;
+import Sharp.Data.InverseProperty;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+import Sharp.Data.ToJson;
+
+[Table("orders")]
+public class Order
+{
+    public Order(
+        [Column("tenant_id")]
+        public int tenantId { get; set; },
+
+        [ToJson]
+        public List<string> labels { get; set; },
+
+        [ToJson]
+        public OrderDetails details { get; set; },
+
+        public string? note { get; set; } = null,
+    ) {}
+
+    [Key]
+    public late int id { get; private set; }
+
+    [Column("customer_id")]
+    public late int customerId { get; private set; }
+
+    [ForeignKey(nameof(Order.customerId))]
+    public required late Customer customer { get; set; }
+
+    [InverseProperty(nameof(OrderLine.order))]
+    public late List<OrderLine> lines { get; private set; }
+}
+SHARP
+cat > app/Data/OrderDetails.sharp <<'SHARP'
+namespace App.Data;
+
+public struct OrderDetails
+{
+    public OrderDetails(
+        public int viewers { get; } = 0,
+        public string? channel { get; } = null,
+    ) {}
+}
+SHARP
+cat > app/Data/OrderLine.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Data.Column;
+import Sharp.Data.ForeignKey;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("order_lines")]
+public class OrderLine
+{
+    public OrderLine(
+        public bool paid { get; set; },
+        public string? title { get; set; } = null,
+    ) {}
+
+    [Key]
+    public late int id { get; private set; }
+
+    [Column("order_id")]
+    public late int orderId { get; private set; }
+
+    [ForeignKey(nameof(OrderLine.orderId))]
+    public required late Order order { get; set; }
+}
+SHARP
+cat > app/Data/Paused.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Data.Column;
+import Sharp.Key;
+import Sharp.Time.Instant;
+
+[Key("paused")]
+public struct Paused : Subscription
+{
+    public Paused(
+        [Column("paused_until")]
+        public Instant until { get; },
+    ) {}
+}
+SHARP
+cat > app/Data/PlatformQueries.sharp <<'SHARP'
+namespace App.Data;
+
+public class PlatformQueries
+{
+    public PlatformQueries(private Platforms data) {}
+
+    public async void add()
+    {
+        const stripe = new StripeIntegration();
+        stripe.name = "pay";
+        stripe.account = "acct_1";
+        const mailgun = new MailgunIntegration();
+        mailgun.name = "mail";
+        mailgun.domain = "x.com";
+        this.data.integrations.add(stripe);
+        this.data.mailguns.add(mailgun);
+        await this.data.saveChanges();
+    }
+
+    public async List<string> all() =>
+        (await this.data.integrations.sortedBy(row => row.id).toList()).map(row => this.describe(row));
+
+    public async List<string> stripeOnly(string account) =>
+        (await this.data.stripes.filter(row => row.account == account).toList()).map(row => this.describe(row));
+
+    public async List<string> kept() =>
+        (await this.data.integrations.filter(row => row is MailgunIntegration).toList())
+            .map(row => this.describe(row));
+
+    public async List<string> sentFrom(string domain) =>
+        (await this.data.integrations
+            .filter(row => row is MailgunIntegration mailgun && mailgun.domain == domain)
+            .toList())
+            .map(row => this.describe(row));
+
+    public async int counted() => await this.data.mailguns.count();
+
+    public async void change()
+    {
+        const mailgun = await this.data.mailguns.first();
+        mailgun.sent = 3;
+        mailgun.name = "letters";
+        await this.data.saveChanges();
+    }
+
+    public async void drop()
+    {
+        this.data.integrations.remove(await this.data.stripes.first());
+        await this.data.saveChanges();
+    }
+
+    private string describe(Integration row)
+    {
+        if (row is StripeIntegration stripe) {
+            return `stripe ${stripe.name} ${stripe.account}`;
+        }
+        if (row is MailgunIntegration mailgun) {
+            return `mailgun ${mailgun.name} ${mailgun.domain} ${mailgun.sent}`;
+        }
+
+        return "other";
+    }
+}
+SHARP
+cat > app/Data/Platforms.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+
+public class Platforms : DbContext
+{
+    public Platforms(Database database) : super(database) {}
+
+    public DbSet<Integration> integrations => this.set<Integration>();
+    public DbSet<StripeIntegration> stripes => this.set<StripeIntegration>();
+    public DbSet<MailgunIntegration> mailguns => this.set<MailgunIntegration>();
+}
+SHARP
+cat > app/Data/Product.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("products")]
+public class Product
+{
+    public Product(
+        public string name { get; set; },
+        public int stock { get; set; },
+    ) {}
+
+    [Key]
+    public late int id { get; private set; }
+}
+SHARP
+cat > app/Data/Queries.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Time.Instant;
+
+public class Queries
+{
+    public Queries(private ShopData data) {}
+
+    public async List<string> pausedUntilBefore(Instant now) =>
+        (await this.data.accounts
+            .filter(account => account.status is Paused paused && paused.until < now)
+            .sortedBy(account => account.id)
+            .toList())
+            .map(account => account.name);
+
+    public async List<string> statuses() =>
+        (await this.data.accounts.sortedBy(account => account.id).toList()).map(account => account.status is Active active
+            ? `${account.name} active ${active.plan}`
+            : `${account.name} paused`);
+
+    public async void pause(string name, Instant until)
+    {
+        const account = await this.data.accounts.filter(row => row.name == name).first();
+        account.status = new Paused(until);
+        await this.data.saveChanges();
+    }
+
+    public async void view()
+    {
+        await this.data.orders.executeUpdate(
+            row => row.set(order => order.details.viewers, order => order.details.viewers + 1),
+        );
+    }
+
+    public async void relabel(List<string> labels)
+    {
+        const order = await this.data.orders.sortedBy(row => row.id).first();
+        order.labels = labels;
+        await this.data.saveChanges();
+    }
+
+    public async List<string> orders() =>
+        (await this.data.orders.sortedBy(order => order.id).toList()).map(
+            order => `${order.labels.join("+")} ${order.details.viewers} ${order.details.channel ?? "-"}`,
+        );
+}
+SHARP
+cat > app/Data/Seeds.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Time.Instant;
+
+public class Seeds
+{
+    public Seeds(private ShopData data) {}
+
+    public void fill()
+    {
+        this.data.products.add(new Product("lamp", 3));
+        const customer = new Customer("Anna", "anna@x.com");
+        this.data.customers.add(customer);
+        this.data.accounts.add(new Account("first", new Active("pro")));
+        this.data.accounts.add(new Account("second", new Paused(new Instant(1_790_000_000, 0))));
+        for (const details of [new OrderDetails(2, "web"), new OrderDetails(5)]) {
+            const order = new Order(1, ["gift"], details) { customer: customer };
+            this.data.orders.add(order);
+            this.data.lines.add(new OrderLine(true, `line of ${details.viewers}`) { order: order });
+            this.data.lines.add(new OrderLine(false) { order: order });
+        }
+
+    }
+}
+SHARP
+cat > app/Data/ShopData.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+import Sharp.Data.Interceptor;
+import Sharp.Data.ModelBuilder;
+
+public class ShopData : DbContext
+{
+    public ShopData(Database database, public Tenant tenant { get; }, List<Interceptor> interceptors = [])
+        : super(database, interceptors) {}
+
+    public DbSet<Customer> customers => this.set<Customer>();
+    public DbSet<Order> orders => this.set<Order>();
+    public DbSet<OrderLine> lines => this.set<OrderLine>();
+    public DbSet<Product> products => this.set<Product>();
+    public DbSet<Account> accounts => this.set<Account>();
+
+    protected override void onModelCreating(ModelBuilder model)
+    {
+        model.entity<Order>().hasQueryFilter(ShopFilter.Tenant, order => order.tenantId == this.tenant.id);
+    }
+}
+SHARP
+cat > app/Data/ShopFilter.sharp <<'SHARP'
+namespace App.Data;
+
+internal enum ShopFilter
+{
+    case Tenant;
+}
+SHARP
+cat > app/Data/StripeIntegration.sharp <<'SHARP'
+namespace App.Data;
+
+[Key("stripe")]
+public class StripeIntegration : Integration
+{
+    public string account { get; set; } = "";
+}
+SHARP
+cat > app/Data/Subscription.sharp <<'SHARP'
+namespace App.Data;
+
+import Sharp.Tag;
+
+[Tag("status")]
+public sealed interface Subscription {}
+SHARP
+cat > app/Data/Tenant.sharp <<'SHARP'
+namespace App.Data;
+
+public class Tenant
+{
+    public int id { get; set; } = 1;
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemSqliteDatabase;
+
+module
+{
+    singleton Database = new SystemSqliteDatabase(":memory:");
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import App.Data.Account;
+import App.Data.Active;
+import App.Data.Integration;
+import App.Data.MailgunIntegration;
+import App.Data.PlatformQueries;
+import App.Data.StripeIntegration;
+import App.Data.Platforms;
+import App.Data.Product;
+import App.Data.Queries;
+import App.Data.Seeds;
+import App.Data.ShopData;
+import App.Data.Subscription;
+import App.Data.Tenant;
+import Sharp.Data.Database;
+import Sharp.IO.Console;
+import Sharp.Time.Instant;
+
+public class Commands
+{
+    public Commands(private Database database, private Console console) {}
+
+    public async void main()
+    {
+        for (const table of [
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, note TEXT)",
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, labels TEXT NOT NULL, details TEXT NOT NULL, note TEXT, customer_id INTEGER NOT NULL)",
+            "CREATE TABLE order_lines (id INTEGER PRIMARY KEY, paid INTEGER NOT NULL, title TEXT, order_id INTEGER NOT NULL)",
+            "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, stock INTEGER NOT NULL)",
+            "CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, status_plan TEXT, paused_until TEXT)",
+            "CREATE TABLE integrations (id INTEGER PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL, account TEXT, domain TEXT, sent INTEGER)",
+        ]) {
+            await this.database.execute(table);
+        }
+        await this.run("seed", () => this.seed());
+        await this.run("statuses", () => this.statuses());
+        await this.run("paused", () => this.paused());
+        await this.run("pause", () => this.pause());
+        await this.run("paused", () => this.paused());
+        await this.run("view", () => this.view());
+        await this.run("relabel", () => this.relabel());
+        await this.run("orders", () => this.orders());
+        await this.run("include", () => this.include());
+        await this.run("by relation", () => this.byRelation());
+        await this.run("platforms add", () => this.platformsAdd());
+        await this.run("all", () => this.platformsAll());
+        await this.run("stripes", () => this.stripes());
+        await this.run("mailguns", () => this.mailguns());
+        await this.run("sent from", () => this.sentFrom());
+        await this.run("counted", () => this.counted());
+        await this.run("change", () => this.change());
+        await this.run("drop", () => this.drop());
+        await this.run("accounts", () => this.accounts());
+        await this.run("integrations", () => this.integrations());
+        await this.run("products", () => this.products());
+        await this.run("unknown", () => this.unknown());
+    }
+
+    private async void run(string name, Function<Async<string>()> work)
+    {
+        try {
+            this.console.writeLine(`${name}: ${await work()}`);
+        } catch (Throwable failure) {
+            this.console.writeLine(`${name} FAILED: ${failure.getMessage()}`);
+        }
+    }
+
+    private ShopData data() => new ShopData(this.database, new Tenant());
+
+    private Queries queries() => new Queries(this.data());
+
+    private PlatformQueries platforms() => new PlatformQueries(new Platforms(this.database));
+
+    private async string seed()
+    {
+        const data = this.data();
+        new Seeds(data).fill();
+
+        return `${await data.saveChanges()}`;
+    }
+
+    private async string statuses() => (await this.queries().statuses()).join(", ");
+
+    private async string paused() => (await this.queries().pausedUntilBefore(new Instant(1_800_000_000, 0))).join(",");
+
+    private async string pause()
+    {
+        await this.queries().pause("first", new Instant(1_795_000_000, 0));
+        const rows = await this.database.query("SELECT status, status_plan, paused_until FROM accounts ORDER BY id");
+
+        return rows.map(row => row.values().map(cell => cell is string text ? text : "none").join(" ")).join(", ");
+    }
+
+    private async string view()
+    {
+        await this.queries().view();
+
+        return "done";
+    }
+
+    private async string relabel()
+    {
+        await this.queries().relabel(["rush", "gift"]);
+
+        return "done";
+    }
+
+    private async string orders() => (await this.queries().orders()).join(", ");
+
+    private async string include()
+    {
+        const orders = await this.data().orders.include(order => order.customer).include(order => order.lines).sortedBy(order => order.id).toList();
+
+        return orders.map(order => `${order.labels.join("+")} ${order.details.viewers} ${order.details.channel ?? "-"} ${order.id} ${order.tenantId} ${order.customerId} ${order.note ?? "-"} ${order.customer.id} ${order.customer.email} ${order.customer.note ?? "-"} ${order.customer.name} ${order.lines.map(line => `${line.id} ${line.orderId} ${line.title ?? "-"} ${line.paid}`).join("+")}`).join(", ");
+    }
+
+    private async string byRelation()
+    {
+        const lines = await this.data().lines.filter(line => line.order.customer.name.startsWith("An") && line.paid).sortedBy(line => line.id).toList();
+
+        return lines.map(line => line.title ?? "-").join(",");
+    }
+
+    private async string platformsAdd()
+    {
+        await this.platforms().add();
+
+        return "done";
+    }
+
+    private async string platformsAll() => (await this.platforms().all()).join(", ");
+
+    private async string stripes() => (await this.platforms().stripeOnly("acct_1")).join(", ");
+
+    private async string mailguns() => (await this.platforms().kept()).join(", ");
+
+    private async string sentFrom() => (await this.platforms().sentFrom("x.com")).join(", ");
+
+    private async string counted() => `${await this.platforms().counted()}`;
+
+    private async string change()
+    {
+        await this.platforms().change();
+
+        return (await this.platforms().all()).join(", ");
+    }
+
+    private async string drop()
+    {
+        await this.platforms().drop();
+
+        return (await this.platforms().all()).join(", ");
+    }
+
+    private async string accounts()
+    {
+        const rows = await this.data().accounts.sortedByDescending(account => account.id).toList();
+
+        return rows.map((Account account) => `${account.id} ${account.name} ${this.shown(account.status)}`).join(", ");
+    }
+
+    private async string integrations()
+    {
+        const platforms = new Platforms(this.database);
+        const rows = await platforms.integrations.toList();
+        const stripes = await platforms.stripes.toList();
+        const mailguns = await platforms.mailguns.toList();
+        const all = rows.map((Integration row) => `${row.id} ${row.name}`).join(", ");
+
+        return `${all}, ${stripes.map((StripeIntegration row) => row.account).join("")} ${mailguns.map((MailgunIntegration row) => `${row.domain} ${row.sent}`).join("")}`;
+    }
+
+    private string shown(Subscription status) =>
+        status is Active active ? active.plan : status.until.toString();
+
+    private async string products()
+    {
+        const data = this.data();
+        const rows = await data.products.toList();
+        this.console.writeLine(`${data.tenant.id} ${(await data.customers.toList()).count()}`);
+
+        return rows.map((Product row) => `${row.id} ${row.name} ${row.stock}`).join(", ");
+    }
+
+    private async string unknown()
+    {
+        await this.database.execute("INSERT INTO integrations (type, name) VALUES ('slack', 'chat')");
+
+        return (await this.platforms().all()).join(", ");
+    }
+}
+SHARP
+"$sharp" debug native "$project/families" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/families" 2>&1) - <<'OUTPUT'
+seed: 10
+statuses: first active pro, second paused
+paused: second
+pause: paused none 2026-11-18T11:06:40.000000Z, paused none 2026-09-21T14:13:20.000000Z
+paused: first,second
+view: done
+relabel: done
+orders: rush+gift 3 web, gift 6 -
+include: rush+gift 3 web 1 1 1 - 1 anna@x.com - Anna 1 1 line of 2 true+2 1 - false, gift 6 - 2 1 1 - 1 anna@x.com - Anna 3 2 line of 5 true+4 2 - false
+by relation: line of 2,line of 5
+platforms add: done
+all: stripe pay acct_1, mailgun mail x.com 0
+stripes: stripe pay acct_1
+mailguns: mailgun mail x.com 0
+sent from: mailgun mail x.com 0
+counted: 1
+change: stripe pay acct_1, mailgun letters x.com 3
+drop: mailgun letters x.com 3
+accounts: 2 second 2026-09-21T14:13:20Z, 1 first 2026-11-18T11:06:40Z
+integrations: 2 letters,  x.com 3
+1 1
+products: 1 lamp 3
+unknown FAILED: The table integrations holds a row whose type is slack, which no class of Integration has.
+OUTPUT
+echo "The native program read each row as its own case and class."
+}
+
+rules() {
+# The rules a native program runs around a save and a commit, a column the database computes, a property no table holds,
+# and the value types one column stores. PHP's engine prints the same of this app.
+cd "$project"
+"$sharp" new console rules-app
+cd rules-app
+cat > app/Check.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.DbContext;
+import Sharp.Data.DbTransactionInterceptor;
+import Sharp.Data.TransactionChanges;
+
+internal class Check : DbTransactionInterceptor
+{
+    public async void transactionCommitting(DbContext context, TransactionChanges changes)
+    {
+        const products = changes.entries<Product>();
+        if (products.any(entry => entry.entity.stock < 0)) {
+            throw new InvalidOperationException("refused after the write");
+        }
+        const described = products.map(entry => {
+            const stock = entry.property(product => product.stock);
+
+            return `${entry.entity.name} ${entry.state.name} ${stock.originalValue}->${entry.entity.stock}`;
+        });
+        await emit new ProductsChanged(described.sortedBy(text => text).join(", "));
+    }
+}
+SHARP
+cat > app/Email.sharp <<'SHARP'
+namespace App;
+
+internal struct Email : string { }
+SHARP
+cat > app/Id.sharp <<'SHARP'
+namespace App;
+
+internal struct Id<T> : int { }
+SHARP
+cat > app/Listener.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+internal class Listener
+{
+    public Listener(private Console console) {}
+
+    public void heard(ProductsChanged changed) on ProductsChanged
+    {
+        this.console.writeLine(`heard: ${changed.described}`);
+    }
+}
+SHARP
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemSqliteDatabase;
+
+module
+{
+    singleton Database = new SystemSqliteDatabase(":memory:");
+}
+SHARP
+cat > app/Product.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Key;
+import Sharp.Data.NotMapped;
+import Sharp.Data.Table;
+
+[Table("products")]
+internal class Product
+{
+    public Product(
+        public string name { get; set; },
+        public int stock { get; set; },
+    ) {}
+
+    [Key]
+    public late int id { get; private set; }
+
+    [NotMapped]
+    public int seen { get; set; } = 0;
+}
+SHARP
+cat > app/ProductsChanged.sharp <<'SHARP'
+namespace App;
+
+internal event ProductsChanged(string described);
+SHARP
+cat > app/Restock.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.DbContext;
+import Sharp.Data.EntityState;
+import Sharp.Data.SaveChangesInterceptor;
+
+internal class Restock : SaveChangesInterceptor
+{
+    public async void savingChanges(DbContext context)
+    {
+        for (const entry of context.entries<Product>()) {
+            const stock = entry.entity.stock;
+            if (entry.state == EntityState.Modified && stock > 0 && stock < 5) {
+                context.set<Product>().add(new Product(`restock ${stock}`, 1));
+            }
+        }
+    }
+}
+SHARP
+cat > app/Sale.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.ComputedColumnSql;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("sales")]
+internal class Sale
+{
+    public int amount { get; set; } = 0;
+    public int fee { get; set; } = 0;
+
+    [ComputedColumnSql("amount - fee")]
+    public late int net { get; private set; }
+
+    [Key]
+    public late int id { get; private set; }
+}
+SHARP
+cat > app/Seen.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbContext;
+import Sharp.Data.SaveChangesInterceptor;
+import Sharp.Data.TransactionChanges;
+
+internal class Seen : SaveChangesInterceptor
+{
+    public Seen(private Database database) {}
+
+    public async void savingChanges(DbContext context) {}
+
+    public override async void savedChanges(DbContext context, TransactionChanges changes)
+    {
+        for (const entry of changes.entries<Product>()) {
+            await this.database.execute(
+                "INSERT INTO log (text) VALUES (?)",
+                [`saw ${entry.entity.name} ${entry.state.name}`],
+            );
+        }
+    }
+}
+SHARP
+cat > app/Shop.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+import Sharp.Data.Interceptor;
+
+internal class Shop : DbContext
+{
+    public Shop(Database database, List<Interceptor> interceptors = []) : super(database, interceptors) {}
+
+    internal DbSet<Product> products => this.set<Product>();
+    internal DbSet<Sale> sales => this.set<Sale>();
+    internal DbSet<Site> sites => this.set<Site>();
+    internal DbSet<WebPage> pages => this.set<WebPage>();
+}
+SHARP
+cat > app/Site.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("sites")]
+internal class Site
+{
+    public Email owner { get; set; } = new Email("");
+    public Email? backup { get; set; } = null;
+
+    [Key]
+    public late Id<Site> id { get; private set; }
+}
+SHARP
+cat > app/WebPage.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.ForeignKey;
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("pages")]
+internal class WebPage
+{
+    public string title { get; set; } = "";
+
+    [Key]
+    public late int id { get; private set; }
+
+    public late Id<Site> siteId { get; private set; }
+
+    [ForeignKey(nameof(WebPage.siteId))]
+    public late Site site { get; set; }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.IsolationLevel;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Database database, private Console console) {}
+
+    public async void main()
+    {
+        for (const table of [
+            "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, stock INTEGER NOT NULL)",
+            "CREATE TABLE log (id INTEGER PRIMARY KEY, text TEXT NOT NULL)",
+            "CREATE TABLE sales (id INTEGER PRIMARY KEY, amount INTEGER, fee INTEGER, net INTEGER GENERATED ALWAYS AS (amount - fee))",
+            "CREATE TABLE sites (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, backup TEXT)",
+            "CREATE TABLE pages (id INTEGER PRIMARY KEY, title TEXT NOT NULL, siteId INTEGER NOT NULL)",
+        ]) {
+            await this.database.execute(table);
+        }
+        await this.run("add", () => this.add());
+        await this.run("change", () => this.change(3));
+        await this.run("refused", () => this.change(-1));
+        await this.run("twice", () => this.twice());
+        await this.run("rows", () => this.rows());
+        await this.run("log", () => this.log());
+        await this.run("isolated", () => this.isolated());
+        await this.run("computed", () => this.computed());
+        await this.run("site", () => this.site());
+        await this.run("site by id", () => this.siteById());
+        await this.run("rename", () => this.rename());
+        await this.run("page", () => this.page());
+    }
+
+    private async void run(string name, Function<Async<string>() uses Database, Console, Events, Clock> work)
+    {
+        try {
+            this.console.writeLine(`${name}: ${await work()}`);
+        } catch (Throwable failure) {
+            this.console.writeLine(`${name} FAILED: ${failure.getMessage()}`);
+        }
+    }
+
+    private Shop shop() => new Shop(this.database, [new Restock(), new Check(), new Seen(this.database)]);
+
+    private async string add()
+    {
+        const shop = this.shop();
+        const lamp = new Product("lamp", 10);
+        lamp.seen = 4;
+        shop.products.add(lamp);
+
+        return `${await shop.saveChanges()} ${lamp.id} ${lamp.seen}`;
+    }
+
+    private async string change(int stock)
+    {
+        const shop = this.shop();
+        const product = await shop.products.sortedBy(row => row.id).first();
+        product.stock = stock;
+        shop.products.add(new Product("extra", 1));
+
+        return `${await shop.saveChanges()}`;
+    }
+
+    private async string twice()
+    {
+        const shop = this.shop();
+        await this.database.transaction(async () => {
+            const product = await shop.products.sortedBy(row => row.id).first();
+            product.stock = 7;
+            const gone = new Product("gone", 1);
+            shop.products.add(gone);
+            await shop.saveChanges();
+            product.stock = 5;
+            shop.products.remove(gone);
+            await shop.saveChanges();
+        });
+
+        return "done";
+    }
+
+    private async string rows() =>
+        (await this.shop().products.sortedBy(row => row.id).toList()).map(row => `${row.name} ${row.stock}`).join(", ");
+
+    private async string log()
+    {
+        const rows = await this.database.query("SELECT text FROM log ORDER BY id");
+
+        return rows.flatMap(row => row.values()).map(cell => cell is string text ? text : "?").join(", ");
+    }
+
+    private async string isolated() =>
+        await this.database.transaction(() => this.rows(), IsolationLevel.Serializable);
+
+    private async string computed()
+    {
+        const shop = this.shop();
+        const sale = new Sale();
+        sale.amount = 100;
+        sale.fee = 3;
+        shop.sales.add(sale);
+        await shop.saveChanges();
+        const added = sale.net;
+        sale.fee = 10;
+        await shop.saveChanges();
+        const read = await this.shop().sales.filter(row => row.net == 90).first();
+
+        return `${added} ${sale.net} ${read.net}`;
+    }
+
+    private async string site()
+    {
+        const shop = this.shop();
+        const site = new Site();
+        site.owner = new Email("a@x.com");
+        const page = new WebPage();
+        page.title = "home";
+        page.site = site;
+        shop.sites.add(site);
+        shop.pages.add(page);
+        await shop.saveChanges();
+
+        return `${site.id.value}`;
+    }
+
+    private async string siteById()
+    {
+        const wanted = new Id<Site>(1);
+        const site = await this.shop().sites.filter(row => row.id == wanted).first();
+
+        return `${site.id.value} ${site.owner.value} ${site.backup?.value ?? "none"}`;
+    }
+
+    private async string rename()
+    {
+        const next = new Email("b@x.com");
+        const shop = this.shop();
+        const renamed = await shop.sites
+            .filter(row => row.backup == null)
+            .executeUpdate(row => row.set(site => site.owner, site => next));
+        const site = await shop.sites.first();
+        site.backup = new Email("c@x.com");
+
+        return `${renamed} ${await shop.saveChanges()} ${site.owner.value}`;
+    }
+
+    private async string page()
+    {
+        const pages = await this.shop().pages.include(page => page.site).toList();
+
+        return pages.map(page => `${page.title} ${page.siteId.value} ${page.site.owner.value} ${page.site.backup?.value ?? "none"}`).join(", ");
+    }
+}
+SHARP
+"$sharp" debug native "$project/rules" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/rules" 2>&1) - <<'OUTPUT'
+heard: lamp Added 10->10
+add: 1 1 4
+heard: extra Added 1->1, lamp Modified 10->3, restock 3 Added 1->1
+change: 3
+refused FAILED: refused after the write
+heard: lamp Modified 3->5
+twice: done
+rows: lamp 5, extra 1, restock 3 1
+log: saw lamp Added, saw extra Added, saw restock 3 Added, saw lamp Modified, saw gone Added, saw lamp Modified, saw lamp Modified, saw gone Deleted
+isolated: lamp 5, extra 1, restock 3 1
+heard: 
+heard: 
+computed: 97 90 90
+heard: 
+site: 1
+site by id: 1 a@x.com none
+heard: 
+rename: 1 1 b@x.com
+page: home 1 b@x.com c@x.com
+OUTPUT
+echo "The native program ran its rules around each save and commit."
 }
 
 filtered() {

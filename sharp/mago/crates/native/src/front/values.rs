@@ -9,7 +9,6 @@ use super::Concrete;
 use super::Fallback;
 use super::Front;
 use super::Instance;
-use super::Kind;
 use super::STARTED;
 use super::Specialization;
 use super::Tables;
@@ -17,6 +16,7 @@ use super::Unsupported;
 use super::Use;
 use super::Written;
 use super::any::any_shape;
+use super::any::shape_of_held;
 use super::members::Member;
 use super::members::classes;
 use super::members::listed;
@@ -49,6 +49,13 @@ struct Reached<'tables> {
     declaring: Instance,
     /// The name a message gives that class.
     class: Vec<u8>,
+}
+
+impl Reached<'_> {
+    /// The class that declares it, the name a message gives that class, and the member's own.
+    fn named(&self) -> (&Instance, &[u8], &[u8]) {
+        (&self.declaring, &self.class, &self.member.name)
+    }
 }
 
 impl<'program> Front<'program, '_> {
@@ -222,7 +229,7 @@ impl<'program> Front<'program, '_> {
         }
         let info = self.info(tables, &reached.declaring)?;
         let statics = info.statics.as_ref()?;
-        let (index, held) = statics.fields.get(&reached.member.name).copied()?;
+        let (index, _) = statics.fields.get(&reached.member.name).copied()?;
         let object = || Box::new(mir::Expression::Statics(statics.class));
         let gives = if writes { Type::Bool } else { Type::Mixed };
         let used = if writes {
@@ -234,7 +241,7 @@ impl<'program> Front<'program, '_> {
 
             mir::Expression::Conditional(Box::new(holds), Box::new(written), Box::new(wrong))
         } else {
-            boxed(held, mir::Expression::Field(object(), statics.class, index))
+            boxed(kind, mir::Expression::Field(object(), statics.class, index))?
         };
         // Its first use sets the constants up, or throws what its static constructor did.
         let ready = mir::Expression::Call(statics.function, Vec::new());
@@ -386,7 +393,16 @@ impl<'program> Front<'program, '_> {
         let unread = || {
             let what = if writes { "`set`" } else { "`get`" };
 
-            throws(Exception::Error, format!("{what} of this property is not compiled yet.").into_bytes(), gives)
+            let message = vec![
+                mir::Expression::Text(format!("{what} of ").into_bytes()),
+                mir::Expression::Local(CLASS),
+                mir::Expression::Text(b"::$".to_vec()),
+                mir::Expression::Local(NAME),
+                mir::Expression::Text(b" is not compiled yet.".to_vec()),
+            ];
+            let error = mir::Expression::Exception(Exception::Error, Box::new(mir::Expression::Join(message)));
+
+            mir::Expression::Throw(Box::new(error), gives)
         };
         let mut locals = vec![Type::Object, Type::Text, Type::Text];
         if writes {
@@ -427,6 +443,10 @@ impl<'program> Front<'program, '_> {
 
                 (member.name.clone(), found.unwrap_or_else(unread))
             });
+            // A struct with a backing type declares no `value`, which each has.
+            let backed = if writes { None } else { self.backed_read(tables, &instance, &text) };
+            let backed = backed.map(|read| (b"value".to_vec(), read));
+            let found = found.chain(backed);
             arms.push((text, by_hash(found.collect(), name_hash, NAME, &unread())));
         }
         let mut found = by_hash(arms, class_hash, CLASS, &unread());
@@ -444,6 +464,35 @@ impl<'program> Front<'program, '_> {
             None => tables.reflecting(what, parameters, locals, gives, found),
             Some(_) => tables.written(what, parameters, locals, gives, vec![mir::Statement::Return(Some(found))]),
         }
+    }
+
+    /// The read of the `value` of the struct `instance` with a backing type, whose class value is `text`. A generic
+    /// struct's own class value reads the `value` of each of its objects, whatever type arguments it has.
+    fn backed_read(&self, tables: &Tables, instance: &Instance, text: &[u8]) -> Option<mir::Expression> {
+        let receiver = || mir::Expression::Local(RECEIVER);
+        let read = |of: &Instance| {
+            let (kind, value) = self.backed_value(tables, of, receiver())?;
+            let value = boxed(&Concrete::Value(kind), value)?;
+
+            self.received(tables, (of, text, b"value"), "readProperty", Type::Mixed, value)
+        };
+        if self.info(tables, instance).is_some() {
+            return read(instance);
+        }
+        let mut of_it: Vec<&Instance> = tables.classes.keys().filter(|held| held.class == instance.class).collect();
+        of_it.sort_unstable();
+        let mut reads = of_it.into_iter().filter_map(|of| Some((self.info(tables, of)?.id, read(of)?)));
+        let (_, last) = reads.next()?;
+
+        Some(reads.fold(last, |next, (id, value)| {
+            let object = Box::new(mir::Expression::Boxed(Type::Object, Box::new(receiver())));
+
+            mir::Expression::Conditional(
+                Box::new(mir::Expression::IsOf(vec![id], object)),
+                Box::new(value),
+                Box::new(next),
+            )
+        }))
     }
 
     /// The read or the write of a static member through its `Property`, which runs the accessors a direct use runs.
@@ -481,17 +530,12 @@ impl<'program> Front<'program, '_> {
             if !is_boxed(tables, kind) {
                 return None;
             }
-            let held = kind.kind();
             if let Some((get, ..)) = self.accessor(tables, &reached.declaring, &member.name) {
-                if held.is_maybe() {
-                    return None;
-                }
-
-                return Some(mir::Expression::Boxed(held, Box::new(get.call(Vec::new()))));
+                return if read_twice(kind) { None } else { boxed(kind, get.call(Vec::new())) };
             }
             let (object, class, index) = storage?;
 
-            return Some(boxed(held, mir::Expression::Field(Box::new(object), class, index)));
+            return boxed(kind, mir::Expression::Field(Box::new(object), class, index));
         }
         let refused = |start: &[u8], end: &[u8]| throws(Exception::Error, [start, &property, end].concat(), gives);
         let Some(allowed) = member.writer else {
@@ -546,21 +590,19 @@ impl<'program> Front<'program, '_> {
             return None;
         }
         let receiver = || Box::new(mir::Expression::Local(RECEIVER));
-        let held = kind.kind();
         let value = if runs {
             let (get, ..) = self.accessor(tables, &reached.declaring, &member.name)?;
-            // A `T?` that is not counted is read twice, which would run the accessor twice.
-            if held.is_maybe() {
+            if read_twice(kind) {
                 return None;
             }
-            mir::Expression::Boxed(held, Box::new(get.call(vec![*receiver()])))
+            boxed(kind, get.call(vec![*receiver()]))?
         } else {
             let class = self.info(tables, &reached.declaring)?;
             let (index, _) = class.fields.get(&member.name)?;
-            boxed(held, mir::Expression::Field(receiver(), class.id, *index))
+            boxed(kind, mir::Expression::Field(receiver(), class.id, *index))?
         };
 
-        self.received(tables, reached, if any_access { "readProperty" } else { "get" }, Type::Mixed, value)
+        self.received(tables, reached.named(), if any_access { "readProperty" } else { "get" }, Type::Mixed, value)
     }
 
     fn member_write(
@@ -594,7 +636,7 @@ impl<'program> Front<'program, '_> {
                 (true, Some(_)) => return None,
             };
 
-            return self.received(tables, reached, what, Type::Bool, refusal);
+            return self.received(tables, reached.named(), what, Type::Bool, refusal);
         };
         if !(any_access || stored || matches!(writer, b"Public" | b"Internal")) {
             return None;
@@ -637,27 +679,27 @@ impl<'program> Front<'program, '_> {
             };
         }
 
-        self.received(tables, reached, what, Type::Bool, checked)
+        self.received(tables, reached.named(), what, Type::Bool, checked)
     }
 
     /// `done`, once the receiver is an object of the class that declares the member.
     fn received(
         &self,
         tables: &Tables,
-        reached: &Reached,
+        (declaring, class, name): (&Instance, &[u8], &[u8]),
         what: &str,
         gives: Type,
         done: mir::Expression,
     ) -> Option<mir::Expression> {
         let receiver = || Box::new(mir::Expression::Local(RECEIVER));
-        let classes = self.classes_extending(tables, &reached.declaring.class)?;
-        let property = [reached.class.as_slice(), b"::$", &reached.member.name].concat();
+        let classes = self.classes_extending(tables, declaring)?;
+        let property = [class, b"::$", name].concat();
         let start = format!("`{what}` uses the instance property ");
         let message = [start.as_bytes(), &property, b" of a receiver, and was given null."].concat();
         let missing = throws(Exception::Argument, message, gives);
         let start = format!("`{what}` takes a receiver of `").into_bytes();
         let parts = vec![
-            mir::Expression::Text([start.as_slice(), &reached.class, b"`, and was given `"].concat()),
+            mir::Expression::Text([start.as_slice(), class, b"`, and was given `"].concat()),
             mir::Expression::ClassOf(receiver()),
             mir::Expression::Text(b"`.".to_vec()),
         ];
@@ -693,6 +735,16 @@ impl<'program> Front<'program, '_> {
 
             return Some((mir::Expression::Or(Box::new(is(Type::Int)), Box::new(is(Type::Float))), taken));
         }
+        if let Concrete::Nullable(inner) = kind
+            && matches!(**inner, Concrete::Value(Type::Float))
+        {
+            let (holds, read) = self.assigned(tables, inner, value)?;
+            let null = || Box::new(mir::Expression::IsNull(Box::new(value.clone())));
+            let none = Box::new(mir::Expression::Null(Type::MaybeFloat));
+            let read = mir::Expression::Conditional(null(), none, Box::new(mir::Expression::Some(Box::new(read))));
+
+            return Some((mir::Expression::Or(null(), Box::new(holds)), read));
+        }
 
         self.taken(tables, kind, value)
     }
@@ -714,17 +766,35 @@ fn boxed_initial(default: &Fallback, written: Option<&Written>) -> Option<mir::E
     Some(mir::Expression::Collected(shape, Box::new(empty)))
 }
 
-/// The value `field` holds, of the type `held`, as a value of any type.
-pub(super) fn boxed(held: Type, field: mir::Expression) -> mir::Expression {
-    match held {
-        Type::Mixed => field,
-        _ if held.is_maybe() => mir::Expression::Conditional(
+/// The value `field` holds, of the type `kind`, as a value of any type, or none for a collection no shape reads.
+pub(super) fn boxed(kind: &Concrete, field: mir::Expression) -> Option<mir::Expression> {
+    let held = kind.kind();
+    let or_null = |present| {
+        mir::Expression::Conditional(
             Box::new(mir::Expression::IsNull(Box::new(field.clone()))),
             Box::new(mir::Expression::Null(Type::Mixed)),
-            Box::new(mir::Expression::Boxed(present(held), Box::new(mir::Expression::Unwrap(Box::new(field))))),
-        ),
+            Box::new(present),
+        )
+    };
+
+    Some(match kind {
+        Concrete::Nullable(inner) if is_collection(inner) => or_null(boxed(inner, field.clone())?),
+        _ if is_collection(kind) => mir::Expression::Collected(shape_of_held(any_shape(kind)?, held), Box::new(field)),
+        _ if held == Type::Mixed => field,
+        _ if held.is_maybe() => {
+            or_null(mir::Expression::Boxed(present(held), Box::new(mir::Expression::Unwrap(Box::new(field.clone())))))
+        }
         _ => mir::Expression::Boxed(held, Box::new(field)),
-    }
+    })
+}
+
+/// Whether `boxed` reads a value of the type twice, which would run an accessor twice.
+fn read_twice(kind: &Concrete) -> bool {
+    kind.kind().is_maybe() || matches!(kind, Concrete::Nullable(inner) if is_collection(inner))
+}
+
+fn is_collection(kind: &Concrete) -> bool {
+    matches!(kind, Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_))
 }
 
 /// What a use of `member` of `declaring` by the class `caller`, which its visibility keeps out, throws.
@@ -751,16 +821,16 @@ fn refused_access(
     Some(throws(Exception::InvalidOperation, message, gives))
 }
 
-/// Whether a value of the type `kind` is held as a value of any type: a built-in type, an object of a class, or one of
-/// them or null.
+/// Whether a value of the type `kind` is held as a value of any type: a built-in type, a collection a shape reads, an
+/// object of a class, an interface, a struct or an enum, or one of them or null.
 pub(super) fn is_boxed(tables: &Tables, kind: &Concrete) -> bool {
     match kind {
         Concrete::Value(_) => true,
         Concrete::Object(instance) => {
-            let class = tables.templates.get(&instance.class);
-
-            instance.arguments.is_empty() && class.is_some_and(|class| class.kind == Kind::Class)
+            tables.templates.contains_key(&instance.class)
+                || instance.arguments.is_empty() && tables.interfaces.contains_key(&instance.class)
         }
+        Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) => any_shape(kind).is_some(),
         Concrete::Nullable(inner) => !matches!(**inner, Concrete::Nullable(_)) && is_boxed(tables, inner),
         _ => false,
     }
@@ -782,10 +852,14 @@ fn assigned_type(tables: &Tables, kind: &Concrete) -> Option<Vec<u8>> {
         Concrete::Object(instance) => class(instance),
         Concrete::Nullable(inner) => match &**inner {
             Concrete::Value(Type::Text) => Some(b"string?".to_vec()),
-            Concrete::Value(kind @ (Type::Int | Type::Bool)) => Some(format!("?{}", scalar(*kind)?).into_bytes()),
+            Concrete::Value(kind @ (Type::Int | Type::Float | Type::Bool)) => {
+                Some(format!("?{}", scalar(*kind)?).into_bytes())
+            }
             Concrete::Object(instance) => Some([b"?".as_slice(), &class(instance)?].concat()),
+            inner if is_collection(inner) => type_text(&tables.templates, &tables.interfaces, kind),
             _ => None,
         },
+        _ if is_collection(kind) => type_text(&tables.templates, &tables.interfaces, kind),
         _ => None,
     }
 }

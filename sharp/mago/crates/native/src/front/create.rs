@@ -12,6 +12,10 @@ use super::Instance;
 use super::Kind;
 use super::Tables;
 use super::Unsupported;
+use super::any::collection_test;
+use super::any::is_built_in;
+use super::bound;
+use super::closure;
 use super::inheritance;
 use super::members::classes;
 use super::members::thrown;
@@ -105,9 +109,10 @@ impl<'program> Front<'program, '_> {
         }
         let reflected = declared.reflected.as_ref();
         // The caller reaches the constructor as a direct `new` would, which is not followed for a narrower one.
-        if !declared.type_parameters.is_empty() || reflected.is_some_and(|reflected| !reflected.reached()) {
+        if reflected.is_some_and(|reflected| !reflected.reached()) {
             return None;
         }
+        let arguments = bound(&declared.type_parameters, &instance.arguments)?;
         let parameters = reflected.map_or(&[][..], |reflected| reflected.parameters.as_slice());
         let class = self.info(tables, instance)?;
         let constructor = self.method_of(tables, instance, CONSTRUCTOR, Vec::new())?;
@@ -129,7 +134,7 @@ impl<'program> Front<'program, '_> {
         let mut values = Vec::new();
         let mut checks = Vec::new();
         for (position, parameter) in parameters.iter().enumerate() {
-            let kind = parameter.written.with(&[])?;
+            let kind = parameter.written.with(&arguments)?;
             let (holds, value) = self.taken(tables, &kind, &argument(position))?;
             let message = vec![
                 mir::Expression::Text([b"its parameter `".as_slice(), &parameter.name, b"` takes "].concat()),
@@ -187,10 +192,16 @@ impl<'program> Front<'program, '_> {
             Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text)) => {
                 (mir::Expression::IsKind(*kind, held()), mir::Expression::Unboxed(*kind, held()))
             }
-            Concrete::Object(instance) if instance.arguments.is_empty() => {
-                let classes = self.classes_extending(tables, &instance.class)?;
+            Concrete::Object(instance) => {
+                let classes = self.classes_extending(tables, instance)?;
 
                 (mir::Expression::IsOf(classes, held()), mir::Expression::Unboxed(Type::Object, held()))
+            }
+            Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) => {
+                let read = mir::Expression::Call(self.collection_read(tables, kind)?, vec![value.clone()]);
+                let null = mir::Expression::IsNull(Box::new(read.clone()));
+
+                (mir::Expression::Unary(mir::Unary::Not, Box::new(null)), read)
             }
             Concrete::Nullable(inner) => {
                 let (holds, read) = self.taken(tables, inner, value)?;
@@ -207,11 +218,95 @@ impl<'program> Front<'program, '_> {
         })
     }
 
-    /// The class `class` and each class that extends it.
-    pub(super) fn classes_extending(&self, tables: &Tables, class: &[u8]) -> Option<Vec<mir::ClassId>> {
-        let templates = &tables.templates;
-        templates.get(class).filter(|template| matches!(template.kind, Kind::Class | Kind::Struct))?;
-        let mut keys: Vec<&Vec<u8>> = templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect();
+    /// The function that reads a value of any type as the collection `kind`, or gives null where it is none.
+    fn collection_read(&self, tables: &Tables, kind: &Concrete) -> Option<mir::FunctionId> {
+        let what = format!("collection {kind:?}");
+        if let Some(function) = tables.reflection(&what) {
+            return Some(function);
+        }
+        let held = kind.kind();
+        let [value, result, problems, listed, index, element] = [0, 1, 2, 3, 4, 5].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let give = |given| mir::Statement::Return(Some(given));
+        let problem = Type::Table { text: true, values: mir::Element::Counted };
+        let mut locals = vec![Type::Mixed, held, problem];
+        let body = if is_built_in(kind) {
+            vec![mir::Statement::If {
+                condition: collection_test(kind, *read(value), result, problems)?,
+                then: vec![give(*read(result))],
+                otherwise: vec![give(mir::Expression::Null(held))],
+            }]
+        } else {
+            let (Concrete::List(inner), Type::List(elements)) = (kind, held) else {
+                return None;
+            };
+            let (holds, taken) = self.taken(tables, inner, &read(element))?;
+            let not = |test| mir::Expression::Unary(mir::Unary::Not, Box::new(test));
+            let refused = |test| mir::Statement::If {
+                condition: not(test),
+                then: vec![give(mir::Expression::Null(held))],
+                otherwise: Vec::new(),
+            };
+            let one = Box::new(mir::Expression::Int(1));
+            locals.extend([Type::List(mir::Element::Mixed), Type::Int, Type::Mixed]);
+
+            vec![
+                refused(mir::Expression::Parsed(b"La".to_vec(), read(value), listed, problems)),
+                mir::Statement::Set(index, mir::Expression::Int(0)),
+                mir::Statement::Set(result, mir::Expression::List(elements, Vec::new())),
+                mir::Statement::Loop {
+                    condition: mir::Expression::Binary(
+                        mir::Binary::Less,
+                        Type::Int,
+                        read(index),
+                        Box::new(mir::Expression::Count(read(listed))),
+                    ),
+                    body: vec![
+                        mir::Statement::Set(element, mir::Expression::Index(read(listed), read(index), Type::Mixed)),
+                        refused(holds),
+                        mir::Statement::Append(mir::Place::Local(result), taken),
+                    ],
+                    step: vec![mir::Statement::Set(
+                        index,
+                        mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), one),
+                    )],
+                    test_first: true,
+                },
+                give(*read(result)),
+            ]
+        };
+        let function = tables.written("collection", 1, locals, held, body);
+        tables.keep_reflection(what, function);
+
+        Some(function)
+    }
+
+    /// The class `class`, or the struct or the enum, and each class that extends it, or each that implements it where it
+    /// is an interface.
+    pub(super) fn classes_extending(&self, tables: &Tables, instance: &Instance) -> Option<Vec<mir::ClassId>> {
+        let (templates, class) = (&tables.templates, instance.class.as_slice());
+        let declared = templates.get(class);
+        let interface = tables.interfaces.contains_key(class);
+        if declared.is_none() && !interface {
+            return None;
+        }
+        // A case of an enum with data is a class of its own.
+        let case = |key: &[u8]| {
+            declared.is_some_and(|declared| declared.kind == Kind::Union)
+                && key.strip_prefix(class).is_some_and(|case| case.starts_with(b"\\"))
+        };
+        let implements = |key: &[u8]| {
+            interface
+                && inheritance::lineage(templates, key).iter().any(|found| {
+                    closure(&tables.interfaces, &found.implements, &[]).iter().any(|held| held.class == class)
+                })
+        };
+        let of_it = |key: &[u8]| inheritance::is_a(templates, key, class) || case(key) || implements(key);
+        let mut keys: Vec<&Vec<u8>> = templates.keys().filter(|key| of_it(key)).collect();
+        // What extends a generic class is not followed to its type arguments.
+        if !instance.arguments.is_empty() {
+            return if keys.len() == 1 { Some(vec![self.info(tables, instance)?.id]) } else { None };
+        }
         keys.sort_unstable();
         let classes = keys.into_iter().map(|key| {
             let instance = Instance { class: key.clone(), arguments: Vec::new() };

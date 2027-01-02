@@ -253,7 +253,7 @@ impl<'program> Front<'program, '_> {
             let class = self.info(tables, &owner)?;
             let (index, _) = class.fields.get(name)?;
             let entity = || Box::new(mir::Expression::Local(mir::Local(1)));
-            let value = boxed(kind.kind(), mir::Expression::Field(entity(), class.id, *index));
+            let value = boxed(&kind, mir::Expression::Field(entity(), class.id, *index))?;
             if !tables.templates.get(*declaring)?.unset.contains(name) {
                 return Some(value);
             }
