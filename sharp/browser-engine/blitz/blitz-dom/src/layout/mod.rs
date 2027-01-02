@@ -337,8 +337,8 @@ impl LayoutPassState<'_> {
         self.lay_out_inside(node_id, inputs, orthogonal_percent_basis, block_ctx)
     }
 
-    /// The width of a flex box or a grid that is as wide as its content, when that is more than its room. Taffy only
-    /// keeps other boxes in their room.
+    /// The width of a flex box or a grid that is as wide as its content. Taffy only keeps other boxes in their room, and
+    /// what is a share of that width has to know it.
     fn fitting_width(&mut self, node_id: NodeId, inputs: &taffy::tree::LayoutInput, basis: Option<f32>) -> Option<f32> {
         let room = inputs.available_space.width.into_option().filter(|_| inputs.known_dimensions.width.is_none())?;
         let node = self.node_from_id(node_id);
@@ -354,7 +354,8 @@ impl LayoutPassState<'_> {
             };
             self.lay_out_inside(node_id, asks, basis, None).size.width
         };
-        (width(AvailableSpace::MaxContent) > room).then(|| width(AvailableSpace::MinContent).max(room))
+        let most = width(AvailableSpace::MaxContent);
+        Some(if most > room { width(AvailableSpace::MinContent).max(room) } else { most })
     }
 
     /// Lays out what is in a box.
