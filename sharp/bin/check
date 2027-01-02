@@ -3003,11 +3003,11 @@ gate_upstream() {
 # Zend/zend_language_parser.h. No committed Cargo.lock names a local source, the fuzz crate's builds the workspace's
 # version of each package the two share, and each Cargo.lock is the text cargo writes.
 php_src_generated() {
-  sharp/docker/run scripts/dev/credits
-  sharp/docker/run scripts/dev/genfiles
-  sharp/docker/run scripts/gdb/debug_gdb_scripts_gen.php
-  sharp/docker/run Zend/zend_vm_gen.php
-  sharp/docker/run ext/tokenizer/tokenizer_data_gen.php
+  sharp/docker/run --buffered-writes scripts/dev/credits
+  sharp/docker/run --buffered-writes scripts/dev/genfiles
+  sharp/docker/run --buffered-writes scripts/gdb/debug_gdb_scripts_gen.php
+  sharp/docker/run --buffered-writes Zend/zend_vm_gen.php
+  sharp/docker/run --buffered-writes ext/tokenizer/tokenizer_data_gen.php
   gen_stub
 }
 # gen_stub.php reads PHP-Parser from build/PHP-Parser-<version>, the version it pins, and downloads it when that folder
@@ -3017,7 +3017,7 @@ gen_stub() {
   local version
   version=$(sed -n 's/^ *[$]version = "\(.*\)";$/\1/p' "$root/build/gen_stub.php")
   # shellcheck disable=SC2016 # The container's shell expands them.
-  sharp/docker/run sh -c '
+  sharp/docker/run --buffered-writes sh -c '
     if [ ! -d "/opt/PHP-Parser-$1" ]; then
       echo "The sharp/docker image carries no PHP-Parser $1, which build/gen_stub.php pins. Pin it in sharp/docker/tools/Dockerfile." >&2
       exit 1
@@ -3026,8 +3026,8 @@ gen_stub() {
     exec build/gen_stub.php -f --generate-optimizer-info --verify' sh "$version"
 }
 builtins() {
-  sharp/docker/run sharp/bin/builtins --self-test
-  sharp/docker/run sharp/bin/builtins
+  sharp/docker/run --buffered-writes sharp/bin/builtins --self-test
+  sharp/docker/run --buffered-writes sharp/bin/builtins
 }
 sharp_kinds() {
   sharp/docker/run php sharp/mago/scripts/regen-sharp-kinds.php Zend/zend_ast.h Zend/zend_language_parser.h \
@@ -3116,7 +3116,7 @@ generated_without_build_output() {
   step unchanged_by cargo_lock_files
   step unchanged_by php_src_generated
   # sharp/bin/native is PHP, which can't hand itself to the recorder, so its run is recorded here.
-  step unchanged_by sharp/bin/record sharp/bin/native -- sharp/docker/run sharp/bin/native
+  step unchanged_by sharp/bin/record sharp/bin/native -- sharp/docker/run --buffered-writes sharp/bin/native
   step unchanged_by builtins
   step sharp_kinds
 }

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# sharp/docker/buffered-writes <uid> <gid> <command>...: runs the command with /src as an overlay, so that what it writes
+# goes to memory, and writes each file that differs to the tree once it ends, as sharp/docker/run explains. It runs as root
+# in the container, which mounting needs, and so does the command: the mount shows every file of the tree as owned by
+# whoever reads it, so the overlay that root mounts shows them as root's, and the caller couldn't write one. What the
+# command writes to sharp/build, a volume of the caller's, is handed back to the caller at the end.
+set -euo pipefail
+
+uid="$1"
+gid="$2"
+shift 2
+# A run as the caller has no HOME in the image, and root's is /root.
+export HOME=/
+
+# The overlay's upper folder can't stand on the container's own overlay file system, so it is a tmpfs.
+mkdir -p /ov
+mount -t tmpfs tmpfs /ov
+mkdir -p /ov/up /ov/work /ov/merged /ov/lower
+# The tree as the mount has it, which stays where it is once /src holds the overlay.
+mount --rbind /src /ov/lower
+mount -t overlay overlay -o lowerdir=/src,upperdir=/ov/up,workdir=/ov/work /ov/merged
+# A file system mounted below /src, sharp/build's volume, is no part of the overlay, so it is mounted into it as it was.
+while read -r point; do
+  mount --rbind "$point" "/ov/merged${point#/src}"
+done < <(awk '$5 ~ "^/src/" { print $5 }' /proc/self/mountinfo | LC_ALL=C sort)
+mount --rbind /ov/merged /src
+# The working folder is still the tree as it was, so the command starts in the new /src.
+cd /src
+
+status=0
+"$@" || status=$?
+
+# Each file the command wrote goes to the tree once, and only when it differs, so a file a generator writes as it was
+# keeps its time. A file or a folder it removed is removed there.
+cd /ov/up
+bash -c '
+  set -euo pipefail
+  lower=/ov/lower
+  while IFS= read -r -d "" entry; do
+    kind="${entry%% *}"
+    path="${entry#* }"
+    case "$kind" in
+      w) rm -rf -- "$lower/$path" ;;
+      d) mkdir -p -- "$lower/$path" ;;
+      f) if [[ ! -e $lower/$path ]] || ! cmp -s -- "$path" "$lower/$path"; then cp --preserve=mode,timestamps -- "$path" "$lower/$path"; fi ;;
+      l) ln -sfn -- "$(readlink -- "$path")" "$lower/$path" ;;
+    esac
+  done < <(find . -mindepth 1 \( -type c -printf "w %P\0" -o -type d -printf "d %P\0" -o -type f -printf "f %P\0" -o -type l -printf "l %P\0" \) | LC_ALL=C sort -z)
+'
+find /src/sharp/build -xdev -user 0 -exec chown "$uid:$gid" {} +
+exit "$status"

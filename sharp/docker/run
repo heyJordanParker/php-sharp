@@ -2,6 +2,16 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+# --buffered-writes runs a command that writes files of the tree with those writes in the container's memory, and writes
+# each file that differs to the tree once it ends. On macOS each write to the tree's mount takes 7.9 ms, where one to
+# the container's own disk takes 1.7 microseconds: zend_vm_gen.php makes 24,337 writes, which took 46 to 121 s, and
+# 24,000 writes of 64 bytes took 188,779 ms on the mount and 55 ms in the overlay that sharp/docker/buffered-writes
+# mounts over /src. On Linux the tree is the same disk, as in CI, and the flag changes nothing.
+buffered=false
+if [[ ${1:-} == --buffered-writes ]]; then
+  shift
+  [[ "$(uname -s)" == Darwin ]] && buffered=true
+fi
 volumes=(--volume "$root:/src")
 # A git worktree's .git is a file that names its folder in the main checkout's .git by absolute path, so that .git is
 # mounted at the same path, and git, sharp/bin/spec and sharp build find the repository in the container as outside it.
@@ -163,9 +173,16 @@ SH
 # so a `timeout` that stops this script stops the container too, where the client would have run on as an orphan
 # (#2557). The wait after a trapped signal reads the client's own status, as the foreground run did. CAP_PERFMON lets
 # perf open its events, which Docker's seccomp profile refuses a container without it (#3081).
+# The overlay is mounted by root, with CAP_SYS_ADMIN, and sharp/docker/buffered-writes runs the command as the caller.
+run_as=(--user "$(id -u):$(id -g)")
+entry=(sh -c "$usage" sh)
+if $buffered; then
+  run_as=(--user 0:0 --cap-add SYS_ADMIN --security-opt apparmor=unconfined)
+  entry=(/src/sharp/docker/buffered-writes "$(id -u)" "$(id -g)" sh -c "$usage" sh)
+fi
 docker run --rm --init \
   --cap-add PERFMON \
-  --user "$(id -u):$(id -g)" \
+  "${run_as[@]}" \
   --env GIT_CONFIG_COUNT=3 \
   --env GIT_CONFIG_KEY_0=safe.directory \
   --env GIT_CONFIG_VALUE_0=/src \
@@ -198,7 +215,7 @@ docker run --rm --init \
   --env GITHUB_REPOSITORY \
   "${volumes[@]}" \
   --workdir /src \
-  "$image" sh -c "$usage" sh "$@" &
+  "$image" "${entry[@]}" "$@" &
 client=$!
 trap 'kill -s TERM "$client" 2> /dev/null' TERM
 trap 'kill -s INT "$client" 2> /dev/null' INT
