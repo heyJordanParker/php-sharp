@@ -3,10 +3,14 @@
 #include "llvm-c/Core.h"
 #include "llvm-c/TargetMachine.h"
 
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/LegacyPassManager.h"
+#include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Linker/Linker.h"
@@ -15,7 +19,9 @@
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/Transforms/IPO/GlobalDCE.h"
 #include "llvm/Transforms/IPO/Internalize.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
 #include <string>
 
@@ -156,6 +162,49 @@ void declareNamed(Module &program, const Module &runtime, StringRef names) {
   builder.CreateRetVoid();
 }
 
+// Leaves out each call of `declare.names` that is marked as kept by a class's table where nothing else the program
+// reaches holds the table: no object of the class is ever made, so nothing asks for its methods.
+void forgetNames(Module &program) {
+  constexpr StringLiteral keptBy = "kept-by";
+  DenseSet<const Constant *> reached;
+  SmallVector<const Constant *> open;
+  DenseMap<const Constant *, SmallVector<CallBase *>> waiting;
+  auto reach = [&](const Value *value) {
+    if (auto *constant = dyn_cast<Constant>(value); constant && reached.insert(constant).second)
+      open.push_back(constant);
+  };
+  auto reachOperands = [&](const User &user) {
+    for (const Use &use : user.operands())
+      reach(use);
+  };
+  for (const GlobalValue &value : program.global_values())
+    if (!value.isDeclaration() && !value.hasLocalLinkage())
+      reach(&value);
+  while (!open.empty()) {
+    const Constant *next = open.pop_back_val();
+    reachOperands(*next);
+    if (auto found = waiting.find(next); found != waiting.end()) {
+      SmallVector<CallBase *> calls = std::move(found->second);
+      waiting.erase(found);
+      for (const CallBase *call : calls)
+        reachOperands(*call);
+    }
+    if (auto *function = dyn_cast<Function>(next))
+      for (const Instruction &instruction : instructions(*function)) {
+        auto *call = dyn_cast<CallBase>(&instruction);
+        Attribute mark = call ? call->getFnAttr(keptBy) : Attribute();
+        const GlobalVariable *table = mark.isValid() ? program.getNamedGlobal(mark.getValueAsString()) : nullptr;
+        if (table && !reached.contains(table))
+          waiting[table].push_back(const_cast<CallBase *>(call));
+        else
+          reachOperands(instruction);
+      }
+  }
+  for (auto &[table, calls] : waiting)
+    for (CallBase *call : calls)
+      call->eraseFromParent();
+}
+
 // Has each panic of Rust's own library say what it holds of its message, and where it is, and end the program. Rust would
 // format the message, by code that is larger than most programs. A panic the runtime writes says its whole message.
 void panicShortly(Module &module) {
@@ -196,10 +245,125 @@ void panicShortly(Module &module) {
   }
 }
 
+// Has each product of two `int`s that both fit in 32 bits be one multiplication, as it can't overflow. WebAssembly has no
+// wider product, so any other one calls a function that works it out in parts.
+void multiplyShortly(Module &module) {
+  SmallVector<IntrinsicInst *> products;
+  for (Function &function : module)
+    for (Instruction &instruction : instructions(function))
+      if (auto *product = dyn_cast<IntrinsicInst>(&instruction);
+          product && product->getIntrinsicID() == Intrinsic::smul_with_overflow &&
+          product->getArgOperand(0)->getType()->isIntegerTy(64))
+        products.push_back(product);
+  if (products.empty())
+    return;
+  LLVMContext &context = module.getContext();
+  Type *integer = Type::getInt64Ty(context);
+  Function *wide = Function::Create(FunctionType::get(products[0]->getType(), {integer, integer}, false),
+                                    GlobalValue::InternalLinkage, "sharp_wide_product", module);
+  for (Attribute::AttrKind kind : {Attribute::NoInline, Attribute::Cold, Attribute::NoUnwind, Attribute::OptimizeForSize})
+    wide->addFnAttr(kind);
+  wide->setMemoryEffects(MemoryEffects::none());
+  IRBuilder<> builder(BasicBlock::Create(context, "", wide));
+  builder.CreateRet(
+      builder.CreateBinaryIntrinsic(Intrinsic::smul_with_overflow, wide->getArg(0), wide->getArg(1)));
+  for (IntrinsicInst *product : products) {
+    builder.SetInsertPoint(product);
+    Value *one = product->getArgOperand(0), *other = product->getArgOperand(1), *half = builder.getInt64(1LL << 31);
+    Value *either = builder.CreateOr(builder.CreateAdd(one, half), builder.CreateAdd(other, half));
+    Instruction *fits, *past;
+    SplitBlockAndInsertIfThenElse(builder.CreateICmpULT(either, builder.getInt64(1LL << 32)), product, &fits, &past,
+                                  MDBuilder(context).createLikelyBranchWeights());
+    builder.SetInsertPoint(fits);
+    Value *whole = builder.CreateInsertValue(
+        ConstantStruct::getNullValue(product->getType()), builder.CreateNSWMul(one, other), 0);
+    builder.SetInsertPoint(past);
+    Value *parts = builder.CreateCall(wide, {one, other});
+    builder.SetInsertPoint(product);
+    PHINode *either_way = builder.CreatePHI(product->getType(), 2);
+    either_way->addIncoming(whole, fits->getParent());
+    either_way->addIncoming(parts, past->getParent());
+    product->replaceAllUsesWith(either_way);
+    product->eraseFromParent();
+  }
+}
+
+// The signature a function has in WebAssembly, where an address and each int of 32 bits or fewer are one type, a struct is
+// its parts, and one that gives several values writes them to an address instead.
+std::string signature(FunctionType &type) {
+  std::string taken, given;
+  auto tell = [](auto &&self, Type *part, std::string &told) -> void {
+    if (auto *parts = dyn_cast<StructType>(part)) {
+      for (Type *inner : parts->elements())
+        self(self, inner, told);
+    } else if (auto *list = dyn_cast<ArrayType>(part)) {
+      for (uint64_t at = 0; at < list->getNumElements(); at++)
+        self(self, list->getElementType(), told);
+    } else if (part->isIntegerTy() && part->getIntegerBitWidth() > 32) {
+      told.append((part->getIntegerBitWidth() + 63) / 64, 'l');
+    } else if (!part->isVoidTy()) {
+      told.push_back(part->isDoubleTy() ? 'd' : part->isFloatTy() ? 'f' : 'i');
+    }
+  };
+  tell(tell, type.getReturnType(), given);
+  if (given.size() > 1)
+    given.clear(), taken = "i";
+  for (Type *part : type.params())
+    tell(tell, part, taken);
+  if (type.isVarArg())
+    taken.push_back('i');
+  return given + "=" + taken;
+}
+
+// Takes out each function that only data names where no call through an address has its signature: such a call would trap,
+// and no host sees the table of them. The tables of objects name what frees, compares and writes each kind, and most
+// programs do only some of that.
+void forgetUncalled(Module &module, ModuleAnalysisManager &modules) {
+  auto through = [](const User *user) {
+    auto *call = dyn_cast<CallBase>(user);
+    return call && !call->getCalledFunction() ? call : nullptr;
+  };
+  for (bool changed = true; changed;) {
+    changed = false;
+    StringSet<> called;
+    for (Function &function : module)
+      for (Instruction &instruction : instructions(function))
+        if (const CallBase *call = through(&instruction))
+          called.insert(signature(*call->getFunctionType()));
+    Function *never = nullptr;
+    for (Function &function : make_early_inc_range(module)) {
+      if (function.isDeclaration() || !function.hasLocalLinkage() || called.contains(signature(*function.getFunctionType())))
+        continue;
+      bool named = false;
+      function.replaceUsesWithIf(
+          [&] {
+            if (!never) {
+              never = module.getFunction("sharp_never_called");
+              if (!never) {
+                never = Function::Create(FunctionType::get(Type::getVoidTy(module.getContext()), false),
+                                         GlobalValue::InternalLinkage, "sharp_never_called", module);
+                new UnreachableInst(module.getContext(), BasicBlock::Create(module.getContext(), "", never));
+              }
+            }
+            return never;
+          }(),
+          [&](Use &use) {
+            auto *call = dyn_cast<CallBase>(use.getUser());
+            bool direct = call && call->isCallee(&use);
+            named |= !direct && &function != never;
+            return !direct && &function != never;
+          });
+      changed |= named;
+    }
+    if (changed)
+      GlobalDCEPass().run(module, modules);
+  }
+}
+
 } // namespace
 
-// Writes the object of `program` with the runtime's bitcode at `runtime` to `object`. `names` is what declareNamed takes. It gives null, or a message
-// LLVMDisposeMessage frees.
+// Writes the object of `program` with the runtime's bitcode at `runtime` to `object`. `names` is what declareNamed takes.
+// It gives null, or a message LLVMDisposeMessage frees.
 extern "C" char *sharp_write_module(LLVMTargetMachineRef machine, LLVMModuleRef program, const char *runtime,
                                     const char *names, const char *object) {
   auto &target = *reinterpret_cast<TargetMachine *>(machine);
@@ -227,6 +391,7 @@ extern "C" char *sharp_write_module(LLVMTargetMachineRef machine, LLVMModuleRef 
   for (const char *list : {"llvm.used", "llvm.compiler.used"})
     if (GlobalVariable *held = library.getGlobalVariable(list))
       held->eraseFromParent();
+  forgetNames(module);
   declareNamed(module, library, names);
   // The panic's own functions are called by name only once the runtime stands in the module.
   for (const char *says : {"sharp_panicked", "sharp_panicked_saying"})
@@ -267,7 +432,16 @@ extern "C" char *sharp_write_module(LLVMTargetMachineRef machine, LLVMModuleRef 
   builder.registerLoopAnalyses(loops);
   builder.crossRegisterProxies(loops, functions, components, modules);
   builder.buildPerModuleDefaultPipeline(OptimizationLevel::O2).run(module, modules);
+  multiplyShortly(module);
+  // The products' new branches are in no analysis the first pipeline kept.
+  modules.clear();
+  functions.clear();
+  components.clear();
+  loops.clear();
+  forgetUncalled(module, modules);
+  modules.clear();
   builder.buildLTODefaultPipeline(OptimizationLevel::O2, nullptr).run(module, modules);
+  forgetUncalled(module, modules);
 
   std::error_code failed;
   raw_fd_ostream out(object, failed, sys::fs::OF_None);

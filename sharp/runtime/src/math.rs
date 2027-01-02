@@ -249,9 +249,11 @@ fn round_checked(value: f64, places: i64, mode: RoundingMode) -> f64 {
     if places.unsigned_abs() < 23 {
         return restored(rounded);
     }
-    let text = format!("{rounded:.6}e{}", places.saturating_neg());
+    let mut text = Vec::new();
+    let _ = crate::digits::fixed(&mut text, rounded, 6);
+    let text = format!("{}e{}", String::from_utf8_lossy(&text), places.saturating_neg());
 
-    text.parse::<f64>().ok().filter(|parsed| parsed.is_finite()).unwrap_or(value)
+    crate::digits::read(&text).filter(|parsed| parsed.is_finite()).unwrap_or(value)
 }
 
 /// The powers of ten a float holds exactly.

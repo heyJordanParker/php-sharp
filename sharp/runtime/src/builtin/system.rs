@@ -8,11 +8,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
 use super::started_with;
-use crate::file;
-use crate::mixed::Mixed;
 use crate::process;
-use crate::value::Key;
-use crate::value::Keyed;
 use crate::value::List;
 use crate::value::Text;
 
@@ -33,40 +29,10 @@ pub(crate) fn binary() -> Vec<u8> {
     found.or_else(|| std::env::current_exe().ok()).map_or_else(Vec::new, |path| path.into_os_string().into_vec())
 }
 
-/// The entries of a folder by their names, each true for a folder that is not a link, or null where it can't be read.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_directory_entries(directory: ManuallyDrop<Text>) -> Option<Keyed> {
-    let found = file::directory_entries(&directory)?;
-    let mut entries = Keyed::new(false);
-    for (name, folder) in found {
-        entries.put(Key::Text(Text::new(name)), Mixed::Bool(folder).into_slot());
-    }
-
-    Some(entries)
-}
-
 /// PHP's `putenv` of `NAME=value`, whose name the caller checks.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_putenv(assignment: ManuallyDrop<Text>) -> bool {
     process::putenv(&assignment).unwrap_or(false)
-}
-
-/// PHP's `getcwd`, or null where it gives `false`.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_current_directory() -> Option<Text> {
-    file::getcwd().map(Text::new)
-}
-
-/// PHP's `chdir`.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_chdir(path: ManuallyDrop<Text>) -> bool {
-    file::chdir(&path)
-}
-
-/// PHP's `gethostname`, or null where it gives `false`.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_gethostname() -> Option<Text> {
-    process::gethostname().map(Text::new)
 }
 
 /// `Internal.processorCount`: the processors online, and 1 where the system cannot say.

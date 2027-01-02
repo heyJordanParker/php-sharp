@@ -1,0 +1,6 @@
+[workspace]
+name = "app/filled"
+version = "0.1.0"
+namespace = "App"
+
+[dependencies]

@@ -1,8 +1,8 @@
 //! ext/standard/array.c, and `implode` of string.c.
 
+use crate::seeded::HashSet;
 use crate::value::no_object_key;
 use std::cmp::Ordering;
-use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::DEPRECATION;
@@ -289,8 +289,11 @@ pub fn array_splice(array: &mut Array, offset: i64, length: Option<i64>, replace
 }
 
 /// A set of values' texts, as the keys [`same_text`] gives.
-fn texts(size: usize) -> HashSet<Key, foldhash::fast::RandomState> {
-    HashSet::with_capacity_and_hasher(size, foldhash::fast::RandomState::default())
+fn texts(size: usize) -> HashSet<Key, crate::seeded::RandomState> {
+    let mut texts = HashSet::default();
+    texts.reserve(size);
+
+    texts
 }
 
 /// The key two values share when their texts are the same, which takes no new text of an int or a `string`.
@@ -570,7 +573,7 @@ fn read_number(text: &[u8], warn: &mut Warn<'_>) -> Mixed {
     }
     match number.parse() {
         Ok(whole) if !float => Mixed::Int(whole),
-        _ => Mixed::Float(number.parse().unwrap_or(0.0)),
+        _ => Mixed::Float(crate::digits::read(number).unwrap_or(0.0)),
     }
 }
 
@@ -950,7 +953,7 @@ fn end_of(value: &Mixed, argument: usize, name: &str, warn: &mut Warn<'_>) -> Re
             match number.parse() {
                 Ok(int) if !float && text.len() == 1 => Ok(End::Digit(text[0], int)),
                 Ok(int) if !float => Ok(End::Int(int)),
-                _ => finite(number.parse().unwrap_or(0.0)),
+                _ => finite(crate::digits::read(number).unwrap_or(0.0)),
             }
         }
         Mixed::Null => {

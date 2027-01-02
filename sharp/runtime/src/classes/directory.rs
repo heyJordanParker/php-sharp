@@ -3,13 +3,8 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::ffi::CStr;
-use std::ffi::CString;
 use std::ffi::OsStr;
 use std::ffi::c_void;
-use std::fs::Metadata;
-use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::MetadataExt as _;
 
 use super::reflection_class::passed;
 use super::reflection_class::taken;
@@ -18,6 +13,13 @@ use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Call;
 use crate::names::Words;
+use crate::system;
+use crate::system::OsStrExt as _;
+use crate::system::Use;
+use crate::system::fs;
+use crate::system::fs::Metadata;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::system::unix::MetadataExt as _;
 use crate::value::Reference;
 use crate::value::Table;
 use crate::value::Text;
@@ -118,36 +120,12 @@ fn trimmed(mut path: Vec<u8>) -> Vec<u8> {
     path
 }
 
-/// The directory's entries, or the system's words for why it opens none.
+/// The directory's entries, itself and the one above it first, or the system's words for why it opens none.
 fn entries(directory: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    let why = || {
-        let error = std::io::Error::last_os_error().to_string();
+    let found = fs::read_dir(OsStr::from_bytes(directory)).map_err(|error| system::reason(&error))?;
+    let names = found.filter_map(|entry| Some(entry.ok()?.file_name().as_bytes().to_vec()));
 
-        error.split(" (os error").next().unwrap_or_default().to_owned()
-    };
-    let path = CString::new(directory).map_err(|_| String::from("No such file or directory"))?;
-    // SAFETY: the path ends in a zero byte.
-    let opened = unsafe { libc::opendir(path.as_ptr()) };
-    if opened.is_null() {
-        return Err(why());
-    }
-    let mut names = Vec::new();
-    loop {
-        // SAFETY: the directory is open.
-        let entry = unsafe { libc::readdir(opened) };
-        if entry.is_null() {
-            break;
-        }
-        // SAFETY: an entry lives until the next read.
-        let held = unsafe { &raw const (*entry).d_name };
-        // SAFETY: an entry's name ends in a zero byte.
-        let name = unsafe { CStr::from_ptr(held.cast()) };
-        names.push(name.to_bytes().to_vec());
-    }
-    // SAFETY: the directory is open, and nothing reads it after.
-    unsafe { libc::closedir(opened) };
-
-    Ok(names)
+    Ok([b".".to_vec(), b"..".to_vec()].into_iter().chain(names).collect())
 }
 
 static INFO: Table = Table::built_in::<Held>();
@@ -368,7 +346,7 @@ unsafe extern "C" fn get_real_path(_: *const c_void, arguments: *const Words, co
         let pathname = held.pathname();
         let path: &[u8] = if pathname.is_empty() { b"." } else { &pathname };
 
-        std::fs::canonicalize(OsStr::from_bytes(path))
+        fs::canonicalize(OsStr::from_bytes(path))
             .map_or(Mixed::Bool(false), |real| text(real.as_os_str().as_bytes().to_vec()))
     })
 }
@@ -377,7 +355,7 @@ unsafe extern "C" fn get_real_path(_: *const c_void, arguments: *const Words, co
 fn status(arguments: *const Words, count: usize, name: &str, read: impl FnOnce(&Metadata) -> i64) -> Words {
     method(arguments, count, |held, _, _| {
         let pathname = held.pathname();
-        std::fs::metadata(OsStr::from_bytes(&pathname)).map_or_else(
+        fs::metadata(OsStr::from_bytes(&pathname)).map_or_else(
             |_| {
                 let shown = String::from_utf8_lossy(&pathname);
 
@@ -422,7 +400,7 @@ unsafe extern "C" fn get_group(_: *const c_void, arguments: *const Words, count:
 
 /// The status of the file itself, where it is a link too.
 fn own_status(held: &Held) -> Option<Metadata> {
-    std::fs::symlink_metadata(OsStr::from_bytes(&held.pathname())).ok()
+    fs::symlink_metadata(OsStr::from_bytes(&held.pathname())).ok()
 }
 
 unsafe extern "C" fn get_type(_: *const c_void, arguments: *const Words, count: usize) -> Words {
@@ -449,7 +427,7 @@ unsafe extern "C" fn get_type(_: *const c_void, arguments: *const Words, count: 
 }
 
 fn directory_at(path: &[u8]) -> bool {
-    std::fs::metadata(OsStr::from_bytes(path)).is_ok_and(|found| found.is_dir())
+    fs::metadata(OsStr::from_bytes(path)).is_ok_and(|found| found.is_dir())
 }
 
 unsafe extern "C" fn is_dir(_: *const c_void, arguments: *const Words, count: usize) -> Words {
@@ -458,7 +436,7 @@ unsafe extern "C" fn is_dir(_: *const c_void, arguments: *const Words, count: us
 
 unsafe extern "C" fn is_file(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     method(arguments, count, |held, _, _| {
-        let found = std::fs::metadata(OsStr::from_bytes(&held.pathname()));
+        let found = fs::metadata(OsStr::from_bytes(&held.pathname()));
 
         Mixed::Bool(found.is_ok_and(|found| found.is_file()))
     })
@@ -469,27 +447,20 @@ unsafe extern "C" fn is_link(_: *const c_void, arguments: *const Words, count: u
 }
 
 /// Whether the system lets the program reach the file so.
-fn access(arguments: *const Words, count: usize, mode: i32) -> Words {
-    method(arguments, count, |held, _, _| {
-        let allowed = CString::new(held.pathname()).is_ok_and(|path| {
-            // SAFETY: the path ends in a zero byte.
-            unsafe { libc::access(path.as_ptr(), mode) == 0 }
-        });
-
-        Mixed::Bool(allowed)
-    })
+fn access(arguments: *const Words, count: usize, asked: Use) -> Words {
+    method(arguments, count, |held, _, _| Mixed::Bool(system::allows(OsStr::from_bytes(&held.pathname()), asked)))
 }
 
 unsafe extern "C" fn is_readable(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    access(arguments, count, libc::R_OK)
+    access(arguments, count, Use::Reads)
 }
 
 unsafe extern "C" fn is_writable(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    access(arguments, count, libc::W_OK)
+    access(arguments, count, Use::Writes)
 }
 
 unsafe extern "C" fn is_executable(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    access(arguments, count, libc::X_OK)
+    access(arguments, count, Use::Runs)
 }
 
 unsafe extern "C" fn get_file_info(_: *const c_void, arguments: *const Words, count: usize) -> Words {

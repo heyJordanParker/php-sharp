@@ -61,6 +61,11 @@ classes! {
         sharp_declare_class_infiniteiterator sharp_declare_class_norewinditerator sharp_declare_class_emptyiterator
         sharp_declare_class_recursivecallbackfilteriterator sharp_declare_class_appenditerator sharp_declare_class_cachingiterator
         sharp_declare_class_recursiveiteratoriterator;
+    names::declare_folders:
+        sharp_declare_class_splfileinfo sharp_declare_class_directoryiterator sharp_declare_class_filesystemiterator
+        sharp_declare_class_recursivedirectoryiterator;
+    names::declare_documents:
+        sharp_declare_class_domdocument sharp_declare_class_domelement sharp_declare_class_domtext sharp_declare_class_domnodelist;
     names::declare_weak:
         sharp_declare_class_weakmap sharp_declare_class_weakreference sharp_declare_class_sensitiveparametervalue sharp_declare_class_hashcontext;
 }

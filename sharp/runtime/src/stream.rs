@@ -1,23 +1,26 @@
 //! main/streams' plain files and pipes, as `fopen`, `tmpfile` and `proc_open` give them. PHP's `fclose` drops the
 //! stream.
 
-use std::fs::File;
-use std::fs::OpenOptions;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
-use std::os::fd::AsFd;
+#[cfg(not(target_arch = "wasm32"))]
 use std::os::fd::AsRawFd;
+#[cfg(not(target_arch = "wasm32"))]
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::FileTypeExt;
 use std::time::Duration;
 
 use crate::Warn;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::resource::Resource;
+use crate::system;
+use crate::system::OsStringExt as _;
+use crate::system::fs;
+use crate::system::fs::File;
+use crate::system::fs::OpenOptions;
+use crate::system::unix::FileTypeExt as _;
 use crate::value::Key;
 use crate::value::Text;
 
@@ -78,11 +81,10 @@ pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
             return None;
         }
     };
-    let standard = |descriptor: std::io::Result<OwnedFd>| descriptor.map(File::from);
     let opened = match path {
-        b"php://stdin" => standard(std::io::stdin().as_fd().try_clone_to_owned()),
-        b"php://stdout" => standard(std::io::stdout().as_fd().try_clone_to_owned()),
-        b"php://stderr" => standard(std::io::stderr().as_fd().try_clone_to_owned()),
+        b"php://stdin" => system::standard(0),
+        b"php://stdout" => system::standard(1),
+        b"php://stderr" => system::standard(2),
         _ => options.open(crate::file::local(path)),
     };
 
@@ -116,31 +118,21 @@ fn held(path: &[u8], mode: &[u8]) -> Option<Stream> {
     };
     let opened = Opened { wrapper: Some("PHP"), kind, mode: mode.to_vec(), uri: Some(path.to_vec()) };
 
-    tmpfile().map(|stream| Stream { opened, ..stream })
+    system::unnamed_file().map(|file| Stream { opened, ..Stream::of(file) })
 }
 
 /// PHP's `tmpfile`: a new file, open to write and read, which is gone once closed.
 #[must_use]
 pub fn tmpfile() -> Option<Stream> {
-    let mut name = crate::file::sys_get_temp_dir();
-    name.extend_from_slice(b"/phpXXXXXX\0");
-    // SAFETY: the name ends in NUL, and the call writes only the X's.
-    let descriptor = unsafe { libc::mkstemp(name.as_mut_ptr().cast()) };
-    if descriptor < 0 {
-        return None;
-    }
-    name.pop();
-    let opened = Opened { wrapper: Some("plainfile"), kind: "STDIO", mode: b"r+b".to_vec(), uri: Some(name.clone()) };
-    let removed = std::fs::remove_file(std::ffi::OsString::from_vec(name));
-    // SAFETY: the call above opened the descriptor, which nothing else holds.
-    let file = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(descriptor) };
+    let (file, path) = system::new_file([crate::file::sys_get_temp_dir().as_slice(), b"/php"].concat())?;
+    let opened = Opened { wrapper: Some("plainfile"), kind: "STDIO", mode: b"r+b".to_vec(), uri: Some(path.clone()) };
 
-    removed.ok().map(|()| Stream { opened, ..Stream::of(file) })
+    fs::remove_file(crate::file::local(&path)).ok().map(|()| Stream { opened, ..Stream::of(file) })
 }
 
 /// The names in the directory, `.` and `..` among them, in the order the system gives them.
 fn entries(path: &[u8]) -> std::io::Result<Vec<Vec<u8>>> {
-    let read = std::fs::read_dir(crate::file::local(path))?;
+    let read = fs::read_dir(crate::file::local(path))?;
     let mut names = vec![b".".to_vec(), b"..".to_vec()];
     for entry in read {
         names.push(entry?.file_name().into_vec());
@@ -155,6 +147,7 @@ fn entries(path: &[u8]) -> std::io::Result<Vec<Vec<u8>>> {
 /// # Errors
 ///
 /// Fails where the system refuses, or a descriptor is past what `select` holds.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn select(sets: &mut [Vec<std::os::fd::RawFd>; 3], wait: Option<(i64, i64)>) -> std::io::Result<i64> {
     let highest = sets.iter().flatten().copied().max().unwrap_or(0);
     if usize::try_from(highest).map_or(true, |highest| highest >= libc::FD_SETSIZE) {
@@ -224,17 +217,18 @@ pub fn scandir(path: &[u8], order: i64, warn: &mut Warn<'_>) -> Option<Vec<Vec<u
         Err(error) => {
             let (shown, why) = (String::from_utf8_lossy(path), crate::file::reason(&error));
             warn(&format!("scandir({shown}): Failed to open directory: {why}"));
-            warn(&format!("scandir(): (errno {}): {why}", error.raw_os_error().unwrap_or(0)));
+            warn(&format!("scandir(): (errno {}): {why}", system::number(&error).unwrap_or(0)));
 
             None
         }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl From<OwnedFd> for Stream {
     fn from(descriptor: OwnedFd) -> Self {
         let mut stream = Stream::of(File::from(descriptor));
-        if stream.flags() & libc::O_ACCMODE == libc::O_WRONLY {
+        if system::flags(&stream.file) & libc::O_ACCMODE == libc::O_WRONLY {
             stream.opened.mode = b"w".to_vec();
         }
 
@@ -264,6 +258,7 @@ impl Stream {
     }
 
     /// A stream of a connected or listening socket, of the type PHP names it by.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn socket(socket: OwnedFd, kind: &'static str) -> Self {
         let mut stream = Stream::of(File::from(socket));
         stream.opened.kind = kind;
@@ -285,17 +280,8 @@ impl Stream {
         if !self.file.metadata().is_ok_and(|held| held.file_type().is_socket()) {
             return false;
         }
-        let held = libc::timeval {
-            tv_sec: wait.as_secs().try_into().unwrap_or(libc::time_t::MAX),
-            tv_usec: wait.subsec_micros() as libc::suseconds_t,
-        };
-        let length = size_of::<libc::timeval>() as libc::socklen_t;
 
-        [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO].into_iter().all(|option| {
-            let value = (&raw const held).cast();
-            // SAFETY: the value is a `timeval` of the length given.
-            unsafe { libc::setsockopt(self.file.as_raw_fd(), libc::SOL_SOCKET, option, value, length) == 0 }
-        })
+        system::set_timeout(&self.file, wait)
     }
 
     /// Whether the last read waited as long as it may and read nothing.
@@ -306,6 +292,7 @@ impl Stream {
 
     /// Sends the bytes over a socket, as urgent ones where asked, and answers how many went.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn send(&self, data: &[u8], urgent: bool) -> Option<usize> {
         let flags = if urgent { libc::MSG_OOB } else { 0 };
         // SAFETY: the call reads the bytes of the length given.
@@ -316,14 +303,10 @@ impl Stream {
 
     /// Ends one or both directions of a socket.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn shutdown(&self, how: libc::c_int) -> bool {
         // SAFETY: the descriptor is the file's own.
         unsafe { libc::shutdown(self.file.as_raw_fd(), how) == 0 }
-    }
-
-    fn flags(&self) -> libc::c_int {
-        // SAFETY: the descriptor is the file's own.
-        unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETFL) }
     }
 
     /// PHP's `stream_get_meta_data`.
@@ -335,7 +318,7 @@ impl Stream {
         // PHP's temporary stream says these of itself, and nothing else does.
         if self.opened.kind != "TEMP" {
             tell("timed_out", Mixed::Bool(self.timed_out));
-            tell("blocked", Mixed::Bool(self.flags() & libc::O_NONBLOCK == 0));
+            tell("blocked", Mixed::Bool(system::blocks(&self.file)));
             tell("eof", Mixed::Bool(self.feof()));
         }
         if let Some(wrapper) = self.opened.wrapper {
@@ -493,7 +476,7 @@ impl Stream {
             let held = &self.buffer[self.at..];
             let searched = &held[..most.min(held.len())];
             if !ending.is_empty()
-                && let Some(found) = memchr::memmem::find(searched, ending)
+                && let Some(found) = crate::search::find(searched, ending)
             {
                 let line = self.take(found);
                 self.at += ending.len();
@@ -542,7 +525,7 @@ impl Stream {
     pub(crate) fn write(&mut self, bytes: &[u8]) -> std::io::Result<i64> {
         if self.echoed {
             // With standard output closed, the write below says what failed.
-            let _ = std::io::stdout().flush();
+            let _ = crate::console::standard::output().flush();
         }
         // What was read ahead is not yet read, so the write goes where the program is.
         let ahead = self.buffer.len() - self.at;
@@ -588,8 +571,7 @@ impl Stream {
     /// PHP's `stream_isatty`.
     #[must_use]
     pub fn isatty(&self) -> bool {
-        // SAFETY: the descriptor is the file's own.
-        unsafe { libc::isatty(self.file.as_raw_fd()) == 1 }
+        system::is_terminal(&self.file)
     }
 
     /// The next `length` bytes, or fewer where the stream ends first.
@@ -621,25 +603,17 @@ impl Stream {
     }
 
     /// PHP's `flock` of C's `operation`: whether it locked, and whether another holds the lock.
-    pub fn flock(&mut self, operation: libc::c_int) -> (bool, bool) {
-        // SAFETY: the descriptor is the file's own.
-        let locked = unsafe { libc::flock(self.file.as_raw_fd(), operation) } == 0;
-        let held = !locked && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
-
-        (locked, held)
+    pub fn flock(&mut self, operation: i32) -> (bool, bool) {
+        system::lock(&self.file, operation)
     }
 
     /// PHP's `stream_set_blocking`.
     pub fn stream_set_blocking(&mut self, blocking: bool) -> bool {
-        let descriptor = self.file.as_raw_fd();
-        let flags = self.flags();
-        let flags = if blocking { flags & !libc::O_NONBLOCK } else { flags | libc::O_NONBLOCK };
-
-        // SAFETY: the descriptor is the file's own.
-        unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags) == 0 }
+        system::set_blocking(&self.file, blocking)
     }
 
     /// The descriptor `stream_select` watches.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn descriptor(&self) -> std::os::fd::RawFd {
         self.file.as_raw_fd()
     }
@@ -650,6 +624,7 @@ impl Stream {
     }
 
     /// Another descriptor of the stream's file, for a program to write to.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn duplicate(&self) -> Option<File> {
         self.file.try_clone().ok()
     }

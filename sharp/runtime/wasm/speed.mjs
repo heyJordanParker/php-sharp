@@ -1,4 +1,5 @@
-// Times a program natively and as a module, each run in a process of its own, with its start:
+// Times a program natively and as a module, each run in a process of its own, with its start. It gives the least of seven
+// rounds, as what else the computer does only adds to a round:
 // node speed.mjs <name> <native> <module.wasm>
 import { spawnSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
@@ -17,14 +18,14 @@ const time = (command, args) => {
     printed = ran.stdout.toString();
   }
 
-  return [rounds.sort((a, b) => a - b)[3], printed];
+  return [Math.min(...rounds), printed];
 };
 const [start] = time(process.execPath, ['-e', '0']);
 const [natively, one] = time(native, []);
 const [asModule, other] = time(process.execPath, [run, module]);
+// V8 takes up a function's optimized code as a call begins, so a long loop in one call ends in its baseline code.
+const [optimized] = time(process.execPath, ['--no-liftoff', run, module]);
 if (one !== other) throw new Error(`${name} prints something else as a module.`);
-const ms = (value) => `${value.toFixed(0).padStart(6)} ms`;
-console.log(
-  `${name.padEnd(12)} native ${ms(natively)}, module ${ms(asModule - start)} after Node's own ${start.toFixed(0)} ms,`,
-  `${((asModule - start) / natively).toFixed(2)} times`,
-);
+const ms = (value) => `${value.toFixed(0).padStart(5)} ms`;
+const spent = (value) => `${ms(value - start)} (${((value - start) / natively).toFixed(1)} times)`;
+console.log(`${name.padEnd(10)} native ${ms(natively)}, module ${spent(asModule)}, all of it optimized ${spent(optimized)}`);

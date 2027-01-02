@@ -1,0 +1,37 @@
+namespace App;
+
+import Entry;
+import Sharp.IO.Console;
+import Sharp.IO.Files;
+
+extern Entry uses none;
+
+public class Commands
+{
+    public Commands(private Console console, private Files files) {}
+
+    public async void main()
+    {
+        const path = await this.files.temporaryFile();
+        const bytes = [97, 0, 98, 255, 13, 10].toBytes();
+        await this.files.writeBytes(path, bytes);
+        const read = await this.files.readBytes(path);
+        this.console.writeLine(`${read != null && read == bytes} ${await this.files.size(path) ?? -1}`);
+        await this.files.write(path, "one\ntwo");
+        await this.files.append(path, "\nthree");
+        this.console.writeLine(`${(await this.files.readLines(path))?.join("|") ?? ""} ${await this.files.exists(path)}`);
+        await this.files.copy(path, `${path}.copy`);
+        this.console.writeLine((await this.files.read(`${path}.copy`) ?? "").replace("\n", "/"));
+        await this.files.delete(`${path}.copy`);
+        await this.files.delete(path);
+        this.console.writeLine(`${await this.files.exists(path)} ${await this.files.read(path) ?? "missing"}`);
+        this.console.writeLine(`${await this.files.isDirectory(await this.files.temporaryDirectory())}`);
+        try {
+            await this.files.write("/no/such/folder/a.txt", "x");
+        } catch (IOException error) {
+            this.console.writeLine(error.getMessage());
+        }
+
+        Entry.run();
+    }
+}

@@ -13,7 +13,7 @@ use super::Words;
 use super::Writer;
 use super::ran;
 
-const READING: [&[(&str, Function)]; 8] = [
+const READING: [&[(&str, Function)]; 9] = [
     super::FUNCTIONS,
     super::multibyte::MULTIBYTE,
     super::program::PROGRAM,
@@ -22,6 +22,7 @@ const READING: [&[(&str, Function)]; 8] = [
     super::standard::STANDARD,
     super::traces::TRACES,
     super::dates::DATES,
+    super::system::SYSTEM,
 ];
 const WRITING: [&[(&str, Writer)]; 1] = [super::writers::WRITERS];
 

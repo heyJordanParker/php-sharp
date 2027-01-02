@@ -15,23 +15,29 @@ use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::resource::Resource;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::socket;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::syslog;
 use crate::value::Key;
 use crate::value::Text;
 
 pub(super) const SYSTEM: &[(&str, Function)] = &[
+    #[cfg(not(target_arch = "wasm32"))]
     ("openlog(string $prefix, int $flags, int $facility)", |a| {
         syslog::openlog(&bytes(at(a, 0)), int(at(a, 1)), int(at(a, 2)));
 
         Ok(Mixed::Bool(true))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("syslog(int $priority, string $message)", |a| {
         syslog::syslog(int(at(a, 0)), &bytes(at(a, 1)));
 
         Ok(Mixed::Bool(true))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("closelog()", |_| {
         syslog::closelog();
 
@@ -43,17 +49,20 @@ pub(super) const SYSTEM: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("proc_close($process)", |a| {
         let closed = process(a, "proc_close")?.close_process();
 
         closed.map(Mixed::Int).ok_or_else(|| not_a_process("proc_close"))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("proc_terminate($process, int $signal=)", |a| {
         let signal = a.get(1).map_or(i64::from(libc::SIGTERM), int);
         let sent = process(a, "proc_terminate")?.with_process(|held| held.proc_terminate(signal));
 
         sent.map(Mixed::Bool).ok_or_else(|| not_a_process("proc_terminate"))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("proc_get_status($process)", |a| {
         let status = process(a, "proc_get_status")?.with_process(|held| held.proc_get_status());
         let status = status.ok_or_else(|| not_a_process("proc_get_status"))?;
@@ -84,6 +93,7 @@ pub(super) const SYSTEM: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(streamed(a, "stream_set_blocking", |open| open.stream_set_blocking(blocking))?))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("stream_socket_shutdown($stream, int $mode)", |a| {
         let how = match int(at(a, 1)) {
             0 => libc::SHUT_RD,
@@ -99,6 +109,7 @@ pub(super) const SYSTEM: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(streamed(a, "stream_socket_shutdown", |open| open.shutdown(how))?))
     }),
+    #[cfg(not(target_arch = "wasm32"))]
     ("stream_socket_get_name($socket, bool $remote)", |a| {
         let remote = at(a, 1).to_bool();
         let name = streamed(a, "stream_socket_get_name", |open| socket::name(open, remote))?;
@@ -140,6 +151,7 @@ pub(super) const SYSTEM: &[(&str, Function)] = &[
         }
     }),
     ("error_log(string $message, int $message_type=, ?string $destination=, ?string $additional_headers=)", error_log),
+    #[cfg(not(target_arch = "wasm32"))]
     ("pcntl_alarm(int $seconds)", |a| {
         let seconds = u32::try_from(int(at(a, 0))).map_err(|_| {
             (b"ValueError".as_slice(), "pcntl_alarm(): Argument #1 ($seconds) must be between 0 and 4294967295".into())
@@ -166,6 +178,7 @@ fn last_error(error: handlers::Reported) -> Mixed {
 }
 
 /// The resource a `proc_` function was given.
+#[cfg(not(target_arch = "wasm32"))]
 fn process<'call>(a: &'call [Mixed], function: &str) -> Result<&'call Resource, (&'static [u8], String)> {
     match at(a, 0) {
         Mixed::Resource(resource) => Ok(resource),
@@ -178,6 +191,7 @@ fn process<'call>(a: &'call [Mixed], function: &str) -> Result<&'call Resource, 
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn not_a_process(function: &str) -> (&'static [u8], String) {
     (b"TypeError", format!("{function}(): supplied resource is not a valid process resource"))
 }

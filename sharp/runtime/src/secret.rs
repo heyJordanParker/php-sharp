@@ -100,12 +100,6 @@ type Encrypts = fn(&[u8], &[u8]) -> Result<Vec<u8>, Refusal>;
 #[unsafe(export_name = "sharp_every_secret")]
 static EVERY_SECRET: Encrypts = encrypted;
 
-/// What wasm.rs gives in place of engine/parts.c.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn every_secret_here() -> *const c_void {
-    (&raw const EVERY_SECRET).cast()
-}
-
 unsafe extern "C" {
     safe fn sharp_secrets() -> *const c_void;
 }

@@ -57,6 +57,9 @@ mod fields;
 mod packed;
 pub(crate) mod places;
 mod text;
+/// What wasm/seeded.rs hashes with.
+#[cfg(target_arch = "wasm32")]
+pub(crate) use text::folded;
 
 /// One holder in an object's first word, which counts those beside the first above what the collector keeps of the
 /// object. So the last one to let go takes one from none, which the processor says itself. Compiled code counts by the
@@ -3141,7 +3144,7 @@ pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) ->
 #[cold]
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_undefined_key(index: i64) -> Text {
-    Text::new(format!("Undefined array key {index}").into_bytes())
+    Text::of(&[b"Undefined array key ".as_slice(), itoa::Buffer::new().format(index).as_bytes()].concat())
 }
 
 /// `$text[$at] = $byte`.

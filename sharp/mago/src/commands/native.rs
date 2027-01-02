@@ -339,10 +339,8 @@ impl NativeCommand {
             server.leak();
             let linked = written.and_then(|()| {
                 mago_native::link::link_module(&object, &self.runtime.with_extension("a"), &self.executable)?;
-                let script = self.executable.with_extension("js");
-                let written = std::fs::write(&script, mago_native::llvm::javascript(&exports));
 
-                written.map_err(|error| format!("{}: {error}", script.display()))
+                mago_native::llvm::finish_module(&exports, &self.executable)
             });
 
             return Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS));

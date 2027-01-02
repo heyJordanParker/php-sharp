@@ -5,7 +5,6 @@ import Sharp.Interop.Export;
 public class Counter
 {
     private static int count = 0;
-    private static List<int> kept = [];
 
     [Export("increment")]
     public static int increment()
@@ -34,14 +33,6 @@ public class Counter
 
     [Export("shout")]
     public static string? shout(string? name) => name == null ? null : `${name}!`;
-
-    [Export("keep")]
-    public static int keep(int value)
-    {
-        Counter.kept.add(value);
-
-        return Counter.kept.last();
-    }
 
     [Export("fail")]
     public static void fail(string why)

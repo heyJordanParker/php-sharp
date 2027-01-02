@@ -1,0 +1,16 @@
+namespace App;
+
+import Sharp.Interop.Export;
+
+public class Kept
+{
+    private static List<int> all = [];
+
+    [Export("keep")]
+    public static int keep(int value)
+    {
+        Kept.all.add(value);
+
+        return Kept.all.last();
+    }
+}

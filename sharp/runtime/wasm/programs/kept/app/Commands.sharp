@@ -1,0 +1,7 @@
+namespace App;
+
+public class Commands
+{
+    /// The page that starts the module calls what `Kept` exports.
+    public void main() {}
+}

@@ -524,7 +524,7 @@ pub(crate) fn number_of(text: &[u8]) -> Option<Number> {
         return Some(Number::Int(value));
     }
 
-    written.parse().ok().map(Number::Float)
+    crate::digits::read(written).map(Number::Float)
 }
 
 /// zendi_smart_strcmp of two strings that are both numbers.

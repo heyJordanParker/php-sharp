@@ -35,12 +35,16 @@ pub mod date;
 mod decimal;
 pub mod defined;
 pub mod destructors;
+#[cfg_attr(target_arch = "wasm32", path = "wasm/digits.rs")]
+mod digits;
+/// What a module has in place of it, which a test compares with it.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "wasm/digits.rs"]
+mod digits_of_modules;
 pub mod document;
 mod email;
 pub mod ending;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod file;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod files;
 pub mod filter;
 pub mod format;
@@ -96,7 +100,15 @@ pub mod ordered;
 pub mod resource;
 pub mod routing;
 pub mod scan;
+#[cfg_attr(target_arch = "wasm32", path = "wasm/search.rs")]
+mod search;
+/// What a module has in place of it, which a test compares with it.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "wasm/search.rs"]
+mod search_of_modules;
 pub mod secret;
+#[cfg_attr(target_arch = "wasm32", path = "wasm/seeded.rs")]
+mod seeded;
 pub mod shared;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod signal;
@@ -105,11 +117,12 @@ pub mod socket;
 pub mod sort;
 pub mod spread;
 pub mod statics;
-#[cfg_attr(target_arch = "wasm32", path = "wasm/stream.rs")]
 pub mod stream;
 pub mod string;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod syslog;
+#[cfg_attr(target_arch = "wasm32", path = "wasm/system.rs")]
+mod system;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tests;
 pub mod throw;

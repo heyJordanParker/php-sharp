@@ -118,7 +118,7 @@ impl Tree {
         let options = ParsingOptions { allow_dtd: true, ..ParsingOptions::default() };
         let parsed = roxmltree::Document::parse_with_options(source, options).map_err(|error| error.to_string())?;
         let mut tree = Tree::empty();
-        let mut places = std::collections::HashMap::from([(parsed.root().id(), 0)]);
+        let mut places: crate::seeded::HashMap<_, _> = std::iter::once((parsed.root().id(), 0)).collect();
         for node in parsed.root().descendants().skip(1) {
             let kind = match node.node_type() {
                 NodeType::Element => {
@@ -354,8 +354,8 @@ unsafe extern "C" fn load(_: *const c_void, arguments: *const Words, count: usiz
         if path.is_empty() {
             return intl::thrown(b"ValueError", "DOMDocument::load(): Argument #1 ($filename) must not be empty");
         }
-        let file = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&path);
-        match std::fs::read(file) {
+        let file = <std::ffi::OsStr as crate::system::OsStrExt>::from_bytes(&path);
+        match crate::system::fs::read(file) {
             Ok(source) => read(object, &source, "load"),
             Err(why) => {
                 let path = String::from_utf8_lossy(&path);

@@ -384,7 +384,7 @@ fn encoded_word(text: &[u8], decoded: &mut Vec<u8>) -> Option<usize> {
     let incode = lookup(charset)?;
     let start = scheme + 2;
     let body = text.get(start..)?;
-    let end = match memchr::memmem::find(body, b"?=") {
+    let end = match crate::search::find(body, b"?=") {
         Some(found) => start + found,
         // PHP takes a last `?` as the end of a word that has none.
         None if body.last() == Some(&b'?') => text.len() - 1,

@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use crate::Warn;
@@ -11,6 +10,7 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::number;
 use crate::number::intval;
+use crate::seeded::HashMap;
 use crate::value::Key;
 use crate::value::Text;
 
@@ -284,7 +284,7 @@ fn changed_level() -> i64 {
     CHANGED.with_borrow(|changed| changed.get("error_reporting").map_or(E_ALL, |level| intval(level, 10)))
 }
 
-static PLACES: LazyLock<HashMap<&[u8], usize, foldhash::fast::RandomState>> =
+static PLACES: LazyLock<HashMap<&[u8], usize, crate::seeded::RandomState>> =
     LazyLock::new(|| DEFAULTS.iter().enumerate().map(|(at, (name, _, _))| (name.as_bytes(), at)).collect());
 
 fn setting(name: &[u8]) -> Option<(&'static str, Option<&'static str>, u8)> {

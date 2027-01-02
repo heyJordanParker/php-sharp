@@ -2,7 +2,6 @@
 //! freed. A key's flags say a map holds it, so what frees it tells [`sharp_weak_freed`].
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
@@ -12,6 +11,7 @@ use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
+use crate::seeded::HashMap;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Slot;

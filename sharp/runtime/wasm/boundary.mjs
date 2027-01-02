@@ -1,14 +1,15 @@
 // Checks what crosses between JavaScript and the counter program, and then times each call of it:
-// node boundary.mjs <module.js>
+// node boundary.mjs <counter's module.js> <kept's module.js>
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 
-const script = process.argv[2];
+const [script, keeps] = process.argv.slice(2);
 const { start, SharpError } = await import(pathToFileURL(script));
 const source = readFileSync(script.replace(/\.js$/, '.wasm'));
 const counter = await start(source);
+const kept = await (await import(pathToFileURL(keeps))).start(readFileSync(keeps.replace(/\.js$/, '.wasm')));
 
 let checks = 0;
 const gives = (given, wanted) => {
@@ -26,7 +27,7 @@ gives(counter.add(-0), 42);
 gives(counter.isEven(), true);
 gives(counter.half(5), 2.5);
 // A list holds any number the host gives, though the program itself never writes one into it.
-gives([1, 418, 2 ** 40].map((value) => counter.keep(value)), [1, 418, 2 ** 40]);
+gives([1, 418, 2 ** 40].map((value) => kept.keep(value)), [1, 418, 2 ** 40]);
 gives(counter.half(Infinity), Infinity);
 gives(Object.is(counter.half(-0), -0), true);
 gives(Number.isNaN(counter.half(NaN)), true);

@@ -12,6 +12,7 @@ use inkwell::module::Module;
 use inkwell::values::BasicValue;
 
 use super::Failure;
+use super::wasm;
 use crate::mir::Expression;
 use crate::mir::Json;
 use crate::mir::Program;
@@ -19,7 +20,7 @@ use crate::walk::Node;
 use crate::walk::each_in;
 
 /// The starts of the names, after `sharp_`, of the runtime's functions that look nothing up by a name the program gives.
-const PLAIN: [&str; 118] = [
+const PLAIN: [&str; 125] = [
     "abs_",
     "acos",
     "addcslashes",
@@ -28,6 +29,9 @@ const PLAIN: [&str; 118] = [
     "any_identical",
     "any_list_equals",
     "any_to_text",
+    "array_new",
+    "array_push",
+    "array_set",
     "asin",
     "at_once_refusal",
     "atan",
@@ -50,12 +54,15 @@ const PLAIN: [&str; 118] = [
     "current_directory",
     "cycle_",
     "database_",
+    "deadlock",
     "directory_entries",
+    "drop",
     "environment",
     "exception_",
     "exp",
     "explode",
     "fgets",
+    "files_",
     "files_call",
     "filter_",
     "float_",
@@ -122,6 +129,7 @@ const PLAIN: [&str; 118] = [
     "sin",
     "sprintf_values",
     "sqrt",
+    "statics_",
     "stored_value",
     "str",
     "substr",
@@ -188,19 +196,26 @@ pub(super) fn leave_out<'context>(
 
         called && function.count_basic_blocks() == 0 && function.get_name().to_str().is_ok_and(|name| !is_plain(name))
     });
-    if asks {
+    let hosted = wasm::is_target(module);
+    if asks && !hosted {
         return Ok(false);
     }
+    // A module holds the functions of PHP's that it names and no others, so it knows whether one takes an encoding.
+    let encodes = names_encodings(program) || (asks && wasm::names_any(module, program, &["mb_", "iconv"]));
     let pointer = context.ptr_type(AddressSpace::default());
-    let mut without = vec!["sharp_built_ins"];
-    without.extend((!names_classes).then_some("sharp_named_classes"));
-    without.extend((!names_encodings(program)).then_some("sharp_encodings"));
+    let mut without = Vec::new();
+    without.extend((!asks).then_some("sharp_built_ins"));
+    without.extend((!asks && !names_classes).then_some("sharp_named_classes"));
+    without.extend((!encodes).then_some("sharp_encodings"));
     without.extend((!holds_secrets(program)).then_some("sharp_secrets"));
     for part in without {
         let given = module.add_function(part, pointer.fn_type(&[], false), Some(Linkage::External));
         let builder = context.create_builder();
         builder.position_at_end(context.append_basic_block(given, "entry"));
         builder.build_return(Some(&pointer.const_null()))?;
+    }
+    if asks {
+        return Ok(false);
     }
     let [walked, kept] = ["uwtable", "disable-tail-calls"];
     for function in module.get_functions() {

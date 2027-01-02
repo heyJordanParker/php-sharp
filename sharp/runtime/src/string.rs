@@ -11,13 +11,14 @@ use memchr::memchr_iter;
 use memchr::memchr2;
 use memchr::memchr2_iter;
 use memchr::memchr3;
-use memchr::memmem;
 use memchr::memrchr;
 use memchr::memrchr_iter;
 
 use crate::DEPRECATION;
 use crate::ValueError;
 use crate::Warn;
+use crate::search;
+use crate::seeded::HashMap;
 use crate::value::Text;
 #[cfg(target_arch = "wasm32")]
 use crate::wasm::libc;
@@ -201,7 +202,7 @@ pub(crate) fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
             return Some(at);
         }
         if tried == TRIES {
-            return memmem::find(&text[at..], needle).map(|found| at + found);
+            return search::find(&text[at..], needle).map(|found| at + found);
         }
     }
 
@@ -400,7 +401,7 @@ pub fn explode<'text>(separator: &[u8], text: &'text [u8], limit: i64) -> Result
     if let &[byte] = separator {
         memchr::memchr_iter(byte, text).take(most - 1).for_each(&mut cut);
     } else {
-        memmem::find_iter(text, separator).take(most - 1).for_each(&mut cut);
+        search::find_iter(text, separator).take(most - 1).for_each(&mut cut);
     }
     pieces.push(&text[start..]);
     if limit < 0 {
@@ -512,7 +513,7 @@ fn rfind(text: &[u8], needle: &[u8], first: u8) -> Option<usize> {
             return Some(at);
         }
         if tried == TRIES {
-            return memmem::rfind(&text[..at + needle.len() - 1], needle);
+            return search::rfind(&text[..at + needle.len() - 1], needle);
         }
     }
 
@@ -542,7 +543,7 @@ pub fn str_ireplace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]
             replaced(&text, found, needle.len(), replacement, count)
         } else {
             let (lowered, needle) = (text.to_ascii_lowercase(), needle.to_ascii_lowercase());
-            replaced(&text, memmem::find_iter(&lowered, &needle), needle.len(), replacement, count)
+            replaced(&text, search::find_iter(&lowered, &needle), needle.len(), replacement, count)
         };
         if let Some(replaced) = given_way {
             text = Cow::Owned(replaced);
@@ -584,7 +585,7 @@ pub(crate) fn places<'text>(needle: &'text [u8], text: &'text [u8]) -> impl Iter
             None => {
                 let looked_at = (near.len() + 1).saturating_sub(needle.len());
 
-                looked_at + finder.get_or_insert_with(|| memmem::Finder::new(needle)).find(&rest[looked_at..])?
+                looked_at + finder.get_or_insert_with(|| search::Finder::new(needle)).find(&rest[looked_at..])?
             }
         };
         let place = from + at;
@@ -617,7 +618,7 @@ pub fn str_replace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8],
         let replacement = replace.get(at).copied().unwrap_or_default();
         let replaced = match **needle {
             [byte] => replaced(&text, memchr_iter(byte, &text), 1, replacement, count),
-            _ => replaced(&text, memmem::find_iter(&text, needle), needle.len(), replacement, count),
+            _ => replaced(&text, search::find_iter(&text, needle), needle.len(), replacement, count),
         };
         if let Some(replaced) = replaced {
             text = Cow::Owned(replaced);
@@ -978,7 +979,7 @@ fn find_caseless(text: &[u8], needle: &[u8]) -> Option<usize> {
         }
         if tried == TRIES {
             let lowered = text[at..].to_ascii_lowercase();
-            return memmem::find(&lowered, &needle.to_ascii_lowercase()).map(|found| at + found);
+            return search::find(&lowered, &needle.to_ascii_lowercase()).map(|found| at + found);
         }
     }
 
@@ -1023,7 +1024,7 @@ pub fn substr_count(text: &[u8], needle: &[u8], offset: i64, length: Option<i64>
     let range = &text[start as usize..(start + taken) as usize];
     let count = match *needle {
         [byte] => memchr_iter(byte, range).count(),
-        _ => memmem::find_iter(range, needle).count(),
+        _ => search::find_iter(range, needle).count(),
     };
 
     Ok(count as i64)
@@ -1032,7 +1033,8 @@ pub fn substr_count(text: &[u8], needle: &[u8], offset: i64, length: Option<i64>
 /// PHP's `strtr` of pairs: at each place the longest key that stands there gives way to its value, and what a pair
 /// wrote is not read again. An empty key is left out, with a warning.
 pub fn strtr_pairs(text: &[u8], pairs: &[(Vec<u8>, Vec<u8>)], warn: &mut Warn<'_>) -> Vec<u8> {
-    let mut held = std::collections::HashMap::with_capacity(pairs.len());
+    let mut held: HashMap<_, _> = HashMap::default();
+    held.reserve(pairs.len());
     let mut lengths = Vec::new();
     for (from, to) in pairs {
         if from.is_empty() {
@@ -1475,7 +1477,7 @@ fn allowed_tag(tag: &[u8], allow: &[u8]) -> bool {
     }
     name.push(b'>');
 
-    memchr::memmem::find(allow, &name).is_some()
+    crate::search::find(allow, &name).is_some()
 }
 
 /// PHP's `strcmp`: what the C library's `memcmp` answers, or else -1, 0 or 1 as the first is shorter, as long or longer.

@@ -1,0 +1,31 @@
+namespace App;
+
+import Sharp.IO.Console;
+
+/// Products of numbers on both sides of 32 bits, and those no `int` holds.
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        List<int> numbers = [
+            0, 1, -1, 2, 46341, -46341, 2147483647, 2147483648, -2147483648, -2147483649, 3037000499, 3037000500,
+            4294967296, 4611686018427387904, 9223372036854775807, -9223372036854775807, -9223372036854775807 - 1,
+        ];
+        for (const one of numbers) {
+            for (const other of numbers) {
+                this.console.writeLine(`${one} ${other} ${this.product(one, other)}`);
+            }
+        }
+    }
+
+    private string product(int one, int other)
+    {
+        try {
+            return `${one * other}`;
+        } catch (OverflowException error) {
+            return error.getMessage();
+        }
+    }
+}

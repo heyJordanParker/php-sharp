@@ -14,6 +14,7 @@ use super::value_error;
 use super::written;
 use crate::ValueError;
 use crate::array;
+use crate::system;
 use crate::value::no_object_key;
 #[cfg(not(target_arch = "wasm32"))]
 use std::os::fd::RawFd;
@@ -109,9 +110,7 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
     #[cfg(not(target_arch = "wasm32"))]
     ("pcntl_sigprocmask(int $mode, array $signals, &$old_signals=)", pcntl_sigprocmask),
     ("sscanf(string $string, string $format, mixed &...$vars=)", sscanf),
-    #[cfg(not(target_arch = "wasm32"))]
     ("fscanf($stream, string $format, mixed &...$vars=)", fscanf),
-    #[cfg(not(target_arch = "wasm32"))]
     ("flock($stream, int $operation, &$would_block=)", flock),
     #[cfg(not(target_arch = "wasm32"))]
     ("passthru(path $command, &$result_code=)", passthru),
@@ -456,20 +455,19 @@ fn passthru(arguments: &mut [Mixed]) -> Given {
     Ok(Mixed::Null)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn flock(arguments: &mut [Mixed]) -> Given {
     let operation = int(at(arguments, 1));
     let act = match operation & 3 {
-        1 => libc::LOCK_SH,
-        2 => libc::LOCK_EX,
-        3 => libc::LOCK_UN,
+        1 => system::LOCK_SH,
+        2 => system::LOCK_EX,
+        3 => system::LOCK_UN,
         _ => {
             let why = "flock(): Argument #2 ($operation) must be one of LOCK_SH, LOCK_EX, or LOCK_UN";
 
             return Err((b"ValueError", why.to_owned()));
         }
     };
-    let waits = if operation & 4 == 0 { 0 } else { libc::LOCK_NB };
+    let waits = if operation & 4 == 0 { 0 } else { system::LOCK_NB };
     let (locked, held) = super::streamed(arguments, "flock", |open| open.flock(act | waits))?;
     if let Some(would_block) = arguments.get_mut(2) {
         *would_block = Mixed::Int(i64::from(held));
@@ -521,7 +519,6 @@ fn sscanf(arguments: &mut [Mixed]) -> Given {
     scanned(arguments, &text, "sscanf")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn fscanf(arguments: &mut [Mixed]) -> Given {
     let line = streamed(arguments, "fscanf", stream::Stream::fgets)?;
 

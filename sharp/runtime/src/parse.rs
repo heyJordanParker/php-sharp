@@ -501,7 +501,7 @@ fn scalar(text: &[u8], read_as: i64) -> Option<Mixed> {
     match (read_as, whole) {
         (0, whole) => whole.map(Mixed::Int),
         (_, Some(whole)) => Some(Mixed::Float(whole as f64)),
-        (_, None) => number.parse::<f64>().ok().map(Mixed::Float),
+        (_, None) => crate::digits::read(number).map(Mixed::Float),
     }
 }
 

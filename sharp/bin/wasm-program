@@ -4,7 +4,8 @@ set -euo pipefail
 # Proves programs compiled to WebAssembly, in Node, on the sharp that sharp/bin/native-program --bin builds.
 #
 #   sharp/bin/wasm-program --runtime           builds the runtime that every other mode links
-#   sharp/bin/wasm-program --sizes             fails when hello or counter is over 50 KB with its JavaScript, gzipped
+#   sharp/bin/wasm-program --sizes             fails when a program of sharp/baseline/wasm-sizes takes more bytes with its
+#                                              JavaScript, gzipped, than are listed there
 #   sharp/bin/wasm-program --boundary          tests what crosses between JavaScript and counter, and times each call
 #   sharp/bin/wasm-program --parity [<i>/<n> | <program>...]
 #                                              runs each program of sharp/runtime/wasm/programs and benchmark/cli, the
@@ -22,7 +23,6 @@ sharp="$build/mago-native/debug/sharp"
 libraries=${SHARP_NATIVE_LIBRARIES:-$build/native-libraries}
 programs="$root/sharp/runtime/wasm/programs"
 export MAGO_THREADS=${MAGO_THREADS:-2}
-limit=50000
 
 usage() {
   sed -n 's/^#   \(sharp\/bin\/wasm-program .*\)/\1/p' "$0" >&2
@@ -61,17 +61,17 @@ gzipped() {
 }
 
 sizes() {
-  local name folder bytes loader failed=0
-  for name in hello counter; do
+  local name most folder bytes loader failed=0
+  while read -r name most; do
     folder="$(project "$name")"
     module "$folder"
     bytes="$(gzipped "$folder/module.wasm")"
     loader="$(gzipped "$folder/module.js")"
-    printf '%-8s %6d bytes, %5d gzipped, and its JavaScript %5d gzipped\n' "$name" "$(wc -c < "$folder/module.wasm")" \
+    printf '%-8s %7d bytes, %6d gzipped, and its JavaScript %5d gzipped\n' "$name" "$(wc -c < "$folder/module.wasm")" \
       "$bytes" "$loader"
-    ((bytes + loader <= limit)) || failed=1
-  done
-  ((failed == 0)) || { echo "A module is over $limit bytes." >&2; exit 1; }
+    ((bytes + loader <= most)) || { echo "$name is over the $most bytes it may take." >&2; failed=1; }
+  done < "$root/sharp/baseline/wasm-sizes"
+  ((failed == 0)) || exit 1
 }
 
 # Runs the program both ways, and prints one line: same, differs, or refused with the reason.
@@ -91,13 +91,13 @@ compare() {
   fi
   said="$(module "$folder")"
   if [[ ! -x $folder/module ]]; then
-    echo "refused $name: $(sed -n 's/.*undefined symbol: //p' <<< "$said" | sort -u | tr '\n' ' ')$(grep -v 'undefined symbol\|could not link' <<< "$said" | head -1)"
+    echo "refused $name: $(head -1 <<< "$said")"
     return
   fi
   (cd "$folder" && ./native > native.out 2> native.err < /dev/null) || native_code=$?
   (cd "$folder" && ./module > module.out 2> module.err < /dev/null) || module_code=$?
-  # These two end each line with the microseconds it took.
-  [[ $name != idioms && $name != library ]] || sed -i.timed 's/ [0-9]*$//' "$folder/native.out" "$folder/module.out"
+  # These three end each line with the microseconds it took.
+  [[ $name != idioms && $name != library && $name != language ]] || sed -i.timed 's/ [0-9]*$//' "$folder/native.out" "$folder/module.out"
   if ((native_code == module_code)) && cmp -s "$folder/native.out" "$folder/module.out" \
     && cmp -s "$folder/native.err" "$folder/module.err"; then
     echo "same $name $(gzipped "$folder/module.wasm")"
@@ -136,7 +136,7 @@ sections() {
       failed+=("$name")
       tail -5 "$work/$name.txt" >&2
     else
-      echo "not on the list: $name: $(sed -n 's/.*undefined symbol: //p' "$work/$name.txt" | sort -u | tr '\n' ' ')"
+      echo "not on the list: $name: $(grep '^error:' "$work/$name.txt" | head -1)"
     fi
   done < <("$root/sharp/bin/native-program" --sections | grep -vx 'interpreter\|spec' | slice "$1")
   ((${#failed[@]} == 0)) || { echo "$listed lists ${failed[*]}, which no longer pass." >&2; exit 1; }
@@ -148,7 +148,8 @@ case ${1:-} in
   --boundary)
     folder="$(project counter)"
     module "$folder"
-    node "$root/sharp/runtime/wasm/boundary.mjs" "$folder/module.js"
+    module "$(project kept)"
+    node "$root/sharp/runtime/wasm/boundary.mjs" "$folder/module.js" "$work/kept/module.js"
     ;;
   --parity)
     shift

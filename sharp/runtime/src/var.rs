@@ -1,7 +1,5 @@
 //! ext/standard/var.c.
 
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::ffi::c_void;
 use std::num::IntErrorKind;
 use std::rc::Rc;
@@ -19,6 +17,8 @@ use crate::names::Form;
 use crate::names::Shape;
 use crate::names::Visibility;
 use crate::number::float_text;
+use crate::seeded::HashMap;
+use crate::seeded::HashSet;
 use crate::shared::Shared;
 use crate::value::Key;
 use crate::value::Reference;
@@ -44,13 +44,13 @@ pub fn serialize(value: &Mixed) -> Vec<u8> {
 struct Stored {
     values: usize,
     /// The number each object and each referenced value got, by its address, as `php_add_var_hash` keeps them.
-    objects: HashMap<*const c_void, usize, foldhash::fast::RandomState>,
+    objects: HashMap<*const c_void, usize, crate::seeded::RandomState>,
     /// Each object written, held so that no later one takes its address.
     held: Vec<Reference>,
     /// Each array written that holds a reference, so that no later value takes a shared value's address.
     referencing: Vec<Array>,
     /// What objects are written by, for each class the table of names knows.
-    classes: HashMap<u32, Rc<Class>, foldhash::fast::RandomState>,
+    classes: HashMap<u32, Rc<Class>, crate::seeded::RandomState>,
 }
 
 /// What objects of a class are written by.
@@ -901,9 +901,9 @@ struct Reader<'text> {
 /// The numbers the `R:` entries of the text name, found by reading it once before anything is made.
 fn targets(text: &[u8]) -> HashSet<usize> {
     if !text.windows(2).any(|held| held == b"R:") {
-        return HashSet::new();
+        return HashSet::default();
     }
-    let mut reader = Reader::new(text, true, HashSet::new());
+    let mut reader = Reader::new(text, true, HashSet::default());
     // What this reading refuses, the next one says.
     drop(reader.value());
 
@@ -921,8 +921,8 @@ impl<'text> Reader<'text> {
             count: 0,
             dry,
             targets,
-            shared: HashMap::new(),
-            objects: HashMap::new(),
+            shared: HashMap::default(),
+            objects: HashMap::default(),
         }
     }
 

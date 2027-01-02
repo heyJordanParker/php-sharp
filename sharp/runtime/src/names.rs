@@ -25,9 +25,7 @@ use crate::classes::append_iterator;
 use crate::classes::array_object;
 use crate::classes::caching_iterator;
 use crate::classes::date_time;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::classes::directory;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::classes::dom;
 use crate::classes::dual_iterator;
 #[cfg(not(target_arch = "wasm32"))]
@@ -366,8 +364,8 @@ struct Variant {
 }
 
 /// The tables of names, which every call by name reads, so they hash with the fast hasher.
-type HashMap<K, V> = hashbrown::HashMap<K, V, foldhash::fast::RandomState>;
-type HashSet<K> = hashbrown::HashSet<K, foldhash::fast::RandomState>;
+type HashMap<K, V> = hashbrown::HashMap<K, V, crate::seeded::RandomState>;
+type HashSet<K> = hashbrown::HashSet<K, crate::seeded::RandomState>;
 
 #[derive(Default)]
 pub(crate) struct Names {
@@ -378,7 +376,7 @@ pub(crate) struct Names {
     /// The class whose objects hold each table, by the table's address.
     tables: HashMap<usize, Vec<u8>>,
     /// The class each other name `class_alias` gave stands for, both folded.
-    aliases: hashbrown::HashMap<Vec<u8>, Vec<u8>, foldhash::fast::RandomState>,
+    aliases: hashbrown::HashMap<Vec<u8>, Vec<u8>, crate::seeded::RandomState>,
     /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
     /// here.
     interpreted: Vec<Vec<u8>>,
@@ -595,12 +593,6 @@ unsafe extern "C" {
     safe fn sharp_named_classes() -> *const c_void;
 }
 
-/// What wasm.rs gives in place of engine/parts.c.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn named_classes_here() -> *const c_void {
-    (&raw const EVERY_NAMED_CLASS).cast()
-}
-
 fn named_classes() -> Option<&'static NamedClasses> {
     // SAFETY: it gives the static above, or none.
     unsafe { sharp_named_classes().cast::<NamedClasses>().as_ref() }
@@ -630,7 +622,8 @@ fn declare_built_ins(names: &mut Names) {
 /// PHP's own interfaces, which a module's names hold from their start, and the classes only as
 /// [`crate::wasm::named`] says.
 #[cfg(target_arch = "wasm32")]
-pub(crate) static EVERY_BUILT_IN: BuiltIns = BuiltIns {
+#[unsafe(export_name = "sharp_every_built_in")]
+static EVERY_BUILT_IN: BuiltIns = BuiltIns {
     classes: declare_built_in_interfaces,
     date: |object| {
         declare_program();
@@ -685,8 +678,7 @@ fn declare_international(names: &mut Names) {
     gregorian.parent = folded(b"IntlCalendar");
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn declare_documents(names: &mut Names) {
+pub(crate) fn declare_documents(names: &mut Names) {
     names.declare_built_in(&dom::DOCUMENT_CLASS);
     names.declare_built_in(&dom::ELEMENT_CLASS);
     names.declare_built_in(&dom::TEXT_CLASS);
@@ -791,8 +783,8 @@ pub(crate) fn declare_collections(names: &mut Names) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn declare_folders(names: &mut Names) {
+/// The classes of files, each after the one it extends.
+pub(crate) fn declare_folders(names: &mut Names) {
     let files = [
         &directory::INFO_CLASS,
         &directory::DIRECTORY_CLASS,

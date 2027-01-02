@@ -18,7 +18,6 @@ use super::written;
 use crate::compiled::key_value;
 use crate::console;
 use crate::date;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::file;
 use crate::ini;
 use crate::mixed::Array;
@@ -123,7 +122,6 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
         Ok(Mixed::Int(i64::from(before == b"1")))
     }),
     ("gettimeofday(bool $as_float=)", |a| Ok(gettimeofday(a.first().is_some_and(Mixed::to_bool)))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("stream_set_timeout($stream, int $seconds, int $microseconds=)", |a| {
         let seconds = u64::try_from(int(at(a, 1))).unwrap_or_default();
         let micros = u64::try_from(a.get(2).map_or(0, int)).unwrap_or_default();
@@ -131,7 +129,6 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(streamed(a, "stream_set_timeout", |open| open.stream_set_timeout(wait))?))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("stream_set_chunk_size($stream, int $size)", |a| {
         let size = usize::try_from(int(at(a, 1))).ok().filter(|&size| size > 0);
         let Some(size) = size else {
@@ -159,7 +156,6 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
     ("connection_status()", |_| Ok(Mixed::Int(0))),
     ("php_ini_loaded_file()", |_| Ok(Mixed::Bool(false))),
     ("php_ini_scanned_files()", |_| Ok(Mixed::Bool(false))),
-    #[cfg(not(target_arch = "wasm32"))]
     ("stream_get_line($stream, int $length, string $ending=)", |a| {
         let Ok(length) = usize::try_from(int(at(a, 1))) else {
             let why = "stream_get_line(): Argument #2 ($length) must be greater than or equal to 0";
@@ -178,7 +174,6 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
 
         Ok(Mixed::Int(process::umask(mask)))
     }),
-    #[cfg(not(target_arch = "wasm32"))]
     ("is_executable(string $filename)", |a| Ok(Mixed::Bool(file::is_executable(&bytes(at(a, 0)))))),
     ("ob_get_level()", |_| Ok(Mixed::Int(console::ob_get_level()))),
     ("ob_end_flush()", |_| Ok(Mixed::Bool(console::ob_end_flush(&mut names::warn)))),

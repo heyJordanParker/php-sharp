@@ -3,12 +3,11 @@
 use std::ffi::CString;
 use std::ffi::c_void;
 
-use memchr::memmem;
-
 use crate::icu::Icu;
 use crate::icu::Opened;
 use crate::icu::Status;
 use crate::icu::ZERO_ERROR;
+use crate::search;
 
 /// `UBRK_CHARACTER`, `UCOL_STRENGTH`, `UCOL_SECONDARY` and `USEARCH_DONE`.
 const CHARACTER: i32 = 0;
@@ -250,7 +249,7 @@ pub fn position(
         } else {
             let from = if offset < 0 { haystack.len() as i64 + offset } else { offset };
             let from = usize::try_from(from).unwrap_or_default().min(text.len());
-            memmem::find(&text[from..], &pattern).map(|at| from + at)
+            search::find(&text[from..], &pattern).map(|at| from + at)
         };
         if at.is_some() || ascii(needle, needle.len()) {
             return Ok(at);
@@ -330,7 +329,7 @@ pub fn strstr<'text>(
     how: Search<'_>,
 ) -> Result<Option<&'text [u8]>, Failed> {
     let at = if !how.ignore_case && ascii(haystack, haystack.len()) && ascii(needle, needle.len()) {
-        memmem::find(haystack, needle)
+        search::find(haystack, needle)
     } else {
         found(icu, haystack, needle, 0, how)?.map(|(_, characters)| {
             let starts = haystack.iter().enumerate().filter(|&(_, &byte)| byte & 0xC0 != 0x80);

@@ -238,7 +238,7 @@ pub fn int(value: &Mixed) -> i64 {
         Mixed::String(text) => {
             crate::number::numeric_prefix(text)
                 .and_then(|(written, float)| {
-                    if float { written.parse::<f64>().ok().map(|value| value as i64) } else { written.parse().ok() }
+                    if float { crate::digits::read(written).map(|value| value as i64) } else { written.parse().ok() }
                 })
                 .unwrap_or(0)
         }

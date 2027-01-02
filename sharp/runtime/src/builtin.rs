@@ -12,6 +12,7 @@ use crate::bcmath;
 use crate::decimal;
 use crate::decimal::Decimal;
 use crate::decimal::Number;
+use crate::file;
 use crate::hash;
 use crate::math;
 use crate::mixed::Mixed;
@@ -2162,11 +2163,7 @@ pub extern "C" fn sharp_float_read(text: ManuallyDrop<Text>) -> f64 {
         return f64::NAN;
     }
 
-    std::str::from_utf8(&text)
-        .ok()
-        .and_then(|text| text.parse::<f64>().ok())
-        .filter(|float| float.is_finite())
-        .unwrap_or(f64::NAN)
+    std::str::from_utf8(&text).ok().and_then(crate::digits::read).filter(|float| float.is_finite()).unwrap_or(f64::NAN)
 }
 
 fn unsigned(text: &[u8]) -> &[u8] {
@@ -2330,4 +2327,34 @@ pub extern "C" fn sharp_text_digits_from(text: ManuallyDrop<Text>, start: i64) -
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_is_marked(text: ManuallyDrop<Text>, at: i64, mark: ManuallyDrop<Text>) -> bool {
     text.get(at as usize).is_some_and(|byte| mark.first() == Some(byte))
+}
+
+/// The entries of a folder by their names, each true for a folder that is not a link, or null where it can't be read.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_directory_entries(directory: ManuallyDrop<Text>) -> Option<Keyed> {
+    let found = file::directory_entries(&directory)?;
+    let mut entries = Keyed::new(false);
+    for (name, folder) in found {
+        entries.put(Key::Text(Text::new(name)), Mixed::Bool(folder).into_slot());
+    }
+
+    Some(entries)
+}
+
+/// PHP's `getcwd`, or null where it gives `false`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_current_directory() -> Option<Text> {
+    file::getcwd().map(Text::new)
+}
+
+/// PHP's `chdir`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_chdir(path: ManuallyDrop<Text>) -> bool {
+    file::chdir(&path)
+}
+
+/// PHP's `gethostname`, or null where it gives `false`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_gethostname() -> Option<Text> {
+    process::gethostname().map(Text::new)
 }

@@ -141,18 +141,27 @@ pub fn link(
 ///
 /// # Errors
 ///
-/// Returns a message when a path holds a zero byte, or lld refuses the link, as for a function of the runtime that no
-/// module has. lld's own messages go to standard error.
+/// Returns a message when a path holds a zero byte, or lld refuses the link. A function of the runtime that no module has
+/// stays an import, which [`crate::llvm::finish_module`] refuses.
 pub fn link_module(object: &Path, builtins: &Path, module: &Path) -> Result<(), String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
-    let arguments =
-        ["wasm-ld", "--no-entry", "--gc-sections", "--strip-all", "--fatal-warnings", "-O2", "--export-memory=$memory"]
-            .into_iter()
-            .map(str::to_owned)
-            // The stack comes first, so one that overflows leaves the memory and traps, and writes over nothing.
-            .chain(["--stack-first", "-z", "stack-size=1048576"].map(str::to_owned))
-            .chain(["-o".to_owned(), text(module), text(object), text(builtins)])
-            .collect();
+    let arguments = [
+        "wasm-ld",
+        "--no-entry",
+        "--gc-sections",
+        "--strip-all",
+        "--fatal-warnings",
+        "-O2",
+        "--compress-relocations",
+        "--export-memory=$memory",
+        "--allow-undefined",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    // The stack comes first, so one that overflows leaves the memory and traps, and writes over nothing.
+    .chain(["--stack-first", "-z", "stack-size=1048576"].map(str::to_owned))
+    .chain(["-o".to_owned(), text(module), text(object), text(builtins)])
+    .collect();
 
     lld(arguments, module)
 }
