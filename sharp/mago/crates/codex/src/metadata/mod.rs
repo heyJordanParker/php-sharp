@@ -964,14 +964,30 @@ impl CodebaseMetadata {
             .or_else(|| self.class_like_aliases.get(&key).and_then(|actual| self.class_like_rows.get(actual)))
     }
 
+    /// The row of the class-like `name`, when it was not written since the rows were made, and the codebase holds more of
+    /// its file than its uses, so what the codebase keeps of who is above and below it is known too. It decodes no
+    /// class-like.
+    #[must_use]
+    pub fn known_row(&self, name: Word) -> Option<&ClassLikeRow> {
+        let key = self.class_key(name);
+
+        self.class_like_rows
+            .get(&key)
+            .filter(|row| !self.written_class_likes.contains(&key) && !self.uses_only_files.contains(&row.file_id))
+    }
+
+    /// Each class, interface and trait above the class-like `name`, when its row is known, which decodes none.
+    #[must_use]
+    pub fn known_above(&self, name: Word) -> Option<&[Word]> {
+        self.known_row(name)?;
+
+        Some(self.class_like_parents.get(&self.class_key(name)).map_or(&[][..], |parents| &*parents.all))
+    }
+
     /// Whether the class-like `name` is known to have no class, interface or trait above it, which decodes none.
     #[must_use]
     pub fn stands_alone(&self, name: Word) -> bool {
-        let key = self.class_key(name);
-
-        !self.written_class_likes.contains(&key)
-            && self.class_like_rows.get(&key).is_some_and(|row| !self.uses_only_files.contains(&row.file_id))
-            && self.class_like_parents.get(&key).is_none_or(|parents| parents.all.is_empty())
+        self.known_above(name).is_some_and(<[Word]>::is_empty)
     }
 
     /// Each class-like whose row `keep` holds, by its key, in the order the codebase holds them, and each written since

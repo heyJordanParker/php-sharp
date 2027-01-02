@@ -7,12 +7,12 @@ use std::collections::hash_map::Entry;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
 
 use mago_hash::HashMap;
-use mago_hash::HashMapExt;
 use mago_hash::HashSet;
 use rayon::iter::Either;
 use rayon::prelude::*;
@@ -40,6 +40,8 @@ use mago_codex::metadata::module::top_dispatcher_namespaces;
 use mago_codex::reference::CascadeEdge;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferences;
+use mago_codex::signature::DefSignatureNode;
+use mago_codex::signature::FileSignature;
 use mago_codex::symbol::SymbolIdentifier;
 use mago_codex::ttype::TType;
 use mago_database::DatabaseReader;
@@ -694,12 +696,47 @@ impl<'de> Deserialize<'de> for StoredFile {
     }
 }
 
+/// Which files of the project declare each name at their top level, so what a name declares is read from their signatures
+/// once a step asks for it.
+#[derive(Debug, Default)]
+struct ProjectDeclarations {
+    /// The first file by id that declares each name.
+    first: HashMap<Word, FileId>,
+    /// The files after it that declare the name too, in order, which most names have none of.
+    later: HashMap<Word, Vec<FileId>>,
+}
+
+impl ProjectDeclarations {
+    /// Adds the file `file_id`, whose id is above each one added before, which declares `names`.
+    fn add(&mut self, file_id: FileId, names: impl Iterator<Item = Word>) {
+        for name in names {
+            match self.first.entry(name) {
+                Entry::Vacant(slot) => {
+                    slot.insert(file_id);
+                }
+                Entry::Occupied(first) if *first.get() != file_id => {
+                    let later = self.later.entry(name).or_default();
+                    if later.last() != Some(&file_id) {
+                        later.push(file_id);
+                    }
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
+    }
+
+    /// Each file that declares `name`, in file order.
+    fn files_of(&self, name: Word) -> impl Iterator<Item = FileId> + '_ {
+        self.first.get(&name).copied().into_iter().chain(self.later.get(&name).into_iter().flatten().copied())
+    }
+}
+
 /// What the files' analysis read from other files, as [`IncrementalAnalysisService::reads`] gives it: the files whose
 /// bodies each file read, once for every PHP# file what the extensions read, and the own reads of each file a step
 /// asked for, which [`IncrementalAnalysisService::read_own`] builds.
 struct ProjectReads {
-    /// The file and the signature hash of each declaration of a file the library's codex doesn't hold, by its symbol.
-    declarations: HashMap<SymbolIdentifier, (FileId, u64)>,
+    /// The files the library's codex doesn't hold, by the names they declare.
+    declarations: ProjectDeclarations,
     /// The files whose bodies each file read.
     bodies: HashMap<FileId, HashSet<FileId>>,
     /// The own reads of each file a step asked for, each list in order.
@@ -762,7 +799,7 @@ fn answered((listing, answer): (&Listing, &u64)) -> Read {
 /// `declarations`, or the file itself.
 fn origin_file(
     service: &IncrementalAnalysisService,
-    declarations: &HashMap<SymbolIdentifier, (FileId, u64)>,
+    declarations: &ProjectDeclarations,
     origin: ReferenceOrigin,
 ) -> Option<FileId> {
     match origin {
@@ -2209,7 +2246,7 @@ impl IncrementalAnalysisService {
             .collect();
         let read_by_declarations: HashMap<FileId, [u8; 16]> = read
             .into_par_iter()
-            .map(|file| (file.id, declarations_hash(&self.codebase, file, &stating_extern)))
+            .map(|file| (file.id, self.named_declarations(file, &stating_extern)))
             .filter(|(_, declarations_hash)| *declarations_hash != [0; 16])
             .collect();
         // Whether each path of the folder's last record held, by its place there: its stamp, and the hash of its
@@ -2322,6 +2359,29 @@ impl IncrementalAnalysisService {
         inputs.input_paths = input_paths;
 
         inputs
+    }
+
+    /// The hash of the declarations of the PHP# file `file`, spec section 27, which its compiled file's header names, and
+    /// each file that reads its declarations or bodies names for it beside its stamp.
+    ///
+    /// It is all zero, so every file that reads it keeps its stamp, for a file in `vendor/`, which `composer.lock` stands
+    /// for, a file outside the workspace, a file in `stating_extern`, the files that state an `extern` line, and a file
+    /// whose signature holds no declaration, as one of an event or a struct: no signature holds an `extern` line, an
+    /// event or a struct.
+    fn named_declarations(&self, file: &File, stating_extern: &HashSet<FileId>) -> [u8; 16] {
+        /// The hash of a signature that holds no declaration.
+        static NO_DECLARATION: LazyLock<[u8; 16]> =
+            LazyLock::new(|| unit::declarations_hash(&FileSignature::default()));
+
+        if !Dialect::of(file).is_sharp()
+            || !is_project_source(file)
+            || Path::new(String::from_utf8_lossy(&file.name).as_ref()).is_absolute()
+            || stating_extern.contains(&file.id)
+        {
+            return [0; 16];
+        }
+
+        self.file_declarations(&file.id).filter(|declarations| *declarations != *NO_DECLARATION).unwrap_or_default()
     }
 
     /// The compilation of each of `files` in `target`'s folder, with its `inputs`, in file name order, then of each plain PHP file the
@@ -2776,38 +2836,25 @@ impl IncrementalAnalysisService {
     fn reads(&self, effects: &Effects) -> ProjectReads {
         // The library's declarations are not built: [`Self::declaration`] finds one where the library's codex holds it.
         let held = self.library.as_ref().map(|library| &library.metadata.file_signatures);
-        let mut signatures: Vec<_> = self
+        let mut declaring: Vec<FileId> = self
             .codebase
             .file_signatures
-            .iter()
-            .filter(|(file_id, _)| held.is_none_or(|library| !library.contains_key(*file_id)))
+            .keys()
+            .filter(|file_id| held.is_none_or(|library| !library.contains_key(*file_id)))
+            .copied()
             .collect();
-        signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let declared: usize = signatures
-            .iter()
-            .map(|(_, signature)| signature.ast_nodes.iter().map(|node| 1 + node.children.len()).sum::<usize>())
-            .sum();
+        declaring.sort_unstable();
         let read_declarations = || {
-            let mut declarations: HashMap<SymbolIdentifier, (FileId, u64)> = HashMap::with_capacity(declared);
-            for (file_id, signature) in signatures {
-                for node in &signature.ast_nodes {
-                    // Which file the codebase keeps matters only for a name an earlier file declared too.
-                    let mut replaces: Option<bool> = None;
-                    let mut declare = |symbol: SymbolIdentifier, hash: u64| match declarations.entry(symbol) {
-                        Entry::Vacant(slot) => {
-                            slot.insert((*file_id, hash));
-                        }
-                        Entry::Occupied(mut slot) => {
-                            if *replaces
-                                .get_or_insert_with(|| self.kept_file(node.name, node.is_function) == Some(*file_id))
-                            {
-                                slot.insert((*file_id, hash));
-                            }
-                        }
-                    };
-                    declare((node.name, empty_word()), node.signature_hash);
-                    for child in &node.children {
-                        declare((node.name, self.member_key(node.name, child)), child.signature_hash);
+            let mut declarations = ProjectDeclarations::default();
+            for file_id in declaring {
+                match self.file_states.get(&file_id).and_then(|state| state.declarations.as_ref()) {
+                    Some(declared) => declarations.add(file_id, declared.names.iter().copied()),
+                    None => {
+                        let signature = self.codebase.get_file_signature(&file_id);
+                        declarations.add(
+                            file_id,
+                            signature.iter().flat_map(|signature| &signature.ast_nodes).map(|node| node.name),
+                        );
                     }
                 }
             }
@@ -2891,7 +2938,7 @@ impl IncrementalAnalysisService {
     }
 
     /// The key of `member` in the declarations of `class`.
-    fn member_key(&self, class: Word, member: &mago_codex::signature::DefSignatureNode) -> Word {
+    fn member_key(&self, class: Word, member: &DefSignatureNode) -> Word {
         if !member.is_function || self.codebase.class_like_row(class).is_some_and(|row| row.exact_names) {
             member.name
         } else {
@@ -2903,12 +2950,8 @@ impl IncrementalAnalysisService {
     /// declarations of the files the library's codex doesn't, or the one in the codex, found there as it is read, so a
     /// compile builds none of the library's. A name both hold is the one the codebase keeps, else the one in the first
     /// file by id.
-    fn declaration(
-        &self,
-        project: &HashMap<SymbolIdentifier, (FileId, u64)>,
-        symbol: &SymbolIdentifier,
-    ) -> Option<(FileId, u64)> {
-        let held = project.get(symbol).copied();
+    fn declaration(&self, project: &ProjectDeclarations, symbol: &SymbolIdentifier) -> Option<(FileId, u64)> {
+        let held = self.project_declaration(project, *symbol);
         let Some(library) = self.library_declaration(*symbol) else {
             return held;
         };
@@ -2921,6 +2964,37 @@ impl IncrementalAnalysisService {
             [false, true].into_iter().any(|is_function| self.kept_file(symbol.0, is_function) == Some(later.0));
 
         Some(if keeps_later { later } else { earlier })
+    }
+
+    /// The declaration `symbol` names in the files `project` holds: of two, the one in the file the codebase keeps, else
+    /// the one in the first file by id.
+    fn project_declaration(
+        &self,
+        project: &ProjectDeclarations,
+        (name, member): SymbolIdentifier,
+    ) -> Option<(FileId, u64)> {
+        let mut found: Option<(FileId, u64)> = None;
+        for file_id in project.files_of(name) {
+            let Some(signature) = self.codebase.get_file_signature(&file_id) else {
+                continue;
+            };
+            for node in signature.ast_nodes.iter().filter(|node| node.name == name) {
+                // Which file the codebase keeps matters only for a name an earlier file declared too.
+                let mut replaces: Option<bool> = None;
+                let named: &[DefSignatureNode] =
+                    if member.is_empty() { std::slice::from_ref(node) } else { &node.children };
+                for declared in named.iter().filter(|child| member.is_empty() || self.member_key(name, child) == member)
+                {
+                    if found.is_none()
+                        || *replaces.get_or_insert_with(|| self.kept_file(name, node.is_function) == Some(file_id))
+                    {
+                        found = Some((file_id, declared.signature_hash));
+                    }
+                }
+            }
+        }
+
+        found
     }
 
     /// The declaration `symbol` names in the library's codex, as a build of the codex's declarations in file order
@@ -2983,11 +3057,7 @@ impl IncrementalAnalysisService {
     }
 
     /// The own reads of each of `files`, by `declarations`, as [`Self::read_own`] keeps them.
-    fn own_reads(
-        &self,
-        declarations: &HashMap<SymbolIdentifier, (FileId, u64)>,
-        files: &[&File],
-    ) -> HashMap<FileId, Reads> {
+    fn own_reads(&self, declarations: &ProjectDeclarations, files: &[&File]) -> HashMap<FileId, Reads> {
         let mut built: HashMap<FileId, Reads> = files.iter().map(|file| (file.id, Reads::default())).collect();
         let names: WordSet = files.iter().map(|file| word(&file.name)).collect();
         let symbols: WordSet = built
@@ -3039,7 +3109,7 @@ impl IncrementalAnalysisService {
     /// uses, a parent or an interface declares, with that declaration's file and signature hash.
     fn declared(
         &self,
-        declarations: &HashMap<SymbolIdentifier, (FileId, u64)>,
+        declarations: &ProjectDeclarations,
         target: SymbolIdentifier,
     ) -> Option<(SymbolIdentifier, FileId, u64)> {
         let find = |class: Word| {
@@ -3781,28 +3851,6 @@ fn listing_name(listing: &Listing) -> Vec<u8> {
 /// Returns `true` for a loaded file outside `vendor/`, which `composer.lock` stands for, other than the prelude's.
 fn is_project_source(file: &File) -> bool {
     file.file_type != FileType::Builtin && !file.name.starts_with(VENDOR)
-}
-
-/// The hash of the declarations of the PHP# file `file`, spec section 27, from its signature in `codebase`.
-///
-/// It is the hash [`unit::declarations_hash`] gives, which the file's compiled file's header names, and each file that
-/// reads its declarations or bodies names for it beside its stamp. It is all zero, so every file that reads
-/// it keeps its stamp, for a file in `vendor/`, which `composer.lock` stands for, a file outside the workspace, a file
-/// in `stating_extern`, the files that state an `extern` line, and a file whose signature holds no declaration, as one
-/// of an event or a struct: no signature holds an `extern` line, an event or a struct.
-fn declarations_hash(codebase: &CodebaseMetadata, file: &File, stating_extern: &HashSet<FileId>) -> [u8; 16] {
-    if !Dialect::of(file).is_sharp()
-        || !is_project_source(file)
-        || Path::new(String::from_utf8_lossy(&file.name).as_ref()).is_absolute()
-        || stating_extern.contains(&file.id)
-    {
-        return [0; 16];
-    }
-
-    codebase
-        .get_file_signature(&file.id)
-        .filter(|signature| !signature.ast_nodes.is_empty())
-        .map_or([0; 16], unit::declarations_hash)
 }
 
 /// The workspace-relative folder of the file `name`, with its trailing `/`, or nothing for a file at the root.

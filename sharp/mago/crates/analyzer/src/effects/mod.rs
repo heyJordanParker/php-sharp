@@ -1693,7 +1693,8 @@ impl Effects {
                 let (Body::Method(class, method) | Body::Default(class, method, _)) = *body else {
                     return None;
                 };
-                if codebase.stands_alone(class) {
+                let holds = |ancestor: &Word| holding_declaration(codebase, *ancestor, method).is_some();
+                if codebase.known_above(class).is_some_and(|above| !above.iter().any(holds)) {
                     return None;
                 }
                 let metadata = codebase.get_class_like(class)?;

@@ -165,6 +165,9 @@ struct FileState {
     #[serde(skip)]
     call_targets: CallTargets,
     entry_keys: CodebaseEntryKeys,
+    /// What every compile reads of the file's signature, when the codebase holds one, so an edit decodes the signature of
+    /// no file it leaves as it is.
+    declarations: Option<FileDeclarations>,
     unreconciled_analysis_issues: IssueCollection,
     analysis_issues: IssueCollection,
     /// The file's parse errors, which `analysis_issues` holds too, and which are all a scan reports of the file, so a
@@ -200,6 +203,24 @@ struct FileState {
     /// file's own scan writes it, so an edit that declares one of them finds the file's refused bounds from this
     /// state alone, spec section 11.
     named_in_bounds: Vec<Word>,
+}
+
+/// The declarations of a file's signature, as one hash and by their names.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct FileDeclarations {
+    /// As [`unit::declarations_hash`] gives it.
+    hash: [u8; 16],
+    /// The name of each top-level declaration, in the order the file declares them.
+    names: Vec<Word>,
+}
+
+impl FileDeclarations {
+    fn of(signature: &FileSignature) -> Self {
+        Self {
+            hash: unit::declarations_hash(signature),
+            names: signature.ast_nodes.iter().map(|node| node.name).collect(),
+        }
+    }
 }
 
 /// A file's effect summaries, which a store keeps as a blob of their own, outside the file's part, so a state the store
@@ -1175,6 +1196,7 @@ type DeclaredReturns = StableMap<(Word, Word), Option<TypeMetadata>>;
 struct HostedFile {
     content_hash: Option<[u8; 16]>,
     entry_keys: Option<CodebaseEntryKeys>,
+    declarations: Option<Option<FileDeclarations>>,
     unreconciled_analysis_issues: Option<IssueCollection>,
     analysis_issues: Option<IssueCollection>,
     parse_issues: Option<IssueCollection>,
@@ -1202,6 +1224,7 @@ impl HostedFile {
         let file = Self {
             content_hash: differing(&plain.content_hash, &hosted.content_hash),
             entry_keys: differing(&plain.entry_keys, &hosted.entry_keys),
+            declarations: differing(&plain.declarations, &hosted.declarations),
             unreconciled_analysis_issues: differing(
                 &plain.unreconciled_analysis_issues,
                 &hosted.unreconciled_analysis_issues,
@@ -1235,6 +1258,7 @@ impl HostedFile {
         }
         set(&mut state.content_hash, self.content_hash.as_ref());
         set(&mut state.entry_keys, self.entry_keys.as_ref());
+        set(&mut state.declarations, self.declarations.as_ref());
         set(&mut state.unreconciled_analysis_issues, self.unreconciled_analysis_issues.as_ref());
         set(&mut state.analysis_issues, self.analysis_issues.as_ref());
         set(&mut state.parse_issues, self.parse_issues.as_ref());
@@ -2899,9 +2923,6 @@ impl IncrementalAnalysisService {
         self.drop_stale_effects();
     }
 
-    /// Gives each method of the populated `codebase` that takes its return from its body, unless a file of `skipped`
-    /// declares it, the return it declares, which the analysis then replaces with what its body returns, as an
-    /// analysis from scratch does: a file `scanned` gave it just now, and any other file's comes from its last scan.
     /// Forgets the Inherits edges of the class-likes each changed file declared before, so population records the
     /// edges of the class-likes it declares now, and a class-like the edit removed leaves none.
     fn forget_inherits_of_changed_files(
@@ -2916,33 +2937,41 @@ impl IncrementalAnalysisService {
         }
     }
 
+    /// Gives each method of the populated `codebase` that takes its return from its body, unless a file of `skipped`
+    /// declares it, the return it declares, which the analysis then replaces with what its body returns, as an
+    /// analysis from scratch does: a file `scanned` gave it just now, and any other file's comes from its last scan.
     fn declare_body_returns(
         &mut self,
         codebase: &mut CodebaseMetadata,
         scanned: impl Fn(&FileId) -> bool,
         skipped: &HashSet<FileId>,
     ) {
-        // A method whose return comes from its body is one declared before, or one this pass wrote.
-        let marked: HashMap<(Word, Word), FileId> = self
-            .declared_returns
-            .keys()
-            .chain(codebase.written_function_likes())
-            .filter_map(|key| Some((*key, codebase.function_likes.get(key)?)))
-            .filter(|(_, method)| method.return_from_body.is_some())
-            .map(|(key, method)| (key, method.span.file_id))
-            .collect();
-        self.declared_returns.retain(|key, _| marked.contains_key(key));
-        for (key, file_id) in marked {
+        // A method this pass neither wrote nor analyzes again keeps the return it has, and the one it declares. An entry
+        // the pass removed is one it wrote.
+        let analyzed_again = self
+            .file_states
+            .iter()
+            .filter(|(file_id, _)| !scanned(file_id) && !skipped.contains(*file_id))
+            .flat_map(|(_, state)| &state.entry_keys.function_like_keys);
+        let keys: HashSet<(Word, Word)> =
+            codebase.written_function_likes().iter().chain(analyzed_again).copied().collect();
+        for key in keys {
+            let Some(method) = codebase.function_likes.get(&key).filter(|method| method.return_from_body.is_some())
+            else {
+                self.declared_returns.remove(&key);
+                continue;
+            };
+            let file_id = method.span.file_id;
             if skipped.contains(&file_id) {
                 continue;
             }
 
-            let Some(method) = codebase.function_likes.get_mut(&key) else {
-                continue;
-            };
             if scanned(&file_id) {
                 self.declared_returns.insert(key, method.return_type_metadata.clone());
-            } else if let Some(declared) = self.declared_returns.get(&key) {
+            } else if let Some(declared) = self.declared_returns.get(&key)
+                && method.return_type_metadata != *declared
+                && let Some(method) = codebase.function_likes.get_mut(&key)
+            {
                 method.return_type_metadata.clone_from(declared);
             }
         }
@@ -3253,23 +3282,31 @@ impl IncrementalAnalysisService {
     fn declarations_name(&self) -> ObjectId {
         self.count(|work| work.declarations_names += 1);
         let library = self.library.as_ref().map(|library| &library.metadata.file_signatures);
-        let mut signatures: Vec<(&FileId, &Shared<FileSignature>)> = self
+        let mut declaring: Vec<FileId> = self
             .codebase
             .file_signatures
-            .iter()
-            .filter(|(file_id, _)| library.is_none_or(|held| !held.contains_key(*file_id)))
+            .keys()
+            .filter(|file_id| library.is_none_or(|held| !held.contains_key(*file_id)))
+            .copied()
             .collect();
-        signatures.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let hashes: Vec<[u8; 16]> =
-            signatures.par_iter().with_min_len(64).map(|(_, signature)| unit::declarations_hash(signature)).collect();
-        let mut bytes = Vec::with_capacity(signatures.len() * 24 + 32);
-        for ((file_id, _), hash) in signatures.iter().zip(hashes) {
+        declaring.sort_unstable();
+        let mut bytes = Vec::with_capacity(declaring.len() * 24 + 32);
+        for file_id in declaring {
             bytes.extend(file_id.as_u64().to_le_bytes());
-            bytes.extend(hash);
+            bytes.extend(self.file_declarations(&file_id).unwrap_or_default());
         }
         bytes.extend(self.library_declarations().as_bytes());
 
         ObjectId::of_blob(&bytes)
+    }
+
+    /// The hash of what the file `file_id` declares, when the codebase holds its signature: a built-in file, which has no
+    /// state, gives it from its signature.
+    fn file_declarations(&self, file_id: &FileId) -> Option<[u8; 16]> {
+        self.file_states
+            .get(file_id)
+            .and_then(|state| Some(state.declarations.as_ref()?.hash))
+            .or_else(|| self.codebase.get_file_signature(file_id).map(unit::declarations_hash))
     }
 
     /// The ID of the blob of the declarations of each file of the standard library's codex, in file order, which the
@@ -3494,6 +3531,9 @@ impl IncrementalAnalysisService {
         }
         if held.entry_keys != state.entry_keys {
             held.entry_keys = state.entry_keys;
+        }
+        if held.declarations != state.declarations {
+            held.declarations = state.declarations;
         }
         if held.unreconciled_analysis_issues != state.unreconciled_analysis_issues {
             held.unreconciled_analysis_issues = state.unreconciled_analysis_issues;
@@ -3827,6 +3867,7 @@ impl IncrementalAnalysisService {
                     content_hash,
                     call_targets: CallTargets::default(),
                     entry_keys,
+                    declarations: merged_codebase.get_file_signature(&file_id).map(FileDeclarations::of),
                     unreconciled_analysis_issues: IssueCollection::default(),
                     analysis_issues: IssueCollection::default(),
                     parse_issues: IssueCollection::default(),
@@ -4811,6 +4852,7 @@ impl IncrementalAnalysisService {
                             content_hash,
                             call_targets: CallTargets::default(),
                             entry_keys,
+                            declarations: merged_codebase.get_file_signature(&file_id).map(FileDeclarations::of),
                             unreconciled_analysis_issues: analysis_issues.clone(),
                             analysis_issues,
                             parse_issues: IssueCollection::default(),
@@ -5378,6 +5420,7 @@ impl IncrementalAnalysisService {
                     content_hash,
                     call_targets: CallTargets::default(),
                     entry_keys,
+                    declarations: merged_codebase.get_file_signature(&file_id).map(FileDeclarations::of),
                     unreconciled_analysis_issues: analysis_issues.clone(),
                     analysis_issues,
                     parse_issues: IssueCollection::default(),

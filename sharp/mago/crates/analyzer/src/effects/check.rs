@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use mago_bytes::BytesDisplay;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
+use mago_codex::metadata::ClassLikeRow;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::r#extern::ExternMetadata;
@@ -367,6 +368,16 @@ pub(crate) fn values_have_no_effects(effects: &Effects, codebase: &CodebaseMetad
             let Body::Method(class, _) = body else {
                 return None;
             };
+            // The row of a class tells that it is no value, and no case's enum, before the class is decoded.
+            let is_plain = |row: &ClassLikeRow| {
+                !row.flags.is_struct()
+                    && !row.kind.is_enum()
+                    && !row.flags.is_enum_case_class()
+                    && !codebase.direct_classlike_descendants.contains_key(&row.name)
+            };
+            if codebase.known_row(class).is_some_and(is_plain) {
+                return None;
+            }
             let metadata = codebase.get_class_like(class)?;
             // An enum with a case that carries data runs as a class, and each such case as its final subclass.
             let (kind, value_class) = if metadata.flags.is_struct() {
