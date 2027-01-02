@@ -1,14 +1,26 @@
 namespace Tests.Orders;
 
-import App.Help.HelpPage;
 import App.Web;
 import Sharp.IO.Files;
+import Sharp.IO.SystemFiles;
 import Sharp.System.Environment;
 import Sharp.System.Process;
+import Sharp.System.SystemEnvironment;
+import Sharp.System.SystemProcess;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 import Sharp.Testing.TestBrowser;
 import Sharp.Time.Clock;
+import Sharp.Time.SystemClock;
+
+// The browser is a program this computer runs.
+module : Tests.Orders
+{
+    singleton Clock = SystemClock;
+    singleton Environment = SystemEnvironment;
+    singleton Files = SystemFiles;
+    singleton Process = SystemProcess;
+}
 
 public class OrderPageTests
 {
@@ -17,12 +29,6 @@ public class OrderPageTests
     public OrderPageTests(Process process, Environment environment, Files files, Clock clock)
     {
         this.browser = new TestBrowser<Web>(process, environment, files, clock);
-    }
-
-    [Test]
-    public void theHelpPageIsHtmlAlone()
-    {
-        Expect.that(!new HelpPage().render().html().contains("<script"));
     }
 
     [Test]

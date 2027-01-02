@@ -6,7 +6,7 @@ import Sharp.Async;
 internal final class Call
 {
     internal Call(
-        internal Async<void> running { get; },
+        internal Async<void> running { get; set; },
         internal List<Undo> undos { get; },
     ) {}
 }

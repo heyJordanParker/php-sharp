@@ -1,0 +1,14 @@
+namespace Tests.Help;
+
+import App.Help.HelpPage;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class HelpPageTests
+{
+    [Test]
+    public void theHelpPageIsHtmlAlone()
+    {
+        Expect.that(!new HelpPage().render().html().contains("<script"));
+    }
+}
