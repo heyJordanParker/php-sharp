@@ -21,7 +21,7 @@ pub(crate) struct Escapes {
     stays: [bool; 256],
     /// For each low half of an ASCII byte, a bit for each high half with which it is no plain byte.
     changed: [u8; 16],
-    /// Whether the bytes past ASCII give way. Either all of them do or none does.
+    /// Whether a byte past ASCII gives way. The wide loop then looks at each of them.
     beyond: bool,
 }
 
@@ -239,9 +239,14 @@ mod wide {
         let wide = Wide::of(escapes);
         let mut at = 0;
         while at + BLOCK <= text.len() {
-            let stops = wide.stops(text[at..].as_ptr());
-            if stops != 0 {
-                return at + stops.trailing_zeros() as usize;
+            let mut stops = wide.stops(text[at..].as_ptr());
+            while stops != 0 {
+                let stop = at + stops.trailing_zeros() as usize;
+                // Where one byte past ASCII gives way, each of them is looked at.
+                if !escapes.stays[usize::from(text[stop])] {
+                    return stop;
+                }
+                stops &= stops - 1;
             }
             at += BLOCK;
         }
@@ -275,7 +280,7 @@ mod wide {
             }
         }
 
-        /// A bit for each byte of the block at `read` that gives way.
+        /// A bit for each byte of the block at `read` that gives way, or may: where one past ASCII does, each of them.
         #[inline]
         #[target_feature(enable = "avx2")]
         fn stops(&self, read: *const u8) -> u32 {
@@ -420,6 +425,22 @@ mod tests {
                 Some(2)
             }));
             assert_eq!(out, slowly(&text));
+        }
+    }
+
+    #[test]
+    fn one_byte_past_ascii_gives_way_alone() {
+        const ONE: Escapes = Escapes::PLAIN.with(0xC3, b"--");
+
+        for length in 0..130 {
+            for at in 0..length {
+                let mut text = vec![0xA9; length];
+                text[at] = 0xC3;
+                assert_eq!((ONE.run(&text), ONE.run_slowly(&text)), (at, at));
+                let mut out = Vec::new();
+                assert!(ONE.write(&text, &mut out, |_, _| None));
+                assert_eq!(out, [&text[..at], b"--", &text[at + 1..]].concat());
+            }
         }
     }
 
