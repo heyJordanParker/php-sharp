@@ -50,8 +50,6 @@ pub fn main() -> ExitCode {
     // telemetry in this function only matters when `MAGO_LOG=trace`.
     let main_start = Instant::now();
     reset_sigpipe();
-    #[cfg(target_os = "linux")]
-    handoff::start();
 
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
@@ -102,6 +100,9 @@ fn end(code: ExitCode) -> ExitCode {
 /// memory and the threads of a compiler, which takes longer than an edit's analysis.
 #[cfg(target_os = "linux")]
 mod handoff {
+    use std::ffi::CStr;
+    use std::ffi::c_char;
+    use std::ffi::c_int;
     use std::sync::atomic::AtomicI32;
     use std::sync::atomic::Ordering;
 
@@ -111,10 +112,17 @@ mod handoff {
     /// The child that does the work, in the process that waits for it.
     static CHILD: AtomicI32 = AtomicI32::new(0);
 
+    /// Starts the child before the start-up code of the compiler's libraries runs, so the process that waits holds
+    /// little the system takes back as it ends.
+    #[used]
+    #[unsafe(link_section = ".preinit_array")]
+    static START: extern "C" fn(c_int, *const *const c_char) = start;
+
     /// Starts the child where the command is one a person waits for after each edit. The caller's process never returns
     /// from it. The process goes on as it is where the system starts no child.
-    pub(super) fn start() {
-        let is_waited_for = std::env::args_os().nth(1).is_some_and(|command| command == "build" || command == "test");
+    extern "C" fn start(count: c_int, words: *const *const c_char) {
+        // SAFETY: the system gives `count` words, each ending in a zero.
+        let is_waited_for = count > 1 && unsafe { [c"build", c"test"].contains(&CStr::from_ptr(*words.add(1))) };
         let mut pipe = [0; 2];
         // SAFETY: no other thread exists yet, so the child holds all of the process, and each call takes what the one
         // before it gave.
