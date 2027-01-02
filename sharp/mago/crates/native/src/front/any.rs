@@ -830,7 +830,7 @@ fn collection_test(
 
 impl Tables {
     /// The function a wrapper calls to take a value of any type as the `List`, `Map` or `Set` of built-in values, the
-    /// `List` of objects, or the function or tuple `found` names, which throws the `TypeError` `told` says where the value does not fit.
+    /// `List` or `Map` of objects, or the function or tuple `found` names, which throws the `TypeError` `told` says where the value does not fit.
     /// None for a type no shape reads.
     pub(super) fn collection_taken(&self, found: &Concrete, told: &[u8]) -> Option<mir::FunctionId> {
         if let Concrete::Nullable(taken) = found
@@ -842,6 +842,10 @@ impl Tables {
             Concrete::Function(..) => return self.function_taken(found, false, told),
             Concrete::Nullable(taken) if matches!(**taken, Concrete::Function(..)) => {
                 return self.function_taken(taken, true, told);
+            }
+            Concrete::Map(key, value) if !is_built_in(found) => return self.map_taken(found, key, value, false, told),
+            Concrete::Nullable(taken) if let Concrete::Map(key, value) = &**taken && !is_built_in(taken) => {
+                return self.map_taken(taken, key, value, true, told);
             }
             Concrete::Tuple(elements) => return self.tuple_taken(found, elements, false, told),
             Concrete::Nullable(taken) if let Concrete::Tuple(elements) = &**taken => {
@@ -920,6 +924,113 @@ impl Tables {
         body.push(mir::Statement::Return(Some(mir::Expression::Null(kind))));
 
         Some(self.written("function", 1, vec![Type::Mixed], kind, body))
+    }
+
+    /// As [`Tables::collection_taken`], for a `Map` of values that no shape reads, such as objects, each of which is
+    /// checked to be of its type, or null where `nullable` takes it. None for a key that is no `int` or `string`.
+    fn map_taken(
+        &self,
+        taken: &Concrete,
+        key: &Concrete,
+        value: &Concrete,
+        nullable: bool,
+        told: &[u8],
+    ) -> Option<mir::FunctionId> {
+        let (Concrete::Value(key_kind @ (Type::Int | Type::Text)), kind) = (key, taken.kind()) else {
+            return None;
+        };
+        let key_kind = *key_kind;
+        let any = Concrete::Map(Box::new(key.clone()), Box::new(Concrete::Value(Type::Mixed)));
+        let [given, listed, problems, result, index, keys, values, name, entered] =
+            [0, 1, 2, 3, 4, 5, 6, 7, 8].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let number = |number| Box::new(mir::Expression::Int(number));
+        let entry = mir::Expression::Index(read(values), read(index), Type::Mixed);
+        let held = self.given_as(value, value.kind(), entry, told)?;
+        let named = Box::new(mir::Expression::Index(read(keys), read(index), key_kind));
+        let place = Box::new(mir::Place::Local(result));
+        let put = mir::Expression::Put(place, named, Some(Box::new(held)), key_kind);
+        let count = Box::new(mir::Expression::Count(read(keys)));
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), number(1));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![mir::Statement::Evaluate(put)],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let Type::Table { values: element, .. } = kind else {
+            return None;
+        };
+        let mut body = Vec::new();
+        if nullable {
+            body.push(mir::Statement::If {
+                condition: mir::Expression::IsNull(read(given)),
+                then: vec![mir::Statement::Return(Some(mir::Expression::Null(kind)))],
+                otherwise: Vec::new(),
+            });
+        }
+        // No value passes the mask of no type, so each of these throws, naming the type of what it is given.
+        let refused = |local| mir::Statement::Evaluate(mir::Expression::Checked(0, read(local), told.to_vec(), Vec::new()));
+        let mut unfit = Vec::new();
+        // The array is refused by its first key that is no `int`, where it has one.
+        if key_kind == Type::Int {
+            let fits = mir::Expression::IsKind(Type::Int, read(name));
+            let each = mir::Statement::ForEach {
+                array: given,
+                site: Some((Vec::new(), 0)),
+                key: Some(name),
+                value: entered,
+                body: vec![mir::Statement::If { condition: fits, then: Vec::new(), otherwise: vec![refused(name)] }],
+            };
+            // Only an array that is no list has a key that is no `int`.
+            let asked = Box::new(mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![*read(given)]));
+            unfit.push(mir::Statement::If {
+                condition: mir::Expression::Binary(mir::Binary::Equal, Type::Int, asked, number(1)),
+                then: vec![each],
+                otherwise: Vec::new(),
+            });
+        }
+        unfit.extend([refused(given), mir::Statement::Return(Some(mir::Expression::Null(kind)))]);
+        body.extend([
+            mir::Statement::If {
+                condition: collection_test(&any, mir::Expression::Local(given), listed, problems)?,
+                then: Vec::new(),
+                otherwise: unfit,
+            },
+            mir::Statement::Set(result, mir::Expression::Table { key: key_kind, values: element, entries: Vec::new() }),
+            mir::Statement::Set(keys, mir::Expression::Keys(read(listed), key_kind, None)),
+            mir::Statement::Set(values, mir::Expression::Values(read(listed), Type::Mixed, None)),
+            mir::Statement::Set(index, mir::Expression::Int(0)),
+            each,
+            mir::Statement::Return(Some(mir::Expression::Local(result))),
+        ]);
+        let problem = Type::Table { text: true, values: mir::Element::Counted };
+        let listed_keys = Type::List(key.kind().element());
+        let listed_values = Type::List(mir::Element::Mixed);
+        let locals =
+            vec![Type::Mixed, any.kind(), problem, kind, Type::Int, listed_keys, listed_values, Type::Mixed, Type::Mixed];
+
+        Some(self.written("map", 1, locals, kind, body))
+    }
+
+    /// As [`Tables::collection_taken`], for a type no value of plain PHP is read into: every value throws the
+    /// `TypeError` `told` says, but for the `null` of a `T?`.
+    pub(super) fn refused_taken(&self, taken: &Concrete, told: &[u8]) -> mir::FunctionId {
+        let value = || Box::new(mir::Expression::Local(mir::Local(0)));
+        let kind = taken.kind();
+        let mut body = Vec::new();
+        if matches!(taken, Concrete::Nullable(_)) {
+            body.push(mir::Statement::If {
+                condition: mir::Expression::IsNull(value()),
+                then: vec![mir::Statement::Return(Some(mir::Expression::Null(kind)))],
+                otherwise: Vec::new(),
+            });
+        }
+        // No value passes the mask of no type, so this throws.
+        body.push(mir::Statement::Evaluate(mir::Expression::Checked(0, value(), told.to_vec(), Vec::new())));
+        body.push(mir::Statement::Return(Some(mir::Expression::Null(kind))));
+
+        self.written("refused", 1, vec![Type::Mixed], kind, body)
     }
 
     /// As [`Tables::collection_taken`], for a tuple, which plain PHP gives as a list of its elements, or null where
