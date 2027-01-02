@@ -24,6 +24,7 @@ use std::time::Instant;
 use mago_analyzer::reach::TestHash;
 use mago_database::clock::Clock;
 use mago_extension_api::CopiedGroup;
+use mago_hash::HashMap;
 
 use crate::commands::restore::Install;
 use crate::commands::test_processes::FirstProcess;
@@ -440,7 +441,7 @@ impl TestRun<'_> {
         &self,
         filter: Option<&str>,
         tests: &[TestHash],
-        skipped: &BTreeMap<String, usize>,
+        skipped: &HashMap<&str, usize>,
         passed: &mut Passed,
         first: Option<FirstProcess>,
         clock: &impl Clock,
@@ -455,7 +456,7 @@ impl TestRun<'_> {
         }
         let listed: Vec<&TestHash> = tests
             .iter()
-            .filter(|test| !skipped.contains_key(&test.name))
+            .filter(|test| !skipped.contains_key(test.name.as_str()))
             .filter(|test| filter.is_none_or(|filter| test.name.contains(filter)))
             .collect();
         // It starts beside what the run writes for it.

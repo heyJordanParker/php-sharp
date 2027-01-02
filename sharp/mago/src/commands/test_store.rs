@@ -1,7 +1,6 @@
 //! What `sharp test` keeps of each test that passed, so the next run skips one no edit can reach.
 
 use std::collections::BTreeMap;
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
@@ -12,6 +11,7 @@ use std::path::PathBuf;
 use mago_analyzer::reach::TestHash;
 use mago_database::loader::EntryKind;
 use mago_database::loader::ListedFolders;
+use mago_hash::HashMap;
 use walkdir::WalkDir;
 
 use crate::consts::VERSION;
@@ -48,11 +48,16 @@ struct Test {
 }
 
 impl Passed {
-    /// The store of the project at `root`, whose tests now run with `key`.
-    pub(crate) fn read(root: &Path, key: u64) -> Self {
+    /// The store of the project at `root`.
+    pub(crate) fn read(root: &Path) -> Self {
         let tests = std::fs::read(root.join(".sharp").join(STORE)).ok().and_then(|bytes| decoded(&bytes));
 
-        Self { key, tests: tests.unwrap_or_default(), changed: false }
+        Self { key: 0, tests: tests.unwrap_or_default(), changed: false }
+    }
+
+    /// The store of a project whose tests now run with `key`.
+    pub(crate) fn with_key(self, key: u64) -> Self {
+        Self { key, ..self }
     }
 
     /// The state of a test whose code hashes as `hash`, with everything else a test depends on.
@@ -64,14 +69,14 @@ impl Passed {
     }
 
     /// Each of `tests` that passed with the code it reaches as it is now, by its name, with its number of cases.
-    pub(crate) fn unchanged(&self, tests: &[TestHash]) -> BTreeMap<String, usize> {
+    pub(crate) fn unchanged<'tests>(&self, tests: &'tests [TestHash]) -> HashMap<&'tests str, usize> {
         tests
             .iter()
             .filter_map(|test| {
                 let state = self.state(test.hash?);
                 let passed = self.tests.get(&test.name)?.iter().find(|passed| passed.state == state)?;
 
-                Some((test.name.clone(), passed.cases as usize))
+                Some((test.name.as_str(), passed.cases as usize))
             })
             .collect()
     }
@@ -137,7 +142,7 @@ fn encoded(tests: &HashMap<String, Vec<Test>>) -> Vec<u8> {
 #[allow(clippy::little_endian_bytes)]
 fn decoded(bytes: &[u8]) -> Option<HashMap<String, Vec<Test>>> {
     let mut left = bytes.strip_prefix(START)?;
-    let mut tests = HashMap::new();
+    let mut tests = HashMap::default();
     while let Some((length, rest)) = left.split_first_chunk() {
         let (name, rest) = rest.split_at_checked(u32::from_le_bytes(*length) as usize)?;
         let (count, mut rest) = rest.split_first()?;
@@ -247,7 +252,7 @@ mod tests {
         let mut passed = Passed::default();
         passed.record(&tests, &ran);
 
-        assert_eq!(passed.unchanged(&tests), BTreeMap::from([("A::passes".to_owned(), 3)]));
+        assert_eq!(passed.unchanged(&tests), HashMap::from_iter([("A::passes", 3)]));
         assert!(passed.unchanged(&[test("A::passes", Some(9))]).is_empty());
     }
 
@@ -278,7 +283,7 @@ mod tests {
         }
         passed.write(root.path()).expect("the store should be written");
 
-        let read = Passed::read(root.path(), 0);
+        let read = Passed::read(root.path());
         let kept = tests.iter().filter(|state| !read.unchanged(std::slice::from_ref(state)).is_empty()).count();
         assert_eq!(kept, KEPT);
         let bytes = encoded(&read.tests);

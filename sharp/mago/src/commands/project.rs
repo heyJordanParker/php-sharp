@@ -2,7 +2,6 @@
 //! console` write a project from the templates in `sharp/mago/templates/`, `sharp migrations add` writes a migration, and
 //! `sharp test` builds the project and runs its tests.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -21,6 +20,7 @@ use clap::Subcommand;
 use mago_analyzer::reach::TestHash;
 use mago_database::clock::SystemClock;
 use mago_database::loader::ListedFolders;
+use mago_hash::HashMap;
 
 use crate::commands::build;
 use crate::commands::build::BuildCommand;
@@ -421,6 +421,8 @@ struct TestsBeside {
     /// Whether the project was built before, so the engine finds what it starts with.
     built_before: bool,
     first: Mutex<Option<FirstProcess>>,
+    /// The thread that reads which tests passed before, while the build works.
+    passed: Mutex<Option<JoinHandle<Passed>>>,
     /// The run, once the build published the code, which gives none when the build is about to fail.
     runs: Mutex<Option<JoinHandle<Option<(ExitCode, Passed)>>>>,
     screen: Screen,
@@ -431,9 +433,12 @@ impl TestsBeside {
     /// and what the store keeps of them.
     fn run(&self, tests: &[TestHash], key: u64) -> (ExitCode, Passed) {
         let Self { command, .. } = self;
-        let mut passed = Passed::read(&self.root, key);
+        let read = self.passed.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let read = read.and_then(|read| read.join().ok()).unwrap_or_else(|| Passed::read(&self.root));
+        let mut passed = read.with_key(key);
         // A developer who names a test wants it run.
-        let skipped = if command.all || command.filter.is_some() { BTreeMap::new() } else { passed.unchanged(tests) };
+        let skipped =
+            if command.all || command.filter.is_some() { HashMap::default() } else { passed.unchanged(tests) };
         let run = TestRun {
             install: &self.install,
             root: &self.root,
@@ -457,6 +462,12 @@ impl Beside for TestsBeside {
         if self.built_before && first.is_none() {
             let detailed = self.command.output == TestOutput::Detailed;
             *first = FirstProcess::start(&self.install, &self.root, detailed).ok();
+        }
+        let mut passed = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
+        if passed.is_none() {
+            let root = self.root.clone();
+            // Without the thread, the run reads it.
+            *passed = std::thread::Builder::new().name("passed".to_owned()).spawn(move || Passed::read(&root)).ok();
         }
     }
 
@@ -518,6 +529,7 @@ impl TestCommand {
             built_before: root.join(".sharp/generations").is_dir(),
             root,
             first: Mutex::default(),
+            passed: Mutex::default(),
             runs: Mutex::default(),
             screen: Screen::closed(),
             command: self,
