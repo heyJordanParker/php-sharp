@@ -483,6 +483,48 @@ mod tests {
         assert_eq!(whole_pages(base + PAGE, PAGE, PAGE), (base + PAGE, PAGE));
     }
 
+    /// A free `PAGE` at the start of a kernel page whose other bytes are in use: the kernel page keeps what it holds, as
+    /// the kernel rounds what it is asked for up to the whole page. On macOS the page stays resident after `MADV_FREE`
+    /// until memory runs short, so the test reads the bit of `mincore` that the advice clears at once, which says the
+    /// page was written since it was last given back.
+    #[test]
+    fn a_free_page_beside_memory_in_use_leaves_the_kernel_page_as_it_is() {
+        // SAFETY: `sysconf` reads a setting of the system.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(PAGE).max(PAGE);
+        // SAFETY: an anonymous mapping of its own, which nothing else reads.
+        let mapped = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                2 * page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(mapped, libc::MAP_FAILED);
+        let start = (mapped as usize).next_multiple_of(page);
+        // SAFETY: the kernel page at `start` lies within the mapping.
+        unsafe { std::ptr::write_bytes(start as *mut u8, 0xAB, page) };
+
+        // SAFETY: the test reads the rest of the page after this call, and the first `PAGE` not at all.
+        unsafe { super::give_to_kernel(start, PAGE) };
+
+        // SAFETY: as above.
+        let beside = unsafe { std::slice::from_raw_parts((start + PAGE) as *const u8, page - PAGE) };
+        assert!(beside.iter().all(|byte| *byte == 0xAB));
+        if page > PAGE {
+            // The page was written, so the system says so until the advice takes the page.
+            let mut resident = [0_u8; 1];
+            // SAFETY: the page is mapped, and `resident` holds the one byte a page of the range needs.
+            let asked = unsafe { libc::mincore(start as *mut libc::c_void, page, resident.as_mut_ptr().cast()) };
+            let written = if cfg!(target_os = "macos") { 4 } else { 1 };
+            assert_eq!((asked, resident[0] & written), (0, written));
+        }
+        // SAFETY: the mapping made above, which nothing holds any more.
+        unsafe { libc::munmap(mapped, 2 * page) };
+    }
+
     #[test]
     fn runs_keep_what_is_written_and_never_overlap() {
         let mut state = 88_172_645_463_325_252u64;
