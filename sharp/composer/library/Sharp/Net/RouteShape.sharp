@@ -1,0 +1,243 @@
+namespace Sharp.Net;
+
+import Sharp.Field;
+import Sharp.Internal;
+import Sharp.Text.Regex;
+
+/// What a `RoutePath` of a pattern and a type does, read from both once: an app makes its routes again for each request.
+internal final class RouteShape
+{
+    /// Those of each pattern. Routes of one pattern can have different types.
+    private static Map<string, List<RouteShape>> shapes = [:];
+
+    private RouteShape(
+        private Class<Object> type { get; },
+        private string pattern { get; },
+        private List<string> segments { get; },
+        private List<int> literals { get; },
+        /// What each segment captures, or null for one that stands as it is.
+        private List<RouteCapture?> captures { get; },
+        /// The fields of a route that no segment names, which a link's query holds.
+        private List<Field> others { get; },
+    ) {}
+
+    public static RouteShape of(string pattern, Class<Object> type)
+    {
+        const known = RouteShape.shapes.get(pattern) ?? [];
+        for (const shape of known) {
+            if (shape.type == type) {
+                return shape;
+            }
+        }
+        const shape = RouteShape.read(pattern, type);
+        RouteShape.shapes.set(pattern, [...known, shape]);
+
+        return shape;
+    }
+
+    private static RouteShape read(string pattern, Class<Object> type)
+    {
+        const segments = pattern.split("/");
+        List<int> literals = [];
+        List<RouteCapture?> captures = [];
+        for (let index = 0; index < segments.count(); index++) {
+            const segment = segments[index];
+            if (!segment.startsWith("{")) {
+                literals.add(index);
+                captures.add(null);
+
+                continue;
+            }
+            const head = RouteShape.head(segment);
+            if (head is not string) {
+                captures.add(null);
+
+                continue;
+            }
+            const rest = head.startsWith("**");
+            const optional = head.endsWith("?");
+            const unstarred = rest ? head.substring(2) : head;
+            const name = optional ? unstarred.substring(0, unstarred.length() - 1) : unstarred;
+            const field = type.field(name);
+            if (field is null || field.isStatic) {
+                throw new ArgumentException(`RoutePath: \`{${name}}\` names no field of \`${type.name()}\``);
+            }
+            if (optional && !field.type.isNullable()) {
+                throw new ArgumentException(
+                    `\`{${name}?}\` is optional, so \`${type.name()}.${name}\` must be nullable: write \`${field.type.name()}? ${name}\`.`,
+                );
+            }
+            if (rest) {
+                if (index != segments.count() - 1) {
+                    throw new ArgumentException(
+                        `\`{**${name}}\` takes the rest of the path, so it is the last segment.`,
+                    );
+                }
+                if (field.type.nonNullable() != typeof(string)) {
+                    throw new ArgumentException(
+                        `\`{**${name}}\` is text: \`${type.name()}.${name}\` must be a \`string\`.`,
+                    );
+                }
+            }
+            Regex? expression = null;
+            if (segment.length() != head.length() + 2 && RouteShape.constraint(segment) is string constraint) {
+                expression = RouteShape.expression(constraint) is string text
+                    ? Regex.parse(RouteShape.delimited(text)).ok()
+                    : null;
+                if (expression is null) {
+                    throw new ArgumentException(
+                        `RoutePath: \`${segment}\` takes only \`regex(pattern)\` as a constraint, with a pattern that compiles, since the field's type is its other constraint`,
+                    );
+                }
+            }
+            captures.add(new RouteCapture(name, field, optional, rest, expression));
+        }
+        const others =
+            type.fields().filter(
+                (Field field) => !field.isStatic && !captures.any(capture => capture?.name == field.name),
+            );
+
+        return new RouteShape(type, pattern, segments, literals, captures, others);
+    }
+
+    public string path(Object? route)
+    {
+        List<string> segments = [];
+        if (route is null) {
+            for (let index = 0; index < this.segments.count(); index++) {
+                const capture = this.captures[index];
+                if (capture is null) {
+                    segments.add(this.segments[index]);
+                } else if (!capture.optional) {
+                    throw new ArgumentException(
+                        `RoutePath \`${this.pattern}\` fills \`{${capture.name}}\` from a \`${this.type.name()}\`: pass one to path`,
+                    );
+                }
+            }
+
+            return RouteShape.joined(segments);
+        }
+        for (let index = 0; index < this.segments.count(); index++) {
+            const capture = this.captures[index];
+            if (capture is null) {
+                segments.add(this.segments[index]);
+
+                continue;
+            }
+            const value = RouteShape.valueOf(route, capture.field);
+            if (value is null) {
+                continue;
+            }
+            const text = global.strval(value);
+            segments.add(
+                capture.rest ? text.split("/").map((string part) => Url.encode(part)).join("/") : Url.encode(text),
+            );
+        }
+        Map<string, Any?> query = [:];
+        for (const field of this.others) {
+            const value = RouteShape.valueOf(route, field);
+            if (value is not null) {
+                query[field.name] = value;
+            }
+        }
+
+        return RouteShape.joined(segments) + (query.isEmpty() ? "" : "?" + Url.buildQuery(query));
+    }
+
+    private static Any? valueOf(Object route, Field field) =>
+        Internal.readProperty(route, field.declaringClass, field.name);
+
+    public Map<int|string, Any?>? values(List<string> given)
+    {
+        const wanted = this.segments;
+        const count = given.count();
+        for (const index of this.literals) {
+            if (index >= count || wanted[index] != given[index]) {
+                return null;
+            }
+        }
+        Map<int|string, Any?> values = [:];
+        for (let index = 0; index < wanted.count(); index++) {
+            const capture = this.captures[index];
+            if (capture is null) {
+                if (index >= count || wanted[index] != given[index]) {
+                    return null;
+                }
+
+                continue;
+            }
+            if (capture.rest) {
+                values[capture.name] = index < count ? Url.decode(given.slice(index).join("/")) : "";
+
+                return values;
+            }
+            if (index >= count || (capture.optional && index == count - 1 && given[index] == "")) {
+                if (!capture.optional) {
+                    return null;
+                }
+
+                continue;
+            }
+            const text = Url.decode(given[index]);
+            if (!RouteShape.reads(capture.field, text) || !(capture.pattern?.matches(text) ?? true)) {
+                return null;
+            }
+            values[capture.name] = text;
+        }
+
+        return count > wanted.count() ? null : values;
+    }
+
+    private static bool reads(Field field, string text)
+    {
+        const type = field.type.nonNullable();
+        if (type == typeof(int)) {
+            return Int.parse(text).ok() is not null;
+        }
+        if (type == typeof(float)) {
+            return Float.parse(text).ok() is not null;
+        }
+        if (type == typeof(bool)) {
+            return text == "true" || text == "false";
+        }
+        if (type.isEnum() && type.enumBackingType() is not null) {
+            return type.enumCases().any((EnumCase each) => global.strval(each.backingValue) == text);
+        }
+
+        return true;
+    }
+
+    private static string joined(List<string> segments)
+    {
+        const path = global.implode("/", segments);
+
+        return path == "" ? "/" : path;
+    }
+
+    private static string delimited(string expression) => "~" + expression.replace("~", "\\~") + "~";
+
+    private static string? expression(string constraint) =>
+        constraint.startsWith("regex(") && constraint.endsWith(")")
+            ? constraint.substring(6, constraint.length() - 1)
+            : null;
+
+    private static string? inner(string segment) =>
+        segment.startsWith("{") && segment.endsWith("}") ? segment.substring(1, segment.length() - 1) : null;
+
+    private static string? head(string segment)
+    {
+        const inner = RouteShape.inner(segment);
+        if (inner is not string) {
+            return null;
+        }
+
+        return inner.indexOf(":") is int at ? inner.substring(0, at) : inner;
+    }
+
+    private static string? constraint(string segment)
+    {
+        const inner = RouteShape.inner(segment);
+
+        return inner is string text && text.indexOf(":") is int at ? text.substring(at + 1) : null;
+    }
+}

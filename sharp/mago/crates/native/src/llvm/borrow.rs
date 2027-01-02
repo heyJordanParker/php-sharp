@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use super::is_made_once;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Item;
@@ -93,7 +94,7 @@ impl<'program> Lender<'program> {
             Expression::Index(list, ..) => self.keeps(list),
             Expression::At(_, value) | Expression::Then(_, value) => self.keeps(value),
             Expression::Conditional(_, then, otherwise) => self.keeps(then) && self.keeps(otherwise),
-            _ => false,
+            _ => is_made_once(expression),
         }
     }
 

@@ -216,7 +216,11 @@ fn name(value: &[u8]) -> Vec<u8> {
         None => value,
     };
 
-    named.iter().map(|byte| if *byte == b'\\' { b'.' } else { *byte }).collect()
+    dotted(named)
+}
+
+fn dotted(name: &[u8]) -> Vec<u8> {
+    name.iter().map(|byte| if *byte == b'\\' { b'.' } else { *byte }).collect()
 }
 
 /// Where the type arguments start, for the text of a class with them. `List`, `Map` and the other built-in types have
@@ -517,6 +521,11 @@ pub unsafe extern "C" fn sharp_class_definition(records: *const Records, value: 
 /// The name of the class value, which compiled code still owns.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_class_name(value: ManuallyDrop<Text>) -> Text {
+    // A class with no type arguments is most of them: its name and the dots.
+    if value.iter().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'\\' | b'_')) {
+        return Text::new(dotted(&value));
+    }
+
     Text::new(name(&value))
 }
 

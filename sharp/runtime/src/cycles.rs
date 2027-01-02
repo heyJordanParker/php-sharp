@@ -147,7 +147,7 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
     // SAFETY: the caller's contract above.
     let header = unsafe { object.as_ref() };
     // Most objects that lose a holder lose another one before a collection runs.
-    if header.buffered() || header.app() {
+    if header.buffered() || header.app() || header.lasts() {
         return;
     }
     // A thread that ends lets go of its arrays after its roots are gone.
@@ -571,8 +571,9 @@ unsafe fn children(object: NonNull<Header>) -> Vec<(*mut *mut Header, NonNull<He
         };
         // SAFETY: a slot's object is live while the slot holds it.
         let header = unsafe { child.as_ref() };
-        // Another thread may hold app state and change it now, so no collection looks at it.
-        if header.table.get().visit.is_some() && !header.app() {
+        // Another thread may hold app state and change it now, so no collection looks at it. What is never freed holds
+        // constants alone.
+        if header.table.get().visit.is_some() && !header.lasts() && !header.app() {
             // SAFETY: `context` is the list `children` passes.
             unsafe { &mut *context.cast::<Vec<(*mut *mut Header, NonNull<Header>)>>() }.push((slot, child));
         }

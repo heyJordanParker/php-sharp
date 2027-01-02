@@ -54,22 +54,26 @@ pub fn share() -> usize {
 }
 
 /// Adds `change` bytes to what the process holds.
+#[inline]
 fn count(change: isize) {
-    PENDING.with(|pending| {
-        let held_back = pending.get().saturating_add(change);
-        if held_back.saturating_abs() < STEP {
-            pending.set(held_back);
-            return;
-        }
-        pending.set(0);
-        let held = HELD.fetch_add(held_back, Ordering::Relaxed).saturating_add(held_back);
-        if change > 0
-            && usize::try_from(held).is_ok_and(|held| held > LIMIT.load(Ordering::Relaxed))
-            && let Some(exhausted) = EXHAUSTED.get()
-        {
-            exhausted();
-        }
-    });
+    let held_back = PENDING.get().saturating_add(change);
+    if (1 - STEP..STEP).contains(&held_back) {
+        PENDING.set(held_back);
+    } else {
+        add(held_back, change > 0);
+    }
+}
+
+#[cold]
+fn add(held_back: isize, grows: bool) {
+    PENDING.set(0);
+    let held = HELD.fetch_add(held_back, Ordering::Relaxed).saturating_add(held_back);
+    if grows
+        && usize::try_from(held).is_ok_and(|held| held > LIMIT.load(Ordering::Relaxed))
+        && let Some(exhausted) = EXHAUSTED.get()
+    {
+        exhausted();
+    }
 }
 
 fn signed(size: usize) -> isize {

@@ -82,6 +82,11 @@ impl Header {
         self.holders.load(Ordering::Relaxed) & BUFFERED != 0
     }
 
+    /// Whether the object is never freed, as what the source writes is, and a collection of constants.
+    pub(crate) fn lasts(&self) -> bool {
+        self.holders.load(Ordering::Relaxed) >= LASTING
+    }
+
     /// Whether the object is app state.
     pub(crate) fn app(&self) -> bool {
         self.holders.load(Ordering::Relaxed) & APP != 0

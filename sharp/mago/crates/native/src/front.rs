@@ -9120,7 +9120,12 @@ impl<'program, 'check> Front<'program, 'check> {
             return self.refuse(expression, "A `??` of an `int?` and a `float`");
         }
         let (tested, held) = self.tested(body, left)?;
-        let mut value = mir::Expression::Local(held);
+        // Nothing reads the temporary again, so what it holds leaves with its holder.
+        let mut value = if stored.is_counted() {
+            mir::Expression::Replace(held, Box::new(mir::Expression::Null(stored)))
+        } else {
+            mir::Expression::Local(held)
+        };
         if stored.is_maybe() && !kind.is_maybe() {
             value = mir::Expression::Unwrap(Box::new(value));
         }

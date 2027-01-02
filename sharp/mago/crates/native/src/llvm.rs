@@ -270,6 +270,7 @@ struct Runtime<'context> {
     paused: FunctionValue<'context>,
     resumed: FunctionValue<'context>,
     pending_throw: FunctionValue<'context>,
+    text_length: FunctionValue<'context>,
     pending_take: FunctionValue<'context>,
     paused_end: FunctionValue<'context>,
     out_of_memory: FunctionValue<'context>,
@@ -443,11 +444,8 @@ fn emit<'context>(
             pointer.fn_type(&[pointer.into()], false),
             None,
         ),
-        text_equals: module.add_function(
-            "sharp_text_equals",
-            context.bool_type().fn_type(&[pointer.into(), pointer.into()], false),
-            None,
-        ),
+        text_equals: text_equals(context, module)?,
+        text_length: text_length(context, module)?,
         text_compare: module.add_function(
             "sharp_text_compare",
             integer.fn_type(&[pointer.into(), pointer.into()], false),
@@ -1508,6 +1506,114 @@ const BUFFERED: u64 = 1 << 60;
 
 /// What the word of a `string`'s hash says of an ASCII one, as sharp/runtime lays it out.
 pub const KNOWN_ASCII: u64 = (1 << 55) | (1 << 54);
+
+/// Whether the value is the same each time and holds nothing that can change.
+fn is_constant(value: &Expression) -> bool {
+    match value {
+        Expression::Int(_)
+        | Expression::Float(_)
+        | Expression::Bool(_)
+        | Expression::Text(_)
+        | Expression::Case(..)
+        | Expression::Null(_) => true,
+        Expression::Boxed(_, value) | Expression::At(_, value) => is_constant(value),
+        _ => false,
+    }
+}
+
+/// Whether the value is a `List`, `Map` or `Set` of constants, which the program makes once. An object as a key runs the
+/// program's `hash()`.
+fn is_made_once(value: &Expression) -> bool {
+    match value {
+        Expression::List(_, values) => values.iter().all(is_constant),
+        Expression::Table { key, entries, .. } => {
+            let constant = |(key, value): &(_, Option<_>)| is_constant(key) && value.as_ref().is_none_or(is_constant);
+
+            *key != Type::Object && entries.iter().all(constant)
+        }
+        _ => false,
+    }
+}
+
+/// The places of a `string`'s length and of the word of its hash in its object.
+const TEXT_LENGTH: u32 = 3;
+const TEXT_HASH: u32 = 5;
+
+/// `text.equal`: whether two `string`s, or two nulls, are the same. Most that differ have different lengths, and most
+/// that are equal are one object, which takes no call.
+fn text_equals<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+) -> Result<FunctionValue<'context>, Failure> {
+    let (pointer, integer, truth) =
+        (context.ptr_type(AddressSpace::default()), context.i64_type(), context.bool_type());
+    let signature = truth.fn_type(&[pointer.into(), pointer.into()], false);
+    let runtime = module.add_function("sharp_text_equals", signature, None);
+    let equal = module.add_function("text.equal", signature, Some(Linkage::Internal));
+    let builder = context.create_builder();
+    let [entry, other, sized, compared, ended] =
+        ["entry", "other", "sized", "compared", "ended"].map(|name| context.append_basic_block(equal, name));
+    let parameter = |at| equal.get_nth_param(at).ok_or(Failure::new("a comparison takes two values"));
+    let [left, right] = [parameter(0)?.into_pointer_value(), parameter(1)?.into_pointer_value()];
+    builder.position_at_end(entry);
+    let same = builder.build_int_compare(IntPredicate::EQ, left, right, "")?;
+    builder.build_conditional_branch(same, ended, other)?;
+    builder.position_at_end(other);
+    let none = builder.build_or(builder.build_is_null(left, "")?, builder.build_is_null(right, "")?, "")?;
+    builder.build_conditional_branch(none, ended, sized)?;
+    builder.position_at_end(sized);
+    let length = |text| {
+        let slot = builder.build_struct_gep(layouts::string(context), text, TEXT_LENGTH, "")?;
+
+        Ok::<_, Failure>(builder.build_load(integer, slot, "")?.into_int_value())
+    };
+    let alike = builder.build_int_compare(IntPredicate::EQ, length(left)?, length(right)?, "")?;
+    builder.build_conditional_branch(alike, compared, ended)?;
+    builder.position_at_end(compared);
+    let found = builder.build_call(runtime, &[left.into(), right.into()], "")?.try_as_basic_value().basic();
+    let found = found.ok_or(Failure::new("a comparison gives nothing"))?;
+    builder.build_unconditional_branch(ended)?;
+    builder.position_at_end(ended);
+    let answer = builder.build_phi(truth, "")?;
+    let (yes, no) = (truth.const_int(1, false), truth.const_zero());
+    answer.add_incoming(&[(&yes, entry), (&no, other), (&no, sized), (&found, compared)]);
+    builder.build_return(Some(&answer.as_basic_value()))?;
+
+    Ok(equal)
+}
+
+/// `text.length`: how many characters a UTF-8 `string` has. One known to be ASCII has as many as bytes.
+fn text_length<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+) -> Result<FunctionValue<'context>, Failure> {
+    let (pointer, integer) = (context.ptr_type(AddressSpace::default()), context.i64_type());
+    let signature = integer.fn_type(&[pointer.into(), pointer.into()], false);
+    let counts = module.add_function("sharp_mb_strlen", signature, None);
+    let length = module.add_function("text.length", signature, Some(Linkage::Internal));
+    let builder = context.create_builder();
+    let [entry, known, counted] = ["entry", "known", "counted"].map(|name| context.append_basic_block(length, name));
+    let parameter = |at| length.get_nth_param(at).ok_or(Failure::new("a length is asked of a text"));
+    let [text, encoding] = [parameter(0)?.into_pointer_value(), parameter(1)?.into_pointer_value()];
+    let read = |place| {
+        let slot = builder.build_struct_gep(layouts::string(context), text, place, "")?;
+
+        Ok::<_, Failure>(builder.build_load(integer, slot, "")?)
+    };
+    builder.position_at_end(entry);
+    let word = read(TEXT_HASH)?;
+    relaxed(word)?;
+    let kept = builder.build_and(word.into_int_value(), integer.const_int(KNOWN_ASCII, false), "")?;
+    let ascii = builder.build_int_compare(IntPredicate::EQ, kept, integer.const_int(KNOWN_ASCII, false), "")?;
+    builder.build_conditional_branch(ascii, known, counted)?;
+    builder.position_at_end(known);
+    builder.build_return(Some(&read(TEXT_LENGTH)?))?;
+    builder.position_at_end(counted);
+    let count = builder.build_call(counts, &[text.into(), encoding.into()], "")?.try_as_basic_value().basic();
+    builder.build_return(Some(&count.ok_or(Failure::new("a length gives nothing"))?))?;
+
+    Ok(length)
+}
 
 /// A value, and whether something else holds it while it is read.
 type Lent<'context> = (BasicValueEnum<'context>, bool);
@@ -2814,6 +2920,42 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         call.try_as_basic_value().basic().ok_or(Failure::new("a runtime function gives no value"))
     }
 
+    /// The `List`, `Map` or `Set` of constants `make` gives, which the program makes at its first use and keeps for good.
+    /// What changes it changes a copy, as it does one with another holder.
+    fn made_once(
+        &mut self,
+        make: impl FnOnce(&mut Self) -> Result<BasicValueEnum<'context>, Failure>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let place = self.module.add_global(pointer, None, "constant");
+        place.set_initializer(&pointer.const_null());
+        place.set_linkage(Linkage::Private);
+        let place = place.as_pointer_value();
+        // Two threads can both make it. Each uses its own then, and the later one stays.
+        let held = self.builder.build_load(pointer, place, "")?;
+        if let Some(load) = held.as_instruction_value() {
+            load.set_atomic_ordering(AtomicOrdering::Acquire).map_err(|_| Failure::new("a load takes no ordering"))?;
+        }
+        let before = self.current()?;
+        let (first, stands) = (self.block("first"), self.block("stands"));
+        let none = self.builder.build_is_null(held.into_pointer_value(), "")?;
+        self.builder.build_conditional_branch(none, first, stands)?;
+        self.builder.position_at_end(first);
+        let new = make(self)?;
+        self.builder.build_store(new.into_pointer_value(), self.context.i64_type().const_int(1 << 62, false))?;
+        self.builder
+            .build_store(place, new)?
+            .set_atomic_ordering(AtomicOrdering::Release)
+            .map_err(|_| Failure::new("a store takes no ordering"))?;
+        let after = self.current()?;
+        self.builder.build_unconditional_branch(stands)?;
+        self.builder.position_at_end(stands);
+        let value = self.builder.build_phi(pointer, "")?;
+        value.add_incoming(&[(&held, before), (&new, after)]);
+
+        Ok(value.as_basic_value())
+    }
+
     /// A new list of the values, which the runtime copies from an array.
     fn list(&mut self, element: Element, values: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
         let mark = self.kept.len();
@@ -3856,11 +3998,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Instance(value, classes, name, told) => self.instance(value, classes, name, told)?,
             Expression::Facts => self.facts.into(),
             Expression::Join(parts) => self.join(parts)?,
+            Expression::List(element, values) if is_made_once(expression) => {
+                self.made_once(|writer| writer.list(*element, values))?
+            }
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
             Expression::SetElement(place, index, value) => self.set_element(place, index, value)?,
             Expression::Find(list, index, kind) => self.find(list, index, *kind)?,
+            Expression::Table { key, values, entries } if is_made_once(expression) => {
+                self.made_once(|writer| writer.table(*key, *values, entries))?
+            }
             Expression::Table { key, values, entries } => self.table(*key, *values, entries)?,
             Expression::Lookup(table, key, kind, value) => self.lookup(table, key, *kind, *value)?,
             Expression::Has(table, key, kind) => self.has(table, key, *kind)?,
@@ -4274,6 +4422,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Runtime("sharp_new_built_in" | "sharp_new", _, arguments) => self.made_by_name(arguments)?,
             Expression::Runtime("sharp_call_static", _, arguments) => self.called_static(arguments)?,
+            Expression::Runtime("sharp_mb_strlen", _, arguments)
+                if let [text, Expression::Text(encoding)] = arguments.as_slice()
+                    && encoding == b"UTF-8" =>
+            {
+                let (text, lent) = self.lend(text)?;
+                let encoding = self.literal(encoding);
+                let counted = self.called(self.runtime.text_length, &[text.into(), encoding.into()])?;
+                if !lent {
+                    self.release(text)?;
+                }
+
+                counted
+            }
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
