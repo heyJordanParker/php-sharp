@@ -267,9 +267,9 @@ pub(crate) fn compute_multicol_layout(
     output
 }
 
-/// The intrinsic width of a multi-column container's content box: that of a single column if
-/// only `column-width` is set, and otherwise that of `column-count` columns and the gaps between
-/// them. A definite available width gives the fit-content width.
+/// The intrinsic width of a multi-column container's content box, as Chrome has it: that of all its columns and the gaps
+/// between them. A given `column-width` is the least a column takes of its content's most, and the most it takes of its
+/// content's least. A definite available width gives the fit-content width.
 fn intrinsic_content_width(
     tree: &mut impl LayoutMulticolContainer,
     node_id: NodeId,
@@ -278,26 +278,25 @@ fn intrinsic_content_width(
     content_box_inset_width: f32,
 ) -> f32 {
     let mut intrinsic_width = |available_width: AvailableSpace| {
-        let count = column_count.unwrap_or(1);
-        let column_width = match column_width {
-            Some(width) if available_width != AvailableSpace::MaxContent => return width,
-            Some(width) => width,
-            None => {
-                let strip_inputs = LayoutInput {
-                    run_mode: RunMode::ComputeSize,
-                    axis: RequestedAxis::Horizontal,
-                    known_dimensions: Size::NONE,
-                    available_space: Size {
-                        width: available_width,
-                        height: inputs.available_space.height,
-                    },
-                    ..inputs
-                };
-                let strip = compute_block_layout(tree, node_id, strip_inputs, None);
-                (strip.size.width - content_box_inset_width).max(0.0)
-            }
+        let strip_inputs = LayoutInput {
+            run_mode: RunMode::ComputeSize,
+            axis: RequestedAxis::Horizontal,
+            known_dimensions: Size::NONE,
+            available_space: Size {
+                width: available_width,
+                height: inputs.available_space.height,
+            },
+            ..inputs
         };
-        column_width * count as f32 + gap * (count - 1) as f32
+        let strip = compute_block_layout(tree, node_id, strip_inputs, None);
+        let content = (strip.size.width - content_box_inset_width).max(0.0);
+        let is_most = available_width == AvailableSpace::MaxContent;
+        let (count, column) = match column_width {
+            Some(width) if is_most => (column_count.unwrap_or(1), content.max(width)),
+            Some(width) => (1, content.min(width)),
+            None => (column_count.unwrap_or(1), content),
+        };
+        column * count as f32 + gap * (count - 1) as f32
     };
     match inputs.available_space.width {
         AvailableSpace::Definite(available_width) => {
@@ -361,7 +360,11 @@ fn balanced_column_height(items: &[Line<f32>], content_top: f32, column_count: u
     let strip_end = items.last().map(|item| item.end).unwrap_or(content_top);
     let mut column_height = strip_end - content_top;
     if column_count > 1 {
-        let mut too_small = 0.0;
+        // A column is as high as the highest box, which then may hold others beside it.
+        let mut too_small = items.iter().fold(0.0_f32, |most, item| most.max(item.end - item.start));
+        if column_starts(items, content_top, too_small).len() <= column_count {
+            return too_small;
+        }
         for _ in 0..24 {
             let height = (too_small + column_height) / 2.0;
             if column_starts(items, content_top, height).len() <= column_count {

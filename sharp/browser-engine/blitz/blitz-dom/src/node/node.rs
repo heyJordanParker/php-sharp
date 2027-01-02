@@ -552,7 +552,7 @@ impl Node {
         let transform = self.primary_styles().and_then(|s| {
             let box_styles = s.get_box();
             let reference_box = crate::stylo_to_kurbo::css_transform_reference_box(
-                self.final_layout(),
+                self.unrounded_layout(),
                 box_styles.transform_box,
             );
             // Resolve the transform in CSS pixels, then convert it to device-pixel space
@@ -2122,8 +2122,11 @@ impl Node {
                             let m = glyph_run.run().font_metrics();
                             (up, down) = (m.ascent.round(), m.descent.round());
                         }
-                        let x0 = glyph_run.offset();
-                        (x0, x0 + glyph_run.advance())
+                        let (x0, x1) = (glyph_run.offset(), glyph_run.offset() + glyph_run.advance());
+                        // The space that a line ends with hangs outside its boxes.
+                        let end = line_metrics.offset + line_metrics.advance;
+                        let is_last = line_metrics.hanging_advance > 0.0 && x1 > end - 0.01;
+                        (x0, if is_last { x1.min(end - line_metrics.hanging_advance).max(x0) } else { x1 })
                     }
                     PositionedLayoutItem::InlineBox(inline_box) => {
                         let edge = crate::held::edge_of(inline_box.id);
@@ -2147,9 +2150,6 @@ impl Node {
                 (rect.top, rect.bottom) = (baseline - up - above, baseline + down + below);
             }
 
-            // the space a line ends with hangs outside its box
-            let end = line_metrics.offset + line_metrics.advance - line_metrics.hanging_advance;
-            if let Some(r) = &mut line_rect { if line_metrics.hanging_advance > 0.0 && r.right > end { r.right = end.max(r.left); } }
             line_rect.map(|rect| taffy::Rect {
                 left: origin_x + rect.left / scale,
                 top: origin_y + rect.top / scale,

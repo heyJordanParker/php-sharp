@@ -779,7 +779,13 @@ impl BaseDocument {
             BoundingRect { x: x + left / scale, y: y + baseline - up, width: (right - left) / scale, height: up + down }
         };
         let whole = parley::Selection::new(cursor(start, parley::Affinity::Downstream), cursor(end, parley::Affinity::Upstream));
-        let found = whole.geometry(&layout.layout).into_iter().map(|(part, line)| boxed(part.x0, part.x1, line));
+        // The space that a line ends with has no box of its own.
+        let end = |line: usize| layout.layout.get(line).map(|line| line.metrics().clone()).filter(|line| line.hanging_advance > 0.0).map(|line| f64::from(line.offset + line.advance - line.hanging_advance));
+        let mut parts: Vec<_> = whole.geometry(&layout.layout).into_iter().map(|(part, line)| (part.x0, end(line).map_or(part.x1, |end| part.x1.min(end)), line)).collect();
+        if parts.iter().any(|(left, right, _)| left < right) {
+            parts.retain(|(left, right, _)| left < right);
+        }
+        let found = parts.into_iter().map(|(left, right, line)| boxed(left, right.max(left), line));
         Some(found.map(|rect| self.transformed(root.id, rect).snapped()).collect())
     }
 }

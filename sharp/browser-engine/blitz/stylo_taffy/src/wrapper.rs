@@ -42,6 +42,8 @@ bitflags! {
         const HAS_NO_SIZE = 1 << 7;
         /// Whether the node is a form control among blocks, which never fills their width by itself
         const FITS_CONTENT = 1 << 8;
+        /// Whether the node is a box of no element among blocks, which its parent does not align
+        const IS_ANONYMOUS = 1 << 9;
     }
 }
 
@@ -533,6 +535,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::BlockItemStyle for TaffyStyloStyl
 
     #[inline]
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
+        if self.flags.contains(StyleFlags::IS_ANONYMOUS) {
+            return Some(taffy::AlignItems::NORMAL);
+        }
         self.oof_self_alignment(
             self.style.get_position().justify_self.0,
             self.align_axis_is_inline(),
@@ -1026,6 +1031,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridItemStyle for TaffyStyloStyle
 
     #[inline]
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
+        if self.flags.contains(StyleFlags::IS_ANONYMOUS) {
+            return Some(taffy::AlignItems::NORMAL);
+        }
         self.self_alignment(
             self.style.get_position().justify_self.0,
             self.align_axis_is_inline(),
@@ -1044,6 +1052,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::OofItemStyle for TaffyStyloStyle<
 
     #[inline]
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
+        if self.flags.contains(StyleFlags::IS_ANONYMOUS) {
+            return Some(taffy::AlignItems::NORMAL);
+        }
         self.oof_self_alignment(
             self.style.get_position().justify_self.0,
             self.align_axis_is_inline(),

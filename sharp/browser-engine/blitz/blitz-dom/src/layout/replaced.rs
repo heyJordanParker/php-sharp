@@ -227,7 +227,13 @@ pub fn compute_replaced_layout(
     // Percentages are only resolved against zero in the inline axis.
     // See https://www.w3.org/TR/css-sizing-3/#replaced-percentage-min-contribution
     let basis_for_max_and_preferred = Size {
-        width: if available_space.width == AvailableSpace::MinContent {
+        // The least width of an image whose height is given follows from that height.
+        width: if available_space.width == AvailableSpace::MinContent
+            && sizing_mode == SizingMode::ContentSize
+            && style.size().height.maybe_resolve(parent_size.height, &resolve_calc_value).is_some()
+        {
+            None
+        } else if available_space.width == AvailableSpace::MinContent {
             Some(0.0)
         } else {
             parent_size.width
@@ -353,8 +359,8 @@ pub fn compute_replaced_layout(
         Violation::None
     };
 
-    // Without an intrinsic aspect ratio, each axis is clamped independently
-    let Some(aspect_ratio) = aspect_ratio else {
+    // Without an intrinsic aspect ratio, each axis is clamped independently, and so it is when the style says both.
+    let Some(aspect_ratio) = aspect_ratio.filter(|_| style_size.width.is_none() || style_size.height.is_none()) else {
         let size = size.maybe_clamp(min_size, max_size);
         return LayoutOutput::from_sizes(size + pb_sum, overflow_rect_for(size));
     };
@@ -455,6 +461,14 @@ pub fn compute_replaced_layout(
 /// Form controls, whose own content says how wide they are, also among blocks.
 pub(crate) fn is_control(tag_name: &LocalName) -> bool {
     is_inline_box_element(tag_name) && !is_replaced_element(tag_name)
+}
+
+/// Whether the width of a style, or the most it may be, is a share of the box around it.
+pub(super) fn has_share(styles: &style::properties::ComputedValues) -> bool {
+    use style::values::computed::{MaxSize, Size};
+    let position = styles.get_position();
+    matches!(&position.width, Size::LengthPercentage(width) if width.0.has_percentage())
+        || matches!(&position.max_width, MaxSize::LengthPercentage(width) if width.0.has_percentage())
 }
 
 /// Inline-level elements that are laid out as atomic inline boxes (with their own

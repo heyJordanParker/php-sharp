@@ -18,6 +18,7 @@ use style::values::generics::column::ColumnCount;
 use style::values::generics::length::{
     LengthPercentageOrAuto as StyloLengthPercentageOrAuto, LengthPercentageOrNormal,
 };
+use style::selector_parser::PseudoElement;
 use stylo_taffy::CopyStyleGetters;
 use stylo_taffy::TaffyStyloStyle;
 use taffy::{
@@ -105,6 +106,9 @@ pub(crate) fn resolve_calc_value(calc: CalcHandle, parent_size: f32) -> f32 {
 /// paginated layout — and delegates everything else to Blitz).
 pub struct LayoutPassState<'doc> {
     pub(crate) doc: &'doc mut BaseDocument,
+    /// Whether the flex box being laid out is asked for its least width, to which an image that may shrink with its
+    /// box adds nothing.
+    squeezes_images: bool,
     /// The writing mode of the box whose layout algorithm is currently running (see
     /// `layout::writing_mode`). Child styles read during that algorithm are expressed in its axes.
     #[cfg(feature = "writing-mode")]
@@ -152,6 +156,7 @@ impl<'doc> LayoutPassState<'doc> {
                 doc.root_layout_wm(id)
             }),
             doc,
+            squeezes_images: false,
             #[cfg(feature = "writing-mode")]
             root_id,
             #[cfg(feature = "writing-mode")]
@@ -611,7 +616,11 @@ impl LayoutPassState<'_> {
                         {
                             self.current_align_axis_is_inline = node.is_column_flex_container();
                         }
-                        compute_flexbox_layout(self, node_id, inputs)
+                        let squeezes = inputs.known_dimensions.width.is_none() && inputs.available_space.width == AvailableSpace::MinContent;
+                        let before = std::mem::replace(&mut self.squeezes_images, squeezes);
+                        let output = compute_flexbox_layout(self, node_id, inputs);
+                        self.squeezes_images = before;
+                        output
                     }
                     Display::Grid => compute_grid_layout(self, node_id, inputs),
                     Display::GridLanes => compute_grid_lanes_layout(self, node_id, inputs),
@@ -790,6 +799,9 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         if node.element_data().is_some_and(|element| replaced::is_control(&element.name.local)) {
             style.flags |= stylo_taffy::StyleFlags::FITS_CONTENT;
         }
+        if style.style.pseudo() == Some(PseudoElement::ServoAnonymousBox) {
+            style.flags |= stylo_taffy::StyleFlags::IS_ANONYMOUS;
+        }
         style
     }
 
@@ -898,7 +910,12 @@ impl taffy::LayoutFlexboxContainer for LayoutPassState<'_> {
     }
 
     fn get_flexbox_child_style(&self, child_node_id: NodeId) -> Self::FlexboxItemStyle<'_> {
-        self.child_layout_style(self.node_from_id(child_node_id))
+        let node = self.node_from_id(child_node_id);
+        let mut style = self.child_layout_style(node);
+        if self.squeezes_images && replaced::has_share(&style.style) && node.element_data().is_some_and(|element| replaced::is_replaced_element(&element.name.local)) {
+            style.limits.1 = Some(0.0);
+        }
+        style
     }
 }
 

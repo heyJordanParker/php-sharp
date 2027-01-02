@@ -237,11 +237,12 @@ impl LayoutPassState<'_> {
         let button = button_text(element).unwrap_or_default().to_owned();
         let font = self.font_of(id);
         let normal = font.normal_line(size);
-        // The text of a field is never lower than its font, and a share of a height that nobody knows leaves it at that.
+        // A line no higher than the letters' size gives a field the line of its font, as does a share of a height that
+        // nobody knows.
         let has_no_height = inputs.parent_size.height.is_none() && self.nodes[id].primary_styles().is_some_and(|styles| {
             matches!(&styles.get_position().height, style::values::computed::Size::LengthPercentage(height) if height.0.to_length().is_none())
         });
-        let field = if has_no_height { normal } else { line.unwrap_or(normal).max(normal) };
+        let field = if has_no_height { normal } else { line.filter(|line| *line > size).unwrap_or(normal) };
         let line = line.unwrap_or(normal);
         let is_mono = kind != "text" && self.width_of(id, size, "0") > size * 0.59;
         let is_native = self.nodes[id].primary_styles().is_some_and(|styles| styles.get_box().appearance != style::values::specified::Appearance::None);
