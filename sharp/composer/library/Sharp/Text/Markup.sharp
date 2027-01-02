@@ -4,34 +4,38 @@ import Sharp.Net.Url;
 
 public final class Markup
 {
-    private string page = "";
+    // Joined once, so a page of many parts is copied once.
+    private List<string> parts = [];
 
     public void text(string|int|float|Html value)
     {
-        this.page += value is Html html ? html.markup : Html.escape(value is string text ? text : `${value}`);
+        this.parts.add(value is Html html ? html.markup : Markup.escaped(value));
     }
 
     public void attribute(Html name, string|int|float value)
     {
-        this.page += ` ${name.markup}="${Html.escape(value is string text ? text : `${value}`)}"`;
+        this.parts.add(` ${name.markup}="${Markup.escaped(value)}"`);
     }
 
     public void flag(Html name, bool on)
     {
         if (on) {
-            this.page += ` ${name.markup}`;
+            this.parts.add(` ${name.markup}`);
         }
     }
 
     public void url(Html name, Url value)
     {
-        this.page += ` ${name.markup}="${Html.escape(value.value)}"`;
+        this.parts.add(` ${name.markup}="${Html.escape(value.value)}"`);
     }
 
     public void component(Component view)
     {
-        this.page += view.render().markup;
+        this.parts.add(view.render().markup);
     }
 
-    public Html build() => new Html(this.page);
+    public Html build() => new Html(this.parts.join(""));
+
+    // A number has no character that HTML escapes.
+    private static string escaped(string|int|float value) => value is string text ? Html.escape(text) : `${value}`;
 }

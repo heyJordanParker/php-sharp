@@ -1,0 +1,26 @@
+namespace Sharp.Tests.Net;
+
+import Sharp.Net.HttpMethod;
+import Sharp.Net.HttpRequest;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class RequestCookieTests
+{
+    [Test]
+    public void aRequestGivesTheFirstCookieOfEachNameWithItsBlanksCutAndItsPercentsDecoded()
+    {
+        const header = " a=1;b = 2 ;a=3;A=4;\tlang=en%20US\t; =none;alone;d=x=y;e=;42=n;\u{fc}=%C3%BC; f=%zz";
+        const request = new HttpRequest(HttpMethod.Get, "/", ["Cookie": header]);
+
+        List<string> seen = [];
+        for (const [name, value] of request.cookies.elements()) {
+            seen.add(`${name}<${value}>`);
+        }
+
+        Expect.that(seen.join("|") == "a<1>|b < 2>|A<4>|lang<en US>|d<x=y>|e<>|42<n>|\u{fc}<\u{fc}>|f<%zz>");
+        Expect.that(request.cookies["42"] == "n");
+        Expect.that(request.cookies["alone"] == null);
+        Expect.that(new HttpRequest(HttpMethod.Get, "/").cookies["a"] == null);
+    }
+}

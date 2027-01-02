@@ -176,7 +176,7 @@ pub(crate) fn short_decimal(value: f64, out: &mut [u8; 24]) -> Option<&[u8]> {
 
 /// The decimal digits of a number below 100,000,000, and how many bytes of the eight they are.
 #[inline]
-fn few_digits(value: u32) -> ([u8; 8], usize) {
+pub(crate) fn few_digits(value: u32) -> ([u8; 8], usize) {
     let value = u64::from(value);
     // The digits are split by halves: two lanes of four digits, then four of two, then eight of one. The quotients come
     // from products that are exact for so few digits, and no lane reaches the next one.
@@ -206,6 +206,15 @@ pub(crate) fn append_int(out: &mut Vec<u8>, value: i64) {
     out.truncate(end);
 }
 
+/// [`float_text`] of a `float` below 10^11 that has three decimals or fewer.
+#[inline]
+pub(crate) fn short_text(value: f64, out: &mut [u8; 24]) -> Option<&[u8]> {
+    // A thousandth then has 14 digits at most, which neither precision rounds.
+    let written = if value.abs() < 1e11 { short_decimal(value, out) } else { None }?;
+
+    Some(written.strip_suffix(b".0").unwrap_or(written))
+}
+
 /// zend_gcvt: `value` in `precision` digits, or in the fewest that read back as it.
 pub(crate) fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
     if value.is_nan() {
@@ -214,12 +223,10 @@ pub(crate) fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
     if value.is_infinite() {
         return if value < 0.0 { &b"-INF"[..] } else { b"INF" }.to_vec();
     }
-    // Below 10^11 a thousandth has 14 digits at most, which neither precision rounds.
-    if matches!(precision, None | Some(14)) && value.abs() < 1e11 {
-        let mut short = [0; 24];
-        if let Some(written) = short_decimal(value, &mut short) {
-            return written.strip_suffix(b".0").unwrap_or(written).to_vec();
-        }
+    if matches!(precision, None | Some(14))
+        && let Some(written) = short_text(value, &mut [0; 24])
+    {
+        return written.to_vec();
     }
     let mut written = [0; 64];
     let exact = precision.and_then(|precision| exact_digits(value, precision));

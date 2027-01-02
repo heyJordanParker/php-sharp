@@ -83,7 +83,14 @@ public effect class SystemLogger : Logger
         }
     }
 
-    private static int rank(LogLevel level) => SystemLogger.order.indexOf(level) ?? 0;
+    private static int rank(LogLevel level) => match (level) {
+            LogLevel.Trace => 0,
+            LogLevel.Debug => 1,
+            LogLevel.Information => 2,
+            LogLevel.Warning => 3,
+            LogLevel.Error => 4,
+            LogLevel.Critical => 5,
+        };
 
     public static LogLevel level(string name)
     {

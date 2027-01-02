@@ -38,6 +38,9 @@ use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
 use crate::mixed::counted_slot;
 use crate::mixed::slot_can_cycle;
+use crate::number::few_digits;
+use crate::number::float_text;
+use crate::number::short_text;
 use crate::parallel;
 use crate::shared::SHARED;
 
@@ -822,9 +825,54 @@ impl Growing {
 unsafe fn write_all(mut place: NonNull<u8>, texts: &[Text]) {
     for text in texts {
         // SAFETY: the caller's contract above.
-        unsafe { place.copy_from_nonoverlapping(NonNull::from(&**text).cast(), text.len()) };
+        unsafe { write_at(place, text) };
         // SAFETY: as above.
         place = unsafe { place.add(text.len()) };
+    }
+}
+
+/// Writes the bytes from `place` on. Up to 32 of them are written as their first and their last ones, whose number is
+/// known here, since a call that copies them costs more than the copy.
+///
+/// # Safety
+///
+/// `place` starts as many bytes, which nothing else reads or writes now.
+#[inline]
+unsafe fn write_at(place: NonNull<u8>, bytes: &[u8]) {
+    /// Writes `PART` to twice `PART` bytes, or gives false for fewer or more.
+    ///
+    /// # Safety
+    ///
+    /// As [`write_at`].
+    #[inline(always)]
+    unsafe fn ends<const PART: usize>(place: NonNull<u8>, bytes: &[u8]) -> bool {
+        let (Some(first), Some(last)) = (bytes.first_chunk::<PART>(), bytes.last_chunk::<PART>()) else {
+            return false;
+        };
+        if bytes.len() > 2 * PART {
+            return false;
+        }
+        // SAFETY: the caller's contract above.
+        unsafe { place.cast::<[u8; PART]>().write(*first) };
+        // SAFETY: as above.
+        let end = unsafe { place.add(bytes.len() - PART) };
+        // SAFETY: as above.
+        unsafe { end.cast::<[u8; PART]>().write(*last) };
+
+        true
+    }
+
+    let length = bytes.len();
+    // SAFETY: the caller's contract above, as in each of these.
+    let written = length == 0
+        || length > 1 && length <= 4 && unsafe { ends::<2>(place, bytes) }
+        || length > 4 && length <= 8 && unsafe { ends::<4>(place, bytes) }
+        || length > 8 && length <= 16 && unsafe { ends::<8>(place, bytes) }
+        || length > 16 && unsafe { ends::<16>(place, bytes) }
+        || length == 1 && unsafe { ends::<1>(place, bytes) };
+    if !written {
+        // SAFETY: the caller's contract above.
+        unsafe { place.copy_from_nonoverlapping(NonNull::from(bytes).cast(), bytes.len()) };
     }
 }
 
@@ -870,9 +918,30 @@ impl Text {
     #[must_use]
     pub fn copied(bytes: &[u8]) -> Self {
         // SAFETY: the place holds `bytes.len()` bytes, and nothing else has the new allocation.
-        Self::beside(bytes.len(), |place| unsafe {
-            place.copy_from_nonoverlapping(NonNull::from(bytes).cast(), bytes.len());
-        })
+        Self::beside(bytes.len(), |place| unsafe { write_at(place, bytes) })
+    }
+
+    /// The `float` to 14 significant digits.
+    #[must_use]
+    pub fn of_float(value: f64) -> Self {
+        match short_text(value, &mut [0; 24]) {
+            Some(text) => Self::copied(text).known_ascii(),
+            None => Self::new(float_text(value, Some(14))),
+        }
+    }
+
+    /// The `int` in decimal.
+    #[must_use]
+    pub fn of_int(value: i64) -> Self {
+        match u32::try_from(value) {
+            Ok(value @ 0..100_000_000) => {
+                let (digits, count) = few_digits(value);
+
+                Self::copied(&digits[..count])
+            }
+            _ => Self::copied(itoa::Buffer::new().format(value).as_bytes()),
+        }
+        .known_ascii()
     }
 
     /// A text of the `length` bytes that `fill` writes, each 0 before, in one allocation with its object.
@@ -1143,7 +1212,7 @@ pub unsafe extern "C" fn sharp_text_join(parts: *const Text, count: usize) -> Te
 /// `value` in decimal.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_text_int(value: i64) -> Text {
-    Text::copied(itoa::Buffer::new().format(value).as_bytes()).known_ascii()
+    Text::of_int(value)
 }
 
 /// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.

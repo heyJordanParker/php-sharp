@@ -1,0 +1,22 @@
+namespace Sharp.Tests.Text;
+
+import Sharp.Text.Component;
+import Sharp.Text.Html;
+import Sharp.Text.Markup;
+
+/// A view that ends the paragraph it stands in.
+public final class MarkupLine : Component
+{
+    public MarkupLine(
+        private string text,
+    ) {}
+
+    public Html render()
+    {
+        const line = new Markup();
+        line.text(this.text);
+        line.text(Html.raw("</p>"));
+
+        return line.build();
+    }
+}

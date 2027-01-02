@@ -382,7 +382,7 @@ fn plain(byte: u8) -> bool {
     byte < 0x80 && !matches!(byte, b'&' | b'<' | b'>' | b'"' | b'\'')
 }
 
-const ENTITIES: Escapes = Escapes::PLAIN
+pub(crate) static ENTITIES: Escapes = Escapes::PLAIN
     .with(b'&', b"&amp;")
     .with(b'<', b"&lt;")
     .with(b'>', b"&gt;")

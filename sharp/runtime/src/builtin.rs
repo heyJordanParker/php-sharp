@@ -951,8 +951,8 @@ pub(crate) mod text {
         // SAFETY: the caller's contract above.
         match Mixed::of_slot(unsafe { &*value }) {
             Mixed::Bool(value) => Text::new(if value { b"true".to_vec() } else { b"false".to_vec() }),
-            Mixed::Int(value) => Text::new(value.to_string().into_bytes()),
-            Mixed::Float(value) => Text::new(number::float_text(value, Some(14))),
+            Mixed::Int(value) => Text::of_int(value),
+            Mixed::Float(value) => Text::of_float(value),
             Mixed::String(value) => value,
             _ => unreachable!("the checker takes a union of no other type here"),
         }
@@ -961,7 +961,7 @@ pub(crate) mod text {
     /// The text of a `float`, to 14 significant digits.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_float_to_text(value: f64) -> Text {
-        Text::new(number::float_text(value, Some(14)))
+        Text::of_float(value)
     }
 
     #[unsafe(no_mangle)]
@@ -988,10 +988,9 @@ pub(crate) mod text {
     pub extern "C" fn sharp_html_escape(text: Taken) -> Text {
         // What is UTF-8 has no byte to put another in place of.
         if text.utf8().is_some() {
-            let escaped = html::escaped(&text);
+            let plain = html::ENTITIES.run(&text) == text.len();
 
-            // Each entity is longer than its byte, so a text as long as before has none.
-            return if escaped.len() == text.len() { Text::clone(&text) } else { Text::new(escaped) };
+            return if plain { Text::clone(&text) } else { html::ENTITIES.written(&text) };
         }
 
         Text::new(quietly(|warn| html::htmlspecialchars(&text, 11, None, true, warn).into_owned()))
@@ -1086,6 +1085,43 @@ pub(crate) mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_csv_is_record(text: Taken) -> bool {
         csv::is_record(&text)
+    }
+
+    /// The cookies of a `cookie` header by their names, the first of each, as `HttpRequest.cookieValues` reads them.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_cookie_values(header: Taken) -> Keyed {
+        let mut cookies = Keyed::new(true);
+        let mut put = |name: &[u8], value: &[u8]| {
+            let name = Key::Text(Text::copied(name));
+            if cookies.find(&name).is_none() {
+                cookies.put(name, Mixed::String(Text::new(url::rawurldecode(value))).into_slot());
+            }
+        };
+        let whole = header.utf8().is_some();
+        for pair in header.split(|&byte| byte == b';') {
+            if whole {
+                let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+                let start = pair.iter().take_while(|byte| blank(byte)).count();
+                let end = pair[start..].iter().rev().take_while(|byte| blank(byte)).count();
+                let pair = &pair[start..pair.len() - end];
+                if let Some(at @ 1..) = pair.iter().position(|&byte| byte == b'=') {
+                    put(&pair[..at], &pair[at + 1..]);
+                }
+                continue;
+            }
+            // What is no UTF-8 is read by the functions that count its characters.
+            let pair = quietly(|warn| mbstring::mb_trim(pair, Some(b" \t"), None, warn)).unwrap_or_default();
+            let at = quietly(|warn| mbstring::mb_strpos(&*pair, b"=", 0, Some(b"UTF-8"), warn)).ok().flatten();
+            let Some(at @ 1..) = at else {
+                continue;
+            };
+            let part = |start, count| {
+                quietly(|warn| mbstring::mb_substr(&*pair, start, count, Some(b"UTF-8"), warn)).unwrap_or_default()
+            };
+            put(&part(0, Some(at)), &part(at + 1, None));
+        }
+
+        cookies
     }
 
     /// `List.toCsv`.
@@ -1831,4 +1867,31 @@ fn utf8(bytes: &Text) -> Text {
     }
 
     Text::new(String::from_utf8_lossy(bytes).into_owned().into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::ManuallyDrop;
+
+    use super::text::sharp_cookie_values;
+    use crate::mixed::Mixed;
+    use crate::value::Key;
+    use crate::value::Text;
+
+    /// The value of the cookie `name` of the `header`.
+    fn cookie(header: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+        let cookies = sharp_cookie_values(ManuallyDrop::new(Text::new(header.to_vec())));
+        let value = Mixed::of_slot(cookies.find(&Key::Text(Text::new(name.to_vec())))?);
+
+        if let Mixed::String(value) = value { Some(value.to_vec()) } else { None }
+    }
+
+    #[test]
+    fn a_header_that_is_no_utf8_gives_its_other_cookies() {
+        let header = b"a=1; \x80b=2; c=\xFF3;\td=%41\t;e; =5;a=6";
+        assert_eq!(cookie(header, b"a").as_deref(), Some(&b"1"[..]));
+        assert_eq!(cookie(header, b"d").as_deref(), Some(&b"A"[..]));
+        assert_eq!(cookie(header, b"e"), None);
+        assert_eq!(cookie(header, b""), None);
+    }
 }

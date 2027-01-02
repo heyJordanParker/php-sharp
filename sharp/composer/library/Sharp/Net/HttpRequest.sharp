@@ -31,22 +31,24 @@ public struct HttpRequest
         this.headers = new HttpHeaders(headers);
     }
 
-    private static RequestCookies parsed(HttpHeaders headers)
+    private static RequestCookies parsed(HttpHeaders headers) =>
+        new RequestCookies(headers["cookie"] is string header ? HttpRequest.cookieValues(header) : [:]);
+
+    // The first value a browser sent for a name is the one of the nearest path.
+    private static Map<string, string> cookieValues(string header)
     {
         Map<string, string> cookies = [:];
-        if (headers["cookie"] is string header) {
-            for (const pair of header.split(";")) {
-                const trimmed = pair.trim(" \t");
-                const at = trimmed.indexOf("=");
-                if (at != null && at > 0) {
-                    const key = trimmed.substring(0, at);
-                    if (!cookies.has(key)) {
-                        cookies[key] = global.rawurldecode(trimmed.substring(at + 1));
-                    }
+        for (const pair of header.split(";")) {
+            const trimmed = pair.trim(" \t");
+            const at = trimmed.indexOf("=");
+            if (at != null && at > 0) {
+                const key = trimmed.substring(0, at);
+                if (!cookies.has(key)) {
+                    cookies[key] = global.rawurldecode(trimmed.substring(at + 1));
                 }
             }
         }
 
-        return new RequestCookies(cookies);
+        return cookies;
     }
 }

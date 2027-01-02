@@ -8640,7 +8640,11 @@ impl<'program, 'check> Front<'program, 'check> {
             (b"SystemFiles", b"nextLine") => Some(("sharp_next_line", Type::Text)),
             _ => None,
         };
-        let native = zone.or(query.map(|returns| ("sharp_parse_query", returns))).or(texts);
+        let cookies = returns.filter(|_| owner == b"HttpRequest" && method.name == b"cookieValues");
+        let native = zone
+            .or(query.map(|returns| ("sharp_parse_query", returns)))
+            .or(cookies.map(|returns| ("sharp_cookie_values", returns)))
+            .or(texts);
         let native = native.filter(|_| self.checked.file().is_standard_library);
         let statements = match method.body {
             _ if let Some((symbol, gives)) = native => {

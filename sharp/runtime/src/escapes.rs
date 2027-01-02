@@ -3,6 +3,7 @@
 use std::mem::MaybeUninit;
 
 use crate::string::append;
+use crate::value::Text;
 
 /// The most bytes that stand for one.
 const WORD: usize = 8;
@@ -82,6 +83,44 @@ impl Escapes {
         text.iter().take_while(|&&byte| is_kept(byte)).count()
     }
 
+    /// Writes the bytes of a block or less to `words`, up to the first one left to the caller, and gives what was written
+    /// and the place of that one.
+    #[inline]
+    fn write_run<'words>(
+        &self,
+        run: &[u8],
+        words: &'words mut [MaybeUninit<u8>; BLOCK * WORD],
+    ) -> (&'words [u8], Option<usize>) {
+        let mut end = 0;
+        let mut left = None;
+        for (place, &byte) in run.iter().enumerate() {
+            let length = usize::from(self.lengths[usize::from(byte)]);
+            if length == 0 {
+                left = Some(place);
+                break;
+            }
+            let Some(room) = words[end..].first_chunk_mut::<WORD>() else {
+                unreachable!("there is room for a word for each byte of a block");
+            };
+            room.write_copy_of_slice(&self.words[usize::from(byte)]);
+            end += length;
+        }
+
+        // SAFETY: the words up to `end` are written.
+        (unsafe { words[..end].assume_init_ref() }, left)
+    }
+
+    /// The text written whole. None of its bytes is left to a caller.
+    pub(crate) fn written(&self, text: &[u8]) -> Text {
+        if text.len() <= BLOCK {
+            return Text::copied(self.write_run(text, &mut [MaybeUninit::uninit(); BLOCK * WORD]).0);
+        }
+        let mut out = Vec::with_capacity(text.len() + text.len() / 2 + 16);
+        self.write(text, &mut out, |_, _| None);
+
+        Text::new(out)
+    }
+
     /// Adds the text to `out`. `other` adds what stands for the bytes at a place of the text whose first one is left to
     /// it, and gives how many of them, at least one, that took, or none to end there. It answers whether the whole text
     /// was added.
@@ -101,23 +140,9 @@ impl Escapes {
         while at < text.len() {
             let run = &text[at..text.len().min(at + BLOCK)];
             // The words of a run are written here first, so `out` grows by what they take and no more.
-            let mut words = [MaybeUninit::<u8>::uninit(); BLOCK * WORD];
-            let mut end = 0;
-            let mut left = None;
-            for (place, &byte) in run.iter().enumerate() {
-                let length = usize::from(self.lengths[usize::from(byte)]);
-                if length == 0 {
-                    left = Some(place);
-                    break;
-                }
-                let word = words[end..]
-                    .first_chunk_mut::<WORD>()
-                    .map(|word| word.write_copy_of_slice(&self.words[usize::from(byte)]));
-                debug_assert!(word.is_some(), "there is room for a word for each byte");
-                end += length;
-            }
-            // SAFETY: the words up to `end` are written.
-            append(out, unsafe { words[..end].assume_init_ref() });
+            let mut words = [MaybeUninit::uninit(); BLOCK * WORD];
+            let (written, left) = self.write_run(run, &mut words);
+            append(out, written);
             at += match left {
                 Some(place) => match other(at + place, out) {
                     Some(taken) => place + taken,

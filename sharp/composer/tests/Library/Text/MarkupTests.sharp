@@ -1,0 +1,38 @@
+namespace Sharp.Tests.Text;
+
+import Sharp.Net.Url;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Text.Html;
+import Sharp.Text.Markup;
+
+public final class MarkupTests
+{
+    [Test]
+    public void aPageHoldsItsPartsInOrderAndEscapesEachTextAlone()
+    {
+        const page = new Markup();
+        Expect.that(page.build().markup == "");
+
+        page.text(Html.raw("<p"));
+        page.attribute(Html.raw("title"), "a \"b\" & 'c'");
+        page.attribute(Html.raw("colspan"), 2);
+        page.flag(Html.raw("hidden"), true);
+        page.flag(Html.raw("open"), false);
+        page.url(Html.raw("href"), Url.parse("https://a.test/?x=1&y=2").unwrap());
+        page.text(Html.raw(">"));
+        page.text("1 < 2 & \u{fc}");
+        page.text(-7);
+        page.text(1.5);
+        page.component(new MarkupLine("<b>"));
+
+        Expect.that(
+            page.build().markup
+            == "<p title=\"a &quot;b&quot; &amp; &#039;c&#039;\" colspan=\"2\" hidden"
+                + " href=\"https://a.test/?x=1&amp;y=2\">1 &lt; 2 &amp; \u{fc}-71.5&lt;b&gt;</p>",
+        );
+        // A page that was built takes more parts.
+        page.text("!");
+        Expect.that(page.build().markup.endsWith("</p>!"));
+    }
+}
