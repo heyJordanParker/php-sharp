@@ -6,7 +6,6 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -14,7 +13,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::cycles;
-use crate::ending::serving;
 use crate::names::Words;
 use crate::throw::sharp_raise;
 use crate::throw::sharp_thrown;
@@ -34,17 +32,24 @@ thread_local! {
     static NUMBERS: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
 }
 
-/// Whether the program has threads now that may share objects: those of a run, or those that answer requests.
-static THREADED: AtomicBool = AtomicBool::new(false);
+/// How many groups of threads that may share objects the program has now: each run that overlaps another counts its own,
+/// and the threads that answer requests count one for good.
+static THREADED: AtomicUsize = AtomicUsize::new(0);
 
 #[inline(always)]
 pub(crate) fn threaded() -> bool {
-    THREADED.load(Ordering::Relaxed)
+    THREADED.load(Ordering::Relaxed) > 0
 }
 
-/// Says that the program has threads that may share objects from here on, or that the last of them ended.
-pub(crate) fn thread(has_threads: bool) {
-    THREADED.store(has_threads || serving(), Ordering::Relaxed);
+/// Says that a group of threads that may share objects starts, or, for the threads that answer requests, stays.
+pub(crate) fn thread_starts() {
+    THREADED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Says that a group of threads [`thread_starts`] counted has ended, so the program counts atomically until the last one
+/// has.
+fn thread_ends() {
+    THREADED.fetch_sub(1, Ordering::Relaxed);
 }
 
 /// The function a run calls, which its threads call at once.
@@ -159,7 +164,7 @@ pub unsafe fn each(count: usize, threads: usize, alone: Duration, run: &dyn Fn(u
     };
 
     // The caller counts atomically before the first thread reads what it holds.
-    thread(true);
+    thread_starts();
     NUMBERS.set(std::ptr::with_exposed_provenance_mut(numbers));
     let roots = std::thread::scope(|scope| {
         let spawn = |_| {
@@ -183,7 +188,7 @@ pub unsafe fn each(count: usize, threads: usize, alone: Duration, run: &dyn Fn(u
             .collect()
     });
     NUMBERS.set(std::ptr::null_mut());
-    thread(false);
+    thread_ends();
     cycles::keep_roots(roots);
 
     if let Some((_, thrown)) = first.into_inner().unwrap_or_else(PoisonError::into_inner) {
